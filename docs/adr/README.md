@@ -1,0 +1,14 @@
+# Architecture decision records (ADR)
+
+Each ADR records a decision, why it was made and what would make us revisit it. The format and
+the rules are SpelaionDB's.
+
+- **Accepted**: decided by an owner; it overrides any other note or conversation.
+- **Proposed**: written, waiting for an owner's yes. Work that depends on it does not start.
+
+To change a decision the old ADR is not edited: a new one is written that supersedes it, and
+the old one is marked **Superseded by ADR-XXX**. An agent may write an ADR; only an owner
+accepts it.
+
+| ADR | Decision | Status |
+|---|---|---|

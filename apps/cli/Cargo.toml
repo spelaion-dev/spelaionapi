@@ -1,0 +1,18 @@
+[package]
+name = "spelaionapi-cli"
+description = "SpelaionAPI's command line"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[[bin]]
+name = "spelaionapi"
+path = "src/main.rs"
+
+[dependencies]
+spelaionapi-core.workspace = true
+
+[lints]
+workspace = true

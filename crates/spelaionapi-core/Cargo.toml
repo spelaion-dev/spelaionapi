@@ -1,0 +1,11 @@
+[package]
+name = "spelaionapi-core"
+description = "SpelaionAPI's core: everything the app, the CLI and the MCP server share"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[lints]
+workspace = true

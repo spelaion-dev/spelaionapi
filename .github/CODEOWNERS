@@ -1,0 +1,45 @@
+# A pull request that changes one of these files needs the approval of one of its owners, on
+# top of green CI (see "Branches" in AGENTS.md). The author cannot approve their own pull
+# request, so a change by one owner is approved by the other. These are the security barriers
+# and what checks the code.
+#
+# Security code lives in files whose names say what they are, so the patterns below catch them
+# wherever they are created. A pull request that puts security code in a file not covered here
+# adds its line in the same pull request.
+#
+# GitHub reads this file from the base branch: a pull request that changes it is judged by the
+# version already there.
+
+# Secrets and their redaction.
+/crates/**/*secret*         @petilolz @frglez
+/crates/**/*redact*         @petilolz @frglez
+/crates/**/*keychain*       @petilolz @frglez
+
+# The trust of team folders, and the questions a guarded environment asks before sending.
+/crates/**/*trust*          @petilolz @frglez
+/crates/**/*guard*          @petilolz @frglez
+
+# Where a credential may be sent: redirects, cookies, and the verification of TLS.
+/crates/**/*redirect*       @petilolz @frglez
+/crates/**/*cookie*         @petilolz @frglez
+/crates/**/*tls*            @petilolz @frglez
+
+# Agent access, the audit and the MCP server.
+/crates/spelaionapi-mcp/    @petilolz @frglez
+/crates/**/*agent*          @petilolz @frglez
+/crates/**/*audit*          @petilolz @frglez
+/docs/mcp-security.md       @petilolz @frglez
+
+# What the app's pages may do, and how the app updates itself.
+/apps/desktop/src-tauri/capabilities/    @petilolz @frglez
+/apps/desktop/src-tauri/tauri.conf.json  @petilolz @frglez
+/apps/desktop/src-tauri/**/*update*      @petilolz @frglez
+
+# What may get into the binaries: licenses, advisories, sources.
+/deny.toml                  @petilolz @frglez
+
+# How to report a vulnerability, and what is promised.
+/SECURITY.md                @petilolz @frglez
+
+# CI is the reviewer: weakening it, the branch protection or this file needs a person.
+/.github/                   @petilolz @frglez

@@ -1,0 +1,212 @@
+# CI is the code reviewer: nobody reads the code line by line, so nothing gets into `dev` or
+# `main` without passing through here.
+#
+# It runs on every pull request, on every entry of `dev`'s merge queue, on every push to `dev`
+# and `main` (except one that only touches documentation), and by hand on any branch. A pull
+# request or queue entry that only touches documentation runs "What changed" and "CI passed"
+# only.
+#
+# Branch protection requires one check only: "CI passed", the last job. It passes only when
+# every other job of this file passed (or was skipped because only documentation changed), and
+# it fails if a job is missing from its `needs`. A new job is therefore required as soon as it
+# is added here and to that list, gated on `changes` like the others; the protection itself
+# never changes (`.github/branch-protection/`).
+#
+# Not here yet, because there is nothing to check: the tests against real servers (API-6), and
+# the app's frontend build and smoke test (API-9). Each arrives with its item.
+#
+# Versions: actions are pinned to a commit (the comment names the release), and Rust to a
+# version, so a run only changes when this file does. They are the ones SpelaionDB and
+# SpelaionSSH pin: bump them together.
+name: CI
+
+on:
+  pull_request:
+  # An entry of `dev`'s merge queue: the pull request on top of the current `dev` and of the
+  # ones queued before it. It never takes `paths-ignore`: the required check must always report.
+  merge_group:
+  push:
+    branches: [main, dev]
+    paths-ignore:
+      - "**.md"
+      - "docs/**"
+      - "LICENSE"
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+# A newer push to a pull request's branch replaces its run still going. A push to `dev` or
+# `main` runs to the end: it is the only run with macOS.
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name != 'push' }}
+
+# Careful with new variables here: rust-cache makes every one that starts with CARGO, RUST or
+# CC part of its key, so adding one starts the caches from scratch.
+env:
+  CARGO_TERM_COLOR: always
+  RUSTFLAGS: -D warnings
+  # No debug information in CI builds: smaller caches and target directories.
+  CARGO_PROFILE_DEV_DEBUG: 0
+  CARGO_PROFILE_TEST_DEBUG: 0
+
+jobs:
+  # Whether this change has anything but documentation. A document that a test reads is not
+  # documentation: name it in the `case` below when the test arrives.
+  changes:
+    name: What changed
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    outputs:
+      code: ${{ steps.diff.outputs.code }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0
+      - id: diff
+        shell: bash
+        env:
+          EVENT: ${{ github.event_name }}
+          PR_BASE: ${{ github.event.pull_request.base.sha }}
+          PR_HEAD: ${{ github.event.pull_request.head.sha }}
+          MQ_BASE: ${{ github.event.merge_group.base_sha }}
+          MQ_HEAD: ${{ github.event.merge_group.head_sha }}
+        run: |
+          set -euo pipefail
+          case "$EVENT" in
+            pull_request) range="$PR_BASE...$PR_HEAD" ;;
+            merge_group) range="$MQ_BASE..$MQ_HEAD" ;;
+            *) echo "code=true" >> "$GITHUB_OUTPUT"; echo "A $EVENT run checks everything."; exit 0 ;;
+          esac
+          files=$(git diff --name-only "$range")
+          echo "Changed:"; echo "$files"
+          code=false
+          while IFS= read -r file; do
+            [ -z "$file" ] && continue
+            case "$file" in
+              docs/*|*.md|LICENSE) ;;
+              *) code=true ;;
+            esac
+          done <<< "$files"
+          [ -z "$files" ] && code=true
+          echo "code=$code" >> "$GITHUB_OUTPUT"
+          if [ "$code" = true ]; then echo "Code changed: every job runs."; else echo "Only documentation changed: the other jobs are skipped."; fi
+
+  fmt:
+    name: Format
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: 1.99.1
+          components: rustfmt
+      - run: cargo fmt --all --check
+
+  rust:
+    name: Rust · ${{ matrix.os == 'ubuntu-latest' && 'Linux' || matrix.os == 'windows-latest' && 'Windows' || 'macOS' }} · clippy and tests
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    # A hung test must not hold the runner for GitHub's default of six hours.
+    timeout-minutes: 60
+    strategy:
+      # One system failing does not hide what the others say.
+      fail-fast: false
+      # macOS runs on every push to `dev` and `main` and on a release's pull request into
+      # `main`, but not on a pull request into `dev` nor in the merge queue: GitHub's macOS
+      # runners are short, and SpelaionSSH saw "CI passed" fail for lack of one with nothing
+      # wrong in the code. What breaks only on macOS shows in the run of the push to `dev`.
+      matrix:
+        os: ${{ fromJSON((github.event_name == 'push' || (github.event_name == 'pull_request' && github.base_ref == 'main')) && '["ubuntu-latest", "windows-latest", "macos-latest"]' || '["ubuntu-latest", "windows-latest"]') }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: 1.99.1
+          components: clippy
+      # The caches are saved only by pushes to `dev` and `main`; pull requests read them.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      - run: cargo test --workspace --locked
+
+  deny:
+    name: Licenses, advisories, bans and sources
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Reads deny.toml. A new advisory can make this fail on a pull request that changed
+      # nothing: that is on purpose, it is news about the code that ships.
+      - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
+        with:
+          command: check
+
+  # The one check branch protection requires. It runs even when a job it needs failed or was
+  # cancelled, and passes only if every one of them passed. It also fails when a job of this
+  # file is missing from `needs`, so no job can be added here without being required.
+  ci-passed:
+    name: CI passed
+    if: always()
+    needs: [changes, fmt, rust, deny]
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          sparse-checkout: .github/workflows/ci.yml
+          sparse-checkout-cone-mode: false
+      - name: Every job is required and passed
+        shell: bash
+        env:
+          NEEDS: ${{ toJSON(needs) }}
+          CODE: ${{ needs.changes.outputs.code }}
+        run: |
+          set -euo pipefail
+          # The ids of this file's jobs: the keys indented by two spaces under `jobs:`.
+          jobs=$(awk '/^jobs:/ { in_jobs = 1; next } in_jobs && /^[^ #]/ { in_jobs = 0 }
+                      in_jobs && /^  [A-Za-z0-9_-]+:/ { sub(/^  /, ""); sub(/:.*/, ""); print }' \
+                   .github/workflows/ci.yml | grep -vx 'ci-passed' | sort)
+          needed=$(jq -r 'keys[]' <<< "$NEEDS" | sort)
+          status=0
+          missing=$(comm -23 <(echo "$jobs") <(echo "$needed"))
+          if [ -n "$missing" ]; then
+            for job in $missing; do
+              echo "::error title=Job not required::'$job' is not in the needs of 'CI passed': add it, or branch protection does not require it."
+            done
+            status=1
+          fi
+          # With only documentation changed, the jobs past "What changed" are skipped, and that
+          # passes; "What changed" itself must still pass.
+          if [ "$CODE" = "false" ]; then
+            failed=$(jq -r 'to_entries[] | select(.value.result != "success" and (.key == "changes" or .value.result != "skipped")) | "\(.key): \(.value.result)"' <<< "$NEEDS")
+          else
+            failed=$(jq -r 'to_entries[] | select(.value.result != "success") | "\(.key): \(.value.result)"' <<< "$NEEDS")
+          fi
+          if [ -n "$failed" ]; then
+            while IFS= read -r line; do
+              echo "::error title=Job did not pass::$line"
+            done <<< "$failed"
+            status=1
+          fi
+          if [ "$status" -eq 0 ]; then
+            echo "Every job passed:"
+            echo "$needed"
+          fi
+          exit "$status"

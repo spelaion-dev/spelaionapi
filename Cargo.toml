@@ -1,0 +1,31 @@
+[workspace]
+resolver = "3"
+members = ["crates/*", "apps/cli"]
+
+[workspace.package]
+version = "0.1.0"
+edition = "2024"
+license = "Apache-2.0"
+repository = "https://github.com/spelaion-dev/spelaionapi"
+publish = false
+
+[workspace.dependencies]
+spelaionapi-core = { path = "crates/spelaionapi-core" }
+
+[workspace.lints.rust]
+unsafe_code = "forbid"
+
+# Debug and test builds keep only what a backtrace needs (function names, files and lines),
+# and none for dependencies: full debug information fills tens of gigabytes on Windows. A
+# debugger that needs variables: `CARGO_PROFILE_DEV_DEBUG=2 cargo build`.
+[profile.dev]
+debug = "line-tables-only"
+
+[profile.dev.package."*"]
+debug = false
+
+# What the installers carry: the whole program optimized as one unit, and no symbol table.
+[profile.release]
+lto = true
+codegen-units = 1
+strip = true

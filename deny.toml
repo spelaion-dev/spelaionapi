@@ -1,0 +1,60 @@
+# cargo-deny: what may get into the binaries we ship. CI runs `cargo deny check` (all four
+# sections) on every pull request; run it locally when dependencies change.
+#
+# Changing this file needs an owner's approval (`.github/CODEOWNERS`): an exception here lets a
+# vulnerable crate or an incompatible license in. Every exception names why, and when to
+# remove it.
+
+[graph]
+# Every platform we ship to, whatever machine runs the check: a crate that only Windows or
+# macOS pulls in is checked on Linux too.
+targets = [
+  "x86_64-unknown-linux-gnu",
+  "aarch64-unknown-linux-gnu",
+  "x86_64-pc-windows-msvc",
+  "aarch64-pc-windows-msvc",
+  "x86_64-apple-darwin",
+  "aarch64-apple-darwin",
+]
+
+[advisories]
+# Vulnerabilities and unsoundness are errors, and so are unmaintained crates of the whole
+# graph and yanked versions. An exception goes in `ignore` with its id and reason.
+unmaintained = "all"
+yanked = "deny"
+ignore = []
+
+[licenses]
+# Permissive licenses compatible with distributing the result under Apache-2.0. Another one is
+# added with the crate that brings it, and why.
+confidence-threshold = 0.9
+allow = [
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "MIT",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Zlib",
+  "Unicode-3.0",
+]
+# Not all of them are in the graph yet. Listing them is not an error.
+unused-allowed-license = "allow"
+
+[licenses.private]
+# Our own crates are not published (`publish = false`); they are Apache-2.0 like the rest of
+# the repository.
+ignore = true
+
+[bans]
+multiple-versions = "allow"
+# A dependency with a version of `*` takes whatever is newest: never.
+wildcards = "deny"
+# Our own crates depend on each other by path, with no version.
+allow-wildcard-paths = true
+
+[sources]
+# Crates come from crates.io only. A git dependency or another registry is an error until it
+# is listed here, with why.
+unknown-registry = "deny"
+unknown-git = "deny"
