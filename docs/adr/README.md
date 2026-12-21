@@ -12,3 +12,4 @@ accepts it.
 
 | ADR | Decision | Status |
 |---|---|---|
+| [001](0001-shared-code.md) | What the three products share: `spelaion-common`, two crates taken by tag | Accepted |
