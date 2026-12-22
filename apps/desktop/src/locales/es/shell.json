@@ -84,18 +84,27 @@
       "json": "JSON",
       "xml": "XML",
       "text": "Texto",
-      "none": "Ninguno",
-      "asItWas": "El del archivo"
+      "form": "Formulario",
+      "multipart": "Formulario con ficheros",
+      "file": "Fichero",
+      "none": "Ninguno"
     },
     "noBody": "La petición va sin cuerpo. Lo que había escrito se conserva.",
-    "bodyAsItWas": "Esta versión no puede editar un cuerpo de este tipo. Se queda en el archivo tal como está.",
     "notSaved": "No se ha guardado. {{detail}}",
     "file": {
       "another": "El archivo de esta petición ha cambiado desde que esta pestaña lo leyó.",
       "gone": "El archivo de esta petición ya no está. Al guardar se escribe de nuevo.",
       "broken": "El archivo de esta petición ya no carga. {{detail}}",
       "reload": "Perder esto y mostrar el archivo"
-    }
+    },
+    "bodyFrom": "Dónde está el cuerpo",
+    "bodyHere": "Escrito aquí",
+    "bodyInFile": "En un fichero",
+    "bodyFile": "Fichero del cuerpo",
+    "chooseFile": "Elegir un fichero…",
+    "fileFrom": "Se nombra desde la carpeta de esta petición, o con su ruta completa. Se lee tal cual al enviar la petición.",
+    "fileWhole": "Se nombra con su ruta completa. Se lee tal cual al enviar la petición.",
+    "fileType": "Solo dice qué es si lo dice una cabecera «Content-Type»."
   },
   "rows": {
     "enabled": "Se envía",
@@ -119,6 +128,28 @@
     "path": {
       "caption": "Ruta",
       "valueOf": "Valor de «{{name}}» en la ruta"
+    },
+    "field": {
+      "caption": "Campos del formulario",
+      "enabledOf": "Enviar el campo {{row}}",
+      "nameOf": "Nombre del campo {{row}}",
+      "valueOf": "Valor del campo {{row}}",
+      "removeOf": "Quitar el campo {{row}}"
+    },
+    "part": {
+      "caption": "Partes del formulario",
+      "kind": "Es",
+      "type": "Tipo de contenido",
+      "isValue": "Un valor",
+      "isFile": "Un fichero",
+      "enabledOf": "Enviar la parte {{row}}",
+      "nameOf": "Nombre de la parte {{row}}",
+      "kindOf": "Qué es la parte {{row}}",
+      "valueOf": "Valor de la parte {{row}}",
+      "fileOf": "Fichero de la parte {{row}}",
+      "chooseOf": "Elegir el fichero de la parte {{row}}",
+      "typeOf": "Tipo de contenido de la parte {{row}}",
+      "removeOf": "Quitar la parte {{row}}"
     }
   },
   "draft": {
@@ -136,9 +167,17 @@
     "noBaseUrl": "La dirección empieza por «/», y ninguna carpeta de esta petición tiene un «base_url» que poner delante.",
     "twoCredentials": "Una cabecera y la autenticación dicen las dos quién envía: deja solo una.",
     "authNotYet": "Esta versión no puede enviar con la autenticación que tiene esta petición. No se ha enviado nada.",
-    "bodyNotYet": "Esta versión no puede enviar el tipo de cuerpo que tiene esta petición. No se ha enviado nada.",
     "folderDoesNotLoad": "No se sabe qué da una carpeta a esta petición, así que no se ha enviado nada. {{detail}}",
-    "noFolder": "La carpeta «{{folder}}» de esta petición ya no está. No se ha enviado nada."
+    "noFolder": "La carpeta «{{folder}}» de esta petición ya no está. No se ha enviado nada.",
+    "bodyFile": {
+      "noName": "El cuerpo es un fichero y no se dice cuál: elígelo en Cuerpo. No se ha enviado nada.",
+      "notThere": "El fichero «{{file}}» del cuerpo no está. No se ha enviado nada.",
+      "notAFile": "«{{file}}», en el cuerpo, no es un fichero. No se ha enviado nada.",
+      "outside": "El fichero «{{file}}» del cuerpo está fuera de la colección de esta petición, así que no se lee. No se ha enviado nada.",
+      "notWhole": "Esta petición no está aún en ninguna carpeta: nombra el fichero «{{file}}» con su ruta completa. No se ha enviado nada.",
+      "unreadable": "El fichero «{{file}}» del cuerpo no se puede leer: {{detail}}. No se ha enviado nada."
+    },
+    "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
@@ -248,7 +287,9 @@
       "connect": "El servidor no ha aceptado la conexión en {{seconds}} s.",
       "whole": "La respuesta no ha llegado entera en {{seconds}} s."
     },
-    "internal": "Error interno al enviar."
+    "internal": "Error interno al enviar.",
+    "fileCut": "El fichero {{file}} se ha acortado mientras se enviaba.",
+    "fileUnread": "El resto del fichero {{file}} no se ha podido leer."
   },
   "discard": {
     "title": "¿Cerrar sin guardar?",
@@ -361,7 +402,8 @@
     "saveSettings": "No se pudieron guardar los ajustes: {{detail}}",
     "window": "No se pudo cambiar la ventana: {{detail}}",
     "noAnswer": "Ya no hay respuesta.",
-    "notRead": "No se ha podido leer la respuesta: {{detail}}"
+    "notRead": "No se ha podido leer la respuesta: {{detail}}",
+    "notChosen": "Ese fichero no se puede usar: {{detail}}"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",

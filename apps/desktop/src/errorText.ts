@@ -2,6 +2,7 @@
 // here, in the interface's language; what the system said is shown as it said it.
 import type { TFunction } from "i18next";
 import type {
+  BodyFileProblemItem,
   CommandError_Serialize as CommandError,
   DraftProblemItem,
   FileProblemItem_Serialize as FileProblemItem,
@@ -121,6 +122,25 @@ export function fileProblemText(t: Say, problem: FileProblemItem): string {
   return t("problems.at", { place, reason: reasonText(t, problem.reason) });
 }
 
+/** Which file of a body is not sent, and why. */
+function bodyFileText(t: Say, file: string, problem: BodyFileProblemItem): string {
+  switch (problem.kind) {
+    case "noName":
+      return t("draft.bodyFile.noName");
+    case "notThere":
+    case "notAFile":
+    case "outside":
+    case "notWhole":
+      return t(`draft.bodyFile.${problem.kind}`, { file });
+    case "unreadable":
+      return t("draft.bodyFile.unreadable", { file, detail: problem.detail });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Why a request cannot be sent as it is written. */
 function draftProblemText(t: Say, problem: DraftProblemItem): string {
   switch (problem.kind) {
@@ -152,8 +172,10 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.twoCredentials");
     case "authNotYet":
       return t("draft.authNotYet");
-    case "bodyNotYet":
-      return t("draft.bodyNotYet");
+    case "bodyFile":
+      return bodyFileText(t, problem.file, problem.problem);
+    case "typeOfParts":
+      return t("draft.typeOfParts");
     default: {
       const unknown: never = problem;
       return unknown;
@@ -239,6 +261,10 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t(`send.notReached.${problem.reason}`, { host: problem.host, port: problem.port }), detail: problem.detail };
     case "tls":
       return { text: t(`send.tls.${problem.reason}`, { host: problem.host }), detail: problem.detail };
+    case "fileCut":
+      return { text: t("send.fileCut", { file: problem.file }), detail: null };
+    case "fileUnread":
+      return { text: t("send.fileUnread", { file: problem.file }), detail: problem.detail };
     case "lost":
       return { text: t("send.lost"), detail: problem.detail };
     case "notHttp":
@@ -294,6 +320,8 @@ export function errorText(t: Say, error: CommandError): string {
       return notShownText(t, error.problem);
     case "notRead":
       return t("errors.notRead", { detail: error.detail });
+    case "notChosen":
+      return t("errors.notChosen", { detail: error.detail });
     case "notSaved":
     case "window":
       return error.detail;

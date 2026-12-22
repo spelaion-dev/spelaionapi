@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use super::model::{Body, Content, Request, Row};
+use super::model::{Body, Content, Part, Request, Row};
 
 /// What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -15,18 +15,23 @@ pub struct Edited {
     /// The value of each `{name}` in `url`.
     pub path: BTreeMap<String, String>,
     pub headers: Vec<Row>,
-    pub body: EditedBody,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub enum EditedBody {
-    /// A text that is empty is none.
-    Is(Option<Body>),
-    /// The tab only says that it has one, of a type that cannot be edited there.
-    AsItWas,
+    /// One with nothing in it is none.
+    pub body: Option<Body>,
 }
 
 impl Edited {
+    /// What a tab shows of `request`.
+    pub fn of(request: &Request) -> Self {
+        Self {
+            method: request.method.clone(),
+            url: request.url.clone(),
+            query: request.query.clone(),
+            path: request.path.clone(),
+            headers: request.headers.clone(),
+            body: request.body.clone(),
+        }
+    }
+
     /// The request it makes of `was`, which is what its file says; `None` for a new one.
     pub fn over(self, was: Option<&Request>) -> Request {
         let Self {
@@ -35,29 +40,33 @@ impl Edited {
             query,
             path,
             mut headers,
-            body,
+            mut body,
         } = self;
         let mut request = was.cloned().unwrap_or_else(|| Request::new("", ""));
         // A header that is turned off needs no value, and a tab does not tell none from an empty
         // one.
         for row in &mut headers {
-            let has_none = |one: &Row| one.name == row.name && one.value.is_none();
-            if !row.enabled
-                && row.value.as_deref() == Some("")
-                && request.headers.iter().any(has_none)
-            {
-                row.value = None;
+            keep_none(row, &request.headers);
+        }
+        if let (Some(Body::Form { fields }), Some(Body::Form { fields: was })) =
+            (&mut body, &request.body)
+        {
+            for row in fields {
+                keep_none(row, was);
             }
         }
-        request.body = match body {
-            EditedBody::AsItWas => request.body,
-            EditedBody::Is(Some(body))
-                if is_blank(&body) && request.body.as_ref() != Some(&body) =>
-            {
-                None
+        if let (Some(Body::Multipart { parts }), Some(Body::Multipart { parts: was })) =
+            (&mut body, &request.body)
+        {
+            for part in parts {
+                let has_none =
+                    |one: &Part| one.name == part.name && one.value.is_none() && one.file.is_none();
+                if !part.enabled && part.value.as_deref() == Some("") && was.iter().any(has_none) {
+                    part.value = None;
+                }
             }
-            EditedBody::Is(body) => body,
-        };
+        }
+        request.body = body.filter(|body| !is_blank(body) || request.body.as_ref() == Some(body));
         Request {
             method,
             url,
@@ -69,12 +78,22 @@ impl Edited {
     }
 }
 
+/// With no value again, when `was` has a row of that name with none.
+fn keep_none(row: &mut Row, was: &[Row]) {
+    let has_none = |one: &Row| one.name == row.name && one.value.is_none();
+    if !row.enabled && row.value.as_deref() == Some("") && was.iter().any(has_none) {
+        row.value = None;
+    }
+}
+
 fn is_blank(body: &Body) -> bool {
     match body {
         Body::Json(content) | Body::Xml(content) | Body::Text(content) => match content {
             Content::Text { text, .. } => text.is_empty(),
-            Content::File { .. } => false,
+            Content::File { file } => file.is_empty(),
         },
-        Body::Form { .. } | Body::Multipart { .. } | Body::File { .. } => false,
+        Body::Form { fields } => fields.is_empty(),
+        Body::Multipart { parts } => parts.is_empty(),
+        Body::File { file } => file.is_empty(),
     }
 }

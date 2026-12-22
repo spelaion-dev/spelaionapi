@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Defaults, Edited, EditedBody,
-    Folder, FolderDefaults, InvalidRequest, Origin, Part, Request, RequestProblem, ResolveError,
-    Row, SaveError, TreeItem,
+    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Defaults, Edited, Folder,
+    FolderDefaults, InvalidRequest, Origin, Part, Request, RequestProblem, ResolveError, Row,
+    SaveError, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
 
@@ -1577,20 +1577,32 @@ fn only_what_is_deleted_goes() {
 /// What a tab that shows all of `request` has.
 fn in_a_tab(request: &Request) -> Edited {
     // It tells no value from an empty one only in the query, where they are sent otherwise.
+    let some = |value: &Option<String>| Some(value.clone().unwrap_or_default());
     let headers = request.headers.iter().map(|row| Row {
-        value: Some(row.value.clone().unwrap_or_default()),
+        value: some(&row.value),
         ..row.clone()
     });
+    let mut body = request.body.clone();
+    match &mut body {
+        Some(Body::Form { fields }) => {
+            fields
+                .iter_mut()
+                .for_each(|row| row.value = some(&row.value));
+        }
+        Some(Body::Multipart { parts }) => {
+            for part in parts.iter_mut().filter(|part| part.file.is_none()) {
+                part.value = some(&part.value);
+            }
+        }
+        Some(Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. }) | None => {}
+    }
     Edited {
         method: request.method.clone(),
         url: request.url.clone(),
         query: request.query.clone(),
         path: request.path.clone(),
         headers: headers.collect(),
-        body: match &request.body {
-            Some(Body::Json(Content::File { .. })) => EditedBody::AsItWas,
-            body => EditedBody::Is(body.clone()),
-        },
+        body,
     }
 }
 
@@ -1601,11 +1613,22 @@ fn a_tab_that_changed_nothing_makes_the_same_request() {
         "shop/blank.toml",
         &format!("{GET}[body]\ntype = \"json\"\ntext = \"\"\n"),
     );
+    let rows = "[{ name = \"a\", value = \"1\" }, { name = \"b\", enabled = false }]";
+    team.write(
+        "shop/form.toml",
+        &format!("{GET}[body]\ntype = \"form\"\nfields = {rows}\n"),
+    );
+    team.write(
+        "shop/parts.toml",
+        &format!("{GET}[body]\ntype = \"multipart\"\nparts = {rows}\n"),
+    );
     for id in [
         "shop/orders/search",
         "shop/orders/create",
         "shop/orders/import",
         "shop/blank",
+        "shop/form",
+        "shop/parts",
     ] {
         let was = team.request(id);
         assert!(in_a_tab(&was).over(Some(&was)) == was, "{id}");
@@ -1632,13 +1655,23 @@ fn a_tab_changes_one_line_and_keeps_what_it_does_not_show() {
     // A body with nothing written is none.
     let text = |text: &str| {
         let (text, variables) = (text.to_owned(), true);
-        EditedBody::Is(Some(Body::Xml(Content::Text { text, variables })))
+        Some(Body::Xml(Content::Text { text, variables }))
     };
     let mut edited = in_a_tab(&was);
     edited.body = text("");
     assert_eq!(edited.clone().over(None).body, None);
     edited.body = text("<a/>");
-    assert!(edited.over(None).body.is_some());
+    assert!(edited.clone().over(None).body.is_some());
+    let file = String::new();
+    for nothing in [
+        Body::Form { fields: vec![] },
+        Body::Multipart { parts: vec![] },
+        Body::Json(Content::File { file: file.clone() }),
+        Body::File { file },
+    ] {
+        edited.body = Some(nothing);
+        assert_eq!(edited.clone().over(None).body, None);
+    }
 }
 
 /// Links a folder: on Windows with a junction, which needs no permission.

@@ -11,12 +11,13 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
-    Body, CollectionsFolder, Content, Defaults, Edited, EditedBody, Folder, Inherited, Request,
+    Body, CollectionsFolder, Content, Defaults, Edited, Folder, Inherited, Part, Request,
     ResolveError, Row, SaveError, TreeItem,
 };
 use spelaionapi_core::personal_folder;
 use spelaionapi_desktop_macros::command;
-use tauri::State;
+use tauri::{State, WebviewWindow};
+use tauri_plugin_dialog::DialogExt;
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
@@ -60,6 +61,17 @@ impl Known {
     fn shown(&self, id: &str, version: u32) -> Option<&Request> {
         let read = self.requests.get(id)?;
         (read.version == version).then_some(&read.says)
+    }
+
+    /// Knows from now on that the file of `id` says `request`, which is what a tab is given.
+    pub fn opened(&mut self, id: String, request: Request) -> OpenedItem {
+        let own = id.rsplit('/').next().unwrap_or(&id);
+        OpenedItem {
+            name: request.name.clone().unwrap_or_else(|| own.to_owned()),
+            edited: Edited::of(&request).into(),
+            version: self.read(&id, request),
+            id,
+        }
     }
 }
 
@@ -196,12 +208,13 @@ pub struct EditedItem {
     pub query: Vec<RowItem>,
     pub path: HashMap<String, String>,
     pub headers: Vec<RowItem>,
-    pub body: EditedBodyItem,
+    pub body: BodyItem,
 }
 
+/// A body, of any of its types. A file is named from the request's folder, or by its whole path.
 #[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(tag = "type", rename_all = "camelCase")]
-pub enum EditedBodyItem {
+pub enum BodyItem {
     None,
     Text {
         kind: TextKindItem,
@@ -209,8 +222,33 @@ pub enum EditedBodyItem {
         /// `false`: a `{{` in it is no variable.
         variables: bool,
     },
-    /// Its file has one that a tab cannot edit yet: a form, or a file.
-    AsItWas,
+    /// The text is what the file has.
+    TextFile {
+        kind: TextKindItem,
+        file: String,
+    },
+    Form {
+        fields: Vec<RowItem>,
+    },
+    Multipart {
+        parts: Vec<BodyPartItem>,
+    },
+    File {
+        file: String,
+    },
+}
+
+/// A part of a body in parts: a value, or a file.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BodyPartItem {
+    pub name: String,
+    pub value: Option<String>,
+    pub file: Option<String>,
+    /// What it says it is; `null` for what it usually is.
+    pub content_type: Option<String>,
+    pub enabled: bool,
+    pub description: Option<String>,
 }
 
 /// A request that a tab shows, as its file says it.
@@ -317,12 +355,14 @@ impl From<SaveError> for CommandError {
     }
 }
 
-fn row_item(row: &Row) -> RowItem {
-    RowItem {
-        name: row.name.clone(),
-        value: row.value.clone(),
-        enabled: row.enabled,
-        description: row.description.clone(),
+impl From<&Row> for RowItem {
+    fn from(row: &Row) -> Self {
+        Self {
+            name: row.name.clone(),
+            value: row.value.clone(),
+            enabled: row.enabled,
+            description: row.description.clone(),
+        }
     }
 }
 
@@ -337,31 +377,111 @@ impl From<RowItem> for Row {
     }
 }
 
-impl From<&Request> for EditedItem {
-    fn from(request: &Request) -> Self {
-        let text = |kind, content: &Content| match content {
-            Content::Text { text, variables } => EditedBodyItem::Text {
+impl From<&Body> for BodyItem {
+    fn from(body: &Body) -> Self {
+        let of = |kind, content: &Content| match content {
+            Content::Text { text, variables } => Self::Text {
                 kind,
                 text: text.clone(),
                 variables: *variables,
             },
-            Content::File { .. } => EditedBodyItem::AsItWas,
-        };
-        Self {
-            method: request.method.clone(),
-            url: request.url.clone(),
-            query: request.query.iter().map(row_item).collect(),
-            path: request.path.clone().into_iter().collect(),
-            headers: request.headers.iter().map(row_item).collect(),
-            body: match &request.body {
-                None => EditedBodyItem::None,
-                Some(Body::Json(content)) => text(TextKindItem::Json, content),
-                Some(Body::Xml(content)) => text(TextKindItem::Xml, content),
-                Some(Body::Text(content)) => text(TextKindItem::Text, content),
-                Some(Body::Form { .. } | Body::Multipart { .. } | Body::File { .. }) => {
-                    EditedBodyItem::AsItWas
-                }
+            Content::File { file } => Self::TextFile {
+                kind,
+                file: file.clone(),
             },
+        };
+        match body {
+            Body::Json(content) => of(TextKindItem::Json, content),
+            Body::Xml(content) => of(TextKindItem::Xml, content),
+            Body::Text(content) => of(TextKindItem::Text, content),
+            Body::Form { fields } => Self::Form {
+                fields: fields.iter().map(RowItem::from).collect(),
+            },
+            Body::Multipart { parts } => Self::Multipart {
+                parts: parts.iter().map(BodyPartItem::from).collect(),
+            },
+            Body::File { file } => Self::File { file: file.clone() },
+        }
+    }
+}
+
+impl From<BodyItem> for Option<Body> {
+    fn from(body: BodyItem) -> Self {
+        let of = |kind, content| match kind {
+            TextKindItem::Json => Body::Json(content),
+            TextKindItem::Xml => Body::Xml(content),
+            TextKindItem::Text => Body::Text(content),
+        };
+        Some(match body {
+            BodyItem::None => return None,
+            BodyItem::Text {
+                kind,
+                text,
+                variables,
+            } => of(kind, Content::Text { text, variables }),
+            BodyItem::TextFile { kind, file } => of(kind, Content::File { file }),
+            BodyItem::Form { fields } => Body::Form {
+                fields: fields.into_iter().map(Row::from).collect(),
+            },
+            BodyItem::Multipart { parts } => Body::Multipart {
+                parts: parts.into_iter().map(Part::from).collect(),
+            },
+            BodyItem::File { file } => Body::File { file },
+        })
+    }
+}
+
+impl From<&Part> for BodyPartItem {
+    fn from(part: &Part) -> Self {
+        let Part {
+            name,
+            value,
+            file,
+            content_type,
+            enabled,
+            description,
+        } = part.clone();
+        Self {
+            name,
+            value,
+            file,
+            content_type,
+            enabled,
+            description,
+        }
+    }
+}
+
+impl From<BodyPartItem> for Part {
+    fn from(part: BodyPartItem) -> Self {
+        let BodyPartItem {
+            name,
+            value,
+            file,
+            content_type,
+            enabled,
+            description,
+        } = part;
+        Self {
+            name,
+            value,
+            file,
+            content_type,
+            enabled,
+            description,
+        }
+    }
+}
+
+impl From<Edited> for EditedItem {
+    fn from(edited: Edited) -> Self {
+        Self {
+            method: edited.method,
+            url: edited.url,
+            query: edited.query.iter().map(RowItem::from).collect(),
+            path: edited.path.into_iter().collect(),
+            headers: edited.headers.iter().map(RowItem::from).collect(),
+            body: edited.body.as_ref().map_or(BodyItem::None, BodyItem::from),
         }
     }
 }
@@ -374,34 +494,8 @@ impl From<EditedItem> for Edited {
             query: edited.query.into_iter().map(Row::from).collect(),
             path: edited.path.into_iter().collect(),
             headers: edited.headers.into_iter().map(Row::from).collect(),
-            body: match edited.body {
-                EditedBodyItem::None => EditedBody::Is(None),
-                EditedBodyItem::AsItWas => EditedBody::AsItWas,
-                EditedBodyItem::Text {
-                    kind,
-                    text,
-                    variables,
-                } => {
-                    let content = Content::Text { text, variables };
-                    EditedBody::Is(Some(match kind {
-                        TextKindItem::Json => Body::Json(content),
-                        TextKindItem::Xml => Body::Xml(content),
-                        TextKindItem::Text => Body::Text(content),
-                    }))
-                }
-            },
+            body: edited.body.into(),
         }
-    }
-}
-
-/// Knows from now on that the file of `id` says `request`, which is what a tab is given.
-fn opened(known: &mut Known, id: String, request: Request) -> OpenedItem {
-    let own = id.rsplit('/').next().unwrap_or(&id);
-    OpenedItem {
-        name: request.name.clone().unwrap_or_else(|| own.to_owned()),
-        edited: (&request).into(),
-        version: known.read(&id, request),
-        id,
     }
 }
 
@@ -474,7 +568,7 @@ pub async fn open_request(
 ) -> CmdResult<Option<OpenedItem>> {
     on_files(&requests, move |files, known| {
         let request = files.read_request(&id)?;
-        Ok(request.map(|request| opened(known, id, request)))
+        Ok(request.map(|request| known.opened(id, request)))
     })
     .await
 }
@@ -513,7 +607,7 @@ fn save(
     files.save_request(&id, was.as_ref(), &now)?;
     // As the file has it: a body with other line ends, for one.
     let now = files.read_request(&id)?.unwrap_or(now);
-    Ok(opened(known, id, now))
+    Ok(known.opened(id, now))
 }
 
 /// Saves what a tab has as a new request called `name`.
@@ -539,7 +633,7 @@ pub async fn save_new_request(
                 }
             })?;
         let now = files.read_request(&id)?.unwrap_or(request);
-        Ok(opened(known, id, now))
+        Ok(known.opened(id, now))
     })
     .await
 }
@@ -632,6 +726,31 @@ pub async fn delete_item(item: TreeItemItem, requests: State<'_, Requests>) -> C
     on_files(&requests, move |files, _| Ok(files.delete(&item.into())?)).await
 }
 
+/// Asks the person for the file of a body, in the system's own dialog, and says how a request
+/// in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
+#[command]
+pub async fn choose_body_file(
+    inside: Option<String>,
+    window: WebviewWindow,
+) -> CmdResult<Option<String>> {
+    let dialog = window.dialog().file().set_parent(&window);
+    blocking(move || {
+        let Some(chosen) = dialog.blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = chosen
+            .into_path()
+            .map_err(|error| CommandError::NotChosen {
+                detail: error.to_string(),
+            })?;
+        Ok(Some(match inside {
+            Some(id) => folder()?.name_of_body_file(&id, &path),
+            None => path.display().to_string(),
+        }))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -666,7 +785,7 @@ mod tests {
         /// What a tab is given when it opens it.
         fn open(&mut self, id: &str) -> OpenedItem {
             let says = self.files.read_request(id).unwrap().unwrap();
-            opened(&mut self.known, id.to_owned(), says)
+            self.known.opened(id.to_owned(), says)
         }
 
         /// Saves what `tab` has with another method.
@@ -711,6 +830,41 @@ mod tests {
         assert_eq!(person.method("c/r"), "DELETE");
         person.save(&saved, "POST", true).ok().unwrap();
         assert_eq!(person.method("c/r"), "POST");
+    }
+
+    #[test]
+    fn a_body_of_any_type_is_what_it_was_after_a_tab_had_it() {
+        let person = Person::new();
+        let part = |name: &str, rest: &str| format!("{{ name = \"{name}\", {rest} }}");
+        let bodies = [
+            "type = \"json\"\ntext = \"{{a}}\"".to_owned(),
+            "type = \"xml\"\nfile = \"a.xml\"".to_owned(),
+            "type = \"text\"\ntext = \"{{a}}\"\nvariables = false".to_owned(),
+            "type = \"file\"\nfile = \"../a.bin\"".to_owned(),
+            format!(
+                "type = \"form\"\nfields = [{}, {}]",
+                part("a", "value = \"1\", description = \"What\""),
+                part("b", "enabled = false")
+            ),
+            format!(
+                "type = \"multipart\"\nparts = [{}, {}]",
+                part("a", "value = \"1\", content_type = \"text/csv\""),
+                part("b", "file = \"a.png\", enabled = false")
+            ),
+        ];
+        std::fs::create_dir_all(person.dir.path().join("apis/c")).unwrap();
+        for body in bodies {
+            let text = format!(
+                "schema_version = 1\nname = \"r\"\nmethod = \"POST\"\nurl = \"http://a\"\n[body]\n{body}\n"
+            );
+            std::fs::write(person.dir.path().join("apis/c/d.toml"), text).unwrap();
+            let was = person.files.read_request("c/d");
+            let was = was.unwrap_or_else(|e| panic!("{body}: {e}")).unwrap();
+            let now = Edited::from(EditedItem::from(Edited::of(&was))).over(Some(&was));
+            assert!(now == was, "{body}");
+            let new = Edited::from(EditedItem::from(Edited::of(&was))).over(None);
+            assert!(new.body == was.body, "{body}");
+        }
     }
 
     #[test]

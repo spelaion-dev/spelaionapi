@@ -2,7 +2,16 @@
 // since it is what the person types; a response's body never does (AGENTS.md).
 
 import { type Address, addressOf, partsOf, pathNames, type Row } from "./address.ts";
-import type { ChangedItem_Serialize as ChangedItem, DraftItem, EditedItem_Serialize as EditedItem, OpenedItem_Serialize as OpenedItem, RowItem_Serialize as RowItem, ShownItem, TextKindItem, TreeItemItem } from "./bindings";
+import type {
+  ChangedItem_Serialize as ChangedItem,
+  DraftItem,
+  EditedItem_Serialize as EditedItem,
+  OpenedItem_Serialize as OpenedItem,
+  RowItem_Serialize as RowItem,
+  ShownItem,
+  TextKindItem,
+  TreeItemItem,
+} from "./bindings";
 import { idAfter } from "./tree.ts";
 
 /** What is written in a request's tab, as typed. */
@@ -12,18 +21,39 @@ export type Written = Address & {
   readonly body: DraftBody;
 };
 
-/** A body as text; none goes when it is `"none"`, which keeps what was written, or empty. One
- *  that is `"asItWas"` is the file's, of a type that a tab cannot edit yet. */
+/** What is written for each kind of body: changing the kind loses nothing of the others. */
 export type DraftBody = {
   readonly kind: BodyKind;
+  /** Of a JSON, an XML or a text, when it is not `fromFile`. */
   readonly text: string;
   /** Its file can say that a `{{` in it is no variable. */
   readonly variables: boolean;
+  /** Whether a JSON, an XML or a text is what `file` has. */
+  readonly fromFile: boolean;
+  /** The body's file, named from the request's folder or by its whole path. */
+  readonly file: string;
+  /** Of a form. */
+  readonly fields: readonly Row[];
+  readonly parts: readonly PartRow[];
 };
-export type BodyKind = TextKindItem | "none" | "asItWas";
+export type BodyKind = TextKindItem | "form" | "multipart" | "file" | "none";
+
+/** A part of a body in parts. */
+export type PartRow = Row & {
+  /** Whether it is `file`, and not its value. */
+  readonly isFile: boolean;
+  readonly file: string;
+  /** What it says it is; empty for what it usually is. */
+  readonly contentType: string;
+};
 
 /** The kinds of body the page offers, in order. */
-export const BODY_KINDS = ["json", "xml", "text", "none"] as const satisfies readonly BodyKind[];
+export const BODY_KINDS = ["json", "xml", "text", "form", "multipart", "file", "none"] as const satisfies readonly BodyKind[];
+
+/** Whether a body of this kind is a text, which can be in a file. */
+export function isText(kind: BodyKind): kind is TextKindItem {
+  return kind === "json" || kind === "xml" || kind === "text";
+}
 
 /** Where a tab's request is. */
 export type Place =
@@ -53,7 +83,8 @@ export type Tabs = {
 
 export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
-const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], body: { kind: "json", text: "", variables: true }, nextRow: 1 };
+const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], body: NO_BODY, nextRow: 1 };
 
 /** A new draft, in front, at the end of the strip; for the folder `folder`, or for none. */
 export function opened(tabs: Tabs, folder: string | null = null): Tabs {
@@ -71,16 +102,30 @@ export function tabOf(tabs: Tabs, request: string): Draft | undefined {
 
 function writtenIn({ method, url, query, path, headers, body }: EditedItem): Written {
   const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
-  const { nextRow } = address;
-  const text = { text: "", variables: true };
-  return {
-    ...address,
-    method,
-    headers: headers.map(({ name, value, enabled, description }, at) => ({ id: nextRow + at, name, value: value ?? "", enabled, description })),
-    body:
-      body.type === "text" ? { kind: body.kind, text: body.text, variables: body.variables } : body.type === "asItWas" ? { kind: "asItWas", ...text } : { kind: "json", ...text },
-    nextRow: nextRow + headers.length,
-  };
+  let { nextRow } = address;
+  const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
+  return { ...address, method, headers: headers.map(row), body: writtenBody(body, row), nextRow };
+}
+
+function writtenBody(body: EditedItem["body"], row: (item: RowItem) => Row): DraftBody {
+  switch (body.type) {
+    case "none":
+      return { ...NO_BODY, kind: "none" };
+    case "text":
+      return { ...NO_BODY, kind: body.kind, text: body.text, variables: body.variables };
+    case "textFile":
+      return { ...NO_BODY, kind: body.kind, fromFile: true, file: body.file };
+    case "form":
+      return { ...NO_BODY, kind: "form", fields: body.fields.map(row) };
+    case "multipart":
+      return { ...NO_BODY, kind: "multipart", parts: body.parts.map((part) => ({ ...row(part), isFile: part.file !== null, file: part.file ?? "", contentType: part.contentType ?? "" })) };
+    case "file":
+      return { ...NO_BODY, kind: "file", file: body.file };
+    default: {
+      const unknown: never = body;
+      return unknown;
+    }
+  }
 }
 
 /** With the tab of a saved request in front, as its file has it. One that is open already takes
@@ -145,14 +190,42 @@ export function edited(tabs: Tabs, id: number, write: (now: Written) => Partial<
   return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, ...write(tab) } : tab)) };
 }
 
-/** With a header changed; `id` can be `nextRow`, for a new one at the end. */
+const BLANK_ROW: Omit<Row, "id"> = { name: "", value: "", enabled: true, description: null };
+export const BLANK_PART: Omit<PartRow, "id"> = { ...BLANK_ROW, isFile: false, file: "", contentType: "" };
+
+/** With a row changed; one that is not there is a new one at the end. */
+function withRow<T extends Row>(rows: readonly T[], blank: Omit<T, "id">, id: number, change: Partial<Omit<T, "id">>): readonly T[] {
+  if (rows.some((row) => row.id === id)) return rows.map((row) => (row.id === id ? { ...row, ...change } : row));
+  return [...rows, { ...blank, id, ...change } as T];
+}
+
+const without = <T extends Row>(rows: readonly T[], id: number) => rows.filter((row) => row.id !== id);
+const rowAfter = (now: Written, id: number) => Math.max(now.nextRow, id + 1);
+
+/** With a header changed; `id` can be `nextRow`, for a new one at the end. As the ones below. */
 export function withHeader(now: Written, id: number, change: Partial<Omit<Row, "id">>): Partial<Written> {
-  if (now.headers.some((row) => row.id === id)) return { headers: now.headers.map((row) => (row.id === id ? { ...row, ...change } : row)) };
-  return { headers: [...now.headers, { id, name: "", value: "", enabled: true, description: null, ...change }], nextRow: id + 1 };
+  return { headers: withRow(now.headers, BLANK_ROW, id, change), nextRow: rowAfter(now, id) };
 }
 
 export function withoutHeader(now: Written, id: number): Partial<Written> {
-  return { headers: now.headers.filter((row) => row.id !== id) };
+  return { headers: without(now.headers, id) };
+}
+
+/** With a field of the form changed. */
+export function withField(now: Written, id: number, change: Partial<Omit<Row, "id">>): Partial<Written> {
+  return { body: { ...now.body, fields: withRow(now.body.fields, BLANK_ROW, id, change) }, nextRow: rowAfter(now, id) };
+}
+
+export function withoutField(now: Written, id: number): Partial<Written> {
+  return { body: { ...now.body, fields: without(now.body.fields, id) } };
+}
+
+export function withPart(now: Written, id: number, change: Partial<Omit<PartRow, "id">>): Partial<Written> {
+  return { body: { ...now.body, parts: withRow(now.body.parts, BLANK_PART, id, change) }, nextRow: rowAfter(now, id) };
+}
+
+export function withoutPart(now: Written, id: number): Partial<Written> {
+  return { body: { ...now.body, parts: without(now.body.parts, id) } };
 }
 
 /** Whether a row has something written. */
@@ -160,9 +233,30 @@ export function isWritten(row: Row): boolean {
   return row.name !== "" || row.value !== "";
 }
 
+function isWrittenPart(part: PartRow): boolean {
+  return part.name !== "" || part.isFile || part.value !== "" || part.contentType !== "";
+}
+
 /** Whether a body goes with the request. */
-export function hasBody({ kind, text }: DraftBody): boolean {
-  return kind === "asItWas" || (kind !== "none" && text !== "");
+export function hasBody({ kind, text, fromFile, file, fields, parts }: DraftBody): boolean {
+  switch (kind) {
+    case "none":
+      return false;
+    case "json":
+    case "xml":
+    case "text":
+      return fromFile ? file !== "" : text !== "";
+    case "form":
+      return fields.some((row) => row.enabled && isWritten(row));
+    case "multipart":
+      return parts.some((part) => part.enabled && isWrittenPart(part));
+    case "file":
+      return file !== "";
+    default: {
+      const unknown: never = kind;
+      return unknown;
+    }
+  }
 }
 
 /** The values of the names in the address: those of names that are not there any more stay in
@@ -171,15 +265,28 @@ function pathItem({ address, path }: Written): Record<string, string> {
   return Object.fromEntries(pathNames(address).map((name) => [name, path[name] ?? ""]));
 }
 
-function bodyItem({ kind, text, variables }: DraftBody): EditedItem["body"] {
+const rowItem = ({ name, value, enabled, description }: Row): RowItem => ({ name, value, enabled, description });
+const partItem = (part: PartRow) => ({
+  ...rowItem(part),
+  value: part.isFile ? null : part.value,
+  file: part.isFile ? part.file : null,
+  contentType: part.contentType === "" ? null : part.contentType,
+});
+
+function bodyItem({ kind, text, variables, fromFile, file, fields, parts }: DraftBody): EditedItem["body"] {
   switch (kind) {
     case "none":
-    case "asItWas":
-      return { type: kind };
+      return { type: "none" };
     case "json":
     case "xml":
     case "text":
-      return { type: "text", kind, text, variables };
+      return fromFile ? { type: "textFile", kind, file } : { type: "text", kind, text, variables };
+    case "form":
+      return { type: "form", fields: fields.filter(isWritten).map(rowItem) };
+    case "multipart":
+      return { type: "multipart", parts: parts.filter(isWrittenPart).map(partItem) };
+    case "file":
+      return { type: "file", file };
     default: {
       const unknown: never = kind;
       return unknown;
@@ -212,7 +319,7 @@ export function editedItem(written: Written): EditedItem {
     method: written.method,
     ...partsOf(written),
     path: pathItem(written),
-    headers: written.headers.filter(isWritten).map(({ name, value, enabled, description }) => ({ name, value, enabled, description })),
+    headers: written.headers.filter(isWritten).map(rowItem),
     body: bodyItem(written.body),
   };
 }
@@ -222,17 +329,41 @@ function sameRows(some: readonly RowItem[], others: readonly RowItem[]): boolean
   return some.length === others.length && some.every((row, at) => same(row, others[at]));
 }
 
+function isNoBody(body: EditedItem["body"]): boolean {
+  switch (body.type) {
+    case "none":
+      return true;
+    case "text":
+      return body.text === "";
+    case "textFile":
+    case "file":
+      return body.file === "";
+    case "form":
+      return body.fields.length === 0;
+    case "multipart":
+      return body.parts.length === 0;
+    default: {
+      const unknown: never = body;
+      return unknown;
+    }
+  }
+}
+
 /** A body with nothing written is none. */
 function sameBody(one: EditedItem["body"], other: EditedItem["body"]): boolean {
-  const none = (body: EditedItem["body"]) => body.type === "none" || (body.type === "text" && body.text === "");
-  if (none(one) || none(other)) return none(one) && none(other);
-  if (one.type !== "text" || other.type !== "text") return one.type === other.type;
-  return one.kind === other.kind && one.variables === other.variables && one.text === other.text;
+  if (isNoBody(one) || isNoBody(other)) return isNoBody(one) && isNoBody(other);
+  // A text can be long: it is not written again to be compared.
+  if (one.type === "text" && other.type === "text") return one.kind === other.kind && one.variables === other.variables && one.text === other.text;
+  // Both were made by `bodyItem`, with their fields in the same order.
+  return one.type === other.type && JSON.stringify(one) === JSON.stringify(other);
 }
 
 /** Whether a tab has something that no file has. */
 export function isChanged(tab: Draft): boolean {
-  if (tab.place.kind === "new") return tab.address !== "" || tab.body.text !== "" || [...tab.query, ...tab.headers].some(isWritten);
+  if (tab.place.kind === "new") {
+    const { text, file, fields, parts } = tab.body;
+    return tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
+  }
   const { was } = tab.place;
   const now = editedItem(tab);
   const names = Object.keys(now.path);

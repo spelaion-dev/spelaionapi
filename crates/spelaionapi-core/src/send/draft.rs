@@ -5,9 +5,10 @@ use std::fmt;
 use std::time::Duration;
 
 use super::Limits;
+use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
-    Auth, Inherited, Options, PathProblem, Row, Unreplaced, fill_path, unreplaced,
+    Auth, Body, BodyFileProblem, Inherited, Options, PathProblem, Row, Together, fill_path,
 };
 
 /// What a tab has. It may hold a secret that the person typed: `Debug` shows only its method.
@@ -21,37 +22,11 @@ pub struct Draft {
     pub path: BTreeMap<String, String>,
     /// In order. A row that is turned off is not sent, and neither is one with nothing written.
     pub headers: Vec<Row>,
-    pub body: Option<DraftBody>,
+    /// One with nothing written is none. Its files are named from the folder it is in.
+    pub body: Option<Body>,
     /// As its file says; `None`, its folder's.
     pub auth: Option<Auth>,
     pub options: Options,
-}
-
-#[derive(Clone, PartialEq, Eq)]
-pub struct DraftBody {
-    pub kind: TextKind,
-    /// Empty: there is no body.
-    pub text: String,
-    /// `false`: a `{{` in `text` is sent as it is.
-    pub variables: bool,
-}
-
-/// What a body written in a tab is. It gives the `Content-Type`, unless a header does.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum TextKind {
-    Json,
-    Xml,
-    Text,
-}
-
-impl TextKind {
-    fn content_type(self) -> &'static str {
-        match self {
-            Self::Json => "application/json",
-            Self::Xml => "application/xml",
-            Self::Text => "text/plain; charset=utf-8",
-        }
-    }
 }
 
 impl fmt::Debug for Draft {
@@ -80,6 +55,16 @@ pub enum DraftProblem {
     TwoCredentials,
     #[error("this version cannot send with that authentication")]
     AuthNotYet,
+    #[error("the file {file} is not sent: {problem}")]
+    BodyFile {
+        /// As the request names it.
+        file: String,
+        problem: BodyFileProblem,
+    },
+    #[error(
+        "with a body in parts, `Content-Type` is written with them: it says what separates them"
+    )]
+    TypeOfParts,
 }
 
 /// What the values of `auth` say, in the order they are looked at.
@@ -93,17 +78,18 @@ fn texts_of(auth: &Auth) -> Vec<&String> {
 }
 
 impl Draft {
-    /// In no folder.
+    /// In no folder. Opens the files of its body, which can take a while.
     pub fn outgoing(&self) -> Result<Outgoing, DraftProblem> {
         self.read(None).map(|(outgoing, _)| outgoing)
     }
 
-    /// With what its folders give, and how long it may take.
+    /// With what its folders give, and how long it may take. Opens the files of its body too.
     pub fn outgoing_in(&self, given: Inherited) -> Result<(Outgoing, Limits), DraftProblem> {
         self.read(Some(given))
     }
 
-    fn read(&self, given: Option<Inherited>) -> Result<(Outgoing, Limits), DraftProblem> {
+    /// What goes together: nothing is replaced nor opened yet.
+    pub(crate) fn whole(&self, given: Option<Inherited>) -> Result<Whole, DraftProblem> {
         let own: Vec<Row> = self
             .headers
             .iter()
@@ -117,12 +103,6 @@ impl Draft {
         let given = given
             .unwrap_or_default()
             .with(&own, self.auth.as_ref(), &self.options);
-        let headers: Vec<(String, String)> = given
-            .headers
-            .into_iter()
-            .map(|row| (row.name, row.value.unwrap_or_default()))
-            .collect();
-        let body = self.body.as_ref().filter(|body| !body.text.is_empty());
         let written = self.address.trim();
         let address = match &given.base_url {
             Some(base) if written.starts_with('/') => {
@@ -131,27 +111,28 @@ impl Draft {
             None if written.starts_with('/') && in_a_folder => return Err(DraftProblem::NoBaseUrl),
             Some(_) | None => written.to_owned(),
         };
-        let named = |name: &str| {
-            let is_it = |(header, _): &(String, String)| header.eq_ignore_ascii_case(name);
-            headers.iter().any(is_it)
-        };
-        if given.auth != Auth::None && named("authorization") {
+        let is_authorization = |row: &Row| row.name.eq_ignore_ascii_case("authorization");
+        if given.auth != Auth::None && given.headers.iter().any(is_authorization) {
             return Err(DraftProblem::TwoCredentials);
         }
+        Ok(Whole { address, given })
+    }
+
+    fn read(&self, given: Option<Inherited>) -> Result<(Outgoing, Limits), DraftProblem> {
+        let Whole { address, given } = self.whole(given)?;
+        let headers: Vec<(String, String)> = given
+            .headers
+            .into_iter()
+            .map(|row| (row.name, row.value.unwrap_or_default()))
+            .collect();
 
         let texts = [&address]
             .into_iter()
             .chain(self.path.values())
             .chain(headers.iter().map(|(_, value)| value))
             .chain(texts_of(&given.auth))
-            .chain(body.filter(|body| body.variables).map(|body| &body.text));
-        for text in texts {
-            match unreplaced(text) {
-                None => {}
-                Some(Unreplaced::Variable(name)) => return Err(DraftProblem::Variable { name }),
-                Some(Unreplaced::Mistyped) => return Err(DraftProblem::Mistyped),
-            }
-        }
+            .chain(self.body.iter().flat_map(content::values_of));
+        content::check_variables(texts)?;
 
         // What it holds is a variable, which has no value here.
         if given.auth != Auth::None {
@@ -162,13 +143,32 @@ impl Draft {
         let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
         let address = fill_path(path, &self.path)? + &as_it_reads(query);
 
-        let own_type = body
-            .filter(|_| !named("content-type"))
-            .map(|body| ("Content-Type".to_owned(), body.kind.content_type().into()));
-        let headers: Vec<_> = own_type.into_iter().chain(headers).collect();
-        // With LF line ends, whatever the editor or the clipboard have (ADR-002).
-        let body = body.map_or_else(String::new, |body| body.text.replace("\r\n", "\n"));
-        let outgoing = Outgoing::new(&self.method, &address, &headers, body)?;
+        let is_type = |name: &str| name.eq_ignore_ascii_case("content-type");
+        let given_type = headers.iter().find(|(name, _)| is_type(name));
+        let written = match &self.body {
+            None => Written::default(),
+            Some(body) => {
+                let given_type = given_type.map(|(_, value)| value.as_str());
+                content::write(body, given.beside.as_ref(), given_type)?
+            }
+        };
+        // A header says what the body is, unless it is in parts: then it lacks what separates
+        // them.
+        let in_parts = matches!(self.body, Some(Body::Multipart { .. }));
+        let own_type = written
+            .content_type
+            .filter(|_| in_parts || given_type.is_none())
+            .map(|own| ("Content-Type".to_owned(), own));
+        let instead = own_type.is_some();
+        let headers: Vec<_> = own_type
+            .into_iter()
+            .chain(
+                headers
+                    .into_iter()
+                    .filter(|(name, _)| !(instead && is_type(name))),
+            )
+            .collect();
+        let outgoing = Outgoing::new(&self.method, &address, &headers, written.payload)?;
         let seconds = |given: Option<u32>| given.map(|n| Duration::from_secs(n.into()));
         let usual = Limits::default();
         let limits = Limits {
@@ -179,9 +179,16 @@ impl Draft {
     }
 }
 
+/// A tab with what its folders give.
+pub(crate) struct Whole {
+    /// After the `base_url`, if it goes there.
+    pub address: String,
+    pub given: Together,
+}
+
 /// `query` with what would not arrive as it reads encoded: a `%` that encodes nothing, which a
 /// server may refuse, and the characters that whoever reads an address takes out of it.
-fn as_it_reads(query: &str) -> String {
+pub(crate) fn as_it_reads(query: &str) -> String {
     let encodes = |after: &str| {
         let digits = after.as_bytes().get(..2);
         digits.is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit))
@@ -204,7 +211,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::CollectionsFolder;
+    use crate::collections::{CollectionsFolder, Content, Part};
 
     fn draft(address: &str) -> Draft {
         Draft {
@@ -214,14 +221,13 @@ mod tests {
         }
     }
 
-    fn with_body(kind: TextKind, text: &str) -> Draft {
-        let text = text.to_owned();
+    fn with_body(kind: fn(Content) -> Body, text: &str) -> Draft {
+        let content = Content::Text {
+            text: text.to_owned(),
+            variables: true,
+        };
         Draft {
-            body: Some(DraftBody {
-                kind,
-                text,
-                variables: true,
-            }),
+            body: Some(kind(content)),
             ..draft("http://a")
         }
     }
@@ -240,18 +246,18 @@ mod tests {
     #[test]
     fn a_body_says_what_it_is_unless_a_header_does() {
         for (kind, said) in [
-            (TextKind::Json, "application/json"),
-            (TextKind::Xml, "application/xml"),
-            (TextKind::Text, "text/plain; charset=utf-8"),
+            (Body::Json as fn(Content) -> Body, "application/json"),
+            (Body::Xml, "application/xml"),
+            (Body::Text, "text/plain; charset=utf-8"),
         ] {
             let sent = with_body(kind, "a\r\nb").outgoing().unwrap();
             assert_eq!(sent.headers["content-type"], said);
-            assert_eq!(sent.body, "a\nb");
+            assert_eq!(sent.body.read(), b"a\nb");
             // Nothing written is no body, of any type.
             let sent = with_body(kind, "").outgoing().unwrap();
             assert!(!sent.headers.contains_key("content-type"));
         }
-        let mut own = with_body(TextKind::Json, "{}");
+        let mut own = with_body(Body::Json, "{}");
         own.headers = vec![Row::new("content-TYPE", "application/vnd.a+json")];
         let sent = own.outgoing().unwrap();
         let types = sent.headers.get_all("content-type");
@@ -300,7 +306,7 @@ mod tests {
         ] {
             assert_eq!(refused(&draft(address)), expected);
         }
-        let body = with_body(TextKind::Text, "{\"token\": \"{{token}}\"}");
+        let body = with_body(Body::Text, "{\"token\": \"{{token}}\"}");
         assert_eq!(refused(&body), variable("token"));
         let mut header = draft("https://a");
         header.headers = vec![Row::new("Authorization", "Bearer {{token}}")];
@@ -385,12 +391,106 @@ mod tests {
 
     #[test]
     fn a_body_can_say_that_it_has_no_variables() {
-        let mut draft = with_body(TextKind::Text, "{{ this }}");
+        let mut draft = with_body(Body::Text, "{{ this }}");
         assert_eq!(refused(&draft), DraftProblem::Mistyped);
-        if let Some(body) = &mut draft.body {
-            body.variables = false;
+        if let Some(Body::Text(Content::Text { variables, .. })) = &mut draft.body {
+            *variables = false;
         }
-        assert_eq!(draft.outgoing().unwrap().body, "{{ this }}");
+        assert_eq!(draft.outgoing().unwrap().body.read(), b"{{ this }}");
+    }
+
+    #[test]
+    fn a_file_that_is_not_there_is_named_before_anything_is_sent() {
+        let dir = tempfile::tempdir().unwrap();
+        let there = dir.path().join("there.bin").display().to_string();
+        let gone = dir.path().join("gone.bin").display().to_string();
+        std::fs::write(&there, [0, 1, 2]).unwrap();
+        let part = |file: &str| Part {
+            name: "f".into(),
+            value: None,
+            file: Some(file.into()),
+            content_type: None,
+            enabled: true,
+            description: None,
+        };
+        let of = |file: &str| {
+            let file = || file.to_owned();
+            [
+                Body::File { file: file() },
+                Body::Json(Content::File { file: file() }),
+                Body::Multipart {
+                    parts: vec![part(&there), part(&file())],
+                },
+            ]
+            .map(|body| Draft {
+                body: Some(body),
+                ..draft("http://a")
+            })
+        };
+        for (sent, said) in of(&there).iter().zip([None, Some("application/json")]) {
+            let sent = sent.outgoing().unwrap();
+            assert_eq!(sent.body.read(), [0, 1, 2]);
+            let says = sent
+                .headers
+                .get("content-type")
+                .map(|v| v.to_str().unwrap());
+            assert_eq!(says, said);
+        }
+        for (name, problem) in [
+            (gone.as_str(), BodyFileProblem::NotThere),
+            ("there.bin", BodyFileProblem::NotWhole),
+            ("", BodyFileProblem::NoName),
+        ] {
+            for draft in of(name) {
+                let file = name.to_owned();
+                let problem = problem.clone();
+                assert_eq!(refused(&draft), DraftProblem::BodyFile { file, problem });
+            }
+        }
+        // What is looked at first is what says nothing of the disk.
+        let mut elsewhere = of(&gone);
+        elsewhere[0].address = "http://{{host}}".into();
+        let name = "host".to_owned();
+        assert_eq!(refused(&elsewhere[0]), DraftProblem::Variable { name });
+        for draft in of("{{file}}") {
+            let name = "file".to_owned();
+            assert_eq!(refused(&draft), DraftProblem::Variable { name });
+        }
+    }
+
+    #[test]
+    fn a_body_in_parts_says_what_separates_them_once() {
+        let part = Part {
+            name: "a".into(),
+            value: Some("1".into()),
+            file: None,
+            content_type: None,
+            enabled: true,
+            description: None,
+        };
+        let mut draft = draft("http://a");
+        draft.body = Some(Body::Multipart { parts: vec![part] });
+        for headers in [
+            vec![],
+            vec![Row::new("content-type", "multipart/form-data")],
+        ] {
+            draft.headers = headers;
+            let sent = draft.outgoing().unwrap();
+            let types: Vec<_> = sent.headers.get_all("content-type").iter().collect();
+            assert_eq!(types.len(), 1);
+            let boundary = types[0]
+                .to_str()
+                .unwrap()
+                .split_once("; boundary=")
+                .unwrap();
+            let body = String::from_utf8(sent.body.read()).unwrap();
+            assert!(body.starts_with(&format!("--{}\r\n", boundary.1)), "{body}");
+        }
+        draft.headers = vec![Row::new("Content-Type", "application/json")];
+        assert_eq!(refused(&draft), DraftProblem::TypeOfParts);
+        draft.body = Some(Body::Multipart { parts: vec![] });
+        let sent = draft.outgoing().unwrap();
+        assert_eq!(sent.headers["content-type"], "application/json");
     }
 
     #[test]

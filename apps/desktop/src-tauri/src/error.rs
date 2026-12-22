@@ -40,6 +40,9 @@ pub enum CommandError {
     /// It was not saved: what the system said. The file is as it was.
     #[error("not saved: {detail}")]
     NotSaved { detail: String },
+    /// The system gave no file of its own, but something else: what was said of it.
+    #[error("no file was chosen: {detail}")]
+    NotChosen { detail: String },
     /// A request that cannot be sent as it is written. Nothing was sent.
     #[error("the request cannot be sent as it is written")]
     NotSent { problem: DraftProblemItem },

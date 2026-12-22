@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use spelaion_files::atomic::NewFileMode;
 use spelaion_files::{FileOf, is_hidden_char};
 
-use super::guard::{is_link, link_to_all};
+use super::guard::{Beside, is_link, link_to_all};
 use super::inherit::{Inherited, ResolveError};
 use super::model::{Body, Content, FolderDefaults, Request};
 use super::reading::{
@@ -203,9 +203,23 @@ impl CollectionsFolder {
             .map_err(SaveError::DoesNotLoad)
     }
 
+    fn beside(&self, folder: &str) -> Beside {
+        Beside {
+            apis: self.apis.clone(),
+            folder: folder.to_owned(),
+            of: self.of,
+        }
+    }
+
+    /// How a request in the folder `id` names the body file that is in `path`: from that folder
+    /// when it is in its collection, and by its whole path when it is not.
+    pub fn name_of_body_file(&self, id: &str, path: &Path) -> String {
+        self.beside(id).name(path)
+    }
+
     /// What the folders give to whatever is in the folder `id`, as their files are now.
     pub fn given_in(&self, id: &str) -> Result<Inherited, ResolveError> {
-        let mut given = Inherited::default();
+        let mut given = Inherited::in_folder(self.beside(id));
         let ends = id.match_indices('/').map(|(at, _)| at);
         for end in ends.chain([id.len()]) {
             let folder = self

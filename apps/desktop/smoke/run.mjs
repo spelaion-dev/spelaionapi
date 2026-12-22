@@ -12,7 +12,7 @@
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -115,6 +115,24 @@ async function waitForFile(file, holds) {
 }
 
 const attribute = (selector, name) => `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(name)})`;
+
+/** Chooses `value` in a select of the request in front. */
+async function chooseIn(selector, value) {
+  await driver.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(await page.inFront(selector))});
+    Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, ${JSON.stringify(value)});
+    e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+}
+
+/** A field of the request in front, by the name of its row. */
+const rowField = (text, row) => `[aria-label=${JSON.stringify(text.replace("{{row}}", row))}]`;
+
+/** Closes the tab in front, losing what is written in it. */
+async function loseTab() {
+  await page.press("W", { ctrl: true });
+  await page.waitForDialog(texts.en.discard.title);
+  await page.clickButton(texts.en.discard.confirm);
+  await page.waitForNoDialog();
+}
 
 let { driver, page } = await start();
 
@@ -336,6 +354,68 @@ const steps = [
       rmSync(join(apis, "big"), { recursive: true });
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one"]);
+    },
+  ],
+  [
+    "a body can be a form, parts or a file, and one that is missing is named before anything is sent",
+    async () => {
+      const { request, rows, draft } = texts.en;
+      writeFileSync(join(apis, "shop/orders/photo.png"), "not really a picture");
+      await driver.evaluate(`[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click()`);
+      await page.waitForTabs(["First one*"]);
+      await page.press("Enter");
+      await page.waitFor("the focus in the request", `document.activeElement?.matches('.request-address')`);
+      await chooseIn(".request-method", "POST");
+      await page.choose(request.sections, "body");
+      await chooseIn(".request-kind", "form");
+      await page.replace(rowField(rows.field.nameOf, 1), "a b");
+      await page.replace(rowField(rows.field.valueOf, 1), "1&2");
+      await page.accessible("the body as a form");
+      await page.shot("24-form-light");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      expect((await echoed()).body === "a+b=1%262", "the form did not arrive as it was written");
+      await chooseIn(".request-kind", "multipart");
+      await page.replace(rowField(rows.part.nameOf, 1), "title");
+      await page.replace(rowField(rows.part.valueOf, 1), "Me");
+      await page.replace(rowField(rows.part.nameOf, 2), "photo");
+      await chooseIn(rowField(rows.part.kindOf, 2), "file");
+      await page.replace(rowField(rows.part.fileOf, 2), "gone.png");
+      await page.sendByCommand();
+      await page.waitFor("the missing file named", `document.querySelector('.tab-panel:not([hidden]) .request-refused')?.textContent === ${JSON.stringify(draft.bodyFile.notThere.replace("{{file}}", "gone.png"))}`);
+      await page.accessible("a body in parts, with a file that is not there");
+      await page.shot("25-parts-light");
+      const before = server.asked("/base/echo");
+      await page.replace(rowField(rows.part.fileOf, 2), "photo.png");
+      await page.sendByCommand();
+      await page.waitFor("the file sent", `!document.querySelector('.tab-panel:not([hidden]) .request-refused')`);
+      await page.waitForAnswer("200 OK");
+      const { body } = await echoed();
+      expect(server.asked("/base/echo") === before + 1, "a request with a missing file was sent");
+      expect(body.includes('name="title"\r\n\r\nMe\r\n') && body.includes('name="photo"; filename="photo.png"') && body.includes("not really a picture"), `the parts did not arrive as they were written:\n${body}`);
+      await page.press("S", { ctrl: true });
+      expect((await waitForFile("shop/orders/first-one.toml", 'type = "multipart"')).includes('file = "photo.png"'), "the parts are not in the file");
+      // Bigger than anything that is kept in memory: the file is sent as it is read.
+      const big = join(top, "big.bin");
+      writeFileSync(big, "");
+      truncateSync(big, 1024 ** 3);
+      await chooseIn(".request-kind", "file");
+      await page.replace(".file-field-name", big);
+      await page.accessible("the body in a file");
+      await page.shot("26-file-light");
+      await page.replace(".request-address", `${server.address}/count`);
+      const memory = driver.mostMemory?.();
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      expect((await page.shownBody()) === `${1024 ** 3} bytes`, "the big file did not arrive whole");
+      if (memory === undefined) log("NOT TESTED here: how much memory the app needed for it");
+      else {
+        const more = (driver.mostMemory() - memory) / 1024 ** 2;
+        log(`1 GB was sent with ${more.toFixed(0)} MB more of memory`);
+        expect(more < 64, `sending 1 GB took ${more.toFixed(0)} MB more of memory`);
+      }
+      rmSync(big);
+      await loseTab();
     },
   ],
   [

@@ -1181,6 +1181,38 @@ button {
 .request-kind {
   width: auto;
 }
+.request-body-kind {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+.request-body-kind > .segment-control {
+  align-self: center;
+}
+/* The one file of a body, and how it is named. */
+.request-file {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  padding: var(--space-lg);
+}
+.file-field {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
+.file-field-name {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-code);
+}
+.file-field > .button {
+  flex: none;
+}
+.rows .file-field {
+  gap: 0;
+  padding-inline-end: var(--space-xs);
+}
 .request-section {
   flex: 1;
   min-height: 0;
@@ -1213,6 +1245,13 @@ button {
 }
 .rows .rows-name {
   width: 35%;
+}
+.rows .rows-name-part,
+.rows .rows-type {
+  width: 22%;
+}
+.rows .rows-kind {
+  width: 15%;
 }
 /* What comes first is in line with the bars above. */
 .rows :is(th, td):first-child:not(.rows-tool) {

@@ -114,13 +114,16 @@ a time.
 - **The path's values** are a table of their own, with a row for each `{name}` of the address.
 - **Rows** (`RowsTable`). The last one is always blank and becomes a row when something is written
   in it. There is no "Add" button.
-- **The body** says its type, which gives the `Content-Type` unless a header does. "None" keeps what
-  was written.
+- **The body** says its type, which gives the `Content-Type` unless a header does. Changing the type
+  keeps what was written for the others, and so does "None".
+- **A file of the body** (`FileField`) is written or chosen in the system's own dialog, which the app
+  opens. It is named from the request's folder when it is in the collection, and by its whole path
+  when it is not. One that is missing is named before anything is sent.
 - **Saving** (Ctrl+S) writes only what changed. The first time it asks for a name and a folder, and
   says that a password written in the tab is saved too.
 - **A file that changed outside** is shown at once by a tab with nothing of its own. One with
   changes says so over the request, and asks before it writes over the file.
-- **What the page cannot edit** in a file, such as a type of body, is said to be there and is kept.
+- **What the page cannot edit** in a file, such as its authentication, is kept.
 - **Sending** is asked for once: a key that is held down does not ask again. What is wrong is said
   under the address, and nothing is sent.
 

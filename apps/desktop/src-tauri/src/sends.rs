@@ -8,19 +8,18 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
-use spelaionapi_core::collections::{PathProblem, Request, Row};
+use spelaionapi_core::collections::{BodyFileProblem, PathProblem, Request, Row};
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Draft, DraftBody, DraftProblem, Limit, Limits,
-    OutgoingProblem, Phase, SendError, SendProblem, SendState, Sending, Terms, TextKind,
-    TlsProblem, Unreached,
+    Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, Limits, OutgoingProblem,
+    Phase, SendError, SendProblem, SendState, Sending, Terms, TlsProblem, Unreached,
 };
 use spelaionapi_desktop_macros::command;
 use tauri::State;
 use tauri::ipc::Channel;
 
-use crate::answers::{AnswerItem, TimingsItem};
+use crate::answers::{AnswerItem, TimingsItem, blocking};
 use crate::error::{CmdResult, CommandError};
-use crate::requests::{EditedBodyItem, Requests};
+use crate::requests::{BodyItem, Requests};
 
 /// The client, and the sends that a tab still has.
 #[derive(Default)]
@@ -67,7 +66,7 @@ pub struct DraftItem {
     /// The value of each `{name}` in the address's path.
     pub path: HashMap<String, String>,
     pub headers: Vec<HeaderRowItem>,
-    pub body: EditedBodyItem,
+    pub body: BodyItem,
     /// The folder it is in or will be in, whose values it takes.
     pub folder: Option<String>,
     /// The saved request it is, whose file has the rest: its authentication and its options.
@@ -91,47 +90,24 @@ pub enum TextKindItem {
     Text,
 }
 
-impl From<TextKindItem> for TextKind {
-    fn from(kind: TextKindItem) -> Self {
-        match kind {
-            TextKindItem::Json => Self::Json,
-            TextKindItem::Xml => Self::Xml,
-            TextKindItem::Text => Self::Text,
-        }
-    }
-}
-
 impl DraftItem {
     /// With what the file of `saved` says of what a tab does not show.
-    fn with(self, saved: Option<Request>) -> Result<Draft, DraftProblemItem> {
+    pub fn with(self, saved: Option<Request>) -> Draft {
         let headers = self.headers.into_iter().map(|row| Row {
             enabled: row.enabled,
             ..Row::new(row.name, row.value)
         });
-        let body = match self.body {
-            EditedBodyItem::None => None,
-            EditedBodyItem::Text {
-                kind,
-                text,
-                variables,
-            } => Some(DraftBody {
-                kind: kind.into(),
-                text,
-                variables,
-            }),
-            EditedBodyItem::AsItWas => return Err(DraftProblemItem::BodyNotYet),
-        };
         let (auth, options) =
             saved.map_or_else(Default::default, |saved| (saved.auth, saved.options));
-        Ok(Draft {
+        Draft {
             method: self.method,
             address: self.address,
             path: self.path.into_iter().collect(),
             headers: headers.collect(),
-            body,
+            body: self.body.into(),
             auth,
             options,
-        })
+        }
     }
 }
 
@@ -215,8 +191,37 @@ pub enum DraftProblemItem {
     NoBaseUrl,
     TwoCredentials,
     AuthNotYet,
-    /// A form or a file, which this version cannot send.
-    BodyNotYet,
+    /// A file of the body, as the request names it.
+    BodyFile {
+        file: String,
+        problem: BodyFileProblemItem,
+    },
+    TypeOfParts,
+}
+
+/// Why the file of a body is not sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum BodyFileProblemItem {
+    NoName,
+    NotThere,
+    NotAFile,
+    Outside,
+    NotWhole,
+    Unreadable { detail: String },
+}
+
+impl From<BodyFileProblem> for BodyFileProblemItem {
+    fn from(problem: BodyFileProblem) -> Self {
+        match problem {
+            BodyFileProblem::NoName => Self::NoName,
+            BodyFileProblem::NotThere => Self::NotThere,
+            BodyFileProblem::NotAFile => Self::NotAFile,
+            BodyFileProblem::Outside => Self::Outside,
+            BodyFileProblem::NotWhole => Self::NotWhole,
+            BodyFileProblem::Unreadable { detail } => Self::Unreadable { detail },
+        }
+    }
 }
 
 impl From<DraftProblem> for DraftProblemItem {
@@ -240,6 +245,11 @@ impl From<DraftProblem> for DraftProblemItem {
             DraftProblem::NoBaseUrl => Self::NoBaseUrl,
             DraftProblem::TwoCredentials => Self::TwoCredentials,
             DraftProblem::AuthNotYet => Self::AuthNotYet,
+            DraftProblem::BodyFile { file, problem } => Self::BodyFile {
+                file,
+                problem: problem.into(),
+            },
+            DraftProblem::TypeOfParts => Self::TypeOfParts,
         }
     }
 }
@@ -261,6 +271,14 @@ pub enum SendProblemItem {
     Tls {
         host: String,
         reason: TlsProblemItem,
+        detail: String,
+    },
+    /// A file of the body got shorter while it was sent.
+    FileCut {
+        file: String,
+    },
+    FileUnread {
+        file: String,
         detail: String,
     },
     Lost {
@@ -307,6 +325,13 @@ impl From<&SendProblem> for SendProblemItem {
             } => Self::Tls {
                 host,
                 reason: reason.into(),
+                detail,
+            },
+            SendProblem::FileCut { file } => Self::FileCut {
+                file: file.display().to_string(),
+            },
+            SendProblem::FileUnread { file, detail } => Self::FileUnread {
+                file: file.display().to_string(),
                 detail,
             },
             SendProblem::Lost { detail } => Self::Lost { detail },
@@ -402,22 +427,28 @@ pub async fn send_request(
     sends: State<'_, Sends>,
     requests: State<'_, Requests>,
 ) -> CmdResult<u32> {
-    let not_sent = |problem| CommandError::NotSent { problem };
     let place = draft
         .folder
         .clone()
         .map(|folder| (folder, draft.saved.clone()));
-    let (outgoing, limits) = match place {
-        Some((folder, id)) => {
-            let (saved, given) = Requests::to_send(&requests, folder, id).await?;
-            draft.with(saved).map_err(not_sent)?.outgoing_in(given)
+    let in_folder = match place {
+        Some((folder, id)) => Some(Requests::to_send(&requests, folder, id).await?),
+        None => None,
+    };
+    // The files of its body are opened.
+    let (outgoing, limits) = blocking(move || {
+        match in_folder {
+            Some((saved, given)) => draft.with(saved).outgoing_in(given),
+            None => draft
+                .with(None)
+                .outgoing()
+                .map(|sent| (sent, Limits::default())),
         }
-        None => {
-            let draft = draft.with(None).map_err(not_sent)?;
-            draft.outgoing().map(|sent| (sent, Limits::default()))
-        }
-    }
-    .map_err(|problem| not_sent(problem.into()))?;
+        .map_err(|problem| CommandError::NotSent {
+            problem: problem.into(),
+        })
+    })
+    .await?;
     let terms = Terms {
         limits,
         ..Terms::default()
