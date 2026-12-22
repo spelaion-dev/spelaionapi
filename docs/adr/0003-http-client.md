@@ -1,6 +1,6 @@
 # ADR-003: The HTTP client: `hyper` by connection, with `rustls`
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-22, by @frglez)
 - **Date:** 2026-12-22
 - **Work item:** API-2
 - **Builds on:** ADR-001 (`spelaion-transport` gives a byte stream to a target); ADR-002 (what a
