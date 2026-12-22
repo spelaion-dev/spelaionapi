@@ -3,8 +3,6 @@
 //!
 //! What goes where is in `docs/architecture.md`.
 
-mod atomic;
-mod merge;
 mod personal;
 mod problem;
 mod settings;
