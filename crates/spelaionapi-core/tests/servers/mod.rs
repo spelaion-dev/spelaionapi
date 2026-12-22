@@ -1,0 +1,329 @@
+//! The tests' own servers, in this process and on every system: one that does with each
+//! connection what the test says, byte by byte, and one with TLS that speaks HTTP/1.1 or HTTP/2.
+//! What only a separate machine shows is tested against `testing/docker` (`send_docker.rs`).
+#![allow(dead_code)] // Each test file uses a part of it.
+
+use std::convert::Infallible;
+use std::pin::Pin;
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::{Arc, Mutex};
+use std::task::{Context, Poll};
+use std::time::Duration;
+
+use bytes::Bytes;
+use hyper::body::{Body, Frame, Incoming};
+use hyper::service::service_fn;
+use hyper::{Request, Response};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
+use rustls::ServerConfig;
+use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use spelaionapi_core::send::{Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
+use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::mpsc;
+use tokio_rustls::TlsAcceptor;
+
+/// What has reached a server: the first line of each request, and how many connections.
+#[derive(Clone, Default)]
+pub struct Seen {
+    requests: Arc<Mutex<Vec<String>>>,
+    connections: Arc<AtomicUsize>,
+}
+
+impl Seen {
+    fn note(&self, request: &str) {
+        self.requests.lock().unwrap().push(request.to_owned());
+    }
+
+    /// How many requests have `what` in their first line.
+    pub fn times(&self, what: &str) -> usize {
+        let requests = self.requests.lock().unwrap();
+        requests.iter().filter(|line| line.contains(what)).count()
+    }
+
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+pub struct Server {
+    pub port: u16,
+    pub seen: Seen,
+}
+
+/// A connection that a test's server is attending.
+pub struct Talk {
+    pub stream: BufReader<TcpStream>,
+    /// 0 for the first connection.
+    pub number: usize,
+    seen: Seen,
+}
+
+impl Talk {
+    /// The lines of the next request up to the empty one, or `None` when the connection ends.
+    /// Its body is not read.
+    pub async fn head(&mut self) -> Option<Vec<String>> {
+        let mut lines: Vec<String> = Vec::new();
+        loop {
+            let mut line = String::new();
+            if self.stream.read_line(&mut line).await.ok()? == 0 {
+                return None;
+            }
+            let line = line.trim_end();
+            if line.is_empty() {
+                self.seen.note(&lines[0]);
+                return Some(lines);
+            }
+            lines.push(line.to_owned());
+        }
+    }
+
+    pub async fn body(&mut self, length: usize) -> Vec<u8> {
+        let mut body = vec![0; length];
+        self.stream.read_exact(&mut body).await.unwrap();
+        body
+    }
+
+    /// A client that has gone is not the server's problem.
+    pub async fn write(&mut self, bytes: impl AsRef<[u8]>) {
+        let _ = self.stream.get_mut().write_all(bytes.as_ref()).await;
+    }
+
+    pub async fn answer(&mut self, body: &str) {
+        let head = format!("HTTP/1.1 200 OK\r\nContent-Length: {}\r\n\r\n", body.len());
+        self.write(head + body).await;
+    }
+
+    /// Waits until the client ends the connection.
+    pub async fn left(&mut self) {
+        let mut rest = [0; 1024];
+        while matches!(self.stream.read(&mut rest).await, Ok(read) if read > 0) {}
+    }
+}
+
+/// A server in clear that gives each connection to `attend`.
+pub async fn server<F>(attend: impl Fn(Talk) -> F + Send + 'static) -> Server
+where
+    F: Future<Output = ()> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Seen::default();
+    let ours = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let number = ours.connections.fetch_add(1, Ordering::SeqCst);
+            tokio::spawn(attend(Talk {
+                stream: BufReader::new(stream),
+                number,
+                seen: ours.clone(),
+            }));
+        }
+    });
+    Server { port, seen }
+}
+
+/// A server that answers every request with its own first line.
+pub async fn parrot() -> Server {
+    server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            talk.answer(&head[0]).await;
+        }
+    })
+    .await
+}
+
+/// A port of this machine where nothing listens.
+pub async fn closed_port() -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    listener.local_addr().unwrap().port()
+}
+
+/// A body whose pieces come when the test sends them.
+pub struct Pieces(mpsc::Receiver<Bytes>);
+
+impl Pieces {
+    pub fn whole(body: impl Into<Bytes>) -> Self {
+        let (send, pieces) = mpsc::channel(1);
+        send.try_send(body.into()).unwrap();
+        Self(pieces)
+    }
+
+    pub fn channel() -> (mpsc::Sender<Bytes>, Self) {
+        let (send, pieces) = mpsc::channel(1);
+        (send, Self(pieces))
+    }
+}
+
+impl Body for Pieces {
+    type Data = Bytes;
+    type Error = Infallible;
+
+    fn poll_frame(
+        mut self: Pin<&mut Self>,
+        cx: &mut Context<'_>,
+    ) -> Poll<Option<Result<Frame<Bytes>, Infallible>>> {
+        self.0
+            .poll_recv(cx)
+            .map(|piece| piece.map(|piece| Ok(Frame::data(piece))))
+    }
+}
+
+/// An authority of the test's own, that no system trusts.
+pub struct Authority {
+    pub certificate: CertificateDer<'static>,
+    issuer: Issuer<'static, KeyPair>,
+}
+
+/// Days from today a certificate is valid: Apple's systems refuse one of more than 825.
+pub const VALID: (i64, i64) = (-2, 90);
+
+impl Authority {
+    pub fn new() -> Self {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params
+            .distinguished_name
+            .push(rcgen::DnType::CommonName, "A test's CA");
+        params.is_ca = IsCa::Ca(BasicConstraints::Unconstrained);
+        params.key_usages = vec![KeyUsagePurpose::KeyCertSign, KeyUsagePurpose::CrlSign];
+        dated(&mut params, VALID);
+        let certificate = params.self_signed(&key).unwrap().der().clone();
+        let issuer = Issuer::new(params, key);
+        Self {
+            certificate,
+            issuer,
+        }
+    }
+
+    fn server(&self, names: &[&str], valid: (i64, i64), alpn: &[&str]) -> Arc<ServerConfig> {
+        let key = KeyPair::generate().unwrap();
+        let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
+        let mut params = CertificateParams::new(names).unwrap();
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ServerAuth];
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        params.use_authority_key_identifier_extension = true;
+        dated(&mut params, valid);
+        let certificate = params.signed_by(&key, &self.issuer).unwrap();
+        let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let mut config = ServerConfig::builder_with_provider(provider)
+            .with_safe_default_protocol_versions()
+            .unwrap()
+            .with_no_client_auth()
+            .with_single_cert(
+                vec![certificate.der().clone()],
+                PrivateKeyDer::Pkcs8(key.serialize_der().into()),
+            )
+            .unwrap();
+        config.alpn_protocols = alpn.iter().map(|name| name.as_bytes().to_vec()).collect();
+        Arc::new(config)
+    }
+
+    /// The terms of a send that trusts it.
+    pub fn trusted(&self) -> Terms {
+        Terms {
+            tls: TlsSettings {
+                authorities: vec![self.certificate.clone()],
+            },
+            ..Terms::default()
+        }
+    }
+}
+
+fn dated(params: &mut CertificateParams, (from, to): (i64, i64)) {
+    let today = time::OffsetDateTime::now_utc();
+    params.not_before = today + time::Duration::days(from);
+    params.not_after = today + time::Duration::days(to);
+}
+
+/// What a server with TLS answers, or how it resets that request's stream.
+pub type Answered = Result<Response<Pieces>, h2::Error>;
+
+/// A server with TLS, with a certificate for `names`, that speaks the first of `alpn` that the
+/// client does too.
+pub async fn secure<F>(
+    authority: &Authority,
+    names: &[&str],
+    valid: (i64, i64),
+    alpn: &[&str],
+    attend: impl Fn(Request<Incoming>) -> F + Send + Sync + 'static,
+) -> Server
+where
+    F: Future<Output = Answered> + Send + 'static,
+{
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let acceptor = TlsAcceptor::from(authority.server(names, valid, alpn));
+    let seen = Seen::default();
+    let ours = seen.clone();
+    let attend = Arc::new(attend);
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            ours.connections.fetch_add(1, Ordering::SeqCst);
+            let (acceptor, attend, ours) = (acceptor.clone(), attend.clone(), ours.clone());
+            tokio::spawn(async move {
+                // A client that does not trust it goes away here.
+                let Ok(stream) = acceptor.accept(stream).await else {
+                    return;
+                };
+                let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+                let service = service_fn(move |request: Request<Incoming>| {
+                    ours.note(&format!(
+                        "{} {} {:?}",
+                        request.method(),
+                        request.uri(),
+                        request.version()
+                    ));
+                    attend(request)
+                });
+                let io = TokioIo::new(stream);
+                if http2 {
+                    let server = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+                    let _ = server.serve_connection(io, service).await;
+                } else {
+                    let server = hyper::server::conn::http1::Builder::new();
+                    let _ = server.serve_connection(io, service).await;
+                }
+            });
+        }
+    });
+    Server { port, seen }
+}
+
+pub fn get(address: impl AsRef<str>) -> Outgoing {
+    Outgoing::new("GET", address.as_ref(), &[], "").unwrap()
+}
+
+pub fn within(connect: u64, whole: Option<u64>) -> Terms {
+    Terms {
+        limits: Limits {
+            connect: Duration::from_millis(connect),
+            whole: whole.map(Duration::from_millis),
+        },
+        ..Terms::default()
+    }
+}
+
+/// The end of a send, which has to come: a test never waits for ever.
+pub async fn end(sending: &mut Sending) -> SendState {
+    tokio::time::timeout(Duration::from_secs(30), sending.ended())
+        .await
+        .expect("the send never ended")
+}
+
+/// Sends a GET and waits for its end.
+pub async fn fetch(client: &Client, address: impl AsRef<str>, terms: Terms) -> SendState {
+    end(&mut client.send(get(address), terms)).await
+}
+
+/// Waits, for a while, until `true`.
+pub async fn until(what: &str, holds: impl Fn() -> bool) {
+    for _ in 0..500 {
+        if holds() {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("it never happened: {what}");
+}
