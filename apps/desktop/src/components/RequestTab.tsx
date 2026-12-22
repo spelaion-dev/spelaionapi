@@ -2,9 +2,9 @@ import { Channel } from "@tauri-apps/api/core";
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
-import { commands, type CommandError_Serialize as CommandError, type SendStateItem } from "../bindings";
+import { commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem } from "../bindings";
 import { BODY_KINDS, type BodyKind, type Draft, draftItem, hasBody, isWritten, METHODS, withHeader, withoutHeader, type Written } from "../drafts";
-import { errorText } from "../errorText";
+import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
 import { NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
@@ -44,6 +44,7 @@ function isOfAddress(error: CommandError): boolean {
     case "notAddress":
     case "credentialsInAddress":
     case "braces":
+    case "noBaseUrl":
       return true;
     case "notMethod":
     case "notHeaderName":
@@ -54,6 +55,9 @@ function isOfAddress(error: CommandError): boolean {
     // These can be anywhere in the request.
     case "variable":
     case "mistyped":
+    case "twoCredentials":
+    case "authNotYet":
+    case "bodyNotYet":
       return false;
     default: {
       const unknown: never = error.problem;
@@ -69,12 +73,21 @@ export const RequestTab = memo(function RequestTab({
   draft,
   active,
   preferences,
+  change,
+  notSaved,
+  onReload,
   onWrite,
   onHandle,
 }: {
   draft: Draft;
   active: boolean;
   preferences: EditorPreferences;
+  /** What its file is now, when it is not what the tab was given. */
+  change: FileNowItem | null;
+  /** Why it was not saved, the last time that it was asked for. */
+  notSaved: string | null;
+  /** Shows what the file of its request says, whatever is written here. */
+  onReload: (request: string) => void;
   onWrite: (id: number, write: (now: Written) => Partial<Written>) => void;
   onHandle: (id: number, handle: TabHandle | null) => void;
 }) {
@@ -91,7 +104,12 @@ export const RequestTab = memo(function RequestTab({
   // Its answer goes with the tab.
   useEffect(() => () => sends.current?.forget(), []);
 
-  const { id, method, address, query, path, headers, body, nextRow } = draft;
+  const { id, method, address, query, path, headers, body, nextRow, place } = draft;
+  // A file can have a method that the page does not offer.
+  const methods = METHODS.some((one) => one === method) ? METHODS : [method, ...METHODS];
+  // What its file has and cannot be edited here: it can be gone back to.
+  const kinds: readonly BodyKind[] = place.kind === "saved" && place.was.body.type === "asItWas" ? ["asItWas", ...BODY_KINDS] : BODY_KINDS;
+  const hasEditor = body.kind !== "none" && body.kind !== "asItWas";
   const write = (change: (now: Written) => Partial<Written>) => onWrite(id, change);
 
   const send = () => void sends.current?.send(draftItem(draft));
@@ -164,6 +182,21 @@ export const RequestTab = memo(function RequestTab({
 
   return (
     <section id={`tab-panel-${id}`} className="tab-panel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={!active}>
+      {change !== null && place.kind === "saved" && (
+        <div className="request-notice" role="status">
+          <span>{change.kind === "broken" ? t("request.file.broken", { detail: fileProblemText(t, change.problem) }) : t(`request.file.${change.kind}`)}</span>
+          {change.kind === "another" && (
+            <button type="button" className="button" onClick={() => onReload(place.request)}>
+              {t("request.file.reload")}
+            </button>
+          )}
+        </div>
+      )}
+      {notSaved !== null && (
+        <p className="request-notice request-notice-error" role="alert">
+          {t("request.notSaved", { detail: notSaved })}
+        </p>
+      )}
       <form className="request-line" onSubmit={onSubmit} onKeyDown={onLineKey}>
         <select
           className="input request-method"
@@ -174,7 +207,7 @@ export const RequestTab = memo(function RequestTab({
             write(() => ({ method: value }));
           }}
         >
-          {METHODS.map((one) => (
+          {methods.map((one) => (
             <option key={one} value={one}>
               {one}
             </option>
@@ -222,7 +255,7 @@ export const RequestTab = memo(function RequestTab({
               write((now) => ({ body: { ...now.body, kind: next } }));
             }}
           >
-            {BODY_KINDS.map((one) => (
+            {kinds.map((one) => (
               <option key={one} value={one}>
                 {t(`request.kinds.${one}`)}
               </option>
@@ -253,11 +286,12 @@ export const RequestTab = memo(function RequestTab({
           />
         </div>
       )}
-      {section === "body" && body.kind === "none" && <p className="request-section answer-empty">{t("request.noBody")}</p>}
-      <div className="request-editor" hidden={section !== "body" || body.kind === "none"}>
+      {section === "body" && !hasEditor && <p className="request-section answer-empty">{t(body.kind === "none" ? "request.noBody" : "request.bodyAsItWas")}</p>}
+      <div className="request-editor" hidden={section !== "body" || !hasEditor}>
         <CodeEditor
+          key={draft.reading}
           label={t("request.bodyEditor", { kind })}
-          language={body.kind === "none" ? "text" : body.kind}
+          language={body.kind === "none" || body.kind === "asItWas" ? "text" : body.kind}
           initial={body.text}
           preferences={preferences}
           onChange={(text) => write((now) => ({ body: { ...now.body, text } }))}

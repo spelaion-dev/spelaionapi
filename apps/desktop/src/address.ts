@@ -2,6 +2,7 @@
 // the address says (ADR-002). Each row keeps its part as it is written in the address, so only
 // what the person edits is written again. The core reads the same cases
 // (`crates/spelaionapi-core/tests/fixtures/addresses.json`).
+import type { RowItem_Serialize as RowItem } from "./bindings";
 
 /** A row of a table: a header, or a parameter. */
 export type Row = {
@@ -10,6 +11,8 @@ export type Row = {
   readonly value: string;
   /** Turned off: it stays in the table and is not sent. */
   readonly enabled: boolean;
+  /** What its file says it is for; `null` when it says nothing. */
+  readonly description: string | null;
 };
 
 /** A parameter of the query. */
@@ -59,13 +62,14 @@ function encoded(text: string, isName: boolean): string {
   return text.replace(isName ? /[%&#+=\s\p{Cc}]/gu : /[%&#+\s\p{Cc}]/gu, (letter) => encodeURIComponent(letter));
 }
 
-function parameter(id: number, written: string): Parameter {
+function parameter(id: number, written: string, description: string | null = null): Parameter {
   const equals = written.indexOf("=");
   return {
     id,
     name: decoded(equals < 0 ? written : written.slice(0, equals)),
     value: equals < 0 ? "" : decoded(written.slice(equals + 1)),
     enabled: true,
+    description,
     written,
   };
 }
@@ -111,7 +115,7 @@ export function withAddress(state: Address, address: string): Address {
     if (at < head || at >= old.length - tail) query.push(row);
     else {
       const part = changed.shift();
-      if (part !== undefined) query.push(parameter(row.id, part));
+      if (part !== undefined) query.push(parameter(row.id, part, row.description));
       if (at === old.length - tail - 1) addRest();
     }
     at += 1;
@@ -123,7 +127,7 @@ export function withAddress(state: Address, address: string): Address {
 /** With a row of the query changed; `id` can be `nextRow`, for a new one at the end. */
 export function withParameter(state: Address, id: number, change: Partial<Omit<Row, "id">>): Address {
   const found = state.query.find((row) => row.id === id);
-  const row = found ?? { id, name: "", value: "", enabled: true, written: "" };
+  const row = found ?? { id, name: "", value: "", enabled: true, description: null, written: "" };
   const next = { ...row, ...change };
   const equals = row.written.indexOf("=");
   // The half that was not edited stays as it was written.
@@ -138,6 +142,26 @@ export function withParameter(state: Address, id: number, change: Partial<Omit<R
 
 export function withoutParameter(state: Address, id: number): Address {
   return withRows(state, state.query.filter((row) => row.id !== id));
+}
+
+/** The address of a saved request, which its file has in parts. */
+export function addressOf(url: string, query: readonly RowItem[], path: Address["path"]): Address {
+  const rows = query.map(({ name, value, enabled, description }, at): Parameter => {
+    const written = encoded(name, true) + (value === null ? "" : `=${encoded(value, false)}`);
+    return { id: at + 1, name, value: value ?? "", enabled, description, written };
+  });
+  return withRows({ address: url, query: [], path, nextRow: rows.length + 1 }, rows);
+}
+
+/** The parts of an address, as a file has them. What is from the `#` on is never sent, so it is
+ *  not one of them. */
+export function partsOf({ address, query }: Address): { readonly url: string; readonly query: RowItem[] } {
+  return {
+    url: split(address).before.trimStart(),
+    query: query
+      .filter((row) => row.written !== "")
+      .map(({ name, value, enabled, description, written }) => ({ name, value: written.includes("=") ? value : null, enabled, description })),
+  };
 }
 
 /** The names between braces in the path, once each, in order. */

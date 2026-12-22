@@ -38,6 +38,26 @@ export const commands = {
 	 *  it came. Answers with the file, or `null` when the person closed the dialog.
 	 */
 	saveBody: (send: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("save_body", { send })),
+	/**  Every saved request, as their files are now, and which of the ones in `shown` has changed. */
+	listRequests: (shown: ShownItem[]) => typedError<TreeState_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_requests", { shown })),
+	/**  What the request `id` says, for a tab to show it. `null` when it is not there any more. */
+	openRequest: (id: string) => typedError<OpenedItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("open_request", { id })),
+	/**
+	 *  Saves what a tab has over the request it shows. When its file does not say what the tab was
+	 *  given, it is only written with `over`: the person was asked. What the tab does not show is
+	 *  then the file's.
+	 */
+	saveRequest: (shown: ShownItem, edited: EditedItem_Deserialize, over: boolean) => typedError<OpenedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_request", { shown, edited, over })),
+	/**  Saves what a tab has as a new request called `name`. */
+	saveNewRequest: (place: WhereItem, name: string, edited: EditedItem_Deserialize) => typedError<OpenedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_new_request", { place, name, edited })),
+	/**  Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below. */
+	createFolder: (inside: string | null, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_folder", { inside, name })),
+	renameItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("rename_item", { item, name })),
+	/**  With `inside` null, a folder becomes a collection. */
+	moveItem: (item: TreeItemItem, inside: string | null) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("move_item", { item, inside })),
+	duplicateItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("duplicate_item", { item, name })),
+	/**  Deletes a request, or a folder with all that is in it. The page asks first. */
+	deleteItem: (item: TreeItemItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
 	/**
 	 *  The settings as the file is now, which the page applies: the person may have changed it by
 	 *  hand. The interface size is applied here.
@@ -120,6 +140,18 @@ export type BodyWindowItem = {
 	count: number,
 };
 
+export type ChangedItem = ChangedItem_Serialize | ChangedItem_Deserialize;
+
+export type ChangedItem_Deserialize = {
+	id: string,
+	now: FileNowItem_Deserialize,
+};
+
+export type ChangedItem_Serialize = {
+	id: string,
+	now: FileNowItem_Serialize,
+};
+
 /**  Why a command failed. `kind` tells the variants apart on the wire. */
 export type CommandError = CommandError_Serialize | CommandError_Deserialize;
 
@@ -148,6 +180,12 @@ command: string } |
 { kind: "notSaved"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
 { kind: "notSent"; problem: DraftProblemItem } | 
+/**  A request or a folder that was not saved, renamed, moved…: why. Its file is as it was. */
+{ kind: "request"; problem: SaveProblemItem_Deserialize } | 
+/**  A folder above the request does not load: what it gives is not known. Nothing was sent. */
+{ kind: "folderDoesNotLoad"; problem: FileProblemItem_Deserialize } | 
+/**  The folder that the request is in is not there. Nothing was sent. */
+{ kind: "noFolder"; id: string } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
@@ -184,6 +222,12 @@ command: string } |
 { kind: "notSaved"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
 { kind: "notSent"; problem: DraftProblemItem } | 
+/**  A request or a folder that was not saved, renamed, moved…: why. Its file is as it was. */
+{ kind: "request"; problem: SaveProblemItem_Serialize } | 
+/**  A folder above the request does not load: what it gives is not known. Nothing was sent. */
+{ kind: "folderDoesNotLoad"; problem: FileProblemItem_Serialize } | 
+/**  The folder that the request is in is not there. Nothing was sent. */
+{ kind: "noFolder"; id: string } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
@@ -197,11 +241,6 @@ command: string } |
 
 export type ConnectPhaseItem = "dns" | "tcp" | "tls";
 
-export type DraftBodyItem = {
-	kind: TextKindItem,
-	text: string,
-};
-
 /**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
 export type DraftItem = DraftItem_Serialize | DraftItem_Deserialize;
 
@@ -213,7 +252,11 @@ export type DraftItem_Deserialize = {
 	/**  The value of each `{name}` in the address's path. */
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
-	body?: DraftBodyItem | null,
+	body: EditedBodyItem,
+	/**  The folder it is in or will be in, whose values it takes. */
+	folder?: string | null,
+	/**  The saved request it is, whose file has the rest: its authentication and its options. */
+	saved?: string | null,
 };
 
 /**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
@@ -224,11 +267,61 @@ export type DraftItem_Serialize = {
 	/**  The value of each `{name}` in the address's path. */
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
-	body: DraftBodyItem | null,
+	body: EditedBodyItem,
+	/**  The folder it is in or will be in, whose values it takes. */
+	folder: string | null,
+	/**  The saved request it is, whose file has the rest: its authentication and its options. */
+	saved: string | null,
 };
 
 /**  Why a draft is not sent. */
-export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "mistyped" };
+export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "authNotYet" } | 
+/**  A form or a file, which this version cannot send. */
+{ kind: "bodyNotYet" };
+
+export type EditedBodyItem = { type: "none" } | { type: "text"; kind: TextKindItem; text: string; 
+/**  `false`: a `{{` in it is no variable. */
+variables: boolean } | 
+/**  Its file has one that a tab cannot edit yet: a form, or a file. */
+{ type: "asItWas" };
+
+/**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
+export type EditedItem = EditedItem_Serialize | EditedItem_Deserialize;
+
+/**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
+export type EditedItem_Deserialize = {
+	method: string,
+	/**  Without its query. */
+	url: string,
+	query: RowItem_Deserialize[],
+	path: { [key in string]: string },
+	headers: RowItem_Deserialize[],
+	body: EditedBodyItem,
+};
+
+/**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
+export type EditedItem_Serialize = {
+	method: string,
+	/**  Without its query. */
+	url: string,
+	query: RowItem_Serialize[],
+	path: { [key in string]: string },
+	headers: RowItem_Serialize[],
+	body: EditedBodyItem,
+};
+
+/**  What the file of an open request is now, when it is not what it was. */
+export type FileNowItem = FileNowItem_Serialize | FileNowItem_Deserialize;
+
+/**  What the file of an open request is now, when it is not what it was. */
+export type FileNowItem_Deserialize = 
+/**  It says something else. */
+{ kind: "another" } | { kind: "broken"; problem: FileProblemItem_Deserialize } | { kind: "gone" };
+
+/**  What the file of an open request is now, when it is not what it was. */
+export type FileNowItem_Serialize = 
+/**  It says something else. */
+{ kind: "another" } | { kind: "broken"; problem: FileProblemItem_Serialize } | { kind: "gone" };
 
 /**  A file that does not load: the file, its line and column when known (from 1), and why. */
 export type FileProblemItem = FileProblemItem_Serialize | FileProblemItem_Deserialize;
@@ -247,6 +340,24 @@ export type FileProblemItem_Serialize = {
 	line: number | null,
 	column: number | null,
 	reason: ProblemReasonItem_Serialize,
+};
+
+export type FolderItem = FolderItem_Serialize | FolderItem_Deserialize;
+
+export type FolderItem_Deserialize = {
+	/**  `shop/orders`. With no `/`, a collection. */
+	id: string,
+	name: string,
+	/**  Its `_folder.toml` does not load. */
+	problem?: FileProblemItem_Deserialize | null,
+};
+
+export type FolderItem_Serialize = {
+	/**  `shop/orders`. With no `/`, a collection. */
+	id: string,
+	name: string,
+	/**  Its `_folder.toml` does not load. */
+	problem: FileProblemItem_Serialize | null,
 };
 
 /**  How long a body is once it is laid out. */
@@ -290,6 +401,27 @@ export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { ki
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
 
+/**  A request that a tab shows, as its file says it. */
+export type OpenedItem = OpenedItem_Serialize | OpenedItem_Deserialize;
+
+/**  A request that a tab shows, as its file says it. */
+export type OpenedItem_Deserialize = {
+	id: string,
+	name: string,
+	/**  What saving it asks for. */
+	version: number,
+	edited: EditedItem_Deserialize,
+};
+
+/**  A request that a tab shows, as its file says it. */
+export type OpenedItem_Serialize = {
+	id: string,
+	name: string,
+	/**  What saving it asks for. */
+	version: number,
+	edited: EditedItem_Serialize,
+};
+
 /**  How long a part of a send took. */
 export type PartItem = {
 	phase: PhaseItem,
@@ -321,8 +453,68 @@ export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string
 /**  `field` is `null` when it is about the file itself. */
 { kind: "request"; field: string | null; problem: RequestProblemItem };
 
+export type RequestItem = RequestItem_Serialize | RequestItem_Deserialize;
+
+export type RequestItem_Deserialize = {
+	/**  `shop/orders/search`. */
+	id: string,
+	name: string,
+	says: SaysItem_Deserialize,
+};
+
+export type RequestItem_Serialize = {
+	/**  `shop/orders/search`. */
+	id: string,
+	name: string,
+	says: SaysItem_Serialize,
+};
+
 /**  What a request's file or a folder's says that it cannot. */
 export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
+
+/**  A request's row, as its file has it. */
+export type RowItem = RowItem_Serialize | RowItem_Deserialize;
+
+/**  A request's row, as its file has it. */
+export type RowItem_Deserialize = {
+	name: string,
+	/**  `null` when it has none, not even an empty one. */
+	value?: string | null,
+	enabled: boolean,
+	description?: string | null,
+};
+
+/**  A request's row, as its file has it. */
+export type RowItem_Serialize = {
+	name: string,
+	/**  `null` when it has none, not even an empty one. */
+	value: string | null,
+	enabled: boolean,
+	description: string | null,
+};
+
+/**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
+export type SaveProblemItem = SaveProblemItem_Serialize | SaveProblemItem_Deserialize;
+
+/**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
+export type SaveProblemItem_Deserialize = 
+/**  It says something that no request can. */
+{ kind: "invalid"; problem: FileProblemItem_Deserialize } | { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | 
+/**  Somebody else changed it, or deleted it. */
+{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+
+/**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
+export type SaveProblemItem_Serialize = 
+/**  It says something that no request can. */
+{ kind: "invalid"; problem: FileProblemItem_Serialize } | { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | 
+/**  Somebody else changed it, or deleted it. */
+{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+
+export type SaysItem = SaysItem_Serialize | SaysItem_Deserialize;
+
+export type SaysItem_Deserialize = { kind: "loaded"; method: string; url: string } | { kind: "broken"; problem: FileProblemItem_Deserialize };
+
+export type SaysItem_Serialize = { kind: "loaded"; method: string; url: string } | { kind: "broken"; problem: FileProblemItem_Serialize };
 
 export type SearchProblemItem = { kind: "empty" } | { kind: "tooLong" };
 
@@ -421,6 +613,12 @@ export type SettingsState_Serialize = {
 	problem: FileProblemItem_Serialize | null,
 };
 
+/**  A request that a tab shows: its id, and the version of it that the tab was given. */
+export type ShownItem = {
+	id: string,
+	version: number,
+};
+
 export type SidebarSideItem = "left" | "right";
 
 export type TextKindItem = "json" | "xml" | "text";
@@ -439,7 +637,35 @@ export type TimingsItem = {
 
 export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherName" | "revoked" | "badCertificate" | "clientCertificate" | "notTls" | "nothingInCommon" | "other";
 
+export type TreeItemItem = { kind: "request"; id: string } | { kind: "folder"; id: string };
+
+/**  The tree, flat: an id says where each one is. */
+export type TreeState = TreeState_Serialize | TreeState_Deserialize;
+
+/**  The tree, flat: an id says where each one is. */
+export type TreeState_Deserialize = {
+	folders: FolderItem_Deserialize[],
+	requests: RequestItem_Deserialize[],
+	/**  What is of no request and of no folder. */
+	problems: FileProblemItem_Deserialize[],
+	/**  The open requests whose file no longer says what their tab was given. */
+	changed: ChangedItem_Deserialize[],
+};
+
+/**  The tree, flat: an id says where each one is. */
+export type TreeState_Serialize = {
+	folders: FolderItem_Serialize[],
+	requests: RequestItem_Serialize[],
+	/**  What is of no request and of no folder. */
+	problems: FileProblemItem_Serialize[],
+	/**  The open requests whose file no longer says what their tab was given. */
+	changed: ChangedItem_Serialize[],
+};
+
 export type UnreachedItem = "refused" | "noAnswer" | "noRoute" | "other";
+
+/**  Where a new request goes. */
+export type WhereItem = { kind: "folder"; id: string } | { kind: "newCollection"; name: string };
 
 /**
  *  The person asked to close the window: its page says that it heard (`close_request_heard`),

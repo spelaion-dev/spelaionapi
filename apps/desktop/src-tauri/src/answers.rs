@@ -180,7 +180,7 @@ fn not_read(error: impl std::fmt::Display) -> CommandError {
 }
 
 /// Runs what may wait for the disk, or for the person, where that holds nothing else.
-async fn blocking<T: Send + 'static>(
+pub(crate) async fn blocking<T: Send + 'static>(
     work: impl FnOnce() -> CmdResult<T> + Send + 'static,
 ) -> CmdResult<T> {
     tauri::async_runtime::spawn_blocking(work)

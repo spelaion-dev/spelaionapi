@@ -6,9 +6,17 @@
 /** A command of the app, by the id `[shortcuts]` names it with. */
 export type CommandId =
   | "new_request"
+  | "save_request"
   | "send_request"
   | "cancel_request"
   | "save_response"
+  | "filter_requests"
+  | "new_collection"
+  | "new_folder"
+  | "rename_item"
+  | "duplicate_item"
+  | "move_item"
+  | "delete_item"
   | "command_palette"
   | "toggle_side_panel"
   | "open_settings"
@@ -25,9 +33,17 @@ export type CommandSpec = { readonly id: CommandId; readonly keys: string };
 /** Every command, in the palette's order when nothing is typed. */
 export const COMMANDS: readonly CommandSpec[] = [
   { id: "new_request", keys: "Ctrl+T" },
+  { id: "save_request", keys: "Ctrl+S" },
   { id: "send_request", keys: "Ctrl+Enter" },
   { id: "cancel_request", keys: "" },
   { id: "save_response", keys: "" },
+  { id: "filter_requests", keys: "Ctrl+Shift+E" },
+  { id: "new_collection", keys: "" },
+  { id: "new_folder", keys: "" },
+  { id: "rename_item", keys: "" },
+  { id: "duplicate_item", keys: "" },
+  { id: "move_item", keys: "" },
+  { id: "delete_item", keys: "" },
   { id: "command_palette", keys: "Ctrl+Shift+P" },
   { id: "toggle_side_panel", keys: "Ctrl+B" },
   { id: "open_settings", keys: "Ctrl+," },
@@ -162,9 +178,17 @@ export function isRequestCommand(id: CommandId): id is RequestCommand {
   return id === "send_request" || id === "cancel_request" || id === "save_response";
 }
 
+/** A command of what is selected in the tree of requests. */
+export type TreeCommand = "new_folder" | "rename_item" | "duplicate_item" | "move_item" | "delete_item";
+
+export function isTreeCommand(id: CommandId): id is TreeCommand {
+  return id === "new_folder" || id === "rename_item" || id === "duplicate_item" || id === "move_item" || id === "delete_item";
+}
+
 /** The commands that act on the tab in front: offered only while there is one. */
 export function needsTab(id: CommandId): boolean {
   switch (id) {
+    case "save_request":
     case "send_request":
     case "cancel_request":
     case "save_response":
@@ -173,6 +197,13 @@ export function needsTab(id: CommandId): boolean {
     case "previous_tab":
       return true;
     case "new_request":
+    case "filter_requests":
+    case "new_collection":
+    case "new_folder":
+    case "rename_item":
+    case "duplicate_item":
+    case "move_item":
+    case "delete_item":
     case "command_palette":
     case "toggle_side_panel":
     case "open_settings":

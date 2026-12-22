@@ -1,0 +1,217 @@
+// The saved requests in the page: their tree and its filter, and a tab that shows one.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { withAddress, withParameter } from "../src/address.ts";
+import { changeOf, draftItem, edited, editedItem, isChanged, named, NO_TABS, opened, readAgain, relocated, saved, shown, shownItems, unsaved, withHeader } from "../src/drafts.ts";
+import { suggestedName } from "../src/tabNames.ts";
+import { buildTree, canGoIn, folderSelected, inSight, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, requestCount, revealed, rowsOf, viewAfter, wordsOf } from "../src/tree.ts";
+
+const folder = (id, name = id.split("/").at(-1)) => ({ id, name, problem: null });
+const request = (id, name, url = "/x", method = "GET") => ({ id, name, says: { kind: "loaded", method, url } });
+const tree = (folders, requests, changed = []) => buildTree({ folders, requests, problems: [], changed });
+
+const shop = tree(
+  [folder("shop", "Shop"), folder("shop/orders", "Orders"), folder("shop/empty", "Empty"), folder("users", "Users")],
+  [request("shop/orders/search", "Search orders", "/orders", "POST"), request("shop/orders", "A request called as a folder"), request("shop/ping", "Ping"), request("users/list", "List", "https://users.example/all")],
+);
+const all = new Set(["shop", "shop/orders", "shop/empty", "users"]);
+const shownRows = (rows) => rows.map(({ node, depth }) => `${"  ".repeat(depth)}${node.name}`);
+
+test("a folder shows what is in it when it is open, its folders first", () => {
+  assert.deepEqual(shownRows(rowsOf(shop, new Set(), [])), ["Shop", "Users"]);
+  assert.deepEqual(shownRows(rowsOf(shop, new Set(["shop", "shop/orders"]), [])), [
+    "Shop",
+    "  Orders",
+    "    Search orders",
+    "  Empty",
+    "  A request called as a folder",
+    "  Ping",
+    "Users",
+  ]);
+  assert.deepEqual(shownRows(rowsOf(shop, new Set(["shop/orders"]), [])), ["Shop", "Users"], "open inside one that is closed");
+});
+
+test("a filter shows what has every word, in its folders", () => {
+  const found = (filter) => shownRows(rowsOf(shop, new Set(), wordsOf(filter)));
+  assert.deepEqual(found("SEARCH"), ["Shop", "  Orders", "    Search orders"]);
+  assert.deepEqual(found("post /ord"), ["Shop", "  Orders", "    Search orders"], "its method and its address");
+  assert.deepEqual(found("shop search"), ["Shop", "  Orders", "    Search orders"], "the folders above it");
+  assert.deepEqual(found("empty"), ["Shop", "  Empty"], "a folder with nothing in it");
+  assert.deepEqual(found("search users"), []);
+  assert.equal(found("  ").length, 2, "only spaces filter nothing");
+  assert.equal(requestCount(rowsOf(shop, new Set(), wordsOf("orders"))), 1);
+});
+
+test("each row says its place among those that are shown beside it", () => {
+  const places = (filter) => rowsOf(shop, all, wordsOf(filter)).map(({ node, at, of }) => `${node.id} ${at}/${of}`);
+  assert.deepEqual(places(""), ["shop 1/2", "shop/orders 1/4", "shop/orders/search 1/1", "shop/empty 2/4", "shop/orders 3/4", "shop/ping 4/4", "users 2/2", "users/list 1/1"]);
+  assert.deepEqual(places("ping"), ["shop 1/1", "shop/ping 1/1"]);
+});
+
+test("2,000 requests are filtered in much less than a frame", () => {
+  const folders = [folder("big")];
+  const requests = [];
+  for (let at = 0; at < 40; at += 1) folders.push(folder(`big/f${at}`, `Folder ${at}`));
+  for (let at = 0; at < 2000; at += 1) requests.push(request(`big/f${at % 40}/r${at}`, `Request number ${at}`, `/things/${at}/parts?of=${at * 7}`));
+  const big = tree(folders, requests);
+  assert.equal(big.count, 2000);
+  const times = [];
+  for (const filter of ["r", "re", "request 199", "nothing has this", "folder 7 parts"]) {
+    for (let time = 0; time < 20; time += 1) {
+      const start = performance.now();
+      rowsOf(big, new Set(), wordsOf(filter));
+      times.push(performance.now() - start);
+    }
+  }
+  times.sort((a, b) => a - b);
+  const typical = times[times.length / 2];
+  assert.ok(typical < 8, `half of them took more than ${typical.toFixed(1)} ms`);
+  assert.equal(requestCount(rowsOf(big, new Set(), wordsOf("/things/199/"))), 1);
+});
+
+test("the arrows move the selection and stop at the ends", () => {
+  assert.equal(movedTo("ArrowDown", -1, 3, 2), 0);
+  assert.equal(movedTo("ArrowDown", 2, 3, 2), 2);
+  assert.equal(movedTo("ArrowUp", 0, 3, 2), 0);
+  assert.equal(movedTo("PageDown", 0, 9, 4), 4);
+  assert.equal(movedTo("PageUp", 3, 9, 4), 0);
+  assert.equal(movedTo("End", 0, 9, 4), 8);
+  assert.equal(movedTo("a", 0, 9, 4), null);
+  assert.equal(movedTo("End", -1, 0, 4), null);
+  const rows = rowsOf(shop, all, []);
+  assert.equal(parentIndex(rows, 2), 1);
+  assert.equal(parentIndex(rows, 5), 0);
+  assert.equal(parentIndex(rows, 6), -1);
+});
+
+test("only the rows in sight are drawn", () => {
+  assert.deepEqual(inSight(0, 260, 26, 2000, 2), { from: 0, to: 12 });
+  assert.deepEqual(inSight(2600, 260, 26, 2000, 2), { from: 98, to: 112 });
+  assert.deepEqual(inSight(52_000, 260, 26, 2000, 2), { from: 1998, to: 2000 });
+  assert.deepEqual(inSight(52_000, 260, 26, 3, 2), { from: 3, to: 3 }, "the scroll of the rows that a filter took away");
+  assert.deepEqual(inSight(0, 0, 0, 5), { from: 0, to: 0 }, "before it is measured");
+});
+
+test("a request goes in a folder, and a folder never inside itself", () => {
+  const ping = { kind: "request", id: "shop/ping" };
+  const orders = { kind: "folder", id: "shop/orders" };
+  assert.ok(canGoIn(ping, "users") && canGoIn(ping, "shop/orders"));
+  assert.ok(!canGoIn(ping, "shop") && !canGoIn(ping, null));
+  assert.ok(canGoIn(orders, null) && canGoIn(orders, "users"));
+  assert.ok(!canGoIn(orders, "shop") && !canGoIn(orders, "shop/orders") && !canGoIn(orders, "shop/orders/deep"));
+  assert.ok(canGoIn({ kind: "folder", id: "shop/o" }, "shop/orders"), "a name that starts the same is another folder");
+  assert.ok(!canGoIn({ kind: "folder", id: "shop" }, null));
+});
+
+test("what is renamed or moved goes on being selected, and open", () => {
+  const view = { selected: { kind: "request", id: "shop/orders/search" }, open: new Set(["shop", "shop/orders", "shopping"]), filter: "" };
+  const after = viewAfter(view, { kind: "folder", id: "shop" }, "store");
+  assert.deepEqual(after.selected, { kind: "request", id: "store/orders/search" });
+  assert.deepEqual([...after.open], ["store", "store/orders", "shopping"]);
+  const same = viewAfter({ ...view, selected: { kind: "request", id: "shop/orders" } }, { kind: "folder", id: "shop/orders" }, "shop/old");
+  assert.deepEqual(same.selected, { kind: "request", id: "shop/orders" }, "a request with the folder's own id");
+  const shownNow = revealed({ ...NO_VIEW, filter: "x" }, { kind: "request", id: "a/b/c" });
+  assert.deepEqual([...shownNow.open].sort(), ["a", "a/b"]);
+  assert.equal(shownNow.filter, "");
+  assert.equal(folderSelected(view), "shop/orders");
+  assert.equal(folderSelected(NO_VIEW), null);
+  assert.deepEqual(namesTo(shop, "shop/orders"), ["Shop", "Orders"]);
+  assert.equal(shop.nodes.get(keyOf({ kind: "request", id: "shop/orders" })).name, "A request called as a folder");
+});
+
+const row = (name, value, change = {}) => ({ name, value, enabled: true, description: null, ...change });
+const file = {
+  method: "GET",
+  url: "{{base}}/orders/{id}",
+  query: [row("q", "a b&c", { description: "What to look for" }), row("flag", null), row("page", "1", { enabled: false }), row("empty", "")],
+  path: { id: "7" },
+  headers: [row("X-On", "1", { description: "Why" }), row("X-Off", null, { enabled: false })],
+  body: { type: "text", kind: "json", text: "{}", variables: false },
+};
+const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, edited: { ...file, ...change } });
+const open = (change) => shown(NO_TABS, item(change));
+const type = (tabs, write) => edited(tabs, tabs.tabs[0].id, write);
+
+test("a saved request is shown as its file says it, and nothing changes until it is edited", () => {
+  const tabs = open();
+  const [tab] = tabs.tabs;
+  assert.equal(tab.address, "{{base}}/orders/{id}?q=a%20b%26c&flag&empty=");
+  assert.equal(isChanged(tab), false);
+  assert.deepEqual(editedItem(tab), { ...file, headers: [file.headers[0], { ...file.headers[1], value: "" }] });
+  assert.equal(tabs.active, tab.id);
+  const { folder: where, saved: which, body } = draftItem(tab);
+  assert.deepEqual([where, which, body], ["shop", "shop/search", file.body]);
+  for (const body of [{ type: "none" }, { type: "asItWas" }]) assert.equal(isChanged(open({ body }).tabs[0]), false, body.type);
+});
+
+test("an edit changes its own part alone, and undoing it leaves nothing to save", () => {
+  const changedQuery = (query) => ({ ...editedItem(open().tabs[0]), query });
+  const value = type(open(), (now) => withParameter(now, 1, { value: "z" }));
+  assert.ok(isChanged(value.tabs[0]));
+  assert.deepEqual(editedItem(value.tabs[0]), changedQuery([{ ...file.query[0], value: "z" }, ...file.query.slice(1)]));
+  const address = type(open(), (now) => withAddress(now, now.address.replace("flag", "flags")));
+  assert.deepEqual(editedItem(address.tabs[0]), changedQuery([file.query[0], row("flags", null), ...file.query.slice(2)]));
+  assert.equal(isChanged(type(value, (now) => withParameter(now, 1, { value: "a b&c" })).tabs[0]), false);
+  const blank = type(open(), (now) => withHeader(now, now.nextRow, { name: "" }));
+  assert.equal(isChanged(blank.tabs[0]), false, "a row with nothing in it");
+  const none = type(open({ body: { type: "none" } }), (now) => ({ body: { ...now.body, kind: "none" } }));
+  assert.equal(isChanged(none.tabs[0]), false, "no body is no body");
+  const body = type(open({ body: { type: "asItWas" } }), () => ({ body: { kind: "json", text: "", variables: true } }));
+  assert.ok(isChanged(body.tabs[0]), "the file's is gone");
+});
+
+test("what is written while it is being saved is still to be saved", () => {
+  const before = type(open(), () => ({ method: "POST" }));
+  const sent = editedItem(before.tabs[0]);
+  const after = saved(type(before, () => ({ method: "PUT" })), before.tabs[0].id, item({}, 2), sent);
+  assert.ok(isChanged(after.tabs[0]));
+  assert.deepEqual(shownItems(after), [{ id: "shop/search", version: 2 }]);
+  assert.equal(isChanged(saved(before, before.tabs[0].id, item({}, 2), sent).tabs[0]), false);
+});
+
+test("a tab takes what its file says now only when nothing of its own is lost", () => {
+  const theirs = item({ method: "DELETE" }, 2);
+  const [clean] = readAgain(open(), theirs).tabs;
+  assert.deepEqual([clean.method, clean.place.version, clean.reading], ["DELETE", 2, 2], "its editor starts again");
+  const dirty = type(open(), () => ({ method: "PUT" }));
+  assert.deepEqual([readAgain(dirty, theirs).tabs[0].method, readAgain(dirty, theirs).tabs[0].place.version], ["PUT", 1]);
+  assert.equal(readAgain(dirty, theirs, true).tabs[0].method, "DELETE", "the person chose it");
+  const other = opened(open());
+  assert.equal(readAgain(other, theirs).active, other.active, "another tab stays in front");
+  assert.equal(readAgain(NO_TABS, theirs), NO_TABS, "it was closed");
+  assert.equal(shown(other, theirs).tabs.length, 2, "it is never open twice");
+  assert.equal(shown(other, theirs).active, open().active);
+});
+
+test("closing asks about a request whose file is gone, which is only in its tab", () => {
+  const tabs = open();
+  const ids = [tabs.tabs[0].id];
+  const changed = (kind) => [{ id: "shop/search", now: { kind } }];
+  assert.equal(unsaved(tabs, ids).length, 0);
+  assert.equal(unsaved(tabs, ids, changed("another")).length, 0);
+  assert.equal(unsaved(tabs, ids, changed("gone")).length, 1);
+  assert.equal(changeOf(tabs.tabs[0], changed("gone")).kind, "gone");
+  assert.equal(changeOf(opened(NO_TABS).tabs[0], changed("gone")), null);
+});
+
+test("a tab follows its request to its new name and place", () => {
+  const tabs = opened(open(), "shop/orders");
+  const [first, second] = relocated(tabs, { kind: "folder", id: "shop" }, "store").tabs;
+  assert.equal(first.place.request, "store/search");
+  assert.equal(second.place.folder, "store/orders");
+  assert.equal(relocated(tabs, { kind: "request", id: "shop/search" }, "users/find").tabs[0].place.request, "users/find");
+  assert.equal(named(tabs, () => undefined), tabs);
+  assert.equal(named(tabs, () => "Find").tabs[0].place.name, "Find");
+});
+
+test("a new request is offered the end of its address as its name", () => {
+  for (const [address, name] of [
+    ["https://api.example.com/v1/users?q=1#top", "users"],
+    ["https://api.example.com/users/{id}", "users"],
+    ["https://api.example.com", "api.example.com"],
+    ["/orders/", "orders"],
+    ["", ""],
+  ]) {
+    assert.equal(suggestedName(address), name, address);
+  }
+});

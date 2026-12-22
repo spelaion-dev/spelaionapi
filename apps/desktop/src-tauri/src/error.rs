@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::problems::{FileProblemItem, SettingProblemItem};
+use crate::requests::SaveProblemItem;
 use crate::sends::DraftProblemItem;
 
 /// What every command returns.
@@ -42,6 +43,15 @@ pub enum CommandError {
     /// A request that cannot be sent as it is written. Nothing was sent.
     #[error("the request cannot be sent as it is written")]
     NotSent { problem: DraftProblemItem },
+    /// A request or a folder that was not saved, renamed, moved…: why. Its file is as it was.
+    #[error("not saved: {problem:?}")]
+    Request { problem: Box<SaveProblemItem> },
+    /// A folder above the request does not load: what it gives is not known. Nothing was sent.
+    #[error("a folder does not load: {}", problem.file)]
+    FolderDoesNotLoad { problem: FileProblemItem },
+    /// The folder that the request is in is not there. Nothing was sent.
+    #[error("there is no folder {id}")]
+    NoFolder { id: String },
     /// The send has no whole answer: it has not ended, it failed, or it was let go.
     #[error("there is no answer")]
     NoAnswer,

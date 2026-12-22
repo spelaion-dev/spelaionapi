@@ -72,8 +72,8 @@ changes remain.
   shown is marked with the soft fill; its button hides the side panel. One tab stop: the arrows
   move inside it.
 - **Side panel.** A header with the view's name and its actions, the last one "Hide side panel".
-- **Tab strip.** One tab per open request. Closing one that would lose something asks first. The
-  one in front is always in sight.
+- **Tab strip.** One tab per open request, with a dot when its file does not have what is written
+  in it. Closing one that would lose something asks first. The one in front is always in sight.
 - **Workspace.** The tab in front, a raised panel 6px from the strip and the window's edges.
   With no tab, the welcome screen stands on the window's surface.
 
@@ -90,6 +90,20 @@ changes remain.
   Save button. Only what changed is saved, over the file as it is then: the person may have it open
   in an editor. What the core refuses is said at its field.
 
+### The tree of requests
+The side panel's first view (`RequestTree`): collections, their folders and their requests, each
+request after its method.
+
+- **It is one tab stop.** The arrows move, open and close; Enter opens the request and goes to it; F2
+  renames, Delete deletes and Shift+F10 opens the menu. A click opens and leaves the focus in the
+  tree. All of it is in the palette too, on what is selected.
+- **The filter** looks for every word in the name, the method, the address and the folders above,
+  shows what it finds inside its folders, and says how many there are. It takes less than a frame
+  with 2,000 requests: only the rows in sight are in the page.
+- **What does not load** stays in its place and says so. What is wrong with a file is said over the
+  tree.
+- **Moving** is a dialog with the folders where it can go; dragging is a shortcut to it.
+
 ### The request
 The upper half of its tab (`RequestTab`): the method, the address and Send, then its parts one at
 a time.
@@ -102,6 +116,11 @@ a time.
   in it. There is no "Add" button.
 - **The body** says its type, which gives the `Content-Type` unless a header does. "None" keeps what
   was written.
+- **Saving** (Ctrl+S) writes only what changed. The first time it asks for a name and a folder, and
+  says that a password written in the tab is saved too.
+- **A file that changed outside** is shown at once by a tab with nothing of its own. One with
+  changes says so over the request, and asks before it writes over the file.
+- **What the page cannot edit** in a file, such as a type of body, is said to be there and is kept.
 - **Sending** is asked for once: a key that is held down does not ask again. What is wrong is said
   under the address, and nothing is sent.
 

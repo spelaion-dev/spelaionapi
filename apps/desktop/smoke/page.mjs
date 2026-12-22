@@ -155,6 +155,13 @@ export class Page {
     return field;
   }
 
+  /** The same for a field of the window. */
+  async replaceIn(selector, text) {
+    const field = await this.mark(selector, `document.querySelector(${js(selector)})`);
+    await this.empty(field);
+    await this.driver.typeInto(field, text);
+  }
+
   async empty(selector) {
     await this.driver.evaluate(
       `(() => { const e = document.querySelector(${js(selector)});
@@ -201,6 +208,19 @@ export class Page {
       `the tabs ${names.join(", ")}`,
       `JSON.stringify([...document.querySelectorAll('[role=tab][id^=tab-]')].map((t) => t.textContent.trim() + (t.getAttribute('aria-selected') === 'true' ? '*' : ''))) === ${js(JSON.stringify(names))}`,
     );
+  }
+
+  /** The rows of the tree of requests are `rows`, in order, those of a folder two spaces in. */
+  waitForTree(rows) {
+    return this.waitFor(
+      `the tree ${rows.join(" / ")}`,
+      `JSON.stringify([...document.querySelectorAll('[role=treeitem]')].map((row) => '  '.repeat(row.ariaLevel - 1) + row.querySelector('.tree-name').textContent)) === ${js(JSON.stringify(rows))}`,
+    );
+  }
+
+  /** The person comes back to the window: it reads the files again. */
+  async comeBack() {
+    await this.driver.evaluate("window.dispatchEvent(new Event('focus'))");
   }
 
   waitForNoDialog() {

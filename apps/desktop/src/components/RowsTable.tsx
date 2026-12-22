@@ -19,7 +19,7 @@ export function RowsTable({
   onRemove: (id: number) => void;
 }) {
   const { t } = useTranslation("shell");
-  const blank: Row = { id: nextRow, name: "", value: "", enabled: true };
+  const blank: Row = { id: nextRow, name: "", value: "", enabled: true, description: null };
   return (
     <table className="rows">
       <caption className={kind === "header" ? "visually-hidden" : "rows-caption"}>{t(`rows.${kind}.caption`)}</caption>
@@ -38,11 +38,11 @@ export function RowsTable({
         </tr>
       </thead>
       <tbody>
-        {[...rows, blank].map(({ id, name, value, enabled }, at) => {
+        {[...rows, blank].map(({ id, name, value, enabled, description }, at) => {
           const row = at + 1;
           const isBlank = at === rows.length;
           return (
-            <tr key={id} data-enabled={enabled}>
+            <tr key={id} data-enabled={enabled} title={description ?? undefined}>
               <td className="rows-tool">
                 {!isBlank && (
                   <input type="checkbox" aria-label={t(`rows.${kind}.enabledOf`, { row })} checked={enabled} onChange={(event) => onChange(id, { enabled: event.target.checked })} />

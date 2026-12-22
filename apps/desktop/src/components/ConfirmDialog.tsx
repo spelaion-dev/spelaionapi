@@ -7,6 +7,7 @@ export function ConfirmDialog({
   text,
   confirm,
   cancel,
+  other,
   onConfirm,
   onCancel,
 }: {
@@ -14,6 +15,8 @@ export function ConfirmDialog({
   text: string;
   confirm: string;
   cancel: string;
+  /** What loses nothing and goes on, when there is such a thing. */
+  other?: { readonly label: string; readonly onSelect: () => void } | undefined;
   onConfirm: () => void;
   onCancel: () => void;
 }) {
@@ -24,6 +27,11 @@ export function ConfirmDialog({
         <button type="button" className="button" data-autofocus onClick={onCancel}>
           {cancel}
         </button>
+        {other && (
+          <button type="button" className="button" onClick={other.onSelect}>
+            {other.label}
+          </button>
+        )}
         <button type="button" className="button button-danger" onClick={onConfirm}>
           {confirm}
         </button>

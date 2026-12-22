@@ -12,6 +12,7 @@ mod error;
 mod menu;
 mod panics;
 mod problems;
+mod requests;
 mod sends;
 mod settings;
 mod window;
@@ -31,6 +32,15 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             answers::find_in_body,
             answers::read_picture,
             answers::save_body,
+            requests::list_requests,
+            requests::open_request,
+            requests::save_request,
+            requests::save_new_request,
+            requests::create_folder,
+            requests::rename_item,
+            requests::move_item,
+            requests::duplicate_item,
+            requests::delete_item,
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,
@@ -81,6 +91,7 @@ pub fn run() {
         // Only for `save_body`: no capability lets the page call it.
         .plugin(tauri_plugin_dialog::init())
         .manage(sends::Sends::default())
+        .manage(requests::Requests::default())
         .manage(window::WindowClosing::default())
         .on_window_event(window::on_window_event)
         .setup(move |app| {

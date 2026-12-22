@@ -1,6 +1,7 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { Draft, Tabs } from "../drafts";
+import { type Draft, isChanged, type Tabs } from "../drafts";
+import { tabName } from "../tabNames";
 import { Icon } from "./Icons";
 import { Menu, type MenuItem } from "./Menu";
 
@@ -72,7 +73,7 @@ export function TabStrip({
 
   if (tabs.tabs.length === 0) return <div className="tab-strip tab-strip-empty" />;
 
-  const nameOf = (tab: Draft) => t("tabs.untitled", { number: tab.number });
+  const nameOf = (tab: Draft) => tabName(t, tab);
   const menuItems = (tab: Draft): MenuItem[] => [
     {
       id: "closeOthers",
@@ -165,6 +166,7 @@ export function TabStrip({
             >
               <Icon name="request" />
               <span className="tab-name">{name}</span>
+              {tab.place.kind === "saved" && isChanged(tab) && <span className="tab-changed" role="img" aria-label={t("tabs.changed")} title={t("tabs.changed")} />}
             </button>
             <button type="button" className="icon-button tab-close" aria-label={close} title={close} onClick={() => onClose([tab.id])}>
               <Icon name="close" />

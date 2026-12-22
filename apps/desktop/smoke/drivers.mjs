@@ -30,10 +30,14 @@ const KEYS = {
   PageDown: { code: 34, webdriver: "\uE00F" },
   End: { code: 35, webdriver: "\uE010" },
   Home: { code: 36, webdriver: "\uE011" },
+  ArrowUp: { code: 38, webdriver: "\uE013" },
   ArrowDown: { code: 40, webdriver: "\uE015" },
   ArrowRight: { code: 39, webdriver: "\uE014" },
+  Delete: { code: 46, webdriver: "\uE017" },
+  F2: { code: 113, webdriver: "\uE032" },
   F5: { code: 116, webdriver: "\uE035" },
   F6: { code: 117, webdriver: "\uE036" },
+  F10: { code: 121, webdriver: "\uE03A" },
 };
 
 function keyOf(key) {
