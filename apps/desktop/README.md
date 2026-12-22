@@ -19,7 +19,8 @@ npm ci
 | `npm run icons` | Draws every size of the app's icon from its SVG sources |
 | `npm run smoke:build`, then `npm run smoke` | Builds the real app and drives it as a person would |
 
-The settings are in `api/settings.toml` of the person's folder. `SPELAION_USER_DIR` moves that
+The settings are in `api/settings.toml` of the person's folder, and the open tabs in
+`api/open-tabs.toml`. `SPELAION_USER_DIR` moves that
 folder: set it to try things without touching your own.
 
 ## Where it comes from

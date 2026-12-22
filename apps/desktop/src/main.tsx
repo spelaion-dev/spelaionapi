@@ -27,15 +27,16 @@ const root = document.getElementById("root");
 if (!root) throw new Error("missing #root");
 
 // The settings are read before the first render, so the window never flashes the wrong theme,
-// side or language. Without a personal folder the defaults apply, and Settings says why.
-void commands.getSettings().then((result) => {
+// side or language. Without a personal folder the defaults apply, and Settings says why. And the
+// tabs that were open are there from the first one: none is kept before they are back.
+void Promise.all([commands.getSettings(), commands.restoreTabs()]).then(([result, open]) => {
   const initial: SettingsState | null = result.status === "ok" ? result.data : null;
   followTheme(initial?.settings.theme ?? "system");
   applyLanguage(initial?.settings.language ?? "system");
   createRoot(root).render(
     <StrictMode>
-      <ErrorBoundary>
-        <App initial={initial} />
+      <ErrorBoundary keeps={open.status === "ok" && open.data !== null}>
+        <App initial={initial} open={open} />
       </ErrorBoundary>
     </StrictMode>,
   );

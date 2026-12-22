@@ -262,6 +262,12 @@ export async function cdp({ app, env, port, log }) {
       const result = await call("Page.captureScreenshot", { format: "png" });
       writeFileSync(file, Buffer.from(result.data, "base64"));
     },
+    /** Loads the page again, with `script` run before anything of its own, from now on. */
+    async reloadWith(script) {
+      await call("Page.enable");
+      await call("Page.addScriptToEvaluateOnNewDocument", { source: script });
+      await call("Page.reload");
+    },
     askToClose() {
       // Without /F it only asks: every window of the process is sent WM_CLOSE.
       execFileSync("taskkill", ["/PID", String(child.pid)]);

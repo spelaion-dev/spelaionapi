@@ -5,7 +5,7 @@
 //! Only the person's own: a team's folder is opened once it can be trusted (API-29).
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
@@ -31,7 +31,7 @@ pub struct Requests {
 }
 
 #[derive(Default)]
-struct Known {
+pub(crate) struct Known {
     requests: HashMap<String, Read>,
     last: u32,
 }
@@ -45,6 +45,9 @@ struct Read {
 }
 
 impl Known {
+    /// The version of what no tab was given.
+    pub const NOT_SHOWN: u32 = 0;
+
     fn read(&mut self, id: &str, says: Request) -> u32 {
         if let Some(read) = self.requests.get(id)
             && read.says == says
@@ -58,7 +61,7 @@ impl Known {
     }
 
     /// What a tab that shows `version` was given.
-    fn shown(&self, id: &str, version: u32) -> Option<&Request> {
+    pub fn shown(&self, id: &str, version: u32) -> Option<&Request> {
         let read = self.requests.get(id)?;
         (read.version == version).then_some(&read.says)
     }
@@ -81,20 +84,25 @@ async fn on_files<T: Send + 'static>(
     requests: &State<'_, Requests>,
     work: impl FnOnce(&CollectionsFolder, &mut Known) -> CmdResult<T> + Send + 'static,
 ) -> CmdResult<T> {
-    let known = requests.known.clone();
+    let requests = requests.inner().clone();
     blocking(move || {
-        let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+        let mut known = requests.known();
         work(&folder()?, &mut known)
     })
     .await
 }
 
-fn folder() -> CmdResult<CollectionsFolder> {
+pub(crate) fn folder() -> CmdResult<CollectionsFolder> {
     let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
     Ok(CollectionsFolder::new(&personal, FileOf::Person))
 }
 
 impl Requests {
+    /// Held while anything is done to the files.
+    pub(crate) fn known(&self) -> MutexGuard<'_, Known> {
+        self.known.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
     /// The request `id` as its file said, and what its folders give, as they are now.
     pub async fn to_send(
         requests: &State<'_, Requests>,

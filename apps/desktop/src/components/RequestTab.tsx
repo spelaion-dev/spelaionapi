@@ -102,7 +102,7 @@ export const RequestTab = memo(function RequestTab({
   onWrite,
   onHandle,
   onPasteCurl,
-  onCloseReport,
+  onCloseNotice,
 }: {
   draft: Draft;
   active: boolean;
@@ -117,7 +117,7 @@ export const RequestTab = memo(function RequestTab({
   onHandle: (id: number, handle: TabHandle | null) => void;
   /** A whole cURL command was pasted in the address. */
   onPasteCurl: (id: number, text: string) => void;
-  onCloseReport: (id: number) => void;
+  onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
 }) {
   const { t } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
@@ -232,7 +232,15 @@ export const RequestTab = memo(function RequestTab({
           {t("request.notSaved", { detail: notSaved })}
         </p>
       )}
-      {draft.pasted !== null && <PastedNotice report={draft.pasted} onClose={() => onCloseReport(id)} />}
+      {draft.missing.length > 0 && (
+        <div className="request-notice" role="status">
+          <span>{t("request.missing", { names: draft.missing.join(", ") })}</span>
+          <button type="button" className="button" onClick={() => onCloseNotice(id, "missing")}>
+            {t("dialog.close")}
+          </button>
+        </div>
+      )}
+      {draft.pasted !== null && <PastedNotice report={draft.pasted} onClose={() => onCloseNotice(id, "pasted")} />}
       <form className="request-line" onSubmit={onSubmit} onKeyDown={onLineKey}>
         <select
           className="input request-method"

@@ -65,6 +65,21 @@ export const commands = {
 	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
 	 */
 	chooseBodyFile: (inside: string | null) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_body_file", { inside })),
+	/**
+	 *  The tabs that were open when the app ended. From here on they can be kept; `null` when
+	 *  another SpelaionAPI that is running keeps its own.
+	 */
+	restoreTabs: () => typedError<RestoredItem_Serialize[] | null, CommandError_Serialize>(__TAURI_INVOKE("restore_tabs")),
+	/**
+	 *  Keeps the open tabs as they are. Answers, for each one, with the names of what it has and is
+	 *  not kept because it may be secret.
+	 */
+	keepTabs: (tabs: OpenTabItem_Deserialize[]) => typedError<string[][], CommandError_Serialize>(__TAURI_INVOKE("keep_tabs", { tabs })),
+	/**
+	 *  The page could not show the tabs that came back: they are put in another file, so that the app
+	 *  can start again without them.
+	 */
+	setTabsAside: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_tabs_aside")),
 	/**  Reads a cURL command. With no `shell`, its quotes say whose it is. */
 	readCurl: (text: string, shell: ShellItem | null) => typedError<PastedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_curl", { text, shell })),
 	/**
@@ -237,6 +252,8 @@ command: string } |
 { kind: "invalidSetting"; field: string; reason: SettingProblemItem } | 
 /**  It was not saved: what the system said. The file is as it was. */
 { kind: "notSaved"; detail: string } | 
+/**  The tabs that were open could not be read: what the system said. Their file is as it was. */
+{ kind: "tabsNotRead"; detail: string } | 
 /**  The system gave no file of its own, but something else: what was said of it. */
 { kind: "notChosen"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
@@ -283,6 +300,8 @@ command: string } |
 { kind: "invalidSetting"; field: string; reason: SettingProblemItem } | 
 /**  It was not saved: what the system said. The file is as it was. */
 { kind: "notSaved"; detail: string } | 
+/**  The tabs that were open could not be read: what the system said. Their file is as it was. */
+{ kind: "tabsNotRead"; detail: string } | 
 /**  The system gave no file of its own, but something else: what was said of it. */
 { kind: "notChosen"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
@@ -480,6 +499,37 @@ export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { ki
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
 
+export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
+
+export type OpenPlaceItem_Deserialize = { kind: "new"; number: number; folder?: string | null } | { kind: "saved"; shown: ShownItem };
+
+export type OpenPlaceItem_Serialize = { kind: "new"; number: number; folder: string | null } | { kind: "saved"; shown: ShownItem };
+
+/**  A tab to be kept. */
+export type OpenTabItem = OpenTabItem_Serialize | OpenTabItem_Deserialize;
+
+/**  A tab to be kept. */
+export type OpenTabItem_Deserialize = {
+	place: OpenPlaceItem_Deserialize,
+	/**  The one in front. */
+	active: boolean,
+	/**  `null` when it only shows what its file says. */
+	written?: WrittenItem_Deserialize | null,
+	/**  What was not kept another time and the tab still tells of, by its name. */
+	missing: string[],
+};
+
+/**  A tab to be kept. */
+export type OpenTabItem_Serialize = {
+	place: OpenPlaceItem_Serialize,
+	/**  The one in front. */
+	active: boolean,
+	/**  `null` when it only shows what its file says. */
+	written: WrittenItem_Serialize | null,
+	/**  What was not kept another time and the tab still tells of, by its name. */
+	missing: string[],
+};
+
 /**  A request that a tab shows, as its file says it. */
 export type OpenedItem = OpenedItem_Serialize | OpenedItem_Deserialize;
 
@@ -585,6 +635,47 @@ export type RequestItem_Serialize = {
 
 /**  What a request's file or a folder's says that it cannot. */
 export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
+
+/**  A tab that comes back. */
+export type RestoredItem = RestoredItem_Serialize | RestoredItem_Deserialize;
+
+/**  A tab that comes back. */
+export type RestoredItem_Deserialize = {
+	place: RestoredPlaceItem_Deserialize,
+	active: boolean,
+	written?: WrittenItem_Deserialize | null,
+	/**  What it had and may be secret, by its name: it was not kept. */
+	missing: string[],
+};
+
+/**  A tab that comes back. */
+export type RestoredItem_Serialize = {
+	place: RestoredPlaceItem_Serialize,
+	active: boolean,
+	written: WrittenItem_Serialize | null,
+	/**  What it had and may be secret, by its name: it was not kept. */
+	missing: string[],
+};
+
+export type RestoredPlaceItem = RestoredPlaceItem_Serialize | RestoredPlaceItem_Deserialize;
+
+export type RestoredPlaceItem_Deserialize = { kind: "new"; number: number; folder?: string | null } | 
+/**
+ *  Its file as it is now. When it is not what the tab had read, its version is of nothing
+ *  that a tab was given: it is not saved without asking.
+ */
+{ kind: "saved"; opened: OpenedItem_Deserialize } | 
+/**  Its file is not there, or does not load. */
+{ kind: "lost"; request: string };
+
+export type RestoredPlaceItem_Serialize = { kind: "new"; number: number; folder: string | null } | 
+/**
+ *  Its file as it is now. When it is not what the tab had read, its version is of nothing
+ *  that a tab was given: it is not saved without asking.
+ */
+{ kind: "saved"; opened: OpenedItem_Serialize } | 
+/**  Its file is not there, or does not load. */
+{ kind: "lost"; request: string };
 
 /**  A request's row, as its file has it. */
 export type RowItem = RowItem_Serialize | RowItem_Deserialize;
@@ -792,6 +883,23 @@ export type WhyItem = "unknown" | "notHere" | "unsafe" | "notRun" | "another" | 
  *  asks about what is not saved, then calls `close_window`; or keeps it open.
  */
 export type WindowCloseRequested = null;
+
+/**  What is written in a tab. It may hold a secret: it has no `Debug`. */
+export type WrittenItem = WrittenItem_Serialize | WrittenItem_Deserialize;
+
+/**  What is written in a tab. It may hold a secret: it has no `Debug`. */
+export type WrittenItem_Deserialize = {
+	edited: EditedItem_Deserialize,
+	/**  What is written for the types of body that it does not have now. */
+	others: BodyItem_Deserialize[],
+};
+
+/**  What is written in a tab. It may hold a secret: it has no `Debug`. */
+export type WrittenItem_Serialize = {
+	edited: EditedItem_Serialize,
+	/**  What is written for the types of body that it does not have now. */
+	others: BodyItem_Serialize[],
+};
 
 /* Tauri Specta runtime */
 async function typedError<T, E>(result: Promise<T>): Promise<{ status: "ok"; data: T } | { status: "error"; error: E }> {

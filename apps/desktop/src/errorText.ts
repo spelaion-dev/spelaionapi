@@ -300,6 +300,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("errors.internal", { command: error.command });
     case "noPersonalFolder":
       return t("errors.noPersonalFolder");
+    case "tabsNotRead":
+      return t("errors.tabsNotRead", { detail: error.detail });
     case "doesNotLoad":
       return fileProblemText(t, error.problem);
     case "invalidSetting":

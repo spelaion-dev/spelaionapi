@@ -92,6 +92,7 @@
     },
     "noBody": "The request goes with no body. What was written is kept.",
     "notSaved": "It was not saved. {{detail}}",
+    "missing": "What may be secret is not kept when the app closes. To be written again: {{names}}.",
     "file": {
       "another": "The file of this request has changed since this tab read it.",
       "gone": "The file of this request is not there any more. Saving writes it again.",
@@ -303,6 +304,12 @@
     "cancel": "Keep open",
     "save": "Save"
   },
+  "forget": {
+    "title": "Close and forget what may be secret?",
+    "text": "The open requests come back the next time as they are now, except for what may be secret, which is not kept. {{what}}.",
+    "of": "In “{{name}}”: {{names}}",
+    "confirm": "Close"
+  },
   "save": {
     "title": "Save the request",
     "text": "Everything written in the tab goes to its file: a password or a token too.",
@@ -405,6 +412,7 @@
   "errors": {
     "internal": "Internal error in {{command}}.",
     "noPersonalFolder": "The personal folder could not be found.",
+    "tabsNotRead": "The requests that were open could not be read, and the ones opened now are not kept when the app closes: {{detail}}",
     "saveSettings": "Could not save the settings: {{detail}}",
     "window": "Could not change the window: {{detail}}",
     "noAnswer": "There is no response any more.",
@@ -450,7 +458,11 @@
   },
   "crash": {
     "title": "SpelaionAPI has stopped working",
-    "text": "An error in the window. What was written in the tabs is lost; the settings are saved.",
+    "tabs": {
+      "kept": "An error in the window. The open requests come back the next time, without what may be secret.",
+      "aside": "An error in the window: the requests that were open could not be shown. They are now in the file “api/open-tabs.old.toml” of your folder, and the next time the app starts without them.",
+      "lost": "An error in the window. What was written in the tabs is lost; the settings are saved."
+    },
     "close": "Close SpelaionAPI"
   },
   "codeMirror": {

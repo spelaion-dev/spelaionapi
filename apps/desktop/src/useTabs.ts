@@ -1,5 +1,5 @@
 import { useCallback, useRef, useState } from "react";
-import { NO_TABS, type Tabs } from "./drafts";
+import type { Tabs } from "./drafts";
 
 export type TabsState = {
   /** As they were last drawn. */
@@ -9,9 +9,9 @@ export type TabsState = {
   readonly change: (change: (now: Tabs) => Tabs) => void;
 };
 
-/** The open tabs. A change is there at once for whoever asks `now`, before it is drawn. */
-export function useTabs(): TabsState {
-  const [tabs, draw] = useState<Tabs>(NO_TABS);
+/** The open tabs, which start as `initial`. A change is there at once for whoever asks `now`, before it is drawn. */
+export function useTabs(initial: () => Tabs): TabsState {
+  const [tabs, draw] = useState<Tabs>(initial);
   const latest = useRef(tabs);
   const now = useCallback(() => latest.current, []);
   const change = useCallback((make: (now: Tabs) => Tabs) => {
