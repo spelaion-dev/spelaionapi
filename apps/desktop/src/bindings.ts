@@ -247,7 +247,7 @@ export type SendErrorItem = {
 };
 
 /**  What failed. `detail` is what the system or a library said. */
-export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
+export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
 /**  Where a send is: the core's own state, whole each time. */
 export type SendStateItem = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem } | { kind: "failed"; error: SendErrorItem; milliseconds: number } | { kind: "cancelled" };

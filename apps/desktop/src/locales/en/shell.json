@@ -98,6 +98,7 @@
     },
     "lost": "The connection was cut before the whole response arrived.",
     "notHttp": "What answered does not speak HTTP.",
+    "headersTooLarge": "The response has more headers than this app accepts.",
     "notDecoded": "The response says that it is compressed as “{{encoding}}”, and it could not be read.",
     "notKept": "The response could not be kept on this computer.",
     "timedOut": {

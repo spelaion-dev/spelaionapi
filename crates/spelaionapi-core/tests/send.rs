@@ -420,6 +420,57 @@ async fn a_connection_never_goes_from_one_environment_to_another() {
     failed(fetch(&client, &address, Terms::default()).await);
 }
 
+/// Answers `/<how many>/<how long>` with as many headers, each as long.
+async fn wordy(authority: &Authority, alpn: &[&str]) -> Server {
+    let answer = |request: hyper::Request<hyper::body::Incoming>| async move {
+        let mut asked = request.uri().path()[1..].split('/');
+        let mut number = || asked.next().unwrap().parse::<usize>().unwrap();
+        let (many, long) = (number(), number());
+        let mut response = Response::new(Pieces::whole("whole"));
+        for n in 0..many {
+            let name = hyper::header::HeaderName::try_from(format!("x-{n}")).unwrap();
+            let value = "a".repeat(long).parse().unwrap();
+            response.headers_mut().insert(name, value);
+        }
+        Ok(response)
+    };
+    secure(authority, &["localhost"], VALID, alpn, answer).await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_answer_may_have_many_headers_and_one_with_too_many_says_so() {
+    let authority = Authority::new();
+    for alpn in [BOTH, OLD] {
+        let server = wordy(&authority, alpn).await;
+        let client = Client::new();
+        let get = async |many: usize, long: usize| {
+            let address = format!("https://localhost:{}/{many}/{long}", server.port);
+            fetch(&client, address, authority.trusted()).await
+        };
+        for (many, long) in [(101, 5), (40, 1_000), (4_900, 50), (6, 60_000)] {
+            let answer = done(get(many, long).await);
+            let ours = answer.head.headers.iter();
+            let ours = ours.filter(|(name, _)| name.to_lowercase().starts_with("x-"));
+            assert_eq!(ours.count(), many, "{alpn:?}");
+            assert_eq!(text(&answer), "whole");
+        }
+        assert_eq!(server.seen.connections(), 1, "{alpn:?}");
+        for (many, long) in [(5_001, 5), (10, 60_000), (4_000, 200), (60, 60_000)] {
+            let error = failed(get(many, long).await).error.clone();
+            assert_eq!(
+                (error.phase, &error.problem, error.arrival),
+                (Phase::Wait, &SendProblem::HeadersTooLarge, Arrival::Yes),
+                "{alpn:?} {many} {long}: {error}"
+            );
+        }
+        // By HTTP/2 the connection may have other sends: only that one ends.
+        if alpn == BOTH {
+            done(get(1, 1).await);
+            assert_eq!(server.seen.connections(), 1);
+        }
+    }
+}
+
 /// A kept HTTP/2 connection that something between here and the server stopped passing on. By
 /// itself nothing says so: every send by it would wait for ever.
 mod a_connection_that_went_quiet {

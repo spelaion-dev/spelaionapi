@@ -98,6 +98,7 @@
     },
     "lost": "La conexión se ha cortado antes de que llegara toda la respuesta.",
     "notHttp": "Lo que ha respondido no habla HTTP.",
+    "headersTooLarge": "La respuesta tiene más cabeceras de las que acepta esta aplicación.",
     "notDecoded": "La respuesta dice que está comprimida como «{{encoding}}», y no se ha podido leer.",
     "notKept": "No se ha podido guardar la respuesta en este equipo.",
     "timedOut": {

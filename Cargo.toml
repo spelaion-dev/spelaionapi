@@ -19,7 +19,8 @@ bytes = "1"
 flate2 = "1"
 # The HTTP client (ADR-003): one connection at a time, over a stream of ours. `hyper-util` only
 # joins it with tokio.
-hyper = { version = "1", features = ["client", "http1", "http2"] }
+# `server` is only for `Error::is_parse_too_large`, which hyper has nowhere else.
+hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 memchr = "2"
 regex = "1"
