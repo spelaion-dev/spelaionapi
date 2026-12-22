@@ -1,12 +1,13 @@
 // The open tabs: requests being written, that a file has or not yet. A draft lives in the page,
 // since it is what the person types; a response's body never does (AGENTS.md).
 
-import { type Address, addressOf, partsOf, pathNames, type Row } from "./address.ts";
+import { type Address, addressOf, partsOf, pathNames, type Row, withAddress } from "./address.ts";
 import type {
   ChangedItem_Serialize as ChangedItem,
   DraftItem,
   EditedItem_Serialize as EditedItem,
   OpenedItem_Serialize as OpenedItem,
+  PastedItem_Serialize as PastedItem,
   RowItem_Serialize as RowItem,
   ShownItem,
   TextKindItem,
@@ -65,11 +66,19 @@ export type Place =
    *  credential is in the file as text. */
   | { readonly kind: "saved"; readonly request: string; readonly name: string; readonly version: number; readonly credentials: readonly string[]; readonly was: EditedItem };
 
+/** What a cURL command had and its request does not, or has in another way. */
+export type PastedReport = Pick<PastedItem, "shell" | "leftOut" | "variables"> & {
+  /** The files that it takes from this computer when it is sent. */
+  readonly files: readonly string[];
+};
+
 export type Draft = Written & {
   readonly id: number;
   readonly place: Place;
   /** Counts the times that its file was read again: its editor starts again with each. */
   readonly reading: number;
+  /** Of the command it was made from, until the person closes it. */
+  readonly pasted: PastedReport | null;
 };
 
 /** The methods the page offers. */
@@ -93,7 +102,39 @@ export function opened(tabs: Tabs, folder: string | null = null): Tabs {
   let number = 1;
   while (taken.has(number)) number += 1;
   const id = tabs.nextId;
-  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0 }], active: id, nextId: id + 1 };
+  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0, pasted: null }], active: id, nextId: id + 1 };
+}
+
+/** The files that a body takes from this computer. */
+function filesOf(body: EditedItem["body"]): readonly string[] {
+  if (body.type === "file" || body.type === "textFile") return [body.file];
+  return body.type === "multipart" ? body.parts.flatMap(({ file }) => (file === null ? [] : [file])) : [];
+}
+
+/** With what a cURL command asks for in the tab `into`, if that is a new one with nothing
+ *  written, or else in a tab of its own. It is in front, and nothing is sent. */
+export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs {
+  const blank = tabs.tabs.find((tab) => tab.id === into && tab.place.kind === "new" && !isChanged(tab));
+  const all = blank === undefined ? opened(tabs) : activated(tabs, blank.id);
+  const address = withAddress(BLANK, item.address);
+  let { nextRow } = address;
+  const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
+  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), body: writtenBody(item.body, row), nextRow };
+  const { shell, leftOut, variables } = item;
+  const report: PastedReport = { shell, leftOut, variables, files: filesOf(item.body) };
+  const says = report.leftOut.length + report.variables.length + report.files.length > 0;
+  const fill = (tab: Draft): Draft => ({ ...tab, ...written, reading: tab.reading + 1, pasted: says ? report : null });
+  return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? fill(tab) : tab)) };
+}
+
+/** Without what tab `id` says of the command it was made from. */
+export function reportClosed(tabs: Tabs, id: number): Tabs {
+  return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, pasted: null } : tab)) };
+}
+
+/** Whether a text that is pasted in an address is a whole command. */
+export function isCurl(text: string): boolean {
+  return /^\s*(?:\$\s+)?curl(?:\.exe)?\s/i.test(text);
 }
 
 /** The tab that shows the saved request `request`. */
@@ -137,7 +178,7 @@ export function shown(tabs: Tabs, { id: request, name, version, credentials, edi
   const written = writtenIn(says);
   const place: Place = { kind: "saved", request, name, version, credentials, was: editedItem(written) };
   const id = found?.id ?? tabs.nextId;
-  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1 };
+  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1, pasted: null };
   if (found === undefined) return { tabs: [...tabs.tabs, tab], active: id, nextId: id + 1 };
   return { ...tabs, tabs: tabs.tabs.map((one) => (one.id === id ? tab : one)), active: id };
 }

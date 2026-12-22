@@ -66,7 +66,8 @@
     "closeTab": "Cerrar",
     "closeOthers": "Cerrar las demás",
     "actions": "Acciones de {{name}}",
-    "changed": "Con cambios sin guardar"
+    "changed": "Con cambios sin guardar",
+    "copyCurl": "Copiar como cURL…"
   },
   "request": {
     "method": "Método",
@@ -352,7 +353,9 @@
       "rename_item": "Renombrar lo seleccionado en Peticiones",
       "duplicate_item": "Duplicar lo seleccionado en Peticiones",
       "move_item": "Mover lo seleccionado en Peticiones",
-      "delete_item": "Eliminar lo seleccionado en Peticiones"
+      "delete_item": "Eliminar lo seleccionado en Peticiones",
+      "paste_curl": "Pegar un comando de cURL",
+      "copy_as_curl": "Copiar como comando de cURL"
     },
     "unselected": "Necesita algo seleccionado en Peticiones"
   },
@@ -477,5 +480,44 @@
     "replace all": "Reemplazar todo",
     "current match": "coincidencia actual",
     "on line": "en la línea"
+  },
+  "curl": {
+    "pasteTitle": "Pegar un comando de cURL",
+    "pasteText": "Se lee como texto: no se ejecuta, y no se envía nada.",
+    "pasteConfirm": "Abrir como petición",
+    "command": "Comando",
+    "writtenFor": "Escrito para",
+    "byItself": "Lo que digan sus comillas",
+    "shells": {
+      "bash": "Bash",
+      "powerShell": "PowerShell",
+      "cmd": "cmd"
+    },
+    "not": {
+      "anotherCommand": "Eso no empieza por «curl».",
+      "noAddress": "Ese comando no tiene dirección."
+    },
+    "copyTitle": "Copiar como comando de cURL",
+    "copyText": "Lo que enviará quien lo ejecute, con sus propios ficheros.",
+    "withSecrets": "Incluir lo que puede ser secreto",
+    "shown": "Lo lleva todo, también contraseñas y tokens.",
+    "hidden": "Oculto: {{names}}. Lo que puede ser secreto se busca por su nombre y por su forma: lee el comando antes de compartirlo.",
+    "nothingHidden": "Nada parece secreto. Se busca por su nombre y por su forma: lee el comando antes de compartirlo.",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "notCopied": "No se ha podido copiar: {{detail}}",
+    "read": "Leído de un comando para {{shell}}.",
+    "leftOut": "Leído de un comando para {{shell}}. Esto no está en la petición como estaba allí:",
+    "why": {
+      "unknown": "no es una opción que conozca esta versión.",
+      "notHere": "es algo que esta versión no hace.",
+      "unsafe": "quita una protección, que sigue puesta.",
+      "notRun": "lo habría calculado el intérprete. Está aquí tal como está escrito.",
+      "another": "es otra petición, u otro comando.",
+      "terminal": "se habría leído del terminal.",
+      "lineEnds": "tiene otros finales de línea: se envían como LF."
+    },
+    "variables": "Lo que eran variables del intérprete son variables de la petición: {{names}}.",
+    "files": "Al enviarla, toma estos ficheros de este ordenador: {{names}}."
   }
 }

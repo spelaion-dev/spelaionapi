@@ -12,6 +12,7 @@ publish = false
 [workspace.dependencies]
 spelaionapi-core = { path = "crates/spelaionapi-core" }
 
+base64 = "0.23"
 # A response's `Content-Encoding`: brotli, gzip and zstd, each in Rust alone, since what they
 # read comes from any server.
 brotli-decompressor = "6"

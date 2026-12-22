@@ -9,9 +9,10 @@ import { Icon } from "./Icons";
 type Act<T extends readonly unknown[]> = (...asked: T) => Promise<string | null>;
 
 /** A dialog with a form, that stays while what it asked for could not be done. */
-function FormDialog({
+export function FormDialog({
   title,
   description,
+  size = "sm",
   confirm,
   ready,
   onConfirm,
@@ -20,6 +21,7 @@ function FormDialog({
 }: {
   title: string;
   description?: string;
+  size?: "sm" | "md";
   confirm: string;
   ready: boolean;
   onConfirm: Act<[]>;
@@ -37,7 +39,7 @@ function FormDialog({
     setBusy(false);
   };
   return (
-    <Dialog title={title} size="sm" onCancel={onCancel} {...(description === undefined ? {} : { description })}>
+    <Dialog title={title} size={size} onCancel={onCancel} {...(description === undefined ? {} : { description })}>
       <form className="form" onSubmit={(event) => void submit(event)}>
         {children}
         {failure !== null && (

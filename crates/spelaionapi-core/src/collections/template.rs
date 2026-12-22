@@ -44,6 +44,11 @@ pub(super) fn has_variable(value: &str) -> bool {
         .any(|piece| matches!(piece, Piece::Variable(_)))
 }
 
+/// Whether `value` has a `{{` that starts no variable.
+pub(crate) fn has_mistyped(value: &str) -> bool {
+    pieces(value).contains(&Piece::Mistyped)
+}
+
 /// How many variables `value` has, and the rest of it.
 pub(crate) fn variables_in(value: &str) -> (usize, String) {
     let mut variables = 0;
@@ -76,7 +81,7 @@ pub(crate) fn unreplaced(value: &str) -> Option<Unreplaced> {
 }
 
 /// Letters, digits, `_`, `-` and `.`.
-pub(super) fn is_variable_name(name: &str) -> bool {
+pub(crate) fn is_variable_name(name: &str) -> bool {
     !name.is_empty()
         && name
             .chars()

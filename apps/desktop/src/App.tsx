@@ -1,11 +1,12 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { commands, type CommandError_Serialize as CommandError, events, type FileProblemItem_Serialize as FileProblemItem, type SettingsState_Serialize as SettingsState, type TreeItemItem } from "./bindings";
+import { commands, type CommandError_Serialize as CommandError, events, type FileProblemItem_Serialize as FileProblemItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
 import { RequestTab, type TabHandle } from "./components/RequestTab";
@@ -14,7 +15,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, changeOf, closed, cycled, type Draft, edited, editedItem, moved, opened, unsaved, type Written } from "./drafts";
+import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, opened, pasted, reportClosed, unsaved, type Written } from "./drafts";
 import { errorText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TreeCommand } from "./keymap";
@@ -40,6 +41,9 @@ type Open =
   | { readonly kind: "save"; readonly tab: Draft; readonly closing: Closing | null }
   /** The file of the tab's request is not what the tab read. */
   | { readonly kind: "overwrite"; readonly tab: Draft; readonly closing: Closing | null }
+  /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
+  | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
+  | { readonly kind: "copyCurl"; readonly tab: Draft }
   /** A new folder, or a collection when it is inside none. */
   | { readonly kind: "folder"; readonly inside: string | null }
   | { readonly kind: "rename" | "move" | "delete"; readonly item: TreeItemItem; readonly name: string };
@@ -172,6 +176,18 @@ export default function App({ initial }: { initial: SettingsState | null }) {
     remove: (item) => setDialog({ kind: "delete", item, name: nameOf(item) }),
   };
 
+  /** Shows what a cURL command asks for in a tab. Says why it cannot, in words. */
+  const pasteCurl = async (text: string, shell: ShellItem | null, into: number | null): Promise<string | null> => {
+    const result = await commands.readCurl(text, shell);
+    if (result.status === "error") return errorText(t, result.error);
+    setTabs((now) => pasted(now, result.data, into));
+    return null;
+  };
+  const copyCurl = (id: number) => {
+    const tab = tabs.tabs.find((one) => one.id === id);
+    if (tab !== undefined) setDialog({ kind: "copyCurl", tab });
+  };
+
   const runInTree = (id: TreeCommand, item: TreeItemItem) => {
     switch (id) {
       case "new_folder":
@@ -201,6 +217,12 @@ export default function App({ initial }: { initial: SettingsState | null }) {
         if (tab !== undefined) void save(tab, null);
         return;
       }
+      case "paste_curl":
+        setDialog({ kind: "pasteCurl", text: "", into: tabs.active });
+        return;
+      case "copy_as_curl":
+        if (tabs.active !== null) copyCurl(tabs.active);
+        return;
       case "filter_requests":
         // The panel is there before this ends: what is typed next goes to the filter.
         flushSync(() => setPanel(REQUESTS));
@@ -302,6 +324,15 @@ export default function App({ initial }: { initial: SettingsState | null }) {
   const reload = useRef(requests.reload);
   reload.current = requests.reload;
   const onReload = useCallback((request: string) => void reload.current(request), []);
+  const paste = useRef(pasteCurl);
+  paste.current = pasteCurl;
+  const onPasteCurl = useCallback((into: number, text: string) => {
+    void paste.current(text, null, into).then((problem) => {
+      // There it can be corrected, and it says why.
+      if (problem !== null) setDialog({ kind: "pasteCurl", text, into });
+    });
+  }, []);
+  const onCloseReport = useCallback((id: number) => setTabs((now) => reportClosed(now, id)), [setTabs]);
 
   /** Closes the dialog once what it asked for is done. */
   const andClose = async (asked: Promise<string | null>) => {
@@ -406,6 +437,14 @@ export default function App({ initial }: { initial: SettingsState | null }) {
           />
         );
       }
+      case "pasteCurl": {
+        const { text, into } = dialog;
+        return <PasteCurlDialog text={text} onPaste={(text, shell) => andClose(pasteCurl(text, shell, into))} onCancel={() => setDialog(null)} />;
+      }
+      case "copyCurl": {
+        const { tab } = dialog;
+        return <CopyCurlDialog onWrite={(shell, secrets) => commands.copyAsCurl(draftItem(tab), shell, secrets)} onCancel={() => setDialog(null)} />;
+      }
       case "folder": {
         const { inside } = dialog;
         return (
@@ -487,6 +526,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
             onActivate={(id) => setTabs((now) => activated(now, id))}
             onClose={askToClose}
             onMove={(id, to) => setTabs((now) => moved(now, id, to))}
+            onCopyCurl={copyCurl}
           />
           {failure !== null && (
             <p className="notice" role="alert">
@@ -506,6 +546,8 @@ export default function App({ initial }: { initial: SettingsState | null }) {
                 onReload={onReload}
                 onWrite={onWrite}
                 onHandle={onHandle}
+                onPasteCurl={onPasteCurl}
+                onCloseReport={onCloseReport}
               />
             ))}
           </div>

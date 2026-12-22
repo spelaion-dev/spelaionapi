@@ -44,5 +44,5 @@ pub use reading::{InvalidRequest, RequestProblem};
 pub use saving::SaveError;
 pub use schemas::{folder_schema, request_schema};
 pub use tab::Edited;
-pub(crate) use template::{Unreplaced, unreplaced, variables_in};
+pub(crate) use template::{Unreplaced, has_mistyped, is_variable_name, unreplaced, variables_in};
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};

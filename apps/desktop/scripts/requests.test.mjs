@@ -9,9 +9,12 @@ import {
   editedItem,
   hasBody,
   isChanged,
+  isCurl,
   named,
   NO_TABS,
+  reportClosed,
   opened,
+  pasted,
   readAgain,
   relocated,
   saved,
@@ -211,6 +214,32 @@ test("a new request with only a body of any kind is not closed without asking", 
   assert.ok(isLost(({ body }) => ({ body: { ...body, file: "a.bin" } })));
   assert.ok(isLost((now) => withField(now, 1, { name: "a" })));
   assert.ok(isLost((now) => withPart(now, 1, { isFile: true })));
+});
+
+const command = (change) => ({ shell: "bash", method: "POST", address: "https://a.test/{{b}}?c=1", headers: [row("X-A", "1")], body: { type: "none" }, leftOut: [], variables: [], ...change });
+
+test("a command that is pasted fills a tab with nothing written, and no other", () => {
+  let tabs = opened(NO_TABS);
+  tabs = pasted(tabs, command({ body: { type: "file", file: "a.bin" } }), 1);
+  assert.equal(tabs.tabs.length, 1);
+  const [{ method, address, query, headers, body, pasted: report, place }] = tabs.tabs;
+  assert.deepEqual([method, address, place.kind], ["POST", "https://a.test/{{b}}?c=1", "new"]);
+  assert.deepEqual([...query, ...headers].map(({ id, name, value }) => [id, name, value]), [[1, "c", "1"], [2, "X-A", "1"]]);
+  assert.deepEqual([body.kind, body.file], ["file", "a.bin"]);
+  assert.deepEqual(report, { shell: "bash", leftOut: [], variables: [], files: ["a.bin"] });
+  assert.equal(reportClosed(tabs, 1).tabs[0].pasted, null);
+  // What is written in the first one stays.
+  tabs = pasted(tabs, command({ leftOut: [{ what: "--insecure", why: "unsafe" }] }), 1);
+  assert.deepEqual([tabs.tabs.length, tabs.active, tabs.tabs[1].pasted.leftOut.length], [2, 2, 1]);
+  assert.equal(tabs.tabs[0].body.file, "a.bin");
+  const beside = pasted(open(), command(), 1);
+  assert.deepEqual([beside.tabs.length, beside.active, beside.tabs[1].pasted], [2, 2, null], "a saved request is never written over");
+  assert.equal(pasted(NO_TABS, command(), null).tabs.length, 1);
+});
+
+test("only a whole command is read as one in an address", () => {
+  for (const text of ["curl https://a", " $ curl -X POST a", "CURL.EXE 'a'", "curl \\\n  a"]) assert.ok(isCurl(text), text);
+  for (const text of ["https://a/curl b", "curl", "curly a", "https://curl .test"]) assert.ok(!isCurl(text), text);
 });
 
 test("an edit changes its own part alone, and undoing it leaves nothing to save", () => {

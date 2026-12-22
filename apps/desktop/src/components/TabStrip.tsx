@@ -19,11 +19,13 @@ export function TabStrip({
   onActivate,
   onClose,
   onMove,
+  onCopyCurl,
 }: {
   tabs: Tabs;
   onActivate: (id: number) => void;
   onClose: (ids: readonly number[]) => void;
   onMove: (id: number, to: number) => void;
+  onCopyCurl: (id: number) => void;
 }) {
   const { t } = useTranslation("shell");
   const [menu, setMenu] = useState<{ readonly tab: Draft; readonly x: number; readonly y: number } | null>(null);
@@ -75,8 +77,10 @@ export function TabStrip({
 
   const nameOf = (tab: Draft) => tabName(t, tab);
   const menuItems = (tab: Draft): MenuItem[] => [
+    { id: "copyCurl", label: t("tabs.copyCurl"), onSelect: () => onCopyCurl(tab.id) },
     {
       id: "closeOthers",
+      separatorBefore: true,
       label: t("tabs.closeOthers"),
       disabled: tabs.tabs.length < 2,
       onSelect: () => onClose(tabs.tabs.filter((other) => other.id !== tab.id).map((other) => other.id)),

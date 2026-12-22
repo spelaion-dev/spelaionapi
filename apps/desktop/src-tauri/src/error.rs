@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
+use crate::curl::NotCurlItem;
 use crate::problems::{FileProblemItem, SettingProblemItem};
 use crate::requests::SaveProblemItem;
 use crate::sends::DraftProblemItem;
@@ -55,6 +56,9 @@ pub enum CommandError {
     /// The folder that the request is in is not there. Nothing was sent.
     #[error("there is no folder {id}")]
     NoFolder { id: String },
+    /// What was pasted is no cURL command that a request can be made of.
+    #[error("it is no cURL command: {problem:?}")]
+    NotCurl { problem: NotCurlItem },
     /// The send has no whole answer: it has not ended, it failed, or it was let go.
     #[error("there is no answer")]
     NoAnswer,

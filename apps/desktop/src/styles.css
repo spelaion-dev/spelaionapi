@@ -719,6 +719,14 @@ button {
 .input::placeholder {
   color: var(--faint);
 }
+/* A command, whole. */
+.input-code {
+  height: auto;
+  padding: var(--space-sm) var(--space-md);
+  font-family: var(--font-code);
+  line-height: var(--leading-prose);
+  resize: vertical;
+}
 .input[aria-invalid="true"] {
   border-color: var(--danger);
 }
@@ -835,6 +843,13 @@ button {
   justify-content: flex-end;
   gap: var(--space-md);
   margin-top: var(--space-2xl);
+}
+/* What was done without closing the dialog, at the other end of its actions. */
+.dialog-done {
+  align-self: center;
+  margin-right: auto;
+  color: var(--success-fg);
+  font-size: var(--text-sm);
 }
 .form .dialog-actions {
   margin-top: var(--space-md);
@@ -1364,6 +1379,18 @@ button {
 }
 .request-notice > .button {
   flex: none;
+}
+.request-notice :is(p, ul) {
+  margin: 0;
+}
+.request-notice ul {
+  padding-inline-start: var(--space-lg);
+}
+.request-notice li {
+  line-height: var(--leading-prose);
+}
+.request-notice code {
+  font-family: var(--font-code);
 }
 /* A credential that a file has as text. */
 .request-warning,

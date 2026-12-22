@@ -126,6 +126,13 @@ async function chooseIn(selector, value) {
 /** A field of the request in front, by the name of its row. */
 const rowField = (text, row) => `[aria-label=${JSON.stringify(text.replace("{{row}}", row))}]`;
 
+/** Pastes `text` in the address in front, as the system's clipboard would: the person's own is
+ *  never touched. */
+async function pasteInAddress(text) {
+  await driver.evaluate(`(() => { const data = new DataTransfer(); data.setData('text/plain', ${JSON.stringify(text)});
+    document.querySelector(${JSON.stringify(await page.inFront(".request-address"))}).dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); })()`);
+}
+
 /** Closes the tab in front, losing what is written in it. */
 async function loseTab() {
   await page.press("W", { ctrl: true });
@@ -419,6 +426,68 @@ const steps = [
     },
   ],
   [
+    "a cURL command is pasted as a request, and a request is copied as one without its secrets",
+    async () => {
+      const { request, curl, tabs, palette } = texts.en;
+      const address = (what, expected) => page.waitFor(what, `document.querySelector('.tab-panel:not([hidden]) .request-address').value === ${JSON.stringify(expected)}`);
+      await page.press("T", { ctrl: true });
+      await page.waitForTabs(["New request 1*"]);
+      await pasteInAddress(`curl '${server.address}/echo?page=1' \\\n  -H 'Authorization: Bearer hunter2' \\\n  --data-raw '{"password": "hunter3", "it'\\''s": "ñ"}' \\\n  -H 'Content-Type: application/json' --insecure --compressed`);
+      await address("the command as a request", `${server.address}/echo?page=1`);
+      await page.waitForTabs(["New request 1*"]);
+      await page.waitFor("what was left out", `[...document.querySelectorAll('.tab-panel:not([hidden]) .request-notice li')].map((item) => item.textContent).join('|') === ${JSON.stringify(`--insecure ${curl.why.unsafe}`)}`);
+      await page.accessible("a request made from a command");
+      await page.shot("27-pasted-light");
+      expect(server.asked("/echo") === 0, "pasting a command sent something");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { method, headers, body } = await echoed();
+      expect(method === "POST" && headers.includes("Bearer hunter2") && body === `{"password": "hunter3", "it's": "ñ"}`, `the server got ${method} ${headers.join(" ")} ${body}`);
+      // Beside one that has something, it opens another. This one is not a command.
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.paste_curl);
+      await page.press("Enter");
+      await page.waitForDialog(curl.pasteTitle);
+      await driver.typeInto(await page.field(curl.command), "wget https://a.test");
+      await page.clickButton(curl.pasteConfirm);
+      await page.waitFor("why it is not read", `document.querySelector('dialog[open] .dialog-error')?.textContent === ${JSON.stringify(curl.not.anotherCommand)}`);
+      await page.accessible("the dialog that takes a command");
+      await page.shot("28-paste-light");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await pasteInAddress("curl https://a.test/two");
+      await page.waitForTabs(["New request 1", "New request 2*"]);
+      await address("the second command", "https://a.test/two");
+      await loseTab();
+      await page.waitForTabs(["New request 1*"]);
+
+      // What the person has in the clipboard is not the test's to change.
+      await driver.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.copiedBySmoke = text; } })`);
+      await driver.evaluate(`document.querySelector('.tab').dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 300, clientY: 60 }))`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.mark("the menu's item", `[...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent === ${JSON.stringify(tabs.copyCurl)})`))}).click()`);
+      await page.waitForDialog(curl.copyTitle);
+      const shown = "document.querySelector('dialog[open] textarea').value";
+      await page.waitFor("the command", `${shown}.includes('curl')`);
+      await driver.evaluate(`document.querySelector('dialog[open] [data-value=bash]').click()`);
+      await page.waitFor("the command for Bash", `${shown}.startsWith(${JSON.stringify(`curl '${server.address}/echo?page=1' \\\n`)})`);
+      expect(!(await driver.evaluate(shown)).includes("hunter"), "a secret is in the copy");
+      await page.waitFor("what was hidden", `document.querySelector('dialog[open] .field-help').textContent.includes('Authorization, password')`);
+      await page.accessible("the dialog that copies a request");
+      await page.shot("29-copy-light");
+      await page.clickButton(curl.copy);
+      await page.waitFor("that it was copied", `document.querySelector('dialog[open] .dialog-done').textContent === ${JSON.stringify(curl.copied)}`);
+      const command = await driver.evaluate("window.copiedBySmoke");
+      expect(command.includes("--header 'Authorization: Bearer HIDDEN'") && command.includes(`"it'\\''s": "ñ"`), `what was copied is\n${command}`);
+      await driver.evaluate(`document.querySelector('dialog[open] input[type=checkbox]').click()`);
+      await page.waitFor("the command with its secrets", `${shown}.includes('hunter2') && ${shown}.includes('hunter3')`);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.choose(request.sections, "headers");
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "a request is written in a tab, and a second one opens beside it",
     async () => {
       await page.press("T", { ctrl: true });
@@ -442,12 +511,13 @@ const steps = [
       await page.sendTo(`${server.address}/{{user}}`);
       await page.waitFor("a variable refused", `document.querySelector('.request-refused')?.textContent.includes('“user” is a variable')`);
       await page.accessible("a request that cannot be sent");
+      const asked = server.asked("/echo");
       await page.sendTo(`${server.address}/echo`);
       await page.waitForAnswer("200 OK");
       const { method: sent, headers, body } = await echoed();
       const type = headers[headers.findIndex((name) => name.toLowerCase() === "content-type") + 1];
       expect(sent === "POST" && type === "application/json" && body === '{"name": "ana", "age": 42}', `the server got ${sent} ${type} ${body}`);
-      expect(server.asked("/echo") === 1, `the server was asked ${server.asked("/echo")} times`);
+      expect(server.asked("/echo") === asked + 1, `the server was asked ${server.asked("/echo") - asked} times`);
       await page.searchFor("NAME");
       await page.waitFor("the match marked", `document.querySelector('.body-mark')?.textContent === 'name'`);
       await page.accessible("an answer in the light theme");

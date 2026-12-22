@@ -41,7 +41,7 @@ tauri-build = { version = "2", features = [] }
 
 [dependencies]
 # A picture of an answer, for the page to draw (src/answers.rs).
-base64 = "0.23"
+base64 = { workspace = true }
 # Catches a panic of an async command (src/panics.rs).
 futures-util = "0.3"
 serde = { workspace = true }
