@@ -312,6 +312,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("draft.folderDoesNotLoad", { detail: fileProblemText(t, error.problem) });
     case "noFolder":
       return t("draft.noFolder", { folder: error.id });
+    case "notCurl":
+      return t(`curl.not.${error.problem}`);
     case "noAnswer":
       return t("errors.noAnswer");
     case "notSearched":

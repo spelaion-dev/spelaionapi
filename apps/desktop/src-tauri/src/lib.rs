@@ -7,6 +7,7 @@
 //! `npm run check` fails on a command declared otherwise.
 
 mod answers;
+mod curl;
 mod error;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -43,6 +44,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::duplicate_item,
             requests::delete_item,
             requests::choose_body_file,
+            curl::read_curl,
+            curl::copy_as_curl,
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,

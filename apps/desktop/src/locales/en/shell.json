@@ -66,7 +66,8 @@
     "closeTab": "Close",
     "closeOthers": "Close others",
     "actions": "Actions of {{name}}",
-    "changed": "With changes that are not saved"
+    "changed": "With changes that are not saved",
+    "copyCurl": "Copy as cURL…"
   },
   "request": {
     "method": "Method",
@@ -352,7 +353,9 @@
       "rename_item": "Rename what is selected in Requests",
       "duplicate_item": "Duplicate what is selected in Requests",
       "move_item": "Move what is selected in Requests",
-      "delete_item": "Delete what is selected in Requests"
+      "delete_item": "Delete what is selected in Requests",
+      "paste_curl": "Paste a cURL command",
+      "copy_as_curl": "Copy as a cURL command"
     },
     "unselected": "Needs something selected in Requests"
   },
@@ -477,5 +480,44 @@
     "replace all": "Replace all",
     "current match": "current match",
     "on line": "on line"
+  },
+  "curl": {
+    "pasteTitle": "Paste a cURL command",
+    "pasteText": "It is read as text: it is not run, and nothing is sent.",
+    "pasteConfirm": "Open as a request",
+    "command": "Command",
+    "writtenFor": "Written for",
+    "byItself": "What its quotes say",
+    "shells": {
+      "bash": "Bash",
+      "powerShell": "PowerShell",
+      "cmd": "cmd"
+    },
+    "not": {
+      "anotherCommand": "That does not start with “curl”.",
+      "noAddress": "That command has no address."
+    },
+    "copyTitle": "Copy as a cURL command",
+    "copyText": "What the person who runs it will send, with their own files.",
+    "withSecrets": "Include what may be secret",
+    "shown": "It has everything in it, passwords and tokens too.",
+    "hidden": "Hidden: {{names}}. What may be secret is found by its name and by how it looks: read the command before you share it.",
+    "nothingHidden": "Nothing in it looks secret. It is found by its name and by how it looks: read the command before you share it.",
+    "copy": "Copy",
+    "copied": "Copied",
+    "notCopied": "It could not be copied: {{detail}}",
+    "read": "Read from a command for {{shell}}.",
+    "leftOut": "Read from a command for {{shell}}. This is not in the request as it was there:",
+    "why": {
+      "unknown": "is no option that this version knows.",
+      "notHere": "is something that this version does not do.",
+      "unsafe": "turns off a protection, which stays on.",
+      "notRun": "would have been worked out by the shell. It is here as it is written.",
+      "another": "is another request, or another command.",
+      "terminal": "would have been read from the terminal.",
+      "lineEnds": "has other line ends: they are sent as LF."
+    },
+    "variables": "What were variables of the shell are variables of the request: {{names}}.",
+    "files": "When it is sent, it takes these files from this computer: {{names}}."
   }
 }

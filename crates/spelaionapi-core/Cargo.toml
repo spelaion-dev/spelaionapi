@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+base64 = { workspace = true }
 brotli-decompressor = { workspace = true }
 bytes = { workspace = true }
 flate2 = { workspace = true }
@@ -38,6 +39,11 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 serde_json = { workspace = true }
 time = "0.3"
 tokio = { workspace = true, features = ["io-util"] }
+
+# It is the `curl` that the real shells run, so it reads its own words.
+[[test]]
+name = "curl_shells"
+harness = false
 
 [lints]
 workspace = true

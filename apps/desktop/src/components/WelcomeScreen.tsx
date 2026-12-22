@@ -3,7 +3,7 @@ import { type CommandId, shownKeys } from "../keymap";
 
 /** The welcome commands, the first the primary one: each is a command of the palette, named as
  *  it names it and run as it runs it. */
-const ACTIONS: readonly CommandId[] = ["new_request", "open_settings"];
+const ACTIONS: readonly CommandId[] = ["new_request", "paste_curl", "open_settings"];
 
 /** The workspace with no tab open: a centered column straight on the window, with no panel. The
  *  title, one sentence, the welcome commands at `--control-lg` (New request primary, each with

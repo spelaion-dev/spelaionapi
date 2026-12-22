@@ -65,6 +65,13 @@ export const commands = {
 	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
 	 */
 	chooseBodyFile: (inside: string | null) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_body_file", { inside })),
+	/**  Reads a cURL command. With no `shell`, its quotes say whose it is. */
+	readCurl: (text: string, shell: ShellItem | null) => typedError<PastedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_curl", { text, shell })),
+	/**
+	 *  What a tab has as a cURL command, with what its folders give. What may be secret is only in
+	 *  it with `secrets`: the person asked for it.
+	 */
+	copyAsCurl: (draft: DraftItem_Deserialize, shell: ShellItem, secrets: boolean) => typedError<CopiedItem, CommandError_Serialize>(__TAURI_INVOKE("copy_as_curl", { draft, shell, secrets })),
 	/**
 	 *  The settings as the file is now, which the page applies: the person may have changed it by
 	 *  hand. The interface size is applied here.
@@ -240,6 +247,8 @@ command: string } |
 { kind: "folderDoesNotLoad"; problem: FileProblemItem_Deserialize } | 
 /**  The folder that the request is in is not there. Nothing was sent. */
 { kind: "noFolder"; id: string } | 
+/**  What was pasted is no cURL command that a request can be made of. */
+{ kind: "notCurl"; problem: NotCurlItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
@@ -284,6 +293,8 @@ command: string } |
 { kind: "folderDoesNotLoad"; problem: FileProblemItem_Serialize } | 
 /**  The folder that the request is in is not there. Nothing was sent. */
 { kind: "noFolder"; id: string } | 
+/**  What was pasted is no cURL command that a request can be made of. */
+{ kind: "notCurl"; problem: NotCurlItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
@@ -296,6 +307,13 @@ command: string } |
 { kind: "window"; detail: string };
 
 export type ConnectPhaseItem = "dns" | "tcp" | "tls";
+
+/**  A tab as a command. It has its secrets if they were asked for: it has no `Debug`. */
+export type CopiedItem = {
+	text: string,
+	/**  What was hidden, by its name. */
+	hidden: string[],
+};
 
 /**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
 export type DraftItem = DraftItem_Serialize | DraftItem_Deserialize;
@@ -442,10 +460,19 @@ export type HttpVersionItem = "1.0" | "1.1" | "2";
 
 export type LanguageItem = "system" | "en" | "es";
 
+/**  Something of the command that the request does not have. */
+export type LeftOutItem = {
+	what: string,
+	why: WhyItem,
+};
+
 export type LimitItem = "connect" | "whole";
 
 /**  What a body can be shown as. */
 export type LookItem = "text" | "json" | "xml" | "picture";
+
+/**  Why a text is no command to paste. */
+export type NotCurlItem = "anotherCommand" | "noAddress";
 
 /**  Why an answer is not laid out to be read. */
 export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "notKept"; detail: string };
@@ -482,6 +509,37 @@ export type OpenedItem_Serialize = {
 export type PartItem = {
 	phase: PhaseItem,
 	milliseconds: number,
+};
+
+/**  What a command asks for. It may hold a secret: it has no `Debug`. */
+export type PastedItem = PastedItem_Serialize | PastedItem_Deserialize;
+
+/**  What a command asks for. It may hold a secret: it has no `Debug`. */
+export type PastedItem_Deserialize = {
+	/**  Who it was written for. */
+	shell: ShellItem,
+	method: string,
+	/**  With its query. */
+	address: string,
+	headers: RowItem_Deserialize[],
+	body: BodyItem_Deserialize,
+	leftOut: LeftOutItem[],
+	/**  The shell's variables: they are `{{name}}` in the request. */
+	variables: string[],
+};
+
+/**  What a command asks for. It may hold a secret: it has no `Debug`. */
+export type PastedItem_Serialize = {
+	/**  Who it was written for. */
+	shell: ShellItem,
+	method: string,
+	/**  With its query. */
+	address: string,
+	headers: RowItem_Serialize[],
+	body: BodyItem_Serialize,
+	leftOut: LeftOutItem[],
+	/**  The shell's variables: they are `{{name}}` in the request. */
+	variables: string[],
 };
 
 export type PhaseItem = "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
@@ -671,6 +729,8 @@ export type SettingsState_Serialize = {
 	problem: FileProblemItem_Serialize | null,
 };
 
+export type ShellItem = "bash" | "powerShell" | "cmd";
+
 /**  A request that a tab shows: its id, and the version of it that the tab was given. */
 export type ShownItem = {
 	id: string,
@@ -724,6 +784,8 @@ export type UnreachedItem = "refused" | "noAnswer" | "noRoute" | "other";
 
 /**  Where a new request goes. */
 export type WhereItem = { kind: "folder"; id: string } | { kind: "newCollection"; name: string };
+
+export type WhyItem = "unknown" | "notHere" | "unsafe" | "notRun" | "another" | "terminal" | "lineEnds";
 
 /**
  *  The person asked to close the window: its page says that it heard (`close_request_heard`),

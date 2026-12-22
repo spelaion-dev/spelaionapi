@@ -119,6 +119,9 @@ a time.
 - **A file of the body** (`FileField`) is written or chosen in the system's own dialog, which the app
   opens. It is named from the request's folder when it is in the collection, and by its whole path
   when it is not. One that is missing is named before anything is sent.
+- **A cURL command** pasted in the address, or in its dialog, becomes a request. What it has that the
+  request has not is said over it (`PastedNotice`), one line for each. A copy hides what may be
+  secret and says what it hid: showing it is asked for each time.
 - **Saving** (Ctrl+S) writes only what changed. The first time it asks for a name and a folder, and
   says that a password written in the tab is saved too: it names the headers and parameters whose
   credential would be in the file as text.

@@ -49,7 +49,7 @@ test("two commands never share keys, and the editor's keys are taken", () => {
 });
 
 test("only the commands on a tab need one", () => {
-  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["save_request", "send_request", "cancel_request", "save_response", "close_tab", "next_tab", "previous_tab"]);
+  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["save_request", "send_request", "cancel_request", "save_response", "copy_as_curl", "close_tab", "next_tab", "previous_tab"]);
   for (const command of COMMANDS) assert.ok(needsTab(command.id) || !isRequestCommand(command.id), command.id);
 });
 

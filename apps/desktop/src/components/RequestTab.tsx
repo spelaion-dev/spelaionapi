@@ -11,6 +11,7 @@ import {
   draftItem,
   folderOf,
   hasBody,
+  isCurl,
   isText,
   isWritten,
   METHODS,
@@ -27,6 +28,7 @@ import { type RequestCommand, shownKeys } from "../keymap";
 import { NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { CodeEditor, type EditorPreferences } from "./CodeEditor";
+import { PastedNotice } from "./CurlDialogs";
 import { FileField } from "./FileField";
 import { PartsTable, PathTable, RowsTable } from "./RowsTable";
 import { Segmented } from "./Segmented";
@@ -99,6 +101,8 @@ export const RequestTab = memo(function RequestTab({
   onReload,
   onWrite,
   onHandle,
+  onPasteCurl,
+  onCloseReport,
 }: {
   draft: Draft;
   active: boolean;
@@ -111,6 +115,9 @@ export const RequestTab = memo(function RequestTab({
   onReload: (request: string) => void;
   onWrite: (id: number, write: (now: Written) => Partial<Written>) => void;
   onHandle: (id: number, handle: TabHandle | null) => void;
+  /** A whole cURL command was pasted in the address. */
+  onPasteCurl: (id: number, text: string) => void;
+  onCloseReport: (id: number) => void;
 }) {
   const { t } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
@@ -225,6 +232,7 @@ export const RequestTab = memo(function RequestTab({
           {t("request.notSaved", { detail: notSaved })}
         </p>
       )}
+      {draft.pasted !== null && <PastedNotice report={draft.pasted} onClose={() => onCloseReport(id)} />}
       <form className="request-line" onSubmit={onSubmit} onKeyDown={onLineKey}>
         <select
           className="input request-method"
@@ -255,6 +263,12 @@ export const RequestTab = memo(function RequestTab({
           onChange={(event) => {
             const { value } = event.target;
             write((now) => withAddress(now, value));
+          }}
+          onPaste={(event) => {
+            const text = event.clipboardData.getData("text/plain");
+            if (!isCurl(text)) return;
+            event.preventDefault();
+            onPasteCurl(id, text);
           }}
         />
         <button

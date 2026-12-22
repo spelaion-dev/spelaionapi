@@ -10,6 +10,8 @@ export type CommandId =
   | "send_request"
   | "cancel_request"
   | "save_response"
+  | "paste_curl"
+  | "copy_as_curl"
   | "filter_requests"
   | "new_collection"
   | "new_folder"
@@ -37,6 +39,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "send_request", keys: "Ctrl+Enter" },
   { id: "cancel_request", keys: "" },
   { id: "save_response", keys: "" },
+  { id: "paste_curl", keys: "" },
+  { id: "copy_as_curl", keys: "" },
   { id: "filter_requests", keys: "Ctrl+Shift+E" },
   { id: "new_collection", keys: "" },
   { id: "new_folder", keys: "" },
@@ -192,11 +196,13 @@ export function needsTab(id: CommandId): boolean {
     case "send_request":
     case "cancel_request":
     case "save_response":
+    case "copy_as_curl":
     case "close_tab":
     case "next_tab":
     case "previous_tab":
       return true;
     case "new_request":
+    case "paste_curl":
     case "filter_requests":
     case "new_collection":
     case "new_folder":

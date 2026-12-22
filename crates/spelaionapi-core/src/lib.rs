@@ -5,6 +5,7 @@
 
 pub mod body;
 pub mod collections;
+pub mod curl;
 mod personal;
 mod problem;
 mod secrets;

@@ -38,7 +38,9 @@ use payload::{Sent, Upload};
 use receive::{head_of, receive};
 use tls::TlsConfigs;
 
+pub(crate) use content::{sent_parts, written_form};
 pub use draft::{Draft, DraftProblem};
+pub(crate) use draft::{Whole, as_it_reads};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
