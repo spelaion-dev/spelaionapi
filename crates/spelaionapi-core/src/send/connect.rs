@@ -8,6 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::client::conn::{http1, http2};
+use hyper::header::{HeaderMap, HeaderName, HeaderValue};
 use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
@@ -28,7 +29,23 @@ const APART: Duration = Duration::from_millis(250);
 /// IPv6 first, and many servers under development listen on IPv4 only.
 const APART_HERE: Duration = Duration::from_millis(25);
 
+/// The most headers an answer may have, and the most they may take, by either version. Far more
+/// than an API sends: they only keep one answer from filling the memory.
+pub(super) const MOST_HEADERS: usize = 5_000;
+pub(super) const MOST_HEADER_BYTES: usize = 400 * 1024;
+
+/// Past its own limit, HTTP/2's library only says that something was wrong with the answer, or
+/// ends the whole connection. So its limit is far above ours, which is looked at when the answer
+/// is here (`has_too_many`).
+const HTTP2_HEADER_BYTES: u32 = 8 * 1024 * 1024;
+
 const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+pub(super) fn has_too_many(headers: &HeaderMap) -> bool {
+    // `name: value` and the end of the line.
+    let bytes = |(name, value): (&HeaderName, &HeaderValue)| name.as_str().len() + value.len() + 4;
+    headers.len() > MOST_HEADERS || headers.iter().map(bytes).sum::<usize>() > MOST_HEADER_BYTES
+}
 
 pub(super) enum Sender {
     Http1(http1::SendRequest<Upload>),
@@ -95,6 +112,7 @@ pub(super) async fn open(
         // hyper would end the sends that are waiting too. Whether the connection is used again
         // is decided by its pulse.
         .keep_alive_timeout(A_DAY)
+        .max_header_list_size(HTTP2_HEADER_BYTES)
         .handshake(TokioIo::new(stream))
         .await
         .map_err(|error| lost(Phase::Tls, &error))?;
@@ -126,6 +144,8 @@ where
     let (sender, connection) = http1::Builder::new()
         // hyper keeps names in lower case, and old servers expect `Content-Type`.
         .title_case_headers(true)
+        // Of their size, hyper reads little more than `MOST_HEADER_BYTES`.
+        .max_headers(MOST_HEADERS)
         .handshake(TokioIo::new(stream))
         .await
         .map_err(|error| lost(phase, &error))?;

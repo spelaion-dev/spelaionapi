@@ -169,6 +169,8 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t("send.lost"), detail: problem.detail };
     case "notHttp":
       return { text: t("send.notHttp"), detail: problem.detail };
+    case "headersTooLarge":
+      return { text: t("send.headersTooLarge"), detail: null };
     case "notDecoded":
       return { text: t("send.notDecoded", { encoding: problem.encoding }), detail: problem.detail };
     case "notKept":

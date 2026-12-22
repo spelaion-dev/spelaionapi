@@ -3,6 +3,7 @@
 use std::fmt;
 use std::time::Duration;
 
+use super::connect::{MOST_HEADER_BYTES, MOST_HEADERS};
 use super::lifecycle::Phase;
 
 /// A send that failed. It is never tried again: whoever asked for it decides, knowing `arrival`.
@@ -45,6 +46,9 @@ pub enum SendProblem {
     Lost { detail: String },
     #[error("what answered does not speak HTTP: {detail}")]
     NotHttp { detail: String },
+    /// An answer that this client could have read, and does not.
+    #[error("the answer has too many headers: more than {MOST_HEADERS}, or than {} KB of them", MOST_HEADER_BYTES / 1024)]
+    HeadersTooLarge,
     #[error("the answer says it is in {encoding}, and it could not be decoded: {detail}")]
     NotDecoded { encoding: String, detail: String },
     #[error("there was nowhere to keep the answer: {detail}")]
@@ -119,6 +123,14 @@ impl SendError {
             phase,
             problem,
             arrival,
+        }
+    }
+
+    /// The same, when the server had started to answer.
+    pub(super) fn answered(self) -> Self {
+        Self {
+            arrival: Arrival::Yes,
+            ..self
         }
     }
 

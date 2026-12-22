@@ -29,7 +29,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::body::Body;
-use connect::{Connection, Sender, open};
+use connect::{Connection, Sender, has_too_many, open};
 use error::chain;
 use idle::{Idle, Key};
 use lifecycle::Lifecycle;
@@ -299,6 +299,9 @@ async fn ask(
         None => Phase::Upload,
     };
     match answered {
+        Ok(Ok(response)) if has_too_many(response.headers()) => {
+            Err(NotAnswered::Failed(too_many_headers(phase)))
+        }
         Ok(Ok(response)) => Ok(response),
         Ok(Err(error)) => Err(not_answered(error, phase, connection, outgoing)),
         Err(passed) => Err(NotAnswered::Failed(passed.error(phase))),
@@ -327,6 +330,10 @@ fn write(
     request.body(upload)
 }
 
+fn too_many_headers(phase: Phase) -> SendError {
+    SendError::new(phase, SendProblem::HeadersTooLarge).answered()
+}
+
 fn not_answered(
     mut error: TrySendError<Request<Upload>>,
     phase: Phase,
@@ -344,6 +351,9 @@ fn not_answered(
             detail,
         };
         return NotAnswered::Failed(SendError::new(Phase::Tls, problem));
+    }
+    if error.is_parse_too_large() {
+        return NotAnswered::Failed(too_many_headers(phase));
     }
     let problem = if error.is_parse() {
         SendProblem::NotHttp { detail }

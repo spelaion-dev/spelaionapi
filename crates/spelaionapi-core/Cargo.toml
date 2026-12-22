@@ -33,7 +33,6 @@ url = { workspace = true }
 [dev-dependencies]
 # The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.
 h2 = "0.4"
-hyper = { workspace = true, features = ["server"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 serde_json = { workspace = true }
 time = "0.3"

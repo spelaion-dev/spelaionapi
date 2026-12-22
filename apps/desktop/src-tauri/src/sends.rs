@@ -169,6 +169,7 @@ pub enum SendProblemItem {
     NotHttp {
         detail: String,
     },
+    HeadersTooLarge,
     NotDecoded {
         encoding: String,
         detail: String,
@@ -210,6 +211,7 @@ impl From<&SendProblem> for SendProblemItem {
             },
             SendProblem::Lost { detail } => Self::Lost { detail },
             SendProblem::NotHttp { detail } => Self::NotHttp { detail },
+            SendProblem::HeadersTooLarge => Self::HeadersTooLarge,
             SendProblem::NotDecoded { encoding, detail } => Self::NotDecoded { encoding, detail },
             SendProblem::NotKept { detail } => Self::NotKept { detail },
             SendProblem::TimedOut { limit, after } => Self::TimedOut {
