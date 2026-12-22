@@ -18,9 +18,12 @@ const ITEMS: readonly Item[] = ["search", ...(PLATFORM === "macos" ? [] : (["min
  *  space moves the window, and a double click there maximises or restores it. A toolbar with one
  *  tab stop: ← → Home End move within it. */
 export function TitleBar({
+  blocked,
   onSearch,
   onClose,
 }: {
+  /** A dialog is open: the search waits, and the window's own controls work. */
+  blocked: boolean;
   onSearch: () => void;
   /** The window's close, which asks first as the system's close does. */
   onClose: () => void;
@@ -41,14 +44,15 @@ export function TitleBar({
     };
   }, []);
 
-  const stop = rovingStop(ITEMS, focused, null);
+  const items = blocked ? ITEMS.filter((item) => item !== "search") : ITEMS;
+  const stop = rovingStop(items, focused, null);
   const tabStop = (item: Item) => ({
     tabIndex: item === stop ? 0 : -1,
     "data-item": item,
     onFocus: () => setFocused(item),
   });
   const onKeyDown = (event: KeyboardEvent<HTMLDivElement>) => {
-    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-item]")];
+    const buttons = [...event.currentTarget.querySelectorAll<HTMLButtonElement>("button[data-item]")].filter((button) => !button.closest("[inert]"));
     const at = buttons.findIndex((button) => button === document.activeElement);
     if (at < 0) return;
     const to = rovingTarget(event.key, at, buttons.length, "horizontal");
@@ -63,7 +67,7 @@ export function TitleBar({
   return (
     <div className="title-bar" data-platform={PLATFORM} role="toolbar" aria-label={t("titleBar.label")} onKeyDown={onKeyDown} data-tauri-drag-region>
       <div className="title-bar-start" data-tauri-drag-region />
-      <div className="title-bar-middle" data-tauri-drag-region>
+      <div className="title-bar-middle" inert={blocked} data-tauri-drag-region>
         <button
           type="button"
           className="title-bar-search"

@@ -69,7 +69,8 @@ changes remain.
   shown is marked with the soft fill; its button hides the side panel. One tab stop: the arrows
   move inside it.
 - **Side panel.** A header with the view's name and its actions, the last one "Hide side panel".
-- **Tab strip.** One tab per open request. Closing one that would lose something asks first.
+- **Tab strip.** One tab per open request. Closing one that would lose something asks first. The
+  one in front is always in sight.
 - **Workspace.** The tab in front, a raised panel 6px from the strip and the window's edges.
   With no tab, the welcome screen stands on the window's surface.
 
@@ -83,7 +84,8 @@ changes remain.
   a select.
 - **Selection** is a soft fill, never an accent edge.
 - **Settings** is a floating dialog. A change applies and is saved as it is made: there is no
-  Save button. What the core refuses is said at its field.
+  Save button. Only what changed is saved, over the file as it is then: the person may have it open
+  in an editor. What the core refuses is said at its field.
 
 ### Menus
 Every action is in the command palette; a menu is a shortcut to the ones on the thing under the
@@ -93,7 +95,8 @@ pointer. Arrows move, Escape closes and gives the focus back.
 Every modal is drawn by `Dialog`: a title, at most one sentence of context, a close button that
 does what Escape does, and the actions at the bottom right, Cancel before the action. A
 confirmation names what would be lost, its button says what it does, and the focus starts on the
-safe choice.
+safe choice. A dialog blocks everything but the title bar: the window can always be moved,
+minimised and closed.
 
 ### Empty states
 An empty region says what will be there and how to get it, in at most two sentences.

@@ -51,23 +51,24 @@ export default function App({ initial }: { initial: SettingsState | null }) {
   const keys = useMemo(() => bindings(settings.shortcuts), [settings.shortcuts]);
   setKeysInForce(keys);
 
-  useEffect(
-    () =>
-      followSettings(
-        (heard) => events.settingsChanged.listen((event) => heard({ settings: event.payload.settings, problem: null })),
-        async () => {
-          const result = await commands.getSettings();
-          return result.status === "ok" ? result.data : null;
-        },
-        ({ settings: next, problem }) => {
-          setSettings(next);
-          setProblem(problem);
-          chooseTheme(next.theme);
-          applyLanguage(next.language);
-        },
-      ),
-    [],
-  );
+  const refreshSettings = useRef<() => void>(() => undefined);
+  useEffect(() => {
+    const following = followSettings(
+      (heard) => events.settingsChanged.listen((event) => heard({ settings: event.payload.settings, problem: null })),
+      async () => {
+        const result = await commands.getSettings();
+        return result.status === "ok" ? result.data : null;
+      },
+      ({ settings: next, problem }) => {
+        setSettings(next);
+        setProblem(problem);
+        chooseTheme(next.theme);
+        applyLanguage(next.language);
+      },
+    );
+    refreshSettings.current = () => void following.refresh();
+    return following.stop;
+  }, []);
 
   // What last had the focus in each region of the window, to give it back there.
   const regionFocus = useRef(new WeakMap<Element, HTMLElement>());
@@ -111,6 +112,8 @@ export default function App({ initial }: { initial: SettingsState | null }) {
         setPanel(toggled);
         return;
       case "open_settings":
+        // The person may have changed the file by hand.
+        refreshSettings.current();
         setDialog({ kind: "settings", category: "appearance" });
         return;
       case "close_tab":
@@ -152,13 +155,18 @@ export default function App({ initial }: { initial: SettingsState | null }) {
       event.preventDefault();
       latest.current.run(command);
     };
-    window.addEventListener("keydown", onKey);
-    return () => window.removeEventListener("keydown", onKey);
+    // On the document, not the window: `main.tsx` blocks the reload's keys there, after this.
+    document.addEventListener("keydown", onKey);
+    return () => document.removeEventListener("keydown", onKey);
   }, []);
   useEffect(() => {
     // Only once it listens does the window wait for the page to close it.
-    const listening = events.windowCloseRequested.listen(() => latest.current.askToClose("window"));
-    void listening.then(() => commands.pageClosesWindow());
+    const listening = events.windowCloseRequested.listen(() => {
+      // The window closes by itself if it does not hear from the page soon.
+      void commands.closeRequestHeard();
+      latest.current.askToClose("window");
+    });
+    void listening.then(() => commands.pageClosesWindow(true));
     return () => {
       void listening.then((unlisten) => unlisten());
     };
@@ -226,33 +234,36 @@ export default function App({ initial }: { initial: SettingsState | null }) {
 
   return (
     <div className="app" data-side-panel={panel.kind} data-sidebar-side={settings.sidebar}>
-      <TitleBar onSearch={() => run("command_palette")} onClose={() => askToClose("window")} />
-      <ActivityBar
-        panel={panel}
-        settingsOpen={dialog?.kind === "settings"}
-        onPress={(view) => setPanel((now) => pressed(now, view))}
-        onSettings={() => run("open_settings")}
-      />
-      {panel.kind === "requests" && <RequestsPanel onNew={() => run("new_request")} onHide={() => run("toggle_side_panel")} />}
-      <main className="main">
-        <TabStrip
-          tabs={tabs}
-          onActivate={(id) => setTabs((now) => activated(now, id))}
-          onClose={askToClose}
-          onMove={(id, to) => setTabs((now) => moved(now, id, to))}
+      <TitleBar blocked={dialog !== null} onSearch={() => run("command_palette")} onClose={() => askToClose("window")} />
+      {/* What a dialog blocks: everything but the title bar, which moves and closes the window. */}
+      <div className="app-regions" inert={dialog !== null}>
+        <ActivityBar
+          panel={panel}
+          settingsOpen={dialog?.kind === "settings"}
+          onPress={(view) => setPanel((now) => pressed(now, view))}
+          onSettings={() => run("open_settings")}
         />
-        {failure !== null && (
-          <p className="notice" role="alert">
-            {t("errors.window", { detail: errorText(t, failure) })}
-          </p>
-        )}
-        <div className="workspace">
-          {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
-          {tabs.tabs.map((tab) => (
-            <RequestTab key={tab.id} draft={tab} active={tab.id === tabs.active} preferences={preferences} onBody={onBody} />
-          ))}
-        </div>
-      </main>
+        {panel.kind === "requests" && <RequestsPanel onNew={() => run("new_request")} onHide={() => run("toggle_side_panel")} />}
+        <main className="main">
+          <TabStrip
+            tabs={tabs}
+            onActivate={(id) => setTabs((now) => activated(now, id))}
+            onClose={askToClose}
+            onMove={(id, to) => setTabs((now) => moved(now, id, to))}
+          />
+          {failure !== null && (
+            <p className="notice" role="alert">
+              {t("errors.window", { detail: errorText(t, failure) })}
+            </p>
+          )}
+          <div className="workspace">
+            {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
+            {tabs.tabs.map((tab) => (
+              <RequestTab key={tab.id} draft={tab} active={tab.id === tabs.active} preferences={preferences} onBody={onBody} />
+            ))}
+          </div>
+        </main>
+      </div>
       {front()}
     </div>
   );

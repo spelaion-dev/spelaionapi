@@ -1,7 +1,7 @@
 // The settings' logic that needs no window (src/settings.ts, src/theme.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fieldOf, followSettings, wholeNumber, withField } from "../src/settings.ts";
+import { fieldOf, followSettings, wholeNumber } from "../src/settings.ts";
 
 // theme.ts reads the system's scheme when it loads: Node has no window.
 globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {} }) };
@@ -18,12 +18,6 @@ test("a typed number is a whole number inside its range", () => {
   for (const text of ["7", "33", "", "1.5", "-1", "1e1", "12a"]) {
     assert.deepEqual(wholeNumber(text, 8, 32), { problem: { min: 8, max: 32 } }, text);
   }
-});
-
-test("one field changes, the rest stays", () => {
-  const before = { theme: "system", editorFontSize: 13 };
-  assert.deepEqual(withField(before, "theme", "dark"), { theme: "dark", editorFontSize: 13 });
-  assert.deepEqual(before, { theme: "system", editorFontSize: 13 });
 });
 
 test("the theme follows the system unless one is chosen", () => {
@@ -43,7 +37,7 @@ function following() {
   const listening = new Promise((resolve) => (registered = resolve));
   let answer;
   let reads = 0;
-  const stop = followSettings(
+  const { refresh, stop } = followSettings(
     (onHeard) => {
       heard = onHeard;
       return listening.then(() => () => (heard = undefined));
@@ -56,6 +50,7 @@ function following() {
   );
   return {
     applied,
+    refresh,
     stop,
     hear: (theme) => heard?.({ settings: { theme }, problem: null }),
     register: async () => {
@@ -118,4 +113,13 @@ test("a read that failed applies nothing, and a stopped window nothing more", as
   await stopped.answer("dark");
   stopped.hear("light");
   assert.deepEqual(stopped.applied, []);
+});
+
+test("reading them again applies what the person wrote in the file meanwhile", async () => {
+  const window = following();
+  await window.register();
+  await window.answer("light");
+  void window.refresh();
+  await window.answer("dark");
+  assert.deepEqual(window.applied, ["light", "dark"]);
 });

@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use toml_edit::DocumentMut;
@@ -117,6 +118,49 @@ impl Default for EditorSettings {
     }
 }
 
+/// One setting changed, as the person changes them: one at a time.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum SettingChange {
+    Theme(Theme),
+    InterfaceSize(u16),
+    Sidebar(SidebarSide),
+    Language(Language),
+    EditorFontSize(u16),
+    EditorLineNumbers(bool),
+    EditorWordWrap(bool),
+    /// A command's keys: `""` takes them away, and `None` puts back its default.
+    Shortcut {
+        command: String,
+        keys: Option<String>,
+    },
+}
+
+impl SettingChange {
+    fn apply(self, settings: &mut Settings) {
+        match self {
+            Self::Theme(theme) => settings.appearance.theme = theme,
+            Self::InterfaceSize(size) => settings.appearance.interface_size = size,
+            Self::Sidebar(side) => settings.appearance.sidebar = side,
+            Self::Language(language) => settings.appearance.language = language,
+            Self::EditorFontSize(size) => settings.editor.font_size = size,
+            Self::EditorLineNumbers(shown) => settings.editor.line_numbers = shown,
+            Self::EditorWordWrap(wraps) => settings.editor.word_wrap = wraps,
+            Self::Shortcut {
+                command,
+                keys: Some(keys),
+            } => {
+                settings.shortcuts.insert(command, keys);
+            }
+            Self::Shortcut {
+                command,
+                keys: None,
+            } => {
+                settings.shortcuts.remove(&command);
+            }
+        }
+    }
+}
+
 /// Why a setting cannot have its value.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum SettingProblem {
@@ -126,8 +170,9 @@ pub enum SettingProblem {
     FontSize { found: u16, min: u16, max: u16 },
     #[error("{command} is not a command's id: lowercase letters, digits and _")]
     NotCommandId { command: String },
-    #[error("{command}: \"{keys}\" is not a shortcut: Ctrl or Alt and a key, or a function key")]
-    NotShortcut { command: String, keys: String },
+    /// The keys are not said: they are text of the file, which may be anything.
+    #[error("{command}: its keys are not a shortcut: Ctrl or Alt and a key, or a function key")]
+    NotShortcut { command: String },
 }
 
 /// A value the settings cannot have: its place in the file (`editor.font_size`), and why.
@@ -166,8 +211,7 @@ impl Settings {
                 return invalid("shortcuts", SettingProblem::NotCommandId { command });
             }
             if !is_shortcut(keys) {
-                let keys = keys.clone();
-                return invalid("shortcuts", SettingProblem::NotShortcut { command, keys });
+                return invalid("shortcuts", SettingProblem::NotShortcut { command });
             }
         }
         None
@@ -294,34 +338,55 @@ pub enum SettingsError {
     WouldNotReadBack { file: PathBuf, detail: String },
 }
 
-/// Saves `settings` in the personal folder `personal`, whole and atomically. An existing file
-/// keeps its comments, its order and the way each unchanged value is written.
-pub fn save_settings(personal: &Path, settings: &Settings) -> Result<(), SettingsError> {
+/// Held while a change is made: two at once would each write the file without the other's.
+static CHANGING: Mutex<()> = Mutex::new(());
+
+/// Changes one setting in the personal folder `personal` and returns them all. The change is
+/// made on the file as it is now, never on what someone read before, so what the person wrote
+/// in it since is kept.
+pub fn change_setting(personal: &Path, change: SettingChange) -> Result<Settings, SettingsError> {
+    let _one_at_a_time = CHANGING.lock().unwrap_or_else(PoisonError::into_inner);
+    let file = settings_path(personal);
+    let existing = match std::fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(source) => return Err(SettingsError::Io { file, source }),
+    };
+    let mut settings = match &existing {
+        Some(text) => parse_settings(&file, text).map_err(SettingsError::DoesNotLoad)?,
+        None => Settings::default(),
+    };
+    change.apply(&mut settings);
     if let Some(invalid) = settings.invalid() {
         return Err(SettingsError::Invalid(invalid));
     }
-    let file = settings_path(personal);
+    write_settings(&file, existing.as_deref(), &settings)?;
+    Ok(settings)
+}
+
+/// Writes `settings` over the text `existing`, whole and atomically, keeping its comments, its
+/// order and the way each unchanged value is written.
+fn write_settings(
+    file: &Path,
+    existing: Option<&str>,
+    settings: &Settings,
+) -> Result<(), SettingsError> {
     let io_error = |source| SettingsError::Io {
-        file: file.clone(),
+        file: file.to_path_buf(),
         source,
     };
     let would_not_read_back = |detail: String| SettingsError::WouldNotReadBack {
-        file: file.clone(),
+        file: file.to_path_buf(),
         detail,
     };
     let fresh =
         toml::to_string(settings).map_err(|error| would_not_read_back(error.to_string()))?;
-    let existing = match std::fs::read_to_string(&file) {
-        Ok(text) => Some(text),
-        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
-        Err(error) => return Err(io_error(error)),
-    };
-    let text = match &existing {
+    let text = match existing {
         Some(old) => {
-            parse_settings(&file, old).map_err(SettingsError::DoesNotLoad)?;
+            // Not the reader's message: it may quote the file.
             let document = |text: &str| {
                 text.parse::<DocumentMut>()
-                    .map_err(|error| would_not_read_back(error.message().to_owned()))
+                    .map_err(|_| would_not_read_back("it is not a TOML document".into()))
             };
             let mut merged = document(old)?;
             merge::merge_tables(merged.as_table_mut(), document(&fresh)?.as_table(), false);
@@ -329,18 +394,18 @@ pub fn save_settings(personal: &Path, settings: &Settings) -> Result<(), Setting
         }
         None => fresh,
     };
-    match parse_settings(&file, &text) {
+    match parse_settings(file, &text) {
         Ok(read_back) if read_back == *settings => {}
         Ok(_) => return Err(would_not_read_back("a value differs".into())),
         Err(problem) => return Err(would_not_read_back(problem.reason.to_string())),
     }
-    if existing.as_deref() == Some(text.as_str()) {
+    if existing == Some(text.as_str()) {
         return Ok(());
     }
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(io_error)?;
     }
-    atomic::replace(&file, text.as_bytes()).map_err(io_error)
+    atomic::replace(file, text.as_bytes()).map_err(io_error)
 }
 
 #[cfg(test)]
@@ -357,6 +422,13 @@ mod tests {
         let file = settings_path(personal);
         fs::create_dir_all(file.parent().unwrap()).unwrap();
         fs::write(file, text).unwrap();
+    }
+
+    fn shortcut(command: &str, keys: Option<&str>) -> SettingChange {
+        SettingChange::Shortcut {
+            command: command.into(),
+            keys: keys.map(Into::into),
+        }
     }
 
     fn reason(text: &str) -> ProblemReason {
@@ -377,15 +449,79 @@ mod tests {
     #[test]
     fn what_is_saved_is_read_back() {
         let dir = folder();
-        let mut settings = Settings::default();
-        settings.appearance.theme = Theme::Dark;
-        settings.appearance.language = Language::Es;
-        settings.editor.word_wrap = true;
-        settings
+        let mut expected = Settings::default();
+        expected.appearance.theme = Theme::Dark;
+        expected.appearance.interface_size = 125;
+        expected.appearance.sidebar = SidebarSide::Right;
+        expected.appearance.language = Language::Es;
+        expected.editor.font_size = 20;
+        expected.editor.line_numbers = false;
+        expected.editor.word_wrap = true;
+        expected
             .shortcuts
             .insert("full_screen".into(), "Ctrl+Shift+F".into());
-        save_settings(dir.path(), &settings).unwrap();
-        assert_eq!(load_settings(dir.path()).unwrap(), settings);
+        for change in [
+            SettingChange::Theme(Theme::Dark),
+            SettingChange::InterfaceSize(125),
+            SettingChange::Sidebar(SidebarSide::Right),
+            SettingChange::Language(Language::Es),
+            SettingChange::EditorFontSize(20),
+            SettingChange::EditorLineNumbers(false),
+            SettingChange::EditorWordWrap(true),
+            shortcut("full_screen", Some("Ctrl+Shift+F")),
+        ] {
+            change_setting(dir.path(), change).unwrap();
+        }
+        assert_eq!(load_settings(dir.path()).unwrap(), expected);
+    }
+
+    #[test]
+    fn a_change_keeps_what_the_person_wrote_in_the_file_since_it_was_read() {
+        let dir = folder();
+        // The app starts with a typo in the file, and the person fixes it while it is open.
+        write(dir.path(), "schema_version = 1\n[editor]\nfont_sise = 20\n");
+        assert!(load_settings(dir.path()).is_err());
+        write(
+            dir.path(),
+            "schema_version = 1\n[appearance]\nlanguage = \"en\"\n[editor]\nfont_size = 20\n[shortcuts]\nclose_tab = \"Ctrl+J\"\n",
+        );
+        let saved = change_setting(dir.path(), SettingChange::Theme(Theme::Dark)).unwrap();
+        assert_eq!(saved, load_settings(dir.path()).unwrap());
+        assert_eq!(saved.appearance.theme, Theme::Dark);
+        assert_eq!(saved.appearance.language, Language::En);
+        assert_eq!(saved.editor.font_size, 20);
+        assert_eq!(saved.shortcuts["close_tab"], "Ctrl+J");
+    }
+
+    #[test]
+    fn changing_a_shortcut_keeps_those_of_commands_this_version_does_not_know() {
+        let dir = folder();
+        write(
+            dir.path(),
+            "schema_version = 1\n[shortcuts]\nsend_request = \"Ctrl+J\"\n",
+        );
+        change_setting(dir.path(), shortcut("full_screen", Some(""))).unwrap();
+        let saved = change_setting(dir.path(), shortcut("close_tab", Some("F4"))).unwrap();
+        assert_eq!(saved.shortcuts.len(), 3);
+        let saved = change_setting(dir.path(), shortcut("full_screen", None)).unwrap();
+        assert_eq!(saved.shortcuts["send_request"], "Ctrl+J");
+        assert_eq!(saved.shortcuts["close_tab"], "F4");
+        assert!(!saved.shortcuts.contains_key("full_screen"));
+    }
+
+    #[test]
+    fn changes_made_at_once_are_all_kept() {
+        let dir = folder();
+        std::thread::scope(|scope| {
+            for number in 0..8 {
+                let personal = dir.path();
+                scope.spawn(move || {
+                    let command = format!("command_{number}");
+                    change_setting(personal, shortcut(&command, Some("F2"))).unwrap();
+                });
+            }
+        });
+        assert_eq!(load_settings(dir.path()).unwrap().shortcuts.len(), 8);
     }
 
     #[test]
@@ -395,10 +531,8 @@ mod tests {
             dir.path(),
             "# mine\nschema_version = 1\n\n[editor]\nfont_size = 0x0E # big\n\n[appearance]\ntheme = 'light'\n",
         );
-        let mut settings = load_settings(dir.path()).unwrap();
+        let settings = change_setting(dir.path(), SettingChange::Theme(Theme::Dark)).unwrap();
         assert_eq!(settings.editor.font_size, 14);
-        settings.appearance.theme = Theme::Dark;
-        save_settings(dir.path(), &settings).unwrap();
         let text = fs::read_to_string(settings_path(dir.path())).unwrap();
         assert!(text.starts_with("# mine\n"), "{text}");
         assert!(text.contains("font_size = 0x0E # big"), "{text}");
@@ -416,7 +550,7 @@ mod tests {
             let dir = folder();
             write(dir.path(), text);
             assert!(load_settings(dir.path()).is_err(), "{text}");
-            let error = save_settings(dir.path(), &Settings::default()).unwrap_err();
+            let error = change_setting(dir.path(), SettingChange::Theme(Theme::Dark)).unwrap_err();
             assert!(matches!(error, SettingsError::DoesNotLoad(_)), "{error}");
             assert_eq!(fs::read_to_string(settings_path(dir.path())).unwrap(), text);
         }
@@ -462,17 +596,58 @@ mod tests {
         assert!(!problem.to_string().contains("hunter2"), "{problem}");
     }
 
+    /// What is written in the file may be a secret in the wrong place: wherever it is, the
+    /// problem says where and why, and never what.
+    #[test]
+    fn a_problem_never_says_a_value_of_the_file() {
+        for (line, expected) in [
+            (
+                "[appearance]\ntheme = \"hunter2\"",
+                Some(ProblemReason::UnknownValue {
+                    expected: vec!["system".into(), "light".into(), "dark".into()],
+                }),
+            ),
+            (
+                "[appearance]\nsidebar = \"hunter2, expected `hunter2`\"",
+                Some(ProblemReason::UnknownValue {
+                    expected: vec!["left".into(), "right".into()],
+                }),
+            ),
+            (
+                "[editor]\nfont_size = \"hunter2\"",
+                Some(ProblemReason::WrongType),
+            ),
+            (
+                "[shortcuts]\nclose_tab = [\"hunter2\"]",
+                Some(ProblemReason::WrongType),
+            ),
+            ("[shortcuts]\nclose_tab = \"hunter2\"", None),
+            ("theme = hunter2", Some(ProblemReason::Syntax)),
+            ("theme = \"hunter2", Some(ProblemReason::Syntax)),
+            ("theme = 'hunter2' hunter2", Some(ProblemReason::Syntax)),
+        ] {
+            let text = format!("schema_version = 1\n{line}\n");
+            let problem = parse_settings(Path::new("settings.toml"), &text).unwrap_err();
+            let shown = format!("{problem} {problem:?}");
+            assert!(!shown.contains("hunter2"), "{shown}");
+            if let Some(expected) = expected {
+                assert_eq!(*problem.reason, expected, "{line}");
+            }
+        }
+        let version = reason("schema_version = \"hunter2\"\n");
+        assert_eq!(version, ProblemReason::WrongType);
+    }
+
     #[test]
     fn a_value_it_cannot_have_is_refused_and_nothing_is_written() {
         let dir = folder();
-        let mut size = Settings::default();
-        size.appearance.interface_size = 105;
-        let mut command = Settings::default();
-        command.shortcuts.insert("Not an id".into(), String::new());
-        let mut keys = Settings::default();
-        keys.shortcuts.insert("close_tab".into(), "W".into());
-        for settings in [size, command, keys] {
-            let error = save_settings(dir.path(), &settings).unwrap_err();
+        for change in [
+            SettingChange::InterfaceSize(105),
+            SettingChange::EditorFontSize(7),
+            shortcut("Not an id", Some("")),
+            shortcut("close_tab", Some("W")),
+        ] {
+            let error = change_setting(dir.path(), change).unwrap_err();
             assert!(matches!(error, SettingsError::Invalid(_)), "{error}");
         }
         assert!(!settings_path(dir.path()).exists());

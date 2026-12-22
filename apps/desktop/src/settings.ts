@@ -1,9 +1,11 @@
 // The settings' logic that needs no window: which control a refused setting belongs to, and
 // what a number typed in the page is. The core reads, checks and saves the file; the window
 // applies what was saved when it hears `settingsChanged`. After SpelaionSSH's (`a854f14`).
-import type { FileProblemItem_Serialize as FileProblemItem, SettingsItem } from "./bindings";
+import type { FileProblemItem_Serialize as FileProblemItem, SettingChangeItem, SettingsItem } from "./bindings";
 
 export type Settings = SettingsItem;
+/** One setting changed: the core makes the change on the file as it is then. */
+export type SettingChange = SettingChangeItem;
 
 /** The categories of the Settings dialog, in its list's order. */
 export const SETTINGS_CATEGORIES = ["appearance", "editor", "shortcuts"] as const;
@@ -34,11 +36,6 @@ export function wholeNumber(text: string, min: number, max: number): { readonly 
   return { value };
 }
 
-/** `settings` with one field changed. */
-export function withField<K extends keyof Settings>(settings: Settings, field: K, value: Settings[K]): Settings {
-  return { ...settings, [field]: value };
-}
-
 /** The settings as the window has them: what it read, or what was saved since. */
 export type SettingsNow = { readonly settings: Settings; readonly problem: FileProblemItem | null };
 
@@ -52,13 +49,14 @@ export type SettingsNow = { readonly settings: Settings; readonly problem: FileP
  * the IPC protocol), so the reply of a read that took the file before a save can arrive after
  * that save's event, and would put the old settings back for good.
  *
- * `listen` resolves to what stops it. Returns what stops following.
+ * `listen` resolves to what stops it. Returns what reads them again, for when the person may have
+ * changed the file by hand, and what stops following.
  */
 export function followSettings(
   listen: (heard: (now: SettingsNow) => void) => Promise<() => void>,
   read: () => Promise<SettingsNow | null>,
   apply: (now: SettingsNow) => void,
-): () => void {
+): { readonly refresh: () => Promise<void>; readonly stop: () => void } {
   let live = true;
   let heard = 0;
   const listening = listen((now) => {
@@ -66,13 +64,17 @@ export function followSettings(
     heard += 1;
     apply(now);
   });
-  void listening.then(async () => {
+  const refresh = async () => {
     const before = heard;
     const now = await read();
     if (live && now !== null && heard === before) apply(now);
-  });
-  return () => {
-    live = false;
-    void listening.then((stop) => stop());
+  };
+  void listening.then(refresh);
+  return {
+    refresh,
+    stop: () => {
+      live = false;
+      void listening.then((stop) => stop());
+    },
   };
 }

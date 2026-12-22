@@ -14,7 +14,7 @@ export function settingProblemText(t: Say, problem: SettingProblemItem): string 
     case "notCommandId":
       return t("problems.notCommandId", { command: problem.command });
     case "notShortcut":
-      return t("problems.notShortcut", { command: problem.command, keys: problem.keys });
+      return t("problems.notShortcut", { command: problem.command });
     default: {
       const unknown: never = problem;
       return unknown;
@@ -30,8 +30,12 @@ function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
       return t("problems.unknownField", { field: reason.field });
     case "missingField":
       return t("problems.missingField", { field: reason.field });
-    case "toml":
-      return reason.detail;
+    case "syntax":
+      return t("problems.syntax");
+    case "wrongType":
+      return t("problems.wrongType");
+    case "unknownValue":
+      return t("problems.unknownValue", { expected: reason.expected.join(", ") });
     case "missingSchemaVersion":
       return t("problems.missingSchemaVersion", { expected: reason.expected });
     case "newerVersion":

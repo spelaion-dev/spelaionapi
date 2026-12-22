@@ -132,6 +132,7 @@
   --settings-field-w: 360px;
   --settings-number-w: 160px;
   /* Stacking order, lowest first. */
+  --z-dialog: 10;
   --z-popover: 20;
   /* Motion */
   --duration-fast: 120ms;
@@ -722,9 +723,25 @@ button {
 }
 
 /* ---------------------------------------------------------------- dialogs */
+/* The regions under the title bar, which a dialog blocks together: a wrapper with no box. */
+.app-regions {
+  display: contents;
+}
+/* A dialog and its backdrop cover everything but the title bar, which stays in use. */
+.dialog-backdrop {
+  position: fixed;
+  z-index: var(--z-dialog);
+  inset: var(--titlebar-h) 0 0;
+  background: var(--backdrop);
+}
 .dialog {
+  position: fixed;
+  z-index: var(--z-dialog);
+  inset: var(--titlebar-h) 0 0;
+  height: fit-content;
+  margin: auto;
   max-width: calc(100vw - 2 * var(--space-2xl));
-  max-height: calc(100vh - 2 * var(--space-2xl));
+  max-height: calc(100vh - var(--titlebar-h) - 2 * var(--space-2xl));
   padding: 0;
   overflow: hidden;
   border: var(--hairline) solid var(--line);
@@ -732,9 +749,6 @@ button {
   color: var(--fg);
   background: var(--panel);
   box-shadow: var(--shadow-dialog);
-}
-.dialog::backdrop {
-  background: var(--backdrop);
 }
 .dialog-sm {
   width: var(--dialog-sm);
@@ -951,6 +965,25 @@ button {
   min-width: 0;
   min-height: 0;
 }
+/* What is left when the page fails (`ErrorBoundary`). */
+.crashed {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  justify-content: center;
+  gap: var(--space-lg);
+  height: 100%;
+  padding: var(--space-3xl);
+}
+.crashed h1,
+.crashed p {
+  max-width: var(--measure-prose);
+  margin: 0;
+  line-height: var(--leading-prose);
+}
+.crashed h1 {
+  font-size: var(--text-lg);
+}
 /* A request stands on the raised panel, as the tab strip does. */
 .workspace > .tab-panel {
   overflow: hidden;
@@ -1005,7 +1038,7 @@ button {
 .dialog-panel[open] {
   display: flex;
   flex-direction: column;
-  height: min(var(--settings-dialog-h), calc(100vh - 2 * var(--space-2xl)));
+  height: min(var(--settings-dialog-h), calc(100vh - var(--titlebar-h) - 2 * var(--space-2xl)));
 }
 .dialog-header {
   display: flex;

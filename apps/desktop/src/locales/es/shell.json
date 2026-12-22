@@ -127,7 +127,15 @@
     "interfaceSize": "{{found}} no es uno de los tamaños de la interfaz",
     "fontSize": "{{found}} no es un tamaño de letra de {{min}} a {{max}}",
     "notCommandId": "«{{command}}» no es el identificador de un comando",
-    "notShortcut": "«{{keys}}» no puede ser el atajo de {{command}}"
+    "notShortcut": "las teclas de «{{command}}» no son un atajo",
+    "syntax": "ahí no está escrito como TOML",
+    "wrongType": "el valor no es del tipo que admite este campo",
+    "unknownValue": "el valor no es uno de estos: {{expected}}"
+  },
+  "crash": {
+    "title": "SpelaionAPI ha dejado de funcionar",
+    "text": "Ha fallado la ventana. Lo escrito en las pestañas se ha perdido; los ajustes están guardados.",
+    "close": "Cerrar SpelaionAPI"
   },
   "codeMirror": {
     "Selection deleted": "Selección eliminada",

@@ -6,8 +6,8 @@ use std::path::{Path, PathBuf};
 
 use crate::settings::InvalidSetting;
 
-/// Why a file did not load. What the system or the TOML reader said stays in their words
-/// (`detail`); the rest is a variant with its values.
+/// Why a file did not load. What the system said stays in its words (`detail`); the rest is a
+/// variant with its values. What the TOML reader said is never kept: it quotes the file.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum ProblemReason {
     #[error("it could not be read: {detail}")]
@@ -16,9 +16,13 @@ pub enum ProblemReason {
     UnknownField { field: String },
     #[error("the field `{field}` is missing")]
     MissingField { field: String },
-    /// A syntax error, or a value of the wrong type.
-    #[error("{detail}")]
-    Toml { detail: String },
+    #[error("it is not written as TOML there")]
+    Syntax,
+    /// A text where a number goes, for one, or a number out of what the field can hold.
+    #[error("the value is not of the kind this field takes")]
+    WrongType,
+    #[error("the value is not one of: {}", expected.join(", "))]
+    UnknownValue { expected: Vec<String> },
     #[error("`schema_version` is missing: write `schema_version = {expected}`")]
     MissingSchemaVersion { expected: u32 },
     /// It is refused, and never rewritten.
@@ -32,8 +36,8 @@ pub enum ProblemReason {
     Setting(InvalidSetting),
 }
 
-/// A problem in one file. It never holds a line of the file: what is written in one may be a
-/// secret in the wrong place.
+/// A problem in one file. It never holds a line of the file nor a text written as a value: what
+/// is written in one may be a secret in the wrong place.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct FileProblem {
     pub file: PathBuf,
@@ -77,8 +81,10 @@ impl FileProblem {
     }
 }
 
-/// What a TOML error says, typed where serde words it the same every time: "unknown field
-/// `x`, expected …" and "missing field `x`".
+/// What a TOML error says, typed by how serde starts it: "unknown field `x`, expected …",
+/// "missing field `x`", "unknown variant `x`, expected one of `a`, `b`", "invalid type: string
+/// "x", expected u16". Any other is the TOML reader's own, about how the file is written. The
+/// value in the message never leaves here.
 fn toml_reason(message: &str) -> ProblemReason {
     let field = |prefix: &str| {
         let rest = message.strip_prefix(prefix)?.strip_prefix('`')?;
@@ -89,10 +95,24 @@ fn toml_reason(message: &str) -> ProblemReason {
         ProblemReason::UnknownField { field }
     } else if let Some(field) = field("missing field ") {
         ProblemReason::MissingField { field }
-    } else {
-        ProblemReason::Toml {
-            detail: message.to_owned(),
+    } else if message.starts_with("unknown variant ") {
+        // After the last "expected": the value comes before it and may say anything.
+        let (_, expected) = message.rsplit_once(", expected ").unwrap_or_default();
+        ProblemReason::UnknownValue {
+            expected: expected
+                .split('`')
+                .skip(1)
+                .step_by(2)
+                .map(str::to_owned)
+                .collect(),
         }
+    } else if ["invalid type: ", "invalid value: ", "invalid length "]
+        .iter()
+        .any(|start| message.starts_with(start))
+    {
+        ProblemReason::WrongType
+    } else {
+        ProblemReason::Syntax
     }
 }
 

@@ -38,13 +38,15 @@ if (!existsSync(app)) {
   process.exit(2);
 }
 
+const texts = { en: JSON.parse(readFileSync(join(import.meta.dirname, "../src/locales/en/shell.json"), "utf8")) };
+
 const top = mkdtempSync(join(tmpdir(), "spelaionapi-smoke-"));
 const personal = join(top, "personal");
 const settingsFile = join(personal, "api", "settings.toml");
 // English and the light theme whatever this machine's are, with a comment of the person's that
-// must survive every save.
+// and a shortcut of a command this version does not have: both must survive every save.
 mkdirSync(join(personal, "api"), { recursive: true });
-writeFileSync(settingsFile, '# kept by the smoke test\nschema_version = 1\n\n[appearance]\nlanguage = "en"\ntheme = "light"\n');
+writeFileSync(settingsFile, '# kept by the smoke test\nschema_version = 1\n\n[appearance]\nlanguage = "en"\ntheme = "light"\n\n[shortcuts]\nsend_request = "Ctrl+J"\n');
 
 async function start() {
   const env = { ...process.env, SPELAION_USER_DIR: personal, WEBVIEW2_USER_DATA_FOLDER: join(top, "webview") };
@@ -76,6 +78,11 @@ async function saved(...lines) {
     }
     if (Date.now() > deadline) throw new Error(`${settingsFile} never held ${lines.join(", ")}:\n${text}`);
   }
+}
+
+/** Waits until the app has ended. */
+async function ends(ms) {
+  for (const deadline = Date.now() + ms; !(await driver.ended()); await sleep(200)) expect(Date.now() < deadline, "the app did not end");
 }
 
 const attribute = (selector, name) => `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(name)})`;
@@ -172,6 +179,61 @@ const steps = [
     },
   ],
   [
+    "a change keeps what the person wrote in the file with the app open",
+    async () => {
+      const text = readFileSync(settingsFile, "utf8");
+      writeFileSync(settingsFile, text.replace("font_size = 16", "font_size = 18"));
+      await page.clickButton("Editor");
+      const wrap = await page.field(texts.en.settings.editorWordWrap);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(wrap)}).click()`);
+      await saved("word_wrap = true", "font_size = 18", 'send_request = "Ctrl+J"');
+      await page.waitFor("the size written by hand", `document.querySelector('dialog[open] .input-number')?.value === '18'`);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+    },
+  ],
+  [
+    "a command can have F5, which reloads a page",
+    async () => {
+      await page.clickButton("Settings", { label: true });
+      await page.clickButton("Shortcuts");
+      await page.clickButton(texts.en.shortcuts.changeOf.replace("{{command}}", "New request"), { label: true });
+      await page.waitFor("the keys awaited", `document.activeElement?.matches('.shortcut-capture')`);
+      await page.press("F5");
+      await saved('new_request = "F5"', 'send_request = "Ctrl+J"');
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.press("F5");
+      await page.waitForTabs(["New request 1", "New request 2", "New request 3*"]);
+      await page.clickButton("Close New request 3", { label: true });
+      await page.waitForTabs(["New request 1", "New request 2*"]);
+      await page.clickButton("New request 1");
+    },
+  ],
+  [
+    "with a dialog open the title bar still works, and nothing else does",
+    async () => {
+      await page.clickButton("Settings", { label: true });
+      await page.waitForDialog("Appearance");
+      // What a person's click lands on: a script's own click would reach an inert button too.
+      const under = (selector) =>
+        `(() => { const b = document.querySelector('${selector}').getBoundingClientRect(); return !!document.elementFromPoint(b.x + b.width / 2, b.y + b.height / 2)?.closest('${selector}'); })()`;
+      expect(await driver.evaluate(under(".window-control-close")), "the window's close is blocked");
+      for (const selector of [".title-bar-search", "[data-item=requests]", ".tab-close"]) expect(!(await driver.evaluate(under(selector))), `${selector} is not blocked`);
+      await driver.evaluate("document.querySelector('.window-control-close').focus()");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.clickButton("Settings", { label: true });
+      await page.waitForDialog("Appearance");
+      await driver.evaluate("document.querySelector('.window-control-close').click()");
+      await page.waitForDialog(texts.en.discard.confirm);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.clickButton("Settings", { label: true });
+      await page.waitForDialog("Appearance");
+    },
+  ],
+  [
     "Spanish replaces English everywhere, the editor's own texts too",
     async () => {
       await page.clickButton("Appearance");
@@ -211,9 +273,7 @@ const steps = [
       await page.waitForDialog("Se perderá lo escrito en «Petición nueva 1».");
       // The answer closes the window under the call that gave it, which may then never return.
       await Promise.race([page.clickButton("Cerrar y perderlo").catch(() => {}), sleep(5_000)]);
-      for (const deadline = Date.now() + 15_000; !(await driver.ended()); await sleep(200)) {
-        expect(Date.now() < deadline, "the app did not end");
-      }
+      await ends(15_000);
       await driver.quit();
     },
   ],
@@ -226,6 +286,56 @@ const steps = [
       expect((await driver.evaluate(attribute("[data-item=requests]", "aria-label"))) === "Peticiones", "the activity bar is not in Spanish");
       await page.accessible("the welcome screen in the dark theme");
       await page.shot("07-welcome-dark-spanish");
+    },
+  ],
+  [
+    "the tab in front is in sight, however many there are",
+    async () => {
+      const inSight = `(() => { const t = document.querySelector('.tab[data-active=true]').getBoundingClientRect(), s = document.querySelector('.tab-strip').getBoundingClientRect(); return t.left >= s.left && t.right <= s.right; })()`;
+      for (let count = 1; count <= 15; count += 1) {
+        await page.press("F5");
+        await page.waitFor(`${count} tabs`, `document.querySelectorAll('[role=tab][id^=tab-]').length === ${count}`);
+      }
+      await page.waitFor("the new tab in sight", inSight);
+      await driver.evaluate("document.querySelector('.tab-strip').scrollTo({ left: 0 })");
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), "pestaña anterior");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitFor("the previous tab in front and in sight", `document.querySelector('.tab[data-active=true]').textContent.includes('14') && ${inSight}`);
+      await page.shot("08-many-tabs");
+    },
+  ],
+  [
+    "a page that fails says so, and its window can be closed",
+    async () => {
+      // Drawing the tabs throws from now on, whatever is drawn next.
+      await driver.evaluate(`(() => { const find = Array.prototype.find; Array.prototype.find = function (...args) { if (this[0]?.body !== undefined && this[0]?.number !== undefined) throw new Error("broken by the smoke test"); return find.apply(this, args); }; })()`);
+      await page.press("B", { ctrl: true });
+      await page.waitFor("the page saying it failed", `document.querySelector('.crashed')?.textContent.includes('ha dejado de funcionar')`);
+      await page.accessible("the page that failed");
+      await page.shot("09-failed");
+      await Promise.race([page.clickButton("Cerrar SpelaionAPI").catch(() => {}), sleep(5_000)]);
+      await ends(5_000);
+      await driver.quit();
+      ({ driver, page } = await start());
+      await page.waitFor("the welcome screen", "document.querySelector('.welcome')");
+    },
+  ],
+  [
+    "a page that no longer answers does not hold its window",
+    async () => {
+      if (!driver.askToClose) {
+        log("NOT TESTED here: this driver cannot close a window from outside the page");
+        return;
+      }
+      // Busy for ever: it hears nothing. Only the system can close its window then.
+      await driver.evaluate("(() => { setTimeout(() => { for (;;); }, 100); })()");
+      await sleep(500);
+      driver.askToClose();
+      await sleep(2_000);
+      expect(!(await driver.ended()), "the window did not wait for its page");
+      await ends(10_000);
     },
   ],
 ];

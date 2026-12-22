@@ -1,6 +1,6 @@
 //! A file that does not load and a setting it cannot have, as the page words them: typed
-//! reasons with their values, never a sentence in English. What the system or the TOML reader
-//! said comes as their words (`detail`), shown as given.
+//! reasons with their values, never a sentence in English. What the system said
+//! comes as its words (`detail`), shown as given.
 
 use serde::Serialize;
 use specta::Type;
@@ -13,7 +13,7 @@ pub enum SettingProblemItem {
     InterfaceSize { found: u16 },
     FontSize { found: u16, min: u16, max: u16 },
     NotCommandId { command: String },
-    NotShortcut { command: String, keys: String },
+    NotShortcut { command: String },
 }
 
 impl From<&SettingProblem> for SettingProblemItem {
@@ -28,9 +28,8 @@ impl From<&SettingProblem> for SettingProblemItem {
             SettingProblem::NotCommandId { command } => Self::NotCommandId {
                 command: command.clone(),
             },
-            SettingProblem::NotShortcut { command, keys } => Self::NotShortcut {
+            SettingProblem::NotShortcut { command } => Self::NotShortcut {
                 command: command.clone(),
-                keys: keys.clone(),
             },
         }
     }
@@ -49,8 +48,10 @@ pub enum ProblemReasonItem {
     MissingField {
         field: String,
     },
-    Toml {
-        detail: String,
+    Syntax,
+    WrongType,
+    UnknownValue {
+        expected: Vec<String>,
     },
     MissingSchemaVersion {
         expected: u32,
@@ -96,8 +97,10 @@ impl From<&FileProblem> for FileProblemItem {
             ProblemReason::MissingField { field } => ProblemReasonItem::MissingField {
                 field: field.clone(),
             },
-            ProblemReason::Toml { detail } => ProblemReasonItem::Toml {
-                detail: detail.clone(),
+            ProblemReason::Syntax => ProblemReasonItem::Syntax,
+            ProblemReason::WrongType => ProblemReasonItem::WrongType,
+            ProblemReason::UnknownValue { expected } => ProblemReasonItem::UnknownValue {
+                expected: expected.clone(),
             },
             ProblemReason::MissingSchemaVersion { expected } => {
                 ProblemReasonItem::MissingSchemaVersion {

@@ -13,8 +13,8 @@ pub use personal::{USER_DIR_VARIABLE, personal_folder};
 pub use problem::{FileProblem, ProblemReason};
 pub use settings::{
     Appearance, EDITOR_FONT_SIZES, EditorSettings, INTERFACE_SIZES, InvalidSetting, Language,
-    SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingProblem, Settings, SettingsError, SidebarSide,
-    Theme, load_settings, save_settings, settings_path,
+    SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingChange, SettingProblem, Settings, SettingsError,
+    SidebarSide, Theme, change_setting, load_settings, settings_path,
 };
 
 /// The version of this build, the same for the app, the CLI and the MCP server.

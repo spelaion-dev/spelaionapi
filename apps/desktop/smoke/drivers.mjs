@@ -11,6 +11,8 @@
 // - `screenshot(file)`: a PNG of the window.
 // - `alive()`: whether what drives the app still runs (it may outlive the app on WebDriver).
 // - `ended()`: whether the app itself has ended.
+// - `askToClose()`: closes the window from outside the page, as the system does. Only where
+//   the driver can.
 // - `quit()`: ends the session and the app.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -25,6 +27,7 @@ const KEYS = {
   Escape: { code: 27, webdriver: "\uE00C" },
   ArrowDown: { code: 40, webdriver: "\uE015" },
   ArrowRight: { code: 39, webdriver: "\uE014" },
+  F5: { code: 116, webdriver: "\uE035" },
   F6: { code: 117, webdriver: "\uE036" },
 };
 
@@ -249,6 +252,10 @@ export async function cdp({ app, env, port, log }) {
     async screenshot(file) {
       const result = await call("Page.captureScreenshot", { format: "png" });
       writeFileSync(file, Buffer.from(result.data, "base64"));
+    },
+    askToClose() {
+      // Without /F it only asks: every window of the process is sent WM_CLOSE.
+      execFileSync("taskkill", ["/PID", String(child.pid)]);
     },
     alive: () => child.exitCode === null,
     // A child killed by a signal keeps `exitCode` null and has a `signalCode` instead.

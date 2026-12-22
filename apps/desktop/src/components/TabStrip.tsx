@@ -1,4 +1,4 @@
-import { type KeyboardEvent, useEffect, useState } from "react";
+import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { Draft, Tabs } from "../drafts";
 import { Icon } from "./Icons";
@@ -27,6 +27,14 @@ export function TabStrip({
   const { t } = useTranslation("shell");
   const [menu, setMenu] = useState<{ readonly tab: Draft; readonly x: number; readonly y: number } | null>(null);
   const [drag, setDrag] = useState<Drag | null>(null);
+
+  // With more tabs than fit, the one in front is always in sight.
+  const front = useRef<HTMLDivElement>(null);
+  const order = tabs.tabs.findIndex((tab) => tab.id === tabs.active);
+  useEffect(() => {
+    // Braces: newer browsers return a promise here, which React would take for a cleanup.
+    front.current?.scrollIntoView({ block: "nearest", inline: "nearest" });
+  }, [tabs.active, order]);
 
   // Dragging a tab moves it to where the pointer is over the strip.
   useEffect(() => {
@@ -127,6 +135,7 @@ export function TabStrip({
         return (
           <div
             key={tab.id}
+            ref={active ? front : undefined}
             className="tab"
             data-active={active}
             data-tab-index={index}

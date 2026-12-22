@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { flatten, LOCALES } from "./check-i18n.mjs";
-import { bindings, COMMANDS, commandFor, conflictOf, filtered, isShortcut, keysOf, keysText, needsTab, overridesWith, RESERVED } from "../src/keymap.ts";
+import { bindings, COMMANDS, commandFor, conflictOf, filtered, isShortcut, keysOf, keysText, needsTab, ownKeys, RESERVED } from "../src/keymap.ts";
 
 const press = (key, mods = {}) => ({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, key, ...mods });
 
@@ -32,8 +32,9 @@ test("the person's keys replace the defaults, a bad one is ignored, and only dif
   assert.equal(current.get("open_settings"), "Ctrl+,", "not a shortcut: the default stays");
   assert.equal(commandFor("Ctrl+Shift+B", current), "toggle_side_panel");
   assert.equal(commandFor("Ctrl+B", current), null);
-  assert.deepEqual(overridesWith(current, "command_palette", "Ctrl+Shift+P"), { toggle_side_panel: "Ctrl+Shift+B", full_screen: "" });
-  assert.deepEqual(overridesWith(bindings({}), "close_tab", "Ctrl+W"), {}, "a default is not written");
+  assert.equal(ownKeys("close_tab", "Ctrl+W"), null, "a default is not written");
+  assert.equal(ownKeys("close_tab", "F4"), "F4");
+  assert.equal(ownKeys("close_tab", ""), "", "no keys is a choice, not the default");
 });
 
 test("two commands never share keys, and the editor's keys are taken", () => {

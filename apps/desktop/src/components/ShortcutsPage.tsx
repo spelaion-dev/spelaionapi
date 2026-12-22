@@ -9,14 +9,14 @@ import {
   keysOf,
   keysText,
   onMac,
-  overridesWith,
+  ownKeys,
 } from "../keymap";
-import type { Settings } from "../settings";
+import type { SettingChange, Settings } from "../settings";
 
 /** Settings' Shortcuts: every command with its keys, each changed by pressing the new ones, taken
  *  away, or put back to its default. Two commands never share keys, and the editor's own are
  *  kept. Saved in the settings' `[shortcuts]`, so a change survives a restart. */
-export function ShortcutsPage({ settings, onSave }: { settings: Settings; onSave: (next: Settings) => void }) {
+export function ShortcutsPage({ settings, onSave }: { settings: Settings; onSave: (change: SettingChange) => void }) {
   const { t } = useTranslation("shell");
   const mac = onMac();
   const current = bindings(settings.shortcuts);
@@ -39,7 +39,7 @@ export function ShortcutsPage({ settings, onSave }: { settings: Settings; onSave
       setMessage({ text: t("shortcuts.conflict", { keys: shown, command: title(conflict) }), trouble: true });
       return;
     }
-    onSave({ ...settings, shortcuts: overridesWith(current, id, keys) });
+    onSave({ kind: "shortcut", value: { command: id, keys: ownKeys(id, keys) } });
     setMessage({ text: keys === "" ? t("shortcuts.savedNone", { command: title(id) }) : t("shortcuts.saved", { command: title(id), keys: shown }), trouble: false });
   };
 
