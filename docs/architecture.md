@@ -23,4 +23,9 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
 | `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
 
+Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
+([ADR-001](adr/0001-shared-code.md)): `spelaion-transport`, the proxies and SSH hops, and
+`spelaion-files`, the files a team shares with the other products. The core depends on both; only
+a test uses them yet.
+
 A new crate is added by the item that needs it, with its row here.
