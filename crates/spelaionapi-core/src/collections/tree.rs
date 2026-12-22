@@ -8,6 +8,7 @@ use spelaion_files::atomic::NewFileMode;
 use spelaion_files::{FileOf, is_hidden_char};
 
 use super::guard::{is_link, link_to_all};
+use super::inherit::{Inherited, ResolveError};
 use super::model::{Body, Content, FolderDefaults, Request};
 use super::reading::{
     RequestProblem, Whose, check_new_defaults, check_new_request, is_reserved, misplaced,
@@ -18,7 +19,7 @@ use crate::problem::FileProblem;
 
 /// What a folder gives to everything below it.
 const DEFAULTS_FILE: &str = "_folder.toml";
-const EXTENSION: &str = ".toml";
+pub(super) const EXTENSION: &str = ".toml";
 
 /// Where a team folder (`.spelaion/`) or the personal one keeps its requests.
 #[derive(Debug, Clone)]
@@ -89,7 +90,12 @@ impl RequestEntry {
     }
 }
 
-fn last_part(id: &str) -> &str {
+/// The file of a request called `own`.
+pub(super) fn file_of(own: &str) -> String {
+    format!("{own}{EXTENSION}")
+}
+
+pub(super) fn last_part(id: &str) -> &str {
     id.rsplit('/').next().unwrap_or(id)
 }
 
@@ -163,21 +169,68 @@ impl CollectionsFolder {
         was: Option<&Request>,
         now: &Request,
     ) -> Result<(), SaveError> {
+        let file = self.request_file(id)?;
+        self.could_save(id, now)?;
+        let now = with_lf_body(now.clone());
+        save(&file, was, &now, self.new_file(), |text| {
+            parse_request(&file, text, Whose { of: self.of, id })
+        })
+    }
+
+    /// Whether the request `id` could say `now`.
+    pub(super) fn could_save(&self, id: &str, now: &Request) -> Result<(), SaveError> {
+        let file = self.request_file(id)?;
+        check_new_request(&file, now, Whose { of: self.of, id }).map_err(SaveError::Invalid)
+    }
+
+    /// What the file of the request `id` says now; `None` when there is none.
+    pub fn read_request(&self, id: &str) -> Result<Option<Request>, SaveError> {
+        let file = self.request_file(id)?;
+        let whose = Whose { of: self.of, id };
+        let text = read_if_there(&file).map_err(SaveError::DoesNotLoad)?;
+        text.map(|text| parse_request(&file, &text, whose))
+            .transpose()
+            .map_err(SaveError::DoesNotLoad)
+    }
+
+    /// The same for the `_folder.toml` of the folder `id`.
+    pub(super) fn read_folder(&self, id: &str) -> Result<Option<FolderDefaults>, SaveError> {
+        let file = self.folder_to_save_in(Some(id))?.join(DEFAULTS_FILE);
+        self.check_file(&file, DEFAULTS_FILE)?;
+        let text = read_if_there(&file).map_err(SaveError::DoesNotLoad)?;
+        text.map(|text| parse_defaults(&file, &text))
+            .transpose()
+            .map_err(SaveError::DoesNotLoad)
+    }
+
+    /// What the folders give to whatever is in the folder `id`, as their files are now.
+    pub fn given_in(&self, id: &str) -> Result<Inherited, ResolveError> {
+        let mut given = Inherited::default();
+        let ends = id.match_indices('/').map(|(at, _)| at);
+        for end in ends.chain([id.len()]) {
+            let folder = self
+                .folder_to_save_in(Some(&id[..end]))
+                .map_err(|_| ResolveError::NoFolder { id: id.to_owned() })?;
+            let file = folder.join(DEFAULTS_FILE);
+            if file.is_file() {
+                given.by(&defaults(file))?;
+            }
+        }
+        Ok(given)
+    }
+
+    /// Where the request `id` is, or would be.
+    pub(super) fn request_file(&self, id: &str) -> Result<PathBuf, SaveError> {
         let (folder, name) = id.rsplit_once('/').ok_or(SaveError::NotInCollection)?;
-        let folder = self.folder_to_save_in(folder)?;
+        let folder = self.folder_to_save_in(Some(folder))?;
         if !is_read(name) {
             return Err(SaveError::BadName {
                 name: name.to_owned(),
             });
         }
-        let file = folder.join(format!("{name}{EXTENSION}"));
+        let file = folder.join(file_of(name));
         self.check_file(&file, name)?;
-        let whose = Whose { of: self.of, id };
-        let now = with_lf_body(now.clone());
-        check_new_request(&file, &now, whose).map_err(SaveError::Invalid)?;
-        save(&file, was, &now, self.new_file(), |text| {
-            parse_request(&file, text, whose)
-        })
+        Ok(file)
     }
 
     /// The same for the `_folder.toml` of the folder `id`, which is created if there is none.
@@ -187,7 +240,7 @@ impl CollectionsFolder {
         was: Option<&FolderDefaults>,
         now: &FolderDefaults,
     ) -> Result<(), SaveError> {
-        let file = self.folder_to_save_in(id)?.join(DEFAULTS_FILE);
+        let file = self.folder_to_save_in(Some(id))?.join(DEFAULTS_FILE);
         self.check_file(&file, DEFAULTS_FILE)?;
         check_new_defaults(&file, now).map_err(SaveError::Invalid)?;
         save(&file, was, now, self.new_file(), |text| {
@@ -195,14 +248,14 @@ impl CollectionsFolder {
         })
     }
 
-    /// The path of the folder `id`, which may not be there yet. Never through a link: what is
-    /// there is not read either.
-    fn folder_to_save_in(&self, id: &str) -> Result<PathBuf, SaveError> {
+    /// The path of the folder `id`, which may not be there yet; with `None`, where the
+    /// collections are. Never through a link: what is there is not read either.
+    pub(super) fn folder_to_save_in(&self, id: Option<&str>) -> Result<PathBuf, SaveError> {
         if let Some(file) = link_to_all(&self.apis, self.of) {
             return Err(SaveError::Link { file });
         }
         let mut path = self.apis.clone();
-        for name in id.split('/') {
+        for name in id.into_iter().flat_map(|id| id.split('/')) {
             path.push(name);
             if !is_read(name) || !(path.exists() || works_everywhere(name)) {
                 return Err(SaveError::BadName {
@@ -219,7 +272,7 @@ impl CollectionsFolder {
     /// Whether `file`, called `name` with no extension, can be written. A person may keep their
     /// own files elsewhere and link them; a team's link comes from whoever pushed it.
     fn check_file(&self, file: &Path, name: &str) -> Result<(), SaveError> {
-        if is_reserved(&format!("{name}{EXTENSION}")) {
+        if is_reserved(&file_of(name)) {
             let problem = misplaced(file, RequestProblem::ReservedFile);
             return Err(SaveError::Invalid(problem));
         }
@@ -236,7 +289,7 @@ impl CollectionsFolder {
         })
     }
 
-    fn new_file(&self) -> NewFileMode {
+    pub(super) fn new_file(&self) -> NewFileMode {
         match self.of {
             FileOf::Person => NewFileMode::OwnerOnly,
             FileOf::Team => NewFileMode::Default,
@@ -267,14 +320,14 @@ fn with_lf_body(mut request: Request) -> Request {
 
 /// Whether what has this name is read, and it is one name: no path, and nothing another system
 /// or program hides (`.git`, macOS's `._search.toml`).
-fn is_read(name: &str) -> bool {
+pub(super) fn is_read(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     let one = matches!(parts.next(), Some(Component::Normal(part)) if part == name);
     one && parts.next().is_none() && !name.starts_with(['.', '_']) && !name.contains(['/', '\\'])
 }
 
 /// Whether Windows, macOS and Linux can all have a file or a folder of this name.
-fn works_everywhere(name: &str) -> bool {
+pub(super) fn works_everywhere(name: &str) -> bool {
     const LONGEST: usize = 200;
     let device = name.split('.').next().unwrap_or(name).trim_end();
     let device = device.to_ascii_uppercase();
@@ -415,6 +468,15 @@ fn defaults(file: PathBuf) -> Defaults {
 
 fn read(file: &Path) -> Result<String, FileProblem> {
     std::fs::read_to_string(file).map_err(|error| FileProblem::unreadable(file, &error))
+}
+
+/// The same; `None` when there is no file.
+fn read_if_there(file: &Path) -> Result<Option<String>, FileProblem> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(FileProblem::unreadable(file, &error)),
+    }
 }
 
 fn sort_folders(folders: &mut [Folder]) {

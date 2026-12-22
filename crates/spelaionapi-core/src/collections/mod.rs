@@ -9,9 +9,12 @@
 //! - `tree`: every collection of a folder. A file that does not load is there beside the rest.
 //! - `inherit`: a request with what its folders give it, each value with the file it is from.
 //! - `saving`: only the lines that change.
+//! - `editing`: what a person does with the tree.
+//! - `tab`: what a person changes of a request.
 //!
 //! Nothing here sends, expands a variable, reads a secret or opens a body file.
 
+mod editing;
 mod guard;
 mod inherit;
 mod model;
@@ -20,11 +23,15 @@ mod reading;
 mod rows;
 mod saving;
 mod schemas;
+mod tab;
 mod template;
 mod tree;
 
+pub use editing::TreeItem;
 pub use guard::body_file_stays_inside;
-pub use inherit::{FolderOrigin, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest};
+pub use inherit::{
+    FolderOrigin, Inherited, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest,
+};
 pub use model::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Options, Part, REQUEST_SCHEMA_VERSION,
     Request, Row,
@@ -34,5 +41,6 @@ pub(crate) use path::fill_path;
 pub use reading::{InvalidRequest, RequestProblem};
 pub use saving::SaveError;
 pub use schemas::{folder_schema, request_schema};
+pub use tab::{Edited, EditedBody};
 pub(crate) use template::{Unreplaced, unreplaced};
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};

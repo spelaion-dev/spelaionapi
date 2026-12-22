@@ -37,8 +37,14 @@ pub enum SaveError {
     #[error("{name:?} cannot be the name of a file or a folder on Windows, macOS and Linux")]
     BadName { name: String },
 
+    #[error("it has no name")]
+    NoName,
+
     #[error("a request goes in a collection: `<collection>/<request>`")]
     NotInCollection,
+
+    #[error("a folder cannot go inside itself")]
+    IntoItself,
 
     /// What is behind it may be outside the team's folder.
     #[error("{}: not saved, it is a link", file.display())]

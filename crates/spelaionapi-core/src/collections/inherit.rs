@@ -77,6 +77,8 @@ pub struct ResolvedOptions {
 pub enum ResolveError {
     #[error("there is no request `{id}`")]
     NoRequest { id: String },
+    #[error("there is no folder `{id}`")]
+    NoFolder { id: String },
     #[error("{0}")]
     Request(FileProblem),
     /// Nothing below it is sent: what it would give is not known.
@@ -98,13 +100,9 @@ impl Collections {
         let (folders, entry) = self
             .find(id)
             .ok_or_else(|| ResolveError::NoRequest { id: id.to_owned() })?;
-        let mut given = Given::default();
+        let mut given = Inherited::default();
         for folder in folders {
-            match &folder.defaults {
-                Defaults::None => {}
-                Defaults::Loaded { file, says } => given.by_folder(file.clone(), says),
-                Defaults::Broken(problem) => return Err(ResolveError::Folder(problem.clone())),
-            }
+            given.by(&folder.defaults)?;
         }
         let request = entry.content.clone().map_err(ResolveError::Request)?;
         given.into_request(id, entry.file.clone(), request)
@@ -112,8 +110,8 @@ impl Collections {
 }
 
 /// What the folders so far give, from the outside in.
-#[derive(Default)]
-struct Given {
+#[derive(Debug, Clone, Default)]
+pub struct Inherited {
     base_url: Option<Resolved<String>>,
     /// Disabled ones too: they turn off the ones before them.
     headers: Vec<Resolved<Row>>,
@@ -133,7 +131,16 @@ fn give<T: Clone>(given: &mut Option<Resolved<T>>, value: Option<&T>, origin: &O
     }
 }
 
-impl Given {
+impl Inherited {
+    pub(super) fn by(&mut self, defaults: &Defaults) -> Result<(), ResolveError> {
+        match defaults {
+            Defaults::None => {}
+            Defaults::Loaded { file, says } => self.by_folder(file.clone(), says),
+            Defaults::Broken(problem) => return Err(ResolveError::Folder(problem.clone())),
+        }
+        Ok(())
+    }
+
     fn by_folder(&mut self, file: PathBuf, says: &FolderDefaults) {
         let above = self.base_url.as_ref().map(|base| base.value.clone());
         let origin = Origin::Folder(Arc::new(FolderOrigin {

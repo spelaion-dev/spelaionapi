@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Defaults, Folder,
-    FolderDefaults, InvalidRequest, Origin, Part, Request, RequestProblem, ResolveError, Row,
-    SaveError,
+    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Defaults, Edited, EditedBody,
+    Folder, FolderDefaults, InvalidRequest, Origin, Part, Request, RequestProblem, ResolveError,
+    Row, SaveError, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
 
@@ -1319,4 +1319,381 @@ fn a_new_file_has_a_name_every_system_can_have_and_is_in_a_collection() {
         team.folder().save_request(&id, None, &request).unwrap();
         assert_eq!(team.request(&id), request);
     }
+}
+
+// What a person does with the tree.
+
+fn a_request(id: &str) -> TreeItem {
+    TreeItem::Request(id.to_owned())
+}
+
+fn a_folder(id: &str) -> TreeItem {
+    TreeItem::Folder(id.to_owned())
+}
+
+/// Every id, in the tree's order, with what people see. Folders end in `/`.
+fn whole(team: &Team) -> Vec<(String, String)> {
+    fn add(folder: &Folder, all: &mut Vec<(String, String)>) {
+        all.push((format!("{}/", folder.id), folder.name().to_owned()));
+        for inner in &folder.folders {
+            add(inner, all);
+        }
+        for request in &folder.requests {
+            all.push((request.id.clone(), request.name().to_owned()));
+        }
+    }
+    let mut all = Vec::new();
+    for collection in &team.load().collections {
+        add(collection, &mut all);
+    }
+    all
+}
+
+fn ids(team: &Team) -> Vec<String> {
+    whole(team).into_iter().map(|(id, _)| id).collect()
+}
+
+fn body_file(team: &Team, id: &str) -> String {
+    match team.request(id).body {
+        Some(Body::Json(Content::File { file })) => file,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[test]
+fn what_is_made_has_the_name_it_was_given_and_a_file_of_its_own() {
+    let team = Team::empty();
+    let folder = team.folder();
+    let get = Request::new("GET", "https://a.example");
+    assert_eq!(folder.create_folder(None, " Tienda ").unwrap(), "tienda");
+    assert_eq!(
+        folder
+            .create_folder(Some("tienda"), "Pedidos: 2026")
+            .unwrap(),
+        "tienda/pedidos-2026"
+    );
+    for (name, id) in [
+        ("Buscar", "tienda/buscar"),
+        ("buscar", "tienda/buscar-2"),
+        ("Pedidos 2026", "tienda/pedidos-2026-2"),
+        ("Agents", "tienda/agents-2"),
+        ("CON", "tienda/con-2"),
+        ("../../x", "tienda/x"),
+    ] {
+        assert_eq!(folder.create_request("tienda", name, &get).unwrap(), id);
+    }
+    let names: Vec<(String, String)> = whole(&team);
+    let named = |id: &str| names.iter().find(|(one, _)| one == id).unwrap().1.clone();
+    assert_eq!(named("tienda/"), "Tienda");
+    assert_eq!(named("tienda/pedidos-2026/"), "Pedidos: 2026");
+    assert_eq!(named("tienda/buscar-2"), "buscar");
+    // A name the file already says is not written.
+    folder.create_request("tienda", "plain", &get).unwrap();
+    assert!(!team.read("tienda/plain.toml").contains("name"));
+    for name in ["", "  "] {
+        let error = folder.create_folder(None, name);
+        assert!(matches!(error, Err(SaveError::NoName)), "{error:?}");
+    }
+}
+
+#[test]
+fn a_new_name_is_the_files_too_unless_somebody_gave_it_another() {
+    let team = Team::example();
+    let folder = team.folder();
+    let before = team.read("shop/orders/search.toml");
+    // `search.toml` is called "Search orders".
+    let id = folder
+        .rename(&a_request("shop/orders/search"), "Find orders")
+        .unwrap();
+    assert_eq!(id, "shop/orders/search");
+    let after = team.read("shop/orders/search.toml");
+    assert_eq!(
+        diff(&before, &after),
+        (
+            vec!["name = \"Search orders\"".into()],
+            vec!["name = \"Find orders\"".into()]
+        )
+    );
+    let get = Request::new("GET", "https://a.example");
+    folder.create_request("shop", "First", &get).unwrap();
+    let id = folder
+        .rename(&a_request("shop/first"), "Second one")
+        .unwrap();
+    assert_eq!(id, "shop/second-one");
+    assert_eq!(team.request(&id).name.as_deref(), Some("Second one"));
+    assert!(!team.path("shop/first.toml").exists());
+
+    let id = folder.rename(&a_folder("shop"), "Billing").unwrap();
+    assert_eq!(id, "billing");
+    assert!(ids(&team).contains(&"billing/orders/search".to_owned()));
+    // One with no `_folder.toml` gets it only when its own name does not say it.
+    assert_eq!(
+        folder.rename(&a_folder("billing/orders"), "sales").unwrap(),
+        "billing/sales"
+    );
+    assert!(!team.path("billing/sales/_folder.toml").exists());
+    assert_eq!(
+        folder.rename(&a_folder("billing/sales"), "Sales!").unwrap(),
+        "billing/sales"
+    );
+    assert_eq!(
+        folder.rename(&a_folder("billing/sales"), "Sales!").unwrap(),
+        "billing/sales"
+    );
+    assert!(
+        team.read("billing/sales/_folder.toml")
+            .contains("name = \"Sales!\"")
+    );
+}
+
+#[test]
+fn a_copy_has_its_comments_and_a_folders_all_that_is_in_it() {
+    let team = Team::example();
+    let folder = team.folder();
+    let id = folder
+        .duplicate(&a_request("shop/orders/create"), "Create (copy)")
+        .unwrap();
+    assert_eq!(id, "shop/orders/create-copy");
+    let (gone, added) = diff(
+        &team.read("shop/orders/create.toml"),
+        &team.read("shop/orders/create-copy.toml"),
+    );
+    assert_eq!(gone, ["name = \"Create an order\""]);
+    assert_eq!(added, ["name = \"Create (copy)\""]);
+
+    let id = folder.duplicate(&a_folder("shop"), "Shop 2").unwrap();
+    assert_eq!(id, "shop-2");
+    let all = ids(&team);
+    let of = |of: &str| -> Vec<String> {
+        let inside = all.iter().filter_map(|id| id.strip_prefix(of));
+        inside.map(str::to_owned).collect()
+    };
+    assert_eq!(of("shop/"), of("shop-2/"));
+    assert_eq!(
+        team.read("shop-2/orders/import.body.json"),
+        team.read("shop/orders/import.body.json")
+    );
+}
+
+#[test]
+fn what_moves_goes_on_naming_its_body_file() {
+    let team = Team::example();
+    let folder = team.folder();
+    folder.create_folder(Some("shop"), "Old").unwrap();
+    let id = folder
+        .move_to(&a_request("shop/orders/import"), Some("shop/old"))
+        .unwrap();
+    assert_eq!(id, "shop/old/import");
+    assert_eq!(body_file(&team, &id), "../orders/import.body.json");
+    // The folder of the file moves, and not the request.
+    let id = folder
+        .move_to(&a_folder("shop/orders"), Some("shop/old"))
+        .unwrap();
+    assert_eq!(id, "shop/old/orders");
+    assert_eq!(
+        body_file(&team, "shop/old/import"),
+        "orders/import.body.json"
+    );
+    // Both.
+    folder
+        .move_to(&a_folder("shop/old/orders"), Some("shop"))
+        .unwrap();
+    folder.rename(&a_folder("shop/orders"), "Sales").unwrap();
+    assert_eq!(
+        body_file(&team, "shop/old/import"),
+        "../sales/import.body.json"
+    );
+    let id = folder
+        .move_to(&a_request("shop/old/import"), Some("shop/sales"))
+        .unwrap();
+    assert_eq!(body_file(&team, &id), "import.body.json");
+
+    // A team's body file does not leave its collection: nothing moves.
+    folder.create_folder(None, "Other").unwrap();
+    let before = ids(&team);
+    let error = folder.move_to(&a_request(&id), Some("other")).unwrap_err();
+    assert!(matches!(error, SaveError::Invalid(_)), "{error}");
+    assert_eq!(ids(&team), before);
+}
+
+#[test]
+fn what_moves_takes_a_name_that_is_free_and_never_goes_inside_itself() {
+    let team = Team::example();
+    let folder = team.folder();
+    team.write("shop/search.toml", GET);
+    let id = folder
+        .move_to(&a_request("shop/search"), Some("shop/orders"))
+        .unwrap();
+    assert_eq!(id, "shop/orders/search-2");
+    assert_eq!(
+        folder
+            .move_to(&a_request(&id), Some("shop/orders"))
+            .unwrap(),
+        id
+    );
+    for inside in ["shop", "shop/orders"] {
+        let error = folder.move_to(&a_folder("shop"), Some(inside)).unwrap_err();
+        assert!(matches!(error, SaveError::IntoItself), "{error}");
+    }
+    let error = folder.move_to(&a_request(&id), None).unwrap_err();
+    assert!(matches!(error, SaveError::NotInCollection), "{error}");
+    let id = folder.move_to(&a_folder("shop/orders"), None).unwrap();
+    assert_eq!(id, "orders");
+    // One that does not load moves as it is.
+    team.write("orders/broken.toml", "what?");
+    let id = folder
+        .move_to(&a_request("orders/broken"), Some("shop"))
+        .unwrap();
+    assert_eq!(team.read(&format!("{id}.toml")), "what?");
+    let error = folder.rename(&a_request(&id), "Whole").unwrap_err();
+    assert!(matches!(error, SaveError::DoesNotLoad(_)), "{error}");
+}
+
+#[test]
+fn only_what_is_deleted_goes() {
+    let team = Team::example();
+    let folder = team.folder();
+    folder.delete(&a_request("shop/orders/import")).unwrap();
+    assert!(team.path("shop/orders/import.body.json").exists());
+    // Again: it is not there, which is what was asked for.
+    folder.delete(&a_request("shop/orders/import")).unwrap();
+    folder.delete(&a_folder("shop/orders")).unwrap();
+    assert_eq!(ids(&team), ["shop/"]);
+    for item in [
+        a_folder(".."),
+        a_folder("shop/.."),
+        a_folder(""),
+        a_request("shop/../x"),
+    ] {
+        let error = folder.delete(&item).unwrap_err();
+        assert!(
+            matches!(error, SaveError::BadName { .. }),
+            "{item:?}: {error}"
+        );
+    }
+    assert_eq!(ids(&team), ["shop/"]);
+}
+
+/// What a tab that shows all of `request` has.
+fn in_a_tab(request: &Request) -> Edited {
+    // It tells no value from an empty one only in the query, where they are sent otherwise.
+    let headers = request.headers.iter().map(|row| Row {
+        value: Some(row.value.clone().unwrap_or_default()),
+        ..row.clone()
+    });
+    Edited {
+        method: request.method.clone(),
+        url: request.url.clone(),
+        query: request.query.clone(),
+        path: request.path.clone(),
+        headers: headers.collect(),
+        body: match &request.body {
+            Some(Body::Json(Content::File { .. })) => EditedBody::AsItWas,
+            body => EditedBody::Is(body.clone()),
+        },
+    }
+}
+
+#[test]
+fn a_tab_that_changed_nothing_makes_the_same_request() {
+    let team = Team::example();
+    team.write(
+        "shop/blank.toml",
+        &format!("{GET}[body]\ntype = \"json\"\ntext = \"\"\n"),
+    );
+    for id in [
+        "shop/orders/search",
+        "shop/orders/create",
+        "shop/orders/import",
+        "shop/blank",
+    ] {
+        let was = team.request(id);
+        assert!(in_a_tab(&was).over(Some(&was)) == was, "{id}");
+    }
+}
+
+#[test]
+fn a_tab_changes_one_line_and_keeps_what_it_does_not_show() {
+    let team = Team::example();
+    let id = "shop/orders/search";
+    let before = team.read("shop/orders/search.toml");
+    let was = team.request(id);
+    let mut edited = in_a_tab(&was);
+    edited.query[1].value = Some("sent".into());
+    let now = edited.over(Some(&was));
+    assert_eq!(
+        (&now.description, &now.options),
+        (&was.description, &was.options)
+    );
+    team.folder().save_request(id, Some(&was), &now).unwrap();
+    let (gone, added) = diff(&before, &team.read("shop/orders/search.toml"));
+    assert_eq!((gone.len(), added.len()), (1, 1), "{gone:?} {added:?}");
+
+    // A body with nothing written is none.
+    let text = |text: &str| {
+        let (text, variables) = (text.to_owned(), true);
+        EditedBody::Is(Some(Body::Xml(Content::Text { text, variables })))
+    };
+    let mut edited = in_a_tab(&was);
+    edited.body = text("");
+    assert_eq!(edited.clone().over(None).body, None);
+    edited.body = text("<a/>");
+    assert!(edited.over(None).body.is_some());
+}
+
+/// Links a folder: on Windows with a junction, which needs no permission.
+fn link_folder(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, to].map(|path| path.to_str().unwrap().replace('/', "\\")))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[test]
+fn nothing_behind_a_link_is_moved_copied_nor_deleted() {
+    let team = Team::example();
+    let outside = Team::example();
+    let before = ids(&outside);
+    link_folder(&team.path("shop/linked"), &outside.path("shop"));
+    let folder = team.folder();
+    let inside = a_request("shop/linked/orders/search");
+    let item = a_folder("shop/linked");
+    for (what, done) in [
+        ("rename", folder.rename(&inside, "x").map(drop)),
+        ("duplicate", folder.duplicate(&inside, "x").map(drop)),
+        ("move out", folder.move_to(&inside, Some("shop")).map(drop)),
+        (
+            "move in",
+            folder
+                .move_to(&a_request("shop/orders/search"), Some("shop/linked"))
+                .map(drop),
+        ),
+        ("delete", folder.delete(&inside)),
+        ("delete the link", folder.delete(&item)),
+        ("rename the link", folder.rename(&item, "x").map(drop)),
+        ("copy the link", folder.duplicate(&item, "x").map(drop)),
+        (
+            "make in it",
+            folder.create_folder(Some("shop/linked"), "x").map(drop),
+        ),
+    ] {
+        assert!(
+            matches!(done, Err(SaveError::Link { .. })),
+            "{what}: {done:?}"
+        );
+    }
+    assert_eq!(ids(&outside), before);
+
+    // What holds a link is copied without it, and deleted with what is behind left there.
+    folder.duplicate(&a_folder("shop"), "Copy").unwrap();
+    assert!(!team.path("copy/linked").exists());
+    folder.delete(&a_folder("shop")).unwrap();
+    assert_eq!(ids(&outside), before);
 }
