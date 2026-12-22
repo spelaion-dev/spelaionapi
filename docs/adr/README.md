@@ -13,3 +13,4 @@ accepts it.
 | ADR | Decision | Status |
 |---|---|---|
 | [001](0001-shared-code.md) | What the three products share: `spelaion-common`, two crates taken by tag | Accepted |
+| [002](0002-requests-and-environments.md) | The schema of requests and environments: one TOML file each, in `.spelaion/apis/` and `.spelaion/environments/` | Accepted |
