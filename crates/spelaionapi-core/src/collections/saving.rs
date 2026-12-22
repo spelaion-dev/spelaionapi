@@ -1,0 +1,247 @@
+//! Saving a request or a `_folder.toml`: what changed is merged into the file as it is, so its
+//! comments, its order and every other line stay; read back before it is written; and replaced
+//! atomically. A file that does not load, a newer version's too, is never rewritten.
+
+use std::io;
+use std::path::{Path, PathBuf};
+use std::sync::{Mutex, PoisonError};
+
+use serde::Serialize;
+use spelaion_files::atomic::{self, NewFileMode};
+use spelaion_files::edit::{inline_below, merge_tables};
+use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
+
+use super::reading::with_lf;
+use super::rows::{lay_out, merge_rows};
+use crate::problem::FileProblem;
+
+/// Why a request or a folder was not saved. The file, if there was one, is as it was.
+#[derive(Debug, thiserror::Error)]
+pub enum SaveError {
+    /// It has a value it cannot have.
+    #[error("{0}")]
+    Invalid(FileProblem),
+
+    /// The file on disk does not load: it is never rewritten.
+    #[error("not saved, the file as it is does not load: {0}")]
+    DoesNotLoad(FileProblem),
+
+    /// Not the one that was read: a pull or an editor changed it, or deleted it.
+    #[error("{}: not saved, it changed after it was read", file.display())]
+    Changed { file: PathBuf },
+
+    #[error("{}: not saved, there is one already", file.display())]
+    Exists { file: PathBuf },
+
+    /// `name` is a part of the id.
+    #[error("{name:?} cannot be the name of a file or a folder on Windows, macOS and Linux")]
+    BadName { name: String },
+
+    #[error("a request goes in a collection: `<collection>/<request>`")]
+    NotInCollection,
+
+    #[error("{}: {source}", file.display())]
+    Io { file: PathBuf, source: io::Error },
+
+    /// What would be written does not read back as what was given: a fault of this program,
+    /// refused rather than written.
+    #[error("{}: not saved, the new file would not read back as saved: {detail}", file.display())]
+    WouldNotReadBack { file: PathBuf, detail: String },
+}
+
+/// Held while a file is saved: two at once would each write it without the other's change.
+static SAVING: Mutex<()> = Mutex::new(());
+
+/// The tables a file writes under a header of their own (`[auth]`).
+const TABLES: [&str; 4] = ["path", "auth", "body", "options"];
+
+/// Where rows are.
+const ROWS: [&[&str]; 4] = [
+    &["query"],
+    &["headers"],
+    &["body", "fields"],
+    &["body", "parts"],
+];
+
+/// Makes `file` say `now`, if it still says `was` (`None`: there is no file).
+pub(super) fn save<T: Serialize + PartialEq>(
+    file: &Path,
+    was: Option<&T>,
+    now: &T,
+    new_file: NewFileMode,
+    parse: impl Fn(&str) -> Result<T, FileProblem>,
+) -> Result<(), SaveError> {
+    let _one_at_a_time = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let io_error = |source| SaveError::Io {
+        file: file.to_path_buf(),
+        source,
+    };
+    let would_not_read_back = |detail: String| SaveError::WouldNotReadBack {
+        file: file.to_path_buf(),
+        detail,
+    };
+    let existing = match std::fs::read_to_string(file) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(io_error(error)),
+    };
+    let file_changed = || SaveError::Changed {
+        file: file.to_path_buf(),
+    };
+    match (&existing, was) {
+        (None, None) => {}
+        (None, Some(_)) => return Err(file_changed()),
+        (Some(_), None) => {
+            return Err(SaveError::Exists {
+                file: file.to_path_buf(),
+            });
+        }
+        (Some(text), Some(was)) => {
+            if parse(text).map_err(SaveError::DoesNotLoad)? != *was {
+                return Err(file_changed());
+            }
+        }
+    }
+    let fresh = fresh_document(now).map_err(would_not_read_back)?;
+    let text = match &existing {
+        Some(old) => merged(old, fresh).map_err(would_not_read_back)?,
+        None => fresh.to_string(),
+    };
+    match parse(&text) {
+        Ok(read_back) if read_back == *now => {}
+        Ok(_) => return Err(would_not_read_back("a value differs".into())),
+        Err(problem) => return Err(would_not_read_back(problem.reason.to_string())),
+    }
+    if existing.as_deref() == Some(text.as_str()) {
+        return Ok(());
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    atomic::replace(file, text.as_bytes(), new_file).map_err(io_error)
+}
+
+/// The document of `text`. Not the reader's message when it is none: it may quote the file.
+fn document(text: &str) -> Result<DocumentMut, String> {
+    text.parse()
+        .map_err(|_| "it is not a TOML document".to_owned())
+}
+
+/// `value` as a new file: a row per line, and a body of several lines as it is.
+fn fresh_document(value: &impl Serialize) -> Result<DocumentMut, String> {
+    let text = toml::to_string(value).map_err(|_| "it cannot be written as TOML".to_owned())?;
+    let mut fresh = document(&text)?;
+    inline_below(fresh.as_table_mut(), &TABLES);
+    for path in ROWS {
+        if let Some(rows) = find_mut(&mut fresh, path).and_then(Item::as_array_mut) {
+            lay_out(rows);
+        }
+    }
+    if let Some(text) = find_mut(&mut fresh, &["body", "text"])
+        && let Some(block) = text.as_str().and_then(as_block)
+    {
+        *text = Item::Value(block);
+    }
+    Ok(fresh)
+}
+
+/// A text of several lines between `'''`, each line as it is; `None` when it cannot be.
+fn as_block(text: &str) -> Option<Value> {
+    if !text.contains('\n') {
+        return None;
+    }
+    let written = document(&format!("text = '''\n{text}'''")).ok()?;
+    let value = written.get("text")?.as_value()?.clone();
+    (value.as_str() == Some(text)).then(|| value.decorated(" ", ""))
+}
+
+/// The text `old`, saying what `fresh` says.
+fn merged(old: &str, mut fresh: DocumentMut) -> Result<String, String> {
+    // Git may have written CRLF: the file goes back as it came.
+    let crlf = old.find('\n').is_some_and(|end| old[..end].ends_with('\r'));
+    let old_lf = with_lf(old);
+    let mut document = document(&old_lf)?;
+    keep_what_need_not_be_written(&document, &mut fresh);
+    keep_first_comment(&mut document, &fresh);
+    for path in ROWS {
+        let new = find(&fresh, path).and_then(Item::as_array).cloned();
+        if let (Some(rows), Some(new)) = (find_mut(&mut document, path), new) {
+            merge_rows(rows, &new);
+            // Already merged: the rest sees no difference.
+            let rows = rows.clone();
+            if let Some(fresh_rows) = find_mut(&mut fresh, path) {
+                *fresh_rows = rows;
+            }
+        }
+    }
+    merge_tables(document.as_table_mut(), fresh.as_table(), false);
+    let text = document.to_string();
+    Ok(if text == old_lf {
+        old.to_owned()
+    } else if crlf {
+        text.replace('\n', "\r\n")
+    } else {
+        text
+    })
+}
+
+fn find<'a>(document: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
+    path.iter()
+        .try_fold(document.as_item(), |item, key| item.get(key))
+}
+
+fn find_mut<'a>(document: &'a mut DocumentMut, path: &[&str]) -> Option<&'a mut Item> {
+    // Not `Item::get_mut`, which writes the key it does not find.
+    path.iter().try_fold(document.as_item_mut(), |item, key| {
+        item.as_table_like_mut()?.get_mut(key)
+    })
+}
+
+/// What the file writes though it is what its absence means (`headers = []`,
+/// `variables = true`) stays: nobody changed it.
+fn keep_what_need_not_be_written(old: &DocumentMut, fresh: &mut DocumentMut) {
+    for key in ["query", "headers", "path", "options"] {
+        let empty = |item: &Item| {
+            item.as_array().is_some_and(Array::is_empty)
+                || item.as_table_like().is_some_and(TableLike::is_empty)
+        };
+        if let Some(item) = old.get(key).filter(|item| empty(item))
+            && !fresh.contains_key(key)
+        {
+            fresh.insert(key, item.clone());
+        }
+    }
+    let explicit = find(old, &["body", "variables"]).and_then(Item::as_bool) == Some(true);
+    if explicit
+        && let Some(body) = fresh.get_mut("body").and_then(Item::as_table_like_mut)
+        && body.contains_key("text")
+        && !body.contains_key("variables")
+    {
+        body.insert("variables", toml_edit::value(true));
+    }
+}
+
+/// What is written above the first field is of the file (`#:schema …`), not of the field: it
+/// stays when the field goes.
+fn keep_first_comment(old: &mut DocumentMut, fresh: &DocumentMut) {
+    let keys: Vec<String> = old.iter().map(|(key, _)| key.to_owned()).collect();
+    let Some(first) = keys.first().filter(|key| !fresh.contains_key(key)) else {
+        return;
+    };
+    // There is one: `schema_version` never goes.
+    let stays = |key: &&String| fresh.contains_key(key) && old.get(key).is_some_and(Item::is_value);
+    let Some(next) = keys.iter().find(stays) else {
+        return;
+    };
+    let prefix = |document: &DocumentMut, key: &str| {
+        let key = document.as_table().key(key)?;
+        Some(key.leaf_decor().prefix()?.as_str()?.to_owned())
+    };
+    let Some(comment) = prefix(old, first).filter(|text| text.contains('#')) else {
+        return;
+    };
+    let own = prefix(old, next).unwrap_or_default();
+    if let Some(mut key) = old.as_table_mut().key_mut(next) {
+        key.leaf_decor_mut().set_prefix(format!("{comment}{own}"));
+    }
+}

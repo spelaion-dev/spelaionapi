@@ -1,7 +1,7 @@
 // "Could not <action>: <detail>", for a command's error: every reason the core types is worded
 // here, in the interface's language; what the system said is shown as it said it.
 import type { TFunction } from "i18next";
-import type { CommandError_Serialize as CommandError, FileProblemItem_Serialize as FileProblemItem, SettingProblemItem } from "./bindings";
+import type { CommandError_Serialize as CommandError, FileProblemItem_Serialize as FileProblemItem, RequestProblemItem, SettingProblemItem } from "./bindings";
 
 type Say = TFunction<"shell">;
 
@@ -15,6 +15,51 @@ export function settingProblemText(t: Say, problem: SettingProblemItem): string 
       return t("problems.notCommandId", { command: problem.command });
     case "notShortcut":
       return t("problems.notShortcut", { command: problem.command });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+function requestProblemText(t: Say, problem: RequestProblemItem): string {
+  switch (problem.kind) {
+    case "notMethod":
+      return t("problems.notMethod");
+    case "notHeaderName":
+      return t("problems.notHeaderName");
+    case "emptyName":
+      return t("problems.emptyName");
+    case "variableInName":
+      return t("problems.variableInName");
+    case "noValue":
+      return t("problems.noValue");
+    case "both":
+      return t("problems.both", { first: problem.first, second: problem.second });
+    case "neither":
+      return t("problems.neither", { first: problem.first, second: problem.second });
+    case "notAddress":
+      return t("problems.notAddress");
+    case "queryInUrl":
+      return t("problems.queryInUrl");
+    case "credentialsInUrl":
+      return t("problems.credentialsInUrl");
+    case "braces":
+      return t("problems.braces");
+    case "noPathValue":
+      return t("problems.noPathValue", { name: problem.name });
+    case "unusedPathValue":
+      return t("problems.unusedPathValue", { name: problem.name });
+    case "noTime":
+      return t("problems.noTime");
+    case "reservedFile":
+      return t("problems.reservedFile");
+    case "notInCollection":
+      return t("problems.notInCollection");
+    case "linkedFolder":
+      return t("problems.linkedFolder");
+    case "nameNotText":
+      return t("problems.nameNotText");
     default: {
       const unknown: never = problem;
       return unknown;
@@ -44,6 +89,10 @@ function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
       return t("problems.wrongSchemaVersion", { found: reason.found, expected: reason.expected });
     case "setting":
       return t("problems.setting", { field: reason.field, problem: settingProblemText(t, reason.problem) });
+    case "request": {
+      const problem = requestProblemText(t, reason.problem);
+      return reason.field === null ? problem : t("problems.setting", { field: reason.field, problem });
+    }
     default: {
       const unknown: never = reason;
       return unknown;

@@ -1,0 +1,17 @@
+schema_version = 1
+name = "Search orders"
+description = "By status. Repeat `status` for more than one."
+method = "GET"
+url = "/customers/{customer}/orders"
+query = [
+  { name = "status", value = "open" },
+  { name = "status", value = "paid" },
+  { name = "from", value = "2026-01-01", enabled = false, description = "Inclusive" },
+  { name = "expand" },
+]
+
+[path]
+customer = "42"
+
+[options]
+timeout = 30

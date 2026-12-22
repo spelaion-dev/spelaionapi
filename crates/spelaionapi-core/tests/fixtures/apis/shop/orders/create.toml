@@ -1,0 +1,18 @@
+schema_version = 1
+name = "Create an order"
+method = "POST"
+url = "/orders"
+headers = [
+  { name = "Idempotency-Key", value = "test-1" },
+  # Not sent, and neither is the folder's.
+  { name = "X-Requested-By", enabled = false },
+]
+
+[body]
+type = "json"
+text = '''
+{
+  "customer": 42,
+  "requested_by": "{{api_user}}"
+}
+'''

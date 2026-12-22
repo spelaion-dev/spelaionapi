@@ -1,0 +1,423 @@
+{
+  "$id": "https://spelaion.dev/schema/api/request.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Request",
+  "description": "A request: `.spelaion/apis/<collection>/…/<request>.toml`.",
+  "type": "object",
+  "properties": {
+    "auth": {
+      "description": "Instead of the folders'. `type = \"none\"` sends with none.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Auth"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "body": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Body"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headers": {
+      "description": "Headers, in order. They replace the folders' rows of the same name.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Row"
+      }
+    },
+    "method": {
+      "description": "`GET`, `POST` or any other word. Never a variable.",
+      "type": "string"
+    },
+    "name": {
+      "description": "The name people see. By default, the file's.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "options": {
+      "$ref": "#/$defs/Options"
+    },
+    "path": {
+      "description": "The value of each `{name}` in `url`.",
+      "type": "object",
+      "additionalProperties": {
+        "type": "string"
+      }
+    },
+    "query": {
+      "description": "The query, in order. A row with no `value` is sent as `name`, with no `=`.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Row"
+      }
+    },
+    "schema_version": {
+      "description": "Format version of this file.",
+      "type": "integer",
+      "format": "uint32",
+      "const": 1,
+      "minimum": 0
+    },
+    "url": {
+      "description": "After the folder's `base_url` when it starts with `/`; otherwise, the whole address. It\nhas no `?`: the query goes in `query`. Each `{name}` takes its value from `[path]`.",
+      "type": "string"
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version",
+    "method",
+    "url"
+  ],
+  "$defs": {
+    "ApiKeyPlace": {
+      "type": "string",
+      "enum": [
+        "header",
+        "query"
+      ]
+    },
+    "Auth": {
+      "description": "How a request says who sends it. A `token`, a `password` and an API key's `value` hold a\nvariable: the secret itself is written only in an environment.",
+      "oneOf": [
+        {
+          "description": "With nothing, even if a folder says how.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "password": {
+              "description": "Holds a variable, such as `{{api_password}}`.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "basic"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "username",
+            "password"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "description": "Holds a variable, such as `{{api_token}}`.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "bearer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "in": {
+              "$ref": "#/$defs/ApiKeyPlace"
+            },
+            "name": {
+              "description": "Of the header or the query parameter.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "api_key"
+            },
+            "value": {
+              "description": "Holds a variable, such as `{{api_key}}`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "name",
+            "value",
+            "in"
+          ]
+        }
+      ]
+    },
+    "Body": {
+      "description": "A request's body.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "json"
+            }
+          },
+          "$ref": "#/$defs/Content",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "xml"
+            }
+          },
+          "$ref": "#/$defs/Content",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "text"
+            }
+          },
+          "$ref": "#/$defs/Content",
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "description": "`application/x-www-form-urlencoded`.",
+          "type": "object",
+          "properties": {
+            "fields": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Row"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "form"
+            }
+          },
+          "required": [
+            "type",
+            "fields"
+          ]
+        },
+        {
+          "description": "`multipart/form-data`.",
+          "type": "object",
+          "properties": {
+            "parts": {
+              "type": "array",
+              "items": {
+                "$ref": "#/$defs/Part"
+              }
+            },
+            "type": {
+              "type": "string",
+              "const": "multipart"
+            }
+          },
+          "required": [
+            "type",
+            "parts"
+          ]
+        },
+        {
+          "description": "A file's bytes, as they are.",
+          "type": "object",
+          "properties": {
+            "file": {
+              "description": "Relative to this file.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "file"
+            }
+          },
+          "required": [
+            "type",
+            "file"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "Content": {
+      "description": "A body written here, or a file beside the request.",
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "text": {
+              "description": "Sent with LF line ends.",
+              "type": "string"
+            },
+            "variables": {
+              "description": "`false`: `{{` in `text` is sent as it is.",
+              "type": "boolean"
+            }
+          },
+          "required": [
+            "text"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "description": "Relative to this file, and sent as it is.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "file"
+          ]
+        }
+      ]
+    },
+    "Options": {
+      "description": "How a request is sent. What a request leaves out, its nearest folder that has it gives.",
+      "type": "object",
+      "properties": {
+        "connect_timeout": {
+          "description": "In seconds, from 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
+        "follow_redirects": {
+          "description": "By default, `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "Of the whole send. In seconds, from 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "Part": {
+      "description": "A part of a multipart body: a `value` or a `file`.",
+      "type": "object",
+      "properties": {
+        "content_type": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "`false`: it is kept here and not sent.",
+          "type": "boolean"
+        },
+        "file": {
+          "description": "Relative to this file.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    },
+    "Row": {
+      "description": "A row of a query, of headers or of a form. Order and repeated names are kept.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "`false`: it is kept here and not sent.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "description": "Written as it is, and encoded when it is sent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    }
+  }
+}

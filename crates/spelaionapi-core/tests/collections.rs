@@ -1,0 +1,1322 @@
+//! Requests and folders as files: ADR-002's example (`fixtures/apis`), what a file cannot say,
+//! what a folder gives, and that saving changes only what changed.
+
+use std::fs;
+use std::path::{Path, PathBuf};
+
+use spelaion_files::FileOf;
+use spelaionapi_core::collections::{
+    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Defaults, Folder,
+    FolderDefaults, InvalidRequest, Origin, Part, Request, RequestProblem, ResolveError, Row,
+    SaveError,
+};
+use spelaionapi_core::{FileProblem, ProblemReason};
+
+/// A `.spelaion/` of its own for each test.
+struct Team {
+    dir: tempfile::TempDir,
+}
+
+impl Team {
+    fn empty() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        Self { dir }
+    }
+
+    /// With ADR-002's example.
+    fn example() -> Self {
+        let team = Self::empty();
+        let from = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/apis");
+        for file in [
+            "shop/_folder.toml",
+            "shop/orders/search.toml",
+            "shop/orders/create.toml",
+            "shop/orders/import.toml",
+            "shop/orders/import.body.json",
+        ] {
+            // Whatever git wrote.
+            let text = fs::read_to_string(from.join(file)).unwrap();
+            team.write(file, &text.replace("\r\n", "\n"));
+        }
+        team
+    }
+
+    fn path(&self, file: &str) -> PathBuf {
+        self.dir.path().join("apis").join(file)
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let path = self.path(file);
+        fs::create_dir_all(path.parent().unwrap()).unwrap();
+        fs::write(path, text).unwrap();
+    }
+
+    fn read(&self, file: &str) -> String {
+        fs::read_to_string(self.path(file)).unwrap()
+    }
+
+    fn folder(&self) -> CollectionsFolder {
+        CollectionsFolder::new(self.dir.path(), FileOf::Team)
+    }
+
+    fn load(&self) -> Collections {
+        self.folder().load()
+    }
+
+    fn request(&self, id: &str) -> Request {
+        let all = self.load();
+        all.request(id).unwrap().content.clone().unwrap()
+    }
+
+    /// Changes a request as a person would: reads it, changes it, saves it.
+    fn change(&self, id: &str, change: impl FnOnce(&mut Request)) -> Result<(), SaveError> {
+        let was = self.request(id);
+        let mut now = was.clone();
+        change(&mut now);
+        self.folder().save_request(id, Some(&was), &now)
+    }
+}
+
+/// The problem of a request with this text, in the collection `c`.
+fn problem_of(text: &str) -> Option<FileProblem> {
+    let team = Team::empty();
+    team.write("c/r.toml", text);
+    let all = team.load();
+    all.request("c/r").unwrap().content.clone().err()
+}
+
+fn folder_problem_of(text: &str) -> Option<FileProblem> {
+    let team = Team::empty();
+    team.write("c/_folder.toml", text);
+    match &team.load().collections[0].defaults {
+        Defaults::Broken(problem) => Some(problem.clone()),
+        Defaults::Loaded { .. } => None,
+        Defaults::None => panic!("it was not read"),
+    }
+}
+
+/// The lines of `new` that are not in `old`, and the ones of `old` that are not in `new`.
+fn diff(old: &str, new: &str) -> (Vec<String>, Vec<String>) {
+    let without = |a: &str, b: &str| -> Vec<String> {
+        let mut left: Vec<&str> = b.lines().collect();
+        a.lines()
+            .filter(|line| match left.iter().position(|other| other == line) {
+                Some(at) => {
+                    left.remove(at);
+                    false
+                }
+                None => true,
+            })
+            .map(str::to_owned)
+            .collect()
+    };
+    (without(old, new), without(new, old))
+}
+
+fn names(folders: &[Folder]) -> Vec<&str> {
+    folders.iter().map(Folder::name).collect()
+}
+
+const GET: &str = "schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.example\"\n";
+
+// Reading.
+
+#[test]
+fn the_example_of_the_decision_loads_whole() {
+    let all = Team::example().load();
+    assert!(all.problems.is_empty(), "{:?}", all.problems);
+    assert_eq!(names(&all.collections), ["Shop"]);
+    let shop = &all.collections[0];
+    let Defaults::Loaded { says, .. } = &shop.defaults else {
+        panic!("{:?}", shop.defaults)
+    };
+    assert_eq!(
+        *says,
+        FolderDefaults {
+            name: Some("Shop".into()),
+            base_url: Some("{{base_url}}".into()),
+            headers: vec![
+                Row::new("Accept", "application/json"),
+                Row::new("X-Requested-By", "{{api_user}}"),
+            ],
+            auth: Some(Auth::Bearer {
+                token: "{{api_token}}".into()
+            }),
+            ..FolderDefaults::default()
+        }
+    );
+    let orders = &shop.folders[0];
+    assert_eq!(
+        (orders.id.as_str(), orders.name()),
+        ("shop/orders", "orders")
+    );
+    let shown: Vec<&str> = orders.requests.iter().map(|r| r.name()).collect();
+    assert_eq!(shown, ["Create an order", "Import orders", "Search orders"]);
+
+    let search = all.request("shop/orders/search").unwrap();
+    let search = search.content.as_ref().unwrap();
+    assert_eq!(search.url, "/customers/{customer}/orders");
+    assert_eq!(search.path["customer"], "42");
+    assert_eq!(search.options.timeout, Some(30));
+    assert_eq!(search.query[0], Row::new("status", "open"));
+    assert_eq!(search.query[1], Row::new("status", "paid"));
+    assert!(!search.query[2].enabled);
+    assert_eq!(search.query[3].value, None);
+
+    let create = all.request("shop/orders/create").unwrap();
+    let text = "{\n  \"customer\": 42,\n  \"requested_by\": \"{{api_user}}\"\n}\n";
+    assert_eq!(
+        create.content.as_ref().unwrap().body,
+        Some(Body::Json(Content::Text {
+            text: text.into(),
+            variables: true
+        }))
+    );
+    let import = all.request("shop/orders/import").unwrap();
+    assert_eq!(
+        import.content.as_ref().unwrap().body,
+        Some(Body::Json(Content::File {
+            file: "import.body.json".into()
+        }))
+    );
+}
+
+#[test]
+fn a_file_that_does_not_load_is_there_beside_the_rest() {
+    let team = Team::example();
+    team.write(
+        "shop/orders/search.toml",
+        "schema_version = 1\nmethod = GET\n",
+    );
+    let all = team.load();
+    let search = all.request("shop/orders/search").unwrap();
+    let problem = search.content.as_ref().unwrap_err();
+    assert_eq!(problem.line, Some(2));
+    assert_eq!(*problem.reason, ProblemReason::Syntax);
+    assert_eq!(search.name(), "search");
+    assert!(all.request("shop/orders/create").unwrap().content.is_ok());
+}
+
+#[test]
+fn only_requests_and_folders_are_read() {
+    let team = Team::empty();
+    for file in [
+        "c/r.toml",
+        "c/_other.toml",
+        "c/_drafts/x.toml",
+        "c/.hidden.toml",
+        "c/.git/x.toml",
+        "c/r.body.json",
+        "c/notes.md",
+        "c/_folder.json",
+    ] {
+        team.write(file, GET);
+    }
+    let all = team.load();
+    assert!(all.problems.is_empty(), "{:?}", all.problems);
+    let c = &all.collections[0];
+    assert_eq!(c.requests.len(), 1);
+    assert_eq!(c.requests[0].id, "c/r");
+    assert!(c.folders.is_empty());
+    assert!(matches!(c.defaults, Defaults::None));
+}
+
+#[test]
+fn with_no_folder_there_are_no_requests_and_no_problem() {
+    let all = Team::empty().load();
+    assert!(all.collections.is_empty() && all.problems.is_empty());
+}
+
+#[test]
+fn what_is_outside_a_collection_is_a_problem() {
+    let team = Team::empty();
+    team.write("r.toml", GET);
+    team.write("_folder.toml", "schema_version = 1\n");
+    let all = team.load();
+    let files: Vec<_> = all.problems.iter().map(|p| p.file.clone()).collect();
+    assert_eq!(files, [team.path("_folder.toml"), team.path("r.toml")]);
+    for problem in &all.problems {
+        let ProblemReason::Request(invalid) = problem.reason.as_ref() else {
+            panic!("{problem}")
+        };
+        assert_eq!(invalid.problem, RequestProblem::NotInCollection);
+    }
+}
+
+#[test]
+fn the_tree_is_in_alphabetical_order_of_what_people_see() {
+    let team = Team::empty();
+    let named = |name: &str| format!("name = \"{name}\"\n{GET}");
+    team.write("c/3.toml", &named("alpha"));
+    team.write("c/1.toml", &named("Zulu"));
+    team.write("c/2.toml", &named("Beta"));
+    team.write("c/B/r.toml", GET);
+    team.write("c/a/r.toml", GET);
+    let all = team.load();
+    let c = &all.collections[0];
+    let shown: Vec<&str> = c.requests.iter().map(|r| r.name()).collect();
+    assert_eq!(shown, ["alpha", "Beta", "Zulu"]);
+    assert_eq!(names(&c.folders), ["a", "B"]);
+}
+
+#[test]
+fn the_names_spelaionssh_reads_are_refused_in_any_case() {
+    for name in ["agents", "Tools"] {
+        let team = Team::empty();
+        team.write(&format!("c/{name}.toml"), GET);
+        let all = team.load();
+        let problem = all.collections[0].requests[0].content.clone().unwrap_err();
+        assert!(
+            matches!(problem.reason.as_ref(), ProblemReason::Request(invalid)
+                if invalid.problem == RequestProblem::ReservedFile),
+            "{problem}"
+        );
+        let id = format!("c/{name}2/{name}");
+        let new = Request::new("GET", "https://a.example");
+        let error = team.folder().save_request(&id, None, &new).unwrap_err();
+        assert!(matches!(error, SaveError::Invalid(_)), "{error}");
+    }
+}
+
+#[test]
+fn the_version_is_checked_first() {
+    let newer = "schema_version = 2\nmethod = \"GET\"\nurl = \"/\"\nanything = 1\n";
+    let problem = problem_of(newer).unwrap();
+    assert_eq!(
+        *problem.reason,
+        ProblemReason::NewerVersion { found: 2, reads: 1 }
+    );
+    assert_eq!(problem.line, Some(1));
+    let missing = problem_of("method = \"GET\"\nurl = \"/\"\n").unwrap();
+    assert_eq!(
+        *missing.reason,
+        ProblemReason::MissingSchemaVersion { expected: 1 }
+    );
+    let wrong = folder_problem_of("schema_version = 0\n").unwrap();
+    assert_eq!(
+        *wrong.reason,
+        ProblemReason::WrongSchemaVersion {
+            expected: 1,
+            found: 0
+        }
+    );
+}
+
+/// What each request with a wrong value says, and in which line.
+#[test]
+fn what_a_request_cannot_say_has_its_place_and_its_line() {
+    use RequestProblem as P;
+    let (value, file) = ("value", "file");
+    let head = "schema_version = 1\n";
+    let get = "method = \"GET\"\n";
+    let url = "url = \"/x\"\n";
+    let both = P::Both {
+        first: value,
+        second: file,
+    };
+    let neither = P::Neither {
+        first: value,
+        second: file,
+    };
+    for (text, field, problem, line) in [
+        (
+            format!("method = \"{{{{m}}}}\"\n{url}"),
+            "method",
+            P::NotMethod,
+            2,
+        ),
+        (format!("method = \"\"\n{url}"), "method", P::NotMethod, 2),
+        (format!("{get}url = \"x/y\""), "url", P::NotAddress, 3),
+        (format!("{get}url = \"\""), "url", P::NotAddress, 3),
+        (format!("{get}url = \"ftp://a\""), "url", P::NotAddress, 3),
+        (
+            format!("{get}url = \"https:///x\""),
+            "url",
+            P::NotAddress,
+            3,
+        ),
+        (format!("{get}url = \"/x?a=1\""), "url", P::QueryInUrl, 3),
+        (
+            format!("{get}url = \"https://a/#b\""),
+            "url",
+            P::QueryInUrl,
+            3,
+        ),
+        (
+            format!("{get}url = \"https://{{{{u}}}}:x@a/\""),
+            "url",
+            P::CredentialsInUrl,
+            3,
+        ),
+        (
+            format!("{get}url = \"{{{{s}}}}://u@a/\""),
+            "url",
+            P::CredentialsInUrl,
+            3,
+        ),
+        (format!("{get}url = \"/a/{{b\""), "url", P::Braces, 3),
+        (format!("{get}url = \"/a/b}}\""), "url", P::Braces, 3),
+        (
+            format!("{get}url = \"/a/{{{{ b }}}}\""),
+            "url",
+            P::Braces,
+            3,
+        ),
+        (
+            format!("{get}url = \"https://{{b}}/x\"\npath.b = \"1\""),
+            "url",
+            P::Braces,
+            3,
+        ),
+        (
+            format!("{get}url = \"/a/{{b}}\""),
+            "url",
+            P::NoPathValue { name: "b".into() },
+            3,
+        ),
+        (
+            format!("{get}{url}[path]\n# why\nb = \"1\""),
+            "path.b",
+            P::UnusedPathValue { name: "b".into() },
+            6,
+        ),
+        (
+            format!("{get}{url}query = [\n  {{ name = \"a\" }},\n  {{ name = \"\" }},\n]"),
+            "query[2].name",
+            P::EmptyName,
+            6,
+        ),
+        (
+            format!("{get}{url}query = [{{ name = \"{{{{a}}}}\" }}]"),
+            "query[1].name",
+            P::VariableInName,
+            4,
+        ),
+        (
+            format!("{get}{url}headers = [\n  {{ name = \"a b\", value = \"\" }},\n]"),
+            "headers[1].name",
+            P::NotHeaderName,
+            5,
+        ),
+        (
+            format!("{get}{url}headers = [\n  {{ name = \"a\" }},\n]"),
+            "headers[1]",
+            P::NoValue,
+            5,
+        ),
+        (
+            format!(
+                "{get}{url}[[headers]]\nname = \"a\"\nvalue = \"\"\n[[headers]]\nname = \"b:\""
+            ),
+            "headers[2].name",
+            P::NotHeaderName,
+            8,
+        ),
+        (
+            format!(
+                "{get}{url}[auth]\ntype = \"api_key\"\nname = \"k k\"\nin = \"header\"\nvalue = \"{{{{a}}}}\""
+            ),
+            "auth.name",
+            P::NotHeaderName,
+            6,
+        ),
+        (
+            format!("{get}{url}[body]\ntype = \"json\""),
+            "body",
+            P::Neither {
+                first: "text",
+                second: file,
+            },
+            4,
+        ),
+        (
+            format!("{get}{url}[body]\ntype = \"json\"\ntext = \"\"\nfile = \"a\""),
+            "body.file",
+            P::Both {
+                first: "text",
+                second: file,
+            },
+            7,
+        ),
+        (
+            format!("{get}{url}[body]\ntype = \"form\"\nfields = [{{ name = \"a\" }}]"),
+            "body.fields[1]",
+            P::NoValue,
+            6,
+        ),
+        (
+            format!(
+                "{get}{url}[body]\ntype = \"multipart\"\nparts = [\n{{ name = \"a\", value = \"\", file = \"b\" }}]"
+            ),
+            "body.parts[1].file",
+            both,
+            7,
+        ),
+        (
+            format!("{get}{url}[body]\ntype = \"multipart\"\nparts = [\n{{ name = \"a\" }}]"),
+            "body.parts[1]",
+            neither,
+            7,
+        ),
+        (
+            format!("{get}{url}[body]\ntype = \"file\"\nfile = \"x/Agents.toml\""),
+            "body.file",
+            P::ReservedFile,
+            6,
+        ),
+        (
+            format!("{get}{url}[options]\ntimeout = 0"),
+            "options.timeout",
+            P::NoTime,
+            5,
+        ),
+    ] {
+        let text = format!("{head}{text}");
+        let found = problem_of(&text).unwrap_or_else(|| panic!("it loads:\n{text}"));
+        let field = field.to_owned();
+        assert_eq!(
+            *found.reason,
+            ProblemReason::Request(InvalidRequest { field, problem }),
+            "{text}"
+        );
+        assert_eq!(found.line, Some(line), "{found}\n{text}");
+    }
+}
+
+#[test]
+fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
+    let unknown = |field: &str| ProblemReason::UnknownField {
+        field: field.into(),
+    };
+    let missing = |field: &str| ProblemReason::MissingField {
+        field: field.into(),
+    };
+    for (text, reason, line) in [
+        ("header = []\n", unknown("header"), 4),
+        ("query = [\n{ nam = \"a\" }]\n", unknown("nam"), 5),
+        (
+            "[auth]\ntype = \"none\"\ntoken = \"{{a}}\"\n",
+            unknown("token"),
+            6,
+        ),
+        ("[auth]\ntype = \"bearer\"\n", missing("token"), 4),
+        (
+            "[auth]\ntype = \"bearer\"\ntokn = \"{{a}}\"\n",
+            unknown("tokn"),
+            6,
+        ),
+        ("[auth]\ntoken = \"{{a}}\"\n", missing("type"), 4),
+        (
+            "[body]\ntype = \"form\"\ntext = \"a\"\n",
+            unknown("text"),
+            6,
+        ),
+        ("[body]\ntype = \"form\"\n", missing("fields"), 4),
+        (
+            "[body]\ntype = \"json\"\nfile = \"a\"\nvariables = true\n",
+            unknown("variables"),
+            7,
+        ),
+        ("[capture]\na = \"b\"\n", unknown("capture"), 4),
+    ] {
+        let problem = problem_of(&format!("{GET}{text}")).unwrap();
+        assert_eq!(*problem.reason, reason, "{text}");
+        assert_eq!(problem.line, Some(line), "{text}");
+    }
+    let other = problem_of(&format!("{GET}[auth]\ntype = \"oauth2\"\n")).unwrap();
+    assert_eq!(
+        *other.reason,
+        ProblemReason::UnknownValue {
+            expected: ["none", "basic", "bearer", "api_key"]
+                .map(String::from)
+                .into()
+        }
+    );
+}
+
+#[test]
+fn what_a_request_can_say_loads() {
+    for text in [
+        "url = \"{{base}}/x\"",
+        "url = \"HTTPS://a.example:8443/{{v}}/x\"",
+        "url = \"https://[::1]:8080\"",
+        "url = \"{{scheme}}://{{host}}/a@b\"",
+        "url = \"/{a}/{{b}}/{c.d}\"\npath = { a = \"\", \"c.d\" = \"{{x}}\" }",
+        "url = \"/\"\nquery = [{ name = \"a\" }, { name = \"a b\", value = \"{{ no\" }]",
+        "url = \"/\"\nheaders = [{ name = \"a\", enabled = false }]",
+        "url = \"/\"\nauth = { type = \"basic\", username = \"\", password = \"x{{p}}\" }",
+        "url = \"/\"\nbody = { type = \"text\", text = \"{{ $\", variables = false }",
+        "url = \"/\"\nbody = { type = \"form\", fields = [] }",
+        "url = \"/\"\nbody = { type = \"multipart\", parts = [{ name = \"a\", file = \"b/../c\", content_type = \"image/png\" }, { name = \"b\", enabled = false }] }",
+    ] {
+        let text = format!("schema_version = 1\nmethod = \"QUERY\"\n{text}\n");
+        assert_eq!(problem_of(&text), None, "{text}");
+    }
+}
+
+#[test]
+fn what_a_folder_cannot_say() {
+    for (text, field, problem) in [
+        ("base_url = \"/v1\"", "base_url", RequestProblem::NotAddress),
+        (
+            "base_url = \"https://a/{v}\"",
+            "base_url",
+            RequestProblem::Braces,
+        ),
+        (
+            "base_url = \"https://a/?k=1\"",
+            "base_url",
+            RequestProblem::QueryInUrl,
+        ),
+        (
+            "base_url = \"https://a:b@c\"",
+            "base_url",
+            RequestProblem::CredentialsInUrl,
+        ),
+        (
+            "headers = [{ name = \"\", value = \"\" }]",
+            "headers[1].name",
+            RequestProblem::NotHeaderName,
+        ),
+        (
+            "options = { connect_timeout = 0 }",
+            "options.connect_timeout",
+            RequestProblem::NoTime,
+        ),
+    ] {
+        let found = folder_problem_of(&format!("schema_version = 1\n{text}\n")).unwrap();
+        let field = field.to_owned();
+        assert_eq!(
+            *found.reason,
+            ProblemReason::Request(InvalidRequest { field, problem })
+        );
+        assert_eq!(found.line, Some(2));
+    }
+    // A request's fields are not a folder's.
+    let problem = folder_problem_of("schema_version = 1\nquery = []\n").unwrap();
+    assert!(matches!(
+        *problem.reason,
+        ProblemReason::UnknownField { .. }
+    ));
+}
+
+/// A secret written where none goes, or a line of the file, is never in what is shown.
+#[test]
+fn no_problem_repeats_what_the_file_says() {
+    let secret = "s3cr3t-value";
+    for text in [
+        format!("[auth]\ntype = \"{secret}\"\n"),
+        format!("[auth]\ntype = \"none\"\ntoken = \"{secret}\"\n"),
+        format!("[auth]\ntype = \"bearer\"\ntoken = {secret}\n"),
+        format!("[options]\ntimeout = \"{secret}\"\n"),
+        format!("headers = [{{ name = \"Token: {secret}\", value = \"\" }}]\n"),
+    ] {
+        let problem = problem_of(&format!("{GET}{text}")).unwrap();
+        assert!(
+            !format!("{problem} {problem:?}").contains(secret),
+            "{problem:?}"
+        );
+    }
+    let url = format!("schema_version = 1\nmethod = \"GET\"\nurl = \"https://u:{secret}@a\"\n");
+    let problem = problem_of(&url).unwrap();
+    assert!(
+        !format!("{problem} {problem:?}").contains(secret),
+        "{problem:?}"
+    );
+}
+
+// What the folders give.
+
+#[test]
+fn each_value_says_the_file_it_is_from() {
+    let team = Team::example();
+    team.write(
+        "shop/orders/_folder.toml",
+        "schema_version = 1\n[options]\nconnect_timeout = 5\ntimeout = 60\n",
+    );
+    let all = team.load();
+    let create = all.resolve("shop/orders/create").unwrap();
+    let request = Some(team.path("shop/orders/create.toml"));
+    let shop = Some(team.path("shop/_folder.toml"));
+    let orders = Some(team.path("shop/orders/_folder.toml"));
+
+    assert_eq!(Some(create.file.clone()), request);
+    let base = create.base_url.unwrap();
+    assert_eq!(
+        (base.value.as_str(), base.origin.file()),
+        ("{{base_url}}", shop.clone())
+    );
+    let headers: Vec<_> = create
+        .headers
+        .iter()
+        .map(|h| (h.value.name.as_str(), h.origin.file()))
+        .collect();
+    // `X-Requested-By` is turned off by the request, the folder's too.
+    assert_eq!(
+        headers,
+        [("Accept", shop.clone()), ("Idempotency-Key", request)]
+    );
+    assert!(matches!(create.auth.value, Auth::Bearer { .. }));
+    assert_eq!(create.auth.origin.file(), shop);
+    let Origin::Folder(folder) = &create.auth.origin else {
+        panic!("{:?}", create.auth.origin)
+    };
+    assert_eq!(folder.base_url.as_deref(), Some("{{base_url}}"));
+    assert_eq!(create.options.connect_timeout.value, Some(5));
+    assert_eq!(create.options.connect_timeout.origin.file(), orders);
+    assert!(create.options.follow_redirects.value);
+    assert_eq!(create.options.follow_redirects.origin, Origin::Default);
+
+    let search = all.resolve("shop/orders/search").unwrap();
+    assert_eq!(search.options.timeout.value, Some(30));
+    assert_eq!(
+        search.options.timeout.origin.file(),
+        Some(team.path("shop/orders/search.toml"))
+    );
+}
+
+#[test]
+fn the_nearest_credential_wins_whole_and_none_stops_it() {
+    let team = Team::empty();
+    team.write(
+        "c/_folder.toml",
+        "schema_version = 1\nbase_url = \"https://outer\"\nauth = { type = \"basic\", username = \"a\", password = \"{{p}}\" }\n",
+    );
+    team.write(
+        "c/in/_folder.toml",
+        "schema_version = 1\nauth = { type = \"bearer\", token = \"{{t}}\" }\n",
+    );
+    team.write("c/in/r.toml", GET);
+    team.write(
+        "c/in/open.toml",
+        &format!("{GET}auth = {{ type = \"none\" }}\n"),
+    );
+    let all = team.load();
+    let inherited = all.resolve("c/in/r").unwrap();
+    assert_eq!(
+        inherited.auth.value,
+        Auth::Bearer {
+            token: "{{t}}".into()
+        }
+    );
+    // The folder with the token has no `base_url`: the token goes where the one above says.
+    let Origin::Folder(folder) = inherited.auth.origin else {
+        panic!()
+    };
+    assert_eq!(folder.file, team.path("c/in/_folder.toml"));
+    assert_eq!(folder.base_url.as_deref(), Some("https://outer"));
+    // A whole url does not use the folder's, and what says so is not lost.
+    assert_eq!(inherited.base_url, None);
+
+    let open = all.resolve("c/in/open").unwrap();
+    assert_eq!(open.auth.value, Auth::None);
+    assert_eq!(open.auth.origin.file(), Some(team.path("c/in/open.toml")));
+}
+
+#[test]
+fn a_levels_rows_replace_every_inherited_one_of_the_name() {
+    let team = Team::empty();
+    let folder = |rows: &str| format!("schema_version = 1\nheaders = [{rows}]\n");
+    team.write(
+        "c/_folder.toml",
+        &folder(r#"{ name = "X-A", value = "1" }, { name = "x-a", value = "2" }, { name = "X-B", value = "b" }, { name = "X-C", value = "c" }"#),
+    );
+    team.write(
+        "c/in/_folder.toml",
+        &folder(r#"{ name = "X-B", enabled = false }"#),
+    );
+    team.write(
+        "c/in/r.toml",
+        &format!(
+            r#"{GET}headers = [{{ name = "x-A", value = "3" }}, {{ name = "X-A", value = "4" }}]"#
+        ),
+    );
+    team.write(
+        "c/in/back.toml",
+        &format!(r#"{GET}headers = [{{ name = "X-B", value = "again" }}]"#),
+    );
+    let all = team.load();
+    let sent = |id: &str| -> Vec<String> {
+        let headers = all.resolve(id).unwrap().headers.into_iter();
+        headers
+            .map(|h| format!("{}={}", h.value.name, h.value.value.unwrap()))
+            .collect()
+    };
+    assert_eq!(sent("c/in/r"), ["X-C=c", "x-A=3", "X-A=4"]);
+    assert_eq!(sent("c/in/back"), ["X-A=1", "x-a=2", "X-C=c", "X-B=again"]);
+}
+
+#[test]
+fn two_credentials_in_one_header_name_both_files() {
+    let team = Team::example();
+    team.change("shop/orders/create", |request| {
+        request
+            .headers
+            .push(Row::new("authorization", "Basic {{x}}"));
+    })
+    .unwrap();
+    let error = team.load().resolve("shop/orders/create").unwrap_err();
+    assert_eq!(
+        error,
+        ResolveError::TwoCredentials {
+            header: team.path("shop/orders/create.toml"),
+            auth: team.path("shop/_folder.toml"),
+        }
+    );
+    // Turned off, or with no other credential, there is one at most.
+    team.change("shop/orders/create", |request| {
+        request.headers.last_mut().unwrap().enabled = false;
+    })
+    .unwrap();
+    assert!(team.load().resolve("shop/orders/create").is_ok());
+    team.change("shop/orders/create", |request| {
+        request.headers.last_mut().unwrap().enabled = true;
+        request.auth = Some(Auth::None);
+    })
+    .unwrap();
+    assert!(team.load().resolve("shop/orders/create").is_ok());
+}
+
+#[test]
+fn nothing_below_a_folder_that_does_not_load_resolves() {
+    let team = Team::example();
+    team.write("shop/_folder.toml", "schema_version = 1\nbase_ur = \"\"\n");
+    team.write("other/r.toml", GET);
+    let all = team.load();
+    for id in ["shop/orders/search", "shop/orders/create"] {
+        let error = all.resolve(id).unwrap_err();
+        assert!(
+            matches!(&error, ResolveError::Folder(problem) if problem.line == Some(2)),
+            "{error}"
+        );
+    }
+    assert!(all.resolve("other/r").is_ok());
+}
+
+#[test]
+fn a_request_that_cannot_be_sent_says_why() {
+    let team = Team::empty();
+    team.write(
+        "c/relative.toml",
+        "schema_version = 1\nmethod = \"GET\"\nurl = \"/x\"\n",
+    );
+    team.write("c/broken.toml", "schema_version = 1\n");
+    let all = team.load();
+    let file = team.path("c/relative.toml");
+    assert_eq!(
+        all.resolve("c/relative"),
+        Err(ResolveError::NoBaseUrl { file })
+    );
+    assert!(matches!(
+        all.resolve("c/broken"),
+        Err(ResolveError::Request(_))
+    ));
+    for id in ["c", "c/none", "none/r", "", "c/relative/x"] {
+        let expected = ResolveError::NoRequest { id: id.into() };
+        assert_eq!(all.resolve(id), Err(expected));
+    }
+}
+
+// Saving.
+
+#[test]
+fn saving_what_was_read_does_not_touch_the_file() {
+    let team = Team::example();
+    let ids = [
+        "shop/orders/search",
+        "shop/orders/create",
+        "shop/orders/import",
+    ];
+    for id in ids {
+        let file = format!("{id}.toml");
+        let before = team.read(&file);
+        let modified = fs::metadata(team.path(&file)).unwrap().modified().unwrap();
+        team.change(id, |_| {}).unwrap();
+        assert_eq!(team.read(&file), before);
+        let after = fs::metadata(team.path(&file)).unwrap().modified().unwrap();
+        assert_eq!(after, modified, "{file} was written again");
+    }
+}
+
+#[test]
+fn a_changed_row_is_one_line_of_the_diff() {
+    let team = Team::example();
+    let file = "shop/orders/search.toml";
+    let before = team.read(file);
+    team.change("shop/orders/search", |request| {
+        request.query[1].value = Some("sent".into());
+        request.query[2].enabled = true;
+        request.query.insert(1, Row::new("limit", "5"));
+        request.options.follow_redirects = Some(false);
+    })
+    .unwrap();
+    let (removed, added) = diff(&before, &team.read(file));
+    assert_eq!(
+        removed,
+        [
+            r#"  { name = "status", value = "paid" },"#,
+            r#"  { name = "from", value = "2026-01-01", enabled = false, description = "Inclusive" },"#,
+        ]
+    );
+    assert_eq!(
+        added,
+        [
+            r#"  { name = "limit", value = "5" },"#,
+            r#"  { name = "status", value = "sent" },"#,
+            r#"  { name = "from", value = "2026-01-01", description = "Inclusive" },"#,
+            "follow_redirects = false",
+        ]
+    );
+}
+
+#[test]
+fn comments_and_order_stay() {
+    let team = Team::empty();
+    let before = r#"#:schema https://spelaion.dev/schema/api/request.schema.json
+# Ours.
+
+url    = "https://a.example"   # the old one
+method = 'GET'
+schema_version = 1
+headers = [ # all of them
+  # First.
+  { name = "A", value = "1" }, # one
+  { value = "2", name = "B" }, # two
+  # Before C.
+  { name = "C", value = "3", enabled = true }, # three
+  # The end.
+]
+
+# Who.
+[auth]
+type = "bearer" # always
+token = "{{t}}"
+
+[options]   # slow
+timeout = 5
+# Last.
+"#;
+    team.write("c/r.toml", before);
+    team.change("c/r", |request| {
+        request.url = "https://b.example".into();
+        request.headers.remove(1);
+        request.headers[1].value = Some("4".into());
+        request.headers.push(Row::new("D", "5"));
+        request.auth = Some(Auth::ApiKey {
+            name: "k".into(),
+            value: "{{t}}".into(),
+            place: ApiKeyPlace::Header,
+        });
+        request.name = Some("R".into());
+    })
+    .unwrap();
+    assert_eq!(
+        team.read("c/r.toml"),
+        r#"#:schema https://spelaion.dev/schema/api/request.schema.json
+# Ours.
+
+url    = "https://b.example"   # the old one
+method = 'GET'
+schema_version = 1
+headers = [ # all of them
+  # First.
+  { name = "A", value = "1" }, # one
+  # Before C.
+  { name = "C", value = "4", enabled = true }, # three
+  { name = "D", value = "5" },
+  # The end.
+]
+name = "R"
+
+# Who.
+[auth]
+type = "api_key" # always
+name = "k"
+value = "{{t}}"
+in = "header"
+
+[options]   # slow
+timeout = 5
+# Last.
+"#
+    );
+}
+
+#[test]
+fn a_row_that_moves_or_is_renamed_keeps_its_comment() {
+    let team = Team::empty();
+    team.write(
+        "c/r.toml",
+        &format!("{GET}query = [\n  {{ name = \"a\" }}, # A\n  {{ name = \"b\" }}, # B\n  # On C.\n  {{ name = \"c\" }}\n]\n"),
+    );
+    team.change("c/r", |request| {
+        let c = request.query.pop().unwrap();
+        request.query.insert(0, c);
+    })
+    .unwrap();
+    team.change("c/r", |request| request.query[2].name = "renamed".into())
+        .unwrap();
+    assert_eq!(
+        team.read("c/r.toml"),
+        format!(
+            "{GET}query = [\n  # On C.\n  {{ name = \"c\" }},\n  {{ name = \"a\" }}, # A\n  {{ name = \"renamed\" }} # B\n]\n"
+        )
+    );
+}
+
+/// However the rows are written, they say what was saved, and the file still loads.
+#[test]
+fn rows_written_another_way_are_kept_so() {
+    let row = |name: &str| Row::new(name, "1");
+    let edits: [fn(&mut Vec<Row>); 7] = [
+        |rows| rows.push(Row::new("new", "")),
+        |rows| rows.insert(0, Row::new("new", "")),
+        |rows| rows.reverse(),
+        |rows| {
+            rows.remove(0);
+        },
+        |rows| {
+            rows.pop();
+        },
+        |rows| rows.clear(),
+        |rows| {
+            rows[1].description = Some("#".into());
+            rows[1].enabled = false;
+        },
+    ];
+    for written in [
+        r#"headers = [{ name = "a", value = "1" }, { name = "b", value = "1" }, { name = "c", value = "1" }]"#,
+        r#"headers = [ {name="a",value="1"},{name="b",value="1"} , {name="c",value="1"}, ]"#,
+        "headers = [{ name = \"a\", value = \"1\" }, # a\n{ name = \"b\", value = \"1\" }\n, { name = \"c\", value = \"1\" } # c\n# end\n]",
+        "headers = [{ name = \"a\", value = \"1\", enabled = true },\n\t{ name = \"b\", value = \"1\" },{ name = \"c\", value = \"1\" }]",
+        "[[headers]]\nname = \"a\"\nvalue = \"1\"\n\n# b\n[[headers]] # b\nname = \"b\"\nvalue = \"1\"\n[[headers]]\nname = \"c\"\nvalue = \"1\"",
+        "[[headers]]\nname = \"a\"\nvalue = \"1\"\n[options]\ntimeout = 1\n[[headers]]\nname = \"b\"\nvalue = \"1\"\n[[headers]]\nname = \"c\"\nvalue = \"1\"",
+    ] {
+        for (n, edit) in edits.iter().enumerate() {
+            let team = Team::empty();
+            team.write("c/r.toml", &format!("{GET}{written}\n"));
+            let mut expected = vec![row("a"), row("b"), row("c")];
+            assert_eq!(team.request("c/r").headers, expected);
+            edit(&mut expected);
+            team.change("c/r", |request| request.headers.clone_from(&expected))
+                .unwrap_or_else(|error| panic!("edit {n} of\n{written}\n{error}"));
+            assert_eq!(
+                team.request("c/r").headers,
+                expected,
+                "edit {n} of\n{written}"
+            );
+        }
+    }
+}
+
+#[test]
+fn a_row_on_the_line_of_the_others_goes_there() {
+    let team = Team::empty();
+    team.write("c/r.toml", &format!("{GET}query = [{{ name = \"a\" }}]\n"));
+    team.change("c/r", |request| {
+        request.query[0].value = Some("1".into());
+        request.query.push(Row::new("b", "2"));
+    })
+    .unwrap();
+    assert_eq!(
+        team.read("c/r.toml"),
+        format!(
+            "{GET}query = [{{ name = \"a\", value = \"1\" }}, {{ name = \"b\", value = \"2\" }}]\n"
+        )
+    );
+}
+
+#[test]
+fn what_need_not_be_written_stays_when_it_is() {
+    let team = Team::empty();
+    let text = format!(
+        "{GET}headers = [] # none\nquery = [\n  # none yet\n]\n\n[path]\n\n[body]\ntype = \"json\"\ntext = \"1\"\nvariables = true\n\n[options]\n"
+    );
+    team.write("c/r.toml", &text);
+    team.change("c/r", |request| request.method = "PUT".into())
+        .unwrap();
+    assert_eq!(team.read("c/r.toml"), text.replace("GET", "PUT"));
+    team.change("c/r", |request| request.query.push(Row::new("a", "b")))
+        .unwrap();
+    let expected = "query = [\n  { name = \"a\", value = \"b\" },\n  # none yet\n]\n";
+    assert!(
+        team.read("c/r.toml").contains(expected),
+        "{}",
+        team.read("c/r.toml")
+    );
+    // It has no meaning with a file.
+    team.change("c/r", |request| {
+        request.body = Some(Body::Json(Content::File { file: "a".into() }));
+    })
+    .unwrap();
+    assert!(!team.read("c/r.toml").contains("variables"));
+}
+
+#[test]
+fn the_first_comment_stays_when_the_first_field_goes() {
+    let team = Team::empty();
+    team.write(
+        "c/r.toml",
+        &format!("#:schema x\n\nname = \"R\"\n# Version.\n{GET}"),
+    );
+    team.change("c/r", |request| request.name = None).unwrap();
+    assert_eq!(
+        team.read("c/r.toml"),
+        format!("#:schema x\n\n# Version.\n{GET}")
+    );
+}
+
+#[test]
+fn a_file_git_wrote_with_crlf_stays_so_and_its_body_has_lf() {
+    let team = Team::example();
+    let id = "shop/orders/create";
+    let file = "shop/orders/create.toml";
+    let crlf = team.read(file).replace('\n', "\r\n");
+    team.write(file, &crlf);
+    let Some(Body::Json(Content::Text { text, .. })) = team.request(id).body else {
+        panic!()
+    };
+    assert!(text.contains('\n') && !text.contains('\r'));
+    team.change(id, |_| {}).unwrap();
+    assert_eq!(team.read(file), crlf);
+    team.change(id, |request| {
+        request.name = Some("Create".into());
+        // As a page's text field may give it.
+        request.body = Some(Body::Json(Content::Text {
+            text: "[\r\n  1\r\n]\r\n".into(),
+            variables: true,
+        }));
+    })
+    .unwrap();
+    let saved = team.read(file);
+    assert_eq!(saved.matches('\n').count(), saved.matches("\r\n").count());
+    assert!(
+        saved.contains("text = '''\r\n[\r\n  1\r\n]\r\n'''\r\n"),
+        "{saved}"
+    );
+    let Some(Body::Json(Content::Text { text, .. })) = team.request(id).body else {
+        panic!()
+    };
+    assert_eq!(text, "[\n  1\n]\n");
+}
+
+#[test]
+fn a_new_request_is_written_as_the_decision_writes_them() {
+    let team = Team::example();
+    let create = team.request("shop/orders/create");
+    team.folder()
+        .save_request("shop/orders/create 2", None, &create)
+        .unwrap();
+    let comment = "  # Not sent, and neither is the folder's.\n";
+    assert_eq!(
+        team.read("shop/orders/create 2.toml"),
+        team.read("shop/orders/create.toml").replace(comment, "")
+    );
+    let search = team.request("shop/orders/search");
+    team.folder()
+        .save_request("shop/new/deep/search", None, &search)
+        .unwrap();
+    assert_eq!(
+        team.read("shop/new/deep/search.toml"),
+        team.read("shop/orders/search.toml")
+    );
+    let folder = FolderDefaults {
+        name: Some("New".into()),
+        ..FolderDefaults::default()
+    };
+    team.folder()
+        .save_folder("shop/new", None, &folder)
+        .unwrap();
+    assert_eq!(
+        team.read("shop/new/_folder.toml"),
+        "schema_version = 1\nname = \"New\"\n"
+    );
+}
+
+/// Every body and every text, however hard to quote, reads back as it was.
+#[test]
+fn every_text_reads_back() {
+    let texts = [
+        "",
+        " ",
+        "a",
+        "\n",
+        "\n\na\n",
+        "a\n'''\nb",
+        "a\n''",
+        "'''\n\"\"\"",
+        "\"\"\"\n\\",
+        "\ttab\n\u{1}\u{7f}",
+        "á€😀\n",
+        "ends in \\",
+        "a\\\nb",
+        "# [x]\ny = 1\n",
+    ];
+    let team = Team::empty();
+    let mut was = None;
+    for text in texts {
+        let mut now = Request::new("POST", "https://a.example");
+        now.description = Some(text.into());
+        now.query = vec![Row::new(format!("a{text}"), text)];
+        now.headers = vec![Row::new("A", text)];
+        for body in [
+            Body::Json(Content::Text {
+                text: text.into(),
+                variables: true,
+            }),
+            Body::Text(Content::Text {
+                text: text.into(),
+                variables: false,
+            }),
+            Body::Form {
+                fields: vec![Row::new("a", text)],
+            },
+            Body::Multipart {
+                parts: vec![Part {
+                    name: "p".into(),
+                    value: Some(text.into()),
+                    file: None,
+                    content_type: Some("text/plain".into()),
+                    enabled: true,
+                    description: Some(text.into()),
+                }],
+            },
+        ] {
+            now.body = Some(body);
+            team.folder()
+                .save_request("c/r", was.as_ref(), &now)
+                .unwrap_or_else(|error| panic!("{text:?}: {error}"));
+            assert_eq!(team.request("c/r"), now, "{text:?}");
+            was = Some(now.clone());
+        }
+    }
+}
+
+#[test]
+fn a_folder_is_saved_like_a_request() {
+    let team = Team::example();
+    let before = team.read("shop/_folder.toml");
+    let Defaults::Loaded { says: was, .. } = team.load().collections[0].defaults.clone() else {
+        panic!()
+    };
+    let mut now = was.clone();
+    now.base_url = Some("https://api.shop.example".into());
+    now.headers[1].value = Some("me".into());
+    team.folder().save_folder("shop", Some(&was), &now).unwrap();
+    let (removed, added) = diff(&before, &team.read("shop/_folder.toml"));
+    assert_eq!((removed.len(), added.len()), (2, 2));
+    now.base_url = Some("/v2".into());
+    let error = team.folder().save_folder("shop", Some(&was), &now);
+    assert!(matches!(error, Err(SaveError::Invalid(_))));
+}
+
+#[test]
+fn a_file_that_does_not_load_is_never_rewritten() {
+    let request = Request::new("GET", "https://a.example");
+    for text in [
+        GET.replace("= 1", "= 2"),
+        format!("{GET}unknown = 1\n"),
+        "not toml".to_owned(),
+        String::new(),
+    ] {
+        let team = Team::empty();
+        team.write("c/r.toml", &text);
+        let error = team.folder().save_request("c/r", Some(&request), &request);
+        assert!(matches!(error, Err(SaveError::DoesNotLoad(_))), "{error:?}");
+        assert_eq!(team.read("c/r.toml"), text);
+        // Nor as a new one.
+        let error = team.folder().save_request("c/r", None, &request);
+        assert!(matches!(error, Err(SaveError::Exists { .. })), "{error:?}");
+        assert_eq!(team.read("c/r.toml"), text);
+    }
+}
+
+#[test]
+fn a_file_changed_since_it_was_read_is_not_overwritten() {
+    let team = Team::example();
+    let id = "shop/orders/search";
+    let was = team.request(id);
+    let mut now = was.clone();
+    now.method = "POST".into();
+    // Someone else's change arrives in between.
+    team.change(id, |request| request.options.timeout = Some(5))
+        .unwrap();
+    let theirs = team.read("shop/orders/search.toml");
+    let error = team.folder().save_request(id, Some(&was), &now);
+    assert!(matches!(error, Err(SaveError::Changed { .. })), "{error:?}");
+    assert_eq!(team.read("shop/orders/search.toml"), theirs);
+    fs::remove_file(team.path("shop/orders/search.toml")).unwrap();
+    let error = team.folder().save_request(id, Some(&was), &now);
+    assert!(matches!(error, Err(SaveError::Changed { .. })), "{error:?}");
+    assert!(!team.path("shop/orders/search.toml").exists());
+}
+
+#[test]
+fn an_invalid_request_is_not_saved() {
+    let team = Team::example();
+    let before = team.read("shop/orders/create.toml");
+    let changes: [fn(&mut Request); 3] = [
+        |request| request.method = "{{method}}".into(),
+        |request| request.url = "/x?y".into(),
+        |request| request.headers.push(Row::new("A\r\nB", "")),
+    ];
+    for change in changes {
+        let error = team.change("shop/orders/create", change).unwrap_err();
+        assert!(matches!(error, SaveError::Invalid(_)), "{error}");
+    }
+    assert_eq!(team.read("shop/orders/create.toml"), before);
+}
+
+#[test]
+fn a_new_file_has_a_name_every_system_can_have_and_is_in_a_collection() {
+    let team = Team::empty();
+    let request = Request::new("GET", "https://a.example");
+    let long = "x".repeat(201);
+    for name in [
+        "",
+        ".",
+        "..",
+        "a:b",
+        "a\\b",
+        "a?",
+        "a*",
+        "CON",
+        "nul.x",
+        "com1",
+        "LPT9",
+        "a.",
+        "a ",
+        " a",
+        "_a",
+        ".a",
+        "a\nb",
+        "a\u{202e}b",
+        &long,
+    ] {
+        for id in [format!("c/{name}"), format!("{name}/r")] {
+            let error = team.folder().save_request(&id, None, &request);
+            assert!(
+                matches!(error, Err(SaveError::BadName { .. })),
+                "{id:?}: {error:?}"
+            );
+        }
+        let error =
+            team.folder()
+                .save_folder(&format!("c/{name}"), None, &FolderDefaults::default());
+        assert!(
+            matches!(error, Err(SaveError::BadName { .. })),
+            "{name:?}: {error:?}"
+        );
+    }
+    let error = team.folder().save_request("r", None, &request);
+    assert!(
+        matches!(error, Err(SaveError::NotInCollection)),
+        "{error:?}"
+    );
+    assert!(!team.path("").exists());
+    for name in ["añadir pedido", "a.b", "COM10", "console", "日本"] {
+        let id = format!("c/{name}");
+        team.folder().save_request(&id, None, &request).unwrap();
+        assert_eq!(team.request(&id), request);
+    }
+}

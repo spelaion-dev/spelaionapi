@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 use specta::Type;
+use spelaionapi_core::collections::RequestProblem;
 use spelaionapi_core::{FileProblem, ProblemReason, SettingProblem};
 
 /// Why a setting cannot have its value.
@@ -31,6 +32,63 @@ impl From<&SettingProblem> for SettingProblemItem {
             SettingProblem::NotShortcut { command } => Self::NotShortcut {
                 command: command.clone(),
             },
+        }
+    }
+}
+
+/// What a request's file or a folder's says that it cannot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RequestProblemItem {
+    NotMethod,
+    NotHeaderName,
+    EmptyName,
+    VariableInName,
+    NoValue,
+    Both { first: String, second: String },
+    Neither { first: String, second: String },
+    NotAddress,
+    QueryInUrl,
+    CredentialsInUrl,
+    Braces,
+    NoPathValue { name: String },
+    UnusedPathValue { name: String },
+    NoTime,
+    ReservedFile,
+    NotInCollection,
+    LinkedFolder,
+    NameNotText,
+}
+
+impl From<&RequestProblem> for RequestProblemItem {
+    fn from(problem: &RequestProblem) -> Self {
+        match problem {
+            RequestProblem::NotMethod => Self::NotMethod,
+            RequestProblem::NotHeaderName => Self::NotHeaderName,
+            RequestProblem::EmptyName => Self::EmptyName,
+            RequestProblem::VariableInName => Self::VariableInName,
+            RequestProblem::NoValue => Self::NoValue,
+            RequestProblem::Both { first, second } => Self::Both {
+                first: (*first).to_owned(),
+                second: (*second).to_owned(),
+            },
+            RequestProblem::Neither { first, second } => Self::Neither {
+                first: (*first).to_owned(),
+                second: (*second).to_owned(),
+            },
+            RequestProblem::NotAddress => Self::NotAddress,
+            RequestProblem::QueryInUrl => Self::QueryInUrl,
+            RequestProblem::CredentialsInUrl => Self::CredentialsInUrl,
+            RequestProblem::Braces => Self::Braces,
+            RequestProblem::NoPathValue { name } => Self::NoPathValue { name: name.clone() },
+            RequestProblem::UnusedPathValue { name } => {
+                Self::UnusedPathValue { name: name.clone() }
+            }
+            RequestProblem::NoTime => Self::NoTime,
+            RequestProblem::ReservedFile => Self::ReservedFile,
+            RequestProblem::NotInCollection => Self::NotInCollection,
+            RequestProblem::LinkedFolder => Self::LinkedFolder,
+            RequestProblem::NameNotText => Self::NameNotText,
         }
     }
 }
@@ -69,6 +127,11 @@ pub enum ProblemReasonItem {
     Setting {
         field: String,
         problem: SettingProblemItem,
+    },
+    /// `field` is `null` when it is about the file itself.
+    Request {
+        field: Option<String>,
+        problem: RequestProblemItem,
     },
 }
 
@@ -119,6 +182,10 @@ impl From<&FileProblem> for FileProblemItem {
             }
             ProblemReason::Setting(invalid) => ProblemReasonItem::Setting {
                 field: invalid.field.to_owned(),
+                problem: (&invalid.problem).into(),
+            },
+            ProblemReason::Request(invalid) => ProblemReasonItem::Request {
+                field: Some(invalid.field.clone()).filter(|field| !field.is_empty()),
                 problem: (&invalid.problem).into(),
             },
         };

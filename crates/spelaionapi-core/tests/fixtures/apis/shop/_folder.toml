@@ -1,0 +1,11 @@
+schema_version = 1
+name = "Shop"
+base_url = "{{base_url}}"
+headers = [
+  { name = "Accept", value = "application/json" },
+  { name = "X-Requested-By", value = "{{api_user}}" },
+]
+
+[auth]
+type = "bearer"
+token = "{{api_token}}"

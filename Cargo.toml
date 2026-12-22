@@ -12,7 +12,10 @@ publish = false
 [workspace.dependencies]
 spelaionapi-core = { path = "crates/spelaionapi-core" }
 
+# The JSON Schemas of requests and folders, generated from their types.
+schemars = "1"
 serde = { version = "1", features = ["derive"] }
+serde_json = "1"
 # Shared with SpelaionSSH and SpelaionDB (ADR-001): one version for both, by tag.
 spelaion-files = { git = "https://github.com/spelaion-dev/spelaion-common", tag = "v0.1.0" }
 spelaion-transport = { git = "https://github.com/spelaion-dev/spelaion-common", tag = "v0.1.0" }

@@ -1,0 +1,218 @@
+{
+  "$id": "https://spelaion.dev/schema/api/folder.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "FolderDefaults",
+  "description": "What a folder gives to everything below it: `_folder.toml`.",
+  "type": "object",
+  "properties": {
+    "auth": {
+      "description": "The nearest folder's wins, whole.",
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Auth"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
+    "base_url": {
+      "description": "The whole address that a request's `url` goes after. The nearest folder's wins.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "headers": {
+      "description": "Headers of every request below. A nearer row of the same name replaces them.",
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/Row"
+      }
+    },
+    "name": {
+      "description": "The name people see. By default, the folder's.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "options": {
+      "$ref": "#/$defs/Options"
+    },
+    "schema_version": {
+      "description": "Format version of this file.",
+      "type": "integer",
+      "format": "uint32",
+      "const": 1,
+      "minimum": 0
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version"
+  ],
+  "$defs": {
+    "ApiKeyPlace": {
+      "type": "string",
+      "enum": [
+        "header",
+        "query"
+      ]
+    },
+    "Auth": {
+      "description": "How a request says who sends it. A `token`, a `password` and an API key's `value` hold a\nvariable: the secret itself is written only in an environment.",
+      "oneOf": [
+        {
+          "description": "With nothing, even if a folder says how.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "none"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "password": {
+              "description": "Holds a variable, such as `{{api_password}}`.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "basic"
+            },
+            "username": {
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "username",
+            "password"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "token": {
+              "description": "Holds a variable, such as `{{api_token}}`.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "bearer"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "token"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "in": {
+              "$ref": "#/$defs/ApiKeyPlace"
+            },
+            "name": {
+              "description": "Of the header or the query parameter.",
+              "type": "string"
+            },
+            "type": {
+              "type": "string",
+              "const": "api_key"
+            },
+            "value": {
+              "description": "Holds a variable, such as `{{api_key}}`.",
+              "type": "string"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "name",
+            "value",
+            "in"
+          ]
+        }
+      ]
+    },
+    "Options": {
+      "description": "How a request is sent. What a request leaves out, its nearest folder that has it gives.",
+      "type": "object",
+      "properties": {
+        "connect_timeout": {
+          "description": "In seconds, from 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        },
+        "follow_redirects": {
+          "description": "By default, `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "timeout": {
+          "description": "Of the whole send. In seconds, from 1.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "minimum": 1
+        }
+      },
+      "additionalProperties": false
+    },
+    "Row": {
+      "description": "A row of a query, of headers or of a form. Order and repeated names are kept.",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "enabled": {
+          "description": "`false`: it is kept here and not sent.",
+          "type": "boolean"
+        },
+        "name": {
+          "type": "string"
+        },
+        "value": {
+          "description": "Written as it is, and encoded when it is sent.",
+          "type": [
+            "string",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "name"
+      ]
+    }
+  }
+}

@@ -14,7 +14,7 @@ use spelaion_files::atomic::{self, NewFileMode};
 use spelaion_files::edit::merge_tables;
 use toml_edit::DocumentMut;
 
-use crate::problem::{FileProblem, ProblemReason};
+use crate::problem::{FileProblem, ProblemReason, check_version};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
@@ -289,29 +289,7 @@ pub fn load_settings(personal: &Path) -> Result<Settings, FileProblem> {
 
 /// Reads a settings file's text. `file` only names it in the problem.
 fn parse_settings(file: &Path, text: &str) -> Result<Settings, FileProblem> {
-    #[derive(Deserialize)]
-    struct Version {
-        schema_version: Option<i64>,
-    }
-    const READS: u32 = SETTINGS_SCHEMA_VERSION;
-    // The version first: a newer file is said to be newer, not to have unknown fields.
-    let version: Version =
-        toml::from_str(text).map_err(|error| FileProblem::from_toml(file, text, &error))?;
-    let refused = match version.schema_version {
-        None => Some(ProblemReason::MissingSchemaVersion { expected: READS }),
-        Some(found) if found > i64::from(READS) => Some(ProblemReason::NewerVersion {
-            found,
-            reads: READS,
-        }),
-        Some(found) if found != i64::from(READS) => Some(ProblemReason::WrongSchemaVersion {
-            expected: READS,
-            found,
-        }),
-        Some(_) => None,
-    };
-    if let Some(reason) = refused {
-        return Err(FileProblem::new(file, reason));
-    }
+    check_version(file, text, SETTINGS_SCHEMA_VERSION)?;
     let settings: Settings =
         toml::from_str(text).map_err(|error| FileProblem::from_toml(file, text, &error))?;
     match settings.invalid() {
