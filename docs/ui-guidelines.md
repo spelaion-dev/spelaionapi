@@ -87,6 +87,19 @@ changes remain.
   Save button. Only what changed is saved, over the file as it is then: the person may have it open
   in an editor. What the core refuses is said at its field.
 
+### The response
+Under the request that got it, in the lower half of its tab (`AnswerPanel`).
+
+- **State.** One line says where the send is, as the core has it: "Waiting for the response",
+  "200 OK". What changes many times a second stands beside it and is not read aloud. Send waits
+  for the end, and Cancel stands in the response's own bar, never where Send was: a double click
+  must not cancel.
+- **No response.** Why, whether the server received the request, and then what the system said.
+- **The body** (`BodyView`). Only the rows in sight are in the page, drawn by `BodyViewer` and
+  never through React. A line too long for a row goes on in the next one, with no number. The
+  arrows, Page Up, Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and
+  Shift+Enter to the next and previous match, round the ends.
+
 ### Menus
 Every action is in the command palette; a menu is a shortcut to the ones on the thing under the
 pointer. Arrows move, Escape closes and gives the focus back.

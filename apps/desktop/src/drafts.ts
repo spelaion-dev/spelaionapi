@@ -1,13 +1,22 @@
 // The open tabs: requests being written that no file has yet. A draft lives in the page, since
 // it is what the person types; a response's body never does (AGENTS.md).
 
-export type Draft = {
+/** What is written in a request's tab, as typed. */
+export type Written = {
+  readonly method: string;
+  readonly address: string;
+  /** JSON; empty is no body. */
+  readonly body: string;
+};
+
+export type Draft = Written & {
   readonly id: number;
   /** The number in its name, "New request 2": the lowest free one when it was opened. */
   readonly number: number;
-  /** The body's text, as typed. */
-  readonly body: string;
 };
+
+/** The methods the page offers. */
+export const METHODS = ["GET", "POST", "PUT", "PATCH", "DELETE", "HEAD", "OPTIONS"] as const;
 
 export type Tabs = {
   readonly tabs: readonly Draft[];
@@ -24,15 +33,16 @@ export function opened(tabs: Tabs): Tabs {
   let number = 1;
   while (taken.has(number)) number += 1;
   const id = tabs.nextId;
-  return { tabs: [...tabs.tabs, { id, number, body: "" }], active: id, nextId: id + 1 };
+  return { tabs: [...tabs.tabs, { id, number, method: METHODS[0], address: "", body: "" }], active: id, nextId: id + 1 };
 }
 
 export function activated(tabs: Tabs, id: number): Tabs {
   return tabs.tabs.some((tab) => tab.id === id) ? { ...tabs, active: id } : tabs;
 }
 
-export function withBody(tabs: Tabs, id: number, body: string): Tabs {
-  return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, body } : tab)) };
+/** With what was just written in tab `id`. */
+export function edited(tabs: Tabs, id: number, change: Partial<Written>): Tabs {
+  return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, ...change } : tab)) };
 }
 
 /** Without the tabs `ids`; when the one in front goes, the next one after it takes its place,
@@ -65,5 +75,5 @@ export function cycled(tabs: Tabs, step: 1 | -1): Tabs {
 
 /** The tabs among `ids` whose text closing would lose: closing them asks first. */
 export function unsaved(tabs: Tabs, ids: readonly number[]): readonly Draft[] {
-  return tabs.tabs.filter((tab) => ids.includes(tab.id) && tab.body !== "");
+  return tabs.tabs.filter((tab) => ids.includes(tab.id) && (tab.address !== "" || tab.body !== ""));
 }

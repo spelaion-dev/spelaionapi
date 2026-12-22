@@ -11,6 +11,7 @@ mod error;
 mod menu;
 mod panics;
 mod problems;
+mod sends;
 mod settings;
 mod window;
 
@@ -21,6 +22,11 @@ pub use error::{CmdResult, CommandError};
 fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
+            sends::send_request,
+            sends::cancel_send,
+            sends::forget_send,
+            sends::read_body,
+            sends::find_in_body,
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,
@@ -68,6 +74,7 @@ pub fn run() {
     let result = app
         // A sync command that panics is answered with an error instead of ending the app.
         .invoke_handler(move |invoke| panics::catch_sync(invoke, &typed))
+        .manage(sends::Sends::default())
         .manage(window::WindowClosing::default())
         .on_window_event(window::on_window_event)
         .setup(move |app| {

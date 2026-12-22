@@ -95,11 +95,7 @@ export class Page {
   /** Types `text` into the field labelled `label`, after emptying it. */
   async fill(label, text) {
     const selector = await this.field(label);
-    await this.driver.evaluate(
-      `(() => { const e = document.querySelector(${js(selector)});
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '');
-                e.dispatchEvent(new Event('input', { bubbles: true })); })()`,
-    );
+    await this.empty(selector);
     await this.driver.typeInto(selector, text);
   }
 
@@ -131,6 +127,43 @@ export class Page {
   async write(text) {
     const selector = await this.mark("the editor in front", `document.querySelector('.tab-panel:not([hidden]) .cm-content')`);
     await this.driver.typeInto(selector, text);
+  }
+
+  /** What `selector` finds in the request in front. */
+  inFront(selector) {
+    return this.mark(`${selector} in front`, `document.querySelector(${js(`.tab-panel:not([hidden]) ${selector}`)})`);
+  }
+
+  /** Replaces what a field of the request in front says, by its class. It is emptied first:
+   *  WebDriver types after what is there, selected or not. */
+  async replace(selector, text) {
+    const field = await this.inFront(selector);
+    await this.empty(field);
+    await this.driver.typeInto(field, text);
+    return field;
+  }
+
+  async empty(selector) {
+    await this.driver.evaluate(
+      `(() => { const e = document.querySelector(${js(selector)});
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '');
+                e.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+    );
+  }
+
+  /** Sends the request in front to `address`, with the keyboard. */
+  async sendTo(address) {
+    await this.driver.pressKey(await this.replace(".request-address", address), "Enter");
+  }
+
+  /** Searches the answer in front: forwards, or backwards with Shift. */
+  async searchFor(text, modifiers) {
+    await this.driver.pressKey(await this.replace(".body-search-field", text), "Enter", modifiers);
+  }
+
+  /** The answer in front says `status` of itself. */
+  waitForAnswer(status) {
+    return this.waitFor(`the answer to say "${status}"`, `document.querySelector('.tab-panel:not([hidden]) .answer-status')?.textContent === ${js(status)}`);
   }
 
   /** The editor in front holds exactly `text`. */

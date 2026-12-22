@@ -16,11 +16,11 @@ agent asks into a call to the core, and shows what it answers. The core never de
 
 | Where | What |
 |---|---|
-| `crates/spelaionapi-core` | The core. Today, the person's settings, and requests and folders as files (`collections`, [ADR-002](adr/0002-requests-and-environments.md)): reading and checking them, what a request takes from its folders and from which file, and saving them without losing what a person wrote; and sending one (`send`, [ADR-003](adr/0003-http-client.md)): its states, its connections, and each part's time, limit and error. |
+| `crates/spelaionapi-core` | The core. Today, the person's settings, and requests and folders as files (`collections`, [ADR-002](adr/0002-requests-and-environments.md)): reading and checking them, what a request takes from its folders and from which file, and saving them without losing what a person wrote; and sending one (`send`, [ADR-003](adr/0003-http-client.md)): its states, its connections, and each part's time, limit and error. An answer's body (`body`) stays there: in memory, or past 2 MB in a temporary file that the system deletes with it. It is read and searched in windows of rows, so no page has it whole. |
 | `schema` | The JSON Schemas of those files, for editors. Generated from the core's types: a test fails when they are not up to date, and says how to write them. |
 | `apps/cli` | The `spelaionapi` command. Today, `--version`. |
 | `apps/desktop` | The page of the app, in React. Its `README.md` says how to run it; [`ui-guidelines.md`](ui-guidelines.md), how it looks. |
-| `apps/desktop/src-tauri` | The app itself, in Tauri 2: its window and the commands the page calls. |
+| `apps/desktop/src-tauri` | The app itself, in Tauri 2: its window and the commands the page calls. It keeps the sends of the open tabs (`sends.rs`) and tells the page each state of one, whole. |
 | `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
 | `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
 | `spikes` | Throwaway code behind an ADR's evidence. Each is its own Cargo workspace: the product never depends on one, and CI does not build them. |

@@ -4,7 +4,9 @@
 // from a number written here; it is drawn in `currentColor` and hidden from assistive technology
 // (the control around it carries the name). Only the icons listed here reach the bundle.
 import {
+  ChevronDown,
   ChevronRight,
+  ChevronUp,
   CircleAlert,
   Copy,
   FileJson,
@@ -25,6 +27,8 @@ const ICONS = {
   close: X,
   error: CircleAlert,
   hideSidePanel: PanelLeftClose,
+  next: ChevronDown,
+  previous: ChevronUp,
   request: FileJson,
   requests: Send,
   search: Search,

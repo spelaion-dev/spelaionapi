@@ -33,8 +33,78 @@
     "actions": "Actions of {{name}}"
   },
   "request": {
+    "method": "Method",
+    "address": "Address",
+    "addressExample": "https://api.example.com/users",
+    "send": "Send",
     "body": "Body",
     "bodyEditor": "Request body, JSON"
+  },
+  "draft": {
+    "notMethod": "A method is a word such as GET.",
+    "notAddress": "Write a whole address, starting with http:// or https://.",
+    "credentialsInAddress": "The address has a user or a password: take them out of it.",
+    "notHeaderName": "“{{name}}” is not a header's name.",
+    "notHeaderValue": "The value of the header “{{name}}” has a character that it cannot have.",
+    "headerOfTheBody": "The header “{{name}}” is set by the body.",
+    "variable": "“{{name}}” is a variable, and this version cannot give it a value. Nothing was sent.",
+    "mistyped": "There are two opening braces that do not make a variable. Nothing was sent."
+  },
+  "answer": {
+    "label": "Response",
+    "preparing": "Preparing",
+    "dns": "Looking up the server",
+    "tcp": "Connecting",
+    "tls": "Securing the connection",
+    "waiting": "Waiting for the response",
+    "downloading": "Downloading",
+    "failed": "No response",
+    "cancelled": "Cancelled",
+    "cancel": "Cancel",
+    "empty": "The response has no body.",
+    "body": "Response body",
+    "search": "Search the response",
+    "previous": "Previous match",
+    "next": "Next match",
+    "searching": "Searching…",
+    "notFound": "Not found",
+    "searchEmpty": "Write what to search for.",
+    "searchTooLong": "The text to search for is too long."
+  },
+  "send": {
+    "arrival": {
+      "no": "The server did not receive the request.",
+      "maybe": "The server may have received the request.",
+      "yes": "The server received the request."
+    },
+    "nameNotFound": "The server “{{host}}” was not found.",
+    "notReached": {
+      "refused": "“{{host}}” does not accept connections on port {{port}}.",
+      "noAnswer": "“{{host}}” does not answer on port {{port}}.",
+      "noRoute": "There is no way to reach “{{host}}” from this network.",
+      "other": "Could not connect to “{{host}}”, port {{port}}."
+    },
+    "tls": {
+      "untrusted": "The certificate of “{{host}}” is not from an authority that this system trusts.",
+      "expired": "The certificate of “{{host}}” has expired.",
+      "notValidYet": "The certificate of “{{host}}” is not valid yet.",
+      "otherName": "The certificate of “{{host}}” is for another name.",
+      "revoked": "The certificate of “{{host}}” is revoked.",
+      "badCertificate": "The certificate of “{{host}}” is not a good one.",
+      "clientCertificate": "“{{host}}” asks for a client certificate.",
+      "notTls": "“{{host}}” does not answer with TLS on that port: it may be http://.",
+      "nothingInCommon": "“{{host}}” does not offer a version of TLS that this app accepts.",
+      "other": "Could not secure the connection with “{{host}}”."
+    },
+    "lost": "The connection was cut before the whole response arrived.",
+    "notHttp": "What answered does not speak HTTP.",
+    "notDecoded": "The response says that it is compressed as “{{encoding}}”, and it could not be read.",
+    "notKept": "The response could not be kept on this computer.",
+    "timedOut": {
+      "connect": "The server did not take the connection in {{seconds}} s.",
+      "whole": "The whole response did not arrive in {{seconds}} s."
+    },
+    "internal": "Internal error while sending."
   },
   "discard": {
     "title": "Close without saving?",
@@ -113,7 +183,9 @@
     "internal": "Internal error in {{command}}.",
     "noPersonalFolder": "The personal folder could not be found.",
     "saveSettings": "Could not save the settings: {{detail}}",
-    "window": "Could not change the window: {{detail}}"
+    "window": "Could not change the window: {{detail}}",
+    "noAnswer": "There is no response any more.",
+    "notRead": "The response could not be read: {{detail}}"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",

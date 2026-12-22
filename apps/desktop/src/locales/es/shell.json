@@ -33,8 +33,78 @@
     "actions": "Acciones de {{name}}"
   },
   "request": {
+    "method": "Método",
+    "address": "Dirección",
+    "addressExample": "https://api.example.com/usuarios",
+    "send": "Enviar",
     "body": "Cuerpo",
     "bodyEditor": "Cuerpo de la petición, JSON"
+  },
+  "draft": {
+    "notMethod": "Un método es una palabra como GET.",
+    "notAddress": "Escribe una dirección completa, que empiece por http:// o https://.",
+    "credentialsInAddress": "La dirección lleva un usuario o una contraseña: quítalos de ella.",
+    "notHeaderName": "«{{name}}» no es el nombre de una cabecera.",
+    "notHeaderValue": "El valor de la cabecera «{{name}}» tiene un carácter que no puede llevar.",
+    "headerOfTheBody": "La cabecera «{{name}}» la pone el cuerpo.",
+    "variable": "«{{name}}» es una variable, y esta versión no puede darle un valor. No se ha enviado nada.",
+    "mistyped": "Hay dos llaves de apertura que no forman una variable. No se ha enviado nada."
+  },
+  "answer": {
+    "label": "Respuesta",
+    "preparing": "Preparando",
+    "dns": "Buscando el servidor",
+    "tcp": "Conectando",
+    "tls": "Asegurando la conexión",
+    "waiting": "Esperando la respuesta",
+    "downloading": "Descargando",
+    "failed": "Sin respuesta",
+    "cancelled": "Cancelada",
+    "cancel": "Cancelar",
+    "empty": "La respuesta no tiene cuerpo.",
+    "body": "Cuerpo de la respuesta",
+    "search": "Buscar en la respuesta",
+    "previous": "Coincidencia anterior",
+    "next": "Coincidencia siguiente",
+    "searching": "Buscando…",
+    "notFound": "No está",
+    "searchEmpty": "Escribe qué buscar.",
+    "searchTooLong": "El texto que se busca es demasiado largo."
+  },
+  "send": {
+    "arrival": {
+      "no": "El servidor no ha recibido la petición.",
+      "maybe": "Puede que el servidor haya recibido la petición.",
+      "yes": "El servidor ha recibido la petición."
+    },
+    "nameNotFound": "No se ha encontrado el servidor «{{host}}».",
+    "notReached": {
+      "refused": "«{{host}}» no acepta conexiones en el puerto {{port}}.",
+      "noAnswer": "«{{host}}» no responde en el puerto {{port}}.",
+      "noRoute": "No hay forma de llegar a «{{host}}» desde esta red.",
+      "other": "No se ha podido conectar con «{{host}}», puerto {{port}}."
+    },
+    "tls": {
+      "untrusted": "El certificado de «{{host}}» no es de una autoridad en la que confíe este sistema.",
+      "expired": "El certificado de «{{host}}» ha caducado.",
+      "notValidYet": "El certificado de «{{host}}» todavía no es válido.",
+      "otherName": "El certificado de «{{host}}» es de otro nombre.",
+      "revoked": "El certificado de «{{host}}» está revocado.",
+      "badCertificate": "El certificado de «{{host}}» no está bien hecho.",
+      "clientCertificate": "«{{host}}» pide un certificado de cliente.",
+      "notTls": "«{{host}}» no responde con TLS en ese puerto: puede que sea http://.",
+      "nothingInCommon": "«{{host}}» no ofrece una versión de TLS que esta aplicación acepte.",
+      "other": "No se ha podido asegurar la conexión con «{{host}}»."
+    },
+    "lost": "La conexión se ha cortado antes de que llegara toda la respuesta.",
+    "notHttp": "Lo que ha respondido no habla HTTP.",
+    "notDecoded": "La respuesta dice que está comprimida como «{{encoding}}», y no se ha podido leer.",
+    "notKept": "No se ha podido guardar la respuesta en este equipo.",
+    "timedOut": {
+      "connect": "El servidor no ha aceptado la conexión en {{seconds}} s.",
+      "whole": "La respuesta no ha llegado entera en {{seconds}} s."
+    },
+    "internal": "Error interno al enviar."
   },
   "discard": {
     "title": "¿Cerrar sin guardar?",
@@ -113,7 +183,9 @@
     "internal": "Error interno en {{command}}.",
     "noPersonalFolder": "No se encontró la carpeta personal.",
     "saveSettings": "No se pudieron guardar los ajustes: {{detail}}",
-    "window": "No se pudo cambiar la ventana: {{detail}}"
+    "window": "No se pudo cambiar la ventana: {{detail}}",
+    "noAnswer": "Ya no hay respuesta.",
+    "notRead": "No se ha podido leer la respuesta: {{detail}}"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",

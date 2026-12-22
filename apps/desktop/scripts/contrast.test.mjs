@@ -94,6 +94,9 @@ for (const [name, theme] of THEMES) {
     for (const text of ["--fg", "--muted", "--code-name", "--code-string", "--code-literal"]) {
       atLeast(theme, text, "--editor-bg", 4.5, `${text} in the editor`);
     }
+    // A match in an answer's body, and the line around it.
+    atLeast(theme, "--fg", "--warning-soft", 4.5, "a match in a body");
+    atLeast(theme, "--accent", "--editor-bg", 3, "the line around a match");
     const selection = over(theme, "--accent-soft", "--panel");
     for (const text of ["--fg", "--code-name", "--code-string", "--code-literal"]) atLeast(theme, text, selection, 4.5, `${text} selected in the editor`);
   });
