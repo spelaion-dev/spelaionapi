@@ -1,0 +1,7 @@
+{
+  "$schema": "../gen/schemas/desktop-schema.json",
+  "identifier": "default",
+  "description": "Permissions of the app's window: Tauri's core defaults, and what the page's own title bar needs: minimise, maximise or restore, and moving the window by its bar. Closing goes through the app's own close_window, after the page has asked",
+  "windows": ["main"],
+  "permissions": ["core:default", "core:window:allow-minimize", "core:window:allow-toggle-maximize", "core:window:allow-start-dragging"]
+}

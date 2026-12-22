@@ -1,0 +1,33 @@
+import { Dialog } from "./Dialog";
+
+/** Asks before something that cannot be undone. The focus starts on the safe choice, which
+ *  Escape takes too. The texts arrive translated. */
+export function ConfirmDialog({
+  title,
+  text,
+  confirm,
+  cancel,
+  onConfirm,
+  onCancel,
+}: {
+  title: string;
+  text: string;
+  confirm: string;
+  cancel: string;
+  onConfirm: () => void;
+  onCancel: () => void;
+}) {
+  return (
+    <Dialog title={title} size="sm" onCancel={onCancel}>
+      <p className="dialog-text">{text}</p>
+      <div className="dialog-actions">
+        <button type="button" className="button" data-autofocus onClick={onCancel}>
+          {cancel}
+        </button>
+        <button type="button" className="button button-danger" onClick={onConfirm}>
+          {confirm}
+        </button>
+      </div>
+    </Dialog>
+  );
+}

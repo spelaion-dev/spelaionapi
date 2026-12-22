@@ -1,0 +1,181 @@
+import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
+import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
+import { json } from "@codemirror/lang-json";
+import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
+import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, searchKeymap, searchPanelOpen } from "@codemirror/search";
+import { Compartment, EditorState, type Extension, Prec } from "@codemirror/state";
+import {
+  drawSelection,
+  dropCursor,
+  EditorView,
+  highlightActiveLine,
+  highlightActiveLineGutter,
+  highlightSpecialChars,
+  keymap,
+  lineNumbers,
+} from "@codemirror/view";
+import { tags } from "@lezer/highlight";
+import { useEffect, useRef } from "react";
+import { useTranslation } from "react-i18next";
+import { occurrenceOrigin, selectNextOccurrence } from "../editorOccurrences";
+import { rectangleGesture } from "../editorRectangle";
+
+// SpelaionDB's editor (`1057086c`, `apps/desktop/src/components/SqlEditor.tsx`) without what is
+// SQL's: its colors are tokens, so a change of theme never rebuilds the editor.
+
+const TAB_SIZE = 2;
+
+const theme = EditorView.theme({
+  "&": { height: "100%", fontSize: "var(--editor-font-size)", backgroundColor: "var(--editor-bg)", color: "var(--fg)" },
+  "&.cm-focused": { outline: "none" },
+  ".cm-scroller": { fontFamily: "var(--font-code)", lineHeight: "var(--leading-prose)" },
+  ".cm-gutters": { backgroundColor: "var(--editor-bg)", color: "var(--muted)", border: "none" },
+  ".cm-content": { caretColor: "var(--accent)" },
+  ".cm-selectionMatch": { backgroundColor: "var(--accent-soft)" },
+  ".cm-selectionMatch-main": { backgroundColor: "transparent" },
+  ".cm-activeLine, .cm-activeLineGutter": { backgroundColor: "var(--editor-active)" },
+  "&.cm-focused .cm-cursor": { borderLeftColor: "var(--accent)" },
+  "&.cm-focused > .cm-scroller > .cm-selectionLayer .cm-selectionBackground, .cm-selectionBackground, .cm-content ::selection": {
+    backgroundColor: "var(--accent-soft)",
+  },
+  ".cm-foldPlaceholder": { backgroundColor: "var(--bg)", borderColor: "var(--line-strong)", color: "var(--muted)" },
+  ".cm-panels": { backgroundColor: "var(--panel)", color: "var(--fg)" },
+  ".cm-panels.cm-panels-bottom": { borderTop: "var(--hairline) solid var(--line)" },
+  ".cm-searchMatch": { backgroundColor: "var(--warning-soft)" },
+  ".cm-searchMatch-selected": { backgroundColor: "var(--accent-soft)" },
+  ".cm-panel.cm-search": { padding: "var(--space-md)", fontFamily: "var(--font-ui)", fontSize: "var(--text-md)" },
+  ".cm-panel.cm-search label": { fontSize: "var(--text-md)" },
+  ".cm-panel.cm-search input[type=checkbox]": { accentColor: "var(--accent)", verticalAlign: "middle" },
+  ".cm-textfield, .cm-button": {
+    height: "var(--control-md)",
+    padding: "0 var(--space-md)",
+    border: "var(--hairline) solid var(--line-strong)",
+    borderRadius: "var(--radius-md)",
+    backgroundImage: "none",
+    backgroundColor: "var(--panel)",
+    color: "var(--fg)",
+    fontFamily: "var(--font-ui)",
+    fontSize: "var(--text-md)",
+    verticalAlign: "middle",
+  },
+  ".cm-button:hover": { backgroundColor: "var(--hover)" },
+  ".cm-panel.cm-search :is(input, button):focus-visible": { outline: "var(--focus-ring) solid var(--accent)", outlineOffset: "var(--hairline)" },
+  ".cm-panel.cm-search [name=close]": { color: "var(--muted)", fontSize: "var(--text-lg)" },
+});
+
+const colors = HighlightStyle.define([
+  { tag: tags.propertyName, class: "code-name" },
+  { tag: tags.string, class: "code-string" },
+  { tag: [tags.number, tags.bool, tags.null], class: "code-literal" },
+]);
+
+const setup: Extension = [
+  highlightActiveLineGutter(),
+  highlightSpecialChars(),
+  history(),
+  foldGutter(),
+  drawSelection(),
+  dropCursor(),
+  EditorState.allowMultipleSelections.of(true),
+  indentOnInput(),
+  bracketMatching(),
+  closeBrackets(),
+  rectangleGesture,
+  occurrenceOrigin,
+  EditorView.clickAddsSelectionRange.of((event) => (event.altKey && !event.shiftKey) || event.ctrlKey || event.metaKey),
+  highlightActiveLine(),
+  highlightSelectionMatches({ highlightWordAroundCursor: true }),
+  Prec.highest(
+    keymap.of([
+      { key: "Mod-d", run: selectNextOccurrence },
+      { key: "Tab", run: indentMore, shift: indentLess },
+    ]),
+  ),
+  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap]),
+  EditorState.tabSize.of(TAB_SIZE),
+  indentUnit.of(" ".repeat(TAB_SIZE)),
+  syntaxHighlighting(colors),
+  json(),
+  theme,
+];
+
+export type EditorPreferences = { readonly fontSize: number; readonly lineNumbers: boolean; readonly wordWrap: boolean };
+
+function preferred(preferences: EditorPreferences): Extension {
+  return [
+    preferences.lineNumbers ? lineNumbers() : [],
+    preferences.wordWrap ? EditorView.lineWrapping : [],
+    EditorView.theme({ "&": { "--editor-font-size": `${preferences.fontSize}px` } }),
+  ];
+}
+
+/** The app's code editor, CodeMirror's: JSON, for a request's body. `initial` is its text when
+ *  it opens; from then on the text is the editor's, told by `onChange`. */
+export function CodeEditor({
+  label,
+  initial,
+  preferences,
+  onChange,
+}: {
+  /** Its accessible name. */
+  label: string;
+  initial: string;
+  preferences: EditorPreferences;
+  onChange: (text: string) => void;
+}) {
+  const { t, i18n } = useTranslation("shell");
+  const host = useRef<HTMLDivElement>(null);
+  const view = useRef<EditorView | null>(null);
+  const settings = useRef(new Compartment());
+  const texts = useRef(new Compartment());
+  const change = useRef(onChange);
+  change.current = onChange;
+
+  // CodeMirror's own texts (its search, its folds) are the app's too.
+  const spoken = (): Extension => [
+    EditorState.phrases.of(t("codeMirror", { returnObjects: true }) as Record<string, string>),
+    EditorView.contentAttributes.of({ "aria-label": label }),
+  ];
+  const { fontSize, lineNumbers: numbers, wordWrap } = preferences;
+
+  useEffect(() => {
+    if (!host.current) return;
+    const editor = new EditorView({
+      parent: host.current,
+      state: EditorState.create({
+        doc: initial,
+        extensions: [
+          settings.current.of(preferred(preferences)),
+          texts.current.of(spoken()),
+          setup,
+          EditorView.updateListener.of((update) => {
+            if (update.docChanged) change.current(update.state.doc.toString());
+          }),
+        ],
+      }),
+    });
+    view.current = editor;
+    return () => {
+      editor.destroy();
+      view.current = null;
+    };
+    // Once: what changes later is given to the open editor below, which keeps its text and undo.
+  }, []);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: settings.current.reconfigure(preferred({ fontSize, lineNumbers: numbers, wordWrap })) });
+  }, [fontSize, numbers, wordWrap]);
+
+  useEffect(() => {
+    const editor = view.current;
+    if (!editor) return;
+    editor.dispatch({ effects: texts.current.reconfigure(spoken()) });
+    // An open search panel keeps the texts it was drawn with: it is drawn again.
+    if (searchPanelOpen(editor.state)) {
+      closeSearchPanel(editor);
+      openSearchPanel(editor);
+    }
+  }, [i18n.language, label]);
+
+  return <div ref={host} className="code-editor" />;
+}

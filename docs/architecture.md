@@ -16,8 +16,11 @@ agent asks into a call to the core, and shows what it answers. The core never de
 
 | Where | What |
 |---|---|
-| `crates/spelaionapi-core` | The core. Today, its version. |
+| `crates/spelaionapi-core` | The core. Today, the person's settings: where they live, reading, checking and saving them without losing what the person wrote in the file. |
 | `apps/cli` | The `spelaionapi` command. Today, `--version`. |
+| `apps/desktop` | The page of the app, in React. Its `README.md` says how to run it; [`ui-guidelines.md`](ui-guidelines.md), how it looks. |
+| `apps/desktop/src-tauri` | The app itself, in Tauri 2: its window and the commands the page calls. |
+| `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
 | `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
 
 A new crate is added by the item that needs it, with its row here.

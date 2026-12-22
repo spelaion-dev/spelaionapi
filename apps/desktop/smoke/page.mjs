@@ -1,0 +1,141 @@
+// What the smoke test does in the page, on top of a driver (`drivers.mjs`): find
+// things the way a person does (a button by its text, a field by its label), and wait for what the app shows. Every wait has a deadline and says what it waited
+// for when it fails.
+import { join } from "node:path";
+import { setTimeout as sleep } from "node:timers/promises";
+import { A11Y_PROBLEMS } from "./a11y.mjs";
+
+const WAIT_MS = 30_000;
+const js = (value) => JSON.stringify(value);
+
+export class Page {
+  constructor(driver, log, artifacts) {
+    this.driver = driver;
+    this.log = log;
+    this.artifacts = artifacts;
+    this.marks = 0;
+  }
+
+  /** Waits until `expression` is truthy, and returns its value (`true` for an element). */
+  async waitFor(what, expression, ms = WAIT_MS) {
+    const deadline = Date.now() + ms;
+    let last;
+    while (Date.now() < deadline) {
+      try {
+        const value = await this.driver.evaluate(`((found) => (found instanceof Element ? true : found || null))(${expression})`);
+        if (value) return value;
+      } catch (error) {
+        last = error;
+      }
+      await sleep(200);
+    }
+    throw new Error(`timed out waiting for ${what}${last ? ` (${last.message})` : ""}`);
+  }
+
+  /** Marks the element `finder` (an expression) finds, and returns a selector for it. */
+  async mark(what, finder) {
+    const mark = `m${++this.marks}`;
+    const found = await this.waitFor(
+      what,
+      `(() => { const e = ${finder}; if (!e) return false; e.setAttribute('data-smoke', ${js(mark)}); return true; })()`,
+    );
+    if (!found) throw new Error(`no ${what}`);
+    return `[data-smoke="${mark}"]`;
+  }
+
+  /** Fails when a control on the screen in front has no name or a text lacks contrast
+   *  (`a11y.mjs`); `screen` says which in the failure. */
+  async accessible(screen) {
+    const problems = await this.driver.evaluate(A11Y_PROBLEMS);
+    if (problems.length > 0) throw new Error(`${screen}: ${problems.length} accessibility problems:\n  ${problems.join("\n  ")}`);
+    this.log(`${screen}: every control has a name, every text its contrast`);
+  }
+
+  async shot(name) {
+    const file = join(this.artifacts, `${name}.png`);
+    await this.driver.screenshot(file);
+    this.log(`screenshot ${file}`);
+  }
+
+  /** Clicks a button by its text: in the open dialog if there is one, else anywhere. With
+   *  `label`, by its accessible name (an icon button). */
+  async clickButton(text, { label = false } = {}) {
+    const selector = await this.mark(
+      `the button "${text}"`,
+      `[...(document.querySelector('dialog[open]') ?? document).querySelectorAll('button')]
+         .find((b) => !b.disabled && (${label} ? b.getAttribute('aria-label') === ${js(text)} : b.textContent.trim() === ${js(text)}))`,
+    );
+    await this.driver.evaluate(`document.querySelector(${js(selector)}).click()`);
+    this.log(`clicked "${text}"`);
+  }
+
+  /** The field of the open dialog whose label is `label`. */
+  field(label) {
+    return this.mark(
+      `the field "${label}"`,
+      `(() => { const l = [...document.querySelectorAll('dialog[open] label')].find((l) => l.textContent.trim() === ${js(label)});
+               return l && document.getElementById(l.htmlFor); })()`,
+    );
+  }
+
+  /** Types `text` into the field labelled `label`, after emptying it. */
+  async fill(label, text) {
+    const selector = await this.field(label);
+    await this.driver.evaluate(
+      `(() => { const e = document.querySelector(${js(selector)});
+                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '');
+                e.dispatchEvent(new Event('input', { bubbles: true })); })()`,
+    );
+    await this.driver.typeInto(selector, text);
+  }
+
+  /** Chooses `value` in the select labelled `label`. */
+  async select(label, value) {
+    const selector = await this.field(label);
+    await this.driver.evaluate(
+      `(() => { const e = document.querySelector(${js(selector)});
+                Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, ${js(value)});
+                e.dispatchEvent(new Event('change', { bubbles: true })); })()`,
+    );
+  }
+
+  /** Waits for a dialog whose text starts with or holds `text`, and returns its text. */
+  waitForDialog(text) {
+    return this.waitFor(
+      `a dialog saying "${text}"`,
+      `(() => { const t = document.querySelector('dialog[open]')?.innerText ?? ''; return t.includes(${js(text)}) && t; })()`,
+    );
+  }
+
+  /** Presses a key where the focus is, as a person does. */
+  async press(key, modifiers) {
+    const selector = await this.mark("what has the focus", "document.activeElement ?? document.body");
+    await this.driver.pressKey(selector, key, modifiers);
+  }
+
+  /** Types in the editor of the request in front. */
+  async write(text) {
+    const selector = await this.mark("the editor in front", `document.querySelector('.tab-panel:not([hidden]) .cm-content')`);
+    await this.driver.typeInto(selector, text);
+  }
+
+  /** The editor in front holds exactly `text`. */
+  waitForEditor(text) {
+    return this.waitFor(
+      `the editor to hold ${text}`,
+      `[...document.querySelectorAll('.tab-panel:not([hidden]) .cm-line')].map((l) => l.textContent).join('\\n') === ${js(text)}`,
+    );
+  }
+
+  /** The open tabs are `names`, in order, the one in front with a star. */
+  async waitForTabs(names) {
+    return this.waitFor(
+      `the tabs ${names.join(", ")}`,
+      `JSON.stringify([...document.querySelectorAll('[role=tab][id^=tab-]')].map((t) => t.textContent.trim() + (t.getAttribute('aria-selected') === 'true' ? '*' : ''))) === ${js(JSON.stringify(names))}`,
+    );
+  }
+
+  waitForNoDialog() {
+    return this.waitFor("the dialog closed", "!document.querySelector('dialog[open]')");
+  }
+}

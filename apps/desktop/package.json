@@ -1,0 +1,46 @@
+{
+  "name": "spelaionapi-desktop",
+  "private": true,
+  "version": "0.1.0",
+  "license": "Apache-2.0",
+  "type": "module",
+  "engines": {
+    "node": ">=22.18"
+  },
+  "scripts": {
+    "dev": "vite",
+    "build": "npm run check && npm run typecheck && vite build",
+    "check": "node scripts/check-i18n.mjs && node scripts/check-ui-text.mjs && node scripts/check-ui-tokens.mjs && node scripts/check-commands.mjs && npm test",
+    "typecheck": "tsc --noEmit",
+    "test": "node --test \"scripts/*.test.mjs\"",
+    "bindings": "cargo run -q -p spelaionapi-desktop --features bindings --bin export-bindings",
+    "smoke": "node smoke/run.mjs",
+    "smoke:build": "node smoke/build.mjs",
+    "tauri": "tauri"
+  },
+  "dependencies": {
+    "@codemirror/autocomplete": "^6.20.4",
+    "@codemirror/commands": "^6.11.1",
+    "@codemirror/lang-json": "^6.0.2",
+    "@codemirror/language": "^6.13.1",
+    "@codemirror/search": "^6.7.2",
+    "@codemirror/state": "^6.7.6",
+    "@codemirror/view": "^6.43.15",
+    "@lezer/highlight": "^1.2.5",
+    "@tauri-apps/api": "^2.12.4",
+    "i18next": "^26.7.1",
+    "lucide-react": "1.66.0",
+    "react": "^19.3.1",
+    "react-dom": "^19.3.1",
+    "react-i18next": "^17.1.11"
+  },
+  "devDependencies": {
+    "@tauri-apps/cli": "^2.12.4",
+    "@types/react": "^19.3.0",
+    "@types/react-dom": "^19.3.0",
+    "@vitejs/plugin-react": "^6.2.1",
+    "postcss": "^8.5.32",
+    "typescript": "^6.0.3",
+    "vite": "^8.3.5"
+  }
+}

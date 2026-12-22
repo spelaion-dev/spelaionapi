@@ -1,0 +1,160 @@
+{
+  "appName": "SpelaionAPI",
+  "windowTitle": "{{name}} · SpelaionAPI",
+  "withShortcut": "{{label}} ({{shortcut}})",
+  "activityBar": "Views",
+  "titleBar": {
+    "label": "Title bar",
+    "search": "Search commands",
+    "minimize": "Minimize",
+    "maximize": "Maximize",
+    "restore": "Restore",
+    "close": "Close"
+  },
+  "views": {
+    "requests": "Requests"
+  },
+  "sidePanel": {
+    "hide": "Hide the side panel",
+    "empty": "No saved requests",
+    "emptyText": "A new request opens in a tab. This version cannot save it yet."
+  },
+  "welcome": {
+    "title": "SpelaionAPI",
+    "text": "An HTTP client for teams, with its requests in your repository.",
+    "keys": "{{palette}} opens every command · {{sidePanel}} hides the side panel"
+  },
+  "tabs": {
+    "label": "Open requests",
+    "untitled": "New request {{number}}",
+    "close": "Close {{name}}",
+    "closeTab": "Close",
+    "closeOthers": "Close others",
+    "actions": "Actions of {{name}}"
+  },
+  "request": {
+    "body": "Body",
+    "bodyEditor": "Request body, JSON"
+  },
+  "discard": {
+    "title": "Close without saving?",
+    "titleSeveral": "Close {{count}} requests without saving?",
+    "text": "What is written in “{{name}}” will be lost.",
+    "textSeveral": "What is written in {{count}} requests will be lost.",
+    "confirm": "Close and lose it",
+    "cancel": "Keep open"
+  },
+  "dialog": {
+    "close": "Close"
+  },
+  "palette": {
+    "title": "Commands",
+    "search": "Search commands",
+    "none": "No command matches.",
+    "unavailable": "Needs an open tab",
+    "noShortcut": "None",
+    "commands": {
+      "new_request": "New request",
+      "command_palette": "Show every command",
+      "toggle_side_panel": "Hide or show the side panel",
+      "open_settings": "Settings",
+      "close_tab": "Close tab",
+      "next_tab": "Next tab",
+      "previous_tab": "Previous tab",
+      "next_region": "Move the focus to the next part of the window",
+      "previous_region": "Move the focus to the previous part of the window",
+      "full_screen": "Full screen"
+    }
+  },
+  "settings": {
+    "title": "Settings",
+    "close": "Close settings",
+    "categories": "Categories",
+    "category": {
+      "appearance": "Appearance",
+      "editor": "Editor",
+      "shortcuts": "Shortcuts"
+    },
+    "language": "Language",
+    "languageSystem": "The system's",
+    "languageEnglish": "English",
+    "languageSpanish": "Español",
+    "theme": "Theme",
+    "themeSystem": "System",
+    "themeLight": "Light",
+    "themeDark": "Dark",
+    "interfaceSize": "Interface size",
+    "percent": "{{size}}%",
+    "sidebar": "Side panel",
+    "sidebarLeft": "Left",
+    "sidebarRight": "Right",
+    "editorFontSize": "Font size, in pixels",
+    "editorLineNumbers": "Show line numbers",
+    "editorWordWrap": "Wrap long lines",
+    "numberRange": "A whole number from {{min}} to {{max}}.",
+    "fileProblem": "The settings file does not load, so the defaults apply and nothing is saved until it is fixed. {{detail}}"
+  },
+  "shortcuts": {
+    "intro": "Change a command's keys by pressing the new ones.",
+    "press": "Press the keys for “{{command}}”, or Escape",
+    "change": "Change",
+    "remove": "Remove",
+    "reset": "Reset",
+    "changeOf": "Change the keys of “{{command}}”",
+    "removeOf": "Remove the keys of “{{command}}”",
+    "resetOf": "Reset the keys of “{{command}}”",
+    "saved": "“{{command}}” is now {{keys}}.",
+    "savedNone": "“{{command}}” has no keys now.",
+    "conflict": "{{keys}} is already “{{command}}”.",
+    "reserved": "{{keys}} is one of the editor's own keys.",
+    "notShortcut": "{{keys}} cannot be a shortcut: use Ctrl or Alt with a key, or a function key."
+  },
+  "errors": {
+    "internal": "Internal error in {{command}}.",
+    "noPersonalFolder": "The personal folder could not be found.",
+    "saveSettings": "Could not save the settings: {{detail}}",
+    "window": "Could not change the window: {{detail}}"
+  },
+  "problems": {
+    "at": "{{place}}: {{reason}}",
+    "couldNotRead": "it could not be read: {{detail}}",
+    "unknownField": "“{{field}}” is not a field of this file",
+    "missingField": "the field “{{field}}” is missing",
+    "missingSchemaVersion": "“schema_version = {{expected}}” is missing",
+    "newerVersion": "a newer version of SpelaionAPI wrote it (schema_version {{found}}); this one reads {{reads}}",
+    "wrongSchemaVersion": "schema_version is {{expected}}, not {{found}}",
+    "setting": "{{field}}: {{problem}}",
+    "interfaceSize": "{{found}} is not one of the interface's sizes",
+    "fontSize": "{{found}} is not a font size from {{min}} to {{max}}",
+    "notCommandId": "“{{command}}” is not a command's id",
+    "notShortcut": "“{{keys}}” cannot be the shortcut of {{command}}"
+  },
+  "codeMirror": {
+    "Selection deleted": "Selection deleted",
+    "Folded lines": "Folded lines",
+    "Unfolded lines": "Unfolded lines",
+    "to": "to",
+    "folded code": "folded code",
+    "unfold": "unfold",
+    "Fold line": "Fold line",
+    "Unfold line": "Unfold line",
+    "Control character": "Control character",
+    "close": "close",
+    "Go to line": "Go to line",
+    "go": "Go",
+    "replaced match on line $": "replaced match on line $",
+    "replaced $ matches": "replaced $ matches",
+    "Find": "Find",
+    "Replace": "Replace",
+    "next": "Next",
+    "previous": "Previous",
+    "all": "All",
+    "match case": "Match case",
+    "regexp": "Regexp",
+    "by word": "By word",
+    "replace": "Replace",
+    "replace all": "Replace all",
+    "current match": "current match",
+    "on line": "on line"
+  }
+}

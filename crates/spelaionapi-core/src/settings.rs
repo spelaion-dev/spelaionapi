@@ -1,0 +1,507 @@
+//! The person's settings, `api/settings.toml` in the personal folder (ADR-002): read, checked and
+//! saved here, whichever adapter asks. A file that does not load is never rewritten: the
+//! defaults apply and saving is refused until it is fixed, so nothing in it is lost. After
+//! SpelaionSSH's `spelaionssh-config` (`a854f14`).
+
+use std::collections::BTreeMap;
+use std::io;
+use std::ops::RangeInclusive;
+use std::path::{Path, PathBuf};
+
+use serde::{Deserialize, Serialize};
+use toml_edit::DocumentMut;
+
+use crate::problem::{FileProblem, ProblemReason};
+use crate::{atomic, merge};
+
+pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
+
+/// The settings file, under the personal folder.
+pub const SETTINGS_FILE: &str = "api/settings.toml";
+
+/// The interface's sizes, in percent.
+pub const INTERFACE_SIZES: [u16; 5] = [90, 100, 110, 125, 150];
+
+/// The code editor's font sizes, in pixels.
+pub const EDITOR_FONT_SIZES: RangeInclusive<u16> = 8..=32;
+
+pub fn settings_path(personal: &Path) -> PathBuf {
+    personal.join(SETTINGS_FILE)
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct Settings {
+    pub schema_version: u32,
+    #[serde(default)]
+    pub appearance: Appearance,
+    #[serde(default)]
+    pub editor: EditorSettings,
+    /// The person's own keys for the app's commands, by command id; `""` takes a command's
+    /// keys away. An id no command has is kept: a newer version may have written it.
+    #[serde(default)]
+    pub shortcuts: BTreeMap<String, String>,
+}
+
+impl Default for Settings {
+    fn default() -> Self {
+        Self {
+            schema_version: SETTINGS_SCHEMA_VERSION,
+            appearance: Appearance::default(),
+            editor: EditorSettings::default(),
+            shortcuts: BTreeMap::new(),
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct Appearance {
+    pub theme: Theme,
+    /// In percent, one of [`INTERFACE_SIZES`].
+    pub interface_size: u16,
+    pub sidebar: SidebarSide,
+    pub language: Language,
+}
+
+impl Default for Appearance {
+    fn default() -> Self {
+        Self {
+            theme: Theme::System,
+            interface_size: 100,
+            sidebar: SidebarSide::Left,
+            language: Language::System,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Theme {
+    System,
+    Light,
+    Dark,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SidebarSide {
+    Left,
+    Right,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Language {
+    System,
+    En,
+    Es,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct EditorSettings {
+    /// In pixels, in [`EDITOR_FONT_SIZES`].
+    pub font_size: u16,
+    pub line_numbers: bool,
+    pub word_wrap: bool,
+}
+
+impl Default for EditorSettings {
+    fn default() -> Self {
+        Self {
+            font_size: 13,
+            line_numbers: true,
+            word_wrap: false,
+        }
+    }
+}
+
+/// Why a setting cannot have its value.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SettingProblem {
+    #[error("{found} is not an interface size: use 90, 100, 110, 125 or 150")]
+    InterfaceSize { found: u16 },
+    #[error("{found} is not a font size from {min} to {max}")]
+    FontSize { found: u16, min: u16, max: u16 },
+    #[error("{command} is not a command's id: lowercase letters, digits and _")]
+    NotCommandId { command: String },
+    #[error("{command}: \"{keys}\" is not a shortcut: Ctrl or Alt and a key, or a function key")]
+    NotShortcut { command: String, keys: String },
+}
+
+/// A value the settings cannot have: its place in the file (`editor.font_size`), and why.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[error("`{field}`: {problem}")]
+pub struct InvalidSetting {
+    pub field: &'static str,
+    pub problem: SettingProblem,
+}
+
+impl Settings {
+    /// The first value it cannot have: what the types cannot say.
+    fn invalid(&self) -> Option<InvalidSetting> {
+        let invalid = |field, problem| Some(InvalidSetting { field, problem });
+        let size = self.appearance.interface_size;
+        if !INTERFACE_SIZES.contains(&size) {
+            return invalid(
+                "appearance.interface_size",
+                SettingProblem::InterfaceSize { found: size },
+            );
+        }
+        let size = self.editor.font_size;
+        if !EDITOR_FONT_SIZES.contains(&size) {
+            return invalid(
+                "editor.font_size",
+                SettingProblem::FontSize {
+                    found: size,
+                    min: *EDITOR_FONT_SIZES.start(),
+                    max: *EDITOR_FONT_SIZES.end(),
+                },
+            );
+        }
+        for (command, keys) in &self.shortcuts {
+            let command = command.clone();
+            if !is_command_id(&command) {
+                return invalid("shortcuts", SettingProblem::NotCommandId { command });
+            }
+            if !is_shortcut(keys) {
+                let keys = keys.clone();
+                return invalid("shortcuts", SettingProblem::NotShortcut { command, keys });
+            }
+        }
+        None
+    }
+}
+
+/// The keys a shortcut can end in besides one character: the names a browser gives them.
+const NAMED_KEYS: &[&str] = &[
+    "Enter",
+    "Escape",
+    "Tab",
+    "Backspace",
+    "Delete",
+    "Insert",
+    "Home",
+    "End",
+    "PageUp",
+    "PageDown",
+    "ArrowUp",
+    "ArrowDown",
+    "ArrowLeft",
+    "ArrowRight",
+    "Space",
+];
+
+fn is_command_id(id: &str) -> bool {
+    id.len() <= 64
+        && id.starts_with(|c: char| c.is_ascii_lowercase())
+        && id
+            .chars()
+            .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+}
+
+/// Whether `keys` can be a shortcut: `""` (none), or `Ctrl`, `Shift` and `Alt`, each at most
+/// once, then one key. Without Ctrl or Alt only a function key can be one: a plain letter, or
+/// Shift and a letter, is what a person types. The page's `isShortcut` checks the same.
+fn is_shortcut(keys: &str) -> bool {
+    if keys.is_empty() {
+        return true;
+    }
+    let parts: Vec<&str> = keys.split('+').collect();
+    // `Ctrl++` is Ctrl and the key `+`.
+    let (modifiers, key) = match parts.as_slice() {
+        [rest @ .., "", ""] => (rest, "+"),
+        [rest @ .., key] => (rest, *key),
+        [] => return false,
+    };
+    let mut seen: Vec<&str> = Vec::new();
+    for modifier in modifiers {
+        if !matches!(*modifier, "Ctrl" | "Shift" | "Alt") || seen.contains(modifier) {
+            return false;
+        }
+        seen.push(modifier);
+    }
+    let one_character = key.chars().count() == 1 && !key.chars().all(char::is_whitespace);
+    let function = key
+        .strip_prefix('F')
+        .and_then(|number| number.parse::<u8>().ok())
+        .is_some_and(|number| (1..=12).contains(&number) && key.len() <= 3);
+    let known = one_character || function || NAMED_KEYS.contains(&key);
+    known && (seen.contains(&"Ctrl") || seen.contains(&"Alt") || function)
+}
+
+/// Reads the settings of the personal folder `personal`: every default when the file does not
+/// exist; the problem when it does not load or holds a value it cannot have.
+pub fn load_settings(personal: &Path) -> Result<Settings, FileProblem> {
+    let file = settings_path(personal);
+    match std::fs::read_to_string(&file) {
+        Ok(text) => parse_settings(&file, &text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(Settings::default()),
+        Err(error) => Err(FileProblem::unreadable(&file, &error)),
+    }
+}
+
+/// Reads a settings file's text. `file` only names it in the problem.
+fn parse_settings(file: &Path, text: &str) -> Result<Settings, FileProblem> {
+    #[derive(Deserialize)]
+    struct Version {
+        schema_version: Option<i64>,
+    }
+    const READS: u32 = SETTINGS_SCHEMA_VERSION;
+    // The version first: a newer file is said to be newer, not to have unknown fields.
+    let version: Version =
+        toml::from_str(text).map_err(|error| FileProblem::from_toml(file, text, &error))?;
+    let refused = match version.schema_version {
+        None => Some(ProblemReason::MissingSchemaVersion { expected: READS }),
+        Some(found) if found > i64::from(READS) => Some(ProblemReason::NewerVersion {
+            found,
+            reads: READS,
+        }),
+        Some(found) if found != i64::from(READS) => Some(ProblemReason::WrongSchemaVersion {
+            expected: READS,
+            found,
+        }),
+        Some(_) => None,
+    };
+    if let Some(reason) = refused {
+        return Err(FileProblem::new(file, reason));
+    }
+    let settings: Settings =
+        toml::from_str(text).map_err(|error| FileProblem::from_toml(file, text, &error))?;
+    match settings.invalid() {
+        Some(invalid) => Err(FileProblem::new(file, ProblemReason::Setting(invalid))),
+        None => Ok(settings),
+    }
+}
+
+/// Why the settings were not saved. The file, if there was one, is as it was.
+#[derive(Debug, thiserror::Error)]
+pub enum SettingsError {
+    #[error("{0}")]
+    Invalid(InvalidSetting),
+
+    /// The file on disk does not load: it is never rewritten.
+    #[error("not saved, the file as it is does not load: {0}")]
+    DoesNotLoad(FileProblem),
+
+    #[error("{}: {source}", file.display())]
+    Io { file: PathBuf, source: io::Error },
+
+    /// What would be written does not read back as the settings given: a fault of this
+    /// program, refused rather than written.
+    #[error("{}: not saved, the new file would not read back as saved: {detail}", file.display())]
+    WouldNotReadBack { file: PathBuf, detail: String },
+}
+
+/// Saves `settings` in the personal folder `personal`, whole and atomically. An existing file
+/// keeps its comments, its order and the way each unchanged value is written.
+pub fn save_settings(personal: &Path, settings: &Settings) -> Result<(), SettingsError> {
+    if let Some(invalid) = settings.invalid() {
+        return Err(SettingsError::Invalid(invalid));
+    }
+    let file = settings_path(personal);
+    let io_error = |source| SettingsError::Io {
+        file: file.clone(),
+        source,
+    };
+    let would_not_read_back = |detail: String| SettingsError::WouldNotReadBack {
+        file: file.clone(),
+        detail,
+    };
+    let fresh =
+        toml::to_string(settings).map_err(|error| would_not_read_back(error.to_string()))?;
+    let existing = match std::fs::read_to_string(&file) {
+        Ok(text) => Some(text),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => None,
+        Err(error) => return Err(io_error(error)),
+    };
+    let text = match &existing {
+        Some(old) => {
+            parse_settings(&file, old).map_err(SettingsError::DoesNotLoad)?;
+            let document = |text: &str| {
+                text.parse::<DocumentMut>()
+                    .map_err(|error| would_not_read_back(error.message().to_owned()))
+            };
+            let mut merged = document(old)?;
+            merge::merge_tables(merged.as_table_mut(), document(&fresh)?.as_table(), false);
+            merged.to_string()
+        }
+        None => fresh,
+    };
+    match parse_settings(&file, &text) {
+        Ok(read_back) if read_back == *settings => {}
+        Ok(_) => return Err(would_not_read_back("a value differs".into())),
+        Err(problem) => return Err(would_not_read_back(problem.reason.to_string())),
+    }
+    if existing.as_deref() == Some(text.as_str()) {
+        return Ok(());
+    }
+    if let Some(parent) = file.parent() {
+        std::fs::create_dir_all(parent).map_err(io_error)?;
+    }
+    atomic::replace(&file, text.as_bytes()).map_err(io_error)
+}
+
+#[cfg(test)]
+mod tests {
+    use std::fs;
+
+    use super::*;
+
+    fn folder() -> tempfile::TempDir {
+        tempfile::tempdir().unwrap()
+    }
+
+    fn write(personal: &Path, text: &str) {
+        let file = settings_path(personal);
+        fs::create_dir_all(file.parent().unwrap()).unwrap();
+        fs::write(file, text).unwrap();
+    }
+
+    fn reason(text: &str) -> ProblemReason {
+        parse_settings(Path::new("settings.toml"), text)
+            .unwrap_err()
+            .reason
+            .as_ref()
+            .clone()
+    }
+
+    #[test]
+    fn with_no_file_every_default_applies_and_nothing_is_written() {
+        let dir = folder();
+        assert_eq!(load_settings(dir.path()).unwrap(), Settings::default());
+        assert!(!settings_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn what_is_saved_is_read_back() {
+        let dir = folder();
+        let mut settings = Settings::default();
+        settings.appearance.theme = Theme::Dark;
+        settings.appearance.language = Language::Es;
+        settings.editor.word_wrap = true;
+        settings
+            .shortcuts
+            .insert("full_screen".into(), "Ctrl+Shift+F".into());
+        save_settings(dir.path(), &settings).unwrap();
+        assert_eq!(load_settings(dir.path()).unwrap(), settings);
+    }
+
+    #[test]
+    fn saving_again_keeps_the_persons_comments_order_and_spelling() {
+        let dir = folder();
+        write(
+            dir.path(),
+            "# mine\nschema_version = 1\n\n[editor]\nfont_size = 0x0E # big\n\n[appearance]\ntheme = 'light'\n",
+        );
+        let mut settings = load_settings(dir.path()).unwrap();
+        assert_eq!(settings.editor.font_size, 14);
+        settings.appearance.theme = Theme::Dark;
+        save_settings(dir.path(), &settings).unwrap();
+        let text = fs::read_to_string(settings_path(dir.path())).unwrap();
+        assert!(text.starts_with("# mine\n"), "{text}");
+        assert!(text.contains("font_size = 0x0E # big"), "{text}");
+        assert!(text.contains("theme = \"dark\""), "{text}");
+        assert!(text.find("[editor]") < text.find("[appearance]"), "{text}");
+    }
+
+    #[test]
+    fn a_file_that_does_not_load_is_never_rewritten() {
+        for text in [
+            "schema_version = 2\n[from_the_future]\nx = 1\n",
+            "schema_version = 1\n[appearance]\nteme = \"dark\"\n",
+            "not toml",
+        ] {
+            let dir = folder();
+            write(dir.path(), text);
+            assert!(load_settings(dir.path()).is_err(), "{text}");
+            let error = save_settings(dir.path(), &Settings::default()).unwrap_err();
+            assert!(matches!(error, SettingsError::DoesNotLoad(_)), "{error}");
+            assert_eq!(fs::read_to_string(settings_path(dir.path())).unwrap(), text);
+        }
+    }
+
+    #[test]
+    fn why_a_file_does_not_load_is_typed() {
+        assert_eq!(
+            reason("schema_version = 2\n[from_the_future]\nx = 1\n"),
+            ProblemReason::NewerVersion { found: 2, reads: 1 }
+        );
+        assert_eq!(
+            reason("schema_version = 0\n"),
+            ProblemReason::WrongSchemaVersion {
+                expected: 1,
+                found: 0
+            }
+        );
+        assert_eq!(
+            reason("[appearance]\n"),
+            ProblemReason::MissingSchemaVersion { expected: 1 }
+        );
+        assert_eq!(
+            reason("schema_version = 1\n[appearance]\nteme = \"dark\"\n"),
+            ProblemReason::UnknownField {
+                field: "teme".into()
+            }
+        );
+        assert!(matches!(
+            reason("schema_version = 1\n[editor]\nfont_size = 99\n"),
+            ProblemReason::Setting(InvalidSetting {
+                field: "editor.font_size",
+                problem: SettingProblem::FontSize { found: 99, .. }
+            })
+        ));
+    }
+
+    #[test]
+    fn a_problem_says_where_and_never_quotes_the_line() {
+        let text = "schema_version = 1\n[appearance]\ntheme = 7 # hunter2\n";
+        let problem = parse_settings(Path::new("settings.toml"), text).unwrap_err();
+        assert_eq!((problem.line, problem.column), (Some(3), Some(9)));
+        assert!(!problem.to_string().contains("hunter2"), "{problem}");
+    }
+
+    #[test]
+    fn a_value_it_cannot_have_is_refused_and_nothing_is_written() {
+        let dir = folder();
+        let mut size = Settings::default();
+        size.appearance.interface_size = 105;
+        let mut command = Settings::default();
+        command.shortcuts.insert("Not an id".into(), String::new());
+        let mut keys = Settings::default();
+        keys.shortcuts.insert("close_tab".into(), "W".into());
+        for settings in [size, command, keys] {
+            let error = save_settings(dir.path(), &settings).unwrap_err();
+            assert!(matches!(error, SettingsError::Invalid(_)), "{error}");
+        }
+        assert!(!settings_path(dir.path()).exists());
+    }
+
+    #[test]
+    fn a_shortcut_has_ctrl_or_alt_or_is_a_function_key() {
+        for good in [
+            "",
+            "Ctrl+Shift+P",
+            "Ctrl+,",
+            "F11",
+            "Alt+F4",
+            "Ctrl++",
+            "Shift+F10",
+        ] {
+            assert!(is_shortcut(good), "{good}");
+        }
+        for bad in [
+            "P",
+            "Shift+P",
+            "Ctrl+Ctrl+P",
+            "Cmd+P",
+            "Ctrl+Foo",
+            "F13",
+            "F0",
+            "Ctrl+",
+        ] {
+            assert!(!is_shortcut(bad), "{bad}");
+        }
+    }
+}

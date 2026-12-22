@@ -1,0 +1,64 @@
+// The commands and their keys: written as the core checks them, the person's own over the
+// defaults, collisions, and every command in both languages.
+import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
+import { resolve } from "node:path";
+import { test } from "node:test";
+import { flatten, LOCALES } from "./check-i18n.mjs";
+import { bindings, COMMANDS, commandFor, conflictOf, filtered, isShortcut, keysOf, keysText, needsTab, overridesWith, RESERVED } from "../src/keymap.ts";
+
+const press = (key, mods = {}) => ({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, key, ...mods });
+
+test("a key press is written as the settings write it, modifiers in order, letters upper case", () => {
+  assert.equal(keysOf(press("p", { ctrlKey: true, shiftKey: true })), "Ctrl+Shift+P");
+  assert.equal(keysOf(press("b", { metaKey: true })), "Ctrl+B", "Cmd is Ctrl");
+  assert.equal(keysOf(press(" ", { ctrlKey: true })), "Ctrl+Space");
+  assert.equal(keysOf(press("F11")), "F11");
+  assert.equal(keysOf(press("Shift", { shiftKey: true })), null, "a modifier alone");
+  assert.equal(keysOf(press("MediaPlayPause")), null);
+  assert.equal(keysText("Ctrl+Shift+P", true), "⌘Shift+P");
+});
+
+test("a shortcut has Ctrl or Alt, or is a function key, and its parts once", () => {
+  for (const good of ["", "Ctrl+Shift+P", "Ctrl+,", "F11", "Alt+F4", "Ctrl++", "Shift+F10"]) assert.ok(isShortcut(good), good);
+  for (const bad of ["P", "Shift+P", "Ctrl+Ctrl+P", "Cmd+P", "Ctrl+Foo", "Super+P"]) assert.ok(!isShortcut(bad), bad);
+  for (const command of COMMANDS) assert.ok(isShortcut(command.keys), command.id);
+});
+
+test("the person's keys replace the defaults, a bad one is ignored, and only differences are saved", () => {
+  const current = bindings({ toggle_side_panel: "Ctrl+Shift+B", full_screen: "", open_settings: "B" });
+  assert.equal(current.get("toggle_side_panel"), "Ctrl+Shift+B");
+  assert.equal(current.get("full_screen"), "", "taken away");
+  assert.equal(current.get("open_settings"), "Ctrl+,", "not a shortcut: the default stays");
+  assert.equal(commandFor("Ctrl+Shift+B", current), "toggle_side_panel");
+  assert.equal(commandFor("Ctrl+B", current), null);
+  assert.deepEqual(overridesWith(current, "command_palette", "Ctrl+Shift+P"), { toggle_side_panel: "Ctrl+Shift+B", full_screen: "" });
+  assert.deepEqual(overridesWith(bindings({}), "close_tab", "Ctrl+W"), {}, "a default is not written");
+});
+
+test("two commands never share keys, and the editor's keys are taken", () => {
+  const current = bindings({});
+  assert.equal(conflictOf("full_screen", "Ctrl+B", current), "toggle_side_panel");
+  assert.equal(conflictOf("toggle_side_panel", "Ctrl+B", current), null, "its own keys");
+  for (const keys of RESERVED) assert.equal(conflictOf("full_screen", keys, current), "reserved", keys);
+  assert.equal(conflictOf("full_screen", "", current), null);
+  const defaults = COMMANDS.map((command) => command.keys).filter((keys) => keys !== "");
+  assert.equal(new Set(defaults).size, defaults.length, "no two defaults are the same");
+  assert.ok(defaults.every((keys) => !RESERVED.includes(keys)));
+});
+
+test("only the commands on a tab need one", () => {
+  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["close_tab", "next_tab", "previous_tab"]);
+});
+
+test("every command has a title in English and Spanish, and the palette finds it by words", () => {
+  for (const locale of LOCALES) {
+    const texts = flatten(JSON.parse(readFileSync(resolve(import.meta.dirname, `../src/locales/${locale}/shell.json`), "utf8")));
+    for (const command of COMMANDS) assert.ok(texts[`palette.commands.${command.id}`], `${locale}: ${command.id}`);
+    for (const key of ["title", "search", "none", "noShortcut", "unavailable"]) assert.ok(texts[`palette.${key}`], `${locale}: palette.${key}`);
+  }
+  const titles = { toggle_side_panel: "Hide or show the side panel", full_screen: "Full screen" };
+  const found = filtered("side PANEL", (id) => titles[id] ?? id);
+  assert.deepEqual(found.map((command) => command.id), ["toggle_side_panel"]);
+  assert.equal(filtered("", (id) => id).length, COMMANDS.length);
+});

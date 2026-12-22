@@ -1,0 +1,178 @@
+// The app's commands and their keys: every command the palette offers, the key each has by
+// default, and the person's own keys from the settings (`[shortcuts]`). Keys are written
+// `Ctrl+Shift+P` (Ctrl stands for Cmd on macOS), the same as the core checks them. After
+// SpelaionSSH's (`a854f14`).
+
+/** A command of the app, by the id `[shortcuts]` names it with. */
+export type CommandId =
+  | "new_request"
+  | "command_palette"
+  | "toggle_side_panel"
+  | "open_settings"
+  | "close_tab"
+  | "next_tab"
+  | "previous_tab"
+  | "next_region"
+  | "previous_region"
+  | "full_screen";
+
+/** A command: its id and its key by default (`""` for none, offered in the palette only). */
+export type CommandSpec = { readonly id: CommandId; readonly keys: string };
+
+/** Every command, in the palette's order when nothing is typed. */
+export const COMMANDS: readonly CommandSpec[] = [
+  { id: "new_request", keys: "Ctrl+T" },
+  { id: "command_palette", keys: "Ctrl+Shift+P" },
+  { id: "toggle_side_panel", keys: "Ctrl+B" },
+  { id: "open_settings", keys: "Ctrl+," },
+  { id: "close_tab", keys: "Ctrl+W" },
+  { id: "next_tab", keys: "Ctrl+PageDown" },
+  { id: "previous_tab", keys: "Ctrl+PageUp" },
+  { id: "next_region", keys: "Ctrl+F6" },
+  { id: "previous_region", keys: "Ctrl+Shift+F6" },
+  { id: "full_screen", keys: "F11" },
+];
+
+/** Keys that writing needs, which no command may take: the editor's own and the clipboard's. */
+export const RESERVED: readonly string[] = [
+  "Ctrl+A",
+  "Ctrl+C",
+  "Ctrl+D",
+  "Ctrl+F",
+  "Ctrl+V",
+  "Ctrl+X",
+  "Ctrl+Y",
+  "Ctrl+Z",
+  "Ctrl+Shift+Z",
+  "Ctrl+Enter",
+];
+
+const NAMED = new Set([
+  "Enter", "Escape", "Tab", "Backspace", "Delete", "Insert", "Home", "End", "PageUp", "PageDown",
+  "ArrowUp", "ArrowDown", "ArrowLeft", "ArrowRight", "Space", "F1", "F2", "F3", "F4", "F5", "F6",
+  "F7", "F8", "F9", "F10", "F11", "F12",
+]);
+
+function isFunctionKey(key: string): boolean {
+  return /^F([1-9]|1[0-2])$/.test(key);
+}
+
+/** The keys of a key press, as `[shortcuts]` writes them; `null` for a modifier alone or a key
+ *  no shortcut can have. Letters are upper case; Space is named. */
+export function keysOf(event: Pick<KeyboardEvent, "ctrlKey" | "metaKey" | "shiftKey" | "altKey" | "key">): string | null {
+  if (["Control", "Shift", "Alt", "Meta", "OS", "AltGraph", "Dead", "Unidentified"].includes(event.key)) return null;
+  const key = event.key === " " ? "Space" : event.key.length === 1 ? event.key.toUpperCase() : event.key;
+  if (key.length !== 1 && !NAMED.has(key)) return null;
+  const parts = [event.ctrlKey || event.metaKey ? "Ctrl" : null, event.shiftKey ? "Shift" : null, event.altKey ? "Alt" : null];
+  return [...parts.filter((part) => part !== null), key].join("+");
+}
+
+/** Whether `keys` can be a shortcut: `""`, or Ctrl, Shift and Alt each once then one key, and
+ *  never what a person types (no Ctrl or Alt) unless it is a function key. The core
+ *  checks the same. */
+export function isShortcut(keys: string): boolean {
+  if (keys === "") return true;
+  const parts = keys.endsWith("++") ? [...keys.slice(0, -2).split("+").filter((p) => p !== ""), "+"] : keys.split("+");
+  const key = parts[parts.length - 1] ?? "";
+  const modifiers = parts.slice(0, -1);
+  if (new Set(modifiers).size !== modifiers.length || modifiers.some((m) => !["Ctrl", "Shift", "Alt"].includes(m))) return false;
+  if (!(key.length === 1 && key.trim() !== "") && !NAMED.has(key)) return false;
+  return modifiers.includes("Ctrl") || modifiers.includes("Alt") || isFunctionKey(key);
+}
+
+/** The keys as the reader's system writes them: `⌘` for Ctrl on macOS. */
+export function keysText(keys: string, mac: boolean): string {
+  if (keys === "") return "";
+  return mac ? keys.replace(/^Ctrl\+/, "⌘") : keys;
+}
+
+/** Each command's keys now: its own from the settings when they are a shortcut, else its
+ *  default. */
+export function bindings(overrides: Readonly<Record<string, string | undefined>>): ReadonlyMap<CommandId, string> {
+  return new Map(
+    COMMANDS.map((command) => {
+      const own = overrides[command.id];
+      return [command.id, own !== undefined && isShortcut(own) ? own : command.keys];
+    }),
+  );
+}
+
+/** The command a key press runs, if any. */
+export function commandFor(keys: string | null, current: ReadonlyMap<CommandId, string>): CommandId | null {
+  if (keys === null || keys === "") return null;
+  for (const [id, own] of current) if (own === keys) return id;
+  return null;
+}
+
+/** The command that already has `keys`, other than `id`, or a reserved use: what changing
+ *  `id` to `keys` would collide with. */
+export function conflictOf(id: CommandId, keys: string, current: ReadonlyMap<CommandId, string>): CommandId | "reserved" | null {
+  if (keys === "") return null;
+  if (RESERVED.includes(keys)) return "reserved";
+  for (const [other, own] of current) if (other !== id && own === keys) return other;
+  return null;
+}
+
+/** What `[shortcuts]` says once `id` has `keys`: only the commands whose keys differ from
+ *  their default. */
+export function overridesWith(current: ReadonlyMap<CommandId, string>, id: CommandId, keys: string): Record<string, string> {
+  const result: Record<string, string> = {};
+  for (const command of COMMANDS) {
+    const own = command.id === id ? keys : (current.get(command.id) ?? command.keys);
+    if (own !== command.keys) result[command.id] = own;
+  }
+  return result;
+}
+
+/** The commands whose titles hold every word typed, in the palette's order. */
+export function filtered(query: string, titleOf: (id: CommandId) => string): CommandSpec[] {
+  const words = query.toLocaleLowerCase().split(/\s+/).filter((word) => word !== "");
+  return COMMANDS.filter((command) => {
+    const title = titleOf(command.id).toLocaleLowerCase();
+    return words.every((word) => title.includes(word));
+  });
+}
+
+/** The keys in force, as the settings last said: what a button's tooltip names. */
+let inForce: ReadonlyMap<CommandId, string> = bindings({});
+
+export function setKeysInForce(current: ReadonlyMap<CommandId, string>): void {
+  inForce = current;
+}
+
+/** A command's keys now; `""` for none. */
+export function keysNow(id: CommandId): string {
+  return inForce.get(id) ?? "";
+}
+
+/** Whether the reader's system is macOS, where Ctrl is written ⌘. */
+export function onMac(): boolean {
+  return typeof navigator !== "undefined" && /Mac|iPhone|iPad/.test(navigator.platform ?? "");
+}
+
+/** A command's keys now, as the reader's system writes them; `""` for none. */
+export function shownKeys(id: CommandId): string {
+  return keysText(keysNow(id), onMac());
+}
+
+/** The commands that act on the tab in front: offered only while there is one. */
+export function needsTab(id: CommandId): boolean {
+  switch (id) {
+    case "close_tab":
+    case "next_tab":
+    case "previous_tab":
+      return true;
+    case "new_request":
+    case "command_palette":
+    case "toggle_side_panel":
+    case "open_settings":
+    case "next_region":
+    case "previous_region":
+    case "full_screen":
+      return false;
+    default: {
+      const unknown: never = id;
+      return unknown;
+    }
+  }
+}

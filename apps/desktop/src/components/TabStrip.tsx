@@ -1,0 +1,169 @@
+import { type KeyboardEvent, useEffect, useState } from "react";
+import { useTranslation } from "react-i18next";
+import type { Draft, Tabs } from "../drafts";
+import { Icon } from "./Icons";
+import { Menu, type MenuItem } from "./Menu";
+
+/** How far the pointer moves before a press on a tab becomes a drag, in CSS pixels. */
+const DRAG_DISTANCE = 4;
+
+type Drag = { readonly id: number; readonly x: number; readonly moving: boolean; readonly to: number | null };
+
+/** The strip of tabs, one per open request. A middle click closes a tab; dragging one reorders
+ *  it; its menu (right click, the menu key or Shift+F10) closes it or the others. The arrows
+ *  move between tabs; with Shift they move the tab. It draws no tablist while there is no tab:
+ *  an empty one is a list of nothing to assistive technology. */
+export function TabStrip({
+  tabs,
+  onActivate,
+  onClose,
+  onMove,
+}: {
+  tabs: Tabs;
+  onActivate: (id: number) => void;
+  onClose: (ids: readonly number[]) => void;
+  onMove: (id: number, to: number) => void;
+}) {
+  const { t } = useTranslation("shell");
+  const [menu, setMenu] = useState<{ readonly tab: Draft; readonly x: number; readonly y: number } | null>(null);
+  const [drag, setDrag] = useState<Drag | null>(null);
+
+  // Dragging a tab moves it to where the pointer is over the strip.
+  useEffect(() => {
+    if (!drag) return;
+    const onMovePointer = (event: PointerEvent) => {
+      const moving = drag.moving || Math.abs(event.clientX - drag.x) > DRAG_DISTANCE;
+      let to: number | null = null;
+      if (moving) {
+        const over = document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-tab-index]");
+        if (over) {
+          const index = Number(over.dataset.tabIndex);
+          const box = over.getBoundingClientRect();
+          to = event.clientX < box.left + box.width / 2 ? index : index + 1;
+        }
+      }
+      if (moving !== drag.moving || to !== drag.to) setDrag({ ...drag, moving, to });
+    };
+    const onUp = () => {
+      if (drag.moving && drag.to !== null) {
+        const from = tabs.tabs.findIndex((tab) => tab.id === drag.id);
+        onMove(drag.id, drag.to > from ? drag.to - 1 : drag.to);
+      }
+      setDrag(null);
+    };
+    const onCancel = () => setDrag(null);
+    window.addEventListener("pointermove", onMovePointer);
+    window.addEventListener("pointerup", onUp);
+    window.addEventListener("pointercancel", onCancel);
+    return () => {
+      window.removeEventListener("pointermove", onMovePointer);
+      window.removeEventListener("pointerup", onUp);
+      window.removeEventListener("pointercancel", onCancel);
+    };
+  });
+
+  if (tabs.tabs.length === 0) return <div className="tab-strip tab-strip-empty" />;
+
+  const nameOf = (tab: Draft) => t("tabs.untitled", { number: tab.number });
+  const menuItems = (tab: Draft): MenuItem[] => [
+    {
+      id: "closeOthers",
+      label: t("tabs.closeOthers"),
+      disabled: tabs.tabs.length < 2,
+      onSelect: () => onClose(tabs.tabs.filter((other) => other.id !== tab.id).map((other) => other.id)),
+    },
+    { id: "close", label: t("tabs.closeTab"), onSelect: () => onClose([tab.id]) },
+  ];
+  const focusTab = (id: number) => requestAnimationFrame(() => document.getElementById(`tab-${id}`)?.focus());
+  const goTo = (tab: Draft | undefined) => {
+    if (!tab) return;
+    onActivate(tab.id);
+    focusTab(tab.id);
+  };
+
+  const onKey = (event: KeyboardEvent, tab: Draft, index: number) => {
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
+    const count = tabs.tabs.length;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowRight": {
+        event.preventDefault();
+        const step = event.key === "ArrowRight" ? 1 : -1;
+        if (event.shiftKey) {
+          onMove(tab.id, index + step);
+          focusTab(tab.id);
+        } else {
+          goTo(tabs.tabs[(index + step + count) % count]);
+        }
+        return;
+      }
+      case "Home":
+        event.preventDefault();
+        goTo(tabs.tabs[0]);
+        return;
+      case "End":
+        event.preventDefault();
+        goTo(tabs.tabs[count - 1]);
+        return;
+      case "ContextMenu":
+      case "F10": {
+        if (event.key === "F10" && !event.shiftKey) return;
+        event.preventDefault();
+        const box = event.currentTarget.getBoundingClientRect();
+        setMenu({ tab, x: box.left, y: box.bottom });
+        return;
+      }
+    }
+  };
+
+  return (
+    <div className="tab-strip" role="tablist" aria-label={t("tabs.label")} data-dragging={drag?.moving || undefined}>
+      {tabs.tabs.map((tab, index) => {
+        const active = tab.id === tabs.active;
+        const name = nameOf(tab);
+        const close = t("tabs.close", { name });
+        const dropBefore = drag?.moving && drag.to === index;
+        const dropAfter = drag?.moving && drag.to === index + 1 && index === tabs.tabs.length - 1;
+        return (
+          <div
+            key={tab.id}
+            className="tab"
+            data-active={active}
+            data-tab-index={index}
+            data-drop={dropBefore ? "before" : dropAfter ? "after" : undefined}
+            onContextMenu={(event) => {
+              event.preventDefault();
+              setMenu({ tab, x: event.clientX, y: event.clientY });
+            }}
+          >
+            <button
+              type="button"
+              role="tab"
+              id={`tab-${tab.id}`}
+              className="tab-label"
+              aria-selected={active}
+              aria-controls={`tab-panel-${tab.id}`}
+              tabIndex={active ? 0 : -1}
+              title={name}
+              onClick={() => onActivate(tab.id)}
+              onKeyDown={(event) => onKey(event, tab, index)}
+              onPointerDown={(event) => {
+                if (event.button === 0) setDrag({ id: tab.id, x: event.clientX, moving: false, to: null });
+              }}
+              onAuxClick={(event) => {
+                if (event.button === 1) onClose([tab.id]);
+              }}
+            >
+              <Icon name="request" />
+              <span className="tab-name">{name}</span>
+            </button>
+            <button type="button" className="icon-button tab-close" aria-label={close} title={close} onClick={() => onClose([tab.id])}>
+              <Icon name="close" />
+            </button>
+          </div>
+        );
+      })}
+      {menu && <Menu x={menu.x} y={menu.y} label={t("tabs.actions", { name: nameOf(menu.tab) })} items={menuItems(menu.tab)} onClose={() => setMenu(null)} />}
+    </div>
+  );
+}

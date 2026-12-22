@@ -22,11 +22,16 @@ targets = [
 # graph and yanked versions. An exception goes in `ignore` with its id and reason.
 unmaintained = "all"
 yanked = "deny"
-ignore = []
+ignore = [
+  # Unmaintained, not vulnerable: a macro that runs only at compile time and never reaches the
+  # binary. It comes from specta and tauri-specta (the page's generated TypeScript types), which
+  # require it in every version so far. Remove when they drop it.
+  { id = "RUSTSEC-2024-0436", reason = "paste: compile-time macro through specta and tauri-specta" },
+]
 
 [licenses]
-# Permissive licenses compatible with distributing the result under Apache-2.0. Another one is
-# added with the crate that brings it, and why.
+# Licenses compatible with distributing the result under Apache-2.0: permissive ones, and
+# MPL-2.0 for crates used unmodified. Another one is added with the crate that brings it, and why.
 confidence-threshold = 0.9
 allow = [
   "Apache-2.0",
@@ -37,6 +42,9 @@ allow = [
   "ISC",
   "Zlib",
   "Unicode-3.0",
+  # Weak, per-file copyleft: compatible while the crates are used unmodified. They come through
+  # Tauri (cssparser, selectors, dtoa-short, option-ext), which cannot do without them.
+  "MPL-2.0",
 ]
 # Not all of them are in the graph yet. Listing them is not an error.
 unused-allowed-license = "allow"
