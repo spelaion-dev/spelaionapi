@@ -12,7 +12,7 @@
 //! - `editing`: what a person does with the tree.
 //! - `tab`: what a person changes of a request.
 //!
-//! Nothing here sends, expands a variable, reads a secret or opens a body file.
+//! Nothing here sends, expands a variable or reads a secret.
 
 mod editing;
 mod guard;
@@ -28,7 +28,9 @@ mod template;
 mod tree;
 
 pub use editing::TreeItem;
-pub use guard::body_file_stays_inside;
+pub(crate) use guard::{Beside, open_body_file};
+pub use guard::{BodyFileProblem, body_file_stays_inside};
+pub(crate) use inherit::Together;
 pub use inherit::{
     FolderOrigin, Inherited, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest,
 };
@@ -41,6 +43,6 @@ pub(crate) use path::fill_path;
 pub use reading::{InvalidRequest, RequestProblem};
 pub use saving::SaveError;
 pub use schemas::{folder_schema, request_schema};
-pub use tab::{Edited, EditedBody};
+pub use tab::Edited;
 pub(crate) use template::{Unreplaced, unreplaced};
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};

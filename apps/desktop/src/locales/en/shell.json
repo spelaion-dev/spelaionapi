@@ -84,18 +84,27 @@
       "json": "JSON",
       "xml": "XML",
       "text": "Text",
-      "none": "None",
-      "asItWas": "The file's"
+      "form": "Form",
+      "multipart": "Form with files",
+      "file": "File",
+      "none": "None"
     },
     "noBody": "The request goes with no body. What was written is kept.",
-    "bodyAsItWas": "This version cannot edit a body of this type. It stays in the file as it is.",
     "notSaved": "It was not saved. {{detail}}",
     "file": {
       "another": "The file of this request has changed since this tab read it.",
       "gone": "The file of this request is not there any more. Saving writes it again.",
       "broken": "The file of this request does not load any more. {{detail}}",
       "reload": "Lose this and show the file"
-    }
+    },
+    "bodyFrom": "Where the body is",
+    "bodyHere": "Written here",
+    "bodyInFile": "In a file",
+    "bodyFile": "File of the body",
+    "chooseFile": "Choose a file…",
+    "fileFrom": "Named from the folder of this request, or by its whole path. It is read as it is when the request is sent.",
+    "fileWhole": "Named by its whole path. It is read as it is when the request is sent.",
+    "fileType": "It says what it is only if a “Content-Type” header does."
   },
   "rows": {
     "enabled": "Sent",
@@ -119,6 +128,28 @@
     "path": {
       "caption": "Path",
       "valueOf": "Value of “{{name}}” in the path"
+    },
+    "field": {
+      "caption": "Fields of the form",
+      "enabledOf": "Send field {{row}}",
+      "nameOf": "Name of field {{row}}",
+      "valueOf": "Value of field {{row}}",
+      "removeOf": "Remove field {{row}}"
+    },
+    "part": {
+      "caption": "Parts of the form",
+      "kind": "Is",
+      "type": "Content type",
+      "isValue": "A value",
+      "isFile": "A file",
+      "enabledOf": "Send part {{row}}",
+      "nameOf": "Name of part {{row}}",
+      "kindOf": "What part {{row}} is",
+      "valueOf": "Value of part {{row}}",
+      "fileOf": "File of part {{row}}",
+      "chooseOf": "Choose the file of part {{row}}",
+      "typeOf": "Content type of part {{row}}",
+      "removeOf": "Remove part {{row}}"
     }
   },
   "draft": {
@@ -136,9 +167,17 @@
     "noBaseUrl": "The address starts with “/”, and no folder of this request has a “base_url” to put before it.",
     "twoCredentials": "A header and the authentication both say who sends: leave only one.",
     "authNotYet": "This version cannot send with the authentication that this request has. Nothing was sent.",
-    "bodyNotYet": "This version cannot send the type of body that this request has. Nothing was sent.",
     "folderDoesNotLoad": "What a folder gives to this request is not known, so nothing was sent. {{detail}}",
-    "noFolder": "The folder “{{folder}}” of this request is not there any more. Nothing was sent."
+    "noFolder": "The folder “{{folder}}” of this request is not there any more. Nothing was sent.",
+    "bodyFile": {
+      "noName": "The body is a file and none is named: choose it in Body. Nothing was sent.",
+      "notThere": "The file “{{file}}” of the body is not there. Nothing was sent.",
+      "notAFile": "“{{file}}”, in the body, is not a file. Nothing was sent.",
+      "outside": "The file “{{file}}” of the body is outside the collection of this request, so it is not read. Nothing was sent.",
+      "notWhole": "This request is in no folder yet: name the file “{{file}}” by its whole path. Nothing was sent.",
+      "unreadable": "The file “{{file}}” of the body cannot be read: {{detail}}. Nothing was sent."
+    },
+    "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",
@@ -248,7 +287,9 @@
       "connect": "The server did not take the connection in {{seconds}} s.",
       "whole": "The whole response did not arrive in {{seconds}} s."
     },
-    "internal": "Internal error while sending."
+    "internal": "Internal error while sending.",
+    "fileCut": "The file {{file}} got shorter while it was sent.",
+    "fileUnread": "The rest of the file {{file}} could not be read."
   },
   "discard": {
     "title": "Close without saving?",
@@ -361,7 +402,8 @@
     "saveSettings": "Could not save the settings: {{detail}}",
     "window": "Could not change the window: {{detail}}",
     "noAnswer": "There is no response any more.",
-    "notRead": "The response could not be read: {{detail}}"
+    "notRead": "The response could not be read: {{detail}}",
+    "notChosen": "That file cannot be used: {{detail}}"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",

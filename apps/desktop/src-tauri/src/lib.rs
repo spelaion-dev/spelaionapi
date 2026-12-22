@@ -41,6 +41,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::move_item,
             requests::duplicate_item,
             requests::delete_item,
+            requests::choose_body_file,
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,

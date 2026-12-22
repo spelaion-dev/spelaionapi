@@ -5,17 +5,18 @@
 //! before. An answer that points somewhere else is an answer: it is not followed here.
 
 mod connect;
+mod content;
 mod draft;
 mod error;
 mod idle;
 mod lifecycle;
 mod outgoing;
+mod payload;
 mod pulse;
 mod receive;
 #[cfg(test)]
 mod tests;
 mod tls;
-mod upload;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -33,14 +34,15 @@ use connect::{Connection, Sender, has_too_many, open};
 use error::chain;
 use idle::{Idle, Key};
 use lifecycle::Lifecycle;
+use payload::{Sent, Upload};
 use receive::{head_of, receive};
 use tls::TlsConfigs;
-use upload::Upload;
 
-pub use draft::{Draft, DraftBody, DraftProblem, TextKind};
+pub use draft::{Draft, DraftProblem};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
+pub use payload::Payload;
 pub use receive::{Answer, Head, HttpVersion};
 pub use rustls::pki_types::CertificateDer;
 pub use tls::TlsSettings;
@@ -201,7 +203,7 @@ async fn exchange(
         tls: terms.tls.clone(),
     };
     let mut kept = shared.idle.take(&key);
-    let (response, connection) = loop {
+    let (response, sent, connection) = loop {
         let used_again = kept.is_some();
         let mut connection = match kept.take() {
             Some(connection) => connection,
@@ -209,7 +211,7 @@ async fn exchange(
         };
         lifecycle.sending();
         match ask(&mut connection, outgoing, whole, lifecycle).await {
-            Ok(response) => break (response, connection),
+            Ok((response, sent)) => break (response, sent, connection),
             // The only way round this loop, and only once: a connection that was open had
             // closed, and hyper gave the request back with not a byte of it written. What goes
             // by the new one is the first send.
@@ -220,7 +222,12 @@ async fn exchange(
     };
     let head = Arc::new(head_of(&response));
     lifecycle.answered(head.clone());
-    let (body, received) = receive(response.into_body(), &head, lifecycle, whole).await?;
+    let received = receive(response.into_body(), &head, lifecycle, whole).await;
+    // The server had started to answer, and the rest of the body could not be read.
+    let (body, received) = received.map_err(|error| match sent.problem() {
+        Some(problem) => SendError { problem, ..error },
+        None => error,
+    })?;
     shared.idle.keep(key, connection).await;
     Ok((head, body, received))
 }
@@ -274,7 +281,7 @@ async fn ask(
     outgoing: &Outgoing,
     whole: Option<Deadline>,
     lifecycle: &Lifecycle,
-) -> Result<Response<Incoming>, NotAnswered> {
+) -> Result<(Response<Incoming>, Sent), NotAnswered> {
     let (upload, sent) = Upload::new(outgoing.body.clone());
     let internal = |_| {
         let error = SendError::new(Phase::Upload, SendProblem::Internal);
@@ -299,7 +306,10 @@ async fn ask(
         Ok(Ok(response)) if has_too_many(response.headers()) => {
             Err(NotAnswered::Failed(too_many_headers(phase)))
         }
-        Ok(Ok(response)) => Ok(response),
+        Ok(Ok(response)) => Ok((response, sent)),
+        Ok(Err(_)) if let Some(problem) = sent.problem() => {
+            Err(NotAnswered::Failed(SendError::new(phase, problem)))
+        }
         Ok(Err(error)) => Err(not_answered(error, phase, connection, outgoing)),
         Err(passed) => Err(NotAnswered::Failed(passed.error(phase))),
     }

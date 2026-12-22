@@ -71,7 +71,7 @@ test("tabs move and are gone round", () => {
 const write = (change) => () => change;
 
 test("closing asks only about the tabs with something written", () => {
-  const body = (text) => write({ body: { kind: "json", text } });
+  const body = (text) => (now) => ({ body: { ...now.body, text } });
   const tabs = edited(edited(three(), 2, body("{}")), 3, write({ address: "http://a" }));
   assert.deepEqual(unsaved(tabs, [1]), []);
   assert.deepEqual(unsaved(tabs, [1, 2, 3]).map((tab) => tab.id), [2, 3]);
@@ -109,7 +109,7 @@ test("the core is asked to send what is in sight, and nothing that is no longer 
     address: "http://a/{id}/{new}?b=1",
     path: { id: "7", gone: "{{x}}" },
     headers: [{ id: 1, name: "A", value: "1", enabled: false }],
-    body: { kind: "xml", text: "<a/>", variables: true },
+    body: { ...blank.body, kind: "xml", text: "<a/>" },
   };
   assert.deepEqual(draftItem(now), {
     method: "POST",
@@ -120,7 +120,7 @@ test("the core is asked to send what is in sight, and nothing that is no longer 
     folder: null,
     saved: null,
   });
-  const none = { ...now, body: { kind: "none", text: "<a/>", variables: true } };
+  const none = { ...now, body: { ...now.body, kind: "none" } };
   assert.deepEqual(draftItem(none).body, { type: "none" });
   assert.ok(hasBody(now.body) && !hasBody(none.body) && !hasBody(blank.body));
 });

@@ -267,6 +267,8 @@ export async function cdp({ app, env, port, log }) {
       execFileSync("taskkill", ["/PID", String(child.pid)]);
     },
     alive: () => child.exitCode === null,
+    /** The most memory that the app itself has had, in bytes; not its page's. */
+    mostMemory: () => Number(execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${child.pid}).PeakWorkingSet64`]).toString()),
     // A child killed by a signal keeps `exitCode` null and has a `signalCode` instead.
     ended: async () => child.exitCode !== null || child.signalCode !== null,
     async quit() {

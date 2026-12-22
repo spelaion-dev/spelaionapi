@@ -1,4 +1,4 @@
-// The server the smoke test sends to: a short answer that says what arrived, a body of 100 MB, an
+// The server the smoke test sends to: a short answer that says what arrived, or how much, a body of 100 MB, an
 // answer that never ends, and one of each kind that is shown in its own way. It counts what each
 // path was asked.
 import { once } from "node:events";
@@ -54,6 +54,13 @@ export async function serve() {
     asked.set(path, (asked.get(path) ?? 0) + 1);
     response.on("close", () => (cut += response.writableEnded ? 0 : 1));
     const body = [];
+    if (path === "/count") {
+      // What is too big to be kept.
+      let bytes = 0;
+      for await (const piece of request) bytes += piece.length;
+      response.end(`${bytes} bytes`);
+      return;
+    }
     for await (const piece of request) body.push(piece);
     switch (path) {
       case "/big":

@@ -2,7 +2,28 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { withAddress, withParameter } from "../src/address.ts";
-import { changeOf, draftItem, edited, editedItem, isChanged, named, NO_TABS, opened, readAgain, relocated, saved, shown, shownItems, unsaved, withHeader } from "../src/drafts.ts";
+import {
+  changeOf,
+  draftItem,
+  edited,
+  editedItem,
+  hasBody,
+  isChanged,
+  named,
+  NO_TABS,
+  opened,
+  readAgain,
+  relocated,
+  saved,
+  shown,
+  shownItems,
+  unsaved,
+  withField,
+  withHeader,
+  withoutField,
+  withoutPart,
+  withPart,
+} from "../src/drafts.ts";
 import { suggestedName } from "../src/tabNames.ts";
 import { buildTree, canGoIn, folderSelected, inSight, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, requestCount, revealed, rowsOf, viewAfter, wordsOf } from "../src/tree.ts";
 
@@ -141,7 +162,55 @@ test("a saved request is shown as its file says it, and nothing changes until it
   assert.equal(tabs.active, tab.id);
   const { folder: where, saved: which, body } = draftItem(tab);
   assert.deepEqual([where, which, body], ["shop", "shop/search", file.body]);
-  for (const body of [{ type: "none" }, { type: "asItWas" }]) assert.equal(isChanged(open({ body }).tabs[0]), false, body.type);
+});
+
+const part = (name, change) => ({ name, value: null, file: null, contentType: null, enabled: true, description: null, ...change });
+const bodies = [
+  { type: "none" },
+  { type: "text", kind: "xml", text: "<a/>", variables: true },
+  { type: "textFile", kind: "json", file: "../a.json" },
+  { type: "form", fields: [row("a", "1", { description: "What" }), row("b", "", { enabled: false })] },
+  { type: "multipart", parts: [part("a", { value: "1", contentType: "text/csv" }), part("b", { file: "a b.png", enabled: false })] },
+  { type: "file", file: "a.bin" },
+];
+
+test("a body of any type is what its file says until it is edited", () => {
+  for (const body of bodies) {
+    const [tab] = open({ body }).tabs;
+    assert.equal(isChanged(tab), false, body.type);
+    if (body.type !== "none") assert.deepEqual(draftItem(tab).body, body);
+    assert.equal(hasBody(tab.body), body.type !== "none");
+    const ids = [...tab.query, ...tab.headers, ...tab.body.fields, ...tab.body.parts].map(({ id }) => id);
+    assert.ok(new Set(ids).size === ids.length && ids.every((id) => id < tab.nextRow), "each row has an id of its own");
+  }
+});
+
+test("changing the kind of body keeps what was written for the others", () => {
+  const kind = (tabs, kind) => type(tabs, ({ body }) => ({ body: { ...body, kind } }));
+  let tabs = open({ body: bodies[3] });
+  const before = tabs.tabs[0].nextRow;
+  tabs = type(kind(tabs, "multipart"), (now) => withPart(now, now.nextRow, { name: "photo" }));
+  tabs = type(tabs, (now) => withPart(now, before, { isFile: true, file: "a.png" }));
+  assert.equal(tabs.tabs[0].nextRow, before + 1);
+  assert.deepEqual(editedItem(tabs.tabs[0]).body, { type: "multipart", parts: [part("photo", { file: "a.png" })] });
+  assert.ok(isChanged(tabs.tabs[0]));
+  tabs = kind(tabs, "form");
+  assert.equal(isChanged(tabs.tabs[0]), false, "the form is as it was");
+  tabs = type(tabs, (now) => withField(now, now.body.fields[1].id, { value: "2" }));
+  assert.ok(isChanged(tabs.tabs[0]));
+  tabs = type(tabs, (now) => withoutField(now, now.body.fields[0].id));
+  assert.deepEqual(editedItem(tabs.tabs[0]).body.fields.map(({ name, value }) => [name, value]), [["b", "2"]]);
+  tabs = type(kind(tabs, "multipart"), (now) => withoutPart(now, before));
+  assert.equal(isChanged(tabs.tabs[0]), true, "its file has a form");
+  assert.equal(isChanged(kind(open({ body: bodies[0] }), "file").tabs[0]), false, "one with no file is none");
+});
+
+test("a new request with only a body of any kind is not closed without asking", () => {
+  const isLost = (write) => isChanged(type(opened(NO_TABS), write).tabs[0]);
+  assert.equal(isLost(({ body }) => ({ body: { ...body, kind: "multipart", fromFile: true } })), false);
+  assert.ok(isLost(({ body }) => ({ body: { ...body, file: "a.bin" } })));
+  assert.ok(isLost((now) => withField(now, 1, { name: "a" })));
+  assert.ok(isLost((now) => withPart(now, 1, { isFile: true })));
 });
 
 test("an edit changes its own part alone, and undoing it leaves nothing to save", () => {
@@ -156,7 +225,7 @@ test("an edit changes its own part alone, and undoing it leaves nothing to save"
   assert.equal(isChanged(blank.tabs[0]), false, "a row with nothing in it");
   const none = type(open({ body: { type: "none" } }), (now) => ({ body: { ...now.body, kind: "none" } }));
   assert.equal(isChanged(none.tabs[0]), false, "no body is no body");
-  const body = type(open({ body: { type: "asItWas" } }), () => ({ body: { kind: "json", text: "", variables: true } }));
+  const body = type(open({ body: { type: "file", file: "a.bin" } }), (now) => ({ body: { ...now.body, kind: "json" } }));
   assert.ok(isChanged(body.tabs[0]), "the file's is gone");
 });
 

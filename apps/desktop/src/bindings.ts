@@ -59,6 +59,11 @@ export const commands = {
 	/**  Deletes a request, or a folder with all that is in it. The page asks first. */
 	deleteItem: (item: TreeItemItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
 	/**
+	 *  Asks the person for the file of a body, in the system's own dialog, and says how a request
+	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
+	 */
+	chooseBodyFile: (inside: string | null) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_body_file", { inside })),
+	/**
 	 *  The settings as the file is now, which the page applies: the person may have changed it by
 	 *  hand. The interface size is applied here.
 	 */
@@ -109,6 +114,51 @@ export type AnswerItem = {
 };
 
 export type ArrivalItem = "no" | "maybe" | "yes";
+
+/**  Why the file of a body is not sent. */
+export type BodyFileProblemItem = { kind: "noName" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "notWhole" } | { kind: "unreadable"; detail: string };
+
+/**  A body, of any of its types. A file is named from the request's folder, or by its whole path. */
+export type BodyItem = BodyItem_Serialize | BodyItem_Deserialize;
+
+/**  A body, of any of its types. A file is named from the request's folder, or by its whole path. */
+export type BodyItem_Deserialize = { type: "none" } | { type: "text"; kind: TextKindItem; text: string; 
+/**  `false`: a `{{` in it is no variable. */
+variables: boolean } | 
+/**  The text is what the file has. */
+{ type: "textFile"; kind: TextKindItem; file: string } | { type: "form"; fields: RowItem_Deserialize[] } | { type: "multipart"; parts: BodyPartItem_Deserialize[] } | { type: "file"; file: string };
+
+/**  A body, of any of its types. A file is named from the request's folder, or by its whole path. */
+export type BodyItem_Serialize = { type: "none" } | { type: "text"; kind: TextKindItem; text: string; 
+/**  `false`: a `{{` in it is no variable. */
+variables: boolean } | 
+/**  The text is what the file has. */
+{ type: "textFile"; kind: TextKindItem; file: string } | { type: "form"; fields: RowItem_Serialize[] } | { type: "multipart"; parts: BodyPartItem_Serialize[] } | { type: "file"; file: string };
+
+/**  A part of a body in parts: a value, or a file. */
+export type BodyPartItem = BodyPartItem_Serialize | BodyPartItem_Deserialize;
+
+/**  A part of a body in parts: a value, or a file. */
+export type BodyPartItem_Deserialize = {
+	name: string,
+	value?: string | null,
+	file?: string | null,
+	/**  What it says it is; `null` for what it usually is. */
+	contentType?: string | null,
+	enabled: boolean,
+	description?: string | null,
+};
+
+/**  A part of a body in parts: a value, or a file. */
+export type BodyPartItem_Serialize = {
+	name: string,
+	value: string | null,
+	file: string | null,
+	/**  What it says it is; `null` for what it usually is. */
+	contentType: string | null,
+	enabled: boolean,
+	description: string | null,
+};
 
 /**  A row of a body: a line, or a piece of one that is too long. */
 export type BodyRowItem = BodyRowItem_Serialize | BodyRowItem_Deserialize;
@@ -178,6 +228,8 @@ command: string } |
 { kind: "invalidSetting"; field: string; reason: SettingProblemItem } | 
 /**  It was not saved: what the system said. The file is as it was. */
 { kind: "notSaved"; detail: string } | 
+/**  The system gave no file of its own, but something else: what was said of it. */
+{ kind: "notChosen"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
 { kind: "notSent"; problem: DraftProblemItem } | 
 /**  A request or a folder that was not saved, renamed, moved…: why. Its file is as it was. */
@@ -220,6 +272,8 @@ command: string } |
 { kind: "invalidSetting"; field: string; reason: SettingProblemItem } | 
 /**  It was not saved: what the system said. The file is as it was. */
 { kind: "notSaved"; detail: string } | 
+/**  The system gave no file of its own, but something else: what was said of it. */
+{ kind: "notChosen"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
 { kind: "notSent"; problem: DraftProblemItem } | 
 /**  A request or a folder that was not saved, renamed, moved…: why. Its file is as it was. */
@@ -252,7 +306,7 @@ export type DraftItem_Deserialize = {
 	/**  The value of each `{name}` in the address's path. */
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
-	body: EditedBodyItem,
+	body: BodyItem_Deserialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder?: string | null,
 	/**  The saved request it is, whose file has the rest: its authentication and its options. */
@@ -267,7 +321,7 @@ export type DraftItem_Serialize = {
 	/**  The value of each `{name}` in the address's path. */
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
-	body: EditedBodyItem,
+	body: BodyItem_Serialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder: string | null,
 	/**  The saved request it is, whose file has the rest: its authentication and its options. */
@@ -276,14 +330,8 @@ export type DraftItem_Serialize = {
 
 /**  Why a draft is not sent. */
 export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "authNotYet" } | 
-/**  A form or a file, which this version cannot send. */
-{ kind: "bodyNotYet" };
-
-export type EditedBodyItem = { type: "none" } | { type: "text"; kind: TextKindItem; text: string; 
-/**  `false`: a `{{` in it is no variable. */
-variables: boolean } | 
-/**  Its file has one that a tab cannot edit yet: a form, or a file. */
-{ type: "asItWas" };
+/**  A file of the body, as the request names it. */
+{ kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" };
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
 export type EditedItem = EditedItem_Serialize | EditedItem_Deserialize;
@@ -296,7 +344,7 @@ export type EditedItem_Deserialize = {
 	query: RowItem_Deserialize[],
 	path: { [key in string]: string },
 	headers: RowItem_Deserialize[],
-	body: EditedBodyItem,
+	body: BodyItem_Deserialize,
 };
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
@@ -307,7 +355,7 @@ export type EditedItem_Serialize = {
 	query: RowItem_Serialize[],
 	path: { [key in string]: string },
 	headers: RowItem_Serialize[],
-	body: EditedBodyItem,
+	body: BodyItem_Serialize,
 };
 
 /**  What the file of an open request is now, when it is not what it was. */
@@ -529,7 +577,9 @@ export type SendErrorItem = {
 };
 
 /**  What failed. `detail` is what the system or a library said. */
-export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
+export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
+/**  A file of the body got shorter while it was sent. */
+{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
 /**  Where a send is: the core's own state, whole each time. */
 export type SendStateItem = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem } | { kind: "failed"; error: SendErrorItem; 

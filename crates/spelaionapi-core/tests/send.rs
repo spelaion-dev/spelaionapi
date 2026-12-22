@@ -7,10 +7,10 @@ use std::time::{Duration, Instant};
 use hyper::Response;
 use servers::*;
 use spelaionapi_core::body::{Look, NotFormatted};
-use spelaionapi_core::collections::Row;
+use spelaionapi_core::collections::{Body, Content, Row};
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Draft, DraftBody, Failure, HttpVersion, Limit, Outgoing,
-    Phase, SendProblem, SendState, Terms, TextKind, TlsProblem, Unreached,
+    Answer, Arrival, Client, ConnectPhase, Draft, Failure, HttpVersion, Limit, Outgoing, Phase,
+    SendProblem, SendState, Terms, TlsProblem, Unreached,
 };
 use std::sync::Arc;
 
@@ -87,11 +87,10 @@ async fn what_a_tab_has_goes_as_it_shows_it() {
             },
             Row::new("X-On", "3"),
         ],
-        body: Some(DraftBody {
-            kind: TextKind::Xml,
+        body: Some(Body::Xml(Content::Text {
             text: "<a/>".into(),
             variables: true,
-        }),
+        })),
         ..Draft::default()
     };
     let outgoing = draft.outgoing().unwrap();

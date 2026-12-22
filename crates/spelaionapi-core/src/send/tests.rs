@@ -139,3 +139,70 @@ fn neither_a_limit_nor_a_cancel_waits_for_a_verification_that_blocks() {
         }
     });
 }
+
+/// Bigger than any buffer on its way, so that what is read ahead shows.
+const BIG: u64 = 512 * 1024 * 1024;
+
+/// A body that is a file of `BIG` with nothing in it, and the file, whose place is the same as
+/// that of the one that is sent.
+fn big_file() -> (tempfile::NamedTempFile, std::fs::File, Payload) {
+    let file = tempfile::NamedTempFile::new().unwrap();
+    file.as_file().set_len(BIG).unwrap();
+    let path = file.path().to_path_buf();
+    let opened = std::fs::File::open(&path).unwrap();
+    let watched = opened.try_clone().unwrap();
+    let mut payload = Payload::default();
+    payload.push_file(payload::OpenedFile::new(path, opened).unwrap());
+    (file, watched, payload)
+}
+
+#[tokio::test]
+async fn a_file_is_read_only_as_fast_as_it_is_taken() {
+    use std::io::Seek as _;
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (_file, mut watched, payload) = big_file();
+    let outgoing = Outgoing::new("POST", &address, &[], payload).unwrap();
+    let mut sending = Client::new().send(outgoing, Terms::default());
+    let (stream, _) = listener.accept().await.unwrap();
+    // It takes nothing: what is read is what fits on the way.
+    let mut before = 0;
+    let stuck = loop {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let now = watched.stream_position().unwrap();
+        if now > 0 && now == before {
+            break now;
+        }
+        before = now;
+    };
+    assert!(stuck < BIG / 8, "{stuck} bytes of it were read");
+    sending.cancel();
+    assert!(matches!(sending.ended().await, SendState::Cancelled));
+    drop(stream);
+}
+
+#[tokio::test]
+async fn a_file_that_is_cut_while_it_is_sent_is_named() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}", listener.local_addr().unwrap());
+    let (file, _, payload) = big_file();
+    let outgoing = Outgoing::new("POST", &address, &[], payload).unwrap();
+    let mut sending = Client::new().send(outgoing, Terms::default());
+    let (mut stream, _) = listener.accept().await.unwrap();
+    file.as_file().set_len(1024 * 1024).unwrap();
+    // Everything that comes: it is never taken for a whole request.
+    let read = tokio::spawn(async move {
+        let mut sink = tokio::io::sink();
+        tokio::io::copy(&mut stream, &mut sink).await.unwrap_or(0)
+    });
+    let SendState::Failed(failure) = sending.ended().await else {
+        panic!("{:?}", sending.state());
+    };
+    let path = file.path().to_path_buf();
+    assert_eq!(failure.error.problem, SendProblem::FileCut { file: path });
+    assert_eq!(
+        (failure.error.phase, failure.error.arrival),
+        (Phase::Upload, Arrival::Maybe)
+    );
+    assert!(read.await.unwrap() < BIG);
+}

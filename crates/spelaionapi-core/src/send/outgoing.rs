@@ -2,7 +2,6 @@
 
 use std::fmt;
 
-use bytes::Bytes;
 use hyper::header::{
     ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue,
     TRANSFER_ENCODING, USER_AGENT,
@@ -10,6 +9,8 @@ use hyper::header::{
 use hyper::http::uri::{Authority, PathAndQuery};
 use hyper::{Method, Uri};
 use url::{Host, Position, Url};
+
+use super::payload::Payload;
 
 /// What a send without a `User-Agent` of its own says.
 const OUR_NAME: &str = concat!("SpelaionAPI/", env!("CARGO_PKG_VERSION"));
@@ -48,7 +49,7 @@ pub struct Outgoing {
     pub(super) target: PathAndQuery,
     /// Without `Host`.
     pub(super) headers: HeaderMap,
-    pub(super) body: Bytes,
+    pub(super) body: Payload,
 }
 
 impl fmt::Debug for Outgoing {
@@ -84,7 +85,7 @@ impl Outgoing {
         method: &str,
         address: &str,
         headers: &[(String, String)],
-        body: impl Into<Bytes>,
+        body: impl Into<Payload>,
     ) -> Result<Self, OutgoingProblem> {
         let body = body.into();
         let method =
@@ -116,7 +117,7 @@ impl Outgoing {
         }
         // hyper says the length of a body that has something. Some servers refuse a POST that
         // does not say it has nothing.
-        if body.is_empty() && [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
+        if body.len() == 0 && [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
             sent.insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
         }
         Ok(Self {

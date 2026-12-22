@@ -19,9 +19,9 @@ use url::Host;
 use super::error::{SendError, SendProblem, Unreached, chain};
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
+use super::payload::Upload;
 use super::pulse::{ASKED_AFTER, Heard, Pulse};
 use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
-use super::upload::Upload;
 
 /// Between the start of one address and the next (RFC 8305).
 const APART: Duration = Duration::from_millis(250);

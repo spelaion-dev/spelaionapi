@@ -1,6 +1,7 @@
 //! Why a send failed: in which phase, and whether the server may have received the request.
 
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::connect::{MOST_HEADER_BYTES, MOST_HEADERS};
@@ -42,6 +43,11 @@ pub enum SendProblem {
         reason: TlsProblem,
         detail: String,
     },
+    /// Something changed the file while it was being sent.
+    #[error("{} has less than it had when it began to be sent", file.display())]
+    FileCut { file: PathBuf },
+    #[error("the rest of {} could not be read: {detail}", file.display())]
+    FileUnread { file: PathBuf, detail: String },
     #[error("the connection was lost: {detail}")]
     Lost { detail: String },
     #[error("what answered does not speak HTTP: {detail}")]

@@ -4,6 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use super::guard::Beside;
 use super::model::{Auth, FolderDefaults, Options, Request, Row};
 use super::tree::{Collections, Defaults};
 use crate::problem::FileProblem;
@@ -119,6 +120,8 @@ pub struct Inherited {
     connect_timeout: Option<Resolved<u32>>,
     timeout: Option<Resolved<u32>>,
     follow_redirects: Option<Resolved<bool>>,
+    /// Where it is given: `None` in no folder.
+    beside: Option<Beside>,
 }
 
 /// The nearest one wins.
@@ -138,6 +141,7 @@ pub(crate) struct Together {
     /// The ones that are sent.
     pub headers: Vec<Row>,
     pub auth: Auth,
+    pub beside: Option<Beside>,
     /// In seconds.
     pub connect_timeout: Option<u32>,
     /// In seconds.
@@ -145,6 +149,13 @@ pub(crate) struct Together {
 }
 
 impl Inherited {
+    pub(super) fn in_folder(beside: Beside) -> Self {
+        Self {
+            beside: Some(beside),
+            ..Self::default()
+        }
+    }
+
     pub(super) fn by(&mut self, defaults: &Defaults) -> Result<(), ResolveError> {
         match defaults {
             Defaults::None => {}
@@ -170,6 +181,7 @@ impl Inherited {
                 .map(|header| header.value)
                 .filter(|header| header.enabled)
                 .collect(),
+            beside: self.beside,
             auth: self.auth.map_or(Auth::None, |auth| auth.value),
             connect_timeout: self.connect_timeout.map(|given| given.value),
             timeout: self.timeout.map(|given| given.value),

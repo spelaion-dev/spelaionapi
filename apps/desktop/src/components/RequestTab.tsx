@@ -3,13 +3,32 @@ import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState }
 import { useTranslation } from "react-i18next";
 import { pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
 import { commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem } from "../bindings";
-import { BODY_KINDS, type BodyKind, type Draft, draftItem, hasBody, isWritten, METHODS, withHeader, withoutHeader, type Written } from "../drafts";
+import {
+  BODY_KINDS,
+  type BodyKind,
+  type Draft,
+  type DraftBody,
+  draftItem,
+  folderOf,
+  hasBody,
+  isText,
+  isWritten,
+  METHODS,
+  withField,
+  withHeader,
+  withoutField,
+  withoutHeader,
+  withoutPart,
+  withPart,
+  type Written,
+} from "../drafts";
 import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
 import { NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { CodeEditor, type EditorPreferences } from "./CodeEditor";
-import { PathTable, RowsTable } from "./RowsTable";
+import { FileField } from "./FileField";
+import { PartsTable, PathTable, RowsTable } from "./RowsTable";
 import { Segmented } from "./Segmented";
 
 const CORE: SendCommands = {
@@ -57,7 +76,8 @@ function isOfAddress(error: CommandError): boolean {
     case "mistyped":
     case "twoCredentials":
     case "authNotYet":
-    case "bodyNotYet":
+    case "bodyFile":
+    case "typeOfParts":
       return false;
     default: {
       const unknown: never = error.problem;
@@ -96,6 +116,7 @@ export const RequestTab = memo(function RequestTab({
   const [section, setSection] = useState<Section>("parameters");
   const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", raw: false });
   const [saving, setSaving] = useState<Saving>({ kind: "none" });
+  const [notChosen, setNotChosen] = useState<CommandError | null>(null);
   const sends = useRef<TabSends | null>(null);
   sends.current ??= new TabSends(CORE, (next) => {
     setView(next);
@@ -107,10 +128,16 @@ export const RequestTab = memo(function RequestTab({
   const { id, method, address, query, path, headers, body, nextRow, place } = draft;
   // A file can have a method that the page does not offer.
   const methods = METHODS.some((one) => one === method) ? METHODS : [method, ...METHODS];
-  // What its file has and cannot be edited here: it can be gone back to.
-  const kinds: readonly BodyKind[] = place.kind === "saved" && place.was.body.type === "asItWas" ? ["asItWas", ...BODY_KINDS] : BODY_KINDS;
-  const hasEditor = body.kind !== "none" && body.kind !== "asItWas";
+  const hasEditor = isText(body.kind) && !body.fromFile;
   const write = (change: (now: Written) => Partial<Written>) => onWrite(id, change);
+  const writeBody = (change: Partial<DraftBody>) => write((now) => ({ body: { ...now.body, ...change } }));
+  /** Asks for a file, and gives `write` the name that this request has for it. */
+  const chooseFile = async (named: (file: string) => void) => {
+    setNotChosen(null);
+    const result = await commands.chooseBodyFile(folderOf(place));
+    if (result.status === "error") setNotChosen(result.error);
+    else if (result.data !== null) named(result.data);
+  };
 
   const send = () => void sends.current?.send(draftItem(draft));
   const cancel = () => sends.current?.cancel();
@@ -246,21 +273,26 @@ export const RequestTab = memo(function RequestTab({
       <div className="request-bar">
         <Segmented label={t("request.sections")} value={section} options={sections} onChange={setSection} />
         {section === "body" && (
-          <select
-            className="input request-kind"
-            aria-label={t("request.bodyKind")}
-            value={body.kind}
-            onChange={(event) => {
-              const next = event.target.value as BodyKind;
-              write((now) => ({ body: { ...now.body, kind: next } }));
-            }}
-          >
-            {kinds.map((one) => (
-              <option key={one} value={one}>
-                {t(`request.kinds.${one}`)}
-              </option>
-            ))}
-          </select>
+          <div className="request-body-kind">
+            {isText(body.kind) && (
+              <Segmented
+                label={t("request.bodyFrom")}
+                value={body.fromFile ? "file" : "here"}
+                options={[
+                  ["here", t("request.bodyHere")],
+                  ["file", t("request.bodyInFile")],
+                ]}
+                onChange={(from) => writeBody({ fromFile: from === "file" })}
+              />
+            )}
+            <select className="input request-kind" aria-label={t("request.bodyKind")} value={body.kind} onChange={(event) => writeBody({ kind: event.target.value as BodyKind })}>
+              {BODY_KINDS.map((one) => (
+                <option key={one} value={one}>
+                  {t(`request.kinds.${one}`)}
+                </option>
+              ))}
+            </select>
+          </div>
         )}
       </div>
       {section === "parameters" && (
@@ -286,15 +318,57 @@ export const RequestTab = memo(function RequestTab({
           />
         </div>
       )}
-      {section === "body" && !hasEditor && <p className="request-section answer-empty">{t(body.kind === "none" ? "request.noBody" : "request.bodyAsItWas")}</p>}
+      {section === "body" && notChosen !== null && (
+        <p className="field-error request-refused" role="alert">
+          {errorText(t, notChosen)}
+        </p>
+      )}
+      {section === "body" && body.kind === "none" && <p className="request-section answer-empty">{t("request.noBody")}</p>}
+      {section === "body" && body.kind === "form" && (
+        <div className="request-section">
+          <RowsTable
+            kind="field"
+            rows={body.fields}
+            nextRow={nextRow}
+            onChange={(row, change) => write((now) => withField(now, row, change))}
+            onRemove={(row) => write((now) => withoutField(now, row))}
+          />
+        </div>
+      )}
+      {section === "body" && body.kind === "multipart" && (
+        <div className="request-section">
+          <PartsTable
+            parts={body.parts}
+            nextRow={nextRow}
+            onChange={(row, change) => write((now) => withPart(now, row, change))}
+            onRemove={(row) => write((now) => withoutPart(now, row))}
+            onChoose={(row) => void chooseFile((file) => write((now) => withPart(now, row, { isFile: true, file })))}
+          />
+        </div>
+      )}
+      {section === "body" && (body.kind === "file" || (isText(body.kind) && body.fromFile)) && (
+        <div className="request-section request-file">
+          <FileField
+            label={t("request.bodyFile")}
+            choose={t("request.chooseFile")}
+            value={body.file}
+            describedBy={`body-file-${id}`}
+            onChange={(file) => writeBody({ file })}
+            onChoose={() => void chooseFile((file) => writeBody({ file }))}
+          />
+          <p id={`body-file-${id}`} className="field-help">
+            {t(folderOf(place) === null ? "request.fileWhole" : "request.fileFrom")} {body.kind === "file" && t("request.fileType")}
+          </p>
+        </div>
+      )}
       <div className="request-editor" hidden={section !== "body" || !hasEditor}>
         <CodeEditor
           key={draft.reading}
           label={t("request.bodyEditor", { kind })}
-          language={body.kind === "none" || body.kind === "asItWas" ? "text" : body.kind}
+          language={isText(body.kind) ? body.kind : "text"}
           initial={body.text}
           preferences={preferences}
-          onChange={(text) => write((now) => ({ body: { ...now.body, text } }))}
+          onChange={(text) => writeBody({ text })}
         />
       </div>
       {view.kind === "sent" && (
