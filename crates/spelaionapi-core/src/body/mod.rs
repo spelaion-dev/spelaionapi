@@ -4,7 +4,10 @@
 //! Reading can wait for the disk: outside a test, call it where blocking is allowed.
 
 mod decode;
+mod format;
+mod look;
 mod rows;
+mod save;
 mod search;
 
 use std::fmt;
@@ -14,6 +17,10 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) use decode::{Coding, StoreError, store};
+pub use format::{Format, NotFormatted};
+use look::START;
+pub(crate) use look::extension;
+pub use look::{Look, NotShown, Picture};
 use rows::{Counter, Cutter, Rows, Span};
 pub use search::{Found, MAX_SEARCH, SearchProblem, SearchText, Start};
 
@@ -34,6 +41,8 @@ pub struct Body {
 
 struct Stored {
     place: Place,
+    /// Its first bytes, which say what it is.
+    start: Vec<u8>,
     length: u64,
     rows: Rows,
 }
@@ -202,6 +211,7 @@ struct Writer {
     folder: PathBuf,
     in_memory: usize,
     place: Place,
+    start: Vec<u8>,
     length: u64,
     counter: Counter,
 }
@@ -216,6 +226,7 @@ impl Writer {
             folder: folder.to_owned(),
             in_memory,
             place: Place::Memory(Vec::new()),
+            start: Vec::new(),
             length: 0,
             counter: Counter::new(),
         }
@@ -233,6 +244,9 @@ impl Writer {
             Place::Memory(all) => all.extend_from_slice(bytes),
             Place::File(file) => file.write_all(bytes)?,
         }
+        let missing = START - self.start.len();
+        self.start
+            .extend_from_slice(&bytes[..missing.min(bytes.len())]);
         self.length += bytes.len() as u64;
         self.counter.read(bytes);
         Ok(())
@@ -245,6 +259,7 @@ impl Writer {
         }
         let stored = Stored {
             place,
+            start: self.start,
             length: self.length,
             rows: self.counter.finish(),
         };

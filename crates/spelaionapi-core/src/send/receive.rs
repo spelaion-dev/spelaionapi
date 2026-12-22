@@ -2,7 +2,7 @@
 
 use std::fmt;
 use std::pin::Pin;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 
 use bytes::Bytes;
 use hyper::Response;
@@ -13,7 +13,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::Deadline;
 use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, Phase, Timings};
-use crate::body::{Body, Coding, StoreError, store};
+use crate::body::{Body, Coding, Look, NotFormatted, StoreError, extension, store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpVersion {
@@ -53,6 +53,48 @@ pub struct Answer {
     /// Bytes of the body as they came.
     pub received: u64,
     pub timings: Timings,
+    /// The body laid out to be read, once somebody has asked for it.
+    formatted: OnceLock<Result<Body, NotFormatted>>,
+}
+
+impl Answer {
+    pub(super) fn new(head: Arc<Head>, body: Body, received: u64, timings: Timings) -> Self {
+        Self {
+            head,
+            body,
+            received,
+            timings,
+            formatted: OnceLock::new(),
+        }
+    }
+
+    fn content_type(&self) -> &str {
+        let mut headers = self.head.headers.iter();
+        headers
+            .find(|(name, _)| name == "content-type")
+            .map_or("", |(_, value)| value)
+    }
+
+    /// What its body can be shown as.
+    pub fn look(&self) -> Look {
+        self.body.look(self.content_type())
+    }
+
+    /// Its body laid out to be read, as another one. The first time it takes a while: call it
+    /// where blocking is allowed. Whoever asks meanwhile waits for the same one.
+    pub fn formatted(&self) -> Result<Body, NotFormatted> {
+        let make = || match self.look() {
+            Look::Formatted(format) => self.body.laid_out(format),
+            Look::Text | Look::Picture(_) => Err(NotFormatted::NotOne),
+        };
+        self.formatted.get_or_init(make).clone()
+    }
+
+    /// A name for a file with its body. Nothing of it is the server's: only its end, among the
+    /// ones that are known here.
+    pub fn file_name(&self) -> String {
+        format!("response{}", extension(self.content_type(), self.look()))
+    }
 }
 
 pub(super) fn head_of(response: &Response<Incoming>) -> Head {

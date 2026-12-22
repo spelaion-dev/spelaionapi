@@ -98,7 +98,8 @@ impl Timings {
         }
     }
 
-    pub fn total(&self) -> Duration {
+    /// The parts that happened, in order.
+    pub fn parts(&self) -> Vec<(Phase, Duration)> {
         let Self {
             dns,
             tcp,
@@ -106,11 +107,22 @@ impl Timings {
             upload,
             wait,
             download,
-        } = self;
-        [dns, tcp, tls, upload, wait, download]
-            .into_iter()
-            .flatten()
-            .sum()
+        } = *self;
+        [
+            (Phase::Dns, dns),
+            (Phase::Tcp, tcp),
+            (Phase::Tls, tls),
+            (Phase::Upload, upload),
+            (Phase::Wait, wait),
+            (Phase::Download, download),
+        ]
+        .into_iter()
+        .filter_map(|(phase, time)| Some((phase, time?)))
+        .collect()
+    }
+
+    pub fn total(&self) -> Duration {
+        self.parts().into_iter().map(|(_, time)| time).sum()
     }
 }
 

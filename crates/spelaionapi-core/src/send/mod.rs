@@ -181,12 +181,9 @@ async fn run(shared: &Shared, outgoing: Outgoing, terms: Terms, lifecycle: &Arc<
         .whole
         .and_then(|after| Deadline::new(Limit::Whole, after));
     match exchange(shared, &outgoing, &terms, whole, lifecycle).await {
-        Ok((head, body, received)) => lifecycle.done(|timings| Answer {
-            head,
-            body,
-            received,
-            timings,
-        }),
+        Ok((head, body, received)) => {
+            lifecycle.done(|timings| Answer::new(head, body, received, timings));
+        }
         Err(error) => lifecycle.failed(error),
     }
 }
