@@ -1,0 +1,125 @@
+# Desktop UI guidelines
+
+How SpelaionAPI's desktop app looks and behaves. Read this before any interface change. It is
+SpelaionDB's and SpelaionSSH's language, so the three products look and read the same: what is
+here was taken from SpelaionSSH's `docs/ui-guidelines.md` (`a854f14`) and only covers what this
+app has. A component the family already has is brought from there, not drawn again. Accepted ADRs
+and `AGENTS.md` take precedence.
+
+The values live in `apps/desktop/src/styles.css`, in its `:root` and `:root[data-theme="dark"]`
+blocks; this document names their roles.
+
+## Direction
+A workbench, not a dashboard: people spend hours in it reading requests and responses.
+
+- **Calm.** Neutral surfaces and one accent. Color only carries meaning: selection, focus, the
+  primary action, status, and the syntax of a body. No cards, gradients or tinted panels.
+- **Clear.** Hierarchy comes from size, weight and space, in that order. Each surface has one
+  obvious primary action. State is written as text, never shown by color alone.
+- **Compact.** Everything fits at 1280×800. Density comes from consistent heights and spacing,
+  never from text under 11px.
+- **Quiet until needed.** Secondary actions appear on hover, focus or selection, and are always
+  reachable from the keyboard. Say things once.
+- **Honest.** Nothing is shown for what does not exist yet: no disabled buttons, "coming soon"
+  or sample data.
+
+Which environment a request goes to, and whether it is guarded, must be clear at a glance once
+there are environments.
+
+## Tokens
+Use tokens, never literals. Outside the two token blocks, neither `styles.css` nor a component
+has a color, a length, a radius, a shadow, a z-index or a duration, nor `!important` except in
+the `[hidden]` rule. A missing value becomes a token named by its role, for both themes, in the
+same change. Percentages, `fr`, the viewport's units, `0` and `auto` are layout and need none.
+
+- **Spacing.** A 4px grid, `--space-2xs` (2px) to `--space-3xl` (32px): 4–8px inside a group,
+  12–16px between groups, 24px between the sections of a dialog.
+- **Type.** `--font-ui` is the system's font and `--font-code` the monospace stack: no web fonts.
+  Each size has its line height: `--text-xs` 11px (section labels, badges), `--text-sm` 12px
+  (labels, hints), `--text-md` 13px (the default), `--text-lg` 15px (titles), `--text-2xl` 24px
+  (the welcome screen's title only). Two weights, 400 and 600. Sentence case everywhere;
+  uppercase only for `--text-xs` section labels. Monospace for bodies, headers, URLs, methods and
+  keys.
+- **Color.** `--fg` and `--muted` reach 4.5:1 on every surface they appear on; `--faint` is for
+  placeholders and disabled text, never for information. `--line` divides; `--line-strong`
+  borders a control. `--accent` fills only the primary button; `--accent-soft` marks what is
+  selected, with `--fg` text. Status colors stand beside a text or an icon.
+- **The editor's colors.** `--code-name`, `--code-string` and `--code-literal` color a body's
+  JSON on `--editor-bg`, at 4.5:1 there and on a selection.
+- **Shape.** `--radius-sm` for badges, `--radius-md` for controls and list items,
+  `--radius-panel` for the workspace's panels, `--radius-lg` for menus and dialogs. Only a menu,
+  a dialog and a chosen segment cast a shadow.
+- **Heights.** `--control-sm` 24px (icon buttons), `--control-md` 28px (buttons, fields),
+  `--control-lg` 32px (the welcome screen), `--row-h` 26px (rows), `--bar-h` 36px (bars).
+
+### Icons
+One outline set, Lucide, always through `Icon` (`components/Icons.tsx`) by a name that says what
+it means here, never imported in a component. No text characters as icons (`+`, `×`, `⋯`). An
+icon without visible text has an accessible name and a tooltip with its name and shortcut.
+
+### Motion
+`--duration-fast` for hover and press, `--duration-overlay` for an overlay that appears. Never
+animate layout, or anything while the person types. Under `prefers-reduced-motion` only opacity
+changes remain.
+
+## The shell
+- **Title bar.** The window draws its own: the search in the middle, which opens the command
+  palette, and the window's buttons at the right. On macOS the system's traffic lights stay.
+- **Activity bar.** One button per view of the side panel, and Settings at the bottom. The view
+  shown is marked with the soft fill; its button hides the side panel. One tab stop: the arrows
+  move inside it.
+- **Side panel.** A header with the view's name and its actions, the last one "Hide side panel".
+- **Tab strip.** One tab per open request. Closing one that would lose something asks first.
+- **Workspace.** The tab in front, a raised panel 6px from the strip and the window's edges.
+  With no tab, the welcome screen stands on the window's surface.
+
+## Components
+- **Buttons.** *Primary* (one per dialog or region), *secondary* (the default), *ghost* (icon
+  buttons) and *danger* (only what confirms a loss). A label is a verb that names the result
+  ("Close and lose it"), never "OK" or "Yes".
+- **Forms.** The label above its field, the help under it, and an error under the field in red,
+  saying what is wrong and what is accepted, keeping what was typed.
+- **Segmented controls** (`Segmented`) for two or three short exclusive options; a longer list is
+  a select.
+- **Selection** is a soft fill, never an accent edge.
+- **Settings** is a floating dialog. A change applies and is saved as it is made: there is no
+  Save button. What the core refuses is said at its field.
+
+### Menus
+Every action is in the command palette; a menu is a shortcut to the ones on the thing under the
+pointer. Arrows move, Escape closes and gives the focus back.
+
+### Dialogs and confirmations
+Every modal is drawn by `Dialog`: a title, at most one sentence of context, a close button that
+does what Escape does, and the actions at the bottom right, Cancel before the action. A
+confirmation names what would be lost, its button says what it does, and the focus starts on the
+safe choice.
+
+### Empty states
+An empty region says what will be there and how to get it, in at most two sentences.
+
+## Keyboard
+Everything works without a mouse. The commands and their keys are in `src/keymap.ts`; the person
+can change them, and a key the editor or the system needs cannot be taken. Tab writes inside the
+editor, so Ctrl+F6 and Ctrl+Shift+F6 move the focus between the window's regions from anywhere.
+The focus is always visible.
+
+## Texts
+Every text has a key in English and Spanish, written for each language rather than translated
+word by word. Plain words, no jargon the person did not bring, no exclamation marks. An error
+says what failed in the person's terms and what to do; the technical cause goes after it.
+
+## Verification
+The build (`npm run build`) checks:
+
+| Check | What it finds |
+|---|---|
+| `check-i18n.mjs` | a key missing in a language, or asked for and absent |
+| `check-ui-text.mjs` | a text written in a component |
+| `check-ui-tokens.mjs` | a literal outside the token blocks |
+| `check-commands.mjs` | a Tauri command that would not survive a panic |
+| `contrast.test.mjs` | a text or icon under its contrast in either theme |
+
+The smoke test (`npm run smoke`) drives the real app: each screen's controls have a name and its
+texts their contrast. A new screen adds its step there. Look at its screenshots in both themes
+before calling an interface change done.

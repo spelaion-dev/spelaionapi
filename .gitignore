@@ -5,6 +5,9 @@ target/
 node_modules/
 dist/
 
+# The smoke test's screenshots and log
+apps/desktop/smoke/out/
+
 # Tauri
 **/src-tauri/gen/schemas/
 

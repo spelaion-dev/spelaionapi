@@ -12,9 +12,8 @@
 # is added here and to that list, gated on `changes` like the others; the protection itself
 # never changes (`.github/branch-protection/`).
 #
-# Not here yet, because there is nothing to check: the app's frontend build and smoke test
-# (API-9), and Rust tests that use the servers of testing/docker (API-7). Each arrives with its
-# item.
+# Not here yet, because there is nothing to check: Rust tests that use the servers of
+# testing/docker (API-7). They arrive with their item.
 #
 # Versions: actions are pinned to a commit (the comment names the release), and Rust to a
 # version, so a run only changes when this file does. They are the ones SpelaionDB and
@@ -131,6 +130,15 @@ jobs:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
+      # What the Tauri app links on Linux: WebKitGTK and friends. A new system library goes here,
+      # and in the smoke test's job, with the crate that needs it.
+      - name: Install the system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pkg-config \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
         with:
           toolchain: 1.99.1
@@ -141,6 +149,22 @@ jobs:
           save-if: ${{ github.event_name == 'push' }}
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
+      # Its library says `test = false`, because a Tauri test executable does not start on
+      # Windows, so `--workspace` skips them. On Linux it starts: named, they run.
+      - name: The desktop app's own tests (Linux)
+        if: runner.os == 'Linux'
+        run: cargo test --locked -p spelaionapi-desktop --lib
+      # The page's TypeScript types are generated from Rust: the committed file must be what
+      # `npm run bindings` writes now. The output is the same on every system.
+      - name: The generated bindings are up to date (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          cargo run -q --locked -p spelaionapi-desktop --features bindings --bin export-bindings
+          if ! git diff --exit-code apps/desktop/src/bindings.ts; then
+            echo "::error file=apps/desktop/src/bindings.ts::Stale: run 'npm run bindings' in apps/desktop and commit the result."
+            exit 1
+          fi
 
   # The servers of testing/docker do what their README says. The Rust tests that use them will
   # run here too.
@@ -186,6 +210,122 @@ jobs:
       - uses: EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25 # v2.1.1
         with:
           command: check
+      # The same for the page's npm packages, which are bundled into the app. `npm audit` reads
+      # the lock file and needs nothing installed.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - name: Advisories of the page's npm packages
+        working-directory: apps/desktop
+        run: npm audit --omit=dev
+      # The build's own tools never reach the app: an advisory there is shown on the run, and
+      # does not fail it.
+      - name: Advisories of the build's npm tools (reported, not failing)
+        working-directory: apps/desktop
+        shell: bash
+        run: |
+          if ! npm audit --include=dev > audit.txt; then
+            echo "::warning title=npm advisory in a build tool::$(tail -n 1 audit.txt)"
+            cat audit.txt >> "$GITHUB_STEP_SUMMARY"
+          fi
+
+  # The page: its translations, texts, tokens and commands, its tests, its types and the build
+  # (`npm run build`). Not on macOS: Node alone builds it, the same on every system.
+  frontend:
+    name: App · ${{ matrix.name }} · page
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      # Fails without a lock file or with one out of date: exactly the versions committed.
+      - working-directory: apps/desktop
+        run: npm ci
+      - working-directory: apps/desktop
+        run: npm run build
+
+  # The real app, with its page inside, driven as a person would (`apps/desktop/smoke/run.mjs`).
+  # Not on macOS: its WebView has no driver.
+  smoke:
+    name: App · ${{ matrix.name }} · smoke test
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 45
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - name: Linux
+            os: ubuntu-latest
+          - name: Windows
+            os: windows-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # The "Rust" job's libraries, WebKitGTK's WebDriver and a virtual display.
+      - name: Install the system libraries (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          # WebKitWebDriver's package was renamed (Ubuntu 26.04): whichever this image has.
+          driver=webkitgtk-webdriver
+          apt-cache show "$driver" > /dev/null 2>&1 || driver=webkit2gtk-driver
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pkg-config \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev \
+            libayatana-appindicator3-dev librsvg2-dev "$driver" xvfb
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - working-directory: apps/desktop
+        run: npm ci
+      - name: Build the app
+        working-directory: apps/desktop
+        run: npm run smoke:build
+      - name: Install tauri-driver (Linux)
+        if: runner.os == 'Linux'
+        run: cargo install tauri-driver --version 2.2.0 --locked
+      - name: Run the smoke test (Linux)
+        if: runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: xvfb-run -a npm run smoke
+      - name: Run the smoke test (Windows)
+        if: runner.os == 'Windows'
+        working-directory: apps/desktop
+        run: npm run smoke
+      - name: Keep the screenshots and the log
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: smoke-${{ matrix.name }}
+          path: apps/desktop/smoke/out
+          if-no-files-found: ignore
 
   # The one check branch protection requires. It runs even when a job it needs failed or was
   # cancelled, and passes only if every one of them passed. It also fails when a job of this
@@ -193,7 +333,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, fmt, rust, servers, deny]
+    needs: [changes, fmt, rust, servers, deny, frontend, smoke]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:

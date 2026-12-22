@@ -1,0 +1,160 @@
+{
+  "appName": "SpelaionAPI",
+  "windowTitle": "{{name}} · SpelaionAPI",
+  "withShortcut": "{{label}} ({{shortcut}})",
+  "activityBar": "Vistas",
+  "titleBar": {
+    "label": "Barra de título",
+    "search": "Buscar comandos",
+    "minimize": "Minimizar",
+    "maximize": "Maximizar",
+    "restore": "Restaurar",
+    "close": "Cerrar"
+  },
+  "views": {
+    "requests": "Peticiones"
+  },
+  "sidePanel": {
+    "hide": "Ocultar el panel lateral",
+    "empty": "No hay peticiones guardadas",
+    "emptyText": "Una petición nueva se abre en una pestaña. Esta versión aún no puede guardarla."
+  },
+  "welcome": {
+    "title": "SpelaionAPI",
+    "text": "Un cliente HTTP para equipos, con sus peticiones en tu repositorio.",
+    "keys": "{{palette}} abre todos los comandos · {{sidePanel}} oculta el panel lateral"
+  },
+  "tabs": {
+    "label": "Peticiones abiertas",
+    "untitled": "Petición nueva {{number}}",
+    "close": "Cerrar {{name}}",
+    "closeTab": "Cerrar",
+    "closeOthers": "Cerrar las demás",
+    "actions": "Acciones de {{name}}"
+  },
+  "request": {
+    "body": "Cuerpo",
+    "bodyEditor": "Cuerpo de la petición, JSON"
+  },
+  "discard": {
+    "title": "¿Cerrar sin guardar?",
+    "titleSeveral": "¿Cerrar {{count}} peticiones sin guardar?",
+    "text": "Se perderá lo escrito en «{{name}}».",
+    "textSeveral": "Se perderá lo escrito en {{count}} peticiones.",
+    "confirm": "Cerrar y perderlo",
+    "cancel": "Mantener abierto"
+  },
+  "dialog": {
+    "close": "Cerrar"
+  },
+  "palette": {
+    "title": "Comandos",
+    "search": "Buscar comandos",
+    "none": "Ningún comando coincide.",
+    "unavailable": "Necesita una pestaña abierta",
+    "noShortcut": "Ninguno",
+    "commands": {
+      "new_request": "Petición nueva",
+      "command_palette": "Mostrar todos los comandos",
+      "toggle_side_panel": "Ocultar o mostrar el panel lateral",
+      "open_settings": "Ajustes",
+      "close_tab": "Cerrar la pestaña",
+      "next_tab": "Pestaña siguiente",
+      "previous_tab": "Pestaña anterior",
+      "next_region": "Llevar el foco a la siguiente parte de la ventana",
+      "previous_region": "Llevar el foco a la parte anterior de la ventana",
+      "full_screen": "Pantalla completa"
+    }
+  },
+  "settings": {
+    "title": "Ajustes",
+    "close": "Cerrar los ajustes",
+    "categories": "Categorías",
+    "category": {
+      "appearance": "Apariencia",
+      "editor": "Editor",
+      "shortcuts": "Atajos"
+    },
+    "language": "Idioma",
+    "languageSystem": "El del sistema",
+    "languageEnglish": "English",
+    "languageSpanish": "Español",
+    "theme": "Tema",
+    "themeSystem": "Sistema",
+    "themeLight": "Claro",
+    "themeDark": "Oscuro",
+    "interfaceSize": "Tamaño de la interfaz",
+    "percent": "{{size}} %",
+    "sidebar": "Panel lateral",
+    "sidebarLeft": "Izquierda",
+    "sidebarRight": "Derecha",
+    "editorFontSize": "Tamaño de la letra, en píxeles",
+    "editorLineNumbers": "Mostrar los números de línea",
+    "editorWordWrap": "Ajustar las líneas largas",
+    "numberRange": "Un número entero de {{min}} a {{max}}.",
+    "fileProblem": "El archivo de ajustes no se puede cargar: se usan los valores por defecto y no se guarda nada hasta que se corrija. {{detail}}"
+  },
+  "shortcuts": {
+    "intro": "Cambia las teclas de un comando pulsando las nuevas.",
+    "press": "Pulsa las teclas para «{{command}}», o Escape",
+    "change": "Cambiar",
+    "remove": "Quitar",
+    "reset": "Restablecer",
+    "changeOf": "Cambiar las teclas de «{{command}}»",
+    "removeOf": "Quitar las teclas de «{{command}}»",
+    "resetOf": "Restablecer las teclas de «{{command}}»",
+    "saved": "«{{command}}» es ahora {{keys}}.",
+    "savedNone": "«{{command}}» ya no tiene teclas.",
+    "conflict": "{{keys}} ya es «{{command}}».",
+    "reserved": "{{keys}} es una de las teclas del editor.",
+    "notShortcut": "{{keys}} no puede ser un atajo: usa Ctrl o Alt con una tecla, o una tecla de función."
+  },
+  "errors": {
+    "internal": "Error interno en {{command}}.",
+    "noPersonalFolder": "No se encontró la carpeta personal.",
+    "saveSettings": "No se pudieron guardar los ajustes: {{detail}}",
+    "window": "No se pudo cambiar la ventana: {{detail}}"
+  },
+  "problems": {
+    "at": "{{place}}: {{reason}}",
+    "couldNotRead": "no se pudo leer: {{detail}}",
+    "unknownField": "«{{field}}» no es un campo de este archivo",
+    "missingField": "falta el campo «{{field}}»",
+    "missingSchemaVersion": "falta «schema_version = {{expected}}»",
+    "newerVersion": "lo escribió una versión más nueva de SpelaionAPI (schema_version {{found}}); esta lee la {{reads}}",
+    "wrongSchemaVersion": "schema_version es {{expected}}, no {{found}}",
+    "setting": "{{field}}: {{problem}}",
+    "interfaceSize": "{{found}} no es uno de los tamaños de la interfaz",
+    "fontSize": "{{found}} no es un tamaño de letra de {{min}} a {{max}}",
+    "notCommandId": "«{{command}}» no es el identificador de un comando",
+    "notShortcut": "«{{keys}}» no puede ser el atajo de {{command}}"
+  },
+  "codeMirror": {
+    "Selection deleted": "Selección eliminada",
+    "Folded lines": "Líneas plegadas",
+    "Unfolded lines": "Líneas desplegadas",
+    "to": "a",
+    "folded code": "código plegado",
+    "unfold": "desplegar",
+    "Fold line": "Plegar línea",
+    "Unfold line": "Desplegar línea",
+    "Control character": "Carácter de control",
+    "close": "cerrar",
+    "Go to line": "Ir a la línea",
+    "go": "Ir",
+    "replaced match on line $": "coincidencia sustituida en la línea $",
+    "replaced $ matches": "$ coincidencias sustituidas",
+    "Find": "Buscar",
+    "Replace": "Reemplazar",
+    "next": "Siguiente",
+    "previous": "Anterior",
+    "all": "Todas",
+    "match case": "Distinguir mayúsculas",
+    "regexp": "Expresión regular",
+    "by word": "Palabra completa",
+    "replace": "Reemplazar",
+    "replace all": "Reemplazar todo",
+    "current match": "coincidencia actual",
+    "on line": "en la línea"
+  }
+}
