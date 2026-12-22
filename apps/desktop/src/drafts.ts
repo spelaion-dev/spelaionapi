@@ -1,13 +1,22 @@
 // The open tabs: requests being written that no file has yet. A draft lives in the page, since
 // it is what the person types; a response's body never does (AGENTS.md).
 
+import { type Address, pathNames, type Row } from "./address.ts";
+import type { DraftItem, TextKindItem } from "./bindings";
+
 /** What is written in a request's tab, as typed. */
-export type Written = {
+export type Written = Address & {
   readonly method: string;
-  readonly address: string;
-  /** JSON; empty is no body. */
-  readonly body: string;
+  readonly headers: readonly Row[];
+  readonly body: DraftBody;
 };
+
+/** A body as text; none goes when it is `"none"`, which keeps what was written, or empty. */
+export type DraftBody = { readonly kind: BodyKind; readonly text: string };
+export type BodyKind = TextKindItem | "none";
+
+/** The kinds of body the page offers, in order. */
+export const BODY_KINDS = ["json", "xml", "text", "none"] as const satisfies readonly BodyKind[];
 
 export type Draft = Written & {
   readonly id: number;
@@ -27,22 +36,56 @@ export type Tabs = {
 
 export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], body: { kind: "json", text: "" }, nextRow: 1 };
+
 /** A new draft, in front, at the end of the strip. */
 export function opened(tabs: Tabs): Tabs {
   const taken = new Set(tabs.tabs.map((tab) => tab.number));
   let number = 1;
   while (taken.has(number)) number += 1;
   const id = tabs.nextId;
-  return { tabs: [...tabs.tabs, { id, number, method: METHODS[0], address: "", body: "" }], active: id, nextId: id + 1 };
+  return { tabs: [...tabs.tabs, { ...BLANK, id, number }], active: id, nextId: id + 1 };
 }
 
 export function activated(tabs: Tabs, id: number): Tabs {
   return tabs.tabs.some((tab) => tab.id === id) ? { ...tabs, active: id } : tabs;
 }
 
-/** With what was just written in tab `id`. */
-export function edited(tabs: Tabs, id: number, change: Partial<Written>): Tabs {
-  return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, ...change } : tab)) };
+/** With tab `id` as `write` leaves it. It is given what the tab has by then. */
+export function edited(tabs: Tabs, id: number, write: (now: Written) => Partial<Written>): Tabs {
+  return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, ...write(tab) } : tab)) };
+}
+
+/** With a header changed; `id` can be `nextRow`, for a new one at the end. */
+export function withHeader(now: Written, id: number, change: Partial<Omit<Row, "id">>): Partial<Written> {
+  if (now.headers.some((row) => row.id === id)) return { headers: now.headers.map((row) => (row.id === id ? { ...row, ...change } : row)) };
+  return { headers: [...now.headers, { id, name: "", value: "", enabled: true, ...change }], nextRow: id + 1 };
+}
+
+export function withoutHeader(now: Written, id: number): Partial<Written> {
+  return { headers: now.headers.filter((row) => row.id !== id) };
+}
+
+/** Whether a row has something written. */
+export function isWritten(row: Row): boolean {
+  return row.name !== "" || row.value !== "";
+}
+
+/** Whether a body goes with the request. */
+export function hasBody({ kind, text }: DraftBody): boolean {
+  return kind !== "none" && text !== "";
+}
+
+/** What the core is asked to send. */
+export function draftItem({ method, address, path, headers, body: { kind, text } }: Written): DraftItem {
+  return {
+    method,
+    address,
+    // The values of names that are not in the address any more stay here.
+    path: Object.fromEntries(pathNames(address).map((name) => [name, path[name] ?? ""])),
+    headers: headers.map(({ name, value, enabled }) => ({ name, value, enabled })),
+    body: kind === "none" ? null : { kind, text },
+  };
 }
 
 /** Without the tabs `ids`; when the one in front goes, the next one after it takes its place,
@@ -75,5 +118,6 @@ export function cycled(tabs: Tabs, step: 1 | -1): Tabs {
 
 /** The tabs among `ids` whose text closing would lose: closing them asks first. */
 export function unsaved(tabs: Tabs, ids: readonly number[]): readonly Draft[] {
-  return tabs.tabs.filter((tab) => ids.includes(tab.id) && (tab.address !== "" || tab.body !== ""));
+  const holds = (tab: Draft) => tab.address !== "" || tab.body.text !== "" || [...tab.query, ...tab.headers].some(isWritten);
+  return tabs.tabs.filter((tab) => ids.includes(tab.id) && holds(tab));
 }

@@ -40,6 +40,8 @@ bindings = []
 tauri-build = { version = "2", features = [] }
 
 [dependencies]
+# A picture of an answer, for the page to draw (src/answers.rs).
+base64 = "0.23"
 # Catches a panic of an async command (src/panics.rs).
 futures-util = "0.3"
 serde = { workspace = true }
@@ -51,6 +53,8 @@ spelaionapi-desktop-macros = { path = "../macros" }
 specta = { version = "=2.0.0-rc.26", features = ["derive"] }
 specta-typescript = "0.0.13"
 tauri = { version = "2", features = [] }
+# "Save": the system's own dialog, opened from src/answers.rs and never by the page.
+tauri-plugin-dialog = "2"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
 thiserror = { workspace = true }
 

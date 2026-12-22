@@ -2,6 +2,7 @@
   "appName": "SpelaionAPI",
   "windowTitle": "{{name}} · SpelaionAPI",
   "withShortcut": "{{label}} ({{shortcut}})",
+  "counted": "{{label}} ({{amount}})",
   "activityBar": "Views",
   "titleBar": {
     "label": "Title bar",
@@ -38,7 +39,43 @@
     "addressExample": "https://api.example.com/users",
     "send": "Send",
     "body": "Body",
-    "bodyEditor": "Request body, JSON"
+    "bodyEditor": "Request body, {{kind}}",
+    "sections": "Parts of the request",
+    "parameters": "Parameters",
+    "headers": "Headers",
+    "bodyWith": "Body ({{kind}})",
+    "bodyKind": "Type of body",
+    "kinds": {
+      "json": "JSON",
+      "xml": "XML",
+      "text": "Text",
+      "none": "None"
+    },
+    "noBody": "The request goes with no body. What was written is kept."
+  },
+  "rows": {
+    "enabled": "Sent",
+    "name": "Name",
+    "value": "Value",
+    "remove": "Remove",
+    "parameter": {
+      "caption": "Query",
+      "enabledOf": "Send parameter {{row}}",
+      "nameOf": "Name of parameter {{row}}",
+      "valueOf": "Value of parameter {{row}}",
+      "removeOf": "Remove parameter {{row}}"
+    },
+    "header": {
+      "caption": "Headers of the request",
+      "enabledOf": "Send header {{row}}",
+      "nameOf": "Name of header {{row}}",
+      "valueOf": "Value of header {{row}}",
+      "removeOf": "Remove header {{row}}"
+    },
+    "path": {
+      "caption": "Path",
+      "valueOf": "Value of “{{name}}” in the path"
+    }
   },
   "draft": {
     "notMethod": "A method is a word such as GET.",
@@ -47,18 +84,31 @@
     "notHeaderName": "“{{name}}” is not a header's name.",
     "notHeaderValue": "The value of the header “{{name}}” has a character that it cannot have.",
     "headerOfTheBody": "The header “{{name}}” is set by the body.",
+    "braces": "The address has a brace that is not part of a name such as {id}.",
+    "noPathValue": "“{{name}}” has no value: write it in Parameters.",
+    "dotsInPath": "With the value of “{{name}}” the address would go to another folder: it cannot be “.” or “..”.",
     "variable": "“{{name}}” is a variable, and this version cannot give it a value. Nothing was sent.",
     "mistyped": "There are two opening braces that do not make a variable. Nothing was sent."
   },
   "answer": {
     "label": "Response",
     "preparing": "Preparing",
-    "dns": "Looking up the server",
-    "tcp": "Connecting",
-    "tls": "Securing the connection",
-    "waiting": "Waiting for the response",
-    "downloading": "Downloading",
-    "failed": "No response",
+    "phases": {
+      "dns": "Looking up the server",
+      "tcp": "Connecting",
+      "tls": "Securing the connection",
+      "upload": "Sending the request",
+      "wait": "Waiting for the response",
+      "download": "Downloading the response"
+    },
+    "failedIn": {
+      "dns": "Failed while looking up the server",
+      "tcp": "Failed while connecting",
+      "tls": "Failed while securing the connection",
+      "upload": "Failed while sending the request",
+      "wait": "Failed while waiting for the response",
+      "download": "Failed while downloading the response"
+    },
     "cancelled": "Cancelled",
     "cancel": "Cancel",
     "empty": "The response has no body.",
@@ -69,7 +119,39 @@
     "searching": "Searching…",
     "notFound": "Not found",
     "searchEmpty": "Write what to search for.",
-    "searchTooLong": "The text to search for is too long."
+    "searchTooLong": "The text to search for is too long.",
+    "why": "Why there is no response",
+    "sections": "Parts of the response",
+    "bodySection": "Body",
+    "headers": "Headers",
+    "timings": "Timings",
+    "total": "Total",
+    "reused": "The connection was already open.",
+    "version": "Protocol",
+    "versionOf": "HTTP/{{version}}",
+    "received": "Body as it came",
+    "length": "Body decoded",
+    "views": "How the body is shown",
+    "formatted": "Formatted",
+    "raw": "Raw",
+    "picture": "Image",
+    "pictureAlt": "The image of the response",
+    "formatting": "Formatting…",
+    "asItCame": "{{reason}} It is shown as it came.",
+    "notFormatted": {
+      "notOne": "The body is neither JSON nor XML.",
+      "malformed": "The body is not well written.",
+      "tooLong": "The body is too long to be formatted.",
+      "notKept": "The body could not be formatted: {{detail}}."
+    },
+    "notShown": {
+      "notPicture": "The body is not an image.",
+      "tooLarge": "The image is too large to be shown. It can be saved.",
+      "broken": "The image is cut or damaged. It can be saved."
+    },
+    "save": "Save the body to a file",
+    "saved": "Saved in {{file}}",
+    "notSaved": "Could not save the body: {{detail}}"
   },
   "send": {
     "arrival": {
@@ -123,9 +205,13 @@
     "search": "Search commands",
     "none": "No command matches.",
     "unavailable": "Needs an open tab",
+    "notNow": "Not possible now",
     "noShortcut": "None",
     "commands": {
       "new_request": "New request",
+      "send_request": "Send the request",
+      "cancel_request": "Cancel the request",
+      "save_response": "Save the response's body to a file",
       "command_palette": "Show every command",
       "toggle_side_panel": "Hide or show the side panel",
       "open_settings": "Settings",

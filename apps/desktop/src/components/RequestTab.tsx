@@ -1,12 +1,16 @@
 import { Channel } from "@tauri-apps/api/core";
-import { type FormEvent, memo, useEffect, useRef, useState } from "react";
+import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, type SendStateItem } from "../bindings";
-import { type Draft, METHODS, type Written } from "../drafts";
+import { pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
+import { commands, type CommandError_Serialize as CommandError, type SendStateItem } from "../bindings";
+import { BODY_KINDS, type BodyKind, type Draft, draftItem, hasBody, isWritten, METHODS, withHeader, withoutHeader, type Written } from "../drafts";
 import { errorText } from "../errorText";
+import { type RequestCommand, shownKeys } from "../keymap";
 import { NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
-import { AnswerPanel } from "./AnswerPanel";
+import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { CodeEditor, type EditorPreferences } from "./CodeEditor";
+import { PathTable, RowsTable } from "./RowsTable";
+import { Segmented } from "./Segmented";
 
 const CORE: SendCommands = {
   send: async (draft, told) => {
@@ -19,36 +23,157 @@ const CORE: SendCommands = {
   forget: (send) => void commands.forgetSend(send),
 };
 
-/** An open request: its method and address, its body, written as JSON, and what it got. It stays
- *  in the page while another tab is in front, so its editor keeps its cursor and its undo. */
+/** What the app's commands ask of a tab. */
+export type TabHandle = {
+  readonly run: (command: RequestCommand) => void;
+  /** Whether it would do something now. */
+  readonly can: (command: RequestCommand) => boolean;
+};
+
+type Section = "parameters" | "headers" | "body";
+
+/** The send whose answer has a body to save, if there is one. */
+function savable(view: SendView): number | null {
+  return view.kind === "sent" && view.state.kind === "done" && view.state.answer.length > 0 ? view.send : null;
+}
+
+/** Whether what is wrong is in the address. */
+function isOfAddress(error: CommandError): boolean {
+  if (error.kind !== "notSent") return false;
+  switch (error.problem.kind) {
+    case "notAddress":
+    case "credentialsInAddress":
+    case "braces":
+      return true;
+    case "notMethod":
+    case "notHeaderName":
+    case "notHeaderValue":
+    case "headerOfTheBody":
+    case "noPathValue":
+    case "dotsInPath":
+    // These can be anywhere in the request.
+    case "variable":
+    case "mistyped":
+      return false;
+    default: {
+      const unknown: never = error.problem;
+      return unknown;
+    }
+  }
+}
+
+/** An open request: its method and address, its parameters, headers and body, and what it got.
+ *  It stays in the page while another tab is in front, so its editor keeps its cursor and its
+ *  undo. */
 export const RequestTab = memo(function RequestTab({
   draft,
   active,
   preferences,
   onWrite,
+  onHandle,
 }: {
   draft: Draft;
   active: boolean;
   preferences: EditorPreferences;
-  onWrite: (id: number, change: Partial<Written>) => void;
+  onWrite: (id: number, write: (now: Written) => Partial<Written>) => void;
+  onHandle: (id: number, handle: TabHandle | null) => void;
 }) {
   const { t } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
+  const [section, setSection] = useState<Section>("parameters");
+  const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", raw: false });
+  const [saving, setSaving] = useState<Saving>({ kind: "none" });
   const sends = useRef<TabSends | null>(null);
-  sends.current ??= new TabSends(CORE, setView);
+  sends.current ??= new TabSends(CORE, (next) => {
+    setView(next);
+    if (next.kind === "asked") setSaving({ kind: "none" });
+  });
   // Its answer goes with the tab.
   useEffect(() => () => sends.current?.forget(), []);
 
-  const { id, method, address, body } = draft;
-  const onSend = (event: FormEvent) => {
-    event.preventDefault();
-    void sends.current?.send({ method, address: address.trim(), body });
+  const { id, method, address, query, path, headers, body, nextRow } = draft;
+  const write = (change: (now: Written) => Partial<Written>) => onWrite(id, change);
+
+  const send = () => void sends.current?.send(draftItem(draft));
+  const cancel = () => sends.current?.cancel();
+  const save = async () => {
+    const asked = savable(view);
+    if (asked === null || saving.kind === "asking") return;
+    setSaving({ kind: "asking" });
+    const result = await commands.saveBody(asked);
+    // Another answer may be here by then.
+    if (savable(latest.current.view) !== asked) return;
+    if (result.status === "error") setSaving({ kind: "failed", error: result.error });
+    else setSaving(result.data === null ? { kind: "none" } : { kind: "saved", file: result.data });
   };
+  const run = (command: RequestCommand) => {
+    switch (command) {
+      case "send_request":
+        return send();
+      case "cancel_request":
+        return cancel();
+      case "save_response":
+        return void save();
+      default: {
+        const unknown: never = command;
+        return unknown;
+      }
+    }
+  };
+  const can = (command: RequestCommand): boolean => {
+    switch (command) {
+      case "send_request":
+        return !underWay(view);
+      case "cancel_request":
+        return underWay(view);
+      case "save_response":
+        return savable(view) !== null;
+      default: {
+        const unknown: never = command;
+        return unknown;
+      }
+    }
+  };
+  const latest = useRef({ run, can, view });
+  latest.current = { run, can, view };
+  useEffect(() => {
+    onHandle(id, { run: (command) => latest.current.run(command), can: (command) => latest.current.can(command) });
+    return () => onHandle(id, null);
+  }, [id, onHandle]);
+
+  const onSubmit = (event: FormEvent) => {
+    event.preventDefault();
+    send();
+  };
+  const onLineKey = (event: KeyboardEvent) => {
+    // A key that is held down asks once.
+    if (event.key === "Enter" && event.repeat) event.preventDefault();
+  };
+
+  const names = pathNames(address);
+  const count = (rows: readonly Row[]) => rows.filter((row) => row.enabled && isWritten(row)).length;
+  const counted = (label: string, amount: number) => (amount === 0 ? label : t("counted", { label, amount }));
+  const kind = t(`request.kinds.${body.kind}`);
+  const sections: readonly (readonly [Section, string])[] = [
+    ["parameters", counted(t("request.parameters"), names.length + count(query))],
+    ["headers", counted(t("request.headers"), count(headers))],
+    ["body", hasBody(body) ? t("request.bodyWith", { kind }) : t("request.body")],
+  ];
+  const sendKeys = shownKeys("send_request");
+  const wrongAddress = view.kind === "refused" && isOfAddress(view.error);
 
   return (
     <section id={`tab-panel-${id}`} className="tab-panel" role="tabpanel" aria-labelledby={`tab-${id}`} hidden={!active}>
-      <form className="request-line" onSubmit={onSend}>
-        <select className="input request-method" aria-label={t("request.method")} value={method} onChange={(event) => onWrite(id, { method: event.target.value })}>
+      <form className="request-line" onSubmit={onSubmit} onKeyDown={onLineKey}>
+        <select
+          className="input request-method"
+          aria-label={t("request.method")}
+          value={method}
+          onChange={(event) => {
+            const { value } = event.target;
+            write(() => ({ method: value }));
+          }}
+        >
           {METHODS.map((one) => (
             <option key={one} value={one}>
               {one}
@@ -60,15 +185,23 @@ export const RequestTab = memo(function RequestTab({
           inputMode="url"
           className="input request-address"
           aria-label={t("request.address")}
-          aria-invalid={view.kind === "refused"}
-          aria-describedby={view.kind === "refused" ? `refused-${id}` : undefined}
+          aria-invalid={wrongAddress}
+          aria-describedby={wrongAddress ? `refused-${id}` : undefined}
           placeholder={t("request.addressExample")}
           spellCheck={false}
           autoComplete="off"
           value={address}
-          onChange={(event) => onWrite(id, { address: event.target.value })}
+          onChange={(event) => {
+            const { value } = event.target;
+            write((now) => withAddress(now, value));
+          }}
         />
-        <button type="submit" className="button button-primary" disabled={underWay(view)}>
+        <button
+          type="submit"
+          className="button button-primary"
+          title={sendKeys === "" ? undefined : t("withShortcut", { label: t("request.send"), shortcut: sendKeys })}
+          disabled={underWay(view)}
+        >
           {t("request.send")}
         </button>
       </form>
@@ -77,9 +210,71 @@ export const RequestTab = memo(function RequestTab({
           {errorText(t, view.error)}
         </p>
       )}
-      <h2 className="request-heading">{t("request.body")}</h2>
-      <CodeEditor label={t("request.bodyEditor")} initial={body} preferences={preferences} onChange={(text) => onWrite(id, { body: text })} />
-      {view.kind === "sent" && <AnswerPanel send={view.send} state={view.state} fontSize={preferences.fontSize} onCancel={() => sends.current?.cancel()} />}
+      <div className="request-bar">
+        <Segmented label={t("request.sections")} value={section} options={sections} onChange={setSection} />
+        {section === "body" && (
+          <select
+            className="input request-kind"
+            aria-label={t("request.bodyKind")}
+            value={body.kind}
+            onChange={(event) => {
+              const next = event.target.value as BodyKind;
+              write((now) => ({ body: { ...now.body, kind: next } }));
+            }}
+          >
+            {BODY_KINDS.map((one) => (
+              <option key={one} value={one}>
+                {t(`request.kinds.${one}`)}
+              </option>
+            ))}
+          </select>
+        )}
+      </div>
+      {section === "parameters" && (
+        <div className="request-section">
+          {names.length > 0 && <PathTable names={names} values={path} onChange={(name, value) => write((now) => ({ path: { ...now.path, [name]: value } }))} />}
+          <RowsTable
+            kind="parameter"
+            rows={query}
+            nextRow={nextRow}
+            onChange={(row, change) => write((now) => withParameter(now, row, change))}
+            onRemove={(row) => write((now) => withoutParameter(now, row))}
+          />
+        </div>
+      )}
+      {section === "headers" && (
+        <div className="request-section">
+          <RowsTable
+            kind="header"
+            rows={headers}
+            nextRow={nextRow}
+            onChange={(row, change) => write((now) => withHeader(now, row, change))}
+            onRemove={(row) => write((now) => withoutHeader(now, row))}
+          />
+        </div>
+      )}
+      {section === "body" && body.kind === "none" && <p className="request-section answer-empty">{t("request.noBody")}</p>}
+      <div className="request-editor" hidden={section !== "body" || body.kind === "none"}>
+        <CodeEditor
+          label={t("request.bodyEditor", { kind })}
+          language={body.kind === "none" ? "text" : body.kind}
+          initial={body.text}
+          preferences={preferences}
+          onChange={(text) => write((now) => ({ body: { ...now.body, text } }))}
+        />
+      </div>
+      {view.kind === "sent" && (
+        <AnswerPanel
+          send={view.send}
+          state={view.state}
+          view={answerView}
+          saving={saving}
+          fontSize={preferences.fontSize}
+          onView={(change) => setAnswerView((now) => ({ ...now, ...change }))}
+          onCancel={cancel}
+          onSave={() => void save()}
+        />
+      )}
     </section>
   );
 });

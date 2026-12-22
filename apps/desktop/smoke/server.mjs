@@ -1,8 +1,10 @@
-// The server the smoke test sends to: a short answer that says what arrived, a body of 100 MB,
-// and an answer that never ends. It counts what each path was asked.
+// The server the smoke test sends to: a short answer that says what arrived, a body of 100 MB, an
+// answer that never ends, and one of each kind that is shown in its own way. It counts what each
+// path was asked.
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { pipeline } from "node:stream/promises";
+import { crc32, deflateSync } from "node:zlib";
 
 /** The big body's lines, and what only its last one has. */
 export const LINES = 1_250_000;
@@ -20,16 +22,40 @@ function* lines() {
   }
 }
 
+/** The picture's size. */
+export const PICTURE = { width: 160, height: 100 };
+
+/** A PNG with a color that goes from corner to corner. */
+function picture() {
+  const chunk = (type, data) => {
+    const named = Buffer.concat([Buffer.from(type), data]);
+    const [length, check] = [Buffer.alloc(4), Buffer.alloc(4)];
+    length.writeUInt32BE(data.length);
+    check.writeUInt32BE(crc32(named));
+    return Buffer.concat([length, named, check]);
+  };
+  const { width, height } = PICTURE;
+  const head = Buffer.alloc(13);
+  head.writeUInt32BE(width, 0);
+  head.writeUInt32BE(height, 4);
+  head.set([8, 2], 8);
+  // Each row starts with the filter it is written with: none.
+  const row = (y) => [0, ...Array.from({ length: width }, (_, x) => [x, 2 * y, 200]).flat()];
+  const rows = Buffer.from(Array.from({ length: height }, (_, y) => row(y)).flat());
+  return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
+}
+
 export async function serve() {
   const asked = new Map();
   /** Answers cut by who asked before they ended. */
   let cut = 0;
   const server = createServer(async (request, response) => {
-    asked.set(request.url, (asked.get(request.url) ?? 0) + 1);
+    const [path] = request.url.split("?");
+    asked.set(path, (asked.get(path) ?? 0) + 1);
     response.on("close", () => (cut += response.writableEnded ? 0 : 1));
     const body = [];
     for await (const piece of request) body.push(piece);
-    switch (request.url) {
+    switch (path) {
       case "/big":
         response.setHeader("content-type", "application/x-ndjson");
         // Whoever asked may leave before its end.
@@ -38,9 +64,22 @@ export async function serve() {
       case "/endless":
         response.write("it goes on");
         return;
+      case "/picture":
+        // What it says it is does not count.
+        response.setHeader("content-type", "text/html");
+        response.end(picture());
+        return;
+      case "/page":
+        response.setHeader("content-type", "text/html");
+        response.end("<!doctype html><script>document.title = 'run'</script><h1 class='run'>Hello</h1>");
+        return;
+      case "/broken":
+        response.setHeader("content-type", "application/json");
+        response.end('{"a": ');
+        return;
       default:
         response.setHeader("content-type", "application/json");
-        response.end(JSON.stringify({ method: request.method, type: request.headers["content-type"] ?? null, body: Buffer.concat(body).toString() }, null, 2));
+        response.end(JSON.stringify({ method: request.method, url: request.url, headers: request.rawHeaders, body: Buffer.concat(body).toString() }));
     }
   });
   server.listen(0, "127.0.0.1");

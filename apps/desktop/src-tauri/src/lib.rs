@@ -6,6 +6,7 @@
 //! `#[tauri::command]`: it is typed for TypeScript and answers even when it panics (`panics`).
 //! `npm run check` fails on a command declared otherwise.
 
+mod answers;
 mod error;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -25,8 +26,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sends::send_request,
             sends::cancel_send,
             sends::forget_send,
-            sends::read_body,
-            sends::find_in_body,
+            answers::format_body,
+            answers::read_body,
+            answers::find_in_body,
+            answers::read_picture,
+            answers::save_body,
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,
@@ -74,6 +78,8 @@ pub fn run() {
     let result = app
         // A sync command that panics is answered with an error instead of ending the app.
         .invoke_handler(move |invoke| panics::catch_sync(invoke, &typed))
+        // Only for `save_body`: no capability lets the page call it.
+        .plugin(tauri_plugin_dialog::init())
         .manage(sends::Sends::default())
         .manage(window::WindowClosing::default())
         .on_window_event(window::on_window_event)

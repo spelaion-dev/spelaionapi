@@ -11,7 +11,7 @@ export const commands = {
 	 *  Sends what a tab has, once, and answers with the send's number. Its states go by `on_state`
 	 *  as they change, up to the last. The answer is kept until `forget_send`.
 	 */
-	sendRequest: (draft: DraftItem, onState: Channel<SendStateItem>) => typedError<number, CommandError_Serialize>(__TAURI_INVOKE("send_request", { draft, onState })),
+	sendRequest: (draft: DraftItem_Deserialize, onState: Channel<SendStateItem>) => typedError<number, CommandError_Serialize>(__TAURI_INVOKE("send_request", { draft, onState })),
 	/**  Stops a send. Its last state says that it has, or that it had ended just before. */
 	cancelSend: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("cancel_send", { send })),
 	/**
@@ -19,13 +19,25 @@ export const commands = {
 	 *  deleted.
 	 */
 	forgetSend: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("forget_send", { send })),
+	/**  Lays an answer's body out to be read, once: `read_body` and `find_in_body` have it then. */
+	formatBody: (send: number) => typedError<FormattedItem, CommandError_Serialize>(__TAURI_INVOKE("format_body", { send })),
 	/**  The rows of a window of an answer's body. */
-	readBody: (send: number, window: BodyWindowItem) => typedError<BodyRowItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("read_body", { send, window })),
+	readBody: (send: number, view: BodyViewItem, window: BodyWindowItem) => typedError<BodyRowItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("read_body", { send, view, window })),
 	/**
 	 *  Looks for a text in an answer's body, whatever its case, going round its end; `null` when it
 	 *  is not there.
 	 */
-	findInBody: (send: number, text: string, start: SearchStartItem) => typedError<FoundItem | null, CommandError_Serialize>(__TAURI_INVOKE("find_in_body", { send, text, start })),
+	findInBody: (send: number, view: BodyViewItem, text: string, start: SearchStartItem) => typedError<FoundItem | null, CommandError_Serialize>(__TAURI_INVOKE("find_in_body", { send, view, text, start })),
+	/**
+	 *  An answer's picture as a `data:` address, the only kind of picture that the page's policy lets
+	 *  it draw. Its type is what its bytes are, never what the server says.
+	 */
+	readPicture: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_picture", { send })),
+	/**
+	 *  Asks the person for a file, in the system's own dialog, and writes the answer's body to it as
+	 *  it came. Answers with the file, or `null` when the person closed the dialog.
+	 */
+	saveBody: (send: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("save_body", { send })),
 	/**
 	 *  The settings as the file is now, which the page applies: the person may have changed it by
 	 *  hand. The interface size is applied here.
@@ -63,11 +75,17 @@ export const events = {
 export type AnswerItem = {
 	status: number,
 	reason: string,
-	milliseconds: number,
+	version: HttpVersionItem,
+	/**  One for each time a name came. */
+	headers: HeaderItem[],
+	timings: TimingsItem,
 	/**  The body's bytes, decoded. */
 	length: number,
-	/**  The body's rows, as `read_body` counts them. */
+	/**  The same as they came. */
+	received: number,
+	/**  The body's rows as it came, as `read_body` counts them. */
 	rows: number,
+	look: LookItem,
 };
 
 export type ArrivalItem = "no" | "maybe" | "yes";
@@ -88,6 +106,13 @@ export type BodyRowItem_Serialize = {
 	line: number | null,
 	text: string,
 };
+
+/**  Which of an answer's bodies. */
+export type BodyViewItem = 
+/**  As it came. */
+"raw" | 
+/**  Laid out to be read. The first time it is asked for, it is made. */
+"formatted";
 
 export type BodyWindowItem = {
 	/**  The first row, from 0. */
@@ -125,6 +150,10 @@ command: string } |
 { kind: "notSent"; problem: DraftProblemItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
+/**  The answer cannot be laid out to be read. It is still there as it came. */
+{ kind: "notFormatted"; problem: NotFormattedItem } | 
+/**  The answer's picture cannot be drawn. It can still be saved. */
+{ kind: "notShown"; problem: NotShownItem } | 
 /**  The body could not be read from where it is kept: what the system said. */
 { kind: "notRead"; detail: string } | 
 /**  The system refused something of the window: what it said. */
@@ -157,6 +186,10 @@ command: string } |
 { kind: "notSent"; problem: DraftProblemItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
+/**  The answer cannot be laid out to be read. It is still there as it came. */
+{ kind: "notFormatted"; problem: NotFormattedItem } | 
+/**  The answer's picture cannot be drawn. It can still be saved. */
+{ kind: "notShown"; problem: NotShownItem } | 
 /**  The body could not be read from where it is kept: what the system said. */
 { kind: "notRead"; detail: string } | 
 /**  The system refused something of the window: what it said. */
@@ -164,16 +197,38 @@ command: string } |
 
 export type ConnectPhaseItem = "dns" | "tcp" | "tls";
 
-/**  What a tab has, as it is typed. */
-export type DraftItem = {
+export type DraftBodyItem = {
+	kind: TextKindItem,
+	text: string,
+};
+
+/**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
+export type DraftItem = DraftItem_Serialize | DraftItem_Deserialize;
+
+/**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
+export type DraftItem_Deserialize = {
 	method: string,
+	/**  With its query. */
 	address: string,
-	/**  JSON. Empty: no body. */
-	body: string,
+	/**  The value of each `{name}` in the address's path. */
+	path: { [key in string]: string },
+	headers: HeaderRowItem[],
+	body?: DraftBodyItem | null,
+};
+
+/**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
+export type DraftItem_Serialize = {
+	method: string,
+	/**  With its query. */
+	address: string,
+	/**  The value of each `{name}` in the address's path. */
+	path: { [key in string]: string },
+	headers: HeaderRowItem[],
+	body: DraftBodyItem | null,
 };
 
 /**  Why a draft is not sent. */
-export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "variable"; name: string } | { kind: "mistyped" };
+export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "mistyped" };
 
 /**  A file that does not load: the file, its line and column when known (from 1), and why. */
 export type FileProblemItem = FileProblemItem_Serialize | FileProblemItem_Deserialize;
@@ -194,6 +249,12 @@ export type FileProblemItem_Serialize = {
 	reason: ProblemReasonItem_Serialize,
 };
 
+/**  How long a body is once it is laid out. */
+export type FormattedItem = {
+	length: number,
+	rows: number,
+};
+
 export type FoundItem = {
 	offset: number,
 	row: number,
@@ -202,9 +263,38 @@ export type FoundItem = {
 	length: number,
 };
 
+export type HeaderItem = {
+	name: string,
+	value: string,
+};
+
+export type HeaderRowItem = {
+	name: string,
+	value: string,
+	/**  `false`: it is not sent. */
+	enabled: boolean,
+};
+
+export type HttpVersionItem = "1.0" | "1.1" | "2";
+
 export type LanguageItem = "system" | "en" | "es";
 
 export type LimitItem = "connect" | "whole";
+
+/**  What a body can be shown as. */
+export type LookItem = "text" | "json" | "xml" | "picture";
+
+/**  Why an answer is not laid out to be read. */
+export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "notKept"; detail: string };
+
+/**  Why a picture is not shown. */
+export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
+
+/**  How long a part of a send took. */
+export type PartItem = {
+	phase: PhaseItem,
+	milliseconds: number,
+};
 
 export type PhaseItem = "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
 
@@ -250,7 +340,9 @@ export type SendErrorItem = {
 export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
 /**  Where a send is: the core's own state, whole each time. */
-export type SendStateItem = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem } | { kind: "failed"; error: SendErrorItem; milliseconds: number } | { kind: "cancelled" };
+export type SendStateItem = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem } | { kind: "failed"; error: SendErrorItem; 
+/**  Of the part that failed too. */
+timings: TimingsItem } | { kind: "cancelled" };
 
 /**
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
@@ -331,7 +423,19 @@ export type SettingsState_Serialize = {
 
 export type SidebarSideItem = "left" | "right";
 
+export type TextKindItem = "json" | "xml" | "text";
+
 export type ThemeItem = "system" | "light" | "dark";
+
+/**  How long a send took. */
+export type TimingsItem = {
+	/**
+	 *  The parts that happened, in order. By a connection already open there are only the last
+	 *  three.
+	 */
+	parts: PartItem[],
+	total: number,
+};
 
 export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherName" | "revoked" | "badCertificate" | "clientCertificate" | "notTls" | "nothingInCommon" | "other";
 

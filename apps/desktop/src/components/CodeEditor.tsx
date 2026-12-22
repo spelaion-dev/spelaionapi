@@ -1,6 +1,7 @@
 import { closeBrackets, closeBracketsKeymap } from "@codemirror/autocomplete";
 import { defaultKeymap, history, historyKeymap, indentLess, indentMore } from "@codemirror/commands";
 import { json } from "@codemirror/lang-json";
+import { xml } from "@codemirror/lang-xml";
 import { bracketMatching, foldGutter, foldKeymap, HighlightStyle, indentOnInput, indentUnit, syntaxHighlighting } from "@codemirror/language";
 import { closeSearchPanel, highlightSelectionMatches, openSearchPanel, searchKeymap, searchPanelOpen } from "@codemirror/search";
 import { Compartment, EditorState, type Extension, Prec } from "@codemirror/state";
@@ -17,6 +18,7 @@ import {
 import { tags } from "@lezer/highlight";
 import { useEffect, useRef } from "react";
 import { useTranslation } from "react-i18next";
+import type { TextKindItem } from "../bindings";
 import { occurrenceOrigin, selectNextOccurrence } from "../editorOccurrences";
 import { rectangleGesture } from "../editorRectangle";
 
@@ -64,10 +66,13 @@ const theme = EditorView.theme({
 });
 
 const colors = HighlightStyle.define([
-  { tag: tags.propertyName, class: "code-name" },
-  { tag: tags.string, class: "code-string" },
-  { tag: [tags.number, tags.bool, tags.null], class: "code-literal" },
+  { tag: [tags.propertyName, tags.tagName], class: "code-name" },
+  { tag: [tags.string, tags.attributeValue], class: "code-string" },
+  { tag: [tags.number, tags.bool, tags.null, tags.attributeName], class: "code-literal" },
 ]);
+
+/** Ctrl+Enter sends the request: the editor does not write a line with it. */
+const writingKeys = defaultKeymap.filter((binding) => binding.key !== "Mod-Enter");
 
 const setup: Extension = [
   highlightActiveLineGutter(),
@@ -91,11 +96,10 @@ const setup: Extension = [
       { key: "Tab", run: indentMore, shift: indentLess },
     ]),
   ),
-  keymap.of([...closeBracketsKeymap, ...defaultKeymap, ...searchKeymap, ...historyKeymap, ...foldKeymap]),
+  keymap.of([...closeBracketsKeymap, ...writingKeys, ...searchKeymap, ...historyKeymap, ...foldKeymap]),
   EditorState.tabSize.of(TAB_SIZE),
   indentUnit.of(" ".repeat(TAB_SIZE)),
   syntaxHighlighting(colors),
-  json(),
   theme,
 ];
 
@@ -109,16 +113,33 @@ function preferred(preferences: EditorPreferences): Extension {
   ];
 }
 
-/** The app's code editor, CodeMirror's: JSON, for a request's body. `initial` is its text when
+function languageOf(kind: TextKindItem): Extension {
+  switch (kind) {
+    case "json":
+      return json();
+    case "xml":
+      return xml();
+    case "text":
+      return [];
+    default: {
+      const unknown: never = kind;
+      return unknown;
+    }
+  }
+}
+
+/** The app's code editor, CodeMirror's, for a request's body. `initial` is its text when
  *  it opens; from then on the text is the editor's, told by `onChange`. */
 export function CodeEditor({
   label,
+  language,
   initial,
   preferences,
   onChange,
 }: {
   /** Its accessible name. */
   label: string;
+  language: TextKindItem;
   initial: string;
   preferences: EditorPreferences;
   onChange: (text: string) => void;
@@ -128,6 +149,7 @@ export function CodeEditor({
   const view = useRef<EditorView | null>(null);
   const settings = useRef(new Compartment());
   const texts = useRef(new Compartment());
+  const written = useRef(new Compartment());
   const change = useRef(onChange);
   change.current = onChange;
 
@@ -147,6 +169,7 @@ export function CodeEditor({
         extensions: [
           settings.current.of(preferred(preferences)),
           texts.current.of(spoken()),
+          written.current.of(languageOf(language)),
           setup,
           EditorView.updateListener.of((update) => {
             if (update.docChanged) change.current(update.state.doc.toString());
@@ -165,6 +188,10 @@ export function CodeEditor({
   useEffect(() => {
     view.current?.dispatch({ effects: settings.current.reconfigure(preferred({ fontSize, lineNumbers: numbers, wordWrap })) });
   }, [fontSize, numbers, wordWrap]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: written.current.reconfigure(languageOf(language)) });
+  }, [language]);
 
   useEffect(() => {
     const editor = view.current;

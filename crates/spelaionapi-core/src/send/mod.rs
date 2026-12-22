@@ -37,7 +37,7 @@ use receive::{head_of, receive};
 use tls::TlsConfigs;
 use upload::Upload;
 
-pub use draft::{Draft, DraftProblem};
+pub use draft::{Draft, DraftBody, DraftProblem, TextKind};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};

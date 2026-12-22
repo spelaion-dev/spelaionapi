@@ -7,8 +7,8 @@ import { sizeText, timeText } from "../src/amounts.ts";
 import { PAGE, RowPages } from "../src/rowPages.ts";
 import { TabSends, underWay } from "../src/sends.ts";
 
-const DRAFT = { method: "GET", address: "http://a", body: "" };
-const DONE = { kind: "done", answer: { status: 200, reason: "OK", milliseconds: 1, length: 0, rows: 0 } };
+const DRAFT = { method: "GET", address: "http://a", path: {}, headers: [], body: null };
+const DONE = { kind: "done", answer: { status: 200, reason: "OK", length: 0, rows: 0 } };
 
 /** A core that answers when told to, and notes what it is asked. */
 function core() {

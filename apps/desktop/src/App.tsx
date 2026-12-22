@@ -6,7 +6,7 @@ import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { RequestsPanel } from "./components/RequestsPanel";
-import { RequestTab } from "./components/RequestTab";
+import { RequestTab, type TabHandle } from "./components/RequestTab";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
@@ -14,7 +14,7 @@ import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, closed, cycled, type Draft, edited, moved, NO_TABS, opened, type Tabs, unsaved, type Written } from "./drafts";
 import { errorText } from "./errorText";
 import { applyLanguage } from "./i18n";
-import { bindings, type CommandId, commandFor, keysOf, needsTab, setKeysInForce } from "./keymap";
+import { bindings, type CommandId, commandFor, isRequestCommand, keysOf, needsTab, setKeysInForce } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
 import { pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
@@ -84,8 +84,19 @@ export default function App({ initial }: { initial: SettingsState | null }) {
   useEffect(() => {
     if (inFront === null || document.querySelector("dialog[open]") !== null) return;
     if (document.activeElement?.closest(".tab-strip")) return;
-    document.querySelector<HTMLElement>(`#tab-panel-${inFront} .cm-content`)?.focus();
+    document.querySelector<HTMLElement>(`#tab-panel-${inFront} .request-address`)?.focus();
   }, [inFront]);
+
+  const handles = useRef(new Map<number, TabHandle>());
+  const onHandle = useCallback((id: number, handle: TabHandle | null) => {
+    if (handle === null) handles.current.delete(id);
+    else handles.current.set(id, handle);
+  }, []);
+  const handleInFront = () => (tabs.active === null ? undefined : handles.current.get(tabs.active));
+  const unavailable = (id: CommandId): string | null => {
+    if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
+    return isRequestCommand(id) && handleInFront()?.can(id) !== true ? t("palette.notNow") : null;
+  };
 
   const closeWindow = async () => {
     const result = await commands.closeWindow();
@@ -104,6 +115,11 @@ export default function App({ initial }: { initial: SettingsState | null }) {
     switch (id) {
       case "new_request":
         setTabs(opened);
+        return;
+      case "send_request":
+      case "cancel_request":
+      case "save_response":
+        handleInFront()?.run(id);
         return;
       case "command_palette":
         setDialog({ kind: "palette" });
@@ -153,6 +169,8 @@ export default function App({ initial }: { initial: SettingsState | null }) {
       const command = commandFor(keysOf(event), latest.current.keys);
       if (command === null) return;
       event.preventDefault();
+      // A key that is held down asks once: a request is never sent again by itself.
+      if (event.repeat && isRequestCommand(command)) return;
       latest.current.run(command);
     };
     // On the document, not the window: `main.tsx` blocks the reload's keys there, after this.
@@ -180,7 +198,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
 
   const { editorFontSize: fontSize, editorLineNumbers: lineNumbers, editorWordWrap: wordWrap } = settings;
   const preferences = useMemo<EditorPreferences>(() => ({ fontSize, lineNumbers, wordWrap }), [fontSize, lineNumbers, wordWrap]);
-  const onWrite = useCallback((id: number, change: Partial<Written>) => setTabs((now) => edited(now, id, change)), []);
+  const onWrite = useCallback((id: number, write: (now: Written) => Partial<Written>) => setTabs((now) => edited(now, id, write)), []);
 
   const front = () => {
     if (dialog === null) return null;
@@ -188,7 +206,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
       case "palette":
         return (
           <CommandPalette
-            hasTab={tabs.active !== null}
+            unavailable={unavailable}
             onCancel={() => setDialog(null)}
             onRun={(id) => {
               setDialog(null);
@@ -259,7 +277,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
           <div className="workspace">
             {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
             {tabs.tabs.map((tab) => (
-              <RequestTab key={tab.id} draft={tab} active={tab.id === tabs.active} preferences={preferences} onWrite={onWrite} />
+              <RequestTab key={tab.id} draft={tab} active={tab.id === tabs.active} preferences={preferences} onWrite={onWrite} onHandle={onHandle} />
             ))}
           </div>
         </main>
