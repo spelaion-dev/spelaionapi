@@ -16,7 +16,8 @@ agent asks into a call to the core, and shows what it answers. The core never de
 
 | Where | What |
 |---|---|
-| `crates/spelaionapi-core` | The core. Today, the person's settings: where they live, reading, checking and saving them without losing what the person wrote in the file. |
+| `crates/spelaionapi-core` | The core. Today, the person's settings, and requests and folders as files (`collections`, [ADR-002](adr/0002-requests-and-environments.md)): reading and checking them, what a request takes from its folders and from which file, and saving them without losing what a person wrote. |
+| `schema` | The JSON Schemas of those files, for editors. Generated from the core's types: a test fails when they are not up to date, and says how to write them. |
 | `apps/cli` | The `spelaionapi` command. Today, `--version`. |
 | `apps/desktop` | The page of the app, in React. Its `README.md` says how to run it; [`ui-guidelines.md`](ui-guidelines.md), how it looks. |
 | `apps/desktop/src-tauri` | The app itself, in Tauri 2: its window and the commands the page calls. |
@@ -27,6 +28,6 @@ agent asks into a call to the core, and shows what it answers. The core never de
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
 ([ADR-001](adr/0001-shared-code.md)): `spelaion-transport`, the proxies and SSH hops, and
 `spelaion-files`, the files a team shares with the other products. The core depends on both; only
-a test uses them yet.
+a test uses the first one yet.
 
 A new crate is added by the item that needs it, with its row here.

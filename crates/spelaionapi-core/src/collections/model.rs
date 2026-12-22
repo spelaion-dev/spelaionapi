@@ -1,0 +1,261 @@
+//! What a request's file and a folder's `_folder.toml` can say (ADR-002). These types write the
+//! files and their JSON Schemas; `reading` reads them, so that every error has its line.
+
+use std::collections::BTreeMap;
+
+use schemars::{JsonSchema, Schema};
+use serde::{Deserialize, Serialize};
+
+/// The `schema_version` of requests and folders: what this version writes, and the newest it
+/// reads.
+pub const REQUEST_SCHEMA_VERSION: u32 = 1;
+
+/// A request: `.spelaion/apis/<collection>/…/<request>.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Request {
+    /// Format version of this file.
+    #[schemars(extend("const" = REQUEST_SCHEMA_VERSION))]
+    pub schema_version: u32,
+    /// The name people see. By default, the file's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// `GET`, `POST` or any other word. Never a variable.
+    pub method: String,
+    /// After the folder's `base_url` when it starts with `/`; otherwise, the whole address. It
+    /// has no `?`: the query goes in `query`. Each `{name}` takes its value from `[path]`.
+    pub url: String,
+    /// The query, in order. A row with no `value` is sent as `name`, with no `=`.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub query: Vec<Row>,
+    /// Headers, in order. They replace the folders' rows of the same name.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<Row>,
+    /// The value of each `{name}` in `url`.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub path: BTreeMap<String, String>,
+    /// Instead of the folders'. `type = "none"` sends with none.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub body: Option<Body>,
+    #[serde(default, skip_serializing_if = "Options::is_empty")]
+    pub options: Options,
+}
+
+impl Request {
+    pub fn new(method: impl Into<String>, url: impl Into<String>) -> Self {
+        Self {
+            schema_version: REQUEST_SCHEMA_VERSION,
+            name: None,
+            description: None,
+            method: method.into(),
+            url: url.into(),
+            query: Vec::new(),
+            headers: Vec::new(),
+            path: BTreeMap::new(),
+            auth: None,
+            body: None,
+            options: Options::default(),
+        }
+    }
+}
+
+/// What a folder gives to everything below it: `_folder.toml`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct FolderDefaults {
+    /// Format version of this file.
+    #[schemars(extend("const" = REQUEST_SCHEMA_VERSION))]
+    pub schema_version: u32,
+    /// The name people see. By default, the folder's.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub name: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+    /// The whole address that a request's `url` goes after. The nearest folder's wins.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub base_url: Option<String>,
+    /// Headers of every request below. A nearer row of the same name replaces them.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub headers: Vec<Row>,
+    /// The nearest folder's wins, whole.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub auth: Option<Auth>,
+    #[serde(default, skip_serializing_if = "Options::is_empty")]
+    pub options: Options,
+}
+
+impl Default for FolderDefaults {
+    fn default() -> Self {
+        Self {
+            schema_version: REQUEST_SCHEMA_VERSION,
+            name: None,
+            description: None,
+            base_url: None,
+            headers: Vec::new(),
+            auth: None,
+            options: Options::default(),
+        }
+    }
+}
+
+/// A row of a query, of headers or of a form. Order and repeated names are kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Row {
+    pub name: String,
+    /// Written as it is, and encoded when it is sent.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// `false`: it is kept here and not sent.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Row {
+    pub fn new(name: impl Into<String>, value: impl Into<String>) -> Self {
+        Self {
+            name: name.into(),
+            value: Some(value.into()),
+            enabled: true,
+            description: None,
+        }
+    }
+}
+
+/// A part of a multipart body: a `value` or a `file`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Part {
+    pub name: String,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// Relative to this file.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub content_type: Option<String>,
+    /// `false`: it is kept here and not sent.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+fn yes() -> bool {
+    true
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature.
+fn is_yes(enabled: &bool) -> bool {
+    *enabled
+}
+
+/// How a request says who sends it. A `token`, a `password` and an API key's `value` hold a
+/// variable: the secret itself is written only in an environment.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
+pub enum Auth {
+    /// With nothing, even if a folder says how.
+    None,
+    Basic {
+        username: String,
+        /// Holds a variable, such as `{{api_password}}`.
+        password: String,
+    },
+    Bearer {
+        /// Holds a variable, such as `{{api_token}}`.
+        token: String,
+    },
+    ApiKey {
+        /// Of the header or the query parameter.
+        name: String,
+        /// Holds a variable, such as `{{api_key}}`.
+        value: String,
+        #[serde(rename = "in")]
+        place: ApiKeyPlace,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ApiKeyPlace {
+    Header,
+    Query,
+}
+
+/// A request's body.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "type", rename_all = "snake_case")]
+#[schemars(extend("unevaluatedProperties" = false))]
+pub enum Body {
+    Json(Content),
+    Xml(Content),
+    Text(Content),
+    /// `application/x-www-form-urlencoded`.
+    Form {
+        fields: Vec<Row>,
+    },
+    /// `multipart/form-data`.
+    Multipart {
+        parts: Vec<Part>,
+    },
+    /// A file's bytes, as they are.
+    File {
+        /// Relative to this file.
+        file: String,
+    },
+}
+
+/// A body written here, or a file beside the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(transform = one_of)]
+pub enum Content {
+    Text {
+        /// Sent with LF line ends.
+        text: String,
+        /// `false`: `{{` in `text` is sent as it is.
+        #[serde(default = "yes", skip_serializing_if = "is_yes")]
+        variables: bool,
+    },
+    File {
+        /// Relative to this file, and sent as it is.
+        file: String,
+    },
+}
+
+/// A `text` or a `file`, never both.
+fn one_of(schema: &mut Schema) {
+    if let Some(any) = schema.remove("anyOf") {
+        schema.insert("oneOf".to_owned(), any);
+    }
+}
+
+/// How a request is sent. What a request leaves out, its nearest folder that has it gives.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Options {
+    /// In seconds, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub connect_timeout: Option<u32>,
+    /// Of the whole send. In seconds, from 1.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1))]
+    pub timeout: Option<u32>,
+    /// By default, `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub follow_redirects: Option<bool>,
+}
+
+impl Options {
+    pub fn is_empty(&self) -> bool {
+        *self == Self::default()
+    }
+}

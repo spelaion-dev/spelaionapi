@@ -1,0 +1,8 @@
+schema_version = 1
+name = "Import orders"
+method = "POST"
+url = "/orders/import"
+
+[body]
+type = "json"
+file = "import.body.json"

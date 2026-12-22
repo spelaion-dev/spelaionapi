@@ -103,7 +103,7 @@ export type FileProblemItem_Deserialize = {
 	file: string,
 	line?: number | null,
 	column?: number | null,
-	reason: ProblemReasonItem,
+	reason: ProblemReasonItem_Deserialize,
 };
 
 /**  A file that does not load: the file, its line and column when known (from 1), and why. */
@@ -111,18 +111,36 @@ export type FileProblemItem_Serialize = {
 	file: string,
 	line: number | null,
 	column: number | null,
-	reason: ProblemReasonItem,
+	reason: ProblemReasonItem_Serialize,
 };
 
 export type LanguageItem = "system" | "en" | "es";
 
 /**  Why a file did not load. */
-export type ProblemReasonItem = { kind: "couldNotRead"; detail: string } | { kind: "unknownField"; field: string } | { kind: "missingField"; field: string } | { kind: "syntax" } | { kind: "wrongType" } | { kind: "unknownValue"; expected: string[] } | { kind: "missingSchemaVersion"; expected: number } | 
+export type ProblemReasonItem = ProblemReasonItem_Serialize | ProblemReasonItem_Deserialize;
+
+/**  Why a file did not load. */
+export type ProblemReasonItem_Deserialize = { kind: "couldNotRead"; detail: string } | { kind: "unknownField"; field: string } | { kind: "missingField"; field: string } | { kind: "syntax" } | { kind: "wrongType" } | { kind: "unknownValue"; expected: string[] } | { kind: "missingSchemaVersion"; expected: number } | 
 /**
  *  A version number as text: it is shown, never computed with, and an i64 does not cross
  *  to TypeScript as a number.
  */
-{ kind: "newerVersion"; found: string; reads: number } | { kind: "wrongSchemaVersion"; expected: number; found: string } | { kind: "setting"; field: string; problem: SettingProblemItem };
+{ kind: "newerVersion"; found: string; reads: number } | { kind: "wrongSchemaVersion"; expected: number; found: string } | { kind: "setting"; field: string; problem: SettingProblemItem } | 
+/**  `field` is `null` when it is about the file itself. */
+{ kind: "request"; field?: string | null; problem: RequestProblemItem };
+
+/**  Why a file did not load. */
+export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string } | { kind: "unknownField"; field: string } | { kind: "missingField"; field: string } | { kind: "syntax" } | { kind: "wrongType" } | { kind: "unknownValue"; expected: string[] } | { kind: "missingSchemaVersion"; expected: number } | 
+/**
+ *  A version number as text: it is shown, never computed with, and an i64 does not cross
+ *  to TypeScript as a number.
+ */
+{ kind: "newerVersion"; found: string; reads: number } | { kind: "wrongSchemaVersion"; expected: number; found: string } | { kind: "setting"; field: string; problem: SettingProblemItem } | 
+/**  `field` is `null` when it is about the file itself. */
+{ kind: "request"; field: string | null; problem: RequestProblemItem };
+
+/**  What a request's file or a folder's says that it cannot. */
+export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "noTime" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
 
 /**
  *  One setting changed. The page never sends them all: the ones it shows may be older than the

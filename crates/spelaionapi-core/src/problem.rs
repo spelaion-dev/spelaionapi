@@ -4,6 +4,10 @@
 use std::ops::Range;
 use std::path::{Path, PathBuf};
 
+use serde::Deserialize;
+use toml_edit::Document;
+
+use crate::collections::InvalidRequest;
 use crate::settings::InvalidSetting;
 
 /// Why a file did not load. What the system said stays in its words (`detail`); the rest is a
@@ -34,6 +38,9 @@ pub enum ProblemReason {
     WrongSchemaVersion { expected: u32, found: i64 },
     #[error("{0}")]
     Setting(InvalidSetting),
+    /// In a request or in a `_folder.toml`.
+    #[error("{0}")]
+    Request(InvalidRequest),
 }
 
 /// A problem in one file. It never holds a line of the file nor a text written as a value: what
@@ -71,14 +78,51 @@ impl FileProblem {
     /// A TOML error, from its message and its position only: never the error's own display,
     /// which quotes the file's line.
     pub(crate) fn from_toml(file: &Path, text: &str, error: &toml::de::Error) -> Self {
-        let mut problem = Self::new(file, toml_reason(error.message().trim_end()));
-        if let Some(Range { start, .. }) = error.span() {
+        let reason = toml_reason(error.message().trim_end());
+        Self::at(file, text, error.span(), reason)
+    }
+
+    /// A problem at `span` of the file's text.
+    pub(crate) fn at(
+        file: &Path,
+        text: &str,
+        span: Option<Range<usize>>,
+        reason: ProblemReason,
+    ) -> Self {
+        let mut problem = Self::new(file, reason);
+        if let Some(Range { start, .. }) = span {
             let before = text.get(..start.min(text.len())).unwrap_or(text);
             problem.line = Some(before.matches('\n').count() + 1);
             problem.column = Some(before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1);
         }
         problem
     }
+}
+
+/// Whether the file is of the version `reads`. It is asked before anything else: a newer file is
+/// said to be newer, not to have unknown fields.
+pub(crate) fn check_version(file: &Path, text: &str, reads: u32) -> Result<(), FileProblem> {
+    #[derive(Deserialize)]
+    struct Version {
+        schema_version: Option<i64>,
+    }
+    let version: Version =
+        toml::from_str(text).map_err(|error| FileProblem::from_toml(file, text, &error))?;
+    let reason = match version.schema_version {
+        Some(found) if found == i64::from(reads) => return Ok(()),
+        Some(found) if found > i64::from(reads) => ProblemReason::NewerVersion { found, reads },
+        Some(found) => ProblemReason::WrongSchemaVersion {
+            expected: reads,
+            found,
+        },
+        None => {
+            let reason = ProblemReason::MissingSchemaVersion { expected: reads };
+            return Err(FileProblem::new(file, reason));
+        }
+    };
+    let document = Document::parse(text).ok();
+    let at = document.and_then(|document| document.get("schema_version")?.span());
+    Err(FileProblem::at(file, text, at, reason))
 }
 
 /// What a TOML error says, typed by how serde starts it: "unknown field `x`, expected …",

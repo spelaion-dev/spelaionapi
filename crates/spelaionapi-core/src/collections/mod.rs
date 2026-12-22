@@ -1,0 +1,31 @@
+//! Requests and folders as files, in `apis/` of a team folder (`.spelaion/`) or of the personal
+//! one (ADR-002): `apis/<collection>/…/<request>.toml`, and `_folder.toml` for what a folder
+//! gives to everything below it.
+//!
+//! - `model`: what a file can say.
+//! - `reading`: a file's text, checked, with the line of what is wrong.
+//! - `tree`: every collection of a folder. A file that does not load is there beside the rest.
+//! - `inherit`: a request with what its folders give it, each value with the file it is from.
+//! - `saving`: only the lines that change.
+//!
+//! Nothing here sends, expands a variable, reads a secret or opens a body file. Not checked yet:
+//! a team's body file outside its collection, and a secret written in a request.
+
+mod inherit;
+mod model;
+mod reading;
+mod rows;
+mod saving;
+mod schemas;
+mod template;
+mod tree;
+
+pub use inherit::{FolderOrigin, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest};
+pub use model::{
+    ApiKeyPlace, Auth, Body, Content, FolderDefaults, Options, Part, REQUEST_SCHEMA_VERSION,
+    Request, Row,
+};
+pub use reading::{InvalidRequest, RequestProblem};
+pub use saving::SaveError;
+pub use schemas::{folder_schema, request_schema};
+pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};

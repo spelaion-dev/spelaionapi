@@ -1,0 +1,237 @@
+//! A request with what its folders give it (ADR-002), and the file each value is from. Variables
+//! are not replaced here: `{{base_url}}` is still written so.
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use super::model::{Auth, FolderDefaults, Options, Request, Row};
+use super::tree::{Collections, Defaults};
+use crate::problem::FileProblem;
+
+/// Where a value is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Origin {
+    Request {
+        file: PathBuf,
+    },
+    Folder(Arc<FolderOrigin>),
+    /// No file says it.
+    Default,
+}
+
+/// A `_folder.toml` that gives a value.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct FolderOrigin {
+    pub file: PathBuf,
+    /// The one of this folder: its own or the nearest above it. A secret this folder gives goes
+    /// nowhere else, whatever `base_url` the request ends up with: the send makes sure.
+    pub base_url: Option<String>,
+}
+
+impl Origin {
+    pub fn file(&self) -> Option<PathBuf> {
+        match self {
+            Self::Request { file } => Some(file.clone()),
+            Self::Folder(folder) => Some(folder.file.clone()),
+            Self::Default => None,
+        }
+    }
+}
+
+/// A value and where it is from.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Resolved<T> {
+    pub value: T,
+    pub origin: Origin,
+}
+
+/// A request with what its folders give it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedRequest {
+    pub id: String,
+    pub file: PathBuf,
+    /// As its file says. Its method, url, path, query and body are from there alone; the rest is
+    /// in the fields below, with what the folders give.
+    pub request: Request,
+    /// What `url` goes after. `None` when `url` is whole.
+    pub base_url: Option<Resolved<String>>,
+    /// The ones that are sent, from the outermost folder in. A disabled row is not here, nor
+    /// what it turns off.
+    pub headers: Vec<Resolved<Row>>,
+    pub auth: Resolved<Auth>,
+    pub options: ResolvedOptions,
+}
+
+/// [`Options`], each from its own file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ResolvedOptions {
+    /// In seconds.
+    pub connect_timeout: Resolved<Option<u32>>,
+    /// In seconds.
+    pub timeout: Resolved<Option<u32>>,
+    pub follow_redirects: Resolved<bool>,
+}
+
+/// Why a request cannot be sent, before any variable is looked at.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ResolveError {
+    #[error("there is no request `{id}`")]
+    NoRequest { id: String },
+    #[error("{0}")]
+    Request(FileProblem),
+    /// Nothing below it is sent: what it would give is not known.
+    #[error("a folder it is in does not load: {0}")]
+    Folder(FileProblem),
+    #[error("{}: `url` starts with `/`, and no folder has a `base_url`", file.display())]
+    NoBaseUrl { file: PathBuf },
+    /// Two credentials in one header.
+    #[error(
+        "`Authorization` is in {} and `[auth]` in {}: only one of them can say who sends it",
+        header.display(), auth.display()
+    )]
+    TwoCredentials { header: PathBuf, auth: PathBuf },
+}
+
+impl Collections {
+    /// The request `id` with what its folders give it.
+    pub fn resolve(&self, id: &str) -> Result<ResolvedRequest, ResolveError> {
+        let (folders, entry) = self
+            .find(id)
+            .ok_or_else(|| ResolveError::NoRequest { id: id.to_owned() })?;
+        let mut given = Given::default();
+        for folder in folders {
+            match &folder.defaults {
+                Defaults::None => {}
+                Defaults::Loaded { file, says } => given.by_folder(file.clone(), says),
+                Defaults::Broken(problem) => return Err(ResolveError::Folder(problem.clone())),
+            }
+        }
+        let request = entry.content.clone().map_err(ResolveError::Request)?;
+        given.into_request(id, entry.file.clone(), request)
+    }
+}
+
+/// What the folders so far give, from the outside in.
+#[derive(Default)]
+struct Given {
+    base_url: Option<Resolved<String>>,
+    /// Disabled ones too: they turn off the ones before them.
+    headers: Vec<Resolved<Row>>,
+    auth: Option<Resolved<Auth>>,
+    connect_timeout: Option<Resolved<u32>>,
+    timeout: Option<Resolved<u32>>,
+    follow_redirects: Option<Resolved<bool>>,
+}
+
+/// The nearest one wins.
+fn give<T: Clone>(given: &mut Option<Resolved<T>>, value: Option<&T>, origin: &Origin) {
+    if let Some(value) = value {
+        *given = Some(Resolved {
+            value: value.clone(),
+            origin: origin.clone(),
+        });
+    }
+}
+
+impl Given {
+    fn by_folder(&mut self, file: PathBuf, says: &FolderDefaults) {
+        let above = self.base_url.as_ref().map(|base| base.value.clone());
+        let origin = Origin::Folder(Arc::new(FolderOrigin {
+            file,
+            base_url: says.base_url.clone().or(above),
+        }));
+        give(&mut self.base_url, says.base_url.as_ref(), &origin);
+        self.by_level(&says.headers, says.auth.as_ref(), &says.options, &origin);
+    }
+
+    /// What a folder and a request both have.
+    fn by_level(&mut self, headers: &[Row], auth: Option<&Auth>, options: &Options, from: &Origin) {
+        // Every row of a name goes at once: a level can have several of its own.
+        self.headers.retain(|given| {
+            !headers
+                .iter()
+                .any(|row| row.name.eq_ignore_ascii_case(&given.value.name))
+        });
+        self.headers.extend(headers.iter().map(|row| Resolved {
+            value: row.clone(),
+            origin: from.clone(),
+        }));
+        give(&mut self.auth, auth, from);
+        let Options {
+            connect_timeout,
+            timeout,
+            follow_redirects,
+        } = options;
+        give(&mut self.connect_timeout, connect_timeout.as_ref(), from);
+        give(&mut self.timeout, timeout.as_ref(), from);
+        give(&mut self.follow_redirects, follow_redirects.as_ref(), from);
+    }
+
+    fn into_request(
+        mut self,
+        id: &str,
+        file: PathBuf,
+        request: Request,
+    ) -> Result<ResolvedRequest, ResolveError> {
+        let origin = Origin::Request { file: file.clone() };
+        self.by_level(
+            &request.headers,
+            request.auth.as_ref(),
+            &request.options,
+            &origin,
+        );
+        let base_url = if request.url.starts_with('/') {
+            let missing = || ResolveError::NoBaseUrl { file: file.clone() };
+            Some(self.base_url.ok_or_else(missing)?)
+        } else {
+            None
+        };
+        let headers: Vec<Resolved<Row>> = self
+            .headers
+            .into_iter()
+            .filter(|header| header.value.enabled)
+            .collect();
+        let auth = self.auth.unwrap_or(Resolved {
+            value: Auth::None,
+            origin: Origin::Default,
+        });
+        let written = headers
+            .iter()
+            .find(|header| header.value.name.eq_ignore_ascii_case("authorization"));
+        if let Some(header) = written
+            && auth.value != Auth::None
+            && let (Some(header), Some(auth)) = (header.origin.file(), auth.origin.file())
+        {
+            return Err(ResolveError::TwoCredentials { header, auth });
+        }
+        Ok(ResolvedRequest {
+            id: id.to_owned(),
+            file,
+            request,
+            base_url,
+            headers,
+            auth,
+            options: ResolvedOptions {
+                connect_timeout: optional(self.connect_timeout),
+                timeout: optional(self.timeout),
+                follow_redirects: self.follow_redirects.unwrap_or(Resolved {
+                    value: true,
+                    origin: Origin::Default,
+                }),
+            },
+        })
+    }
+}
+
+fn optional<T>(given: Option<Resolved<T>>) -> Resolved<Option<T>> {
+    match given {
+        Some(Resolved { value, origin }) => Resolved {
+            value: Some(value),
+            origin,
+        },
+        None => Resolved {
+            value: None,
+            origin: Origin::Default,
+        },
+    }
+}
