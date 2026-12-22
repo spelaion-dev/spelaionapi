@@ -22,6 +22,7 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | `apps/desktop/src-tauri` | The app itself, in Tauri 2: its window and the commands the page calls. |
 | `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
 | `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
+| `spikes` | Throwaway code behind an ADR's evidence. Each is its own Cargo workspace: the product never depends on one, and CI does not build them. |
 
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
 ([ADR-001](adr/0001-shared-code.md)): `spelaion-transport`, the proxies and SSH hops, and

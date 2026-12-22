@@ -1,0 +1,40 @@
+# API-2 (ADR-003's evidence): throwaway code. Not part of the root workspace.
+[package]
+name = "http-client-spike"
+version = "0.0.0"
+edition = "2024"
+license = "Apache-2.0"
+publish = false
+
+# Its own workspace root, so the repository's workspace never picks it up.
+[workspace]
+
+[dependencies]
+anyhow = "1"
+bytes = "1"
+h2 = "0.4"
+http-body-util = "0.1"
+hyper = { version = "1", features = ["client", "http1", "http2"] }
+hyper-util = { version = "0.1", features = ["client-legacy", "http1", "http2", "tokio"] }
+# What the proposal is compared with. No TLS provider of its own: it is given ours.
+reqwest = { version = "0.13", default-features = false, features = ["http2", "rustls-no-provider"] }
+rustls = { version = "0.23", default-features = false, features = ["std", "tls12"] }
+rustls-platform-verifier = "0.7"
+serde_json = "1"
+# The product's own transport, so what is measured is what the core would use.
+spelaion-transport = { git = "https://github.com/spelaion-dev/spelaion-common", tag = "v0.1.0" }
+tokio = { version = "1", features = ["full"] }
+tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
+tower = "0.5"
+
+# Who does TLS's cryptography. `--no-default-features --features ring` for the other one.
+[features]
+default = ["aws-lc-rs"]
+aws-lc-rs = ["rustls/aws-lc-rs"]
+ring = ["rustls/ring"]
+
+[profile.dev]
+debug = 0
+
+[profile.release]
+debug = 0
