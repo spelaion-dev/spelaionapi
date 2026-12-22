@@ -8,7 +8,7 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use hyper::client::conn::{http1, http2};
-use hyper_util::rt::{TokioExecutor, TokioIo};
+use hyper_util::rt::{TokioExecutor, TokioIo, TokioTimer};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
 use tokio::runtime::{Handle, RuntimeFlavor};
@@ -18,6 +18,7 @@ use url::Host;
 use super::error::{SendError, SendProblem, Unreached, chain};
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
+use super::pulse::{ASKED_AFTER, Heard, Pulse};
 use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
 use super::upload::Upload;
 
@@ -27,9 +28,11 @@ const APART: Duration = Duration::from_millis(250);
 /// IPv6 first, and many servers under development listen on IPv4 only.
 const APART_HERE: Duration = Duration::from_millis(25);
 
+const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
 pub(super) enum Sender {
     Http1(http1::SendRequest<Upload>),
-    Http2(http2::SendRequest<Upload>),
+    Http2(http2::SendRequest<Upload>, Pulse),
 }
 
 /// A connection open and ready for a request.
@@ -39,10 +42,11 @@ pub(super) struct Connection {
 }
 
 impl Connection {
-    pub fn is_closed(&self) -> bool {
+    /// Whether another send can go by it.
+    pub fn is_good(&self) -> bool {
         match &self.sender {
-            Sender::Http1(sender) => sender.is_closed(),
-            Sender::Http2(sender) => sender.is_closed(),
+            Sender::Http1(sender) => !sender.is_closed(),
+            Sender::Http2(sender, pulse) => !sender.is_closed() && !pulse.is_lost(),
         }
     }
 
@@ -50,7 +54,7 @@ impl Connection {
     pub async fn ready(&mut self) -> bool {
         match &mut self.sender {
             Sender::Http1(sender) => sender.ready().await.is_ok(),
-            Sender::Http2(sender) => sender.ready().await.is_ok(),
+            Sender::Http2(sender, _) => sender.ready().await.is_ok(),
         }
     }
 }
@@ -83,13 +87,21 @@ pub(super) async fn open(
     if !stream.speaks_http2() {
         return http1(stream, refusal, Phase::Tls).await;
     }
-    let (sender, connection) = http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+    let (stream, pulse) = Heard::new(stream);
+    let (sender, connection) = http2::Builder::new(TokioExecutor::new())
+        .timer(TokioTimer::new())
+        .keep_alive_interval(ASKED_AFTER)
+        .keep_alive_while_idle(true)
+        // hyper would end the sends that are waiting too. Whether the connection is used again
+        // is decided by its pulse.
+        .keep_alive_timeout(A_DAY)
+        .handshake(TokioIo::new(stream))
         .await
         .map_err(|error| lost(Phase::Tls, &error))?;
     // It ends when nobody has it any more. How it ended is said by the send that was using it.
     tokio::spawn(connection);
     Ok(Connection {
-        sender: Sender::Http2(sender),
+        sender: Sender::Http2(sender, pulse),
         refusal,
     })
 }

@@ -10,6 +10,7 @@ mod error;
 mod idle;
 mod lifecycle;
 mod outgoing;
+mod pulse;
 mod receive;
 #[cfg(test)]
 mod tests;
@@ -285,7 +286,10 @@ async fn ask(
     let request = write(outgoing, &connection.sender, upload).map_err(internal)?;
     let answered = match &mut connection.sender {
         Sender::Http1(sender) => Deadline::hold(whole, sender.try_send_request(request)).await,
-        Sender::Http2(sender) => Deadline::hold(whole, sender.try_send_request(request)).await,
+        Sender::Http2(sender, pulse) => {
+            pulse.asks();
+            Deadline::hold(whole, sender.try_send_request(request)).await
+        }
     };
     let phase = match sent.at() {
         Some(at) => {
@@ -313,7 +317,7 @@ fn write(
         Sender::Http1(_) => request
             .uri(Uri::from(outgoing.target.clone()))
             .header(HOST, HeaderValue::from_str(outgoing.authority.as_str())?),
-        Sender::Http2(_) => request.uri(outgoing.whole()?),
+        Sender::Http2(..) => request.uri(outgoing.whole()?),
     };
     if let Some(headers) = request.headers_mut() {
         for (name, value) in &outgoing.headers {
