@@ -223,7 +223,8 @@ fn nothing_of_a_team_is_read_nor_written_through_a_link_to_all_its_requests() {
     let outside = Place::empty();
     outside.write("c/r.toml", GET);
     let apis = Place::empty();
-    link_folder(&apis.path(""), &outside.path(""));
+    let link = apis.dir.path().join("apis");
+    link_folder(&link, &outside.dir.path().join("apis"));
     let whole = Place::empty();
     let spelaion = whole.dir.path().join(".spelaion");
     link_folder(&spelaion, outside.dir.path());
@@ -231,7 +232,7 @@ fn nothing_of_a_team_is_read_nor_written_through_a_link_to_all_its_requests() {
     let request = Request::new("GET", "https://b.example");
     let defaults = FolderDefaults::default();
     for (folder, link) in [
-        (apis.dir.path().to_owned(), apis.dir.path().join("apis")),
+        (apis.dir.path().to_owned(), link),
         (spelaion.clone(), spelaion.clone()),
         (spelaion.join(""), spelaion),
     ] {
