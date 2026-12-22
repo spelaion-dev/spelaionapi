@@ -50,8 +50,12 @@ function requestProblemText(t: Say, problem: RequestProblemItem): string {
       return t("problems.noPathValue", { name: problem.name });
     case "unusedPathValue":
       return t("problems.unusedPathValue", { name: problem.name });
+    case "literalSecret":
+      return t("problems.literalSecret");
     case "noTime":
       return t("problems.noTime");
+    case "fileOutside":
+      return t("problems.fileOutside");
     case "reservedFile":
       return t("problems.reservedFile");
     case "notInCollection":

@@ -156,6 +156,9 @@ fn is_yes(enabled: &bool) -> bool {
     *enabled
 }
 
+/// A `{{name}}` somewhere in a value, for the schemas: what `has_variable` finds.
+const VARIABLE: &str = r"\{\{[A-Za-z0-9_.-]+\}\}";
+
 /// How a request says who sends it. A `token`, a `password` and an API key's `value` hold a
 /// variable: the secret itself is written only in an environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
@@ -166,16 +169,19 @@ pub enum Auth {
     Basic {
         username: String,
         /// Holds a variable, such as `{{api_password}}`.
+        #[schemars(regex(pattern = VARIABLE))]
         password: String,
     },
     Bearer {
         /// Holds a variable, such as `{{api_token}}`.
+        #[schemars(regex(pattern = VARIABLE))]
         token: String,
     },
     ApiKey {
         /// Of the header or the query parameter.
         name: String,
         /// Holds a variable, such as `{{api_key}}`.
+        #[schemars(regex(pattern = VARIABLE))]
         value: String,
         #[serde(rename = "in")]
         place: ApiKeyPlace,

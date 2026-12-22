@@ -7,10 +7,11 @@ use std::path::{Component, Path, PathBuf};
 use spelaion_files::atomic::NewFileMode;
 use spelaion_files::{FileOf, is_hidden_char};
 
+use super::guard::is_link;
 use super::model::{Body, Content, FolderDefaults, Request};
 use super::reading::{
-    RequestProblem, check_new_defaults, check_new_request, is_reserved, misplaced, parse_defaults,
-    parse_request, with_lf,
+    RequestProblem, Whose, check_new_defaults, check_new_request, is_reserved, misplaced,
+    parse_defaults, parse_request, with_lf,
 };
 use super::saving::{SaveError, save};
 use crate::problem::FileProblem;
@@ -116,7 +117,8 @@ impl Collections {
 }
 
 impl CollectionsFolder {
-    /// Of `folder`, a `.spelaion/` or the personal folder: `of` says which.
+    /// Of `folder`, a `.spelaion/` or the personal folder. `of` says which: a team's request
+    /// can name no file outside its collection.
     pub fn new(folder: &Path, of: FileOf) -> Self {
         Self {
             apis: folder.join("apis"),
@@ -126,7 +128,10 @@ impl CollectionsFolder {
 
     /// Reads every request. With no `apis` there are none.
     pub fn load(&self) -> Collections {
-        let mut reader = Reader::default();
+        let mut reader = Reader {
+            of: self.of,
+            problems: Vec::new(),
+        };
         let mut collections = Vec::new();
         for found in reader.entries(&self.apis) {
             match found.kind {
@@ -161,10 +166,11 @@ impl CollectionsFolder {
         }
         let file = folder.join(format!("{name}{EXTENSION}"));
         self.check_file(&file, name)?;
+        let whose = Whose { of: self.of, id };
         let now = with_lf_body(now.clone());
-        check_new_request(&file, &now).map_err(SaveError::Invalid)?;
+        check_new_request(&file, &now, whose).map_err(SaveError::Invalid)?;
         save(&file, was, &now, self.new_file(), |text| {
-            parse_request(&file, text)
+            parse_request(&file, text, whose)
         })
     }
 
@@ -183,7 +189,8 @@ impl CollectionsFolder {
         })
     }
 
-    /// The path of the folder `id`, which may not be there yet.
+    /// The path of the folder `id`, which may not be there yet. Never through a link: what is
+    /// there is not read either.
     fn folder_to_save_in(&self, id: &str) -> Result<PathBuf, SaveError> {
         let mut path = self.apis.clone();
         for name in id.split('/') {
@@ -193,15 +200,24 @@ impl CollectionsFolder {
                     name: name.to_owned(),
                 });
             }
+            if is_link(&path) {
+                return Err(SaveError::Link { file: path });
+            }
         }
         Ok(path)
     }
 
-    /// Whether `file`, called `name` with no extension, can be written.
+    /// Whether `file`, called `name` with no extension, can be written. A person may keep their
+    /// own files elsewhere and link them; a team's link comes from whoever pushed it.
     fn check_file(&self, file: &Path, name: &str) -> Result<(), SaveError> {
         if is_reserved(&format!("{name}{EXTENSION}")) {
             let problem = misplaced(file, RequestProblem::ReservedFile);
             return Err(SaveError::Invalid(problem));
+        }
+        if self.of == FileOf::Team && is_link(file) {
+            return Err(SaveError::Link {
+                file: file.to_path_buf(),
+            });
         }
         if file.exists() || works_everywhere(name) {
             return Ok(());
@@ -284,8 +300,8 @@ enum Kind {
     Request,
 }
 
-#[derive(Default)]
 struct Reader {
+    of: FileOf,
     problems: Vec<FileProblem>,
 }
 
@@ -306,7 +322,7 @@ impl Reader {
                 Kind::Request => {
                     let id = id.strip_suffix(EXTENSION).unwrap_or(&id).to_owned();
                     folder.requests.push(RequestEntry {
-                        content: request(&found.name, &found.path),
+                        content: self.request(&id, &found.name, &found.path),
                         id,
                         file: found.path,
                     });
@@ -318,6 +334,13 @@ impl Reader {
             .requests
             .sort_by_cached_key(|request| order(request.name(), &request.id));
         folder
+    }
+
+    fn request(&self, id: &str, name: &str, file: &Path) -> Result<Request, FileProblem> {
+        if is_reserved(name) {
+            return Err(misplaced(file, RequestProblem::ReservedFile));
+        }
+        parse_request(file, &read(file)?, Whose { of: self.of, id })
     }
 
     /// What is read of `folder`, by name.
@@ -372,13 +395,6 @@ impl Reader {
         };
         Ok(Some(Found { name, path, kind }))
     }
-}
-
-fn request(name: &str, file: &Path) -> Result<Request, FileProblem> {
-    if is_reserved(name) {
-        return Err(misplaced(file, RequestProblem::ReservedFile));
-    }
-    parse_request(file, &read(file)?)
 }
 
 fn defaults(file: PathBuf) -> Defaults {

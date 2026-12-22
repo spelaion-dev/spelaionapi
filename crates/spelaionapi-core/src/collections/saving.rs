@@ -40,6 +40,10 @@ pub enum SaveError {
     #[error("a request goes in a collection: `<collection>/<request>`")]
     NotInCollection,
 
+    /// What is behind it may be outside the team's folder.
+    #[error("{}: not saved, it is a link", file.display())]
+    Link { file: PathBuf },
+
     #[error("{}: {source}", file.display())]
     Io { file: PathBuf, source: io::Error },
 

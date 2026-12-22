@@ -4,13 +4,14 @@
 //!
 //! - `model`: what a file can say.
 //! - `reading`: a file's text, checked, with the line of what is wrong.
+//! - `guard`: what a request cannot do, whoever wrote it.
 //! - `tree`: every collection of a folder. A file that does not load is there beside the rest.
 //! - `inherit`: a request with what its folders give it, each value with the file it is from.
 //! - `saving`: only the lines that change.
 //!
-//! Nothing here sends, expands a variable, reads a secret or opens a body file. Not checked yet:
-//! a team's body file outside its collection, and a secret written in a request.
+//! Nothing here sends, expands a variable, reads a secret or opens a body file.
 
+mod guard;
 mod inherit;
 mod model;
 mod reading;
@@ -20,6 +21,7 @@ mod schemas;
 mod template;
 mod tree;
 
+pub use guard::body_file_stays_inside;
 pub use inherit::{FolderOrigin, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest};
 pub use model::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Options, Part, REQUEST_SCHEMA_VERSION,

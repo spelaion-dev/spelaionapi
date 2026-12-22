@@ -115,7 +115,8 @@
           "properties": {
             "password": {
               "description": "Holds a variable, such as `{{api_password}}`.",
-              "type": "string"
+              "type": "string",
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
             },
             "type": {
               "type": "string",
@@ -137,7 +138,8 @@
           "properties": {
             "token": {
               "description": "Holds a variable, such as `{{api_token}}`.",
-              "type": "string"
+              "type": "string",
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
             },
             "type": {
               "type": "string",
@@ -166,7 +168,8 @@
             },
             "value": {
               "description": "Holds a variable, such as `{{api_key}}`.",
-              "type": "string"
+              "type": "string",
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
             }
           },
           "additionalProperties": false,

@@ -38,6 +38,12 @@ pub(super) fn pieces(value: &str) -> Vec<Piece<'_>> {
     found
 }
 
+pub(super) fn has_variable(value: &str) -> bool {
+    pieces(value)
+        .iter()
+        .any(|piece| matches!(piece, Piece::Variable(_)))
+}
+
 /// Letters, digits, `_`, `-` and `.`.
 pub(super) fn is_variable_name(name: &str) -> bool {
     !name.is_empty()
