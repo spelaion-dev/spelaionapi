@@ -115,6 +115,11 @@
   --activity-button-h: 44px;
   --sidebar-w: 280px;
   --tab-label-max: 200px;
+  /* The tree of requests: how much deeper what is in a folder starts, and its methods. */
+  --tree-indent: 16px;
+  --tree-method-w: 44px;
+  /* The dot of a tab with changes that are not saved. */
+  --changed-dot: 8px;
   /* The command palette: how tall its list grows before it scrolls. */
   --palette-list-max-h: 360px;
   --empty-max-w: 360px;
@@ -898,6 +903,155 @@ button {
   line-height: var(--leading-sm);
 }
 
+/* ---------------------------------------------------------------- the tree of requests */
+.tree-filter {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-sm);
+  height: var(--control-md);
+  margin: var(--space-md) var(--space-md) var(--space-xs);
+  padding: 0 var(--space-md);
+  border: var(--hairline) solid var(--line-strong);
+  border-radius: var(--radius-md);
+  color: var(--muted);
+  background: var(--panel);
+}
+.tree-filter:focus-within {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--hairline));
+}
+.tree-filter-field {
+  flex: 1;
+  min-width: 0;
+  height: 100%;
+  padding: 0;
+  border: 0;
+  outline: none;
+  color: var(--fg);
+  background: transparent;
+  font: inherit;
+}
+.tree-filter-field::placeholder {
+  color: var(--faint);
+}
+.tree-count {
+  flex: none;
+  margin: 0;
+  padding: var(--space-xs) var(--space-lg);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+/* It is there to be read aloud, and takes no room while it says nothing. */
+.tree-count:empty {
+  padding: 0;
+}
+.request-tree {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.request-tree:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.request-tree[data-drop-target] {
+  background: var(--accent-soft);
+}
+.request-tree[data-dragging] {
+  cursor: grabbing;
+}
+/* The rows that are not in the page, before and after those that are. */
+.tree-gap {
+  height: var(--gap, 0);
+}
+/* A row is inset from the panel's edges, so its hover and its selection never touch them. */
+.tree-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-sm);
+  height: var(--row-h);
+  margin: 0 var(--space-xs);
+  padding-left: calc(var(--space-xs) + var(--depth, 0) * var(--tree-indent));
+  border-radius: var(--radius-md);
+  cursor: default;
+  user-select: none;
+}
+.tree-row > .icon,
+.tree-method {
+  color: var(--muted);
+}
+.tree-row:hover {
+  background: var(--hover);
+}
+.tree-row[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+/* On the soft fill, --muted text would fall under 4.5:1. */
+.tree-row[aria-selected="true"] > .tree-method {
+  color: var(--fg);
+}
+.tree-row[data-drop-target] {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.tree-method {
+  display: flex;
+  flex: none;
+  min-width: var(--tree-method-w);
+  font-family: var(--font-code);
+  font-size: var(--text-xs);
+}
+.tree-name {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.tree-broken {
+  flex: none;
+  color: var(--danger-fg);
+  font-size: var(--text-sm);
+}
+.row-action {
+  display: none;
+}
+.tree-row:hover > .row-action,
+.tree-row[aria-selected="true"] > .row-action {
+  display: inline-flex;
+}
+.sidebar-problems {
+  flex: none;
+  max-height: 30%;
+  overflow-y: auto;
+}
+.sidebar-problem,
+.dialog-error {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  margin: 0;
+  padding: var(--space-md);
+  border-radius: var(--radius-md);
+  color: var(--danger-fg);
+  background: var(--danger-soft);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  overflow-wrap: anywhere;
+}
+.sidebar-problem {
+  margin: var(--space-md);
+}
+.sidebar-problem > .icon,
+.dialog-error > .icon {
+  flex: none;
+}
+
 /* ---------------------------------------------------------------- tabs */
 .tab-strip[role="tablist"] {
   overflow-x: auto;
@@ -950,6 +1104,14 @@ button {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
+}
+/* Its file does not have everything that is written in it. */
+.tab-changed {
+  flex: none;
+  width: var(--changed-dot);
+  height: var(--changed-dot);
+  border-radius: var(--radius-round);
+  background: currentColor;
 }
 /* Where a dragged tab would land. */
 .tab[data-drop="before"] {
@@ -1146,6 +1308,27 @@ button {
 .request-address {
   flex: 1;
   min-width: 0;
+}
+/* What is wrong with the file of a request, over it. */
+.request-notice {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-lg);
+  margin: 0;
+  padding: var(--space-sm) var(--space-lg);
+  border-bottom: var(--hairline) solid var(--line);
+  color: var(--warning-fg);
+  background: var(--warning-soft);
+  overflow-wrap: anywhere;
+}
+.request-notice > .button {
+  flex: none;
+}
+.request-notice-error {
+  color: var(--danger-fg);
+  background: var(--danger-soft);
 }
 .request-refused {
   flex: none;

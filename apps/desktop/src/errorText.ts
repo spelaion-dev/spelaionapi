@@ -8,6 +8,7 @@ import type {
   NotFormattedItem,
   NotShownItem,
   RequestProblemItem,
+  SaveProblemItem_Serialize as SaveProblemItem,
   SearchProblemItem,
   SendErrorItem,
   SettingProblemItem,
@@ -145,6 +146,41 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.variable", { name: problem.name });
     case "mistyped":
       return t("draft.mistyped");
+    case "noBaseUrl":
+      return t("draft.noBaseUrl");
+    case "twoCredentials":
+      return t("draft.twoCredentials");
+    case "authNotYet":
+      return t("draft.authNotYet");
+    case "bodyNotYet":
+      return t("draft.bodyNotYet");
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+/** Why a request or a folder was not saved, moved… */
+function saveProblemText(t: Say, problem: SaveProblemItem): string {
+  switch (problem.kind) {
+    case "invalid":
+      return reasonText(t, problem.problem.reason);
+    case "doesNotLoad":
+      return fileProblemText(t, problem.problem);
+    case "changed":
+    case "noName":
+    case "notInCollection":
+    case "intoItself":
+      return t(`notSaved.${problem.kind}`);
+    case "exists":
+    case "link":
+      return t(`notSaved.${problem.kind}`, { file: problem.file });
+    case "badName":
+      return t("notSaved.badName", { name: problem.name });
+    case "system":
+    case "wouldNotReadBack":
+      return t(`notSaved.${problem.kind}`, { file: problem.file, detail: problem.detail });
     default: {
       const unknown: never = problem;
       return unknown;
@@ -242,6 +278,12 @@ export function errorText(t: Say, error: CommandError): string {
       return settingProblemText(t, error.reason);
     case "notSent":
       return draftProblemText(t, error.problem);
+    case "request":
+      return saveProblemText(t, error.problem);
+    case "folderDoesNotLoad":
+      return t("draft.folderDoesNotLoad", { detail: fileProblemText(t, error.problem) });
+    case "noFolder":
+      return t("draft.noFolder", { folder: error.id });
     case "noAnswer":
       return t("errors.noAnswer");
     case "notSearched":

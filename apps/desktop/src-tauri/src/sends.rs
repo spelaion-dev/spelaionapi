@@ -8,10 +8,11 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
-use spelaionapi_core::collections::{PathProblem, Row};
+use spelaionapi_core::collections::{PathProblem, Request, Row};
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Draft, DraftBody, DraftProblem, Limit, OutgoingProblem,
-    Phase, SendError, SendProblem, SendState, Sending, Terms, TextKind, TlsProblem, Unreached,
+    Answer, Arrival, Client, ConnectPhase, Draft, DraftBody, DraftProblem, Limit, Limits,
+    OutgoingProblem, Phase, SendError, SendProblem, SendState, Sending, Terms, TextKind,
+    TlsProblem, Unreached,
 };
 use spelaionapi_desktop_macros::command;
 use tauri::State;
@@ -19,6 +20,7 @@ use tauri::ipc::Channel;
 
 use crate::answers::{AnswerItem, TimingsItem};
 use crate::error::{CmdResult, CommandError};
+use crate::requests::{EditedBodyItem, Requests};
 
 /// The client, and the sends that a tab still has.
 #[derive(Default)]
@@ -65,7 +67,11 @@ pub struct DraftItem {
     /// The value of each `{name}` in the address's path.
     pub path: HashMap<String, String>,
     pub headers: Vec<HeaderRowItem>,
-    pub body: Option<DraftBodyItem>,
+    pub body: EditedBodyItem,
+    /// The folder it is in or will be in, whose values it takes.
+    pub folder: Option<String>,
+    /// The saved request it is, whose file has the rest: its authentication and its options.
+    pub saved: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Type)]
@@ -77,14 +83,7 @@ pub struct HeaderRowItem {
     pub enabled: bool,
 }
 
-#[derive(Clone, Deserialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct DraftBodyItem {
-    pub kind: TextKindItem,
-    pub text: String,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum TextKindItem {
     Json,
@@ -102,37 +101,37 @@ impl From<TextKindItem> for TextKind {
     }
 }
 
-impl From<DraftItem> for Draft {
-    fn from(draft: DraftItem) -> Self {
-        let DraftItem {
-            method,
-            address,
-            path,
-            headers,
-            body,
-        } = draft;
-        Self {
-            method,
-            address,
-            path: path.into_iter().collect(),
-            headers: headers
-                .into_iter()
-                .map(
-                    |HeaderRowItem {
-                         name,
-                         value,
-                         enabled,
-                     }| Row {
-                        enabled,
-                        ..Row::new(name, value)
-                    },
-                )
-                .collect(),
-            body: body.map(|DraftBodyItem { kind, text }| DraftBody {
+impl DraftItem {
+    /// With what the file of `saved` says of what a tab does not show.
+    fn with(self, saved: Option<Request>) -> Result<Draft, DraftProblemItem> {
+        let headers = self.headers.into_iter().map(|row| Row {
+            enabled: row.enabled,
+            ..Row::new(row.name, row.value)
+        });
+        let body = match self.body {
+            EditedBodyItem::None => None,
+            EditedBodyItem::Text {
+                kind,
+                text,
+                variables,
+            } => Some(DraftBody {
                 kind: kind.into(),
                 text,
+                variables,
             }),
-        }
+            EditedBodyItem::AsItWas => return Err(DraftProblemItem::BodyNotYet),
+        };
+        let (auth, options) =
+            saved.map_or_else(Default::default, |saved| (saved.auth, saved.options));
+        Ok(Draft {
+            method: self.method,
+            address: self.address,
+            path: self.path.into_iter().collect(),
+            headers: headers.collect(),
+            body,
+            auth,
+            options,
+        })
     }
 }
 
@@ -193,14 +192,31 @@ pub enum DraftProblemItem {
     NotMethod,
     NotAddress,
     CredentialsInAddress,
-    NotHeaderName { name: String },
-    NotHeaderValue { name: String },
-    HeaderOfTheBody { name: String },
+    NotHeaderName {
+        name: String,
+    },
+    NotHeaderValue {
+        name: String,
+    },
+    HeaderOfTheBody {
+        name: String,
+    },
     Braces,
-    NoPathValue { name: String },
-    DotsInPath { name: String },
-    Variable { name: String },
+    NoPathValue {
+        name: String,
+    },
+    DotsInPath {
+        name: String,
+    },
+    Variable {
+        name: String,
+    },
     Mistyped,
+    NoBaseUrl,
+    TwoCredentials,
+    AuthNotYet,
+    /// A form or a file, which this version cannot send.
+    BodyNotYet,
 }
 
 impl From<DraftProblem> for DraftProblemItem {
@@ -221,6 +237,9 @@ impl From<DraftProblem> for DraftProblemItem {
             },
             DraftProblem::Variable { name } => Self::Variable { name },
             DraftProblem::Mistyped => Self::Mistyped,
+            DraftProblem::NoBaseUrl => Self::NoBaseUrl,
+            DraftProblem::TwoCredentials => Self::TwoCredentials,
+            DraftProblem::AuthNotYet => Self::AuthNotYet,
         }
     }
 }
@@ -381,13 +400,29 @@ pub async fn send_request(
     draft: DraftItem,
     on_state: Channel<SendStateItem>,
     sends: State<'_, Sends>,
+    requests: State<'_, Requests>,
 ) -> CmdResult<u32> {
-    let outgoing = Draft::from(draft)
-        .outgoing()
-        .map_err(|problem| CommandError::NotSent {
-            problem: problem.into(),
-        })?;
-    let sending = sends.client.send(outgoing, Terms::default());
+    let not_sent = |problem| CommandError::NotSent { problem };
+    let place = draft
+        .folder
+        .clone()
+        .map(|folder| (folder, draft.saved.clone()));
+    let (outgoing, limits) = match place {
+        Some((folder, id)) => {
+            let (saved, given) = Requests::to_send(&requests, folder, id).await?;
+            draft.with(saved).map_err(not_sent)?.outgoing_in(given)
+        }
+        None => {
+            let draft = draft.with(None).map_err(not_sent)?;
+            draft.outgoing().map(|sent| (sent, Limits::default()))
+        }
+    }
+    .map_err(|problem| not_sent(problem.into()))?;
+    let terms = Terms {
+        limits,
+        ..Terms::default()
+    };
+    let sending = sends.client.send(outgoing, terms);
     let mut states = sending.states();
     let id = {
         let mut open = sends.open();

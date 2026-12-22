@@ -90,7 +90,9 @@ async fn what_a_tab_has_goes_as_it_shows_it() {
         body: Some(DraftBody {
             kind: TextKind::Xml,
             text: "<a/>".into(),
+            variables: true,
         }),
+        ..Draft::default()
     };
     let outgoing = draft.outgoing().unwrap();
     let mut sending = Client::new().send(outgoing, Terms::default());

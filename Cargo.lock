@@ -4504,12 +4504,14 @@ dependencies = [
  "serde_json",
  "specta",
  "specta-typescript",
+ "spelaion-files",
  "spelaionapi-core",
  "spelaionapi-desktop-macros",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
  "tauri-specta",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

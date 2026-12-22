@@ -39,7 +39,8 @@ if (!existsSync(app)) {
   process.exit(2);
 }
 
-const texts = { en: JSON.parse(readFileSync(join(import.meta.dirname, "../src/locales/en/shell.json"), "utf8")) };
+const textsIn = (locale) => JSON.parse(readFileSync(join(import.meta.dirname, `../src/locales/${locale}/shell.json`), "utf8"));
+const texts = { en: textsIn("en"), es: textsIn("es") };
 
 const top = mkdtempSync(join(tmpdir(), "spelaionapi-smoke-"));
 const personal = join(top, "personal");
@@ -103,6 +104,16 @@ async function echoed() {
   return answer;
 }
 
+/** The files of the person's own requests. */
+const apis = join(personal, "apis");
+const written = (file) => readFileSync(join(apis, file), "utf8");
+async function waitForFile(file, holds) {
+  for (const deadline = Date.now() + 10_000; ; await sleep(50)) {
+    if (existsSync(join(apis, file)) && written(file).includes(holds)) return written(file);
+    if (Date.now() > deadline) throw new Error(`${file} never held ${holds}`);
+  }
+}
+
 const attribute = (selector, name) => `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(name)})`;
 
 let { driver, page } = await start();
@@ -125,6 +136,206 @@ const steps = [
       await page.waitFor("the side panel hidden", `!document.querySelector('aside.sidebar')`);
       await page.clickButton("Requests", { label: true });
       await page.waitFor("the side panel shown", `document.querySelector('aside.sidebar')`);
+    },
+  ],
+  [
+    "a request is saved in a new collection, and then only what changes is written",
+    async () => {
+      const { save, dialog, rows, tabs } = texts.en;
+      await page.press("T", { ctrl: true });
+      await page.replace(".request-address", `${server.address}/echo?q=one&page=1`);
+      await page.press("S", { ctrl: true });
+      await page.waitForDialog(save.title);
+      await page.waitFor("the name it is offered", `document.activeElement?.value === 'echo'`);
+      await page.accessible("the dialog that saves a request");
+      await page.shot("17-save-light");
+      await page.fill(dialog.name, "Echo");
+      await page.fill(save.collection, "Shop");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForTabs(["Echo*"]);
+      await page.waitForTree(["Shop", "  Echo"]);
+      const first = await waitForFile("shop/echo.toml", 'name = "Echo"');
+      // Somebody writes a comment by hand: the tab, with nothing of its own, follows its file.
+      writeFileSync(join(apis, "shop/echo.toml"), `# by hand\n${first}`);
+      await page.comeBack();
+      await page.replace(`[aria-label="${rows.parameter.valueOf.replace("{{row}}", "1")}"]`, "two");
+      await page.waitFor("the tab saying that it has changes", `document.querySelector('.tab-changed')?.getAttribute('aria-label') === ${JSON.stringify(tabs.changed)}`);
+      await page.accessible("a saved request with changes");
+      await page.shot("18-changed-light");
+      await page.press("S", { ctrl: true });
+      const second = await waitForFile("shop/echo.toml", "two");
+      const lines = second.split("\n").filter((line, at) => line !== `# by hand\n${first}`.split("\n")[at]);
+      expect(lines.length === 1 && lines[0].includes("two"), `more than a line changed:\n${second}`);
+      await page.waitFor("nothing to save", `!document.querySelector('.tab-changed')`);
+    },
+  ],
+  [
+    "a file that somebody else changed is never written over without asking",
+    async () => {
+      const { overwrite, request, dialog } = texts.en;
+      const file = join(apis, "shop/echo.toml");
+      const address = (what, expected) => page.waitFor(what, `document.querySelector('.tab-panel:not([hidden]) .request-address').value === ${JSON.stringify(expected)}`);
+      const theirs = written("shop/echo.toml").replace("/echo", "/theirs");
+      await page.replace(".request-address", `${server.address}/mine`);
+      writeFileSync(file, theirs);
+      await page.press("S", { ctrl: true });
+      await page.waitForDialog(overwrite.title);
+      await page.accessible("the question before writing over a file");
+      await page.shot("19-overwrite-light");
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+      expect(written("shop/echo.toml") === theirs, "their file was written over");
+      await page.accessible("a request whose file has changed");
+      await page.shot("20-file-changed-light");
+      await page.clickButton(request.file.reload);
+      await address("what the file says", `${server.address}/theirs?q=two&page=1`);
+      await page.replace(".request-address", `${server.address}/mine`);
+      rmSync(file);
+      await page.press("S", { ctrl: true });
+      await page.waitForDialog(overwrite.titleGone);
+      await page.clickButton(overwrite.confirmGone);
+      await waitForFile("shop/echo.toml", "/mine");
+      await page.waitForNoDialog();
+    },
+  ],
+  [
+    "the tree of requests is used from the keyboard",
+    async () => {
+      const { tree, dialog, palette } = texts.en;
+      const named = (text, name) => text.replace("{{name}}", name);
+      const runCommand = async (title) => {
+        await page.press("P", { ctrl: true, shift: true });
+        await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), title);
+        await page.press("Enter");
+      };
+      await page.press("E", { ctrl: true, shift: true });
+      await page.waitFor("the focus in the filter", `document.activeElement?.matches('.tree-filter-field')`);
+      await page.press("ArrowDown");
+      await page.waitFor("the focus in the tree", `document.activeElement?.matches('.request-tree')`);
+      await page.press("End");
+      await page.press("F2");
+      await page.waitForDialog(named(tree.renameTitle, "Echo"));
+      await page.fill(dialog.name, "First one");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  First one"]);
+      await page.waitForTabs(["First one*"]);
+      await waitForFile("shop/first-one.toml", "First one");
+      expect(!existsSync(join(apis, "shop/echo.toml")), "the file with the old name is still there");
+      await page.waitFor("the focus back in the tree", `document.activeElement?.matches('.request-tree')`);
+      await page.press("F10", { shift: true });
+      await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
+      await page.accessible("the menu of a request");
+      await page.shot("21-tree-menu-light");
+      await page.press("Escape");
+      await runCommand(palette.commands.duplicate_item);
+      await page.waitForTree(["Shop", "  First one", "  First one (copy)"]);
+      await runCommand(palette.commands.new_folder);
+      await page.waitForDialog(named(tree.folderTitle, "Shop"));
+      await page.fill(dialog.name, "Orders");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "  First one", "  First one (copy)"]);
+      await page.press("End");
+      await runCommand(palette.commands.move_item);
+      await page.waitForDialog(named(tree.moveTitle, "First one (copy)"));
+      await page.select(dialog.folder, "shop/orders");
+      await page.accessible("the dialog that moves a request");
+      await page.clickButton(tree.moveConfirm);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "    First one (copy)", "  First one"]);
+      await waitForFile("shop/orders/first-one-copy.toml", "First one (copy)");
+      await page.press("Delete");
+      await page.waitForDialog(named(tree.deleteTitle, "First one (copy)"));
+      await page.waitFor("the focus in what deletes nothing", `document.activeElement?.textContent === ${JSON.stringify(dialog.cancel)}`);
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "  First one"]);
+      expect(!existsSync(join(apis, "shop/orders/first-one-copy.toml")), "what was deleted is still there");
+    },
+  ],
+  [
+    "a request is dragged to a folder, and is sent with what its folders give",
+    async () => {
+      writeFileSync(join(apis, "shop/orders/_folder.toml"), `schema_version = 1\nname = "Orders"\nbase_url = "${server.address}/base"\nheaders = [{ name = "X-Folder", value = "yes" }]\n`);
+      const at = (name) => `[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === ${JSON.stringify(name)})`;
+      await driver.evaluate(`(() => {
+        const point = (row) => { const box = row.getBoundingClientRect(); return { bubbles: true, button: 0, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }; };
+        const [from, to] = [${at("First one")}, ${at("Orders")}];
+        from.dispatchEvent(new PointerEvent('pointerdown', point(from)));
+        return new Promise((done) => setTimeout(() => {
+          window.dispatchEvent(new PointerEvent('pointermove', point(to)));
+          setTimeout(() => { window.dispatchEvent(new PointerEvent('pointerup', point(to))); done(true); }, 100);
+        }, 100));
+      })()`);
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
+      await page.waitForTabs(["First one*"]);
+      await page.replace(".request-address", "/echo?sent=yes");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { url, headers } = await echoed();
+      expect(url === "/base/echo?sent=yes" && headers.includes("X-Folder"), `the server was asked for ${url} with ${headers.join(", ")}`);
+      await page.press("S", { ctrl: true });
+      await waitForFile("shop/orders/first-one.toml", 'url = "/echo"');
+      await page.clickButton("Close First one", { label: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      // A click opens it, and the tree keeps the focus.
+      await driver.evaluate(`(() => { document.querySelector('.request-tree').focus(); ${at("First one")}.click(); })()`);
+      await page.waitForTabs(["First one*"]);
+      expect(await driver.evaluate(`document.activeElement.matches('.request-tree')`), "a click took the focus from the tree");
+      await page.press("Enter");
+      await page.waitFor("the focus in the request", `document.activeElement?.matches('.request-address')`);
+      await page.accessible("a saved request beside its tree");
+      await page.shot("22-tree-light");
+      await page.clickButton("Close First one", { label: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
+    "2,000 requests are filtered within one frame",
+    async () => {
+      for (let folder = 0; folder < 40; folder += 1) {
+        mkdirSync(join(apis, `big/folder-${folder}`), { recursive: true });
+        for (let at = 0; at < 50; at += 1) {
+          writeFileSync(join(apis, `big/folder-${folder}/request-${at}.toml`), `schema_version = 1\nname = "Request ${folder}-${at}"\nmethod = "GET"\nurl = "https://api.example.com/things/${folder}/${at}"\n`);
+        }
+      }
+      await page.comeBack();
+      await page.waitFor("the big collection", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'big')`);
+      // From the key to the rows laid out, which is what the frame waits for.
+      const times = await driver.evaluate(`(async () => {
+        const field = document.querySelector('.tree-filter-field');
+        const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+        const times = [];
+        for (const text of ['r', 're', 'req', 'request', 'request 1', 'request 19', 'things/7', 'nothing', 'request', '', 'e', 'THINGS/3/4']) {
+          await new Promise((next) => requestAnimationFrame(() => setTimeout(next)));
+          const start = performance.now();
+          set.call(field, text);
+          field.dispatchEvent(new Event('input', { bubbles: true }));
+          document.querySelector('.request-tree').getBoundingClientRect();
+          times.push(performance.now() - start);
+        }
+        return times;
+      })()`);
+      const sorted = [...times].sort((a, b) => a - b);
+      log(`filtered in ${sorted[sorted.length / 2].toFixed(1)} ms, and in ${sorted.at(-1).toFixed(1)} ms at the most`);
+      expect(sorted[sorted.length / 2] < 16, `filtering took ${times.map((time) => time.toFixed(1)).join(", ")} ms`);
+      await page.waitFor("what was found", `document.querySelector('.tree-count').textContent === '11 of 2001 requests'`);
+      await page.replaceIn(".tree-filter-field", "request");
+      await page.waitFor("every request found", `document.querySelector('.tree-count').textContent === '2000 of 2001 requests'`);
+      expect((await driver.evaluate(`document.querySelectorAll('[role=treeitem]').length`)) < 100, "rows out of sight are in the page");
+      await page.press("ArrowDown");
+      await page.press("End");
+      await page.waitFor("the last one in sight", `document.getElementById(document.querySelector('.request-tree').getAttribute('aria-activedescendant'))?.getBoundingClientRect().bottom <= document.querySelector('.request-tree').getBoundingClientRect().bottom + 1`);
+      await page.accessible("a tree with a filter");
+      await page.shot("23-filter-light");
+      await page.press("E", { ctrl: true, shift: true });
+      await page.press("Escape");
+      await page.waitFor("no filter", `document.querySelector('.tree-filter-field').value === '' && document.querySelector('.tree-count').textContent === ''`);
+      rmSync(join(apis, "big"), { recursive: true });
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
     },
   ],
   [
@@ -408,6 +619,36 @@ const steps = [
     },
   ],
   [
+    "a saved request and what is asked about it, in the dark theme",
+    async () => {
+      const { overwrite, request, dialog, save } = texts.es;
+      const tree = await page.mark("the tree", "document.querySelector('.request-tree')");
+      await driver.pressKey(tree, "End");
+      await driver.pressKey(tree, "Enter");
+      await page.waitForTabs(["Petición nueva 1", "Petición nueva 2", "First one*"]);
+      await page.replace(".request-address", "/mine");
+      const file = join(apis, "shop/orders/first-one.toml");
+      writeFileSync(file, written("shop/orders/first-one.toml").replace("/echo", "/theirs"));
+      await page.press("S", { ctrl: true });
+      await page.waitForDialog(overwrite.title);
+      await page.accessible("the question before writing over a file, in the dark theme");
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+      await page.accessible("a request whose file has changed, in the dark theme");
+      await page.shot("24-file-changed-dark-spanish");
+      await page.clickButton(request.file.reload);
+      await page.waitFor("no tab with changes", `!document.querySelector('.tab-changed')`);
+      await page.clickButton("Cerrar First one", { label: true });
+      await page.waitForTabs(["Petición nueva 1", "Petición nueva 2*"]);
+      await page.press("S", { ctrl: true });
+      await page.waitForDialog(save.title);
+      await page.accessible("the dialog that saves a request, in the dark theme");
+      await page.shot("25-save-dark-spanish");
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+    },
+  ],
+  [
     "closing a tab asks before it loses what is written",
     async () => {
       await page.clickButton("Cerrar Petición nueva 2", { label: true });
@@ -544,7 +785,7 @@ const steps = [
     "a page that fails says so, and its window can be closed",
     async () => {
       // Drawing the tabs throws from now on, whatever is drawn next.
-      await driver.evaluate(`(() => { const find = Array.prototype.find; Array.prototype.find = function (...args) { if (this[0]?.body !== undefined && this[0]?.number !== undefined) throw new Error("broken by the smoke test"); return find.apply(this, args); }; })()`);
+      await driver.evaluate(`(() => { const find = Array.prototype.find; Array.prototype.find = function (...args) { if (this[0]?.body !== undefined && this[0]?.place !== undefined) throw new Error("broken by the smoke test"); return find.apply(this, args); }; })()`);
       await page.press("B", { ctrl: true });
       await page.waitFor("the page saying it failed", `document.querySelector('.crashed')?.textContent.includes('ha dejado de funcionar')`);
       await page.accessible("the page that failed");

@@ -1,0 +1,766 @@
+//! The saved requests: the tree of the side panel, and the ones that are open in a tab. The core
+//! reads and writes their files; here each open one keeps what its file said, so that a file
+//! somebody else changed is never written over without asking.
+//!
+//! Only the person's own: a team's folder is opened once it can be trusted (API-29).
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use spelaion_files::FileOf;
+use spelaionapi_core::collections::{
+    Body, CollectionsFolder, Content, Defaults, Edited, EditedBody, Folder, Inherited, Request,
+    ResolveError, Row, SaveError, TreeItem,
+};
+use spelaionapi_core::personal_folder;
+use spelaionapi_desktop_macros::command;
+use tauri::State;
+
+use crate::answers::blocking;
+use crate::error::{CmdResult, CommandError};
+use crate::problems::FileProblemItem;
+use crate::sends::TextKindItem;
+
+/// The open requests, by their id. Held while anything is done to the files: one thing at a time.
+#[derive(Clone, Default)]
+pub struct Requests {
+    known: Arc<Mutex<Known>>,
+}
+
+#[derive(Default)]
+struct Known {
+    requests: HashMap<String, Read>,
+    last: u32,
+}
+
+/// What a request's file said when it was last read or saved.
+struct Read {
+    says: Request,
+    /// Another one each time that the file said something else. A tab saves over the one it
+    /// shows, never over one that it has not shown.
+    version: u32,
+}
+
+impl Known {
+    fn read(&mut self, id: &str, says: Request) -> u32 {
+        if let Some(read) = self.requests.get(id)
+            && read.says == says
+        {
+            return read.version;
+        }
+        self.last += 1;
+        let version = self.last;
+        self.requests.insert(id.to_owned(), Read { says, version });
+        version
+    }
+
+    /// What a tab that shows `version` was given.
+    fn shown(&self, id: &str, version: u32) -> Option<&Request> {
+        let read = self.requests.get(id)?;
+        (read.version == version).then_some(&read.says)
+    }
+}
+
+/// Does `work` on the person's requests, where waiting for the disk holds nothing else.
+async fn on_files<T: Send + 'static>(
+    requests: &State<'_, Requests>,
+    work: impl FnOnce(&CollectionsFolder, &mut Known) -> CmdResult<T> + Send + 'static,
+) -> CmdResult<T> {
+    let known = requests.known.clone();
+    blocking(move || {
+        let mut known = known.lock().unwrap_or_else(PoisonError::into_inner);
+        work(&folder()?, &mut known)
+    })
+    .await
+}
+
+fn folder() -> CmdResult<CollectionsFolder> {
+    let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
+    Ok(CollectionsFolder::new(&personal, FileOf::Person))
+}
+
+impl Requests {
+    /// The request `id` as its file said, and what its folders give, as they are now.
+    pub async fn to_send(
+        requests: &State<'_, Requests>,
+        folder: String,
+        id: Option<String>,
+    ) -> CmdResult<(Option<Request>, Inherited)> {
+        on_files(requests, move |files, known| {
+            let given = files.given_in(&folder).map_err(|error| match error {
+                ResolveError::Folder(problem) => CommandError::FolderDoesNotLoad {
+                    problem: (&problem).into(),
+                },
+                ResolveError::NoFolder { .. }
+                | ResolveError::NoRequest { .. }
+                | ResolveError::Request(_)
+                | ResolveError::NoBaseUrl { .. }
+                | ResolveError::TwoCredentials { .. } => CommandError::NoFolder { id: folder },
+            })?;
+            // One that is not known is never sent as if it had no authentication.
+            let saved = id.map(|id| match known.requests.get(&id) {
+                Some(read) => Ok(read.says.clone()),
+                None => Err(CommandError::from(SaveError::Changed { file: id.into() })),
+            });
+            Ok((saved.transpose()?, given))
+        })
+        .await
+    }
+}
+
+/// The tree, flat: an id says where each one is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TreeState {
+    pub folders: Vec<FolderItem>,
+    pub requests: Vec<RequestItem>,
+    /// What is of no request and of no folder.
+    pub problems: Vec<FileProblemItem>,
+    /// The open requests whose file no longer says what their tab was given.
+    pub changed: Vec<ChangedItem>,
+}
+
+/// A request that a tab shows: its id, and the version of it that the tab was given.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ShownItem {
+    pub id: String,
+    pub version: u32,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ChangedItem {
+    pub id: String,
+    pub now: FileNowItem,
+}
+
+/// What the file of an open request is now, when it is not what it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum FileNowItem {
+    /// It says something else.
+    Another,
+    Broken {
+        problem: FileProblemItem,
+    },
+    Gone,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct FolderItem {
+    /// `shop/orders`. With no `/`, a collection.
+    pub id: String,
+    pub name: String,
+    /// Its `_folder.toml` does not load.
+    pub problem: Option<FileProblemItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RequestItem {
+    /// `shop/orders/search`.
+    pub id: String,
+    pub name: String,
+    pub says: SaysItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SaysItem {
+    Loaded { method: String, url: String },
+    Broken { problem: FileProblemItem },
+}
+
+/// A request's row, as its file has it.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RowItem {
+    pub name: String,
+    /// `null` when it has none, not even an empty one.
+    pub value: Option<String>,
+    pub enabled: bool,
+    pub description: Option<String>,
+}
+
+/// What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct EditedItem {
+    pub method: String,
+    /// Without its query.
+    pub url: String,
+    pub query: Vec<RowItem>,
+    pub path: HashMap<String, String>,
+    pub headers: Vec<RowItem>,
+    pub body: EditedBodyItem,
+}
+
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum EditedBodyItem {
+    None,
+    Text {
+        kind: TextKindItem,
+        text: String,
+        /// `false`: a `{{` in it is no variable.
+        variables: bool,
+    },
+    /// Its file has one that a tab cannot edit yet: a form, or a file.
+    AsItWas,
+}
+
+/// A request that a tab shows, as its file says it.
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct OpenedItem {
+    pub id: String,
+    pub name: String,
+    /// What saving it asks for.
+    pub version: u32,
+    pub edited: EditedItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(tag = "kind", content = "id", rename_all = "camelCase")]
+pub enum TreeItemItem {
+    Request(String),
+    Folder(String),
+}
+
+impl From<TreeItemItem> for TreeItem {
+    fn from(item: TreeItemItem) -> Self {
+        match item {
+            TreeItemItem::Request(id) => Self::Request(id),
+            TreeItemItem::Folder(id) => Self::Folder(id),
+        }
+    }
+}
+
+/// Where a new request goes.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum WhereItem {
+    Folder { id: String },
+    NewCollection { name: String },
+}
+
+/// Why a request or a folder was not saved. Its file, if there was one, is as it was.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum SaveProblemItem {
+    /// It says something that no request can.
+    Invalid {
+        problem: FileProblemItem,
+    },
+    DoesNotLoad {
+        problem: FileProblemItem,
+    },
+    /// Somebody else changed it, or deleted it.
+    Changed {
+        file: String,
+    },
+    Exists {
+        file: String,
+    },
+    BadName {
+        name: String,
+    },
+    NoName,
+    NotInCollection,
+    IntoItself,
+    Link {
+        file: String,
+    },
+    System {
+        file: String,
+        detail: String,
+    },
+    WouldNotReadBack {
+        file: String,
+        detail: String,
+    },
+}
+
+impl From<SaveError> for CommandError {
+    fn from(error: SaveError) -> Self {
+        let shown = |file: std::path::PathBuf| file.display().to_string();
+        let problem = match error {
+            SaveError::Invalid(problem) => SaveProblemItem::Invalid {
+                problem: (&problem).into(),
+            },
+            SaveError::DoesNotLoad(problem) => SaveProblemItem::DoesNotLoad {
+                problem: (&problem).into(),
+            },
+            SaveError::Changed { file } => SaveProblemItem::Changed { file: shown(file) },
+            SaveError::Exists { file } => SaveProblemItem::Exists { file: shown(file) },
+            SaveError::BadName { name } => SaveProblemItem::BadName { name },
+            SaveError::NoName => SaveProblemItem::NoName,
+            SaveError::NotInCollection => SaveProblemItem::NotInCollection,
+            SaveError::IntoItself => SaveProblemItem::IntoItself,
+            SaveError::Link { file } => SaveProblemItem::Link { file: shown(file) },
+            SaveError::Io { file, source } => SaveProblemItem::System {
+                file: shown(file),
+                detail: source.to_string(),
+            },
+            SaveError::WouldNotReadBack { file, detail } => SaveProblemItem::WouldNotReadBack {
+                file: shown(file),
+                detail,
+            },
+        };
+        Self::Request {
+            problem: Box::new(problem),
+        }
+    }
+}
+
+fn row_item(row: &Row) -> RowItem {
+    RowItem {
+        name: row.name.clone(),
+        value: row.value.clone(),
+        enabled: row.enabled,
+        description: row.description.clone(),
+    }
+}
+
+impl From<RowItem> for Row {
+    fn from(row: RowItem) -> Self {
+        Self {
+            name: row.name,
+            value: row.value,
+            enabled: row.enabled,
+            description: row.description,
+        }
+    }
+}
+
+impl From<&Request> for EditedItem {
+    fn from(request: &Request) -> Self {
+        let text = |kind, content: &Content| match content {
+            Content::Text { text, variables } => EditedBodyItem::Text {
+                kind,
+                text: text.clone(),
+                variables: *variables,
+            },
+            Content::File { .. } => EditedBodyItem::AsItWas,
+        };
+        Self {
+            method: request.method.clone(),
+            url: request.url.clone(),
+            query: request.query.iter().map(row_item).collect(),
+            path: request.path.clone().into_iter().collect(),
+            headers: request.headers.iter().map(row_item).collect(),
+            body: match &request.body {
+                None => EditedBodyItem::None,
+                Some(Body::Json(content)) => text(TextKindItem::Json, content),
+                Some(Body::Xml(content)) => text(TextKindItem::Xml, content),
+                Some(Body::Text(content)) => text(TextKindItem::Text, content),
+                Some(Body::Form { .. } | Body::Multipart { .. } | Body::File { .. }) => {
+                    EditedBodyItem::AsItWas
+                }
+            },
+        }
+    }
+}
+
+impl From<EditedItem> for Edited {
+    fn from(edited: EditedItem) -> Self {
+        Self {
+            method: edited.method,
+            url: edited.url,
+            query: edited.query.into_iter().map(Row::from).collect(),
+            path: edited.path.into_iter().collect(),
+            headers: edited.headers.into_iter().map(Row::from).collect(),
+            body: match edited.body {
+                EditedBodyItem::None => EditedBody::Is(None),
+                EditedBodyItem::AsItWas => EditedBody::AsItWas,
+                EditedBodyItem::Text {
+                    kind,
+                    text,
+                    variables,
+                } => {
+                    let content = Content::Text { text, variables };
+                    EditedBody::Is(Some(match kind {
+                        TextKindItem::Json => Body::Json(content),
+                        TextKindItem::Xml => Body::Xml(content),
+                        TextKindItem::Text => Body::Text(content),
+                    }))
+                }
+            },
+        }
+    }
+}
+
+/// Knows from now on that the file of `id` says `request`, which is what a tab is given.
+fn opened(known: &mut Known, id: String, request: Request) -> OpenedItem {
+    let own = id.rsplit('/').next().unwrap_or(&id);
+    OpenedItem {
+        name: request.name.clone().unwrap_or_else(|| own.to_owned()),
+        edited: (&request).into(),
+        version: known.read(&id, request),
+        id,
+    }
+}
+
+fn add(folder: &Folder, tree: &mut TreeState) {
+    tree.folders.push(FolderItem {
+        id: folder.id.clone(),
+        name: folder.name().to_owned(),
+        problem: match &folder.defaults {
+            Defaults::None | Defaults::Loaded { .. } => None,
+            Defaults::Broken(problem) => Some(problem.into()),
+        },
+    });
+    for inner in &folder.folders {
+        add(inner, tree);
+    }
+    tree.requests
+        .extend(folder.requests.iter().map(|request| RequestItem {
+            id: request.id.clone(),
+            name: request.name().to_owned(),
+            says: match &request.content {
+                Ok(says) => SaysItem::Loaded {
+                    method: says.method.clone(),
+                    url: says.url.clone(),
+                },
+                Err(problem) => SaysItem::Broken {
+                    problem: problem.into(),
+                },
+            },
+        }));
+}
+
+/// Every saved request, as their files are now, and which of the ones in `shown` has changed.
+#[command]
+pub async fn list_requests(
+    shown: Vec<ShownItem>,
+    requests: State<'_, Requests>,
+) -> CmdResult<TreeState> {
+    on_files(&requests, move |files, known| {
+        let all = files.load();
+        let changed = |ShownItem { id, version }: ShownItem| {
+            let now = match all.request(&id).map(|entry| &entry.content) {
+                Some(Ok(says)) if known.shown(&id, version) == Some(says) => return None,
+                Some(Ok(_)) => FileNowItem::Another,
+                Some(Err(problem)) => FileNowItem::Broken {
+                    problem: problem.into(),
+                },
+                None => FileNowItem::Gone,
+            };
+            Some(ChangedItem { id, now })
+        };
+        let mut tree = TreeState {
+            folders: Vec::new(),
+            requests: Vec::new(),
+            problems: all.problems.iter().map(FileProblemItem::from).collect(),
+            changed: shown.into_iter().filter_map(changed).collect(),
+        };
+        for collection in &all.collections {
+            add(collection, &mut tree);
+        }
+        Ok(tree)
+    })
+    .await
+}
+
+/// What the request `id` says, for a tab to show it. `null` when it is not there any more.
+#[command]
+pub async fn open_request(
+    id: String,
+    requests: State<'_, Requests>,
+) -> CmdResult<Option<OpenedItem>> {
+    on_files(&requests, move |files, known| {
+        let request = files.read_request(&id)?;
+        Ok(request.map(|request| opened(known, id, request)))
+    })
+    .await
+}
+
+/// Saves what a tab has over the request it shows. When its file does not say what the tab was
+/// given, it is only written with `over`: the person was asked. What the tab does not show is
+/// then the file's.
+#[command]
+pub async fn save_request(
+    shown: ShownItem,
+    edited: EditedItem,
+    over: bool,
+    requests: State<'_, Requests>,
+) -> CmdResult<OpenedItem> {
+    on_files(&requests, move |files, known| {
+        save(files, known, shown, edited, over)
+    })
+    .await
+}
+
+fn save(
+    files: &CollectionsFolder,
+    known: &mut Known,
+    ShownItem { id, version }: ShownItem,
+    edited: EditedItem,
+    over: bool,
+) -> CmdResult<OpenedItem> {
+    let was = files.read_request(&id)?;
+    if !over && (was.is_none() || was.as_ref() != known.shown(&id, version)) {
+        return Err(SaveError::Changed { file: id.into() }.into());
+    }
+    // What the tab cannot show, such as its name, is in no file once this one is gone.
+    let last = || known.requests.get(&id).map(|read| &read.says);
+    let under = was.as_ref().or_else(last);
+    let now = Edited::from(edited).over(under);
+    files.save_request(&id, was.as_ref(), &now)?;
+    // As the file has it: a body with other line ends, for one.
+    let now = files.read_request(&id)?.unwrap_or(now);
+    Ok(opened(known, id, now))
+}
+
+/// Saves what a tab has as a new request called `name`.
+#[command]
+pub async fn save_new_request(
+    place: WhereItem,
+    name: String,
+    edited: EditedItem,
+    requests: State<'_, Requests>,
+) -> CmdResult<OpenedItem> {
+    on_files(&requests, move |files, known| {
+        let request = Edited::from(edited).over(None);
+        let (folder, new) = match place {
+            WhereItem::Folder { id } => (id, false),
+            WhereItem::NewCollection { name } => (files.create_folder(None, &name)?, true),
+        };
+        let id = files
+            .create_request(&folder, &name, &request)
+            .inspect_err(|_| {
+                if new {
+                    // Made for it a moment ago: there is nothing else in it.
+                    let _ = files.delete(&TreeItem::Folder(folder.clone()));
+                }
+            })?;
+        let now = files.read_request(&id)?.unwrap_or(request);
+        Ok(opened(known, id, now))
+    })
+    .await
+}
+
+/// Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below.
+#[command]
+pub async fn create_folder(
+    inside: Option<String>,
+    name: String,
+    requests: State<'_, Requests>,
+) -> CmdResult<String> {
+    on_files(&requests, move |files, _| {
+        Ok(files.create_folder(inside.as_deref(), &name)?)
+    })
+    .await
+}
+
+/// Does what gives `item` another id, and goes on knowing the open requests by theirs. One whose
+/// file said what its tab was given still does: what changed in it is ours.
+fn relocated(
+    files: &CollectionsFolder,
+    known: &mut Known,
+    item: &TreeItem,
+    act: impl FnOnce() -> Result<String, SaveError>,
+) -> CmdResult<String> {
+    let now = |id: &str| files.read_request(id).ok().flatten();
+    let before: Vec<(String, Read, bool)> = std::mem::take(&mut known.requests)
+        .into_iter()
+        .map(|(id, read)| {
+            let in_step = now(&id).as_ref() == Some(&read.says);
+            (id, read, in_step)
+        })
+        .collect();
+    let result = act();
+    let to = result.as_deref().unwrap_or(item.id());
+    for (id, mut read, in_step) in before {
+        let id = item.id_after(&id, to);
+        if in_step && let Some(says) = now(&id) {
+            read.says = says;
+        }
+        known.requests.insert(id, read);
+    }
+    Ok(result?)
+}
+
+#[command]
+pub async fn rename_item(
+    item: TreeItemItem,
+    name: String,
+    requests: State<'_, Requests>,
+) -> CmdResult<String> {
+    on_files(&requests, move |files, known| {
+        let item = item.into();
+        relocated(files, known, &item, || files.rename(&item, &name))
+    })
+    .await
+}
+
+/// With `inside` null, a folder becomes a collection.
+#[command]
+pub async fn move_item(
+    item: TreeItemItem,
+    inside: Option<String>,
+    requests: State<'_, Requests>,
+) -> CmdResult<String> {
+    on_files(&requests, move |files, known| {
+        let item = item.into();
+        relocated(files, known, &item, || {
+            files.move_to(&item, inside.as_deref())
+        })
+    })
+    .await
+}
+
+#[command]
+pub async fn duplicate_item(
+    item: TreeItemItem,
+    name: String,
+    requests: State<'_, Requests>,
+) -> CmdResult<String> {
+    on_files(&requests, move |files, _| {
+        Ok(files.duplicate(&item.into(), &name)?)
+    })
+    .await
+}
+
+/// Deletes a request, or a folder with all that is in it. The page asks first.
+#[command]
+pub async fn delete_item(item: TreeItemItem, requests: State<'_, Requests>) -> CmdResult<()> {
+    on_files(&requests, move |files, _| Ok(files.delete(&item.into())?)).await
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    struct Person {
+        dir: tempfile::TempDir,
+        files: CollectionsFolder,
+        known: Known,
+    }
+
+    impl Person {
+        fn new() -> Self {
+            let dir = tempfile::tempdir().unwrap();
+            let files = CollectionsFolder::new(dir.path(), FileOf::Person);
+            let known = Known::default();
+            Self { dir, files, known }
+        }
+
+        fn write(&self, id: &str, method: &str) {
+            let file = self.dir.path().join(format!("apis/{id}.toml"));
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            let text = format!(
+                "schema_version = 1\nname = \"Its name\"\nmethod = \"{method}\"\nurl = \"http://a\"\n"
+            );
+            std::fs::write(file, text).unwrap();
+        }
+
+        fn method(&self, id: &str) -> String {
+            self.files.read_request(id).unwrap().unwrap().method
+        }
+
+        /// What a tab is given when it opens it.
+        fn open(&mut self, id: &str) -> OpenedItem {
+            let says = self.files.read_request(id).unwrap().unwrap();
+            opened(&mut self.known, id.to_owned(), says)
+        }
+
+        /// Saves what `tab` has with another method.
+        fn save(&mut self, tab: &OpenedItem, method: &str, over: bool) -> CmdResult<OpenedItem> {
+            let edited = EditedItem {
+                method: method.to_owned(),
+                ..tab.edited.clone()
+            };
+            let shown = ShownItem {
+                id: tab.id.clone(),
+                version: tab.version,
+            };
+            save(&self.files, &mut self.known, shown, edited, over)
+        }
+    }
+
+    fn is_changed<T>(result: CmdResult<T>) -> bool {
+        matches!(result, Err(CommandError::Request { problem }) if matches!(*problem, SaveProblemItem::Changed { .. }))
+    }
+
+    #[test]
+    fn a_tab_saves_only_over_what_it_was_given() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let first = person.open("c/r");
+        assert_eq!(
+            person.open("c/r").version,
+            first.version,
+            "it says the same"
+        );
+        let saved = person.save(&first, "PUT", false).ok().unwrap();
+        assert_ne!(saved.version, first.version);
+        assert!(
+            is_changed(person.save(&first, "POST", false)),
+            "a tab left behind"
+        );
+        // Somebody else changes it, and something else reads it: the tab has not seen it.
+        person.write("c/r", "DELETE");
+        assert!(is_changed(person.save(&saved, "POST", false)));
+        person.open("c/r");
+        assert!(is_changed(person.save(&saved, "POST", false)));
+        assert_eq!(person.method("c/r"), "DELETE");
+        person.save(&saved, "POST", true).ok().unwrap();
+        assert_eq!(person.method("c/r"), "POST");
+    }
+
+    #[test]
+    fn a_file_that_is_gone_is_written_again_only_when_it_is_asked_for() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let tab = person.open("c/r");
+        std::fs::remove_file(person.dir.path().join("apis/c/r.toml")).unwrap();
+        assert!(is_changed(person.save(&tab, "PUT", false)));
+        assert!(!person.dir.path().join("apis/c/r.toml").exists());
+        let again = person.save(&tab, "PUT", true).ok().unwrap();
+        assert_eq!(
+            (person.method("c/r").as_str(), again.name.as_str()),
+            ("PUT", "Its name")
+        );
+        // One that no tab opened is of somebody else.
+        person.write("c/s", "GET");
+        let other = OpenedItem {
+            id: "c/s".into(),
+            ..tab
+        };
+        assert!(is_changed(person.save(&other, "PUT", false)));
+    }
+
+    #[test]
+    fn an_open_request_is_still_known_once_its_folder_has_another_name() {
+        let mut person = Person::new();
+        for id in ["c/r", "c/d/r", "c/d"] {
+            person.write(id, "GET");
+        }
+        let (inside, same_id) = (person.open("c/d/r"), person.open("c/d"));
+        person.write("c/r", "GET");
+        let changed = person.open("c/r");
+        person.write("c/r", "DELETE");
+        let folder = TreeItem::Folder("c/d".into());
+        let Person { files, known, .. } = &mut person;
+        let to = relocated(files, known, &folder, || files.rename(&folder, "e"));
+        assert_eq!(to.ok().as_deref(), Some("c/e"));
+        let at = |tab: OpenedItem, id: &str| OpenedItem {
+            id: id.into(),
+            ..tab
+        };
+        assert!(person.save(&at(inside, "c/e/r"), "PUT", false).is_ok());
+        assert!(
+            person.save(&same_id, "PUT", false).is_ok(),
+            "a request with the folder's id"
+        );
+        assert!(
+            is_changed(person.save(&changed, "PUT", false)),
+            "what somebody else changed still is"
+        );
+    }
+}

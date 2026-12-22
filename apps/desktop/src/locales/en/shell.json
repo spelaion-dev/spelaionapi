@@ -18,7 +18,41 @@
   "sidePanel": {
     "hide": "Hide the side panel",
     "empty": "No saved requests",
-    "emptyText": "A new request opens in a tab. This version cannot save it yet."
+    "emptyText": "The ones you save are kept here, in collections and folders.",
+    "emptyTextKeys": "{{keys}} saves the one in front. They are kept here, in collections and folders."
+  },
+  "tree": {
+    "label": "Saved requests",
+    "filter": "Filter requests",
+    "found": "{{count}} of {{total}} requests",
+    "actions": "Actions of {{name}}",
+    "requestTitle": "{{name}} · {{method}} {{url}}",
+    "broken": "Does not load",
+    "open": "Open",
+    "newRequest": "New request here",
+    "newFolder": "New folder",
+    "rename": "Rename",
+    "duplicate": "Duplicate",
+    "move": "Move to…",
+    "delete": "Delete",
+    "copyName": "{{name}} (copy)",
+    "create": "Create",
+    "collectionTitle": "New collection",
+    "folderTitle": "New folder in “{{name}}”",
+    "renameTitle": "Rename “{{name}}”",
+    "moveTitle": "Move “{{name}}”",
+    "moveConfirm": "Move",
+    "outside": "Out of every folder: a collection",
+    "deleteTitle": "Delete “{{name}}”?",
+    "deleteRequest": "Its file is deleted. This cannot be undone.",
+    "deleteFolder": "Its folder is deleted, with every request and file in it. This cannot be undone.",
+    "failed": {
+      "read": "The saved requests could not be read: {{detail}}",
+      "open": "“{{name}}” could not be opened: {{detail}}",
+      "duplicate": "“{{name}}” could not be duplicated: {{detail}}",
+      "move": "“{{name}}” could not be moved: {{detail}}",
+      "delete": "“{{name}}” could not be deleted: {{detail}}"
+    }
   },
   "welcome": {
     "title": "SpelaionAPI",
@@ -31,7 +65,8 @@
     "close": "Close {{name}}",
     "closeTab": "Close",
     "closeOthers": "Close others",
-    "actions": "Actions of {{name}}"
+    "actions": "Actions of {{name}}",
+    "changed": "With changes that are not saved"
   },
   "request": {
     "method": "Method",
@@ -49,9 +84,18 @@
       "json": "JSON",
       "xml": "XML",
       "text": "Text",
-      "none": "None"
+      "none": "None",
+      "asItWas": "The file's"
     },
-    "noBody": "The request goes with no body. What was written is kept."
+    "noBody": "The request goes with no body. What was written is kept.",
+    "bodyAsItWas": "This version cannot edit a body of this type. It stays in the file as it is.",
+    "notSaved": "It was not saved. {{detail}}",
+    "file": {
+      "another": "The file of this request has changed since this tab read it.",
+      "gone": "The file of this request is not there any more. Saving writes it again.",
+      "broken": "The file of this request does not load any more. {{detail}}",
+      "reload": "Lose this and show the file"
+    }
   },
   "rows": {
     "enabled": "Sent",
@@ -88,7 +132,24 @@
     "noPathValue": "“{{name}}” has no value: write it in Parameters.",
     "dotsInPath": "With the value of “{{name}}” the address would go to another folder: it cannot be “.” or “..”.",
     "variable": "“{{name}}” is a variable, and this version cannot give it a value. Nothing was sent.",
-    "mistyped": "There are two opening braces that do not make a variable. Nothing was sent."
+    "mistyped": "There are two opening braces that do not make a variable. Nothing was sent.",
+    "noBaseUrl": "The address starts with “/”, and no folder of this request has a “base_url” to put before it.",
+    "twoCredentials": "A header and the authentication both say who sends: leave only one.",
+    "authNotYet": "This version cannot send with the authentication that this request has. Nothing was sent.",
+    "bodyNotYet": "This version cannot send the type of body that this request has. Nothing was sent.",
+    "folderDoesNotLoad": "What a folder gives to this request is not known, so nothing was sent. {{detail}}",
+    "noFolder": "The folder “{{folder}}” of this request is not there any more. Nothing was sent."
+  },
+  "notSaved": {
+    "changed": "Its file has changed, or is not there any more.",
+    "noName": "Write a name.",
+    "notInCollection": "A request goes in a collection.",
+    "intoItself": "A folder cannot go inside itself.",
+    "exists": "There is already a file in {{file}}.",
+    "link": "{{file}} is a link to somewhere else: nothing is written there.",
+    "badName": "“{{name}}” cannot be the name of a file.",
+    "system": "{{file}}: {{detail}}",
+    "wouldNotReadBack": "{{file}} was left as it was: written, it would not have said the same ({{detail}})."
   },
   "answer": {
     "label": "Response",
@@ -195,10 +256,29 @@
     "text": "What is written in “{{name}}” will be lost.",
     "textSeveral": "What is written in {{count}} requests will be lost.",
     "confirm": "Close and lose it",
-    "cancel": "Keep open"
+    "cancel": "Keep open",
+    "save": "Save"
+  },
+  "save": {
+    "title": "Save the request",
+    "text": "Everything written in the tab goes to its file: a password or a token too.",
+    "confirm": "Save",
+    "newCollection": "A new collection",
+    "collection": "Name of the collection"
+  },
+  "overwrite": {
+    "title": "Save over what changed?",
+    "text": "The file of “{{name}}” has changed since this tab read it. What this tab shows would take its place.",
+    "confirm": "Save over it",
+    "titleGone": "Save it again?",
+    "textGone": "The file of “{{name}}” is not there any more: it was deleted, moved or renamed outside this app.",
+    "confirmGone": "Save it again"
   },
   "dialog": {
-    "close": "Close"
+    "close": "Close",
+    "cancel": "Cancel",
+    "name": "Name",
+    "folder": "Folder"
   },
   "palette": {
     "title": "Commands",
@@ -220,8 +300,17 @@
       "previous_tab": "Previous tab",
       "next_region": "Move the focus to the next part of the window",
       "previous_region": "Move the focus to the previous part of the window",
-      "full_screen": "Full screen"
-    }
+      "full_screen": "Full screen",
+      "save_request": "Save the request",
+      "filter_requests": "Filter the saved requests",
+      "new_collection": "New collection",
+      "new_folder": "New folder, in the one selected",
+      "rename_item": "Rename what is selected in Requests",
+      "duplicate_item": "Duplicate what is selected in Requests",
+      "move_item": "Move what is selected in Requests",
+      "delete_item": "Delete what is selected in Requests"
+    },
+    "unselected": "Needs something selected in Requests"
   },
   "settings": {
     "title": "Settings",

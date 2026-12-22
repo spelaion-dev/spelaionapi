@@ -42,10 +42,10 @@ const ids = (tabs) => tabs.tabs.map((tab) => tab.id);
 
 test("a new request opens in front, named with the lowest free number", () => {
   const tabs = three();
-  assert.deepEqual(tabs.tabs.map((tab) => tab.number), [1, 2, 3]);
+  assert.deepEqual(tabs.tabs.map((tab) => tab.place.number), [1, 2, 3]);
   assert.equal(tabs.active, 3);
   const again = opened(closed(tabs, [2]));
-  assert.deepEqual(again.tabs.map((tab) => tab.number), [1, 3, 2]);
+  assert.deepEqual(again.tabs.map((tab) => tab.place.number), [1, 3, 2]);
   assert.deepEqual(ids(again), [1, 3, 4], "an id is never used twice");
 });
 
@@ -93,8 +93,8 @@ test("a header is added, changed and taken out by its row", () => {
   apply(withHeader(now, 1, { value: "1" }));
   apply(withHeader(now, 2, { enabled: false }));
   assert.deepEqual(now.headers, [
-    { id: 1, name: "A", value: "1", enabled: true },
-    { id: 2, name: "A", value: "", enabled: false },
+    { id: 1, name: "A", value: "1", enabled: true, description: null },
+    { id: 2, name: "A", value: "", enabled: false, description: null },
   ]);
   apply(withoutHeader(now, 1));
   apply(withHeader(now, now.nextRow, { name: "B" }));
@@ -109,16 +109,18 @@ test("the core is asked to send what is in sight, and nothing that is no longer 
     address: "http://a/{id}/{new}?b=1",
     path: { id: "7", gone: "{{x}}" },
     headers: [{ id: 1, name: "A", value: "1", enabled: false }],
-    body: { kind: "xml", text: "<a/>" },
+    body: { kind: "xml", text: "<a/>", variables: true },
   };
   assert.deepEqual(draftItem(now), {
     method: "POST",
     address: "http://a/{id}/{new}?b=1",
     path: { id: "7", new: "" },
     headers: [{ name: "A", value: "1", enabled: false }],
-    body: { kind: "xml", text: "<a/>" },
+    body: { type: "text", kind: "xml", text: "<a/>", variables: true },
+    folder: null,
+    saved: null,
   });
-  const none = { ...now, body: { kind: "none", text: "<a/>" } };
-  assert.equal(draftItem(none).body, null);
+  const none = { ...now, body: { kind: "none", text: "<a/>", variables: true } };
+  assert.deepEqual(draftItem(none).body, { type: "none" });
   assert.ok(hasBody(now.body) && !hasBody(none.body) && !hasBody(blank.body));
 });

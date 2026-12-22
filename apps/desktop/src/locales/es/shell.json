@@ -18,7 +18,41 @@
   "sidePanel": {
     "hide": "Ocultar el panel lateral",
     "empty": "No hay peticiones guardadas",
-    "emptyText": "Una petición nueva se abre en una pestaña. Esta versión aún no puede guardarla."
+    "emptyText": "Las que guardes se quedan aquí, en colecciones y carpetas.",
+    "emptyTextKeys": "{{keys}} guarda la que está delante. Se quedan aquí, en colecciones y carpetas."
+  },
+  "tree": {
+    "label": "Peticiones guardadas",
+    "filter": "Filtrar peticiones",
+    "found": "{{count}} de {{total}} peticiones",
+    "actions": "Acciones de {{name}}",
+    "requestTitle": "{{name}} · {{method}} {{url}}",
+    "broken": "No carga",
+    "open": "Abrir",
+    "newRequest": "Petición nueva aquí",
+    "newFolder": "Carpeta nueva",
+    "rename": "Renombrar",
+    "duplicate": "Duplicar",
+    "move": "Mover a…",
+    "delete": "Eliminar",
+    "copyName": "{{name}} (copia)",
+    "create": "Crear",
+    "collectionTitle": "Colección nueva",
+    "folderTitle": "Carpeta nueva en «{{name}}»",
+    "renameTitle": "Renombrar «{{name}}»",
+    "moveTitle": "Mover «{{name}}»",
+    "moveConfirm": "Mover",
+    "outside": "Fuera de toda carpeta: una colección",
+    "deleteTitle": "¿Eliminar «{{name}}»?",
+    "deleteRequest": "Se elimina su archivo. No se puede deshacer.",
+    "deleteFolder": "Se elimina su carpeta, con todas las peticiones y los archivos que tiene. No se puede deshacer.",
+    "failed": {
+      "read": "No se pudieron leer las peticiones guardadas: {{detail}}",
+      "open": "No se pudo abrir «{{name}}»: {{detail}}",
+      "duplicate": "No se pudo duplicar «{{name}}»: {{detail}}",
+      "move": "No se pudo mover «{{name}}»: {{detail}}",
+      "delete": "No se pudo eliminar «{{name}}»: {{detail}}"
+    }
   },
   "welcome": {
     "title": "SpelaionAPI",
@@ -31,7 +65,8 @@
     "close": "Cerrar {{name}}",
     "closeTab": "Cerrar",
     "closeOthers": "Cerrar las demás",
-    "actions": "Acciones de {{name}}"
+    "actions": "Acciones de {{name}}",
+    "changed": "Con cambios sin guardar"
   },
   "request": {
     "method": "Método",
@@ -49,9 +84,18 @@
       "json": "JSON",
       "xml": "XML",
       "text": "Texto",
-      "none": "Ninguno"
+      "none": "Ninguno",
+      "asItWas": "El del archivo"
     },
-    "noBody": "La petición va sin cuerpo. Lo que había escrito se conserva."
+    "noBody": "La petición va sin cuerpo. Lo que había escrito se conserva.",
+    "bodyAsItWas": "Esta versión no puede editar un cuerpo de este tipo. Se queda en el archivo tal como está.",
+    "notSaved": "No se ha guardado. {{detail}}",
+    "file": {
+      "another": "El archivo de esta petición ha cambiado desde que esta pestaña lo leyó.",
+      "gone": "El archivo de esta petición ya no está. Al guardar se escribe de nuevo.",
+      "broken": "El archivo de esta petición ya no carga. {{detail}}",
+      "reload": "Perder esto y mostrar el archivo"
+    }
   },
   "rows": {
     "enabled": "Se envía",
@@ -88,7 +132,24 @@
     "noPathValue": "«{{name}}» no tiene valor: escríbelo en Parámetros.",
     "dotsInPath": "Con el valor de «{{name}}» la dirección iría a otra carpeta: no puede ser «.» ni «..».",
     "variable": "«{{name}}» es una variable, y esta versión no puede darle un valor. No se ha enviado nada.",
-    "mistyped": "Hay dos llaves de apertura que no forman una variable. No se ha enviado nada."
+    "mistyped": "Hay dos llaves de apertura que no forman una variable. No se ha enviado nada.",
+    "noBaseUrl": "La dirección empieza por «/», y ninguna carpeta de esta petición tiene un «base_url» que poner delante.",
+    "twoCredentials": "Una cabecera y la autenticación dicen las dos quién envía: deja solo una.",
+    "authNotYet": "Esta versión no puede enviar con la autenticación que tiene esta petición. No se ha enviado nada.",
+    "bodyNotYet": "Esta versión no puede enviar el tipo de cuerpo que tiene esta petición. No se ha enviado nada.",
+    "folderDoesNotLoad": "No se sabe qué da una carpeta a esta petición, así que no se ha enviado nada. {{detail}}",
+    "noFolder": "La carpeta «{{folder}}» de esta petición ya no está. No se ha enviado nada."
+  },
+  "notSaved": {
+    "changed": "Su archivo ha cambiado, o ya no está.",
+    "noName": "Escribe un nombre.",
+    "notInCollection": "Una petición va en una colección.",
+    "intoItself": "Una carpeta no puede ir dentro de sí misma.",
+    "exists": "Ya hay un archivo en {{file}}.",
+    "link": "{{file}} es un enlace a otro sitio: ahí no se escribe nada.",
+    "badName": "«{{name}}» no puede ser el nombre de un archivo.",
+    "system": "{{file}}: {{detail}}",
+    "wouldNotReadBack": "{{file}} se quedó como estaba: escrito, no habría dicho lo mismo ({{detail}})."
   },
   "answer": {
     "label": "Respuesta",
@@ -195,10 +256,29 @@
     "text": "Se perderá lo escrito en «{{name}}».",
     "textSeveral": "Se perderá lo escrito en {{count}} peticiones.",
     "confirm": "Cerrar y perderlo",
-    "cancel": "Mantener abierto"
+    "cancel": "Mantener abierto",
+    "save": "Guardar"
+  },
+  "save": {
+    "title": "Guardar la petición",
+    "text": "Todo lo escrito en la pestaña va a su archivo: también una contraseña o un token.",
+    "confirm": "Guardar",
+    "newCollection": "Una colección nueva",
+    "collection": "Nombre de la colección"
+  },
+  "overwrite": {
+    "title": "¿Guardar encima de lo que cambió?",
+    "text": "El archivo de «{{name}}» ha cambiado desde que esta pestaña lo leyó. Lo que muestra esta pestaña ocuparía su lugar.",
+    "confirm": "Guardar encima",
+    "titleGone": "¿Guardarla de nuevo?",
+    "textGone": "El archivo de «{{name}}» ya no está: se eliminó, se movió o se renombró fuera de esta aplicación.",
+    "confirmGone": "Guardarla de nuevo"
   },
   "dialog": {
-    "close": "Cerrar"
+    "close": "Cerrar",
+    "cancel": "Cancelar",
+    "name": "Nombre",
+    "folder": "Carpeta"
   },
   "palette": {
     "title": "Comandos",
@@ -220,8 +300,17 @@
       "previous_tab": "Pestaña anterior",
       "next_region": "Llevar el foco a la siguiente parte de la ventana",
       "previous_region": "Llevar el foco a la parte anterior de la ventana",
-      "full_screen": "Pantalla completa"
-    }
+      "full_screen": "Pantalla completa",
+      "save_request": "Guardar la petición",
+      "filter_requests": "Filtrar las peticiones guardadas",
+      "new_collection": "Colección nueva",
+      "new_folder": "Carpeta nueva, en la seleccionada",
+      "rename_item": "Renombrar lo seleccionado en Peticiones",
+      "duplicate_item": "Duplicar lo seleccionado en Peticiones",
+      "move_item": "Mover lo seleccionado en Peticiones",
+      "delete_item": "Eliminar lo seleccionado en Peticiones"
+    },
+    "unselected": "Necesita algo seleccionado en Peticiones"
   },
   "settings": {
     "title": "Ajustes",

@@ -1,8 +1,9 @@
-// The open tabs: requests being written that no file has yet. A draft lives in the page, since
-// it is what the person types; a response's body never does (AGENTS.md).
+// The open tabs: requests being written, that a file has or not yet. A draft lives in the page,
+// since it is what the person types; a response's body never does (AGENTS.md).
 
-import { type Address, pathNames, type Row } from "./address.ts";
-import type { DraftItem, TextKindItem } from "./bindings";
+import { type Address, addressOf, partsOf, pathNames, type Row } from "./address.ts";
+import type { ChangedItem_Serialize as ChangedItem, DraftItem, EditedItem_Serialize as EditedItem, OpenedItem_Serialize as OpenedItem, RowItem_Serialize as RowItem, ShownItem, TextKindItem, TreeItemItem } from "./bindings";
+import { idAfter } from "./tree.ts";
 
 /** What is written in a request's tab, as typed. */
 export type Written = Address & {
@@ -11,17 +12,33 @@ export type Written = Address & {
   readonly body: DraftBody;
 };
 
-/** A body as text; none goes when it is `"none"`, which keeps what was written, or empty. */
-export type DraftBody = { readonly kind: BodyKind; readonly text: string };
-export type BodyKind = TextKindItem | "none";
+/** A body as text; none goes when it is `"none"`, which keeps what was written, or empty. One
+ *  that is `"asItWas"` is the file's, of a type that a tab cannot edit yet. */
+export type DraftBody = {
+  readonly kind: BodyKind;
+  readonly text: string;
+  /** Its file can say that a `{{` in it is no variable. */
+  readonly variables: boolean;
+};
+export type BodyKind = TextKindItem | "none" | "asItWas";
 
 /** The kinds of body the page offers, in order. */
 export const BODY_KINDS = ["json", "xml", "text", "none"] as const satisfies readonly BodyKind[];
 
+/** Where a tab's request is. */
+export type Place =
+  /** In no file yet. `number` is the one in its name, "New request 2": the lowest free one when
+   *  it was opened. `folder` is the one it was opened in: it is sent with what that gives. */
+  | { readonly kind: "new"; readonly number: number; readonly folder: string | null }
+  /** In the file of `request`. `was` is what the tab had when the file said the same, and
+   *  `version` is the core's name for that. */
+  | { readonly kind: "saved"; readonly request: string; readonly name: string; readonly version: number; readonly was: EditedItem };
+
 export type Draft = Written & {
   readonly id: number;
-  /** The number in its name, "New request 2": the lowest free one when it was opened. */
-  readonly number: number;
+  readonly place: Place;
+  /** Counts the times that its file was read again: its editor starts again with each. */
+  readonly reading: number;
 };
 
 /** The methods the page offers. */
@@ -36,15 +53,87 @@ export type Tabs = {
 
 export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
-const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], body: { kind: "json", text: "" }, nextRow: 1 };
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], body: { kind: "json", text: "", variables: true }, nextRow: 1 };
 
-/** A new draft, in front, at the end of the strip. */
-export function opened(tabs: Tabs): Tabs {
-  const taken = new Set(tabs.tabs.map((tab) => tab.number));
+/** A new draft, in front, at the end of the strip; for the folder `folder`, or for none. */
+export function opened(tabs: Tabs, folder: string | null = null): Tabs {
+  const taken = new Set(tabs.tabs.map(({ place }) => (place.kind === "new" ? place.number : 0)));
   let number = 1;
   while (taken.has(number)) number += 1;
   const id = tabs.nextId;
-  return { tabs: [...tabs.tabs, { ...BLANK, id, number }], active: id, nextId: id + 1 };
+  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0 }], active: id, nextId: id + 1 };
+}
+
+/** The tab that shows the saved request `request`. */
+export function tabOf(tabs: Tabs, request: string): Draft | undefined {
+  return tabs.tabs.find(({ place }) => place.kind === "saved" && place.request === request);
+}
+
+function writtenIn({ method, url, query, path, headers, body }: EditedItem): Written {
+  const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
+  const { nextRow } = address;
+  const text = { text: "", variables: true };
+  return {
+    ...address,
+    method,
+    headers: headers.map(({ name, value, enabled, description }, at) => ({ id: nextRow + at, name, value: value ?? "", enabled, description })),
+    body:
+      body.type === "text" ? { kind: body.kind, text: body.text, variables: body.variables } : body.type === "asItWas" ? { kind: "asItWas", ...text } : { kind: "json", ...text },
+    nextRow: nextRow + headers.length,
+  };
+}
+
+/** With the tab of a saved request in front, as its file has it. One that is open already takes
+ *  what the file says when `over`, or when nothing in it would be lost. */
+export function shown(tabs: Tabs, { id: request, name, version, edited: says }: OpenedItem, over = false): Tabs {
+  const found = tabOf(tabs, request);
+  if (found !== undefined && !over && isChanged(found)) return { ...tabs, active: found.id };
+  const written = writtenIn(says);
+  const place: Place = { kind: "saved", request, name, version, was: editedItem(written) };
+  const id = found?.id ?? tabs.nextId;
+  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1 };
+  if (found === undefined) return { tabs: [...tabs.tabs, tab], active: id, nextId: id + 1 };
+  return { ...tabs, tabs: tabs.tabs.map((one) => (one.id === id ? tab : one)), active: id };
+}
+
+/** As `shown`, without bringing it to the front. */
+export function readAgain(tabs: Tabs, item: OpenedItem, over = false): Tabs {
+  return tabOf(tabs, item.id) === undefined ? tabs : { ...shown(tabs, item, over), active: tabs.active };
+}
+
+/** Once tab `id` was saved: `sent` is what it had then, and it may have more by now. */
+export function saved(tabs: Tabs, id: number, { id: request, name, version }: OpenedItem, sent: EditedItem): Tabs {
+  return withPlace(tabs, (tab) => (tab.id === id ? { kind: "saved", request, name, version, was: sent } : tab.place));
+}
+
+function withPlace(tabs: Tabs, place: (tab: Draft) => Place): Tabs {
+  return { ...tabs, tabs: tabs.tabs.map((tab) => ({ ...tab, place: place(tab) })) };
+}
+
+/** With the names that the saved requests have now, by their id. */
+export function named(tabs: Tabs, nameOf: (request: string) => string | undefined): Tabs {
+  const same = tabs.tabs.every(({ place }) => place.kind === "new" || (nameOf(place.request) ?? place.name) === place.name);
+  if (same) return tabs;
+  return withPlace(tabs, ({ place }) => (place.kind === "new" ? place : { ...place, name: nameOf(place.request) ?? place.name }));
+}
+
+/** Once `item` has another id, `to`. */
+export function relocated(tabs: Tabs, item: TreeItemItem, to: string): Tabs {
+  return withPlace(tabs, ({ place }) => {
+    if (place.kind === "saved") return { ...place, request: idAfter(item, "request", place.request, to) };
+    return { ...place, folder: place.folder === null ? null : idAfter(item, "folder", place.folder, to) };
+  });
+}
+
+/** What the core is asked about: the saved requests that tabs show. */
+export function shownItems(tabs: Tabs): ShownItem[] {
+  return tabs.tabs.flatMap(({ place }) => (place.kind === "saved" ? [{ id: place.request, version: place.version }] : []));
+}
+
+/** What the file of a tab's request is now, when it is not what the tab was given. */
+export function changeOf({ place }: Draft, changed: readonly ChangedItem[]): ChangedItem["now"] | null {
+  if (place.kind === "new") return null;
+  return changed.find(({ id }) => id === place.request)?.now ?? null;
 }
 
 export function activated(tabs: Tabs, id: number): Tabs {
@@ -59,7 +148,7 @@ export function edited(tabs: Tabs, id: number, write: (now: Written) => Partial<
 /** With a header changed; `id` can be `nextRow`, for a new one at the end. */
 export function withHeader(now: Written, id: number, change: Partial<Omit<Row, "id">>): Partial<Written> {
   if (now.headers.some((row) => row.id === id)) return { headers: now.headers.map((row) => (row.id === id ? { ...row, ...change } : row)) };
-  return { headers: [...now.headers, { id, name: "", value: "", enabled: true, ...change }], nextRow: id + 1 };
+  return { headers: [...now.headers, { id, name: "", value: "", enabled: true, description: null, ...change }], nextRow: id + 1 };
 }
 
 export function withoutHeader(now: Written, id: number): Partial<Written> {
@@ -73,19 +162,89 @@ export function isWritten(row: Row): boolean {
 
 /** Whether a body goes with the request. */
 export function hasBody({ kind, text }: DraftBody): boolean {
-  return kind !== "none" && text !== "";
+  return kind === "asItWas" || (kind !== "none" && text !== "");
+}
+
+/** The values of the names in the address: those of names that are not there any more stay in
+ *  the tab. */
+function pathItem({ address, path }: Written): Record<string, string> {
+  return Object.fromEntries(pathNames(address).map((name) => [name, path[name] ?? ""]));
+}
+
+function bodyItem({ kind, text, variables }: DraftBody): EditedItem["body"] {
+  switch (kind) {
+    case "none":
+    case "asItWas":
+      return { type: kind };
+    case "json":
+    case "xml":
+    case "text":
+      return { type: "text", kind, text, variables };
+    default: {
+      const unknown: never = kind;
+      return unknown;
+    }
+  }
+}
+
+/** The folder a tab's request is in, or was opened in. */
+export function folderOf(place: Place): string | null {
+  return place.kind === "new" ? place.folder : place.request.slice(0, place.request.lastIndexOf("/"));
 }
 
 /** What the core is asked to send. */
-export function draftItem({ method, address, path, headers, body: { kind, text } }: Written): DraftItem {
+export function draftItem(draft: Draft): DraftItem {
+  const { method, address, headers, body, place } = draft;
   return {
     method,
     address,
-    // The values of names that are not in the address any more stay here.
-    path: Object.fromEntries(pathNames(address).map((name) => [name, path[name] ?? ""])),
+    path: pathItem(draft),
     headers: headers.map(({ name, value, enabled }) => ({ name, value, enabled })),
-    body: kind === "none" ? null : { kind, text },
+    body: bodyItem(body),
+    folder: folderOf(place),
+    saved: place.kind === "saved" ? place.request : null,
   };
+}
+
+/** What the core is asked to save. */
+export function editedItem(written: Written): EditedItem {
+  return {
+    method: written.method,
+    ...partsOf(written),
+    path: pathItem(written),
+    headers: written.headers.filter(isWritten).map(({ name, value, enabled, description }) => ({ name, value, enabled, description })),
+    body: bodyItem(written.body),
+  };
+}
+
+function sameRows(some: readonly RowItem[], others: readonly RowItem[]): boolean {
+  const same = (a: RowItem, b: RowItem | undefined) => a.name === b?.name && a.value === b.value && a.enabled === b.enabled && a.description === b.description;
+  return some.length === others.length && some.every((row, at) => same(row, others[at]));
+}
+
+/** A body with nothing written is none. */
+function sameBody(one: EditedItem["body"], other: EditedItem["body"]): boolean {
+  const none = (body: EditedItem["body"]) => body.type === "none" || (body.type === "text" && body.text === "");
+  if (none(one) || none(other)) return none(one) && none(other);
+  if (one.type !== "text" || other.type !== "text") return one.type === other.type;
+  return one.kind === other.kind && one.variables === other.variables && one.text === other.text;
+}
+
+/** Whether a tab has something that no file has. */
+export function isChanged(tab: Draft): boolean {
+  if (tab.place.kind === "new") return tab.address !== "" || tab.body.text !== "" || [...tab.query, ...tab.headers].some(isWritten);
+  const { was } = tab.place;
+  const now = editedItem(tab);
+  const names = Object.keys(now.path);
+  return !(
+    now.method === was.method &&
+    now.url === was.url &&
+    names.length === Object.keys(was.path).length &&
+    names.every((name) => now.path[name] === was.path[name]) &&
+    sameRows(now.query, was.query) &&
+    sameRows(now.headers, was.headers) &&
+    sameBody(now.body, was.body)
+  );
 }
 
 /** Without the tabs `ids`; when the one in front goes, the next one after it takes its place,
@@ -116,8 +275,8 @@ export function cycled(tabs: Tabs, step: 1 | -1): Tabs {
   return next ? { ...tabs, active: next.id } : tabs;
 }
 
-/** The tabs among `ids` whose text closing would lose: closing them asks first. */
-export function unsaved(tabs: Tabs, ids: readonly number[]): readonly Draft[] {
-  const holds = (tab: Draft) => tab.address !== "" || tab.body.text !== "" || [...tab.query, ...tab.headers].some(isWritten);
-  return tabs.tabs.filter((tab) => ids.includes(tab.id) && holds(tab));
+/** The tabs among `ids` that hold something closing would lose: closing them asks first. What a
+ *  tab shows of a file that is `gone` is only there. */
+export function unsaved(tabs: Tabs, ids: readonly number[], changed: readonly ChangedItem[] = []): readonly Draft[] {
+  return tabs.tabs.filter((tab) => ids.includes(tab.id) && (isChanged(tab) || changeOf(tab, changed)?.kind === "gone"));
 }

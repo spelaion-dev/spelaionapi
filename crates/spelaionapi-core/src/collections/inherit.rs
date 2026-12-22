@@ -131,6 +131,19 @@ fn give<T: Clone>(given: &mut Option<Resolved<T>>, value: Option<&T>, origin: &O
     }
 }
 
+/// What a request that is in no file yet is sent with.
+pub(crate) struct Together {
+    /// What an address that starts with `/` goes after.
+    pub base_url: Option<String>,
+    /// The ones that are sent.
+    pub headers: Vec<Row>,
+    pub auth: Auth,
+    /// In seconds.
+    pub connect_timeout: Option<u32>,
+    /// In seconds.
+    pub timeout: Option<u32>,
+}
+
 impl Inherited {
     pub(super) fn by(&mut self, defaults: &Defaults) -> Result<(), ResolveError> {
         match defaults {
@@ -139,6 +152,28 @@ impl Inherited {
             Defaults::Broken(problem) => return Err(ResolveError::Folder(problem.clone())),
         }
         Ok(())
+    }
+
+    /// With what a request in a tab says.
+    pub(crate) fn with(
+        mut self,
+        headers: &[Row],
+        auth: Option<&Auth>,
+        options: &Options,
+    ) -> Together {
+        self.by_level(headers, auth, options, &Origin::Default);
+        Together {
+            base_url: self.base_url.map(|base| base.value),
+            headers: self
+                .headers
+                .into_iter()
+                .map(|header| header.value)
+                .filter(|header| header.enabled)
+                .collect(),
+            auth: self.auth.map_or(Auth::None, |auth| auth.value),
+            connect_timeout: self.connect_timeout.map(|given| given.value),
+            timeout: self.timeout.map(|given| given.value),
+        }
     }
 
     fn by_folder(&mut self, file: PathBuf, says: &FolderDefaults) {

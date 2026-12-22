@@ -1,31 +1,48 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { commands, type CommandError_Serialize as CommandError, events, type FileProblemItem_Serialize as FileProblemItem, type SettingsState_Serialize as SettingsState } from "./bindings";
+import { commands, type CommandError_Serialize as CommandError, events, type FileProblemItem_Serialize as FileProblemItem, type SettingsState_Serialize as SettingsState, type TreeItemItem } from "./bindings";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
 import { RequestTab, type TabHandle } from "./components/RequestTab";
+import type { TreeActions } from "./components/RequestTree";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, closed, cycled, type Draft, edited, moved, NO_TABS, opened, type Tabs, unsaved, type Written } from "./drafts";
+import { activated, changeOf, closed, cycled, type Draft, edited, moved, opened, unsaved, type Written } from "./drafts";
 import { errorText } from "./errorText";
 import { applyLanguage } from "./i18n";
-import { bindings, type CommandId, commandFor, isRequestCommand, keysOf, needsTab, setKeysInForce } from "./keymap";
+import { bindings, type CommandId, commandFor, isRequestCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
 import { pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
+import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
+import { folderSelected, keyOf } from "./tree";
+import { useRequests } from "./useRequests";
+import { useTabs } from "./useTabs";
+
+/** What closing was asked for: some tabs, or the window. */
+type Closing = readonly number[] | "window";
 
 /** The dialog in front, one at a time. */
 type Open =
   | { readonly kind: "palette" }
   | { readonly kind: "settings"; readonly category: SettingsCategory }
   /** Closing tabs, or the window, would lose what is written in `lost`. */
-  | { readonly kind: "discard"; readonly lost: readonly Draft[]; readonly closing: readonly number[] | "window" };
+  | { readonly kind: "discard"; readonly lost: readonly Draft[]; readonly closing: Closing }
+  /** Where a new request is saved. Then `closing` goes on, if there is something to close. */
+  | { readonly kind: "save"; readonly tab: Draft; readonly closing: Closing | null }
+  /** The file of the tab's request is not what the tab read. */
+  | { readonly kind: "overwrite"; readonly tab: Draft; readonly closing: Closing | null }
+  /** A new folder, or a collection when it is inside none. */
+  | { readonly kind: "folder"; readonly inside: string | null }
+  | { readonly kind: "rename" | "move" | "delete"; readonly item: TreeItemItem; readonly name: string };
 
 /** The settings until the file is read, or when there is no folder for it. */
 const DEFAULTS: Settings = {
@@ -44,7 +61,10 @@ export default function App({ initial }: { initial: SettingsState | null }) {
   const [settings, setSettings] = useState<Settings>(initial?.settings ?? DEFAULTS);
   const [problem, setProblem] = useState<FileProblemItem | null>(initial?.problem ?? null);
   const [panel, setPanel] = useState<SidePanel>(REQUESTS);
-  const [tabs, setTabs] = useState<Tabs>(NO_TABS);
+  const tabsState = useTabs();
+  const { tabs, change: setTabs } = tabsState;
+  const requests = useRequests(tabsState);
+  const changed = requests.tree?.changed ?? [];
   const [dialog, setDialog] = useState<Open | null>(null);
   const [failure, setFailure] = useState<CommandError | null>(null);
 
@@ -78,14 +98,22 @@ export default function App({ initial }: { initial: SettingsState | null }) {
     return () => document.removeEventListener("focusin", onFocus);
   }, []);
 
-  // A tab that comes to the front takes the focus from the one that left, unless the strip has
-  // it: there the arrows go on from tab to tab.
+  // A tab that comes to the front takes the focus from the one that left, unless the strip or
+  // the tree has it: there the arrows go on from one to the next.
   const inFront = tabs.active;
+  const focusTab = useCallback((id: number) => document.querySelector<HTMLElement>(`#tab-panel-${id} .request-address`)?.focus(), []);
   useEffect(() => {
     if (inFront === null || document.querySelector("dialog[open]") !== null) return;
-    if (document.activeElement?.closest(".tab-strip")) return;
-    document.querySelector<HTMLElement>(`#tab-panel-${inFront} .request-address`)?.focus();
-  }, [inFront]);
+    if (document.activeElement?.closest(".tab-strip, .request-tree")) return;
+    focusTab(inFront);
+  }, [inFront, focusTab]);
+  /** Whether the tab in front takes the focus once it is drawn, wherever it is. */
+  const focusNext = useRef(false);
+  useEffect(() => {
+    if (!focusNext.current || inFront === null) return;
+    focusNext.current = false;
+    focusTab(inFront);
+  });
 
   const handles = useRef(new Map<number, TabHandle>());
   const onHandle = useCallback((id: number, handle: TabHandle | null) => {
@@ -95,6 +123,8 @@ export default function App({ initial }: { initial: SettingsState | null }) {
   const handleInFront = () => (tabs.active === null ? undefined : handles.current.get(tabs.active));
   const unavailable = (id: CommandId): string | null => {
     if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
+    if (isTreeCommand(id) && selected === null) return t("palette.unselected");
+    if (id === "filter_requests" && (requests.tree?.count ?? 0) === 0) return t("palette.notNow");
     return isRequestCommand(id) && handleInFront()?.can(id) !== true ? t("palette.notNow") : null;
   };
 
@@ -102,19 +132,89 @@ export default function App({ initial }: { initial: SettingsState | null }) {
     const result = await commands.closeWindow();
     if (result.status === "error") setFailure(result.error);
   };
-  const askToClose = (ids: readonly number[] | "window") => {
-    const closing = ids === "window" ? tabs.tabs.map((tab) => tab.id) : ids;
-    const lost = unsaved(tabs, closing);
-    if (lost.length > 0) setDialog({ kind: "discard", lost, closing: ids });
-    else if (ids === "window") void closeWindow();
-    else setTabs((now) => closed(now, ids));
+  const close = (closing: Closing) => {
+    if (closing === "window") void closeWindow();
+    else setTabs((now) => closed(now, closing));
+  };
+  const askToClose = (closing: Closing) => {
+    const lost = unsaved(tabs, closing === "window" ? tabs.tabs.map((tab) => tab.id) : closing, changed);
+    if (lost.length > 0) setDialog({ kind: "discard", lost, closing });
+    else close(closing);
+  };
+  /** Saves a tab, asking what it needs to, and then closes what was to be closed. */
+  const save = async (tab: Draft, closing: Closing | null, over = false) => {
+    if (tab.place.kind === "new") {
+      setDialog({ kind: "save", tab, closing });
+      return;
+    }
+    const outcome = await requests.save(tab.id, over);
+    if (outcome === "changed") setDialog({ kind: "overwrite", tab, closing });
+    else if (outcome === "saved" && closing !== null) close(closing);
   };
 
+  // What the commands of the tree act on: what is selected there, while it is there.
+  const { selected: chosen } = requests.view;
+  const selected = chosen === null ? null : (requests.tree?.nodes.get(keyOf(chosen)) ?? null);
+  const nameOf = (item: TreeItemItem) => requests.tree?.nodes.get(keyOf(item))?.name ?? item.id;
+  const actions: TreeActions = {
+    open: (request, focus) =>
+      void requests.open(request).then((opened) => {
+        if (!opened || !focus) return;
+        focusNext.current = true;
+        setTabs((now) => ({ ...now }));
+      }),
+    newRequest: (folder) => setTabs((now) => opened(now, folder)),
+    newFolder: (inside) => setDialog({ kind: "folder", inside }),
+    rename: (item) => setDialog({ kind: "rename", item, name: nameOf(item) }),
+    duplicate: (item) => void requests.duplicate(item, nameOf(item)),
+    move: (item) => setDialog({ kind: "move", item, name: nameOf(item) }),
+    moveTo: (item, inside) => void requests.drop(item, nameOf(item), inside),
+    remove: (item) => setDialog({ kind: "delete", item, name: nameOf(item) }),
+  };
+
+  const runInTree = (id: TreeCommand, item: TreeItemItem) => {
+    switch (id) {
+      case "new_folder":
+        return actions.newFolder(folderSelected(requests.view));
+      case "rename_item":
+        return actions.rename(item);
+      case "duplicate_item":
+        return actions.duplicate(item);
+      case "move_item":
+        return actions.move(item);
+      case "delete_item":
+        return actions.remove(item);
+      default: {
+        const unknown: never = id;
+        return unknown;
+      }
+    }
+  };
   const run = (id: CommandId) => {
     if (needsTab(id) && tabs.active === null) return;
     switch (id) {
       case "new_request":
-        setTabs(opened);
+        setTabs((now) => opened(now));
+        return;
+      case "save_request": {
+        const tab = tabs.tabs.find((one) => one.id === tabs.active);
+        if (tab !== undefined) void save(tab, null);
+        return;
+      }
+      case "filter_requests":
+        // The panel is there before this ends: what is typed next goes to the filter.
+        flushSync(() => setPanel(REQUESTS));
+        document.querySelector<HTMLInputElement>(".tree-filter-field")?.select();
+        return;
+      case "new_collection":
+        actions.newFolder(null);
+        return;
+      case "new_folder":
+      case "rename_item":
+      case "duplicate_item":
+      case "move_item":
+      case "delete_item":
+        if (selected !== null) runInTree(id, { kind: selected.kind, id: selected.id });
         return;
       case "send_request":
       case "cancel_request":
@@ -191,15 +291,24 @@ export default function App({ initial }: { initial: SettingsState | null }) {
   }, []);
 
   const active = tabs.tabs.find((tab) => tab.id === tabs.active);
-  const title = active ? t("windowTitle", { name: t("tabs.untitled", { number: active.number }) }) : t("appName");
+  const title = active ? t("windowTitle", { name: tabName(t, active) }) : t("appName");
   useEffect(() => {
     void commands.setWindowTitle(title);
   }, [title]);
 
   const { editorFontSize: fontSize, editorLineNumbers: lineNumbers, editorWordWrap: wordWrap } = settings;
   const preferences = useMemo<EditorPreferences>(() => ({ fontSize, lineNumbers, wordWrap }), [fontSize, lineNumbers, wordWrap]);
-  const onWrite = useCallback((id: number, write: (now: Written) => Partial<Written>) => setTabs((now) => edited(now, id, write)), []);
+  const onWrite = useCallback((id: number, write: (now: Written) => Partial<Written>) => setTabs((now) => edited(now, id, write)), [setTabs]);
+  const reload = useRef(requests.reload);
+  reload.current = requests.reload;
+  const onReload = useCallback((request: string) => void reload.current(request), []);
 
+  /** Closes the dialog once what it asked for is done. */
+  const andClose = async (asked: Promise<string | null>) => {
+    const failure = await asked;
+    if (failure === null) setDialog(null);
+    return failure;
+  };
   const front = () => {
     if (dialog === null) return null;
     switch (dialog.kind) {
@@ -228,16 +337,112 @@ export default function App({ initial }: { initial: SettingsState | null }) {
       case "discard": {
         const { closing, lost } = dialog;
         const several = lost.length > 1;
+        const [only] = several ? [] : lost;
         return (
           <ConfirmDialog
             title={several ? t("discard.titleSeveral", { count: lost.length }) : t("discard.title")}
-            text={several ? t("discard.textSeveral", { count: lost.length }) : t("discard.text", { name: t("tabs.untitled", { number: lost[0]?.number }) })}
+            text={several ? t("discard.textSeveral", { count: lost.length }) : t("discard.text", { name: only && tabName(t, only) })}
             confirm={t("discard.confirm")}
             cancel={t("discard.cancel")}
+            other={
+              only && {
+                label: t("discard.save"),
+                onSelect: () => {
+                  setDialog(null);
+                  void save(only, closing);
+                },
+              }
+            }
             onConfirm={() => {
               setDialog(null);
-              if (closing === "window") void closeWindow();
-              else setTabs((now) => closed(now, closing));
+              close(closing);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "save": {
+        const { tab, closing } = dialog;
+        const { tree } = requests;
+        if (tree === null) return null;
+        const wanted = (tab.place.kind === "new" ? tab.place.folder : null) ?? folderSelected(requests.view);
+        const there = wanted !== null && tree.folders.some(({ id }) => id === wanted);
+        return (
+          <SaveDialog
+            tree={tree}
+            folder={there ? wanted : null}
+            name={suggestedName(tab.address)}
+            onSave={async (place, name) => {
+              const failure = await requests.saveNew(tab.id, place, name);
+              if (failure === null) {
+                setDialog(null);
+                if (closing !== null) close(closing);
+              }
+              return failure;
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "overwrite": {
+        const { tab, closing } = dialog;
+        const gone = changeOf(tab, changed)?.kind === "gone";
+        const name = tabName(t, tab);
+        return (
+          <ConfirmDialog
+            title={t(gone ? "overwrite.titleGone" : "overwrite.title")}
+            text={t(gone ? "overwrite.textGone" : "overwrite.text", { name })}
+            confirm={t(gone ? "overwrite.confirmGone" : "overwrite.confirm")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              void save(tab, closing, true);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "folder": {
+        const { inside } = dialog;
+        return (
+          <NameDialog
+            title={inside === null ? t("tree.collectionTitle") : t("tree.folderTitle", { name: nameOf({ kind: "folder", id: inside }) })}
+            initial=""
+            confirm={t("tree.create")}
+            onName={(name) => andClose(requests.createFolder(inside, name))}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "rename": {
+        const { item, name } = dialog;
+        return (
+          <NameDialog
+            title={t("tree.renameTitle", { name })}
+            initial={name}
+            confirm={t("tree.rename")}
+            onName={(next) => andClose(requests.rename(item, next))}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "move": {
+        const { item, name } = dialog;
+        const { tree } = requests;
+        if (tree === null) return null;
+        return <MoveDialog tree={tree} item={item} name={name} onMove={(inside) => andClose(requests.move(item, inside))} onCancel={() => setDialog(null)} />;
+      }
+      case "delete": {
+        const { item, name } = dialog;
+        return (
+          <ConfirmDialog
+            title={t("tree.deleteTitle", { name })}
+            text={t(item.kind === "folder" ? "tree.deleteFolder" : "tree.deleteRequest")}
+            confirm={t("tree.delete")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              void requests.remove(item, name);
             }}
             onCancel={() => setDialog(null)}
           />
@@ -261,7 +466,17 @@ export default function App({ initial }: { initial: SettingsState | null }) {
           onPress={(view) => setPanel((now) => pressed(now, view))}
           onSettings={() => run("open_settings")}
         />
-        {panel.kind === "requests" && <RequestsPanel onNew={() => run("new_request")} onHide={() => run("toggle_side_panel")} />}
+        {panel.kind === "requests" && (
+          <RequestsPanel
+            tree={requests.tree}
+            view={requests.view}
+            problem={requests.problem}
+            actions={actions}
+            onView={requests.setView}
+            onNew={() => run("new_request")}
+            onHide={() => run("toggle_side_panel")}
+          />
+        )}
         <main className="main">
           <TabStrip
             tabs={tabs}
@@ -277,7 +492,17 @@ export default function App({ initial }: { initial: SettingsState | null }) {
           <div className="workspace">
             {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
             {tabs.tabs.map((tab) => (
-              <RequestTab key={tab.id} draft={tab} active={tab.id === tabs.active} preferences={preferences} onWrite={onWrite} onHandle={onHandle} />
+              <RequestTab
+                key={tab.id}
+                draft={tab}
+                active={tab.id === tabs.active}
+                preferences={preferences}
+                change={changeOf(tab, changed)}
+                notSaved={requests.notSaved?.tab === tab.id ? requests.notSaved.reason : null}
+                onReload={onReload}
+                onWrite={onWrite}
+                onHandle={onHandle}
+              />
             ))}
           </div>
         </main>

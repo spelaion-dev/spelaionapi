@@ -45,6 +45,7 @@ base64 = "0.23"
 # Catches a panic of an async command (src/panics.rs).
 futures-util = "0.3"
 serde = { workspace = true }
+spelaion-files = { workspace = true }
 spelaionapi-core = { workspace = true }
 # `#[command]`: a Tauri command that answers even when it panics (src/panics.rs).
 spelaionapi-desktop-macros = { path = "../macros" }
@@ -62,6 +63,7 @@ thiserror = { workspace = true }
 [dev-dependencies]
 serde_json = "1"
 tauri = { version = "2", features = ["test"] }
+tempfile = { workspace = true }
 
 [lints]
 workspace = true

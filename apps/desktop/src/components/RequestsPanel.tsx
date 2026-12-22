@@ -1,30 +1,166 @@
+import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { shownKeys } from "../keymap";
+import { fileProblemText } from "../errorText";
+import { type CommandId, shownKeys } from "../keymap";
+import { keyOf, requestCount, type Row, rowsOf, type Tree, type TreeView, wordsOf } from "../tree";
 import { EmptyState } from "./EmptyState";
-import { Icon } from "./Icons";
+import { Icon, type IconName } from "./Icons";
+import { Menu, type MenuItem } from "./Menu";
+import { RequestTree, type TreeActions } from "./RequestTree";
 
-/** The side panel's Requests: the requests of the folders the person has open. None can be
- *  opened yet, so it says so and offers a new one. */
-export function RequestsPanel({ onNew, onHide }: { onNew: () => void; onHide: () => void }) {
+/** The side panel's Requests: the saved ones, in their collections and folders, with a filter. */
+export function RequestsPanel({
+  tree,
+  view,
+  problem,
+  actions,
+  onView,
+  onNew,
+  onHide,
+}: {
+  /** `null` until it is read. */
+  tree: Tree | null;
+  view: TreeView;
+  /** What could not be done, in words. */
+  problem: string | null;
+  actions: TreeActions;
+  onView: (change: (now: TreeView) => TreeView) => void;
+  onNew: () => void;
+  onHide: () => void;
+}) {
   const { t } = useTranslation("shell");
-  const add = t("palette.commands.new_request");
-  const hide = t("sidePanel.hide");
-  const addKeys = shownKeys("new_request");
-  const hideKeys = shownKeys("toggle_side_panel");
+  const list = useRef<HTMLUListElement>(null);
+  const [menu, setMenu] = useState<{ readonly row: Row | null; readonly x: number; readonly y: number } | null>(null);
+  const { filter, open, selected } = view;
+  const words = useMemo(() => wordsOf(filter), [filter]);
+  const rows = useMemo(() => (tree === null ? [] : rowsOf(tree, open, words)), [tree, open, words]);
+  const node = selected === null ? undefined : tree?.nodes.get(keyOf(selected));
+
+  const onToggle = (folder: string, toOpen: boolean) =>
+    onView((now) => {
+      const next = new Set(now.open);
+      if (toOpen) next.add(folder);
+      else next.delete(folder);
+      return { ...now, open: next };
+    });
+  const onFilterKey = (event: KeyboardEvent) => {
+    if (event.key === "Escape" && filter !== "") {
+      event.preventDefault();
+      onView((now) => ({ ...now, filter: "" }));
+    } else if (event.key === "ArrowDown") {
+      event.preventDefault();
+      list.current?.focus();
+    } else if (event.key === "Enter" && !event.nativeEvent.isComposing && !event.repeat) {
+      event.preventDefault();
+      const requests = rows.flatMap((row) => (row.node.kind === "request" ? [row.node] : []));
+      const target = requests.find(({ id }) => selected?.kind === "request" && id === selected.id) ?? requests[0];
+      if (target === undefined) return;
+      onView((now) => ({ ...now, selected: { kind: "request", id: target.id } }));
+      actions.open(target.id, true);
+    }
+  };
+
+  const menuItems = (row: Row | null): readonly MenuItem[] => {
+    const collection: MenuItem = { id: "newCollection", label: t("palette.commands.new_collection"), onSelect: () => actions.newFolder(null) };
+    if (row === null) return [collection];
+    const { kind, id, problem } = row.node;
+    const item = { kind, id };
+    // What a file that does not load says is not known, so it is not written again.
+    const broken = problem !== null;
+    const first: readonly MenuItem[] =
+      kind === "request"
+        ? [{ id: "open", label: t("tree.open"), disabled: broken, onSelect: () => actions.open(id, true) }]
+        : [
+            { id: "newRequest", label: t("tree.newRequest"), onSelect: () => actions.newRequest(id) },
+            { id: "newFolder", label: t("tree.newFolder"), onSelect: () => actions.newFolder(id) },
+          ];
+    return [
+      ...first,
+      { id: "rename", label: t("tree.rename"), separatorBefore: true, disabled: broken, onSelect: () => actions.rename(item) },
+      { id: "duplicate", label: t("tree.duplicate"), disabled: broken, onSelect: () => actions.duplicate(item) },
+      { id: "move", label: t("tree.move"), onSelect: () => actions.move(item) },
+      { id: "delete", label: t("tree.delete"), separatorBefore: true, danger: true, onSelect: () => actions.remove(item) },
+    ];
+  };
+
+  const button = (command: CommandId, icon: IconName, label: string, onClick: () => void) => {
+    const keys = shownKeys(command);
+    return (
+      <button type="button" className="icon-button" aria-label={label} title={keys === "" ? label : t("withShortcut", { label, shortcut: keys })} onClick={onClick}>
+        <Icon name={icon} />
+      </button>
+    );
+  };
+  const saveKeys = shownKeys("save_request");
+  const filterKeys = shownKeys("filter_requests");
+  const filterLabel = t("tree.filter");
+  const alerts = [problem, ...(tree?.problems ?? []).map((one) => fileProblemText(t, one))].filter((one) => one !== null);
   return (
     <aside className="sidebar" aria-labelledby="side-panel-title">
       <header className="sidebar-header">
         <h2 id="side-panel-title" className="sidebar-title">
           {t("views.requests")}
         </h2>
-        <button type="button" className="icon-button" aria-label={add} title={addKeys === "" ? add : t("withShortcut", { label: add, shortcut: addKeys })} onClick={onNew}>
-          <Icon name="add" />
-        </button>
-        <button type="button" className="icon-button" aria-label={hide} title={hideKeys === "" ? hide : t("withShortcut", { label: hide, shortcut: hideKeys })} onClick={onHide}>
-          <Icon name="hideSidePanel" />
-        </button>
+        {button("new_request", "add", t("palette.commands.new_request"), onNew)}
+        {button("new_collection", "addFolder", t("palette.commands.new_collection"), () => actions.newFolder(null))}
+        {button("toggle_side_panel", "hideSidePanel", t("sidePanel.hide"), onHide)}
       </header>
-      <EmptyState title={t("sidePanel.empty")} text={t("sidePanel.emptyText")} />
+      {tree !== null && tree.collections.length === 0 && (
+        <EmptyState title={t("sidePanel.empty")} text={saveKeys === "" ? t("sidePanel.emptyText") : t("sidePanel.emptyTextKeys", { keys: saveKeys })} />
+      )}
+      {tree !== null && tree.collections.length > 0 && (
+        <>
+          <div className="tree-filter">
+            <Icon name="search" />
+            <input
+              type="text"
+              className="tree-filter-field"
+              aria-label={filterLabel}
+              placeholder={filterKeys === "" ? filterLabel : t("withShortcut", { label: filterLabel, shortcut: filterKeys })}
+              spellCheck={false}
+              autoComplete="off"
+              value={filter}
+              onChange={(event) => {
+                const { value } = event.target;
+                onView((now) => ({ ...now, filter: value }));
+              }}
+              onKeyDown={onFilterKey}
+            />
+          </div>
+          <p className="tree-count" role="status">
+            {words.length > 0 && t("tree.found", { count: requestCount(rows), total: tree.count })}
+          </p>
+          <RequestTree
+            handle={list}
+            rows={rows}
+            selected={selected}
+            filtering={words.length > 0}
+            actions={actions}
+            onSelect={(item) => onView((now) => ({ ...now, selected: item }))}
+            onToggle={onToggle}
+            onMenu={(row, x, y) => setMenu({ row, x, y })}
+          />
+        </>
+      )}
+      {(alerts.length > 0 || node?.problem) && (
+        <div className="sidebar-problems">
+          {alerts.map((text) => (
+            <p key={text} className="sidebar-problem" role="alert">
+              <Icon name="error" />
+              <span>{text}</span>
+            </p>
+          ))}
+          {node?.problem && (
+            <p className="sidebar-problem" role="status">
+              <Icon name="error" />
+              <span>{fileProblemText(t, node.problem)}</span>
+            </p>
+          )}
+        </div>
+      )}
+      {menu && (
+        <Menu x={menu.x} y={menu.y} label={menu.row === null ? t("tree.label") : t("tree.actions", { name: menu.row.node.name })} items={menuItems(menu.row)} onClose={() => setMenu(null)} />
+      )}
     </aside>
   );
 }
