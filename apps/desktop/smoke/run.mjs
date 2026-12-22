@@ -11,7 +11,7 @@
 //   SMOKE_CDP_PORT        WebView2's debugging port, as at the build (default 9565)
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
-//   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454)
+//   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
