@@ -394,10 +394,10 @@ button {
 .app[data-sidebar-side="right"][data-side-panel="hidden"] {
   grid-template-columns: minmax(0, 1fr) var(--activity-w);
 }
-.app[data-sidebar-side="right"] > .main {
+.app[data-sidebar-side="right"] > .app-regions > .main {
   order: -1;
 }
-.app[data-sidebar-side="right"] > .activity-bar {
+.app[data-sidebar-side="right"] > .app-regions > .activity-bar {
   order: 1;
   border-right: 0;
   border-left: var(--hairline) solid var(--line);
