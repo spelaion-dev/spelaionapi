@@ -18,5 +18,6 @@ agent asks into a call to the core, and shows what it answers. The core never de
 |---|---|
 | `crates/spelaionapi-core` | The core. Today, its version. |
 | `apps/cli` | The `spelaionapi` command. Today, `--version`. |
+| `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
 
 A new crate is added by the item that needs it, with its row here.

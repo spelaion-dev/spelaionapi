@@ -38,7 +38,9 @@ cargo test --workspace
 cargo deny check
 ```
 
-CI runs them on Windows and Linux for every pull request, and on macOS too for each push to
+Tests that need a real server use the ones in [`testing/docker`](testing/docker/README.md).
+
+CI runs the four checks on Windows and Linux for every pull request, and on macOS too for each push to
 `dev` and `main`.
 
 ## Pull requests

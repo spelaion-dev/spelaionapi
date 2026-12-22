@@ -1,0 +1,104 @@
+# The servers the tests run against (see README.md).
+#
+#   host ──24401──► web      HTTP/1.1
+#   host ──24402──► web      HTTPS, HTTP/2 or HTTP/1.1
+#   host ──24403──► web      HTTPS, HTTP/1.1 only
+#   host ──24404──► web      HTTPS, only with a client certificate
+#   host ──24405──► web      accepts a connection and never says anything
+#   host ──24411──► other    another host, HTTP/1.1
+#   host ──24412──► other    another host, HTTPS
+#   host ──24421──► bastion1 ──(mid)──► bastion2 ──(inner)──► inside:80, inside:443
+#
+# Each hop only sees the next one: "bastion2" does not resolve from the host, and "inside" does
+# not resolve from bastion1. The `keys` service makes the certificates and the SSH keys into
+# ./keys (ignored by git) on the first `up`, and keeps them afterwards.
+#
+#   docker compose up -d --build --wait
+#   docker compose run --rm --build check
+name: spelaionapi-testing
+
+x-web: &web
+  build: ./server
+  mem_limit: 256m
+  depends_on: &after-keys
+    keys:
+      condition: service_completed_successfully
+  # The whole folder: a file mounted before `keys` has made it would become a directory.
+  volumes: ["./keys:/keys:ro"]
+  healthcheck:
+    test: ["CMD", "/server", "health"]
+    interval: 1s
+    retries: 60
+
+x-bastion: &bastion
+  build: ./bastion
+  mem_limit: 128m
+  depends_on: *after-keys
+  volumes: ["./keys:/keys:ro"]
+  healthcheck:
+    test: ["CMD-SHELL", "nc -z 127.0.0.1 22"]
+    interval: 1s
+    retries: 60
+
+services:
+  # Runs once on every `up`: makes what is missing in ./keys and changes nothing else.
+  keys:
+    build: ./bastion
+    network_mode: none
+    volumes: [".:/work"]
+    command: ["/bin/sh", "/work/gen-keys.sh"]
+
+  web:
+    <<: *web
+    ports:
+      - "127.0.0.1:24401:80"
+      - "127.0.0.1:24402:443"
+      - "127.0.0.1:24403:8443"
+      - "127.0.0.1:24404:9443"
+      - "127.0.0.1:24405:7"
+    networks: [public]
+
+  # The same server as another host: where a redirect must not take a credential. It counts what
+  # reaches it on its own.
+  other:
+    <<: *web
+    ports:
+      - "127.0.0.1:24411:80"
+      - "127.0.0.1:24412:443"
+    networks: [public]
+
+  # The same server again, with no published port and on a network only bastion2 is on.
+  inside:
+    <<: *web
+    networks: [inner]
+
+  bastion1:
+    <<: *bastion
+    environment: { HOSTKEY: bastion1 }
+    ports: ["127.0.0.1:24421:22"]
+    networks: [public, mid]
+
+  bastion2:
+    <<: *bastion
+    environment: { HOSTKEY: bastion2 }
+    networks: [mid, inner]
+
+  # Tries everything README.md promises, from where a client is: `docker compose run --rm check`.
+  check:
+    profiles: [check]
+    build: ./check
+    depends_on:
+      web: { condition: service_healthy }
+      other: { condition: service_healthy }
+      inside: { condition: service_healthy }
+      bastion1: { condition: service_healthy }
+      bastion2: { condition: service_healthy }
+    volumes: ["./keys:/keys:ro"]
+    networks: [public]
+
+networks:
+  public:
+  mid:
+    internal: true
+  inner:
+    internal: true

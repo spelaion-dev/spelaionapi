@@ -12,8 +12,9 @@
 # is added here and to that list, gated on `changes` like the others; the protection itself
 # never changes (`.github/branch-protection/`).
 #
-# Not here yet, because there is nothing to check: the tests against real servers (API-6), and
-# the app's frontend build and smoke test (API-9). Each arrives with its item.
+# Not here yet, because there is nothing to check: the app's frontend build and smoke test
+# (API-9), and Rust tests that use the servers of testing/docker (API-7). Each arrives with its
+# item.
 #
 # Versions: actions are pinned to a commit (the comment names the release), and Rust to a
 # version, so a run only changes when this file does. They are the ones SpelaionDB and
@@ -141,6 +142,35 @@ jobs:
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
       - run: cargo test --workspace --locked
 
+  # The servers of testing/docker do what their README says. The Rust tests that use them will
+  # run here too.
+  servers:
+    name: Test servers
+    needs: changes
+    if: needs.changes.outputs.code == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Start testing/docker
+        run: docker compose -f testing/docker/compose.yaml up -d --build --wait --wait-timeout 180
+      - name: Its ports answer on this machine
+        shell: bash
+        run: |
+          for port in 24401 24402 24403 24404 24405 24411 24412 24421; do
+            nc -z -w 5 127.0.0.1 "$port" || { echo "::error::127.0.0.1:$port does not answer"; exit 1; }
+          done
+          curl -q -sS --fail --cacert testing/docker/keys/ca.pem https://127.0.0.1:24402/echo
+      - name: Check what each server does
+        run: docker compose -f testing/docker/compose.yaml run --rm --build check
+      - name: The servers' state and logs
+        if: failure()
+        run: |
+          docker compose -f testing/docker/compose.yaml ps -a
+          docker compose -f testing/docker/compose.yaml logs --no-color
+
   deny:
     name: Licenses, advisories, bans and sources
     needs: changes
@@ -163,7 +193,7 @@ jobs:
   ci-passed:
     name: CI passed
     if: always()
-    needs: [changes, fmt, rust, deny]
+    needs: [changes, fmt, rust, servers, deny]
     runs-on: ubuntu-latest
     timeout-minutes: 5
     steps:
