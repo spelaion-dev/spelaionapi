@@ -1,7 +1,9 @@
 //! Opening a connection, one part after another: the name's addresses, TCP, TLS (ADR-003).
 
+use std::future::poll_fn;
 use std::io;
 use std::net::{IpAddr, SocketAddr};
+use std::pin::pin;
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -9,7 +11,8 @@ use hyper::client::conn::{http1, http2};
 use hyper_util::rt::{TokioExecutor, TokioIo};
 use tokio::io::{AsyncRead, AsyncWrite};
 use tokio::net::TcpStream;
-use tokio::task::JoinSet;
+use tokio::runtime::{Handle, RuntimeFlavor};
+use tokio::task::{JoinSet, block_in_place};
 use url::Host;
 
 use super::error::{SendError, SendProblem, Unreached, chain};
@@ -73,7 +76,7 @@ pub(super) async fn open(
         return http1(stream, Refusal::default(), Phase::Tcp).await;
     }
     lifecycle.connecting(ConnectPhase::Tls);
-    let stream = secure(&configs, &tls, &server.name(), stream)
+    let stream = aside(secure(&configs, &tls, &server.name(), stream))
         .await
         .map_err(|problem| SendError::new(Phase::Tls, problem))?;
     let refusal = stream.refusal.clone();
@@ -89,6 +92,19 @@ pub(super) async fn open(
         sender: Sender::Http2(sender),
         refusal,
     })
+}
+
+/// Does `work`, which can block its thread, without holding up anything else. That thread may be
+/// the one that was about to look after every timer and socket: with it blocked, no limit passes
+/// and no cancel is heard. So it hands that over first.
+async fn aside<T>(work: impl Future<Output = T>) -> T {
+    let mut work = pin!(work);
+    poll_fn(|context| match Handle::current().runtime_flavor() {
+        RuntimeFlavor::MultiThread => block_in_place(|| work.as_mut().poll(context)),
+        // With a single thread there is no other to hand it to: only tests are like that.
+        _ => work.as_mut().poll(context),
+    })
+    .await
 }
 
 async fn http1<S>(stream: S, refusal: Refusal, phase: Phase) -> Result<Connection, SendError>

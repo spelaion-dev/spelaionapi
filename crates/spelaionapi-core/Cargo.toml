@@ -37,7 +37,7 @@ hyper = { workspace = true, features = ["server"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 serde_json = { workspace = true }
 time = "0.3"
-tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
+tokio = { workspace = true, features = ["io-util"] }
 
 [lints]
 workspace = true
