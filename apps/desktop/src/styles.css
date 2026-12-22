@@ -31,7 +31,9 @@
   --code-string: #a4251e;
   --code-literal: #14612a;
   /* Status, each with a soft background and the text that reads on it. */
+  --success-fg: #14612a;
   --warning-soft: #fff6e0;
+  --warning-fg: #7a5600;
   --danger: #c4372f;
   --danger-text: #ffffff;
   --danger-soft: #fdecea;
@@ -121,6 +123,8 @@
   --body-search-w: 280px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
+  /* The names of an answer's timings. */
+  --facts-name-w: 200px;
   /* The welcome screen's column. */
   --welcome-w: 520px;
   /* Dialogs (docs/ui-guidelines.md: 400, 560 or 760px wide), and menus. */
@@ -171,7 +175,9 @@
   --code-name: #94b8ff;
   --code-string: #e6a19b;
   --code-literal: #83c995;
+  --success-fg: #6bd47b;
   --warning-soft: #3a3120;
+  --warning-fg: #f3d58c;
   --danger: #ff6b61;
   --danger-text: #30100e;
   --danger-soft: #3f2020;
@@ -996,15 +1002,115 @@ button {
   border-radius: var(--radius-panel);
   background: var(--panel);
 }
-.request-heading {
+/* The parts of a request (`Segmented`), and the one chosen under them. */
+.request-bar {
+  display: flex;
   flex: none;
-  margin: 0;
-  padding: var(--space-md) var(--space-lg);
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  height: var(--bar-h);
+  padding: 0 var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
+}
+.request-bar > .segment-control {
+  align-self: center;
+}
+.request-kind {
+  width: auto;
+}
+.request-section {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.request-editor {
+  display: flex;
+  flex: 1;
+  min-height: 0;
+}
+/* A table of names and values (`RowsTable`, and an answer's headers): lines, no boxes. A field
+   fills its cell and shows its frame only with the focus. */
+.rows {
+  width: 100%;
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.rows th,
+.rows td {
+  height: var(--row-h);
+  padding: 0;
+  border-bottom: var(--hairline) solid var(--line);
+  font-weight: 400;
+  text-align: start;
+}
+.rows thead th {
+  padding-inline: var(--space-md);
   color: var(--muted);
+  font-size: var(--text-sm);
+}
+.rows .rows-name {
+  width: 35%;
+}
+/* What comes first is in line with the bars above. */
+.rows :is(th, td):first-child:not(.rows-tool) {
+  padding-inline-start: var(--space-lg);
+}
+.rows .rows-tool {
+  width: var(--bar-h);
+  padding: 0;
+  text-align: center;
+}
+.rows-tool > * {
+  margin: auto;
+  vertical-align: middle;
+}
+.rows input[type="checkbox"] {
+  accent-color: var(--accent);
+}
+.rows input[type="checkbox"]:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: var(--hairline);
+}
+.rows-caption {
+  padding: var(--space-md) var(--space-lg) var(--space-xs);
   font-size: var(--text-sm);
   font-weight: 600;
   line-height: var(--leading-sm);
+  text-align: start;
+}
+.rows-field {
+  display: block;
+  width: 100%;
+  height: var(--row-h);
+  padding: 0 var(--space-md);
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font-family: var(--font-code);
+  font-size: var(--text-md);
+}
+.rows-field:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.rows tr[data-enabled="false"] {
+  color: var(--muted);
+}
+.rows .rows-fixed {
+  padding: var(--space-xs) var(--space-md);
+  font-family: var(--font-code);
+  overflow-wrap: anywhere;
+  vertical-align: top;
+}
+/* A text only for who hears the page. */
+.visually-hidden {
+  position: absolute;
+  width: var(--hairline);
+  height: var(--hairline);
+  overflow: hidden;
+  clip-path: inset(50%);
+  white-space: nowrap;
 }
 /* The code editor (`CodeEditor`): CodeMirror draws inside it, with these tokens. */
 .code-editor {
@@ -1070,12 +1176,23 @@ button {
   text-overflow: ellipsis;
   white-space: nowrap;
 }
+/* What the number says already, at a glance. */
+.answer-status[data-tone="good"] {
+  color: var(--success-fg);
+}
+.answer-status[data-tone="warning"] {
+  color: var(--warning-fg);
+}
+.answer-status[data-tone="bad"] {
+  color: var(--danger-fg);
+}
 .answer-detail {
   flex: none;
   color: var(--muted);
   font-variant-numeric: tabular-nums;
 }
-.answer-cancel {
+.answer-bar > .answer-end {
+  align-self: center;
   margin-left: auto;
 }
 .answer-problem {
@@ -1093,25 +1210,69 @@ button {
 .answer-problem .answer-cause {
   color: var(--muted);
 }
+/* Something about the answer that is not a problem of it. */
+.answer-note {
+  flex: none;
+  margin: 0;
+  padding: var(--space-md) var(--space-lg);
+  color: var(--muted);
+  overflow-wrap: anywhere;
+}
+.answer-page {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+.answer-page:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+/* Names and what they are, one a line. */
+.facts {
+  display: grid;
+  grid-template-columns: var(--facts-name-w) 1fr;
+  gap: var(--space-xs) var(--space-lg);
+  margin: 0;
+  padding: var(--space-lg);
+}
+.facts > div {
+  display: contents;
+}
+.facts dt {
+  color: var(--muted);
+}
+.facts dd {
+  margin: 0;
+  font-variant-numeric: tabular-nums;
+}
 .answer-empty {
   margin: 0;
   padding: var(--space-lg);
   color: var(--muted);
 }
-/* An answer's body (`BodyView`): its search, and the rows `BodyViewer` draws. */
+/* An answer's body (`BodyView`): how it is shown, its search, and the rows `BodyViewer` draws. */
 .body-panel {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
 }
-.body-search {
+.body-bar {
   display: flex;
   flex: none;
   align-items: center;
-  gap: var(--space-xs);
+  gap: var(--space-lg);
   padding: var(--space-xs) var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
+}
+.body-bar > .segment-control {
+  align-self: center;
+}
+.body-search {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
 }
 .body-search-field {
   width: var(--body-search-w);
@@ -1167,6 +1328,21 @@ button {
   color: var(--fg);
   background: var(--warning-soft);
   outline: var(--hairline) solid var(--accent);
+}
+/* An answer's picture, whole. */
+.body-picture {
+  display: grid;
+  flex: 1;
+  place-items: center;
+  min-height: 0;
+  padding: var(--space-lg);
+  background: var(--bg);
+}
+.body-picture > img {
+  max-width: 100%;
+  max-height: 100%;
+  min-height: 0;
+  object-fit: contain;
 }
 /* The window refused something: said over the workspace. */
 .notice {

@@ -134,6 +134,18 @@ export class Page {
     return this.mark(`${selector} in front`, `document.querySelector(${js(`.tab-panel:not([hidden]) ${selector}`)})`);
   }
 
+  /** Chooses `value` in the group `label` of the request in front. */
+  async choose(label, value) {
+    const option = await this.inFront(`[role=radiogroup][aria-label=${js(label)}] [data-value=${js(value)}]`);
+    await this.driver.evaluate(`document.querySelector(${js(option)}).click()`);
+    this.log(`chose "${value}" in "${label}"`);
+  }
+
+  /** The rows of the answer in front, as they are shown, once there are any. */
+  shownBody() {
+    return this.waitFor("the answer's rows", `[...document.querySelectorAll('.tab-panel:not([hidden]) .body-text')].map((row) => row.textContent).join('\\n')`);
+  }
+
   /** Replaces what a field of the request in front says, by its class. It is emptied first:
    *  WebDriver types after what is there, selected or not. */
   async replace(selector, text) {
@@ -159,6 +171,15 @@ export class Page {
   /** Searches the answer in front: forwards, or backwards with Shift. */
   async searchFor(text, modifiers) {
     await this.driver.pressKey(await this.replace(".body-search-field", text), "Enter", modifiers);
+  }
+
+  /** Sends the request in front with Ctrl+Enter, wherever the focus is, and holds the keys down:
+   *  a page is told again and again of a key that is held. */
+  async sendByCommand() {
+    await this.press("Enter", { ctrl: true });
+    await this.driver.evaluate(
+      `(() => { for (let n = 0; n < 5; n++) document.body.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', ctrlKey: true, repeat: true, bubbles: true, cancelable: true })); })()`,
+    );
   }
 
   /** The answer in front says `status` of itself. */

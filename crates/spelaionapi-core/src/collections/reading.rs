@@ -14,7 +14,8 @@ use super::model::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Options, Part, REQUEST_SCHEMA_VERSION,
     Request, Row,
 };
-use super::template::{Piece, is_variable_name, pieces};
+use super::path::{PathPiece, path_pieces};
+use super::template::{Piece, pieces};
 use crate::problem::{FileProblem, ProblemReason, check_version};
 
 /// Names SpelaionSSH's `check` refuses anywhere in `.spelaion/`, in any case (ADR-002).
@@ -581,7 +582,7 @@ fn check_no_query(at: &Place, url: &str) -> Checked<()> {
 
 /// The scheme and the authority of a whole address, and what comes after them. `None` for the
 /// first when a variable starts it.
-fn split_address(url: &str) -> Option<(&str, &str)> {
+pub(super) fn split_address(url: &str) -> Option<(&str, &str)> {
     let lower = url.to_ascii_lowercase();
     let scheme = ["http://", "https://"]
         .into_iter()
@@ -643,15 +644,13 @@ fn path_names<'a>(at: &Place, url: &'a str) -> Checked<BTreeSet<&'a str>> {
     }
     let mut names = BTreeSet::new();
     for text in texts(path)? {
-        let mut rest = text;
-        while let Some(at) = rest.find(['{', '}']) {
-            let (name, left) = rest[at..]
-                .strip_prefix('{')
-                .and_then(|after| after.split_once('}'))
-                .filter(|(name, _)| is_variable_name(name))
-                .ok_or_else(braces)?;
-            names.insert(name);
-            rest = left;
+        for piece in path_pieces(text).ok_or_else(braces)? {
+            match piece {
+                PathPiece::Text(_) => {}
+                PathPiece::Name(name) => {
+                    names.insert(name);
+                }
+            }
         }
     }
     Ok(names)

@@ -7,9 +7,10 @@ use std::time::{Duration, Instant};
 use hyper::Response;
 use servers::*;
 use spelaionapi_core::body::{Look, NotFormatted};
+use spelaionapi_core::collections::Row;
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Failure, HttpVersion, Limit, Outgoing, Phase,
-    SendProblem, SendState, Terms, TlsProblem, Unreached,
+    Answer, Arrival, Client, ConnectPhase, Draft, DraftBody, Failure, HttpVersion, Limit, Outgoing,
+    Phase, SendProblem, SendState, Terms, TextKind, TlsProblem, Unreached,
 };
 use std::sync::Arc;
 
@@ -62,6 +63,44 @@ async fn a_request_goes_as_it_was_written() {
     );
     assert_eq!((answer.head.status, &*answer.head.reason), (200, "OK"));
     assert_eq!(answer.head.version, HttpVersion::Http1_1);
+}
+
+#[tokio::test]
+async fn what_a_tab_has_goes_as_it_shows_it() {
+    let server = server(|mut talk| async move {
+        let head = talk.head().await.unwrap();
+        talk.answer(&head.join("\n")).await;
+    })
+    .await;
+    let draft = Draft {
+        method: "PUT".into(),
+        address: format!(
+            "http://127.0.0.1:{}/users/{{id}}?tag=a b&tag=c%26d&{{x}}#top",
+            server.port
+        ),
+        path: [("id".to_owned(), "../ñ".to_owned())].into(),
+        headers: vec![
+            Row::new("X-On", "1"),
+            Row {
+                enabled: false,
+                ..Row::new("X-Off", "2")
+            },
+            Row::new("X-On", "3"),
+        ],
+        body: Some(DraftBody {
+            kind: TextKind::Xml,
+            text: "<a/>".into(),
+        }),
+    };
+    let outgoing = draft.outgoing().unwrap();
+    let mut sending = Client::new().send(outgoing, Terms::default());
+    let answer = text(&done(end(&mut sending).await));
+    assert!(
+        answer.starts_with("PUT /users/..%2F%C3%B1?tag=a%20b&tag=c%26d&{x} HTTP/1.1\n"),
+        "{answer}"
+    );
+    assert!(answer.contains("\nContent-Type: application/xml\nX-On: 1\nX-On: 3\n"));
+    assert!(!answer.contains("X-Off"), "{answer}");
 }
 
 #[tokio::test]

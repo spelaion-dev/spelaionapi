@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { flatten, LOCALES } from "./check-i18n.mjs";
-import { bindings, COMMANDS, commandFor, conflictOf, filtered, isShortcut, keysOf, keysText, needsTab, ownKeys, RESERVED } from "../src/keymap.ts";
+import { bindings, COMMANDS, commandFor, conflictOf, filtered, isRequestCommand, isShortcut, keysOf, keysText, needsTab, ownKeys, RESERVED } from "../src/keymap.ts";
 
 const press = (key, mods = {}) => ({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, key, ...mods });
 
@@ -49,7 +49,8 @@ test("two commands never share keys, and the editor's keys are taken", () => {
 });
 
 test("only the commands on a tab need one", () => {
-  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["close_tab", "next_tab", "previous_tab"]);
+  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["send_request", "cancel_request", "save_response", "close_tab", "next_tab", "previous_tab"]);
+  for (const command of COMMANDS) assert.ok(needsTab(command.id) || !isRequestCommand(command.id), command.id);
 });
 
 test("every command has a title in English and Spanish, and the palette finds it by words", () => {

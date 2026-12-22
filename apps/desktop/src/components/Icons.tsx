@@ -9,6 +9,7 @@ import {
   ChevronUp,
   CircleAlert,
   Copy,
+  Download,
   FileJson,
   type LucideIcon,
   Minus,
@@ -29,8 +30,10 @@ const ICONS = {
   hideSidePanel: PanelLeftClose,
   next: ChevronDown,
   previous: ChevronUp,
+  remove: X,
   request: FileJson,
   requests: Send,
+  save: Download,
   search: Search,
   settings: Settings,
   // The window's own buttons, in the title bar.

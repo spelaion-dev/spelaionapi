@@ -1,19 +1,145 @@
-import { type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type AnswerItem, commands, type CommandError_Serialize as CommandError, type FoundItem, type SearchStartItem } from "../bindings";
+import { type AnswerItem, type BodyViewItem, commands, type CommandError_Serialize as CommandError, type FoundItem, type FormattedItem, type SearchStartItem } from "../bindings";
 import { BodyViewer } from "../bodyViewer";
 import { errorText } from "../errorText";
 import { Icon } from "./Icons";
+import { Segmented } from "./Segmented";
 
-/** How long a search takes before it is said that it goes on. */
+/** How long something takes before it is said that it goes on. */
 const SAID_AFTER_MS = 300;
 
 type Outcome = { readonly kind: "none" } | { readonly kind: "searching" } | { readonly kind: "notFound" } | { readonly kind: "failed"; readonly error: CommandError };
 const NONE: Outcome = { kind: "none" };
 
-/** An answer's body and the search in it. The body is not here: `BodyViewer` draws the rows in
- *  sight, which the core reads. */
-export function BodyView({ send, answer, fontSize }: { send: number; answer: AnswerItem; fontSize: number }) {
+/** The body laid out to be read, which the core makes. */
+type Formatted =
+  | { readonly kind: "making"; readonly long: boolean }
+  | { readonly kind: "made"; readonly size: FormattedItem }
+  | { readonly kind: "failed"; readonly error: CommandError };
+
+type Shown = "raw" | "formatted" | "picture";
+
+/** The best way to show an answer's body, besides as it came. */
+function bestView({ look }: AnswerItem): Shown {
+  switch (look) {
+    case "text":
+      return "raw";
+    case "json":
+    case "xml":
+      return "formatted";
+    case "picture":
+      return "picture";
+    default: {
+      const unknown: never = look;
+      return unknown;
+    }
+  }
+}
+
+/** An answer's body, as it came or as it reads best, and the search in it. The body is not here:
+ *  `BodyViewer` draws the rows in sight, which the core reads. */
+export function BodyView({ send, answer, raw, fontSize, onRaw }: { send: number; answer: AnswerItem; raw: boolean; fontSize: number; onRaw: (raw: boolean) => void }) {
+  const { t } = useTranslation("shell");
+  const best = bestView(answer);
+  const shown = raw ? "raw" : best;
+
+  const [formatted, setFormatted] = useState<Formatted>({ kind: "making", long: false });
+  useEffect(() => {
+    if (shown !== "formatted") return;
+    let gone = false;
+    const saying = setTimeout(() => setFormatted({ kind: "making", long: true }), SAID_AFTER_MS);
+    void commands.formatBody(send).then((result) => {
+      clearTimeout(saying);
+      if (gone) return;
+      setFormatted(result.status === "ok" ? { kind: "made", size: result.data } : { kind: "failed", error: result.error });
+    });
+    return () => {
+      gone = true;
+      clearTimeout(saying);
+    };
+  }, [send, shown]);
+
+  // Which of the core's two bodies has its rows in sight: one that cannot be laid out is shown as
+  // it came.
+  const laidOut = shown === "formatted" && formatted.kind !== "failed";
+  const size = shown === "picture" ? null : !laidOut ? answer : formatted.kind === "made" ? formatted.size : null;
+
+  const views = best !== "raw" && (
+    <Segmented
+      label={t("answer.views")}
+      value={shown === "raw" ? "raw" : "best"}
+      options={[
+        ["best", best === "picture" ? t("answer.picture") : t("answer.formatted")],
+        ["raw", t("answer.raw")],
+      ]}
+      onChange={(to) => onRaw(to === "raw")}
+    />
+  );
+  return (
+    <BodyRows send={send} view={laidOut ? "formatted" : "raw"} size={size} fontSize={fontSize} views={views}>
+      {shown === "picture" && <Picture send={send} />}
+      {shown === "formatted" && formatted.kind === "making" && formatted.long && (
+        <p className="answer-empty" role="status">
+          {t("answer.formatting")}
+        </p>
+      )}
+      {shown === "formatted" && formatted.kind === "failed" && (
+        <p className="answer-note" role="status">
+          {t("answer.asItCame", { reason: errorText(t, formatted.error) })}
+        </p>
+      )}
+    </BodyRows>
+  );
+}
+
+/** An answer's picture. It goes from the core to its element, and never through React's state. */
+function Picture({ send }: { send: number }) {
+  const { t } = useTranslation("shell");
+  const image = useRef<HTMLImageElement>(null);
+  const [problem, setProblem] = useState<CommandError | null>(null);
+  useEffect(() => {
+    let gone = false;
+    void commands.readPicture(send).then((result) => {
+      if (gone || !image.current) return;
+      if (result.status === "ok") image.current.src = result.data;
+      else setProblem(result.error);
+    });
+    return () => {
+      gone = true;
+    };
+  }, [send]);
+  if (problem !== null) {
+    return (
+      <p className="answer-problem" role="alert">
+        {errorText(t, problem)}
+      </p>
+    );
+  }
+  return (
+    <div className="body-picture">
+      <img ref={image} alt={t("answer.pictureAlt")} onError={() => setProblem({ kind: "notShown", problem: { kind: "broken" } })} />
+    </div>
+  );
+}
+
+/** The bar of an answer's body, and its rows with the search in them, once there are any. */
+function BodyRows({
+  send,
+  view,
+  size,
+  fontSize,
+  views,
+  children,
+}: {
+  send: number;
+  view: BodyViewItem;
+  /** How long the body is in this view; `null` while there are no rows to show. */
+  size: { readonly rows: number; readonly length: number } | null;
+  fontSize: number;
+  views: ReactNode;
+  children: ReactNode;
+}) {
   const { t } = useTranslation("shell");
   const host = useRef<HTMLDivElement>(null);
   const viewer = useRef<BodyViewer | null>(null);
@@ -25,11 +151,12 @@ export function BodyView({ send, answer, fontSize }: { send: number; answer: Ans
   const searching = useRef(false);
   const written = useRef(text);
   written.current = text;
+  const rows = size?.rows ?? null;
 
   useEffect(() => {
-    if (!host.current) return;
-    const drawn = new BodyViewer(host.current, answer.rows, fontSize, async (first, count) => {
-      const result = await commands.readBody(send, { first, count });
+    if (!host.current || rows === null) return;
+    const drawn = new BodyViewer(host.current, rows, fontSize, async (first, count) => {
+      const result = await commands.readBody(send, view, { first, count });
       if (result.status === "ok") return result.data;
       // The viewer goes with its answer: only a body that is still here failed.
       if (viewer.current === drawn) setUnread(result.error);
@@ -39,9 +166,13 @@ export function BodyView({ send, answer, fontSize }: { send: number; answer: Ans
     return () => {
       viewer.current = null;
       drawn.destroy();
+      // A match is a place in this view.
+      found.current = null;
+      setOutcome(NONE);
+      setUnread(null);
     };
     // The size of its letters is given to the open viewer below, which keeps its place.
-  }, [send, answer.rows]);
+  }, [send, view, rows]);
   useEffect(() => viewer.current?.setFontSize(fontSize), [fontSize]);
 
   const mark = (match: FoundItem | null) => {
@@ -49,7 +180,8 @@ export function BodyView({ send, answer, fontSize }: { send: number; answer: Ans
     viewer.current?.show(match);
   };
   const find = async (forwards: boolean) => {
-    if (text === "" || searching.current) return;
+    const searched = viewer.current;
+    if (text === "" || searching.current || searched === null || size === null) return;
     searching.current = true;
     const saying = setTimeout(() => setOutcome({ kind: "searching" }), SAID_AFTER_MS);
     const last = found.current;
@@ -57,11 +189,11 @@ export function BodyView({ send, answer, fontSize }: { send: number; answer: Ans
       ? last === null
         ? { kind: "top" }
         : { kind: "after", offset: last.offset }
-      : { kind: "before", offset: last?.offset ?? answer.length };
-    const result = await commands.findInBody(send, text, start);
+      : { kind: "before", offset: last?.offset ?? size.length };
+    const result = await commands.findInBody(send, view, text, start);
     clearTimeout(saying);
     searching.current = false;
-    if (written.current !== text) setOutcome(NONE);
+    if (written.current !== text || viewer.current !== searched) setOutcome(NONE);
     else if (result.status === "error") setOutcome({ kind: "failed", error: result.error });
     else {
       setOutcome(result.data === null ? { kind: "notFound" } : NONE);
@@ -71,6 +203,8 @@ export function BodyView({ send, answer, fontSize }: { send: number; answer: Ans
   const onFieldKey = (event: KeyboardEvent<HTMLInputElement>) => {
     // An Enter that ends the writing of a character is not a search: WebKit tells it by its code.
     if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    // With Ctrl it is a command of the app.
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     event.preventDefault();
     void find(!event.shiftKey);
   };
@@ -101,39 +235,45 @@ export function BodyView({ send, answer, fontSize }: { send: number; answer: Ans
 
   return (
     <div className="body-panel" onKeyDown={onKey}>
-      <div className="body-search" role="search">
-        <input
-          ref={field}
-          type="text"
-          className="input body-search-field"
-          aria-label={t("answer.search")}
-          placeholder={t("answer.search")}
-          spellCheck={false}
-          autoComplete="off"
-          value={text}
-          onChange={(event) => {
-            setText(event.target.value);
-            setOutcome(NONE);
-            mark(null);
-          }}
-          onKeyDown={onFieldKey}
-        />
-        <button type="button" className="icon-button" aria-label={t("answer.previous")} title={previous} onClick={() => void find(false)}>
-          <Icon name="previous" />
-        </button>
-        <button type="button" className="icon-button" aria-label={t("answer.next")} title={next} onClick={() => void find(true)}>
-          <Icon name="next" />
-        </button>
-        <p className="body-search-outcome" role="status">
-          {said()}
-        </p>
+      <div className="body-bar">
+        {views}
+        {size !== null && (
+          <div className="body-search" role="search">
+            <input
+              ref={field}
+              type="text"
+              className="input body-search-field"
+              aria-label={t("answer.search")}
+              placeholder={t("answer.search")}
+              spellCheck={false}
+              autoComplete="off"
+              value={text}
+              onChange={(event) => {
+                setText(event.target.value);
+                setOutcome(NONE);
+                mark(null);
+              }}
+              onKeyDown={onFieldKey}
+            />
+            <button type="button" className="icon-button" aria-label={t("answer.previous")} title={previous} onClick={() => void find(false)}>
+              <Icon name="previous" />
+            </button>
+            <button type="button" className="icon-button" aria-label={t("answer.next")} title={next} onClick={() => void find(true)}>
+              <Icon name="next" />
+            </button>
+            <p className="body-search-outcome" role="status">
+              {said()}
+            </p>
+          </div>
+        )}
       </div>
+      {children}
       {unread !== null && (
         <p className="answer-problem" role="alert">
           {errorText(t, unread)}
         </p>
       )}
-      <div ref={host} className="body-view" role="region" aria-label={t("answer.body")} tabIndex={0} />
+      <div ref={host} className="body-view" role="region" aria-label={t("answer.body")} tabIndex={0} hidden={size === null} />
     </div>
   );
 }

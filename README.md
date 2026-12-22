@@ -11,8 +11,9 @@ An open-source desktop HTTP client of the Spelaion family, for teams.
 
 ## Status
 Just started: there is nothing to install yet. The desktop app sends a request written in a tab,
-with its method, its address and a JSON body, and shows what it gets. It cannot save one yet, and
-has no headers, environments nor credentials. The first release will be v0.1.
+with its parameters, its headers and a JSON, XML or text body, and shows what it gets: the body,
+the headers and how long each part took. It cannot save a request yet, and has no environments nor
+credentials. The first release will be v0.1.
 
 ## Out of scope
 Accounts and a cloud, JavaScript scripts, mocks, monitors, API design, load tests, a built-in AI

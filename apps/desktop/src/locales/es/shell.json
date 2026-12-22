@@ -2,6 +2,7 @@
   "appName": "SpelaionAPI",
   "windowTitle": "{{name}} · SpelaionAPI",
   "withShortcut": "{{label}} ({{shortcut}})",
+  "counted": "{{label}} ({{amount}})",
   "activityBar": "Vistas",
   "titleBar": {
     "label": "Barra de título",
@@ -38,7 +39,43 @@
     "addressExample": "https://api.example.com/usuarios",
     "send": "Enviar",
     "body": "Cuerpo",
-    "bodyEditor": "Cuerpo de la petición, JSON"
+    "bodyEditor": "Cuerpo de la petición, {{kind}}",
+    "sections": "Partes de la petición",
+    "parameters": "Parámetros",
+    "headers": "Cabeceras",
+    "bodyWith": "Cuerpo ({{kind}})",
+    "bodyKind": "Tipo de cuerpo",
+    "kinds": {
+      "json": "JSON",
+      "xml": "XML",
+      "text": "Texto",
+      "none": "Ninguno"
+    },
+    "noBody": "La petición va sin cuerpo. Lo que había escrito se conserva."
+  },
+  "rows": {
+    "enabled": "Se envía",
+    "name": "Nombre",
+    "value": "Valor",
+    "remove": "Quitar",
+    "parameter": {
+      "caption": "Consulta",
+      "enabledOf": "Enviar el parámetro {{row}}",
+      "nameOf": "Nombre del parámetro {{row}}",
+      "valueOf": "Valor del parámetro {{row}}",
+      "removeOf": "Quitar el parámetro {{row}}"
+    },
+    "header": {
+      "caption": "Cabeceras de la petición",
+      "enabledOf": "Enviar la cabecera {{row}}",
+      "nameOf": "Nombre de la cabecera {{row}}",
+      "valueOf": "Valor de la cabecera {{row}}",
+      "removeOf": "Quitar la cabecera {{row}}"
+    },
+    "path": {
+      "caption": "Ruta",
+      "valueOf": "Valor de «{{name}}» en la ruta"
+    }
   },
   "draft": {
     "notMethod": "Un método es una palabra como GET.",
@@ -47,18 +84,31 @@
     "notHeaderName": "«{{name}}» no es el nombre de una cabecera.",
     "notHeaderValue": "El valor de la cabecera «{{name}}» tiene un carácter que no puede llevar.",
     "headerOfTheBody": "La cabecera «{{name}}» la pone el cuerpo.",
+    "braces": "La dirección lleva una llave que no es de un nombre como {id}.",
+    "noPathValue": "«{{name}}» no tiene valor: escríbelo en Parámetros.",
+    "dotsInPath": "Con el valor de «{{name}}» la dirección iría a otra carpeta: no puede ser «.» ni «..».",
     "variable": "«{{name}}» es una variable, y esta versión no puede darle un valor. No se ha enviado nada.",
     "mistyped": "Hay dos llaves de apertura que no forman una variable. No se ha enviado nada."
   },
   "answer": {
     "label": "Respuesta",
     "preparing": "Preparando",
-    "dns": "Buscando el servidor",
-    "tcp": "Conectando",
-    "tls": "Asegurando la conexión",
-    "waiting": "Esperando la respuesta",
-    "downloading": "Descargando",
-    "failed": "Sin respuesta",
+    "phases": {
+      "dns": "Buscando el servidor",
+      "tcp": "Conectando",
+      "tls": "Asegurando la conexión",
+      "upload": "Enviando la petición",
+      "wait": "Esperando la respuesta",
+      "download": "Descargando la respuesta"
+    },
+    "failedIn": {
+      "dns": "Ha fallado al buscar el servidor",
+      "tcp": "Ha fallado al conectar",
+      "tls": "Ha fallado al asegurar la conexión",
+      "upload": "Ha fallado al enviar la petición",
+      "wait": "Ha fallado al esperar la respuesta",
+      "download": "Ha fallado al descargar la respuesta"
+    },
     "cancelled": "Cancelada",
     "cancel": "Cancelar",
     "empty": "La respuesta no tiene cuerpo.",
@@ -69,7 +119,39 @@
     "searching": "Buscando…",
     "notFound": "No está",
     "searchEmpty": "Escribe qué buscar.",
-    "searchTooLong": "El texto que se busca es demasiado largo."
+    "searchTooLong": "El texto que se busca es demasiado largo.",
+    "why": "Por qué no hay respuesta",
+    "sections": "Partes de la respuesta",
+    "bodySection": "Cuerpo",
+    "headers": "Cabeceras",
+    "timings": "Tiempos",
+    "total": "Total",
+    "reused": "La conexión ya estaba abierta.",
+    "version": "Protocolo",
+    "versionOf": "HTTP/{{version}}",
+    "received": "Cuerpo tal como llegó",
+    "length": "Cuerpo descomprimido",
+    "views": "Cómo se ve el cuerpo",
+    "formatted": "Con formato",
+    "raw": "Tal cual",
+    "picture": "Imagen",
+    "pictureAlt": "La imagen de la respuesta",
+    "formatting": "Dando formato…",
+    "asItCame": "{{reason}} Se muestra tal como llegó.",
+    "notFormatted": {
+      "notOne": "El cuerpo no es JSON ni XML.",
+      "malformed": "El cuerpo no está bien escrito.",
+      "tooLong": "El cuerpo es demasiado largo para darle formato.",
+      "notKept": "No se ha podido dar formato al cuerpo: {{detail}}."
+    },
+    "notShown": {
+      "notPicture": "El cuerpo no es una imagen.",
+      "tooLarge": "La imagen es demasiado grande para mostrarla. Se puede guardar.",
+      "broken": "La imagen está cortada o dañada. Se puede guardar."
+    },
+    "save": "Guardar el cuerpo en un archivo",
+    "saved": "Guardado en {{file}}",
+    "notSaved": "No se ha podido guardar el cuerpo: {{detail}}"
   },
   "send": {
     "arrival": {
@@ -123,9 +205,13 @@
     "search": "Buscar comandos",
     "none": "Ningún comando coincide.",
     "unavailable": "Necesita una pestaña abierta",
+    "notNow": "Ahora no se puede",
     "noShortcut": "Ninguno",
     "commands": {
       "new_request": "Petición nueva",
+      "send_request": "Enviar la petición",
+      "cancel_request": "Cancelar la petición",
+      "save_response": "Guardar el cuerpo de la respuesta en un archivo",
       "command_palette": "Mostrar todos los comandos",
       "toggle_side_panel": "Ocultar o mostrar el panel lateral",
       "open_settings": "Ajustes",

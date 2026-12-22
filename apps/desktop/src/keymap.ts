@@ -6,6 +6,9 @@
 /** A command of the app, by the id `[shortcuts]` names it with. */
 export type CommandId =
   | "new_request"
+  | "send_request"
+  | "cancel_request"
+  | "save_response"
   | "command_palette"
   | "toggle_side_panel"
   | "open_settings"
@@ -22,6 +25,9 @@ export type CommandSpec = { readonly id: CommandId; readonly keys: string };
 /** Every command, in the palette's order when nothing is typed. */
 export const COMMANDS: readonly CommandSpec[] = [
   { id: "new_request", keys: "Ctrl+T" },
+  { id: "send_request", keys: "Ctrl+Enter" },
+  { id: "cancel_request", keys: "" },
+  { id: "save_response", keys: "" },
   { id: "command_palette", keys: "Ctrl+Shift+P" },
   { id: "toggle_side_panel", keys: "Ctrl+B" },
   { id: "open_settings", keys: "Ctrl+," },
@@ -44,7 +50,6 @@ export const RESERVED: readonly string[] = [
   "Ctrl+Y",
   "Ctrl+Z",
   "Ctrl+Shift+Z",
-  "Ctrl+Enter",
 ];
 
 const NAMED = new Set([
@@ -150,9 +155,19 @@ export function shownKeys(id: CommandId): string {
   return keysText(keysNow(id), onMac());
 }
 
+/** A command of the request in front, which it carries out itself. */
+export type RequestCommand = "send_request" | "cancel_request" | "save_response";
+
+export function isRequestCommand(id: CommandId): id is RequestCommand {
+  return id === "send_request" || id === "cancel_request" || id === "save_response";
+}
+
 /** The commands that act on the tab in front: offered only while there is one. */
 export function needsTab(id: CommandId): boolean {
   switch (id) {
+    case "send_request":
+    case "cancel_request":
+    case "save_response":
     case "close_tab":
     case "next_tab":
     case "previous_tab":

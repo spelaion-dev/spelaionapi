@@ -4,8 +4,9 @@
 
 use serde::Serialize;
 
+use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::problems::{FileProblemItem, SettingProblemItem};
-use crate::sends::{DraftProblemItem, SearchProblemItem};
+use crate::sends::DraftProblemItem;
 
 /// What every command returns.
 pub type CmdResult<T> = Result<T, CommandError>;
@@ -46,6 +47,12 @@ pub enum CommandError {
     NoAnswer,
     #[error("the search cannot be made")]
     NotSearched { problem: SearchProblemItem },
+    /// The answer cannot be laid out to be read. It is still there as it came.
+    #[error("the answer is not laid out: {problem:?}")]
+    NotFormatted { problem: NotFormattedItem },
+    /// The answer's picture cannot be drawn. It can still be saved.
+    #[error("the picture is not shown: {problem:?}")]
+    NotShown { problem: NotShownItem },
     /// The body could not be read from where it is kept: what the system said.
     #[error("the answer could not be read: {detail}")]
     NotRead { detail: String },

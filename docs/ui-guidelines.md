@@ -44,8 +44,11 @@ same change. Percentages, `fr`, the viewport's units, `0` and `auto` are layout 
   placeholders and disabled text, never for information. `--line` divides; `--line-strong`
   borders a control. `--accent` fills only the primary button; `--accent-soft` marks what is
   selected, with `--fg` text. Status colors stand beside a text or an icon.
+- **A status code** is colored by its class, beside its own number: `--success-fg` for 2xx,
+  `--warning-fg` for 4xx, `--danger-fg` for 5xx and for no response, and `--fg` for the rest. A
+  method is plain monospace text: color is kept for the status code and the environment's type.
 - **The editor's colors.** `--code-name`, `--code-string` and `--code-literal` color a body's
-  JSON on `--editor-bg`, at 4.5:1 there and on a selection.
+  JSON or XML on `--editor-bg`, at 4.5:1 there and on a selection.
 - **Shape.** `--radius-sm` for badges, `--radius-md` for controls and list items,
   `--radius-panel` for the workspace's panels, `--radius-lg` for menus and dialogs. Only a menu,
   a dialog and a chosen segment cast a shadow.
@@ -87,6 +90,21 @@ changes remain.
   Save button. Only what changed is saved, over the file as it is then: the person may have it open
   in an editor. What the core refuses is said at its field.
 
+### The request
+The upper half of its tab (`RequestTab`): the method, the address and Send, then its parts one at
+a time.
+
+- **The address and its parameters** are one text seen twice, and what is sent is what the address
+  says. A row writes only its own part of it, with only what has to be encoded, so the address can
+  still be read. A row that is turned off leaves the address and stays in the table.
+- **The path's values** are a table of their own, with a row for each `{name}` of the address.
+- **Rows** (`RowsTable`). The last one is always blank and becomes a row when something is written
+  in it. There is no "Add" button.
+- **The body** says its type, which gives the `Content-Type` unless a header does. "None" keeps what
+  was written.
+- **Sending** is asked for once: a key that is held down does not ask again. What is wrong is said
+  under the address, and nothing is sent.
+
 ### The response
 Under the request that got it, in the lower half of its tab (`AnswerPanel`).
 
@@ -94,11 +112,19 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   "200 OK". What changes many times a second stands beside it and is not read aloud. Send waits
   for the end, and Cancel stands in the response's own bar, never where Send was: a double click
   must not cancel.
-- **No response.** Why, whether the server received the request, and then what the system said.
-- **The body** (`BodyView`). Only the rows in sight are in the page, drawn by `BodyViewer` and
-  never through React. A line too long for a row goes on in the next one, with no number. The
-  arrows, Page Up, Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and
-  Shift+Enter to the next and previous match, round the ends.
+- **No response.** The state says in which part it failed. Under it, why, whether the server
+  received the request, what the system said, and how long each part took.
+- **Its parts**: the body, the headers and the timings. The one chosen stays from one answer to the
+  next, and so does how the body is shown.
+- **The body** (`BodyView`) is shown laid out when it is JSON or XML, drawn when it is a picture,
+  and always as it came too. One that cannot be laid out says why and is shown as it came. HTML is
+  only ever text, and an SVG is never drawn: it can hold a page.
+- **Its rows.** Only the ones in sight are in the page, drawn by `BodyViewer` and never through
+  React. A line too long for a row goes on in the next one, with no number. The arrows, Page Up,
+  Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and Shift+Enter to the next
+  and previous match, round the ends.
+- **Saving** opens the system's own dialog, from the app and never from the page, and writes the
+  body as it came. The name it offers has nothing of what the server says.
 
 ### Menus
 Every action is in the command palette; a menu is a shortcut to the ones on the thing under the
@@ -115,7 +141,8 @@ minimised and closed.
 An empty region says what will be there and how to get it, in at most two sentences.
 
 ## Keyboard
-Everything works without a mouse. The commands and their keys are in `src/keymap.ts`; the person
+Everything works without a mouse. Ctrl+T opens a request with the focus in its address, and
+Ctrl+Enter sends the one in front from anywhere in the window. The commands and their keys are in `src/keymap.ts`; the person
 can change them, and a key the editor or the system needs cannot be taken. Tab writes inside the
 editor, so Ctrl+F6 and Ctrl+Shift+F6 move the focus between the window's regions from anywhere.
 The focus is always visible.

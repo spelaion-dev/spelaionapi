@@ -94,6 +94,8 @@ for (const [name, theme] of THEMES) {
     for (const text of ["--fg", "--muted", "--code-name", "--code-string", "--code-literal"]) {
       atLeast(theme, text, "--editor-bg", 4.5, `${text} in the editor`);
     }
+    // What a status is, in the answer's bar.
+    for (const text of ["--success-fg", "--warning-fg", "--danger-fg"]) atLeast(theme, text, "--panel", 4.5, `${text} as a status`);
     // A match in an answer's body, and the line around it.
     atLeast(theme, "--fg", "--warning-soft", 4.5, "a match in a body");
     atLeast(theme, "--accent", "--editor-bg", 3, "the line around a match");

@@ -2,7 +2,8 @@
 // their types.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activated, closed, cycled, edited, moved, NO_TABS, opened, unsaved } from "../src/drafts.ts";
+import { withParameter } from "../src/address.ts";
+import { activated, closed, cycled, draftItem, edited, hasBody, moved, NO_TABS, opened, unsaved, withHeader, withoutHeader } from "../src/drafts.ts";
 import { chosenLanguage, systemLanguage } from "../src/language.ts";
 import { platformOf } from "../src/platform.ts";
 import { HIDDEN, pressed, REQUESTS, toggled } from "../src/sidePanel.ts";
@@ -67,10 +68,57 @@ test("tabs move and are gone round", () => {
   assert.equal(activated(three(), 9).active, 3, "a tab that is gone");
 });
 
+const write = (change) => () => change;
+
 test("closing asks only about the tabs with something written", () => {
-  const tabs = edited(edited(three(), 2, { body: "{}" }), 3, { address: "http://a" });
+  const body = (text) => write({ body: { kind: "json", text } });
+  const tabs = edited(edited(three(), 2, body("{}")), 3, write({ address: "http://a" }));
   assert.deepEqual(unsaved(tabs, [1]), []);
   assert.deepEqual(unsaved(tabs, [1, 2, 3]).map((tab) => tab.id), [2, 3]);
-  assert.deepEqual(unsaved(edited(tabs, 2, { body: "" }), [2]), [], "emptied again");
-  assert.deepEqual(unsaved(edited(three(), 1, { method: "POST" }), [1]), [], "a method alone is nothing written");
+  assert.deepEqual(unsaved(edited(tabs, 2, body("")), [2]), [], "emptied again");
+  assert.deepEqual(unsaved(edited(three(), 1, write({ method: "POST" })), [1]), [], "a method alone is nothing written");
+  const header = edited(three(), 1, (now) => withHeader(now, now.nextRow, { name: "X-A" }));
+  assert.equal(unsaved(header, [1]).length, 1);
+  assert.equal(unsaved(edited(header, 1, (now) => withHeader(now, 1, { name: "" })), [1]).length, 0, "a row with nothing in it");
+  const off = edited(three(), 1, (now) => withParameter(withParameter(now, 1, { name: "a" }), 1, { enabled: false }));
+  assert.equal(off.tabs[0].address, "");
+  assert.equal(unsaved(off, [1]).length, 1, "only a parameter that is turned off");
+});
+
+test("a header is added, changed and taken out by its row", () => {
+  let [now] = opened(NO_TABS).tabs;
+  const apply = (change) => (now = { ...now, ...change });
+  apply(withHeader(now, now.nextRow, { name: "A" }));
+  apply(withHeader(now, now.nextRow, { name: "A" }));
+  apply(withHeader(now, 1, { value: "1" }));
+  apply(withHeader(now, 2, { enabled: false }));
+  assert.deepEqual(now.headers, [
+    { id: 1, name: "A", value: "1", enabled: true },
+    { id: 2, name: "A", value: "", enabled: false },
+  ]);
+  apply(withoutHeader(now, 1));
+  apply(withHeader(now, now.nextRow, { name: "B" }));
+  assert.deepEqual(now.headers.map((row) => row.id), [2, 3], "a row's id is never used twice");
+});
+
+test("the core is asked to send what is in sight, and nothing that is no longer there", () => {
+  const [blank] = opened(NO_TABS).tabs;
+  const now = {
+    ...blank,
+    method: "POST",
+    address: "http://a/{id}/{new}?b=1",
+    path: { id: "7", gone: "{{x}}" },
+    headers: [{ id: 1, name: "A", value: "1", enabled: false }],
+    body: { kind: "xml", text: "<a/>" },
+  };
+  assert.deepEqual(draftItem(now), {
+    method: "POST",
+    address: "http://a/{id}/{new}?b=1",
+    path: { id: "7", new: "" },
+    headers: [{ name: "A", value: "1", enabled: false }],
+    body: { kind: "xml", text: "<a/>" },
+  });
+  const none = { ...now, body: { kind: "none", text: "<a/>" } };
+  assert.equal(draftItem(none).body, null);
+  assert.ok(hasBody(now.body) && !hasBody(none.body) && !hasBody(blank.body));
 });

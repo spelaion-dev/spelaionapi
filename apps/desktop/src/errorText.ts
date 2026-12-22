@@ -5,6 +5,8 @@ import type {
   CommandError_Serialize as CommandError,
   DraftProblemItem,
   FileProblemItem_Serialize as FileProblemItem,
+  NotFormattedItem,
+  NotShownItem,
   RequestProblemItem,
   SearchProblemItem,
   SendErrorItem,
@@ -133,10 +135,46 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.notHeaderValue", { name: problem.name });
     case "headerOfTheBody":
       return t("draft.headerOfTheBody", { name: problem.name });
+    case "braces":
+      return t("draft.braces");
+    case "noPathValue":
+      return t("draft.noPathValue", { name: problem.name });
+    case "dotsInPath":
+      return t("draft.dotsInPath", { name: problem.name });
     case "variable":
       return t("draft.variable", { name: problem.name });
     case "mistyped":
       return t("draft.mistyped");
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+function notFormattedText(t: Say, problem: NotFormattedItem): string {
+  switch (problem.kind) {
+    case "notOne":
+    case "malformed":
+    case "tooLong":
+      return t(`answer.notFormatted.${problem.kind}`);
+    case "notKept":
+      return t("answer.notFormatted.notKept", { detail: problem.detail });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+function notShownText(t: Say, problem: NotShownItem): string {
+  switch (problem.kind) {
+    case "notPicture":
+    case "tooLarge":
+    case "broken":
+      return t(`answer.notShown.${problem.kind}`);
+    case "notRead":
+      return t("errors.notRead", { detail: problem.detail });
     default: {
       const unknown: never = problem;
       return unknown;
@@ -208,6 +246,10 @@ export function errorText(t: Say, error: CommandError): string {
       return t("errors.noAnswer");
     case "notSearched":
       return searchProblemText(t, error.problem);
+    case "notFormatted":
+      return notFormattedText(t, error.problem);
+    case "notShown":
+      return notShownText(t, error.problem);
     case "notRead":
       return t("errors.notRead", { detail: error.detail });
     case "notSaved":

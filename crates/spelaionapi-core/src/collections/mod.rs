@@ -4,6 +4,7 @@
 //!
 //! - `model`: what a file can say.
 //! - `reading`: a file's text, checked, with the line of what is wrong.
+//! - `path`: the values of an address's path.
 //! - `guard`: what a request cannot do, whoever wrote it.
 //! - `tree`: every collection of a folder. A file that does not load is there beside the rest.
 //! - `inherit`: a request with what its folders give it, each value with the file it is from.
@@ -14,6 +15,7 @@
 mod guard;
 mod inherit;
 mod model;
+mod path;
 mod reading;
 mod rows;
 mod saving;
@@ -27,6 +29,8 @@ pub use model::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Options, Part, REQUEST_SCHEMA_VERSION,
     Request, Row,
 };
+pub use path::PathProblem;
+pub(crate) use path::fill_path;
 pub use reading::{InvalidRequest, RequestProblem};
 pub use saving::SaveError;
 pub use schemas::{folder_schema, request_schema};

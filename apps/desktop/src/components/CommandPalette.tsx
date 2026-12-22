@@ -1,12 +1,21 @@
 import { type KeyboardEvent, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type CommandId, type CommandSpec, filtered, needsTab, shownKeys } from "../keymap";
+import { type CommandId, type CommandSpec, filtered, shownKeys } from "../keymap";
 import { Dialog } from "./Dialog";
 
 /** The command palette: every command of the app, found by the words typed, each with its keys.
- *  The arrows move, Enter runs the one selected, Escape closes. A command that needs a tab says
- *  so while there is none. */
-export function CommandPalette({ hasTab, onCancel, onRun }: { hasTab: boolean; onCancel: () => void; onRun: (id: CommandId) => void }) {
+ *  The arrows move, Enter runs the one selected, Escape closes. A command that can do nothing now
+ *  says why. */
+export function CommandPalette({
+  unavailable,
+  onCancel,
+  onRun,
+}: {
+  /** Why a command can do nothing now; `null` when it can. */
+  unavailable: (id: CommandId) => string | null;
+  onCancel: () => void;
+  onRun: (id: CommandId) => void;
+}) {
   const { t } = useTranslation("shell");
   const id = useId();
   const [query, setQuery] = useState("");
@@ -15,10 +24,9 @@ export function CommandPalette({ hasTab, onCancel, onRun }: { hasTab: boolean; o
   const found = filtered(query, title);
   const index = Math.min(selected, Math.max(found.length - 1, 0));
   const current = found[index];
-  const usable = (command: CommandSpec) => hasTab || !needsTab(command.id);
   const optionId = (command: CommandSpec) => `${id}-${command.id}`;
   const run = (command: CommandSpec) => {
-    if (usable(command)) onRun(command.id);
+    if (unavailable(command.id) === null) onRun(command.id);
   };
   const select = (to: number) => {
     setSelected(to);
@@ -60,14 +68,14 @@ export function CommandPalette({ hasTab, onCancel, onRun }: { hasTab: boolean; o
       ) : (
         <ul id={`${id}-list`} className="palette-list" role="listbox" aria-label={t("palette.title")}>
           {found.map((command, at) => {
-            const enabled = usable(command);
+            const why = unavailable(command.id);
             return (
               <li
                 key={command.id}
                 id={optionId(command)}
                 role="option"
                 aria-selected={at === index}
-                aria-disabled={enabled ? undefined : true}
+                aria-disabled={why === null ? undefined : true}
                 className={at === index ? "palette-item palette-item-selected" : "palette-item"}
                 // The palette opening under a still pointer sends a move of no distance: only a real
                 // one selects, or Enter would run what happened to be there.
@@ -77,7 +85,7 @@ export function CommandPalette({ hasTab, onCancel, onRun }: { hasTab: boolean; o
                 onClick={() => run(command)}
               >
                 <span className="palette-title">{title(command.id)}</span>
-                <span className="palette-keys">{enabled ? shownKeys(command.id) : t("palette.unavailable")}</span>
+                <span className="palette-keys">{why ?? shownKeys(command.id)}</span>
               </li>
             );
           })}

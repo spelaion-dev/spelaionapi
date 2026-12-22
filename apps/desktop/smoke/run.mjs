@@ -18,7 +18,7 @@ import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
-import { LINES, NEEDLE, serve } from "./server.mjs";
+import { LINES, NEEDLE, PICTURE, serve } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -47,7 +47,7 @@ const settingsFile = join(personal, "api", "settings.toml");
 // English and the light theme whatever this machine's are, with a comment of the person's that
 // and a shortcut of a command this version does not have: both must survive every save.
 mkdirSync(join(personal, "api"), { recursive: true });
-writeFileSync(settingsFile, '# kept by the smoke test\nschema_version = 1\n\n[appearance]\nlanguage = "en"\ntheme = "light"\n\n[shortcuts]\nsend_request = "Ctrl+J"\n');
+writeFileSync(settingsFile, '# kept by the smoke test\nschema_version = 1\n\n[appearance]\nlanguage = "en"\ntheme = "light"\n\n[shortcuts]\nfuture_command = "Ctrl+J"\n');
 
 // Where the app puts a body that is too big for its memory.
 const temporary = join(top, "temporary");
@@ -91,6 +91,18 @@ async function ends(ms) {
   for (const deadline = Date.now() + ms; !(await driver.ended()); await sleep(200)) expect(Date.now() < deadline, "the app did not end");
 }
 
+/** What the server says it was asked, read from the answer as it came: laid out, only the rows in
+ *  sight are in the page. */
+async function echoed() {
+  await page.waitFor("the answer laid out", `document.querySelector('.tab-panel:not([hidden]) .body-text')?.textContent === '{'`);
+  await page.choose(texts.en.answer.views, "raw");
+  await page.waitFor("the answer as it came", `document.querySelector('.tab-panel:not([hidden]) .body-text')?.textContent.startsWith('{"method"')`);
+  const answer = JSON.parse(await page.shownBody());
+  await page.choose(texts.en.answer.views, "best");
+  await page.waitFor("the answer laid out again", `document.querySelector('.tab-panel:not([hidden]) .body-text')?.textContent === '{'`);
+  return answer;
+}
+
 const attribute = (selector, name) => `document.querySelector(${JSON.stringify(selector)})?.getAttribute(${JSON.stringify(name)})`;
 
 let { driver, page } = await start();
@@ -120,7 +132,8 @@ const steps = [
     async () => {
       await page.press("T", { ctrl: true });
       await page.waitForTabs(["New request 1*"]);
-      await page.waitFor("the focus in the editor", `document.activeElement?.matches('.cm-content')`);
+      await page.waitFor("the focus in the address", `document.activeElement?.matches('.request-address')`);
+      await page.choose(texts.en.request.sections, "body");
       await page.write('{"name": "ana", "age": 42}');
       await page.waitForEditor('{"name": "ana", "age": 42}');
       await page.waitFor("the JSON colored", `document.querySelector('.code-name') && document.querySelector('.code-string') && document.querySelector('.code-literal')`);
@@ -140,17 +153,18 @@ const steps = [
       await page.accessible("a request that cannot be sent");
       await page.sendTo(`${server.address}/echo`);
       await page.waitForAnswer("200 OK");
-      const shown = await page.waitFor("the answer's rows", `[...document.querySelectorAll('.body-text')].map((row) => row.textContent).join('\\n')`);
-      const echoed = JSON.parse(shown);
-      expect(echoed.method === "POST" && echoed.type === "application/json" && echoed.body === '{"name": "ana", "age": 42}', `the server got ${shown}`);
+      const { method: sent, headers, body } = await echoed();
+      const type = headers[headers.findIndex((name) => name.toLowerCase() === "content-type") + 1];
+      expect(sent === "POST" && type === "application/json" && body === '{"name": "ana", "age": 42}', `the server got ${sent} ${type} ${body}`);
       expect(server.asked("/echo") === 1, `the server was asked ${server.asked("/echo")} times`);
       await page.searchFor("NAME");
       await page.waitFor("the match marked", `document.querySelector('.body-mark')?.textContent === 'name'`);
       await page.accessible("an answer in the light theme");
       await page.shot("11-answer-light");
       await page.sendTo("http://127.0.0.1:1/");
-      await page.waitForAnswer("No response");
+      await page.waitForAnswer(texts.en.answer.failedIn.tcp);
       await page.waitFor("why, and that nothing arrived", `document.querySelector('.answer-problem')?.textContent.includes('port 1. The server did not receive the request.')`);
+      await page.waitFor("how long it took", `document.querySelector('.facts')?.textContent.includes('Connecting')`);
       await page.accessible("a request with no answer");
       await page.shot("12-no-answer-light");
       await page.clickButton("New request", { label: true });
@@ -158,8 +172,86 @@ const steps = [
     },
   ],
   [
+    "the address and its rows say the same, and what is turned off is not sent",
+    async () => {
+      const { rows } = texts.en;
+      const labelled = (text, row) => `[aria-label=${JSON.stringify(text.replace("{{row}}", row))}]`;
+      const address = (what, expected) => page.waitFor(what, `document.querySelector('.tab-panel:not([hidden]) .request-address').value === ${JSON.stringify(expected)}`);
+      const click = async (selector) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(selector))}).click()`);
+      await page.replace(".request-address", `${server.address}/users/{id}?tag=a+b&tag=%26#end`);
+      await page.waitFor("the row of each parameter", `[...document.querySelectorAll('.tab-panel:not([hidden]) .rows-field')].map((field) => field.value).join('|') === '|tag|a b|tag|&||'`);
+      await page.sendByCommand();
+      await page.waitFor("a path with no value refused", `document.querySelector('.tab-panel:not([hidden]) .request-refused')?.textContent.startsWith('“id” has no value')`);
+      await page.replace(`[aria-label="${rows.path.valueOf.replace("{{name}}", "id")}"]`, "7/8");
+      await page.replace(labelled(rows.parameter.nameOf, 3), "page");
+      await page.replace(labelled(rows.parameter.valueOf, 3), "1 & 2");
+      await address("the row written in the address", `${server.address}/users/{id}?tag=a+b&tag=%26&page=1%20%26%202#end`);
+      await click(labelled(rows.parameter.enabledOf, 1));
+      await address("the row out of the address", `${server.address}/users/{id}?tag=%26&page=1%20%26%202#end`);
+      await page.choose(texts.en.request.sections, "headers");
+      for (const [row, name, value] of [[1, "X-On", "yes"], [2, "X-Off", "no"], [3, "X-Gone", "no"]]) {
+        await page.replace(labelled(rows.header.nameOf, row), name);
+        await page.replace(labelled(rows.header.valueOf, row), value);
+      }
+      await click(labelled(rows.header.enabledOf, 2));
+      await click(labelled(rows.header.removeOf, 3));
+      await page.waitFor("the focus in the row after it", `document.activeElement?.matches('.rows-field-name') && document.activeElement.value === ''`);
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { method, url, headers } = await echoed();
+      expect(method === "GET" && url === "/users/7%2F8?tag=%26&page=1%20%26%202", `the server was asked for ${method} ${url}`);
+      expect(headers.includes("X-On") && !headers.includes("X-Off") && !headers.includes("X-Gone"), `the server got the headers ${headers.join(", ")}`);
+      await sleep(500);
+      expect(server.asked("/users/7%2F8") === 1, `with the keys held the server was asked ${server.asked("/users/7%2F8")} times`);
+      await page.accessible("a request with its headers");
+      await page.choose(texts.en.answer.sections, "headers");
+      await page.waitFor("the answer's headers", `document.querySelector('.tab-panel:not([hidden]) .answer-page')?.textContent.includes('application/json')`);
+      await page.accessible("the headers of an answer");
+      await page.shot("14-headers-light");
+      await page.choose(texts.en.request.sections, "parameters");
+      await page.choose(texts.en.answer.sections, "timings");
+      await page.waitFor("the timings", `['Waiting for the response', 'Total', 'The connection was already open.', 'HTTP/1.1'].every((text) => document.querySelector('.tab-panel:not([hidden]) .answer-page')?.textContent.includes(text))`);
+      await page.accessible("a request with its parameters, and the timings of its answer");
+      await page.shot("15-parameters-timings-light");
+      await page.choose(texts.en.answer.sections, "body");
+    },
+  ],
+  [
+    "an answer is shown as what it is, and a page is never more than its text",
+    async () => {
+      const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
+      await page.sendTo(`${server.address}/picture`);
+      await page.waitFor("the picture drawn", `${inAnswer("img")}?.naturalWidth === ${PICTURE.width} && ${inAnswer("img")}.getBoundingClientRect().height > 0`);
+      await page.accessible("an answer that is a picture");
+      await page.shot("16-picture-light");
+      await page.choose(texts.en.answer.views, "raw");
+      expect((await page.shownBody()).includes("PNG"), "the picture as it came is not its bytes");
+      await page.sendTo(`${server.address}/page`);
+      await page.waitFor("the page's text", `${inAnswer(".body-text")}?.textContent.includes("<script>document.title = 'run'</script>")`);
+      expect(await driver.evaluate(`document.title !== 'run' && !document.querySelector('.run, iframe') && !${inAnswer("[data-value=best]")}`), "the answer's page is in the app's");
+      // How a body is shown stays from one answer to the next.
+      await page.sendTo(`${server.address}/echo`);
+      await page.waitFor("a body as it came", `${inAnswer(".body-text")}?.textContent.startsWith('{"method":"GET"')`);
+      await page.choose(texts.en.answer.views, "best");
+      await page.waitFor("the same one laid out", `${inAnswer(".body-text")}?.textContent === '{'`);
+      await page.sendTo(`${server.address}/broken`);
+      await page.waitFor("why it is not laid out", `${inAnswer(".answer-note")}?.textContent === ${JSON.stringify(texts.en.answer.asItCame.replace("{{reason}}", texts.en.answer.notFormatted.malformed))}`);
+      expect((await page.shownBody()) === '{"a": ', "what is not well written is not shown as it came");
+      await page.accessible("an answer that is not well written");
+      // The next steps want a tab with nothing written.
+      await page.clickButton("Close New request 2", { label: true });
+      await page.waitForDialog(texts.en.discard.confirm);
+      await page.clickButton(texts.en.discard.confirm);
+      await page.waitForNoDialog();
+      await page.clickButton("New request", { label: true });
+      await page.waitForTabs(["New request 1", "New request 2*"]);
+    },
+  ],
+  [
     "the focus leaves the editor by the keyboard and comes back",
     async () => {
+      await page.choose(texts.en.request.sections, "body");
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".cm-content"))}).focus()`);
       await page.waitFor("the focus in the editor", `document.activeElement?.matches('.cm-content')`);
       await page.press("F6", { ctrl: true });
       await page.waitFor("the focus in the title bar", `document.activeElement?.closest('.title-bar')`);
@@ -219,7 +311,7 @@ const steps = [
       await page.clickButton("Editor");
       const wrap = await page.field(texts.en.settings.editorWordWrap);
       await driver.evaluate(`document.querySelector(${JSON.stringify(wrap)}).click()`);
-      await saved("word_wrap = true", "font_size = 18", 'send_request = "Ctrl+J"');
+      await saved("word_wrap = true", "font_size = 18", 'future_command = "Ctrl+J"');
       await page.waitFor("the size written by hand", `document.querySelector('dialog[open] .input-number')?.value === '18'`);
       await page.press("Escape");
       await page.waitForNoDialog();
@@ -233,7 +325,7 @@ const steps = [
       await page.clickButton(texts.en.shortcuts.changeOf.replace("{{command}}", "New request"), { label: true });
       await page.waitFor("the keys awaited", `document.activeElement?.matches('.shortcut-capture')`);
       await page.press("F5");
-      await saved('new_request = "F5"', 'send_request = "Ctrl+J"');
+      await saved('new_request = "F5"', 'future_command = "Ctrl+J"');
       await page.press("Escape");
       await page.waitForNoDialog();
       await page.press("F5");
@@ -372,6 +464,16 @@ const steps = [
       };
       await page.press("F5");
       await page.waitForTabs(["Petición nueva 1*"]);
+      await page.sendTo(`${server.address}/{id}?q=a+b&q=c`);
+      await page.waitFor("the path's value asked for", `document.querySelector('.request-refused')?.textContent.startsWith('«id» no tiene valor')`);
+      await page.accessible("a request that cannot be sent, in the dark theme");
+      await page.replace(`[aria-label="Valor de «id» en la ruta"]`, "echo");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      await page.choose("Partes de la respuesta", "headers");
+      await page.accessible("the headers of an answer in the dark theme");
+      await page.shot("17-headers-dark-spanish");
+      await page.choose("Partes de la respuesta", "body");
       await timed("opened", async () => {
         await page.sendTo(`${server.address}/big`);
         await page.waitForAnswer("200 OK");
@@ -408,7 +510,7 @@ const steps = [
       const files = () => readdirSync(temporary).filter((name) => name.startsWith(".tmp"));
       if (windows) expect(files().length === 1, `the body's file: ${files().join(", ") || "none"}`);
       await page.sendTo(`${server.address}/endless`);
-      await page.waitForAnswer("Descargando");
+      await page.waitForAnswer("Descargando la respuesta");
       await page.clickButton("Cancelar");
       await page.waitForAnswer("Cancelada");
       for (const deadline = Date.now() + 5_000; server.cut() === 0; await sleep(50)) expect(Date.now() < deadline, "the server was not told that nobody waits");
