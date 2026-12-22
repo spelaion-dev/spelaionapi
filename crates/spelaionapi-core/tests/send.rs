@@ -420,6 +420,100 @@ async fn a_connection_never_goes_from_one_environment_to_another() {
     failed(fetch(&client, &address, Terms::default()).await);
 }
 
+/// A kept HTTP/2 connection that something between here and the server stopped passing on. By
+/// itself nothing says so: every send by it would wait for ever.
+mod a_connection_that_went_quiet {
+    use super::*;
+
+    struct Place {
+        authority: Authority,
+        server: Server,
+        between: Between,
+        client: Client,
+    }
+
+    impl Place {
+        /// With a connection open that has been used once.
+        async fn new() -> Self {
+            let authority = Authority::new();
+            let server = secure(&authority, &["localhost"], VALID, BOTH, |_| async {
+                Ok(Response::new(Pieces::whole("whole")))
+            })
+            .await;
+            let place = Self {
+                between: between(&server).await,
+                authority,
+                server,
+                client: Client::new(),
+            };
+            place.is_answered("first").await;
+            place
+        }
+
+        fn send(&self, name: &str) -> spelaionapi_core::send::Sending {
+            let address = format!("https://localhost:{}/{name}", self.between.port);
+            let mut terms = self.authority.trusted();
+            // One that does not end here fails instead of hanging the test.
+            terms.limits.whole = Some(Duration::from_secs(20));
+            self.client.send(get(address), terms)
+        }
+
+        async fn is_answered(&self, name: &str) {
+            done(end(&mut self.send(name)).await);
+            assert_eq!(self.server.seen.times(name), 1);
+        }
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn is_left_after_the_first_send_it_loses() {
+        let place = Place::new().await;
+        place.between.hold(1);
+        let mut lost = place.send("lost");
+        tokio::time::sleep(Duration::from_millis(2_500)).await;
+        assert!(matches!(lost.state(), SendState::Waiting));
+        // Another one does not wait for that one to end.
+        place.is_answered("second").await;
+        lost.cancel();
+        assert!(matches!(end(&mut lost).await, SendState::Cancelled));
+        place.is_answered("third").await;
+        assert_eq!(place.between.connections(), 2);
+        assert_eq!(place.server.seen.times("lost"), 0);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn is_noticed_while_nobody_uses_it() {
+        let place = Place::new().await;
+        place.between.hold(1);
+        tokio::time::sleep(Duration::from_secs(8)).await;
+        place.is_answered("second").await;
+        assert_eq!(place.between.connections(), 2);
+    }
+
+    /// A server stopped in a debugger answers nothing either, and then goes on.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn still_brings_its_answer_if_it_comes_back() {
+        let place = Place::new().await;
+        place.between.hold(1);
+        let mut sending = place.send("second");
+        tokio::time::sleep(Duration::from_secs(10)).await;
+        assert!(matches!(sending.state(), SendState::Waiting));
+        place.between.hold(0);
+        done(end(&mut sending).await);
+        assert_eq!(place.server.seen.times("second"), 1);
+        assert_eq!(place.between.connections(), 1);
+    }
+
+    #[tokio::test(flavor = "multi_thread")]
+    async fn is_not_mistaken_for_one_that_nobody_uses() {
+        let place = Place::new().await;
+        for (name, seconds) in [("second", 3), ("third", 9)] {
+            tokio::time::sleep(Duration::from_secs(seconds)).await;
+            place.is_answered(name).await;
+        }
+        assert_eq!(place.between.connections(), 1);
+    }
+}
+
 /// Each failure says the phase it was in, and whether the request may have arrived.
 mod failures {
     use super::*;

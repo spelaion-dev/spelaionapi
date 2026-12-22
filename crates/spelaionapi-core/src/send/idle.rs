@@ -34,10 +34,11 @@ pub(super) struct Idle {
 }
 
 impl Idle {
-    /// The ones that can still be used: the rest are closed.
+    /// The ones that can still be used: the rest are let go, and each closes when the sends that
+    /// still go by it end.
     fn alive(&self) -> MutexGuard<'_, Vec<Kept>> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|one| one.since.elapsed() < KEPT && !one.connection.is_closed());
+        kept.retain(|one| one.since.elapsed() < KEPT && one.connection.is_good());
         kept
     }
 
@@ -47,10 +48,10 @@ impl Idle {
         let mut kept = self.alive();
         let at = kept.iter().rposition(|one| one.key == *key)?;
         let one = &mut kept[at];
-        if let Sender::Http2(sender) = &one.connection.sender {
+        if let Sender::Http2(sender, pulse) = &one.connection.sender {
             one.since = Instant::now();
             return Some(Connection {
-                sender: Sender::Http2(sender.clone()),
+                sender: Sender::Http2(sender.clone(), pulse.clone()),
                 refusal: one.connection.refusal.clone(),
             });
         }
@@ -69,7 +70,7 @@ impl Idle {
         }
         {
             let mut kept = self.alive();
-            let shared = matches!(connection.sender, Sender::Http2(_));
+            let shared = matches!(connection.sender, Sender::Http2(..));
             if shared && kept.iter().any(|one| one.key == key) {
                 return;
             }

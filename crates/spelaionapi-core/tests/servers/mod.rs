@@ -23,7 +23,7 @@ use spelaionapi_core::send::{
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
-use tokio::sync::mpsc;
+use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 
 /// What has reached a server: the first line of each request, and how many connections.
@@ -134,6 +134,62 @@ pub async fn parrot() -> Server {
         }
     })
     .await
+}
+
+/// What is between a client and a server, and can go quiet without closing anything, as a VPN or
+/// a NAT does.
+pub struct Between {
+    pub port: u16,
+    connections: Arc<AtomicUsize>,
+    quiet: watch::Sender<usize>,
+}
+
+impl Between {
+    /// Nothing more that the client says by its first `connections` arrives, until fewer are
+    /// told.
+    pub fn hold(&self, connections: usize) {
+        self.quiet.send_replace(connections);
+    }
+
+    pub fn connections(&self) -> usize {
+        self.connections.load(Ordering::SeqCst)
+    }
+}
+
+pub async fn between(server: &Server) -> Between {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let to = server.port;
+    let connections = Arc::new(AtomicUsize::new(0));
+    let quiet = watch::Sender::new(0);
+    let (ours, told) = (connections.clone(), quiet.subscribe());
+    tokio::spawn(async move {
+        while let Ok((client, _)) = listener.accept().await {
+            let number = ours.fetch_add(1, Ordering::SeqCst);
+            let server = TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+            let (mut said, mut to_client) = client.into_split();
+            let (mut answered, mut to_server) = server.into_split();
+            let mut told = told.clone();
+            tokio::spawn(async move {
+                let mut bytes = vec![0; 16 * 1024];
+                while let Ok(read @ 1..) = said.read(&mut bytes).await {
+                    if told.wait_for(|quiet| number >= *quiet).await.is_err()
+                        || to_server.write_all(&bytes[..read]).await.is_err()
+                    {
+                        return;
+                    }
+                }
+            });
+            tokio::spawn(async move {
+                let _ = tokio::io::copy(&mut answered, &mut to_client).await;
+            });
+        }
+    });
+    Between {
+        port,
+        connections,
+        quiet,
+    }
 }
 
 /// A port of this machine where nothing listens.
