@@ -53,7 +53,9 @@ pub enum RequestProblemItem {
     Braces,
     NoPathValue { name: String },
     UnusedPathValue { name: String },
+    LiteralSecret,
     NoTime,
+    FileOutside,
     ReservedFile,
     NotInCollection,
     LinkedFolder,
@@ -84,7 +86,9 @@ impl From<&RequestProblem> for RequestProblemItem {
             RequestProblem::UnusedPathValue { name } => {
                 Self::UnusedPathValue { name: name.clone() }
             }
+            RequestProblem::LiteralSecret => Self::LiteralSecret,
             RequestProblem::NoTime => Self::NoTime,
+            RequestProblem::FileOutside => Self::FileOutside,
             RequestProblem::ReservedFile => Self::ReservedFile,
             RequestProblem::NotInCollection => Self::NotInCollection,
             RequestProblem::LinkedFolder => Self::LinkedFolder,

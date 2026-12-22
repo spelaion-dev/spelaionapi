@@ -6,8 +6,10 @@ use std::ops::Range;
 use std::path::Path;
 
 use serde::Deserialize;
+use spelaion_files::FileOf;
 use toml_edit::{Document, Item, TableLike};
 
+use super::guard::{body_file_stays_inside, is_by_variable};
 use super::model::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Options, Part, REQUEST_SCHEMA_VERSION,
     Request, Row,
@@ -53,8 +55,12 @@ pub enum RequestProblem {
     NoPathValue { name: String },
     #[error("`{name}` is not in `url` as `{{{name}}}`")]
     UnusedPathValue { name: String },
+    #[error("it has no variable: a secret is written only in an environment")]
+    LiteralSecret,
     #[error("it is at least 1 second")]
     NoTime,
+    #[error("the file is not inside the collection, or its path is not written with `/`")]
+    FileOutside,
     #[error("a file here cannot be named agents.toml or tools.toml: SpelaionSSH reads them")]
     ReservedFile,
     #[error("it is not in a collection: a request goes in a folder of `apis`")]
@@ -202,14 +208,26 @@ impl Wrong {
 
 type Checked<T> = Result<T, Wrong>;
 
+/// Whose a request is and where, which decides what body files it can name.
+#[derive(Debug, Clone, Copy)]
+pub(super) struct Whose<'a> {
+    pub of: FileOf,
+    /// `<collection>/…/<request>`.
+    pub id: &'a str,
+}
+
 /// Reads a request's text. `file` only names it in the problem.
-pub(super) fn parse_request(file: &Path, text: &str) -> Result<Request, FileProblem> {
+pub(super) fn parse_request(
+    file: &Path,
+    text: &str,
+    whose: Whose<'_>,
+) -> Result<Request, FileProblem> {
     let text = &with_lf(text);
     check_version(file, text, REQUEST_SCHEMA_VERSION)?;
     let raw: RawRequest =
         toml::from_str(text).map_err(|error| FileProblem::from_toml(file, text, &error))?;
     let request = raw.checked().map_err(|wrong| wrong.in_file(file, text))?;
-    check_request(&request).map_err(|wrong| wrong.in_file(file, text))?;
+    check_request(&request, whose).map_err(|wrong| wrong.in_file(file, text))?;
     Ok(request)
 }
 
@@ -225,8 +243,12 @@ pub(super) fn parse_defaults(file: &Path, text: &str) -> Result<FolderDefaults, 
 }
 
 /// Whether a request that was not read from a file could be one.
-pub(super) fn check_new_request(file: &Path, request: &Request) -> Result<(), FileProblem> {
-    check_request(request).map_err(|wrong| FileProblem::new(file, wrong.reason))
+pub(super) fn check_new_request(
+    file: &Path,
+    request: &Request,
+    whose: Whose<'_>,
+) -> Result<(), FileProblem> {
+    check_request(request, whose).map_err(|wrong| FileProblem::new(file, wrong.reason))
 }
 
 pub(super) fn check_new_defaults(
@@ -489,7 +511,7 @@ fn need<T>(at: &Place, field: &str, value: Option<T>) -> Checked<T> {
     value.ok_or_else(|| Wrong::missing(at, field))
 }
 
-fn check_request(request: &Request) -> Checked<()> {
+fn check_request(request: &Request, whose: Whose<'_>) -> Checked<()> {
     if !is_token(&request.method) {
         return Err(Wrong::new(Place::of("method"), RequestProblem::NotMethod));
     }
@@ -503,7 +525,7 @@ fn check_request(request: &Request) -> Checked<()> {
         check_auth(auth)?;
     }
     if let Some(body) = &request.body {
-        check_body(body)?;
+        check_body(body, whose)?;
     }
     check_options(&request.options)
 }
@@ -668,17 +690,31 @@ fn check_value(at: &Place, row: &Row) -> Checked<()> {
 
 fn check_auth(auth: &Auth) -> Checked<()> {
     let at = Place::of("auth");
+    let secret = |field: &str, value: &str| {
+        if is_by_variable(value) {
+            Ok(())
+        } else {
+            Err(Wrong::new(at.key(field), RequestProblem::LiteralSecret))
+        }
+    };
     match auth {
-        Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } => Ok(()),
-        Auth::ApiKey { name, place, .. } => match place {
-            ApiKeyPlace::Header if is_token(name) => Ok(()),
-            ApiKeyPlace::Header => Err(Wrong::new(at.key("name"), RequestProblem::NotHeaderName)),
-            ApiKeyPlace::Query => check_name(&at, name),
-        },
+        Auth::None => Ok(()),
+        Auth::Basic { password, .. } => secret("password", password),
+        Auth::Bearer { token } => secret("token", token),
+        Auth::ApiKey { name, value, place } => {
+            match place {
+                ApiKeyPlace::Header if !is_token(name) => {
+                    return Err(Wrong::new(at.key("name"), RequestProblem::NotHeaderName));
+                }
+                ApiKeyPlace::Header => {}
+                ApiKeyPlace::Query => check_name(&at, name)?,
+            }
+            secret("value", value)
+        }
     }
 }
 
-fn check_body(body: &Body) -> Checked<()> {
+fn check_body(body: &Body, whose: Whose<'_>) -> Checked<()> {
     let at = Place::of("body");
     match body {
         Body::Json(Content::Text { .. })
@@ -687,7 +723,7 @@ fn check_body(body: &Body) -> Checked<()> {
         Body::Json(Content::File { file })
         | Body::Xml(Content::File { file })
         | Body::Text(Content::File { file })
-        | Body::File { file } => check_file(at.key("file"), file),
+        | Body::File { file } => check_file(at.key("file"), file, whose),
         Body::Form { fields } => {
             for (n, row) in fields.iter().enumerate() {
                 let at = at.key("fields").row(n);
@@ -709,7 +745,7 @@ fn check_body(body: &Body) -> Checked<()> {
                     (None, None) if part.enabled => {
                         return Err(Wrong::new(at, RequestProblem::Neither { first, second }));
                     }
-                    (None, Some(file)) => check_file(at.key(second), file)?,
+                    (None, Some(file)) => check_file(at.key(second), file, whose)?,
                     (Some(_) | None, None) => {}
                 }
             }
@@ -718,12 +754,14 @@ fn check_body(body: &Body) -> Checked<()> {
     }
 }
 
-fn check_file(at: Place, file: &str) -> Checked<()> {
+fn check_file(at: Place, file: &str, whose: Whose<'_>) -> Checked<()> {
     let name = file.rsplit(['/', '\\']).next().unwrap_or(file);
     let problem = if name.is_empty() {
         RequestProblem::EmptyName
     } else if is_reserved(name) {
         RequestProblem::ReservedFile
+    } else if whose.of == FileOf::Team && !body_file_stays_inside(whose.id, file) {
+        RequestProblem::FileOutside
     } else {
         return Ok(());
     };
