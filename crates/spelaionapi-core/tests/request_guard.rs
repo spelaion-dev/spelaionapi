@@ -217,6 +217,51 @@ fn nothing_is_read_nor_written_through_a_linked_folder() {
     assert_eq!(fs::read_dir(outside.path("c")).unwrap().count(), 1);
 }
 
+/// A pull can bring `apis`, or the whole `.spelaion/`, as a link.
+#[test]
+fn nothing_of_a_team_is_read_nor_written_through_a_link_to_all_its_requests() {
+    let outside = Place::empty();
+    outside.write("c/r.toml", GET);
+    let apis = Place::empty();
+    link_folder(&apis.path(""), &outside.path(""));
+    let whole = Place::empty();
+    let spelaion = whole.dir.path().join(".spelaion");
+    link_folder(&spelaion, outside.dir.path());
+
+    let request = Request::new("GET", "https://b.example");
+    let defaults = FolderDefaults::default();
+    for (folder, link) in [
+        (apis.dir.path().to_owned(), apis.dir.path().join("apis")),
+        (spelaion.clone(), spelaion.clone()),
+        (spelaion.join(""), spelaion),
+    ] {
+        let team = CollectionsFolder::new(&folder, FileOf::Team);
+        let all = team.load();
+        assert!(all.collections.is_empty(), "{link:?}: {all:?}");
+        assert_eq!(all.problems.len(), 1, "{link:?}");
+        assert_eq!(all.problems[0].file, link);
+        assert!(is(&all.problems[0], "", &RequestProblem::LinkedFolder));
+        for error in [
+            team.save_request("c/new", None, &request),
+            team.save_request("c/r", Some(&request), &request),
+            team.save_folder("d", None, &defaults),
+        ] {
+            assert!(
+                matches!(&error, Err(SaveError::Link { file }) if *file == link),
+                "{link:?}: {error:?}"
+            );
+        }
+    }
+    assert_eq!(fs::read_dir(outside.path("")).unwrap().count(), 1);
+    assert_eq!(fs::read_dir(outside.path("c")).unwrap().count(), 1);
+
+    // A person may keep their own requests elsewhere: that link is theirs.
+    let person = apis.folder(FileOf::Person);
+    assert_eq!(person.load().collections.len(), 1);
+    person.save_request("c/new", None, &request).unwrap();
+    assert!(outside.path("c/new.toml").exists());
+}
+
 /// Unix alone: Windows asks for a permission to link a file.
 #[cfg(unix)]
 #[test]
