@@ -2,7 +2,9 @@
 //! secret, or have the app write somewhere else. A team's files come from whoever can push to
 //! its repository. Kept apart so that a change here needs a person (`.github/CODEOWNERS`).
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
+
+use spelaion_files::FileOf;
 
 use super::template::has_variable;
 
@@ -43,4 +45,17 @@ pub(super) fn is_by_variable(value: &str) -> bool {
 /// Whether `path` is a link, to a file or to a folder: what is written there lands elsewhere.
 pub(super) fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
+}
+
+/// The link that every request in `apis` would be read and written through, if there is one: a
+/// pull can bring `apis`, or the whole `.spelaion/` it is in, as a link to anywhere. A person's
+/// own requests are wherever they put them.
+pub(super) fn link_to_all(apis: &Path, of: FileOf) -> Option<PathBuf> {
+    match of {
+        FileOf::Person => None,
+        FileOf::Team => [apis.parent()?, apis]
+            .into_iter()
+            .find(|path| is_link(path))
+            .map(Path::to_path_buf),
+    }
 }

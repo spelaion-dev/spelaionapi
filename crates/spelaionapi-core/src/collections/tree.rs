@@ -7,7 +7,7 @@ use std::path::{Component, Path, PathBuf};
 use spelaion_files::atomic::NewFileMode;
 use spelaion_files::{FileOf, is_hidden_char};
 
-use super::guard::is_link;
+use super::guard::{is_link, link_to_all};
 use super::model::{Body, Content, FolderDefaults, Request};
 use super::reading::{
     RequestProblem, Whose, check_new_defaults, check_new_request, is_reserved, misplaced,
@@ -128,6 +128,12 @@ impl CollectionsFolder {
 
     /// Reads every request. With no `apis` there are none.
     pub fn load(&self) -> Collections {
+        if let Some(link) = link_to_all(&self.apis, self.of) {
+            return Collections {
+                collections: Vec::new(),
+                problems: vec![misplaced(&link, RequestProblem::LinkedFolder)],
+            };
+        }
         let mut reader = Reader {
             of: self.of,
             problems: Vec::new(),
@@ -192,6 +198,9 @@ impl CollectionsFolder {
     /// The path of the folder `id`, which may not be there yet. Never through a link: what is
     /// there is not read either.
     fn folder_to_save_in(&self, id: &str) -> Result<PathBuf, SaveError> {
+        if let Some(file) = link_to_all(&self.apis, self.of) {
+            return Err(SaveError::Link { file });
+        }
         let mut path = self.apis.clone();
         for name in id.split('/') {
             path.push(name);
