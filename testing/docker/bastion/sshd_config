@@ -1,0 +1,22 @@
+Port 22
+HostKey /etc/ssh/ssh_host_ed25519_key
+PermitRootLogin no
+PasswordAuthentication no
+KbdInteractiveAuthentication no
+PubkeyAuthentication yes
+
+# The keys come from ./keys, mounted at /keys (on Windows, 0777), which StrictModes refuses.
+StrictModes no
+AuthorizedKeysFile /keys/authorized_keys
+
+# Tunnels only: ForceCommand affects sessions, not direct-tcpip channels.
+AllowTcpForwarding local
+PermitTTY no
+X11Forwarding no
+ForceCommand /bin/echo "This bastion gives no shell"
+
+LogLevel VERBOSE
+MaxStartups 200
+# Tests end connections before authenticating on purpose, all from the same few addresses, and
+# OpenSSH 9.8+ would refuse those addresses for a while.
+PerSourcePenalties no
