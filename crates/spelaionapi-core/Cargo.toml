@@ -9,6 +9,8 @@ publish.workspace = true
 
 [dependencies]
 serde = { workspace = true }
+spelaion-files = { workspace = true }
+spelaion-transport = { workspace = true }
 thiserror = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }

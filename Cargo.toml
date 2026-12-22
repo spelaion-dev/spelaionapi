@@ -13,6 +13,9 @@ publish = false
 spelaionapi-core = { path = "crates/spelaionapi-core" }
 
 serde = { version = "1", features = ["derive"] }
+# Shared with SpelaionSSH and SpelaionDB (ADR-001): one version for both, by tag.
+spelaion-files = { git = "https://github.com/spelaion-dev/spelaion-common", tag = "v0.1.0" }
+spelaion-transport = { git = "https://github.com/spelaion-dev/spelaion-common", tag = "v0.1.0" }
 tempfile = "3"
 thiserror = "2"
 toml = "1"
