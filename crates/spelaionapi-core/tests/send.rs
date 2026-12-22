@@ -1,0 +1,655 @@
+//! Sending a request, against servers of the test's own.
+
+mod servers;
+
+use std::time::{Duration, Instant};
+
+use hyper::Response;
+use servers::*;
+use spelaionapi_core::send::{
+    Answer, Arrival, Client, ConnectPhase, Failure, HttpVersion, Limit, Outgoing, Phase,
+    SendProblem, SendState, Terms, TlsProblem, Unreached,
+};
+use std::sync::Arc;
+
+const BOTH: &[&str] = &["h2", "http/1.1"];
+const OLD: &[&str] = &["http/1.1"];
+
+fn done(state: SendState) -> Arc<Answer> {
+    match state {
+        SendState::Done(answer) => answer,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn failed(state: SendState) -> Arc<Failure> {
+    match state {
+        SendState::Failed(failure) => failure,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn row(name: &str, value: &str) -> (String, String) {
+    (name.to_owned(), value.to_owned())
+}
+
+#[tokio::test]
+async fn a_request_goes_as_it_was_written() {
+    let server = server(|mut talk| async move {
+        let head = talk.head().await.unwrap();
+        let body = String::from_utf8(talk.body(7).await).unwrap();
+        talk.answer(&format!("{}\n\n{body}", head.join("\n"))).await;
+    })
+    .await;
+    let rows = [
+        row("x-first", "1"),
+        row("Accept", "text/csv"),
+        row("X-FIRST", "ñ"),
+        row("User-Agent", "me"),
+    ];
+    let address = format!("http://127.0.0.1:{}/a b?q=1#part", server.port);
+    let outgoing = Outgoing::new("PROPFIND", &address, &rows, "{\"a\":1}").unwrap();
+    let answer = done(end(&mut Client::new().send(outgoing, Terms::default())).await);
+    assert_eq!(
+        String::from_utf8_lossy(&answer.body),
+        format!(
+            "PROPFIND /a%20b?q=1 HTTP/1.1\nHost: 127.0.0.1:{}\nX-First: 1\nX-First: ñ\n\
+             Accept: text/csv\nUser-Agent: me\nAccept-Encoding: gzip, br, zstd\n\
+             Content-Length: 7\n\n{{\"a\":1}}",
+            server.port
+        )
+    );
+    assert_eq!((answer.head.status, &*answer.head.reason), (200, "OK"));
+    assert_eq!(answer.head.version, HttpVersion::Http1_1);
+}
+
+#[tokio::test]
+async fn an_answer_that_points_elsewhere_is_not_followed() {
+    let other = parrot().await;
+    let port = other.port;
+    let server = server(move |mut talk| async move {
+        talk.head().await;
+        let to = format!("Location: http://127.0.0.1:{port}/\r\n");
+        talk.write(format!(
+            "HTTP/1.1 302 Over There\r\n{to}Content-Length: 0\r\n\r\n"
+        ))
+        .await;
+    })
+    .await;
+    let address = format!("http://127.0.0.1:{}/", server.port);
+    let answer = done(fetch(&Client::new(), address, Terms::default()).await);
+    assert_eq!(
+        (answer.head.status, &*answer.head.reason),
+        (302, "Over There")
+    );
+    assert_eq!(other.seen.connections(), 0);
+}
+
+/// A server that takes 200 ms to answer, and stops as long in the middle of its body.
+async fn slow(authority: &Authority, alpn: &[&str]) -> Server {
+    secure(authority, &["localhost"], VALID, alpn, |_| async {
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        let (send, body) = Pieces::channel();
+        tokio::spawn(async move {
+            let _ = send.send("half ".into()).await;
+            tokio::time::sleep(Duration::from_millis(200)).await;
+            let _ = send.send("whole".into()).await;
+        });
+        Ok(Response::new(body))
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn every_part_has_its_time_and_a_connection_is_used_again() {
+    let authority = Authority::new();
+    for (alpn, version) in [(BOTH, HttpVersion::Http2), (OLD, HttpVersion::Http1_1)] {
+        let server = slow(&authority, alpn).await;
+        let client = Client::new();
+        let address = format!("https://localhost:{}/", server.port);
+        let answer = done(fetch(&client, &address, authority.trusted()).await);
+        assert_eq!(answer.head.version, version);
+        assert_eq!(answer.body, "half whole");
+        let times = answer.timings;
+        for part in [times.dns, times.tcp, times.tls, times.upload] {
+            assert!(part.is_some(), "{times:?}");
+        }
+        assert!(times.tls > Some(Duration::ZERO), "{times:?}");
+        let slept = Duration::from_millis(190);
+        assert!(times.wait.unwrap() >= slept, "{times:?}");
+        assert!(times.download.unwrap() >= slept, "{times:?}");
+
+        let again = done(fetch(&client, &address, authority.trusted()).await).timings;
+        assert_eq!((again.dns, again.tcp, again.tls), (None, None, None));
+        assert!(again.wait.unwrap() >= slept, "{again:?}");
+        assert_eq!(server.seen.connections(), 1);
+    }
+}
+
+#[tokio::test]
+async fn an_upload_has_its_own_time() {
+    let server = server(|mut talk| async move {
+        talk.head().await;
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        talk.body(20_000_000).await;
+        talk.answer("").await;
+    })
+    .await;
+    let address = format!("http://127.0.0.1:{}/", server.port);
+    let outgoing = Outgoing::new("POST", &address, &[], vec![b'a'; 20_000_000]).unwrap();
+    let times = done(end(&mut Client::new().send(outgoing, Terms::default())).await).timings;
+    assert!(
+        times.upload.unwrap() >= Duration::from_millis(250),
+        "{times:?}"
+    );
+    assert!(times.wait < times.upload, "{times:?}");
+    // An address in numbers has no name to look up.
+    assert_eq!((times.dns, times.tls), (None, None));
+}
+
+#[tokio::test]
+async fn an_answer_that_comes_before_the_whole_request_is_read() {
+    let server = server(|mut talk| async move {
+        talk.head().await;
+        talk.write("HTTP/1.1 413 Too Big\r\nContent-Length: 2\r\n\r\nno")
+            .await;
+        // The rest is read and thrown away: closing now could lose the answer on its way.
+        talk.left().await;
+    })
+    .await;
+    let client = Client::new();
+    let address = format!("http://127.0.0.1:{}/", server.port);
+    let outgoing = Outgoing::new("POST", &address, &[], vec![b'a'; 50_000_000]).unwrap();
+    let answer = done(end(&mut client.send(outgoing, Terms::default())).await);
+    assert_eq!((answer.head.status, &answer.body[..]), (413, &b"no"[..]));
+}
+
+#[tokio::test]
+async fn states_only_move_forward_and_say_the_part() {
+    let authority = Authority::new();
+    let server = slow(&authority, BOTH).await;
+    let address = format!("https://localhost:{}/", server.port);
+    let mut sending = Client::new().send(get(address), authority.trusted());
+    let mut states = sending.states();
+    let mut names = Vec::new();
+    loop {
+        let state = states.borrow_and_update().clone();
+        names.push(match &state {
+            SendState::Preparing => "preparing",
+            SendState::Connecting { phase } => match phase {
+                ConnectPhase::Dns => "dns",
+                ConnectPhase::Tcp => "tcp",
+                ConnectPhase::Tls => "tls",
+            },
+            SendState::Waiting => "waiting",
+            SendState::Downloading { .. } => "downloading",
+            SendState::Done(_) => "done",
+            other => panic!("{other:?}"),
+        });
+        if state.is_final() {
+            break;
+        }
+        states.changed().await.unwrap();
+    }
+    names.dedup();
+    let order = [
+        "preparing",
+        "dns",
+        "tcp",
+        "tls",
+        "waiting",
+        "downloading",
+        "done",
+    ];
+    // Whoever is slow misses some, and never sees one out of its order.
+    let mut at = order.iter();
+    assert!(
+        names.iter().all(|name| at.any(|one| one == name)),
+        "{names:?}"
+    );
+    assert!(
+        names.ends_with(&["waiting", "downloading", "done"]),
+        "{names:?}"
+    );
+    assert!(end(&mut sending).await.is_final());
+}
+
+/// Every send of these tests counts once at the server, or not at all when it says it was not
+/// sent. It is the rule everything else gives way to.
+mod once {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_kept_connection_that_closed_is_replaced() {
+        let server = server(|mut talk| async move {
+            talk.head().await;
+            talk.answer("whole").await;
+            // It closes, as a server tired of waiting does.
+        })
+        .await;
+        let client = Client::new();
+        for name in ["first", "second", "third"] {
+            let address = format!("http://127.0.0.1:{}/{name}", server.port);
+            done(fetch(&client, address, Terms::default()).await);
+            assert_eq!(server.seen.times(name), 1);
+            tokio::time::sleep(Duration::from_millis(50)).await;
+        }
+        assert_eq!(server.seen.connections(), 3);
+    }
+
+    #[tokio::test]
+    async fn a_kept_connection_that_dies_with_the_request_fails_and_does_not_repeat_it() {
+        let server = server(|mut talk| async move {
+            while let Some(head) = talk.head().await {
+                if head[0].contains("second") {
+                    return;
+                }
+                talk.answer("whole").await;
+            }
+        })
+        .await;
+        let client = Client::new();
+        let address = |name: &str| format!("http://127.0.0.1:{}/{name}", server.port);
+        done(fetch(&client, address("first"), Terms::default()).await);
+        let failure = failed(fetch(&client, address("second"), Terms::default()).await);
+        assert_eq!(
+            server.seen.connections(),
+            1,
+            "it went by the kept connection"
+        );
+        assert_eq!(failure.error.phase, Phase::Wait);
+        assert_eq!(failure.error.arrival, Arrival::Maybe);
+        assert!(matches!(failure.error.problem, SendProblem::Lost { .. }));
+        // Long enough for a second one to come, if there were one.
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(server.seen.times("second"), 1);
+        assert_eq!(server.seen.connections(), 1);
+    }
+
+    /// The server closes each connection at about the moment the second request goes.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn whatever_the_moment_a_kept_connection_closes() {
+        let server = server(|mut talk| async move {
+            if talk.head().await.is_none() {
+                return;
+            }
+            talk.answer("whole").await;
+            let moment = Duration::from_micros(talk.number as u64 / 2 % 40 * 10);
+            let closes = Instant::now() + moment;
+            while Instant::now() < closes {
+                tokio::task::yield_now().await;
+            }
+            // What had arrived by then is counted, and not answered.
+            let _ = tokio::time::timeout(Duration::ZERO, talk.head()).await;
+        })
+        .await;
+        let (mut answered, mut lost) = (0, 0);
+        for turn in 0..400 {
+            let client = Client::new();
+            let address = |name: &str| format!("http://127.0.0.1:{}/{name}-{turn}.", server.port);
+            done(fetch(&client, address("first"), Terms::default()).await);
+            let state = fetch(&client, address("second"), Terms::default()).await;
+            let arrived = server.seen.times(&format!("second-{turn}."));
+            match state {
+                SendState::Done(_) => {
+                    assert_eq!(arrived, 1);
+                    answered += 1;
+                }
+                SendState::Failed(failure) => {
+                    assert_eq!(failure.error.arrival, Arrival::Maybe, "{failure:?}");
+                    assert!(arrived <= 1);
+                    lost += 1;
+                }
+                other => panic!("{other:?}"),
+            }
+        }
+        println!("{answered} answered by another connection, {lost} lost with their request");
+        assert_eq!(answered + lost, 400);
+    }
+
+    /// `REFUSED_STREAM` is what other libraries send again by themselves.
+    #[tokio::test]
+    async fn a_stream_the_server_refuses_is_not_repeated() {
+        let authority = Authority::new();
+        let server = secure(
+            &authority,
+            &["localhost"],
+            VALID,
+            BOTH,
+            |request| async move {
+                if request.uri().path() == "/refused" {
+                    return Err(h2::Reason::REFUSED_STREAM.into());
+                }
+                Ok(Response::new(Pieces::whole("whole")))
+            },
+        )
+        .await;
+        let client = Client::new();
+        let address = |name: &str| format!("https://localhost:{}/{name}", server.port);
+        done(fetch(&client, address("first"), authority.trusted()).await);
+        let failure = failed(fetch(&client, address("refused"), authority.trusted()).await);
+        assert_eq!(failure.error.arrival, Arrival::Maybe);
+        tokio::time::sleep(Duration::from_millis(300)).await;
+        assert_eq!(server.seen.times("/refused"), 1);
+        // The connection goes on: only that stream ended.
+        done(fetch(&client, address("last"), authority.trusted()).await);
+        assert_eq!(server.seen.connections(), 1);
+    }
+
+    #[tokio::test]
+    async fn a_new_connection_that_closes_is_not_tried_again() {
+        let server = server(|_| async {}).await;
+        let address = format!("http://127.0.0.1:{}/", server.port);
+        let failure = failed(fetch(&Client::new(), address, Terms::default()).await);
+        assert!(matches!(failure.error.problem, SendProblem::Lost { .. }));
+        tokio::time::sleep(Duration::from_millis(200)).await;
+        assert_eq!(server.seen.connections(), 1);
+    }
+}
+
+/// A connection is used again only for the same environment, server and TLS settings.
+#[tokio::test]
+async fn a_connection_never_goes_from_one_environment_to_another() {
+    let authority = Authority::new();
+    let server = secure(&authority, &["localhost"], VALID, BOTH, |_| async {
+        Ok(Response::new(Pieces::whole("whole")))
+    })
+    .await;
+    let client = Client::new();
+    let address = format!("https://localhost:{}/", server.port);
+    let of = |environment: Option<&str>| Terms {
+        environment: environment.map(str::to_owned),
+        ..authority.trusted()
+    };
+    let mut connections = Vec::new();
+    for environment in [None, Some("dev"), Some("prod"), Some("dev"), None] {
+        done(fetch(&client, &address, of(environment)).await);
+        connections.push(server.seen.connections());
+    }
+    assert_eq!(connections, [1, 2, 3, 3, 3]);
+    // Trusting one more authority is another way to be sure of who it is.
+    let mut more = of(None);
+    more.tls.authorities.push(Authority::new().certificate);
+    done(fetch(&client, &address, more).await);
+    assert_eq!(server.seen.connections(), 4);
+    // And with none the server is not trusted, however open a connection to it is.
+    failed(fetch(&client, &address, Terms::default()).await);
+}
+
+/// Each failure says the phase it was in, and whether the request may have arrived.
+mod failures {
+    use super::*;
+
+    #[tokio::test]
+    async fn of_a_name_and_of_a_port() {
+        let client = Client::new();
+        let address = "http://nothing.invalid/";
+        let failure = failed(fetch(&client, address, Terms::default()).await);
+        assert_eq!(failure.error.phase, Phase::Dns);
+        assert_eq!(failure.error.arrival, Arrival::No);
+        assert!(matches!(&failure.error.problem,
+            SendProblem::NameNotFound { host, .. } if host == "nothing.invalid"));
+        assert!(failure.timings.dns.is_some() && failure.timings.tcp.is_none());
+
+        let port = closed_port().await;
+        for host in ["127.0.0.1", "localhost"] {
+            let address = format!("http://{host}:{port}/");
+            let failure = failed(fetch(&client, address, Terms::default()).await);
+            assert_eq!(failure.error.phase, Phase::Tcp);
+            assert_eq!(failure.error.arrival, Arrival::No);
+            assert!(
+                matches!(
+                    failure.error.problem,
+                    SendProblem::NotReached {
+                        reason: Unreached::Refused,
+                        ..
+                    }
+                ),
+                "{failure:?}"
+            );
+        }
+    }
+
+    #[tokio::test]
+    async fn of_tls() {
+        let authority = Authority::new();
+        let answer = |_| async { Ok(Response::new(Pieces::whole(""))) };
+        let good = secure(&authority, &["localhost"], VALID, BOTH, answer).await;
+        let other = secure(&authority, &["example.test"], VALID, BOTH, answer).await;
+        let old = secure(&authority, &["localhost"], (-60, -30), BOTH, answer).await;
+        let clear = server(|mut talk| async move {
+            talk.write("HTTP/1.1 400 Bad Request\r\n\r\n").await;
+            talk.left().await;
+        })
+        .await;
+        let client = Client::new();
+        for (server, terms, expected) in [
+            (&good, Terms::default(), TlsProblem::Untrusted),
+            (&other, authority.trusted(), TlsProblem::OtherName),
+            (&old, authority.trusted(), TlsProblem::Expired),
+            (&clear, authority.trusted(), TlsProblem::NotTls),
+        ] {
+            let address = format!("https://localhost:{}/", server.port);
+            let failure = failed(fetch(&client, address, terms).await);
+            assert_eq!(failure.error.phase, Phase::Tls, "{failure:?}");
+            assert_eq!(failure.error.arrival, Arrival::No);
+            match &failure.error.problem {
+                SendProblem::Tls { reason, host, .. } => {
+                    assert_eq!((*reason, &**host), (expected, "localhost"), "{failure:?}");
+                }
+                other => panic!("{other:?}"),
+            }
+            assert!(failure.timings.tls.is_some() && failure.timings.upload.is_none());
+            // Not one request arrived where the server was not who it should be.
+            assert_eq!(server.seen.times(""), 0);
+        }
+    }
+
+    #[tokio::test]
+    async fn of_what_answers() {
+        let server = server(|mut talk| async move {
+            let head = talk.head().await.unwrap();
+            if head[0].contains("/nonsense") {
+                talk.write("220 mail.example.test ESMTP\r\n").await;
+            } else if head[0].contains("/half") {
+                talk.write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf")
+                    .await;
+            }
+        })
+        .await;
+        let client = Client::new();
+        let send = |path: &str| {
+            let address = format!("http://127.0.0.1:{}{path}", server.port);
+            let client = client.clone();
+            async move { failed(fetch(&client, address, Terms::default()).await) }
+        };
+        let nonsense = send("/nonsense").await.error.clone();
+        assert!(
+            matches!(nonsense.problem, SendProblem::NotHttp { .. }),
+            "{nonsense:?}"
+        );
+        assert_eq!(
+            (nonsense.phase, nonsense.arrival),
+            (Phase::Wait, Arrival::Maybe)
+        );
+        let nothing = send("/nothing").await.error.clone();
+        assert!(
+            matches!(nothing.problem, SendProblem::Lost { .. }),
+            "{nothing:?}"
+        );
+        assert_eq!(
+            (nothing.phase, nothing.arrival),
+            (Phase::Wait, Arrival::Maybe)
+        );
+        let half = send("/half").await;
+        assert!(
+            matches!(half.error.problem, SendProblem::Lost { .. }),
+            "{half:?}"
+        );
+        assert_eq!(
+            (half.error.phase, half.error.arrival),
+            (Phase::Download, Arrival::Yes)
+        );
+        assert!(half.timings.download.is_some());
+    }
+
+    #[tokio::test]
+    async fn of_time_in_each_phase() {
+        // It accepts, and says nothing.
+        let silent = server(|mut talk| async move { talk.left().await }).await;
+        // It accepts, and does not even read.
+        let deaf = server(|talk| async move {
+            tokio::time::sleep(Duration::from_secs(20)).await;
+            drop(talk);
+        })
+        .await;
+        let half = server(|mut talk| async move {
+            talk.head().await;
+            talk.write("HTTP/1.1 200 OK\r\nContent-Length: 10\r\n\r\nhalf")
+                .await;
+            talk.left().await;
+        })
+        .await;
+        let client = Client::new();
+        let big = vec![b'a'; 50_000_000];
+        for (scheme, server, body, terms, phase, arrival, limit) in [
+            (
+                "https",
+                &silent,
+                None,
+                within(200, None),
+                Phase::Tls,
+                Arrival::No,
+                Limit::Connect,
+            ),
+            (
+                "https",
+                &silent,
+                None,
+                within(9000, Some(200)),
+                Phase::Tls,
+                Arrival::No,
+                Limit::Whole,
+            ),
+            (
+                "http",
+                &silent,
+                None,
+                within(200, Some(300)),
+                Phase::Wait,
+                Arrival::Maybe,
+                Limit::Whole,
+            ),
+            (
+                "http",
+                &deaf,
+                Some(big),
+                within(200, Some(300)),
+                Phase::Upload,
+                Arrival::Maybe,
+                Limit::Whole,
+            ),
+            (
+                "http",
+                &half,
+                None,
+                within(200, Some(300)),
+                Phase::Download,
+                Arrival::Yes,
+                Limit::Whole,
+            ),
+        ] {
+            let address = format!("{scheme}://127.0.0.1:{}/", server.port);
+            let outgoing = Outgoing::new("POST", &address, &[], body.unwrap_or_default()).unwrap();
+            let started = Instant::now();
+            let failure = failed(end(&mut client.send(outgoing, terms)).await);
+            assert!(started.elapsed() < Duration::from_secs(3), "{failure:?}");
+            assert_eq!(
+                (failure.error.phase, failure.error.arrival),
+                (phase, arrival)
+            );
+            assert!(
+                matches!(failure.error.problem, SendProblem::TimedOut { limit: passed, .. } if passed == limit),
+                "{failure:?}"
+            );
+        }
+    }
+}
+
+mod cancelling {
+    use super::*;
+
+    #[tokio::test]
+    async fn ends_the_send_and_its_connection() {
+        let gone = Arc::new(tokio::sync::Notify::new());
+        let told = gone.clone();
+        let server = server(move |mut talk| {
+            let gone = told.clone();
+            async move {
+                talk.head().await;
+                talk.left().await;
+                gone.notify_one();
+            }
+        })
+        .await;
+        let client = Client::new();
+        for by_dropping in [false, true] {
+            let address = format!("http://127.0.0.1:{}/", server.port);
+            let before = server.seen.times("GET");
+            let mut sending = client.send(get(address), Terms::default());
+            let mut states = sending.states();
+            until("the request arrived", || server.seen.times("GET") > before).await;
+            if by_dropping {
+                drop(sending);
+            } else {
+                sending.cancel();
+            }
+            let last = states.wait_for(SendState::is_final).await.unwrap().clone();
+            assert!(matches!(last, SendState::Cancelled), "{last:?}");
+            tokio::time::timeout(Duration::from_secs(5), gone.notified())
+                .await
+                .expect("the connection was closed");
+        }
+    }
+
+    #[tokio::test]
+    async fn after_the_end_changes_nothing() {
+        let server = parrot().await;
+        let address = format!("http://127.0.0.1:{}/", server.port);
+        let mut sending = Client::new().send(get(address), Terms::default());
+        done(end(&mut sending).await);
+        sending.cancel();
+        tokio::time::sleep(Duration::from_millis(50)).await;
+        done(sending.state());
+    }
+
+    #[tokio::test]
+    async fn one_of_http2_leaves_the_connection_to_the_others() {
+        let authority = Authority::new();
+        let server = secure(
+            &authority,
+            &["localhost"],
+            VALID,
+            BOTH,
+            |request| async move {
+                if request.uri().path() == "/slow" {
+                    tokio::time::sleep(Duration::from_secs(20)).await;
+                }
+                Ok(Response::new(Pieces::whole("whole")))
+            },
+        )
+        .await;
+        let client = Client::new();
+        let address = |name: &str| format!("https://localhost:{}/{name}", server.port);
+        done(fetch(&client, address("first"), authority.trusted()).await);
+        let mut slow = client.send(get(address("slow")), authority.trusted());
+        until("it arrived", || server.seen.times("/slow") == 1).await;
+        // Another one shares the connection meanwhile.
+        done(fetch(&client, address("beside"), authority.trusted()).await);
+        slow.cancel();
+        assert!(matches!(end(&mut slow).await, SendState::Cancelled));
+        done(fetch(&client, address("after"), authority.trusted()).await);
+        assert_eq!(server.seen.connections(), 1);
+        assert_eq!(server.seen.times("/slow"), 1);
+    }
+}

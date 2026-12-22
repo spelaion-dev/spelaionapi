@@ -1,0 +1,213 @@
+//! Opening a connection, one part after another: the name's addresses, TCP, TLS (ADR-003).
+
+use std::io;
+use std::net::{IpAddr, SocketAddr};
+use std::sync::Arc;
+use std::time::Duration;
+
+use hyper::client::conn::{http1, http2};
+use hyper_util::rt::{TokioExecutor, TokioIo};
+use tokio::io::{AsyncRead, AsyncWrite};
+use tokio::net::TcpStream;
+use tokio::task::JoinSet;
+use url::Host;
+
+use super::error::{SendError, SendProblem, Unreached, chain};
+use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
+use super::outgoing::Server;
+use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
+use super::upload::Upload;
+
+/// Between the start of one address and the next (RFC 8305).
+const APART: Duration = Duration::from_millis(250);
+/// The same when every address is this machine's, which answers at once or never. `localhost` is
+/// IPv6 first, and many servers under development listen on IPv4 only.
+const APART_HERE: Duration = Duration::from_millis(25);
+
+pub(super) enum Sender {
+    Http1(http1::SendRequest<Upload>),
+    Http2(http2::SendRequest<Upload>),
+}
+
+/// A connection open and ready for a request.
+pub(super) struct Connection {
+    pub sender: Sender,
+    pub refusal: Refusal,
+}
+
+impl Connection {
+    pub fn is_closed(&self) -> bool {
+        match &self.sender {
+            Sender::Http1(sender) => sender.is_closed(),
+            Sender::Http2(sender) => sender.is_closed(),
+        }
+    }
+
+    /// Waits until it can take another request. `false`: it never will.
+    pub async fn ready(&mut self) -> bool {
+        match &mut self.sender {
+            Sender::Http1(sender) => sender.ready().await.is_ok(),
+            Sender::Http2(sender) => sender.ready().await.is_ok(),
+        }
+    }
+}
+
+pub(super) async fn open(
+    server: Server,
+    tls: TlsSettings,
+    configs: Arc<TlsConfigs>,
+    lifecycle: Arc<Lifecycle>,
+) -> Result<Connection, SendError> {
+    let addresses = find(&server, &lifecycle).await?;
+    lifecycle.connecting(ConnectPhase::Tcp);
+    let stream = connect(addresses).await.map_err(|error| {
+        let problem = SendProblem::NotReached {
+            host: server.name(),
+            port: server.port,
+            reason: unreached(&error),
+            detail: chain(&error),
+        };
+        SendError::new(Phase::Tcp, problem)
+    })?;
+    if !server.secure {
+        return http1(stream, Refusal::default(), Phase::Tcp).await;
+    }
+    lifecycle.connecting(ConnectPhase::Tls);
+    let stream = secure(&configs, &tls, &server.name(), stream)
+        .await
+        .map_err(|problem| SendError::new(Phase::Tls, problem))?;
+    let refusal = stream.refusal.clone();
+    if !stream.speaks_http2() {
+        return http1(stream, refusal, Phase::Tls).await;
+    }
+    let (sender, connection) = http2::handshake(TokioExecutor::new(), TokioIo::new(stream))
+        .await
+        .map_err(|error| lost(Phase::Tls, &error))?;
+    // It ends when nobody has it any more. How it ended is said by the send that was using it.
+    tokio::spawn(connection);
+    Ok(Connection {
+        sender: Sender::Http2(sender),
+        refusal,
+    })
+}
+
+async fn http1<S>(stream: S, refusal: Refusal, phase: Phase) -> Result<Connection, SendError>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
+    let (sender, connection) = http1::Builder::new()
+        // hyper keeps names in lower case, and old servers expect `Content-Type`.
+        .title_case_headers(true)
+        .handshake(TokioIo::new(stream))
+        .await
+        .map_err(|error| lost(phase, &error))?;
+    tokio::spawn(connection);
+    Ok(Connection {
+        sender: Sender::Http1(sender),
+        refusal,
+    })
+}
+
+fn lost(phase: Phase, error: &hyper::Error) -> SendError {
+    let detail = chain(error);
+    SendError::new(phase, SendProblem::Lost { detail })
+}
+
+/// The addresses of the server. One written in numbers has nothing to look up.
+async fn find(server: &Server, lifecycle: &Lifecycle) -> Result<Vec<SocketAddr>, SendError> {
+    let name = match &server.host {
+        Host::Ipv4(address) => return Ok(vec![(IpAddr::V4(*address), server.port).into()]),
+        Host::Ipv6(address) => return Ok(vec![(IpAddr::V6(*address), server.port).into()]),
+        Host::Domain(name) => name,
+    };
+    lifecycle.connecting(ConnectPhase::Dns);
+    let not_found = |detail| {
+        let host = name.clone();
+        SendError::new(Phase::Dns, SendProblem::NameNotFound { host, detail })
+    };
+    let found: Vec<SocketAddr> = tokio::net::lookup_host((name.as_str(), server.port))
+        .await
+        .map_err(|error| not_found(chain(&error)))?
+        .collect();
+    if found.is_empty() {
+        return Err(not_found("the name has no address".to_owned()));
+    }
+    Ok(by_turns(found))
+}
+
+/// One IPv6 and one IPv4, by turns.
+fn by_turns(found: Vec<SocketAddr>) -> Vec<SocketAddr> {
+    let (six, four): (Vec<_>, Vec<_>) = found.into_iter().partition(SocketAddr::is_ipv6);
+    let (mut six, mut four) = (six.into_iter(), four.into_iter());
+    let mut turns = Vec::new();
+    loop {
+        match (six.next(), four.next()) {
+            (None, None) => return turns,
+            (a, b) => turns.extend(a.into_iter().chain(b)),
+        }
+    }
+}
+
+/// The first of `addresses` that answers: each is tried a moment after the one before, or as
+/// soon as that one fails.
+async fn connect(addresses: Vec<SocketAddr>) -> io::Result<TcpStream> {
+    let here = addresses.iter().all(|address| address.ip().is_loopback());
+    let apart = if here { APART_HERE } else { APART };
+    let mut waiting = addresses.into_iter().peekable();
+    let mut attempts = JoinSet::new();
+    let mut problem: Option<io::Error> = None;
+    loop {
+        if let Some(next) = waiting.next() {
+            attempts.spawn(TcpStream::connect(next));
+        }
+        let more = waiting.peek().is_some();
+        tokio::select! {
+            done = attempts.join_next() => match done {
+                Some(Ok(Ok(stream))) => {
+                    // A request is written whole: waiting to fill a packet only delays it.
+                    stream.set_nodelay(true)?;
+                    return Ok(stream);
+                }
+                Some(Ok(Err(error))) => {
+                    // A machine without IPv6 has no route to the first address: that one
+                    // refused the second is what the person needs to know.
+                    if problem.as_ref().is_none_or(|had| unreached(had) != Unreached::Refused) {
+                        problem = Some(error);
+                    }
+                }
+                Some(Err(error)) => return Err(error.into()),
+                None if more => {}
+                None => return Err(problem.unwrap_or_else(|| io::ErrorKind::NotFound.into())),
+            },
+            () = tokio::time::sleep(apart), if more => {}
+        }
+    }
+}
+
+fn unreached(error: &io::Error) -> Unreached {
+    match error.kind() {
+        io::ErrorKind::ConnectionRefused => Unreached::Refused,
+        io::ErrorKind::TimedOut => Unreached::NoAnswer,
+        io::ErrorKind::HostUnreachable
+        | io::ErrorKind::NetworkUnreachable
+        | io::ErrorKind::NetworkDown => Unreached::NoRoute,
+        _ => Unreached::Other,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn addresses_go_by_turns_ipv6_first() {
+        let address = |text: &str| -> SocketAddr { text.parse().unwrap() };
+        let four = [address("1.1.1.1:80"), address("2.2.2.2:80")];
+        let six = [address("[::1]:80")];
+        assert_eq!(
+            by_turns([four, [six[0]; 2]].concat()[..3].to_vec()),
+            [six[0], four[0], four[1]]
+        );
+        assert_eq!(by_turns(four.to_vec()), four);
+    }
+}

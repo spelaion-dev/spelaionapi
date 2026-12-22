@@ -1,0 +1,328 @@
+//! What is sent: a request with nothing left to replace, checked before anything is connected.
+
+use std::fmt;
+
+use bytes::Bytes;
+use hyper::header::{
+    ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue,
+    TRANSFER_ENCODING, USER_AGENT,
+};
+use hyper::http::uri::{Authority, PathAndQuery};
+use hyper::{Method, Uri};
+use url::{Host, Position, Url};
+
+/// What a send without a `User-Agent` of its own says.
+const OUR_NAME: &str = concat!("SpelaionAPI/", env!("CARGO_PKG_VERSION"));
+
+/// The encodings a body is decoded from.
+const DECODED: &str = "gzip, br, zstd";
+
+/// Who a request is sent to. A connection to one is never used for another.
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
+pub(super) struct Server {
+    pub secure: bool,
+    pub host: Host<String>,
+    pub port: u16,
+}
+
+impl Server {
+    /// The host as it is looked up and as its certificate names it: IPv6 without its brackets.
+    pub fn name(&self) -> String {
+        match &self.host {
+            Host::Domain(name) => name.clone(),
+            Host::Ipv4(address) => address.to_string(),
+            Host::Ipv6(address) => address.to_string(),
+        }
+    }
+}
+
+/// A request ready to be sent. What it holds may be secret: `Debug` shows only its method and
+/// who it is for.
+#[derive(Clone)]
+pub struct Outgoing {
+    pub(super) method: Method,
+    pub(super) server: Server,
+    /// The `Host`: the address's, or the one a header says.
+    pub(super) authority: Authority,
+    /// The path and the query.
+    pub(super) target: PathAndQuery,
+    /// Without `Host`.
+    pub(super) headers: HeaderMap,
+    pub(super) body: Bytes,
+}
+
+impl fmt::Debug for Outgoing {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Outgoing")
+            .field("method", &self.method)
+            .field("server", &self.server)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Why a request cannot be sent. No value is repeated: it may hold a secret.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OutgoingProblem {
+    #[error("the method is not a word such as GET")]
+    NotMethod,
+    #[error("the address is not a whole one: it starts with http:// or https://, then a host")]
+    NotAddress,
+    #[error("the address has a user or a password: they go in the request's authentication")]
+    CredentialsInAddress,
+    #[error("`{name}` is not a header's name")]
+    NotHeaderName { name: String },
+    #[error("the value of the header `{name}` has a character that no header can have")]
+    NotHeaderValue { name: String },
+    #[error("the header `{name}` is written with the body, and says how long it is")]
+    HeaderOfTheBody { name: String },
+}
+
+impl Outgoing {
+    /// `headers` in their order. `User-Agent`, `Accept` and `Accept-Encoding` are added when
+    /// they are not there.
+    pub fn new(
+        method: &str,
+        address: &str,
+        headers: &[(String, String)],
+        body: impl Into<Bytes>,
+    ) -> Result<Self, OutgoingProblem> {
+        let body = body.into();
+        let method =
+            Method::from_bytes(method.as_bytes()).map_err(|_| OutgoingProblem::NotMethod)?;
+        let (server, mut authority, target) = read_address(address)?;
+        let mut sent = HeaderMap::new();
+        for (name, value) in headers {
+            let not_value = || OutgoingProblem::NotHeaderValue { name: name.clone() };
+            let read = HeaderName::from_bytes(name.as_bytes())
+                .map_err(|_| OutgoingProblem::NotHeaderName { name: name.clone() })?;
+            if read == CONTENT_LENGTH || read == TRANSFER_ENCODING {
+                return Err(OutgoingProblem::HeaderOfTheBody { name: name.clone() });
+            }
+            // Bytes and not text: a value outside ASCII goes as UTF-8.
+            let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| not_value())?;
+            if read == HOST {
+                authority = Authority::try_from(value.as_bytes()).map_err(|_| not_value())?;
+            } else {
+                sent.append(read, value);
+            }
+        }
+        for (name, value) in [
+            (USER_AGENT, OUR_NAME),
+            (ACCEPT, "*/*"),
+            (ACCEPT_ENCODING, DECODED),
+        ] {
+            sent.entry(name)
+                .or_insert_with(|| HeaderValue::from_static(value));
+        }
+        // hyper says the length of a body that has something. Some servers refuse a POST that
+        // does not say it has nothing.
+        if body.is_empty() && [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
+            sent.insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
+        }
+        Ok(Self {
+            method,
+            server,
+            authority,
+            target,
+            headers: sent,
+            body,
+        })
+    }
+
+    /// The whole address, as HTTP/2 wants it.
+    pub(super) fn whole(&self) -> Result<Uri, hyper::http::Error> {
+        let scheme = if self.server.secure { "https" } else { "http" };
+        Uri::builder()
+            .scheme(scheme)
+            .authority(self.authority.clone())
+            .path_and_query(self.target.clone())
+            .build()
+    }
+}
+
+fn read_address(address: &str) -> Result<(Server, Authority, PathAndQuery), OutgoingProblem> {
+    let not_address = || OutgoingProblem::NotAddress;
+    let address = address.trim();
+    // `localhost:3000` would be read as the scheme `localhost`, and `http:/a` corrected.
+    let starts = |with: &str| {
+        address
+            .get(..with.len())
+            .is_some_and(|start| start.eq_ignore_ascii_case(with))
+    };
+    if !starts("http://") && !starts("https://") {
+        return Err(not_address());
+    }
+    let read = Url::parse(address).map_err(|_| not_address())?;
+    if !read.username().is_empty() || read.password().is_some() {
+        return Err(OutgoingProblem::CredentialsInAddress);
+    }
+    let server = Server {
+        secure: read.scheme() == "https",
+        host: read.host().ok_or_else(not_address)?.to_owned(),
+        port: read.port_or_known_default().ok_or_else(not_address)?,
+    };
+    // Without the port when it is the scheme's own, as every browser says it.
+    let authority = Authority::try_from(&read[Position::BeforeHost..Position::AfterPort])
+        .map_err(|_| not_address())?;
+    // What is after `#` is for who reads the answer: it is never sent.
+    let target = PathAndQuery::try_from(&read[Position::BeforePath..Position::AfterQuery])
+        .map_err(|_| not_address())?;
+    Ok((server, authority, target))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn to(address: &str) -> Outgoing {
+        Outgoing::new("GET", address, &[], "").unwrap()
+    }
+
+    fn row(name: &str, value: &str) -> (String, String) {
+        (name.to_owned(), value.to_owned())
+    }
+
+    #[test]
+    fn an_address_says_who_and_what() {
+        for (address, secure, host, port, authority, target) in [
+            (
+                "http://localhost:3000",
+                false,
+                "localhost",
+                3000,
+                "localhost:3000",
+                "/",
+            ),
+            (
+                " HTTPS://API.example.com:443/v1/a b?q=ñ&r={x}#part ",
+                true,
+                "api.example.com",
+                443,
+                "api.example.com",
+                "/v1/a%20b?q=%C3%B1&r={x}",
+            ),
+            (
+                "http://[::1]:8080/x",
+                false,
+                "::1",
+                8080,
+                "[::1]:8080",
+                "/x",
+            ),
+            (
+                "http://127.0.0.1/?",
+                false,
+                "127.0.0.1",
+                80,
+                "127.0.0.1",
+                "/?",
+            ),
+        ] {
+            let read = to(address);
+            assert_eq!(read.server.secure, secure, "{address}");
+            assert_eq!(read.server.name(), host, "{address}");
+            assert_eq!(read.server.port, port, "{address}");
+            assert_eq!(read.authority, authority, "{address}");
+            assert_eq!(read.target, target, "{address}");
+        }
+    }
+
+    #[test]
+    fn what_is_not_a_whole_address_is_refused() {
+        for address in [
+            "",
+            "localhost:3000",
+            "/v1/users",
+            "ftp://example.com",
+            "http:/example.com",
+            "http://",
+            "http://a b/",
+            "http://example.com:99999/",
+            "file:///etc/passwd",
+        ] {
+            assert_eq!(
+                Outgoing::new("GET", address, &[], "").unwrap_err(),
+                OutgoingProblem::NotAddress,
+                "{address}"
+            );
+        }
+        for address in ["http://ana@example.com", "https://ana:hunter2@example.com/"] {
+            assert_eq!(
+                Outgoing::new("GET", address, &[], "").unwrap_err(),
+                OutgoingProblem::CredentialsInAddress
+            );
+        }
+    }
+
+    #[test]
+    fn a_header_cannot_write_another_one_nor_the_body_s() {
+        let refused = |name: &str, value: &str| {
+            Outgoing::new("GET", "http://a", &[row(name, value)], "").unwrap_err()
+        };
+        assert_eq!(
+            refused("X-A", "1\r\nAuthorization: x"),
+            OutgoingProblem::NotHeaderValue { name: "X-A".into() }
+        );
+        assert_eq!(
+            refused("X-A: 1\r\nX-B", "2"),
+            OutgoingProblem::NotHeaderName {
+                name: "X-A: 1\r\nX-B".into()
+            }
+        );
+        assert_eq!(
+            refused("Host", "a/b"),
+            OutgoingProblem::NotHeaderValue {
+                name: "Host".into()
+            }
+        );
+        for name in ["content-length", "Transfer-Encoding"] {
+            assert_eq!(
+                refused(name, "3"),
+                OutgoingProblem::HeaderOfTheBody { name: name.into() }
+            );
+        }
+        assert_eq!(
+            Outgoing::new("GET /x HTTP/1.1\r\n", "http://a", &[], "").unwrap_err(),
+            OutgoingProblem::NotMethod
+        );
+    }
+
+    #[test]
+    fn ours_are_added_only_when_they_are_not_there() {
+        let read = Outgoing::new(
+            "POST",
+            "http://a",
+            &[
+                row("accept", "text/csv"),
+                row("X-A", "1"),
+                row("x-a", "2"),
+                row("Host", "b:81"),
+            ],
+            "",
+        )
+        .unwrap();
+        assert_eq!(read.headers[ACCEPT], "text/csv");
+        assert_eq!(read.headers[USER_AGENT], OUR_NAME);
+        assert_eq!(read.headers[CONTENT_LENGTH], "0");
+        assert_eq!(
+            read.headers.get_all("x-a").iter().collect::<Vec<_>>(),
+            ["1", "2"]
+        );
+        assert_eq!(read.authority, "b:81");
+        assert_eq!(read.server.name(), "a");
+        assert!(!read.headers.contains_key(HOST));
+        assert!(!to("http://a").headers.contains_key(CONTENT_LENGTH));
+    }
+
+    #[test]
+    fn debug_shows_nothing_that_may_be_secret() {
+        let read = Outgoing::new(
+            "GET",
+            "http://a/hunter2?k=hunter2",
+            &[row("X-Key", "hunter2")],
+            "hunter2",
+        )
+        .unwrap();
+        assert!(!format!("{read:?}").contains("hunter2"));
+    }
+}

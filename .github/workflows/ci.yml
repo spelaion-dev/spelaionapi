@@ -167,14 +167,14 @@ jobs:
             exit 1
           fi
 
-  # The servers of testing/docker do what their README says. The Rust tests that use them will
-  # run here too.
+  # The servers of testing/docker do what their README says, and the Rust tests that need them
+  # pass: `cargo test --workspace` shows those as ignored.
   servers:
     name: Test servers
     needs: changes
     if: needs.changes.outputs.code == 'true'
     runs-on: ubuntu-latest
-    timeout-minutes: 15
+    timeout-minutes: 30
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -190,6 +190,14 @@ jobs:
           curl -q -sS --fail --cacert testing/docker/keys/ca.pem https://127.0.0.1:24402/echo
       - name: Check what each server does
         run: docker compose -f testing/docker/compose.yaml run --rm --build check
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: 1.99.1
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: ${{ github.event_name == 'push' }}
+      - name: The tests that send to them
+        run: cargo test --locked -p spelaionapi-core --test send_docker -- --ignored
       - name: The servers' state and logs
         if: failure()
         run: |

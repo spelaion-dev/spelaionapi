@@ -19,6 +19,12 @@ try everything this page says:
 docker compose run --rm --build check
 ```
 
+The tests that send to them are ignored unless they are asked for, from the repository's folder:
+
+```sh
+cargo test -p spelaionapi-core --test send_docker -- --ignored
+```
+
 To stop them:
 
 ```sh

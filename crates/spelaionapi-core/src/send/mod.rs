@@ -1,0 +1,351 @@
+//! Sending a request (ADR-003): once, by a connection of ours, each part with its time, its limit
+//! and its error. Nothing here sends anything again on its own.
+//!
+//! It takes a request with nothing left to replace: variables, credentials and trust are decided
+//! before. An answer that points somewhere else is an answer: it is not followed here.
+
+mod connect;
+mod error;
+mod idle;
+mod lifecycle;
+mod outgoing;
+mod receive;
+#[cfg(test)]
+mod tests;
+mod tls;
+mod upload;
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use hyper::body::Incoming;
+use hyper::client::conn::TrySendError;
+use hyper::header::{HOST, HeaderValue};
+use hyper::{Request, Response, Uri};
+use tokio::sync::{oneshot, watch};
+use tokio::task::JoinHandle;
+use tokio::time::Instant;
+
+use connect::{Connection, Sender, open};
+use error::chain;
+use idle::{Idle, Key};
+use lifecycle::Lifecycle;
+use receive::{head_of, receive};
+use tls::TlsConfigs;
+use upload::Upload;
+
+pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
+pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
+pub use outgoing::{Outgoing, OutgoingProblem};
+pub use receive::{Answer, Head, HttpVersion};
+pub use rustls::pki_types::CertificateDer;
+pub use tls::TlsSettings;
+
+/// How a request is sent: what its environment and its own options decide.
+#[derive(Debug, Clone, Default)]
+pub struct Terms {
+    /// The environment it is sent in, by its id. A connection opened in one is never used in
+    /// another.
+    pub environment: Option<String>,
+    pub tls: TlsSettings,
+    pub limits: Limits,
+}
+
+/// How long a send may take.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Limits {
+    /// To open the connection, TLS included.
+    pub connect: Duration,
+    /// The whole send. `None`: as long as it takes, and the person can cancel it.
+    pub whole: Option<Duration>,
+}
+
+impl Default for Limits {
+    fn default() -> Self {
+        Self {
+            connect: Duration::from_secs(30),
+            whole: None,
+        }
+    }
+}
+
+/// Sends requests, and keeps connections open between them. Clones share those connections.
+#[derive(Clone, Default)]
+pub struct Client {
+    shared: Arc<Shared>,
+}
+
+#[derive(Default)]
+struct Shared {
+    idle: Arc<Idle>,
+    tls: Arc<TlsConfigs>,
+}
+
+/// A send under way. Dropping it cancels it.
+#[derive(Debug)]
+pub struct Sending {
+    states: watch::Receiver<SendState>,
+    /// The send ends when this is dropped.
+    cancel: Option<oneshot::Sender<()>>,
+}
+
+impl Client {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Sends `outgoing`, once. It needs a tokio runtime.
+    pub fn send(&self, outgoing: Outgoing, terms: Terms) -> Sending {
+        let (lifecycle, states) = Lifecycle::new();
+        let (cancel, cancelled) = oneshot::channel::<()>();
+        let shared = self.shared.clone();
+        tokio::spawn(async move {
+            let lifecycle = Arc::new(lifecycle);
+            tokio::select! {
+                biased;
+                _ = cancelled => lifecycle.cancelled(),
+                () = run(&shared, outgoing, terms, &lifecycle) => {}
+            }
+        });
+        let cancel = Some(cancel);
+        Sending { states, cancel }
+    }
+}
+
+impl Sending {
+    pub fn state(&self) -> SendState {
+        self.states.borrow().clone()
+    }
+
+    /// Its states as they change. Whoever is slow sees the last one, not every one.
+    pub fn states(&self) -> watch::Receiver<SendState> {
+        self.states.clone()
+    }
+
+    /// Stops it. Its state says when it has, and it may have ended just before.
+    pub fn cancel(&mut self) {
+        self.cancel = None;
+    }
+
+    /// Waits for its end.
+    pub async fn ended(&mut self) -> SendState {
+        // An error says that the send has let go of its state, which is final before that
+        // (`Lifecycle`).
+        let _ = self.states.wait_for(SendState::is_final).await;
+        self.state()
+    }
+}
+
+/// A time limit under way.
+#[derive(Debug, Clone, Copy)]
+struct Deadline {
+    limit: Limit,
+    after: Duration,
+    at: Instant,
+}
+
+/// A time limit that passed.
+struct Passed(Deadline);
+
+impl Deadline {
+    /// `None` when it is further than time can be counted.
+    fn new(limit: Limit, after: Duration) -> Option<Self> {
+        let at = Instant::now().checked_add(after)?;
+        Some(Self { limit, after, at })
+    }
+
+    async fn hold<T>(deadline: Option<Self>, work: impl Future<Output = T>) -> Result<T, Passed> {
+        match deadline {
+            None => Ok(work.await),
+            Some(deadline) => tokio::time::timeout_at(deadline.at, work)
+                .await
+                .map_err(|_| Passed(deadline)),
+        }
+    }
+}
+
+impl Passed {
+    fn error(&self, phase: Phase) -> SendError {
+        let Self(Deadline { limit, after, .. }) = *self;
+        SendError::new(phase, SendProblem::TimedOut { limit, after })
+    }
+}
+
+async fn run(shared: &Shared, outgoing: Outgoing, terms: Terms, lifecycle: &Arc<Lifecycle>) {
+    let whole = terms
+        .limits
+        .whole
+        .and_then(|after| Deadline::new(Limit::Whole, after));
+    match exchange(shared, &outgoing, &terms, whole, lifecycle).await {
+        Ok((head, body)) => lifecycle.done(|timings| Answer {
+            head,
+            body,
+            timings,
+        }),
+        Err(error) => lifecycle.failed(error),
+    }
+}
+
+async fn exchange(
+    shared: &Shared,
+    outgoing: &Outgoing,
+    terms: &Terms,
+    whole: Option<Deadline>,
+    lifecycle: &Arc<Lifecycle>,
+) -> Result<(Arc<Head>, bytes::Bytes), SendError> {
+    let key = Key {
+        environment: terms.environment.clone(),
+        server: outgoing.server.clone(),
+        tls: terms.tls.clone(),
+    };
+    let mut kept = shared.idle.take(&key);
+    let (response, connection) = loop {
+        let used_again = kept.is_some();
+        let mut connection = match kept.take() {
+            Some(connection) => connection,
+            None => connect(shared, &key, terms.limits.connect, whole, lifecycle).await?,
+        };
+        lifecycle.sending();
+        match ask(&mut connection, outgoing, whole, lifecycle).await {
+            Ok(response) => break (response, connection),
+            // The only way round this loop, and only once: a connection that was open had
+            // closed, and hyper gave the request back with not a byte of it written. What goes
+            // by the new one is the first send.
+            Err(NotAnswered::GivenBack(_)) if used_again => {}
+            Err(NotAnswered::GivenBack(error)) => return Err(error.unsent()),
+            Err(NotAnswered::Failed(error)) => return Err(error),
+        }
+    };
+    let head = Arc::new(head_of(&response));
+    lifecycle.answered(head.clone());
+    let body = receive(response.into_body(), &head, lifecycle, whole).await?;
+    shared.idle.keep(key, connection).await;
+    Ok((head, body))
+}
+
+/// A task that ends when nobody waits for it.
+struct Task<T>(JoinHandle<T>);
+
+impl<T> Drop for Task<T> {
+    fn drop(&mut self) {
+        self.0.abort();
+    }
+}
+
+/// Opens a connection in a task of its own: verifying a certificate can block its thread for
+/// seconds on Windows, and neither a limit nor a cancel waits for that (ADR-003).
+async fn connect(
+    shared: &Shared,
+    key: &Key,
+    limit: Duration,
+    whole: Option<Deadline>,
+    lifecycle: &Arc<Lifecycle>,
+) -> Result<Connection, SendError> {
+    let deadline = [Deadline::new(Limit::Connect, limit), whole]
+        .into_iter()
+        .flatten()
+        .min_by_key(|deadline| deadline.at);
+    let mut task = Task(tokio::spawn(open(
+        key.server.clone(),
+        key.tls.clone(),
+        shared.tls.clone(),
+        lifecycle.clone(),
+    )));
+    match Deadline::hold(deadline, &mut task.0).await {
+        Ok(Ok(opened)) => opened,
+        // It panicked.
+        Ok(Err(_)) => Err(SendError::new(lifecycle.phase(), SendProblem::Internal)),
+        Err(passed) => Err(passed.error(lifecycle.phase())),
+    }
+}
+
+/// Why there is no answer.
+enum NotAnswered {
+    /// hyper gave the request back: not a byte of it was written.
+    GivenBack(SendError),
+    Failed(SendError),
+}
+
+/// Sends the request by `connection`, and waits for the start of its answer.
+async fn ask(
+    connection: &mut Connection,
+    outgoing: &Outgoing,
+    whole: Option<Deadline>,
+    lifecycle: &Lifecycle,
+) -> Result<Response<Incoming>, NotAnswered> {
+    let (upload, sent) = Upload::new(outgoing.body.clone());
+    let internal = |_| {
+        let error = SendError::new(Phase::Upload, SendProblem::Internal);
+        NotAnswered::Failed(error.unsent())
+    };
+    let request = write(outgoing, &connection.sender, upload).map_err(internal)?;
+    let answered = match &mut connection.sender {
+        Sender::Http1(sender) => Deadline::hold(whole, sender.try_send_request(request)).await,
+        Sender::Http2(sender) => Deadline::hold(whole, sender.try_send_request(request)).await,
+    };
+    let phase = match sent.at() {
+        Some(at) => {
+            lifecycle.sent(at);
+            Phase::Wait
+        }
+        None => Phase::Upload,
+    };
+    match answered {
+        Ok(Ok(response)) => Ok(response),
+        Ok(Err(error)) => Err(not_answered(error, phase, connection, outgoing)),
+        Err(passed) => Err(NotAnswered::Failed(passed.error(phase))),
+    }
+}
+
+/// The request as each version wants it: HTTP/1.1 has the path and a `Host`, first; HTTP/2 takes
+/// both from the whole address.
+fn write(
+    outgoing: &Outgoing,
+    sender: &Sender,
+    upload: Upload,
+) -> Result<Request<Upload>, hyper::http::Error> {
+    let request = Request::builder().method(outgoing.method.clone());
+    let mut request = match sender {
+        Sender::Http1(_) => request
+            .uri(Uri::from(outgoing.target.clone()))
+            .header(HOST, HeaderValue::from_str(outgoing.authority.as_str())?),
+        Sender::Http2(_) => request.uri(outgoing.whole()?),
+    };
+    if let Some(headers) = request.headers_mut() {
+        for (name, value) in &outgoing.headers {
+            headers.append(name, value.clone());
+        }
+    }
+    request.body(upload)
+}
+
+fn not_answered(
+    mut error: TrySendError<Request<Upload>>,
+    phase: Phase,
+    connection: &Connection,
+    outgoing: &Outgoing,
+) -> NotAnswered {
+    let given_back = error.take_message().is_some();
+    let error = error.error();
+    let detail = chain(error);
+    // The handshake was over for us and not for the server: it never read the request.
+    if connection.refusal.happened() {
+        let problem = SendProblem::Tls {
+            host: outgoing.server.name(),
+            reason: TlsProblem::ClientCertificate,
+            detail,
+        };
+        return NotAnswered::Failed(SendError::new(Phase::Tls, problem));
+    }
+    let problem = if error.is_parse() {
+        SendProblem::NotHttp { detail }
+    } else {
+        SendProblem::Lost { detail }
+    };
+    let error = SendError::new(phase, problem);
+    if given_back {
+        NotAnswered::GivenBack(error)
+    } else {
+        NotAnswered::Failed(error)
+    }
+}

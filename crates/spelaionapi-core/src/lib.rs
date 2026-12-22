@@ -6,6 +6,7 @@
 pub mod collections;
 mod personal;
 mod problem;
+pub mod send;
 mod settings;
 
 pub use personal::{USER_DIR_VARIABLE, personal_folder};

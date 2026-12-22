@@ -8,17 +8,31 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+bytes = { workspace = true }
+hyper = { workspace = true }
+hyper-util = { workspace = true }
+rustls = { workspace = true }
+rustls-platform-verifier = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
 spelaion-files = { workspace = true }
 spelaion-transport = { workspace = true }
 thiserror = { workspace = true }
+tokio = { workspace = true }
+tokio-rustls = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
+url = { workspace = true }
 
 [dev-dependencies]
+# The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.
+h2 = "0.4"
+hyper = { workspace = true, features = ["server"] }
+rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 serde_json = { workspace = true }
 tempfile = { workspace = true }
+time = "0.3"
+tokio = { workspace = true, features = ["io-util", "rt-multi-thread"] }
 
 [lints]
 workspace = true

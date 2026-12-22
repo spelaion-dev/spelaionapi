@@ -1,0 +1,168 @@
+//! Why a send failed: in which phase, and whether the server may have received the request.
+
+use std::fmt;
+use std::time::Duration;
+
+use super::lifecycle::Phase;
+
+/// A send that failed. It is never tried again: whoever asked for it decides, knowing `arrival`.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct SendError {
+    pub phase: Phase,
+    pub problem: SendProblem,
+    pub arrival: Arrival,
+}
+
+/// Whether the request reached the server, as far as this side can know.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Arrival {
+    /// Not a byte of it was written.
+    No,
+    /// Some of it was written, at least, and nothing came back.
+    Maybe,
+    /// The server had started to answer.
+    Yes,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum SendProblem {
+    #[error("no address was found for {host}: {detail}")]
+    NameNotFound { host: String, detail: String },
+    #[error("could not connect to {host}:{port}: {detail}")]
+    NotReached {
+        host: String,
+        port: u16,
+        reason: Unreached,
+        detail: String,
+    },
+    #[error("no secure connection with {host}: {reason} ({detail})")]
+    Tls {
+        host: String,
+        reason: TlsProblem,
+        detail: String,
+    },
+    #[error("the connection was lost: {detail}")]
+    Lost { detail: String },
+    #[error("what answered does not speak HTTP: {detail}")]
+    NotHttp { detail: String },
+    #[error("{} s passed, the limit {limit}", after.as_secs_f64())]
+    TimedOut { limit: Limit, after: Duration },
+    /// A bug of ours.
+    #[error("an internal error of SpelaionAPI")]
+    Internal,
+}
+
+/// Why no address of the host could be connected to.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Unreached {
+    /// The host is there, and nothing listens on that port.
+    Refused,
+    NoAnswer,
+    /// There is no way to it from this network.
+    NoRoute,
+    Other,
+}
+
+/// Why there is no secure connection.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TlsProblem {
+    #[error("this system does not trust who issued its certificate")]
+    Untrusted,
+    #[error("its certificate has expired")]
+    Expired,
+    #[error("its certificate is not valid yet")]
+    NotValidYet,
+    #[error("its certificate is for another name")]
+    OtherName,
+    #[error("its certificate was revoked")]
+    Revoked,
+    #[error("its certificate is not valid")]
+    BadCertificate,
+    #[error("it asks for a client certificate")]
+    ClientCertificate,
+    #[error("it does not speak TLS on that port")]
+    NotTls,
+    #[error("it has no version or cipher in common with this client")]
+    NothingInCommon,
+    #[error("the handshake failed")]
+    Other,
+}
+
+/// Which time limit ended a send.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Limit {
+    Connect,
+    Whole,
+}
+
+impl fmt::Display for Limit {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str(match self {
+            Self::Connect => "to connect",
+            Self::Whole => "of the whole send",
+        })
+    }
+}
+
+impl SendError {
+    pub(super) fn new(phase: Phase, problem: SendProblem) -> Self {
+        let arrival = match phase {
+            Phase::Dns | Phase::Tcp | Phase::Tls => Arrival::No,
+            Phase::Upload | Phase::Wait => Arrival::Maybe,
+            Phase::Download => Arrival::Yes,
+        };
+        Self {
+            phase,
+            problem,
+            arrival,
+        }
+    }
+
+    /// The same, when nothing of the request was written.
+    pub(super) fn unsent(self) -> Self {
+        Self {
+            arrival: Arrival::No,
+            ..self
+        }
+    }
+}
+
+impl std::error::Error for SendError {
+    fn source(&self) -> Option<&(dyn std::error::Error + 'static)> {
+        None
+    }
+}
+
+impl fmt::Display for SendError {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let during = match self.phase {
+            Phase::Dns => "looking up the name",
+            Phase::Tcp => "connecting",
+            Phase::Tls => "securing the connection",
+            Phase::Upload => "sending the request",
+            Phase::Wait => "waiting for the answer",
+            Phase::Download => "receiving the answer",
+        };
+        write!(f, "{during}: {}", self.problem)?;
+        match self.arrival {
+            Arrival::No => f.write_str(". The request was not sent"),
+            Arrival::Maybe => f.write_str(". The server may have received the request"),
+            Arrival::Yes => Ok(()),
+        }
+    }
+}
+
+/// An error and everything under it, in one line: what the system or a library said.
+pub(super) fn chain(error: &(dyn std::error::Error + 'static)) -> String {
+    let mut text = error.to_string();
+    let mut next = error.source();
+    while let Some(error) = next {
+        let more = error.to_string();
+        // Some errors already end with the one under them.
+        if !text.ends_with(&more) {
+            text = format!("{text}: {more}");
+        }
+        next = error.source();
+    }
+    text
+}
