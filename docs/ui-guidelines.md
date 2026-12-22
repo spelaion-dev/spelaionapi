@@ -109,6 +109,14 @@ Every text has a key in English and Spanish, written for each language rather th
 word by word. Plain words, no jargon the person did not bring, no exclamation marks. An error
 says what failed in the person's terms and what to do; the technical cause goes after it.
 
+## App icon
+Three nodes joined to one point, and that point is the caver's lamp of the family, on its
+limestone tile. The sources are in `apps/desktop/src-tauri/icons`: `icon.svg` for every size, and
+`icon-16.svg` and `icon-24.svg`, the mark drawn again on the pixel grid for the two sizes where
+the scaled-down one blurs. After changing one, run `npm run icons`: it generates the files that
+`tauri.conf.json` lists and puts the two small drawings into `icon.ico`. Look at the result at
+100%, 125%, 150% and 200% before committing it.
+
 ## Verification
 The build (`npm run build`) checks:
 

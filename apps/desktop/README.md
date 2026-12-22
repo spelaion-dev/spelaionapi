@@ -16,6 +16,7 @@ npm ci
 | `npm run tauri dev` | The app, reloading as the page changes |
 | `npm run build` | The checks, the tests, the types and the page |
 | `npm run bindings` | Writes `src/bindings.ts` from the Rust types; run it when a command changes |
+| `npm run icons` | Draws every size of the app's icon from its SVG sources |
 | `npm run smoke:build`, then `npm run smoke` | Builds the real app and drives it as a person would |
 
 The settings are in `api/settings.toml` of the person's folder. `SPELAION_USER_DIR` moves that
@@ -28,6 +29,3 @@ The interface is the family's, copied until a shared package exists:
 - the code editor from SpelaionDB, at `1057086c`.
 
 A fix to one of these pieces probably belongs in the other products too.
-
-## Provisional
-`src-tauri/icons/` holds the family's mark: SpelaionAPI has no logo of its own yet.
