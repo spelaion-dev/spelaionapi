@@ -234,6 +234,35 @@ const steps = [
     },
   ],
   [
+    "the side panel goes to the right and back, and the regions keep their sizes",
+    async () => {
+      // The regions in the order they are seen, under the title bar, with the width of the fixed ones.
+      const regions = `(() => {
+        const box = (selector) => document.querySelector(selector)?.getBoundingClientRect();
+        const bar = box('.title-bar');
+        const seen = [['activity', box('.activity-bar')], ['panel', box('.sidebar')], ['main', box('.main')]].filter(([, b]) => b && b.width > 0);
+        const placed = bar.top === 0 && bar.width === innerWidth && seen.every(([, b]) => Math.abs(b.top - bar.bottom) < 1);
+        return (placed ? '' : 'misplaced ') + seen.sort(([, a], [, b]) => a.left - b.left).map(([name, b]) => name === 'main' ? name : name + ' ' + Math.round(b.width)).join(', ');
+      })()`;
+      const arranged = (expected) => page.waitFor(`the regions as: ${expected}`, `${regions} === '${expected}'`, 5_000);
+      await arranged("activity 48, panel 280, main");
+      await page.clickButton(texts.en.settings.sidebarRight);
+      await arranged("main, panel 280, activity 48");
+      await saved('sidebar = "right"');
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.shot("10-panel-right");
+      await page.press("B", { ctrl: true });
+      await arranged("main, activity 48");
+      await page.press("B", { ctrl: true });
+      await arranged("main, panel 280, activity 48");
+      await page.clickButton("Settings", { label: true });
+      await page.waitForDialog("Appearance");
+      await page.clickButton(texts.en.settings.sidebarLeft);
+      await arranged("activity 48, panel 280, main");
+    },
+  ],
+  [
     "Spanish replaces English everywhere, the editor's own texts too",
     async () => {
       await page.clickButton("Appearance");
