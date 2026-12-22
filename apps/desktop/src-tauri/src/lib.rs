@@ -7,6 +7,8 @@
 //! `npm run check` fails on a command declared otherwise.
 
 mod error;
+#[cfg(target_os = "macos")]
+mod menu;
 mod panics;
 mod problems;
 mod settings;
@@ -21,10 +23,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         .commands(tauri_specta::collect_commands![
             settings::get_settings,
             settings::settings_limits,
-            settings::save_settings,
+            settings::change_setting,
             window::set_window_title,
             window::toggle_full_screen,
             window::page_closes_window,
+            window::close_request_heard,
             window::close_window,
         ])
         .events(tauri_specta::collect_events![
@@ -59,10 +62,13 @@ pub fn run() {
     }
 
     let typed = builder.invoke_handler();
-    let result = tauri::Builder::default()
+    let app = tauri::Builder::default();
+    #[cfg(target_os = "macos")]
+    let app = app.menu(menu::build).on_menu_event(menu::on_event);
+    let result = app
         // A sync command that panics is answered with an error instead of ending the app.
         .invoke_handler(move |invoke| panics::catch_sync(invoke, &typed))
-        .manage(window::ClosedByPage::default())
+        .manage(window::WindowClosing::default())
         .on_window_event(window::on_window_event)
         .setup(move |app| {
             builder.mount_events(app);

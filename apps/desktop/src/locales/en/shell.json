@@ -127,7 +127,15 @@
     "interfaceSize": "{{found}} is not one of the interface's sizes",
     "fontSize": "{{found}} is not a font size from {{min}} to {{max}}",
     "notCommandId": "“{{command}}” is not a command's id",
-    "notShortcut": "“{{keys}}” cannot be the shortcut of {{command}}"
+    "notShortcut": "the keys of “{{command}}” are not a shortcut",
+    "syntax": "it is not written as TOML there",
+    "wrongType": "the value is not of the kind this field takes",
+    "unknownValue": "the value is not one of: {{expected}}"
+  },
+  "crash": {
+    "title": "SpelaionAPI has stopped working",
+    "text": "An error in the window. What was written in the tabs is lost; the settings are saved.",
+    "close": "Close SpelaionAPI"
   },
   "codeMirror": {
     "Selection deleted": "Selection deleted",

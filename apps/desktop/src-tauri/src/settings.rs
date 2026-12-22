@@ -77,22 +77,36 @@ impl From<&core::Settings> for SettingsItem {
     }
 }
 
-impl From<SettingsItem> for core::Settings {
-    fn from(s: SettingsItem) -> Self {
-        core::Settings {
-            schema_version: core::SETTINGS_SCHEMA_VERSION,
-            appearance: core::Appearance {
-                theme: s.theme.into(),
-                interface_size: s.interface_size,
-                sidebar: s.sidebar.into(),
-                language: s.language.into(),
-            },
-            editor: core::EditorSettings {
-                font_size: s.editor_font_size,
-                line_numbers: s.editor_line_numbers,
-                word_wrap: s.editor_word_wrap,
-            },
-            shortcuts: s.shortcuts,
+/// One setting changed. The page never sends them all: the ones it shows may be older than the
+/// file.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(tag = "kind", content = "value", rename_all = "camelCase")]
+pub enum SettingChangeItem {
+    Theme(ThemeItem),
+    InterfaceSize(u16),
+    Sidebar(SidebarSideItem),
+    Language(LanguageItem),
+    EditorFontSize(u16),
+    EditorLineNumbers(bool),
+    EditorWordWrap(bool),
+    /// A command's keys: `""` takes them away, `null` puts back its default.
+    Shortcut {
+        command: String,
+        keys: Option<String>,
+    },
+}
+
+impl From<SettingChangeItem> for core::SettingChange {
+    fn from(change: SettingChangeItem) -> Self {
+        match change {
+            SettingChangeItem::Theme(theme) => Self::Theme(theme.into()),
+            SettingChangeItem::InterfaceSize(size) => Self::InterfaceSize(size),
+            SettingChangeItem::Sidebar(side) => Self::Sidebar(side.into()),
+            SettingChangeItem::Language(language) => Self::Language(language.into()),
+            SettingChangeItem::EditorFontSize(size) => Self::EditorFontSize(size),
+            SettingChangeItem::EditorLineNumbers(shown) => Self::EditorLineNumbers(shown),
+            SettingChangeItem::EditorWordWrap(wraps) => Self::EditorWordWrap(wraps),
+            SettingChangeItem::Shortcut { command, keys } => Self::Shortcut { command, keys },
         }
     }
 }
@@ -135,18 +149,26 @@ pub(crate) fn current() -> core::Settings {
         .unwrap_or_default()
 }
 
+fn zoom(app: &tauri::AppHandle, interface_size: u16) {
+    for window in app.webview_windows().values() {
+        // A window that cannot zoom keeps its size.
+        let _ = window.set_zoom(interface_scale(interface_size));
+    }
+}
+
+/// The settings as the file is now, which the page applies: the person may have changed it by
+/// hand. The interface size is applied here.
 #[command]
-pub async fn get_settings() -> CmdResult<SettingsState> {
+pub async fn get_settings(app: tauri::AppHandle) -> CmdResult<SettingsState> {
     let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
-    Ok(match core::load_settings(&personal) {
-        Ok(settings) => SettingsState {
-            settings: SettingsItem::from(&settings),
-            problem: None,
-        },
-        Err(problem) => SettingsState {
-            settings: SettingsItem::from(&core::Settings::default()),
-            problem: Some((&problem).into()),
-        },
+    let (settings, problem) = match core::load_settings(&personal) {
+        Ok(settings) => (settings, None),
+        Err(problem) => (core::Settings::default(), Some((&problem).into())),
+    };
+    zoom(&app, settings.appearance.interface_size);
+    Ok(SettingsState {
+        settings: SettingsItem::from(&settings),
+        problem,
     })
 }
 
@@ -175,26 +197,18 @@ fn not_saved(error: core::SettingsError) -> CommandError {
     }
 }
 
-/// Saves every setting, then applies them: the interface size here, the rest in the page when
-/// it hears `SettingsChanged`. The core refuses a value it cannot have, and then nothing
-/// changes. Returns what was saved.
+/// Changes one setting in the file as it is now, then applies them all: the interface size here,
+/// the rest in the page when it hears `SettingsChanged`. The core refuses a value it cannot
+/// have, and then nothing changes.
 #[command]
-pub async fn save_settings(
-    settings: SettingsItem,
-    app: tauri::AppHandle,
-) -> CmdResult<SettingsItem> {
+pub async fn change_setting(change: SettingChangeItem, app: tauri::AppHandle) -> CmdResult<()> {
     let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
-    let settings = core::Settings::from(settings);
-    core::save_settings(&personal, &settings).map_err(not_saved)?;
-    let saved = SettingsItem::from(&settings);
-    for window in app.webview_windows().values() {
-        // A window that cannot zoom keeps its size.
-        let _ = window.set_zoom(interface_scale(saved.interface_size));
-    }
+    let settings = core::change_setting(&personal, change.into()).map_err(not_saved)?;
+    zoom(&app, settings.appearance.interface_size);
     // A page that misses it keeps what it had until it reads the settings again.
     let _ = SettingsChanged {
-        settings: saved.clone(),
+        settings: SettingsItem::from(&settings),
     }
     .emit(&app);
-    Ok(saved)
+    Ok(())
 }

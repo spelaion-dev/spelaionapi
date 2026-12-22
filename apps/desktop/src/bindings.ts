@@ -7,22 +7,28 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 
 /** Commands */
 export const commands = {
+	/**
+	 *  The settings as the file is now, which the page applies: the person may have changed it by
+	 *  hand. The interface size is applied here.
+	 */
 	getSettings: () => typedError<SettingsState_Serialize, CommandError_Serialize>(__TAURI_INVOKE("get_settings")),
 	settingsLimits: () => typedError<SettingsLimits, CommandError_Serialize>(__TAURI_INVOKE("settings_limits")),
 	/**
-	 *  Saves every setting, then applies them: the interface size here, the rest in the page when
-	 *  it hears `SettingsChanged`. The core refuses a value it cannot have, and then nothing
-	 *  changes. Returns what was saved.
+	 *  Changes one setting in the file as it is now, then applies them all: the interface size here,
+	 *  the rest in the page when it hears `SettingsChanged`. The core refuses a value it cannot
+	 *  have, and then nothing changes.
 	 */
-	saveSettings: (settings: SettingsItem) => typedError<SettingsItem, CommandError_Serialize>(__TAURI_INVOKE("save_settings", { settings })),
+	changeSetting: (change: SettingChangeItem_Deserialize) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("change_setting", { change })),
 	/**  The window's title, as the system's task switcher shows it. */
 	setWindowTitle: (title: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_window_title", { title })),
 	toggleFullScreen: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("toggle_full_screen")),
 	/**
-	 *  The page closes the window itself from now on: asked to close, the window waits for it
-	 *  (`WindowCloseRequested`, then `close_window`).
+	 *  Whether the page closes the window itself from now on: asked to close, the window tells it
+	 *  (`WindowCloseRequested`) and waits. A page that failed says `false`: it has nothing to ask.
 	 */
-	pageClosesWindow: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("page_closes_window")),
+	pageClosesWindow: (closes: boolean) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("page_closes_window", { closes })),
+	/**  The page heard that the person closes the window: from here on it is the page's. */
+	closeRequestHeard: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("close_request_heard")),
 	/**  Closes the window: its page has asked what it had to. */
 	closeWindow: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("close_window")),
 };
@@ -111,15 +117,43 @@ export type FileProblemItem_Serialize = {
 export type LanguageItem = "system" | "en" | "es";
 
 /**  Why a file did not load. */
-export type ProblemReasonItem = { kind: "couldNotRead"; detail: string } | { kind: "unknownField"; field: string } | { kind: "missingField"; field: string } | { kind: "toml"; detail: string } | { kind: "missingSchemaVersion"; expected: number } | 
+export type ProblemReasonItem = { kind: "couldNotRead"; detail: string } | { kind: "unknownField"; field: string } | { kind: "missingField"; field: string } | { kind: "syntax" } | { kind: "wrongType" } | { kind: "unknownValue"; expected: string[] } | { kind: "missingSchemaVersion"; expected: number } | 
 /**
  *  A version number as text: it is shown, never computed with, and an i64 does not cross
  *  to TypeScript as a number.
  */
 { kind: "newerVersion"; found: string; reads: number } | { kind: "wrongSchemaVersion"; expected: number; found: string } | { kind: "setting"; field: string; problem: SettingProblemItem };
 
+/**
+ *  One setting changed. The page never sends them all: the ones it shows may be older than the
+ *  file.
+ */
+export type SettingChangeItem = SettingChangeItem_Serialize | SettingChangeItem_Deserialize;
+
+/**
+ *  One setting changed. The page never sends them all: the ones it shows may be older than the
+ *  file.
+ */
+export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | 
+/**  A command's keys: `""` takes them away, `null` puts back its default. */
+{ kind: "shortcut"; value: {
+	command: string,
+	keys?: string | null,
+} };
+
+/**
+ *  One setting changed. The page never sends them all: the ones it shows may be older than the
+ *  file.
+ */
+export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | 
+/**  A command's keys: `""` takes them away, `null` puts back its default. */
+{ kind: "shortcut"; value: {
+	command: string,
+	keys: string | null,
+} };
+
 /**  Why a setting cannot have its value. */
-export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "notCommandId"; command: string } | { kind: "notShortcut"; command: string; keys: string };
+export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "notCommandId"; command: string } | { kind: "notShortcut"; command: string };
 
 /**  The settings were saved: the page applies them. */
 export type SettingsChanged = {
@@ -172,8 +206,8 @@ export type SidebarSideItem = "left" | "right";
 export type ThemeItem = "system" | "light" | "dark";
 
 /**
- *  The person asked to close the window: its page asks about what is not saved, then calls
- *  `close_window`; or keeps it open.
+ *  The person asked to close the window: its page says that it heard (`close_request_heard`),
+ *  asks about what is not saved, then calls `close_window`; or keeps it open.
  */
 export type WindowCloseRequested = null;
 

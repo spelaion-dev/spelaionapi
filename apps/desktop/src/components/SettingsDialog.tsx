@@ -4,7 +4,7 @@ import { commands, type CommandError_Serialize as CommandError, type FileProblem
 import { errorText, fileProblemText } from "../errorText";
 import { keysNow, keysOf } from "../keymap";
 import { rovingTarget } from "../roving";
-import { fieldOf, SETTINGS_CATEGORIES, type Settings, type SettingsCategory, wholeNumber, withField } from "../settings";
+import { fieldOf, SETTINGS_CATEGORIES, type SettingChange, type Settings, type SettingsCategory, wholeNumber } from "../settings";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
 import { Segmented } from "./Segmented";
@@ -44,12 +44,11 @@ export function SettingsDialog({
   }, []);
 
   // The window applies what was saved when it hears it (`settingsChanged`), this dialog too.
-  const save = async (next: Settings): Promise<boolean> => {
-    const result = await commands.saveSettings(next);
+  const save = async (change: SettingChange) => {
+    const result = await commands.changeSetting(change);
     setFailure(result.status === "ok" ? null : result.error);
-    return result.status === "ok";
   };
-  const set = <K extends keyof Settings>(field: K, value: Settings[K]) => void save(withField(settings, field, value));
+  const set = (change: SettingChange) => void save(change);
   const failedField = failure?.kind === "invalidSetting" ? fieldOf(failure.field) : null;
   const errorOf = (field: keyof Settings) => (failure !== null && failedField === field ? errorText(t, failure) : null);
 
@@ -67,7 +66,7 @@ export function SettingsDialog({
                 ["en", t("settings.languageEnglish")],
                 ["es", t("settings.languageSpanish")],
               ]}
-              onChange={(value) => set("language", value)}
+              onChange={(value) => set({ kind: "language", value })}
             />
             <Field label={t("settings.theme")}>
               <Segmented
@@ -78,7 +77,7 @@ export function SettingsDialog({
                   ["light", t("settings.themeLight")],
                   ["dark", t("settings.themeDark")],
                 ]}
-                onChange={(value) => set("theme", value)}
+                onChange={(value) => set({ kind: "theme", value })}
               />
             </Field>
             <Choice
@@ -86,7 +85,7 @@ export function SettingsDialog({
               label={t("settings.interfaceSize")}
               value={String(settings.interfaceSize)}
               options={(limits?.interfaceSizes ?? [settings.interfaceSize]).map((size) => [String(size), t("settings.percent", { size })] as const)}
-              onChange={(value) => set("interfaceSize", Number(value))}
+              onChange={(value) => set({ kind: "interfaceSize", value: Number(value) })}
             />
             <Field label={t("settings.sidebar")}>
               <Segmented
@@ -96,7 +95,7 @@ export function SettingsDialog({
                   ["left", t("settings.sidebarLeft")],
                   ["right", t("settings.sidebarRight")],
                 ]}
-                onChange={(value) => set("sidebar", value)}
+                onChange={(value) => set({ kind: "sidebar", value })}
               />
             </Field>
           </div>
@@ -110,14 +109,14 @@ export function SettingsDialog({
               value={settings.editorFontSize}
               range={limits === null ? null : { min: limits.editorFontSizeMin, max: limits.editorFontSizeMax }}
               error={errorOf("editorFontSize")}
-              onCommit={(value) => set("editorFontSize", value)}
+              onCommit={(value) => set({ kind: "editorFontSize", value })}
             />
-            <Check id={`${id}-numbers`} label={t("settings.editorLineNumbers")} checked={settings.editorLineNumbers} onChange={(value) => set("editorLineNumbers", value)} />
-            <Check id={`${id}-wrap`} label={t("settings.editorWordWrap")} checked={settings.editorWordWrap} onChange={(value) => set("editorWordWrap", value)} />
+            <Check id={`${id}-numbers`} label={t("settings.editorLineNumbers")} checked={settings.editorLineNumbers} onChange={(value) => set({ kind: "editorLineNumbers", value })} />
+            <Check id={`${id}-wrap`} label={t("settings.editorWordWrap")} checked={settings.editorWordWrap} onChange={(value) => set({ kind: "editorWordWrap", value })} />
           </div>
         );
       case "shortcuts":
-        return <ShortcutsPage settings={settings} onSave={save} />;
+        return <ShortcutsPage settings={settings} onSave={set} />;
       default: {
         const unknown: never = category;
         return unknown;

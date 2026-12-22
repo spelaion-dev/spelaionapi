@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { commands, type SettingsState_Serialize as SettingsState } from "./bindings";
+import { ErrorBoundary } from "./components/ErrorBoundary";
 import { applyLanguage } from "./i18n";
 import "./styles.css";
 import { followTheme } from "./theme";
@@ -9,7 +10,8 @@ import { followTheme } from "./theme";
 // What a browser does and an app must not. WebKitGTK (Linux) opens the browser's own menu
 // (Back, Reload, Inspect…) on a right click where the app has none; selected text and what is
 // being written keep it, for copying and pasting. And reloading the page would lose what is
-// written in the tabs. Development builds keep both.
+// written in the tabs. Development builds keep both. The keys are heard here after the app's own
+// (`App` hears them on the document, before the window): a command may have F5 or Ctrl+R.
 if (!import.meta.env.DEV) {
   window.addEventListener("contextmenu", (event) => {
     if (event.defaultPrevented || window.getSelection()?.toString()) return;
@@ -32,7 +34,9 @@ void commands.getSettings().then((result) => {
   applyLanguage(initial?.settings.language ?? "system");
   createRoot(root).render(
     <StrictMode>
-      <App initial={initial} />
+      <ErrorBoundary>
+        <App initial={initial} />
+      </ErrorBoundary>
     </StrictMode>,
   );
 });

@@ -113,15 +113,10 @@ export function conflictOf(id: CommandId, keys: string, current: ReadonlyMap<Com
   return null;
 }
 
-/** What `[shortcuts]` says once `id` has `keys`: only the commands whose keys differ from
- *  their default. */
-export function overridesWith(current: ReadonlyMap<CommandId, string>, id: CommandId, keys: string): Record<string, string> {
-  const result: Record<string, string> = {};
-  for (const command of COMMANDS) {
-    const own = command.id === id ? keys : (current.get(command.id) ?? command.keys);
-    if (own !== command.keys) result[command.id] = own;
-  }
-  return result;
+/** What to save for `id` to have `keys`: `null` when they are its default, which needs no entry.
+ *  Only this command's: the file may have others that this version does not know. */
+export function ownKeys(id: CommandId, keys: string): string | null {
+  return COMMANDS.some((command) => command.id === id && command.keys === keys) ? null : keys;
 }
 
 /** The commands whose titles hold every word typed, in the palette's order. */
