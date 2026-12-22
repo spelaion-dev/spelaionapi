@@ -12,11 +12,13 @@ import {
   isCurl,
   named,
   NO_TABS,
-  reportClosed,
+  noticeClosed,
   opened,
+  openTabItems,
   pasted,
   readAgain,
   relocated,
+  restored,
   saved,
   shown,
   shownItems,
@@ -227,7 +229,7 @@ test("a command that is pasted fills a tab with nothing written, and no other", 
   assert.deepEqual([...query, ...headers].map(({ id, name, value }) => [id, name, value]), [[1, "c", "1"], [2, "X-A", "1"]]);
   assert.deepEqual([body.kind, body.file], ["file", "a.bin"]);
   assert.deepEqual(report, { shell: "bash", leftOut: [], variables: [], files: ["a.bin"] });
-  assert.equal(reportClosed(tabs, 1).tabs[0].pasted, null);
+  assert.equal(noticeClosed(tabs, 1, "pasted").tabs[0].pasted, null);
   // What is written in the first one stays.
   tabs = pasted(tabs, command({ leftOut: [{ what: "--insecure", why: "unsafe" }] }), 1);
   assert.deepEqual([tabs.tabs.length, tabs.active, tabs.tabs[1].pasted.leftOut.length], [2, 2, 1]);
@@ -312,4 +314,68 @@ test("a new request is offered the end of its address as its name", () => {
   ]) {
     assert.equal(suggestedName(address), name, address);
   }
+});
+
+/** The tabs after the app started again, when the core could keep all that they had. `files` are
+ *  the requests' as they are by then. */
+function again(tabs, files = {}, changed = []) {
+  return restored(
+    openTabItems(tabs, changed).map(({ place, active, written, missing }) => {
+      if (place.kind === "new") return { place, active, written, missing };
+      const opened = files[place.shown.id];
+      return { place: opened === undefined ? { kind: "lost", request: place.shown.id } : { kind: "saved", opened }, active, written, missing };
+    }),
+  );
+}
+
+test("the tabs come back as they were", () => {
+  let tabs = opened(opened(NO_TABS), "shop");
+  tabs = edited(tabs, 2, (now) => ({ ...withAddress(now, "https://a.test/{id}?a=1&b"), method: "PUT" }));
+  tabs = edited(tabs, 2, (now) => withHeader(now, now.nextRow, { name: "X-A", value: "1", enabled: false }));
+  tabs = edited(tabs, 2, (now) => ({ path: { ...now.path, id: "7" } }));
+  // Each kind of body has something, and the others keep theirs.
+  tabs = edited(tabs, 2, (now) => ({ body: { ...now.body, text: "{{a}}", variables: false, file: "a.bin" } }));
+  tabs = edited(tabs, 2, (now) => withField(now, now.nextRow, { name: "f", value: "1" }));
+  tabs = edited(tabs, 2, (now) => withPart(now, now.nextRow, { name: "p", isFile: true, file: "b.png" }));
+  for (const [kind, fromFile] of [["xml", false], ["text", true], ["form", true], ["multipart", false], ["file", false], ["none", true]]) {
+    const before = edited(tabs, 2, (now) => ({ body: { ...now.body, kind, fromFile } }));
+    const after = again(before);
+    assert.equal(after.active, 2);
+    assert.deepEqual(after.tabs.map(({ place }) => place), before.tabs.map(({ place }) => place));
+    assert.deepEqual(editedItem(after.tabs[1]), editedItem(before.tabs[1]));
+    const { text, variables, file, fields, parts, ...rest } = after.tabs[1].body;
+    assert.deepEqual([text, variables, file, fields.length, parts.length, rest], ["{{a}}", false, "a.bin", 1, 1, { kind, fromFile }]);
+    // No two rows have the same id.
+    const ids = [...after.tabs[1].query, ...after.tabs[1].headers, ...fields, ...parts].map(({ id }) => id);
+    assert.equal(new Set(ids).size, ids.length);
+    assert.ok(Math.max(...ids) < after.tabs[1].nextRow);
+  }
+  assert.deepEqual(restored([]), NO_TABS);
+});
+
+test("a saved request comes back with what its file says now, or with what was written over it", () => {
+  const file = (method, version) => {
+    const { place, ...tab } = shown(NO_TABS, item()).tabs[0];
+    return { id: place.request, name: place.name, version, credentials: [], edited: { ...editedItem(tab), method } };
+  };
+  const first = shown(NO_TABS, file("GET", 1));
+  const { request } = first.tabs[0].place;
+  const same = again(first, { [request]: file("DELETE", 4) });
+  assert.equal(openTabItems(first, [])[0].written, null);
+  assert.deepEqual([same.tabs[0].method, same.tabs[0].place.version, isChanged(same.tabs[0])], ["DELETE", 4, false]);
+
+  const mine = edited(first, 1, () => ({ method: "PUT" }));
+  const over = again(mine, { [request]: file("DELETE", 0) }).tabs[0];
+  assert.deepEqual([over.method, over.place.was.method, over.place.version, isChanged(over)], ["PUT", "DELETE", 0, true]);
+  const lost = again(mine).tabs[0];
+  assert.deepEqual([lost.method, lost.place.request, lost.place.version, isChanged(lost)], ["PUT", request, 0, true]);
+  // What it shows of a file that is gone is only there.
+  assert.notEqual(openTabItems(first, [{ id: request, now: { kind: "gone" } }])[0].written, null);
+});
+
+test("a tab says what was not kept until the person closes that", () => {
+  const [tab] = openTabItems(opened(NO_TABS), []);
+  const tabs = restored([{ ...tab, missing: ["Authorization"] }]);
+  assert.deepEqual(openTabItems(tabs, [])[0].missing, ["Authorization"]);
+  assert.deepEqual(noticeClosed(tabs, 1, "missing").tabs[0].missing, []);
 });

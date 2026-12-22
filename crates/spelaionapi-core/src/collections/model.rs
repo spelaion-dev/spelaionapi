@@ -196,7 +196,7 @@ pub enum ApiKeyPlace {
 }
 
 /// A request's body.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case")]
 #[schemars(extend("unevaluatedProperties" = false))]
 pub enum Body {
@@ -219,7 +219,7 @@ pub enum Body {
 }
 
 /// A body written here, or a file beside the request.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(untagged)]
 #[schemars(transform = one_of)]
 pub enum Content {

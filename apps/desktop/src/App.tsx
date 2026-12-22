@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { commands, type CommandError_Serialize as CommandError, events, type FileProblemItem_Serialize as FileProblemItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette } from "./components/CommandPalette";
@@ -15,7 +15,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, opened, pasted, reportClosed, unsaved, type Written } from "./drafts";
+import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, pasted, restored, unsaved, type Written } from "./drafts";
 import { errorText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TreeCommand } from "./keymap";
@@ -25,6 +25,7 @@ import { pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
 import { folderSelected, keyOf } from "./tree";
+import { type Forgotten, useKeeping } from "./useKeeping";
 import { useRequests } from "./useRequests";
 import { useTabs } from "./useTabs";
 
@@ -41,12 +42,16 @@ type Open =
   | { readonly kind: "save"; readonly tab: Draft; readonly closing: Closing | null }
   /** The file of the tab's request is not what the tab read. */
   | { readonly kind: "overwrite"; readonly tab: Draft; readonly closing: Closing | null }
+  /** Closing the window would forget what may be secret in `lost`; the rest is kept. */
+  | { readonly kind: "forget"; readonly lost: readonly Forgotten[] }
   /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
   | { readonly kind: "copyCurl"; readonly tab: Draft }
   /** A new folder, or a collection when it is inside none. */
   | { readonly kind: "folder"; readonly inside: string | null }
   | { readonly kind: "rename" | "move" | "delete"; readonly item: TreeItemItem; readonly name: string };
+
+const NO_CHANGES: readonly ChangedItem[] = [];
 
 /** The settings until the file is read, or when there is no folder for it. */
 const DEFAULTS: Settings = {
@@ -60,15 +65,20 @@ const DEFAULTS: Settings = {
   shortcuts: {},
 };
 
-export default function App({ initial }: { initial: SettingsState | null }) {
+/** The tabs that were open. They are kept from then on, unless they could not be read or, with
+ *  `null`, another SpelaionAPI that is running keeps its own. */
+export type OpenTabs = { readonly status: "ok"; readonly data: readonly RestoredItem[] | null } | { readonly status: "error"; readonly error: CommandError };
+
+export default function App({ initial, open }: { initial: SettingsState | null; open: OpenTabs }) {
   const { t } = useTranslation("shell");
   const [settings, setSettings] = useState<Settings>(initial?.settings ?? DEFAULTS);
   const [problem, setProblem] = useState<FileProblemItem | null>(initial?.problem ?? null);
   const [panel, setPanel] = useState<SidePanel>(REQUESTS);
-  const tabsState = useTabs();
+  const tabsState = useTabs(() => (open.status === "ok" && open.data !== null ? restored(open.data) : NO_TABS));
   const { tabs, change: setTabs } = tabsState;
   const requests = useRequests(tabsState);
-  const changed = requests.tree?.changed ?? [];
+  const changed = requests.tree?.changed ?? NO_CHANGES;
+  const keepNow = useKeeping(tabsState, changed, open.status === "ok" && open.data !== null);
   const [dialog, setDialog] = useState<Open | null>(null);
   const [failure, setFailure] = useState<CommandError | null>(null);
 
@@ -140,7 +150,16 @@ export default function App({ initial }: { initial: SettingsState | null }) {
     if (closing === "window") void closeWindow();
     else setTabs((now) => closed(now, closing));
   };
-  const askToClose = (closing: Closing) => {
+  /** Asks about what would be lost: of the window, only what is not kept for the next time. */
+  const askToClose = async (closing: Closing) => {
+    if (closing === "window") {
+      const lost = await keepNow();
+      if (lost !== null) {
+        if (lost.length > 0) setDialog({ kind: "forget", lost });
+        else await closeWindow();
+        return;
+      }
+    }
     const lost = unsaved(tabs, closing === "window" ? tabs.tabs.map((tab) => tab.id) : closing, changed);
     if (lost.length > 0) setDialog({ kind: "discard", lost, closing });
     else close(closing);
@@ -255,7 +274,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
         setDialog({ kind: "settings", category: "appearance" });
         return;
       case "close_tab":
-        if (tabs.active !== null) askToClose([tabs.active]);
+        if (tabs.active !== null) void askToClose([tabs.active]);
         return;
       case "next_tab":
         setTabs((now) => cycled(now, 1));
@@ -304,7 +323,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
     const listening = events.windowCloseRequested.listen(() => {
       // The window closes by itself if it does not hear from the page soon.
       void commands.closeRequestHeard();
-      latest.current.askToClose("window");
+      void latest.current.askToClose("window");
     });
     void listening.then(() => commands.pageClosesWindow(true));
     return () => {
@@ -332,7 +351,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
       if (problem !== null) setDialog({ kind: "pasteCurl", text, into });
     });
   }, []);
-  const onCloseReport = useCallback((id: number) => setTabs((now) => reportClosed(now, id)), [setTabs]);
+  const onCloseNotice = useCallback((id: number, notice: "pasted" | "missing") => setTabs((now) => noticeClosed(now, id, notice)), [setTabs]);
 
   /** Closes the dialog once what it asked for is done. */
   const andClose = async (asked: Promise<string | null>) => {
@@ -387,6 +406,22 @@ export default function App({ initial }: { initial: SettingsState | null }) {
             onConfirm={() => {
               setDialog(null);
               close(closing);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "forget": {
+        const what = dialog.lost.map(({ tab, names }) => t("forget.of", { name: tabName(t, tab), names: names.join(", ") })).join("; ");
+        return (
+          <ConfirmDialog
+            title={t("forget.title")}
+            text={t("forget.text", { what })}
+            confirm={t("forget.confirm")}
+            cancel={t("discard.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              close("window");
             }}
             onCancel={() => setDialog(null)}
           />
@@ -500,7 +535,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
 
   return (
     <div className="app" data-side-panel={panel.kind} data-sidebar-side={settings.sidebar}>
-      <TitleBar blocked={dialog !== null} onSearch={() => run("command_palette")} onClose={() => askToClose("window")} />
+      <TitleBar blocked={dialog !== null} onSearch={() => run("command_palette")} onClose={() => void askToClose("window")} />
       {/* What a dialog blocks: everything but the title bar, which moves and closes the window. */}
       <div className="app-regions" inert={dialog !== null}>
         <ActivityBar
@@ -524,10 +559,15 @@ export default function App({ initial }: { initial: SettingsState | null }) {
           <TabStrip
             tabs={tabs}
             onActivate={(id) => setTabs((now) => activated(now, id))}
-            onClose={askToClose}
+            onClose={(ids) => void askToClose(ids)}
             onMove={(id, to) => setTabs((now) => moved(now, id, to))}
             onCopyCurl={copyCurl}
           />
+          {open.status === "error" && open.error.kind !== "noPersonalFolder" && (
+            <p className="notice" role="alert">
+              {errorText(t, open.error)}
+            </p>
+          )}
           {failure !== null && (
             <p className="notice" role="alert">
               {t("errors.window", { detail: errorText(t, failure) })}
@@ -547,7 +587,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
                 onWrite={onWrite}
                 onHandle={onHandle}
                 onPasteCurl={onPasteCurl}
-                onCloseReport={onCloseReport}
+                onCloseNotice={onCloseNotice}
               />
             ))}
           </div>

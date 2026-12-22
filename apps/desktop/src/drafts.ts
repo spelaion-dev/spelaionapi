@@ -7,7 +7,9 @@ import type {
   DraftItem,
   EditedItem_Serialize as EditedItem,
   OpenedItem_Serialize as OpenedItem,
+  OpenTabItem_Serialize as OpenTabItem,
   PastedItem_Serialize as PastedItem,
+  RestoredItem_Serialize as RestoredItem,
   RowItem_Serialize as RowItem,
   ShownItem,
   TextKindItem,
@@ -79,6 +81,8 @@ export type Draft = Written & {
   readonly reading: number;
   /** Of the command it was made from, until the person closes it. */
   readonly pasted: PastedReport | null;
+  /** What it had when the app ended and was not kept, by its name, until the person closes that. */
+  readonly missing: readonly string[];
 };
 
 /** The methods the page offers. */
@@ -102,7 +106,7 @@ export function opened(tabs: Tabs, folder: string | null = null): Tabs {
   let number = 1;
   while (taken.has(number)) number += 1;
   const id = tabs.nextId;
-  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0, pasted: null }], active: id, nextId: id + 1 };
+  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0, pasted: null, missing: [] }], active: id, nextId: id + 1 };
 }
 
 /** The files that a body takes from this computer. */
@@ -127,9 +131,10 @@ export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs 
   return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? fill(tab) : tab)) };
 }
 
-/** Without what tab `id` says of the command it was made from. */
-export function reportClosed(tabs: Tabs, id: number): Tabs {
-  return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, pasted: null } : tab)) };
+/** Without what tab `id` says of the command it was made from, or of what was not kept. */
+export function noticeClosed(tabs: Tabs, id: number, notice: "pasted" | "missing"): Tabs {
+  const without = notice === "pasted" ? { pasted: null } : { missing: [] };
+  return { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, ...without } : tab)) };
 }
 
 /** Whether a text that is pasted in an address is a whole command. */
@@ -142,27 +147,30 @@ export function tabOf(tabs: Tabs, request: string): Draft | undefined {
   return tabs.tabs.find(({ place }) => place.kind === "saved" && place.request === request);
 }
 
-function writtenIn({ method, url, query, path, headers, body }: EditedItem): Written {
+function writtenIn({ method, url, query, path, headers, body }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
   const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  return { ...address, method, headers: headers.map(row), body: writtenBody(body, row), nextRow };
+  const written = { ...address, method, headers: headers.map(row) };
+  const all = others.reduce<DraftBody>((all, other) => ({ ...writtenBody(other, row, all), kind: all.kind }), writtenBody(body, row));
+  return { ...written, body: all, nextRow };
 }
 
-function writtenBody(body: EditedItem["body"], row: (item: RowItem) => Row): DraftBody {
+/** A body in a tab, with what `rest` has for the other kinds. */
+function writtenBody(body: EditedItem["body"], row: (item: RowItem) => Row, rest: DraftBody = NO_BODY): DraftBody {
   switch (body.type) {
     case "none":
-      return { ...NO_BODY, kind: "none" };
+      return { ...rest, kind: "none" };
     case "text":
-      return { ...NO_BODY, kind: body.kind, text: body.text, variables: body.variables };
+      return { ...rest, kind: body.kind, text: body.text, variables: body.variables };
     case "textFile":
-      return { ...NO_BODY, kind: body.kind, fromFile: true, file: body.file };
+      return { ...rest, kind: body.kind, fromFile: true, file: body.file };
     case "form":
-      return { ...NO_BODY, kind: "form", fields: body.fields.map(row) };
+      return { ...rest, kind: "form", fields: body.fields.map(row) };
     case "multipart":
-      return { ...NO_BODY, kind: "multipart", parts: body.parts.map((part) => ({ ...row(part), isFile: part.file !== null, file: part.file ?? "", contentType: part.contentType ?? "" })) };
+      return { ...rest, kind: "multipart", parts: body.parts.map((part) => ({ ...row(part), isFile: part.file !== null, file: part.file ?? "", contentType: part.contentType ?? "" })) };
     case "file":
-      return { ...NO_BODY, kind: "file", file: body.file };
+      return { ...rest, kind: "file", file: body.file };
     default: {
       const unknown: never = body;
       return unknown;
@@ -170,15 +178,74 @@ function writtenBody(body: EditedItem["body"], row: (item: RowItem) => Row): Dra
   }
 }
 
+/** A saved request's place, with what a tab has when it shows what the file says. */
+function placeOf({ id: request, name, version, credentials }: OpenedItem, says: Written): Place {
+  return { kind: "saved", request, name, version, credentials, was: editedItem(says) };
+}
+
+/** The tabs that were open when the app ended, as the core kept them. */
+export function restored(items: readonly RestoredItem[]): Tabs {
+  const tabs = items.map(({ place, written, missing }, at): Draft => {
+    const own = written === null ? null : writtenIn(written.edited, written.others);
+    const tab = { id: at + 1, reading: 0, pasted: null, missing };
+    switch (place.kind) {
+      case "new":
+        return { ...(own ?? BLANK), ...tab, place };
+      case "saved": {
+        const says = writtenIn(place.opened.edited);
+        return { ...(own ?? says), ...tab, place: placeOf(place.opened, says) };
+      }
+      case "lost": {
+        // What its file said is not known any more: all that the tab has is only there.
+        const { request } = place;
+        const name = request.slice(request.lastIndexOf("/") + 1);
+        return { ...(own ?? BLANK), ...tab, place: { kind: "saved", request, name, version: 0, credentials: [], was: editedItem(BLANK) } };
+      }
+      default: {
+        const unknown: never = place;
+        return unknown;
+      }
+    }
+  });
+  const active = items.findIndex((item) => item.active);
+  return { tabs, active: (tabs[active] ?? tabs[tabs.length - 1])?.id ?? null, nextId: tabs.length + 1 };
+}
+
+/** What is written for the kinds of body that a request does not have now. */
+function otherBodies({ kind, text, variables, fromFile, file, fields, parts }: DraftBody): EditedItem["body"][] {
+  const others: EditedItem["body"][] = [];
+  if (text !== "" && (fromFile || !isText(kind))) others.push({ type: "text", kind: "json", text, variables });
+  if (kind !== "form" && fields.some(isWritten)) others.push({ type: "form", fields: fields.filter(isWritten).map(rowItem) });
+  if (kind !== "multipart" && parts.some(isWrittenPart)) others.push({ type: "multipart", parts: parts.filter(isWrittenPart).map(partItem) });
+  if (file !== "" && kind !== "file" && !(isText(kind) && fromFile)) others.push(fromFile ? { type: "textFile", kind: "json", file } : { type: "file", file });
+  return others;
+}
+
+/** What the core is given to keep of the open tabs. One that only shows its file says so. */
+export function openTabItems(tabs: Tabs, changed: readonly ChangedItem[]): OpenTabItem[] {
+  const own = new Set(unsaved(tabs, tabs.tabs.map(({ id }) => id), changed));
+  return tabs.tabs.map((tab) => {
+    const { place } = tab;
+    const isNew = place.kind === "new";
+    return {
+      place: isNew ? { kind: "new", number: place.number, folder: place.folder } : { kind: "saved", shown: { id: place.request, version: place.version } },
+      active: tab.id === tabs.active,
+      written: isNew || own.has(tab) ? { edited: editedItem(tab), others: otherBodies(tab.body) } : null,
+      missing: [...tab.missing],
+    };
+  });
+}
+
 /** With the tab of a saved request in front, as its file has it. One that is open already takes
  *  what the file says when `over`, or when nothing in it would be lost. */
-export function shown(tabs: Tabs, { id: request, name, version, credentials, edited: says }: OpenedItem, over = false): Tabs {
+export function shown(tabs: Tabs, item: OpenedItem, over = false): Tabs {
+  const { id: request, edited: says } = item;
   const found = tabOf(tabs, request);
   if (found !== undefined && !over && isChanged(found)) return { ...tabs, active: found.id };
   const written = writtenIn(says);
-  const place: Place = { kind: "saved", request, name, version, credentials, was: editedItem(written) };
+  const place = placeOf(item, written);
   const id = found?.id ?? tabs.nextId;
-  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1, pasted: null };
+  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1, pasted: null, missing: [] };
   if (found === undefined) return { tabs: [...tabs.tabs, tab], active: id, nextId: id + 1 };
   return { ...tabs, tabs: tabs.tabs.map((one) => (one.id === id ? tab : one)), active: id };
 }

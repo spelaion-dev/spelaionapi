@@ -11,6 +11,7 @@ mod curl;
 mod error;
 #[cfg(target_os = "macos")]
 mod menu;
+mod open_tabs;
 mod panics;
 mod problems;
 mod requests;
@@ -44,6 +45,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::duplicate_item,
             requests::delete_item,
             requests::choose_body_file,
+            open_tabs::restore_tabs,
+            open_tabs::keep_tabs,
+            open_tabs::set_tabs_aside,
             curl::read_curl,
             curl::copy_as_curl,
             settings::get_settings,
@@ -97,6 +101,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(sends::Sends::default())
         .manage(requests::Requests::default())
+        .manage(open_tabs::Keeping::default())
         .manage(window::WindowClosing::default())
         .on_window_event(window::on_window_event)
         .setup(move |app| {

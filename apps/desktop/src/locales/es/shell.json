@@ -92,6 +92,7 @@
     },
     "noBody": "La petición va sin cuerpo. Lo que había escrito se conserva.",
     "notSaved": "No se ha guardado. {{detail}}",
+    "missing": "Lo que puede ser secreto no se conserva al cerrar la aplicación. Hay que volver a escribir: {{names}}.",
     "file": {
       "another": "El archivo de esta petición ha cambiado desde que esta pestaña lo leyó.",
       "gone": "El archivo de esta petición ya no está. Al guardar se escribe de nuevo.",
@@ -303,6 +304,12 @@
     "cancel": "Mantener abierto",
     "save": "Guardar"
   },
+  "forget": {
+    "title": "¿Cerrar y olvidar lo que puede ser secreto?",
+    "text": "Las peticiones abiertas volverán la próxima vez como están ahora, menos lo que puede ser secreto, que no se conserva. {{what}}.",
+    "of": "En «{{name}}»: {{names}}",
+    "confirm": "Cerrar"
+  },
   "save": {
     "title": "Guardar la petición",
     "text": "Todo lo escrito en la pestaña va a su archivo: también una contraseña o un token.",
@@ -405,6 +412,7 @@
   "errors": {
     "internal": "Error interno en {{command}}.",
     "noPersonalFolder": "No se encontró la carpeta personal.",
+    "tabsNotRead": "No se han podido leer las peticiones que estaban abiertas, y las que se abran ahora no se conservarán al cerrar: {{detail}}",
     "saveSettings": "No se pudieron guardar los ajustes: {{detail}}",
     "window": "No se pudo cambiar la ventana: {{detail}}",
     "noAnswer": "Ya no hay respuesta.",
@@ -450,7 +458,11 @@
   },
   "crash": {
     "title": "SpelaionAPI ha dejado de funcionar",
-    "text": "Ha fallado la ventana. Lo escrito en las pestañas se ha perdido; los ajustes están guardados.",
+    "tabs": {
+      "kept": "Ha fallado la ventana. Las peticiones abiertas volverán la próxima vez, sin lo que puede ser secreto.",
+      "aside": "Ha fallado la ventana: no se han podido mostrar las peticiones que estaban abiertas. Ahora están en el archivo «api/open-tabs.old.toml» de tu carpeta, y la próxima vez la aplicación empieza sin ellas.",
+      "lost": "Ha fallado la ventana. Lo escrito en las pestañas se ha perdido; los ajustes están guardados."
+    },
     "close": "Cerrar SpelaionAPI"
   },
   "codeMirror": {

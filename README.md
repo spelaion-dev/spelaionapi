@@ -12,10 +12,10 @@ An open-source desktop HTTP client of the Spelaion family, for teams.
 ## Status
 Just started: there is nothing to install yet. The desktop app sends a request written in a tab,
 with its parameters, its headers and a body: JSON, XML, text, a form, a form with files or a file. It
-shows what it gets: the body, the headers and how long each part took. It makes a request of a cURL command,
-and copies one as a command. It saves requests as text
-files, in collections and folders of your own; it does not open a repository's yet, and has no
-environments nor credentials. The first
+shows what it gets: the body, the headers and how long each part took. It makes a request of a cURL
+command, and copies one as a command. It saves requests as text files, in collections and folders of
+your own, and what is not saved comes back when it starts again. It does not open a repository's
+requests yet, and has no environments nor credentials. The first
 release will be v0.1.
 
 ## Out of scope

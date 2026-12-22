@@ -104,6 +104,11 @@ async function echoed() {
   return answer;
 }
 
+/** Where the open tabs are kept. */
+const openTabs = join(personal, "api/open-tabs.toml");
+/** What the first new request has when the window is closed. */
+const before = { body: "" };
+
 /** The files of the person's own requests. */
 const apis = join(personal, "apis");
 const written = (file) => readFileSync(join(apis, file), "utf8");
@@ -711,10 +716,20 @@ const steps = [
       await page.waitForNoDialog();
       await page.clickButton("Settings", { label: true });
       await page.waitForDialog("Appearance");
-      await driver.evaluate("document.querySelector('.window-control-close').click()");
-      await page.waitForDialog(texts.en.discard.confirm);
       await page.press("Escape");
       await page.waitForNoDialog();
+      // With something that is not kept, the window asks before it closes.
+      await page.press("T", { ctrl: true });
+      await pasteInAddress("curl https://a.test/secret -H 'Authorization: Bearer hunter2'");
+      await page.waitFor("the command as a request", `document.querySelector('.tab-panel:not([hidden]) .request-address').value.endsWith('/secret')`);
+      await page.clickButton("Settings", { label: true });
+      await page.waitForDialog("Appearance");
+      await driver.evaluate("document.querySelector('.window-control-close').click()");
+      await page.waitForDialog(texts.en.forget.title);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await loseTab();
+      await driver.evaluate("document.querySelector('[role=tab][id^=tab-]').click()");
       await page.clickButton("Settings", { label: true });
       await page.waitForDialog("Appearance");
     },
@@ -812,23 +827,86 @@ const steps = [
     },
   ],
   [
-    "closing the window asks too, and then the app ends",
+    "closing the window keeps the tabs, and asks only about what may be secret",
     async () => {
+      const { forget, discard } = texts.es;
+      const tree = await page.mark("the tree", "document.querySelector('.request-tree')");
+      await driver.pressKey(tree, "End");
+      await driver.pressKey(tree, "Enter");
+      await page.waitForTabs(["Petición nueva 1", "First one*"]);
+      before.body = await driver.evaluate(`[...document.querySelectorAll('.tab-panel[hidden] .cm-line')].map((line) => line.textContent).join('\\n')`);
+      await page.replace(".request-address", "/mine");
+      // The key it was given.
+      await page.press("F5");
+      await page.waitForTabs(["Petición nueva 1", "First one", "Petición nueva 2*"]);
+      await pasteInAddress(`curl ${server.address}/kept -H 'Authorization: Bearer hunter2' -H 'X-A: 1' -d 'a=1'`);
+      await page.waitFor("the command as a request", `document.querySelector('.tab-panel:not([hidden]) .request-address').value.endsWith('/kept')`);
       await page.clickButton("Cerrar", { label: true });
-      await page.waitForDialog("Se perderá lo escrito en «Petición nueva 1».");
+      await page.waitForDialog(forget.title);
+      await page.waitFor("what is lost", `document.querySelector('dialog[open] .dialog-text').textContent.endsWith(${JSON.stringify(` ${forget.of.replace("{{name}}", "Petición nueva 2").replace("{{names}}", "Authorization")}.`)})`);
+      await page.accessible("the question before closing the window");
+      await page.shot("30-forget-dark-spanish");
+      await page.clickButton(discard.cancel);
+      await page.waitForNoDialog();
+      await page.waitForTabs(["Petición nueva 1", "First one", "Petición nueva 2*"]);
+      await page.clickButton("Cerrar", { label: true });
+      await page.waitForDialog(forget.title);
       // The answer closes the window under the call that gave it, which may then never return.
-      await Promise.race([page.clickButton("Cerrar y perderlo").catch(() => {}), sleep(5_000)]);
+      await Promise.race([page.clickButton(forget.confirm).catch(() => {}), sleep(5_000)]);
       await ends(15_000);
       await driver.quit();
+      const kept = readFileSync(openTabs, "utf8");
+      expect(kept.includes("/kept") && kept.includes("X-A") && !kept.includes("hunter"), `the tabs that were kept are\n${kept}`);
     },
   ],
   [
-    "the settings come back when the app starts again",
+    "the settings and the tabs come back when the app starts again",
     async () => {
+      const { request, overwrite, dialog } = texts.es;
+      // Somebody else changes a file meanwhile.
+      const file = join(apis, "shop/orders/first-one.toml");
+      writeFileSync(file, written("shop/orders/first-one.toml").replace("/theirs", "/meanwhile"));
       ({ driver, page } = await start());
-      await page.waitFor("the welcome screen in Spanish", `document.querySelector('.welcome-text')?.textContent.startsWith('Un cliente HTTP')`);
+      const address = (expected) => page.waitFor(`the address ${expected}`, `document.querySelector('.tab-panel:not([hidden]) .request-address').value.endsWith(${JSON.stringify(expected)})`);
+      const activate = (name) => driver.evaluate(`[...document.querySelectorAll('[role=tab][id^=tab-]')].find((tab) => tab.textContent.trim() === ${JSON.stringify(name)}).click()`);
+      await page.waitForTabs(["Petición nueva 1", "First one", "Petición nueva 2*"]);
       await page.waitFor("the dark theme", `document.documentElement.dataset.theme === 'dark'`);
       expect((await driver.evaluate(attribute("[data-item=requests]", "aria-label"))) === "Peticiones", "the activity bar is not in Spanish");
+      await address("/kept");
+      await page.waitFor("what was not kept", `document.querySelector('.tab-panel:not([hidden]) .request-notice')?.textContent.startsWith(${JSON.stringify(request.missing.replace("{{names}}", "Authorization"))})`);
+      await page.choose(request.sections, "headers");
+      await page.accessible("a tab that came back without its credential");
+      await page.shot("31-restored-dark-spanish");
+      await page.clickButton(dialog.close);
+      await page.waitFor("no notice", `!document.querySelector('.tab-panel:not([hidden]) .request-notice')`);
+      await activate("First one");
+      await address("/mine");
+      await page.waitFor("that its file changed", `document.querySelector('.tab-panel:not([hidden]) .request-notice')?.textContent.startsWith(${JSON.stringify(request.file.another)})`);
+      await page.press("S", { ctrl: true });
+      await page.waitForDialog(overwrite.title);
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+      expect(written("shop/orders/first-one.toml").includes("/meanwhile"), "a tab that came back wrote over a file that had changed");
+      await activate("Petición nueva 1");
+      await page.choose(request.sections, "body");
+      await page.waitForEditor(before.body);
+
+      // The app is ended from outside, with no time for anything.
+      await page.replace(".request-address", "https://a.test/unfinished");
+      for (const deadline = Date.now() + 3_000; !readFileSync(openTabs, "utf8").includes("/unfinished"); await sleep(50)) expect(Date.now() < deadline, "what was written was not kept in time");
+      await driver.quit();
+      ({ driver, page } = await start());
+      await page.waitForTabs(["Petición nueva 1*", "First one", "Petición nueva 2"]);
+      await page.waitFor("the address", `document.querySelector('.tab-panel:not([hidden]) .request-address').value === 'https://a.test/unfinished'`);
+      expect(server.asked("/kept") === 0 && server.asked("/base/mine") === 0, "bringing the tabs back sent a request");
+
+      for (const name of ["Petición nueva 1", "First one", "Petición nueva 2"]) {
+        await page.clickButton(`Cerrar ${name}`, { label: true });
+        await page.waitForDialog(`Se perderá lo escrito en «${name}».`);
+        await page.clickButton("Cerrar y perderlo");
+        await page.waitForNoDialog();
+      }
+      await page.waitFor("the welcome screen in Spanish", `document.querySelector('.welcome-text')?.textContent.startsWith('Un cliente HTTP')`);
       await page.accessible("the welcome screen in the dark theme");
       await page.shot("07-welcome-dark-spanish");
     },
@@ -929,6 +1007,11 @@ const steps = [
       await page.waitForNoDialog();
       await page.waitFor("the previous tab in front and in sight", `document.querySelector('.tab[data-active=true]').textContent.includes('14') && ${inSight}`);
       await page.shot("08-many-tabs");
+      // The next step ends the app as they are here: all of them, and which one is in front.
+      const kept = () => readFileSync(openTabs, "utf8").split("[[tabs]]").slice(1);
+      const inFront = () => kept().find((tab) => /^active = true$/m.test(tab)) ?? "none";
+      for (const deadline = Date.now() + 3_000; kept().length !== 15 || !/^number = 14$/m.test(inFront()); await sleep(50))
+        expect(Date.now() < deadline, `${kept().length} tabs were kept, and in front\n${inFront()}`);
     },
   ],
   [
@@ -943,6 +1026,27 @@ const steps = [
       await Promise.race([page.clickButton("Cerrar SpelaionAPI").catch(() => {}), sleep(5_000)]);
       await ends(5_000);
       await driver.quit();
+      ({ driver, page } = await start());
+      await page.waitFor("the tabs that were open", `document.querySelectorAll('[role=tab][id^=tab-]').length === 15 && document.querySelector('.tab[data-active=true]').textContent.includes('14')`);
+    },
+  ],
+  [
+    "tabs that cannot be shown do not keep the app from opening again",
+    async () => {
+      if (!driver.reloadWith) {
+        log("NOT TESTED here: this driver cannot run anything before the page");
+        return;
+      }
+      const { crash } = texts.es;
+      // The first drawing of a tab throws, as one that the page does not know how to draw would.
+      await driver.reloadWith(`(() => { const map = Array.prototype.map; Array.prototype.map = function (...args) { if (this[0]?.body !== undefined && this[0]?.place !== undefined) throw new Error("broken by the smoke test"); return map.apply(this, args); }; })()`);
+      await page.waitFor("the page saying where the tabs are", `document.querySelector('.crashed p')?.textContent === ${JSON.stringify(crash.tabs.aside)}`);
+      await page.accessible("the page that failed with its tabs");
+      await page.shot("32-aside-dark-spanish");
+      await Promise.race([page.clickButton(crash.close).catch(() => {}), sleep(5_000)]);
+      await ends(5_000);
+      await driver.quit();
+      expect(!existsSync(openTabs) && existsSync(join(personal, "api/open-tabs.old.toml")), "the tabs were not put aside");
       ({ driver, page } = await start());
       await page.waitFor("the welcome screen", "document.querySelector('.welcome')");
     },

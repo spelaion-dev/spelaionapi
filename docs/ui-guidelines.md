@@ -74,6 +74,8 @@ changes remain.
 - **Side panel.** A header with the view's name and its actions, the last one "Hide side panel".
 - **Tab strip.** One tab per open request, with a dot when its file does not have what is written
   in it. Closing one that would lose something asks first. The one in front is always in sight.
+  They come back when the app starts again, so closing the window asks only about what is not kept:
+  what may be secret. A tab that comes back without something says what.
 - **Workspace.** The tab in front, a raised panel 6px from the strip and the window's edges.
   With no tab, the welcome screen stands on the window's surface.
 

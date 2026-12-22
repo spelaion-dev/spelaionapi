@@ -41,6 +41,9 @@ pub enum CommandError {
     /// It was not saved: what the system said. The file is as it was.
     #[error("not saved: {detail}")]
     NotSaved { detail: String },
+    /// The tabs that were open could not be read: what the system said. Their file is as it was.
+    #[error("the open tabs were not read: {detail}")]
+    TabsNotRead { detail: String },
     /// The system gave no file of its own, but something else: what was said of it.
     #[error("no file was chosen: {detail}")]
     NotChosen { detail: String },

@@ -1,0 +1,201 @@
+//! What a tab has, without what may be secret: that is never written. Where it is the same that
+//! the request's own file says, it is taken from there again.
+
+use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
+
+use super::Written;
+use crate::collections::{Auth, Body, Edited, Request, Row};
+use crate::secrets::Hiding;
+
+/// A part of a request that is written in one piece.
+#[derive(Serialize, Deserialize)]
+struct Whole<T> {
+    says: T,
+    /// What is hidden in it, by its names, when the file says the same.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    in_file: Vec<String>,
+}
+
+#[derive(Serialize, Deserialize)]
+struct KeptRow {
+    row: Row,
+    /// The file's row that has the value hidden here.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    in_file: Option<usize>,
+}
+
+/// What a tab has, as it is written.
+#[derive(Serialize, Deserialize)]
+pub(super) struct Kept {
+    method: String,
+    url: Whole<String>,
+    #[serde(default)]
+    query: Vec<KeptRow>,
+    #[serde(default)]
+    path: BTreeMap<String, Whole<String>>,
+    #[serde(default)]
+    headers: Vec<KeptRow>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    body: Option<Whole<Body>>,
+    #[serde(default)]
+    others: Vec<Body>,
+}
+
+/// `says` without its secrets. What the file does not have either goes to `missing`.
+fn whole<T: Clone + PartialEq>(
+    says: &T,
+    file: Option<&T>,
+    missing: &mut Vec<String>,
+    hide: impl FnOnce(&mut Hiding, &mut T),
+) -> Whole<T> {
+    let mut hiding = Hiding::new("");
+    let mut hidden = says.clone();
+    hide(&mut hiding, &mut hidden);
+    let mut in_file = hiding.hidden;
+    if file != Some(says) {
+        missing.append(&mut in_file);
+    }
+    Whole {
+        says: hidden,
+        in_file,
+    }
+}
+
+fn rows(rows: &[Row], file: &[Row], missing: &mut Vec<String>) -> Vec<KeptRow> {
+    let one = |row: &Row| {
+        let mut hiding = Hiding::new("");
+        let mut hidden = [row.clone()];
+        hiding.rows(&mut hidden);
+        let [hidden] = hidden;
+        let same = |one: &Row| one.name == row.name && one.value == row.value;
+        let in_file = match hiding.hidden.is_empty() {
+            true => None,
+            false => file.iter().position(same),
+        };
+        if in_file.is_none() {
+            missing.append(&mut hiding.hidden);
+        }
+        KeptRow {
+            row: hidden,
+            in_file,
+        }
+    };
+    rows.iter().map(one).collect()
+}
+
+impl Kept {
+    /// What is kept of `written`, and the names of what is not. `file` is what the file of its
+    /// request says, when the tab has seen it.
+    pub fn of(written: &Written, file: Option<&Request>) -> (Self, Vec<String>) {
+        let Written { edited, others } = written;
+        let Edited {
+            method,
+            url,
+            query,
+            path,
+            headers,
+            body,
+        } = edited;
+        let mut missing = Vec::new();
+        let kept = Self {
+            method: method.clone(),
+            url: whole(url, file.map(|f| &f.url), &mut missing, |hiding, url| {
+                *url = hiding.address(url);
+            }),
+            query: rows(query, file.map_or(&[], |f| &f.query), &mut missing),
+            path: path
+                .iter()
+                .map(|(name, value)| {
+                    let own = file.and_then(|f| f.path.get(name));
+                    let hide = |hiding: &mut Hiding, value: &mut String| {
+                        *value = hiding.value(name, value)
+                    };
+                    (name.clone(), whole(value, own, &mut missing, hide))
+                })
+                .collect(),
+            headers: rows(headers, file.map_or(&[], |f| &f.headers), &mut missing),
+            body: body.as_ref().map(|body| {
+                let own = file.and_then(|f| f.body.as_ref());
+                whole(body, own, &mut missing, |hiding, body| hiding.body(body))
+            }),
+            others: others
+                .iter()
+                .map(|body| whole(body, None, &mut missing, |h, body| h.body(body)).says)
+                .collect(),
+        };
+        missing.dedup();
+        (kept, missing)
+    }
+
+    /// What the tab had, and the names of what it has no more. `file` is the one that it was
+    /// kept with: with another one, what was in it is missing too.
+    pub fn read(self, file: Option<&Request>) -> (Written, Vec<String>) {
+        fn whole<T: Clone>(kept: Whole<T>, file: Option<&T>, missing: &mut Vec<String>) -> T {
+            match file {
+                Some(own) if !kept.in_file.is_empty() => own.clone(),
+                _ => {
+                    missing.extend(kept.in_file);
+                    kept.says
+                }
+            }
+        }
+        fn rows(kept: Vec<KeptRow>, file: Option<&[Row]>, missing: &mut Vec<String>) -> Vec<Row> {
+            let one = |KeptRow { mut row, in_file }: KeptRow| {
+                if let Some(at) = in_file {
+                    match file.and_then(|rows| rows.get(at)) {
+                        Some(own) => row.value.clone_from(&own.value),
+                        None => missing.push(row.name.clone()),
+                    }
+                }
+                row
+            };
+            kept.into_iter().map(one).collect()
+        }
+        let mut missing = Vec::new();
+        let edited = Edited {
+            method: self.method,
+            url: whole(self.url, file.map(|f| &f.url), &mut missing),
+            query: rows(self.query, file.map(|f| &*f.query), &mut missing),
+            path: self
+                .path
+                .into_iter()
+                .map(|(name, kept)| {
+                    let own = file.and_then(|f| f.path.get(&name));
+                    let value = whole(kept, own, &mut missing);
+                    (name, value)
+                })
+                .collect(),
+            headers: rows(self.headers, file.map(|f| &*f.headers), &mut missing),
+            body: self
+                .body
+                .map(|kept| whole(kept, file.and_then(|f| f.body.as_ref()), &mut missing)),
+        };
+        let others = self.others;
+        (Written { edited, others }, missing)
+    }
+}
+
+/// What the file of a request says, without its secrets: to know it again. One whose secret is
+/// another is still the same.
+pub(super) fn seen(request: &Request) -> Option<String> {
+    let mut hiding = Hiding::new("");
+    let mut request = request.clone();
+    request.url = hiding.address(&request.url);
+    hiding.rows(&mut request.query);
+    hiding.rows(&mut request.headers);
+    for (name, value) in &mut request.path {
+        *value = hiding.value(name, value);
+    }
+    match &mut request.auth {
+        Some(Auth::Basic { password, .. }) => *password = hiding.value("password", password),
+        Some(Auth::Bearer { token }) => *token = hiding.value("token", token),
+        Some(Auth::ApiKey { value, .. }) => *value = hiding.value("api_key", value),
+        Some(Auth::None) | None => {}
+    }
+    if let Some(body) = &mut request.body {
+        hiding.body(body);
+    }
+    toml::to_string(&request).ok()
+}
