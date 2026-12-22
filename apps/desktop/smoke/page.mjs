@@ -46,12 +46,24 @@ export class Page {
   /** Fails when a control on the screen in front has no name or a text lacks contrast
    *  (`a11y.mjs`); `screen` says which in the failure. */
   async accessible(screen) {
+    await this.settled();
     const problems = await this.driver.evaluate(A11Y_PROBLEMS);
     if (problems.length > 0) throw new Error(`${screen}: ${problems.length} accessibility problems:\n  ${problems.join("\n  ")}`);
     this.log(`${screen}: every control has a name, every text its contrast`);
   }
 
+  /** Waits for the transitions under way: half way through one, a color is neither the old one
+   *  nor the new, and its contrast says nothing. One that never ends is not waited for. */
+  async settled() {
+    await this.driver.evaluate(
+      `Promise.all(document.getAnimations()
+         .filter((a) => Number.isFinite(a.effect.getComputedTiming().endTime))
+         .map((a) => a.finished.catch(() => {}))).then(() => true)`,
+    );
+  }
+
   async shot(name) {
+    await this.settled();
     const file = join(this.artifacts, `${name}.png`);
     await this.driver.screenshot(file);
     this.log(`screenshot ${file}`);
