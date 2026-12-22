@@ -1,7 +1,15 @@
 // "Could not <action>: <detail>", for a command's error: every reason the core types is worded
 // here, in the interface's language; what the system said is shown as it said it.
 import type { TFunction } from "i18next";
-import type { CommandError_Serialize as CommandError, FileProblemItem_Serialize as FileProblemItem, RequestProblemItem, SettingProblemItem } from "./bindings";
+import type {
+  CommandError_Serialize as CommandError,
+  DraftProblemItem,
+  FileProblemItem_Serialize as FileProblemItem,
+  RequestProblemItem,
+  SearchProblemItem,
+  SendErrorItem,
+  SettingProblemItem,
+} from "./bindings";
 
 type Say = TFunction<"shell">;
 
@@ -110,6 +118,78 @@ export function fileProblemText(t: Say, problem: FileProblemItem): string {
   return t("problems.at", { place, reason: reasonText(t, problem.reason) });
 }
 
+/** Why a request cannot be sent as it is written. */
+function draftProblemText(t: Say, problem: DraftProblemItem): string {
+  switch (problem.kind) {
+    case "notMethod":
+      return t("draft.notMethod");
+    case "notAddress":
+      return t("draft.notAddress");
+    case "credentialsInAddress":
+      return t("draft.credentialsInAddress");
+    case "notHeaderName":
+      return t("draft.notHeaderName", { name: problem.name });
+    case "notHeaderValue":
+      return t("draft.notHeaderValue", { name: problem.name });
+    case "headerOfTheBody":
+      return t("draft.headerOfTheBody", { name: problem.name });
+    case "variable":
+      return t("draft.variable", { name: problem.name });
+    case "mistyped":
+      return t("draft.mistyped");
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+function searchProblemText(t: Say, problem: SearchProblemItem): string {
+  switch (problem.kind) {
+    case "empty":
+      return t("answer.searchEmpty");
+    case "tooLong":
+      return t("answer.searchTooLong");
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly text: string; readonly detail: string | null } {
+  switch (problem.kind) {
+    case "nameNotFound":
+      return { text: t("send.nameNotFound", { host: problem.host }), detail: problem.detail };
+    case "notReached":
+      return { text: t(`send.notReached.${problem.reason}`, { host: problem.host, port: problem.port }), detail: problem.detail };
+    case "tls":
+      return { text: t(`send.tls.${problem.reason}`, { host: problem.host }), detail: problem.detail };
+    case "lost":
+      return { text: t("send.lost"), detail: problem.detail };
+    case "notHttp":
+      return { text: t("send.notHttp"), detail: problem.detail };
+    case "notDecoded":
+      return { text: t("send.notDecoded", { encoding: problem.encoding }), detail: problem.detail };
+    case "notKept":
+      return { text: t("send.notKept"), detail: problem.detail };
+    case "timedOut":
+      return { text: t(`send.timedOut.${problem.limit}`, { seconds: problem.seconds }), detail: null };
+    case "internal":
+      return { text: t("send.internal"), detail: null };
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+/** Why a send failed and whether the server got it, and what the system said. */
+export function sendErrorText(t: Say, error: SendErrorItem): { readonly text: string; readonly detail: string | null } {
+  const { text, detail } = sendProblemText(t, error.problem);
+  return { text: `${text} ${t(`send.arrival.${error.arrival}`)}`, detail };
+}
+
 export function errorText(t: Say, error: CommandError): string {
   switch (error.kind) {
     case "internal":
@@ -120,6 +200,14 @@ export function errorText(t: Say, error: CommandError): string {
       return fileProblemText(t, error.problem);
     case "invalidSetting":
       return settingProblemText(t, error.reason);
+    case "notSent":
+      return draftProblemText(t, error.problem);
+    case "noAnswer":
+      return t("errors.noAnswer");
+    case "notSearched":
+      return searchProblemText(t, error.problem);
+    case "notRead":
+      return t("errors.notRead", { detail: error.detail });
     case "notSaved":
     case "window":
       return error.detail;

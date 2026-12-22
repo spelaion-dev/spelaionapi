@@ -116,6 +116,11 @@
   /* The command palette: how tall its list grows before it scrolls. */
   --palette-list-max-h: 360px;
   --empty-max-w: 360px;
+  /* The search in an answer's body, and its rows: `BodyViewer` sets these two from the editor's
+     letters. */
+  --body-search-w: 280px;
+  --body-font-size: var(--text-md);
+  --body-row-h: 20px;
   /* The welcome screen's column. */
   --welcome-w: 520px;
   /* Dialogs (docs/ui-guidelines.md: 400, 560 or 760px wide), and menus. */
@@ -1015,6 +1020,153 @@ button {
 }
 .code-literal {
   color: var(--code-literal);
+}
+/* A request's method, address and Send. */
+.request-line {
+  display: flex;
+  flex: none;
+  gap: var(--space-md);
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.request-method,
+.request-address {
+  font-family: var(--font-code);
+}
+.request-method {
+  flex: none;
+  width: auto;
+}
+.request-address {
+  flex: 1;
+  min-width: 0;
+}
+.request-refused {
+  flex: none;
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: var(--hairline) solid var(--line);
+}
+/* What a request got (`AnswerPanel`): the lower half of its tab. */
+.answer {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  border-top: var(--hairline) solid var(--line);
+}
+.answer-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-lg);
+  height: var(--bar-h);
+  padding: 0 var(--space-lg);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.answer-status {
+  margin: 0;
+  overflow: hidden;
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.answer-detail {
+  flex: none;
+  color: var(--muted);
+  font-variant-numeric: tabular-nums;
+}
+.answer-cancel {
+  margin-left: auto;
+}
+.answer-problem {
+  margin: 0;
+  padding: var(--space-lg);
+  color: var(--danger-fg);
+  overflow: auto;
+  overflow-wrap: anywhere;
+}
+.answer-problem p {
+  max-width: var(--measure-prose);
+  margin: 0;
+  line-height: var(--leading-prose);
+}
+.answer-problem .answer-cause {
+  color: var(--muted);
+}
+.answer-empty {
+  margin: 0;
+  padding: var(--space-lg);
+  color: var(--muted);
+}
+/* An answer's body (`BodyView`): its search, and the rows `BodyViewer` draws. */
+.body-panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.body-search {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-lg);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.body-search-field {
+  width: var(--body-search-w);
+}
+.body-search-outcome {
+  margin: 0 var(--space-xs);
+  color: var(--muted);
+}
+.body-view {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  background: var(--editor-bg);
+  font-family: var(--font-code);
+  font-size: var(--body-font-size);
+  line-height: var(--body-row-h);
+}
+.body-view:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+/* As tall as every row together, and as wide as the widest one seen. */
+.body-space {
+  width: max-content;
+  min-width: 100%;
+}
+/* What is in sight: it stays while the space scrolls under it, and its rows change. */
+.body-window {
+  position: sticky;
+  top: 0;
+  overflow-y: clip;
+}
+.body-row {
+  display: flex;
+  height: var(--body-row-h);
+  tab-size: 2;
+  white-space: pre;
+}
+.body-line {
+  position: sticky;
+  left: 0;
+  flex: none;
+  padding: 0 var(--space-lg);
+  color: var(--muted);
+  background: var(--editor-bg);
+  user-select: none;
+}
+.body-text {
+  padding-right: var(--space-lg);
+  unicode-bidi: isolate;
+}
+.body-mark {
+  color: var(--fg);
+  background: var(--warning-soft);
+  outline: var(--hairline) solid var(--accent);
 }
 /* The window refused something: said over the workspace. */
 .notice {

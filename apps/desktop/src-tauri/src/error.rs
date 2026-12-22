@@ -5,6 +5,7 @@
 use serde::Serialize;
 
 use crate::problems::{FileProblemItem, SettingProblemItem};
+use crate::sends::{DraftProblemItem, SearchProblemItem};
 
 /// What every command returns.
 pub type CmdResult<T> = Result<T, CommandError>;
@@ -37,6 +38,17 @@ pub enum CommandError {
     /// It was not saved: what the system said. The file is as it was.
     #[error("not saved: {detail}")]
     NotSaved { detail: String },
+    /// A request that cannot be sent as it is written. Nothing was sent.
+    #[error("the request cannot be sent as it is written")]
+    NotSent { problem: DraftProblemItem },
+    /// The send has no whole answer: it has not ended, it failed, or it was let go.
+    #[error("there is no answer")]
+    NoAnswer,
+    #[error("the search cannot be made")]
+    NotSearched { problem: SearchProblemItem },
+    /// The body could not be read from where it is kept: what the system said.
+    #[error("the answer could not be read: {detail}")]
+    NotRead { detail: String },
     /// The system refused something of the window: what it said.
     #[error("the window did not change: {detail}")]
     Window { detail: String },

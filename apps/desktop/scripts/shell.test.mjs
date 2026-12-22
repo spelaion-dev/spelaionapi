@@ -2,7 +2,7 @@
 // their types.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { activated, closed, cycled, moved, NO_TABS, opened, unsaved, withBody } from "../src/drafts.ts";
+import { activated, closed, cycled, edited, moved, NO_TABS, opened, unsaved } from "../src/drafts.ts";
 import { chosenLanguage, systemLanguage } from "../src/language.ts";
 import { platformOf } from "../src/platform.ts";
 import { HIDDEN, pressed, REQUESTS, toggled } from "../src/sidePanel.ts";
@@ -68,8 +68,9 @@ test("tabs move and are gone round", () => {
 });
 
 test("closing asks only about the tabs with something written", () => {
-  const tabs = withBody(three(), 2, "{}");
-  assert.deepEqual(unsaved(tabs, [1, 3]), []);
-  assert.deepEqual(unsaved(tabs, [1, 2, 3]).map((tab) => tab.id), [2]);
-  assert.deepEqual(unsaved(withBody(tabs, 2, ""), [2]), [], "emptied again");
+  const tabs = edited(edited(three(), 2, { body: "{}" }), 3, { address: "http://a" });
+  assert.deepEqual(unsaved(tabs, [1]), []);
+  assert.deepEqual(unsaved(tabs, [1, 2, 3]).map((tab) => tab.id), [2, 3]);
+  assert.deepEqual(unsaved(edited(tabs, 2, { body: "" }), [2]), [], "emptied again");
+  assert.deepEqual(unsaved(edited(three(), 1, { method: "POST" }), [1]), [], "a method alone is nothing written");
 });

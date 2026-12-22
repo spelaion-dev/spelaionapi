@@ -26,6 +26,6 @@ folder: set it to try things without touching your own.
 The interface is the family's, copied until a shared package exists:
 
 - the shell, the settings, the checks and the smoke test's drivers from SpelaionSSH, at `a854f14`;
-- the code editor from SpelaionDB, at `1057086c`.
+- the code editor from SpelaionDB, at `1057086c`, and the scroll of long lists, at `033bed59`.
 
 A fix to one of these pieces probably belongs in the other products too.

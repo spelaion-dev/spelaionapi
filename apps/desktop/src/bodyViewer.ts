@@ -1,0 +1,230 @@
+// Draws an answer's body: only the rows in sight, straight into the page and never through
+// React's state. It scrolls bodies of any length (`scroll.ts`), by the wheel, the scrollbar and
+// the keyboard.
+import type { BodyRowItem_Serialize as BodyRowItem, FoundItem } from "./bindings";
+import { RowPages } from "./rowPages";
+import { isScaled, maxContentTop, type ScrollMap, scrollMap, toContent, toScroll, wheelPixels } from "./scroll";
+
+/** A row's height, by the size of its letters. */
+const LEADING = 1.5;
+
+type Drawn = { readonly element: HTMLElement; full: boolean };
+
+function span(className: string, ...content: (string | Node)[]): HTMLElement {
+  const element = document.createElement("span");
+  element.className = className;
+  element.append(...content);
+  return element;
+}
+
+export class BodyViewer {
+  private readonly space = document.createElement("div");
+  private readonly window = document.createElement("div");
+  private readonly shift = document.createElement("div");
+  private readonly drawn = new Map<number, Drawn>();
+  private readonly pages: RowPages<BodyRowItem>;
+  private readonly resized: ResizeObserver;
+  private readonly digits: number;
+  private map: ScrollMap = scrollMap(0, 0);
+  private rowH = 1;
+  /** The position in the content of what is at the top. With a scaled scroll, the container's
+   *  own is not fine enough to say it. */
+  private top = 0;
+  /** Where this viewer left the container's scroll: any other place is the person's. */
+  private left = 0;
+  /** The widest row seen: the content keeps its width while its rows change. */
+  private widest = 0;
+  private found: FoundItem | null = null;
+  /** The match has not been brought into sight sideways yet: its row is still being read. */
+  private seeking = false;
+
+  /** `host` is the element that scrolls; `read` gives rows, or `null` once they cannot be. */
+  constructor(
+    private readonly host: HTMLElement,
+    private readonly rows: number,
+    fontSize: number,
+    read: (first: number, count: number) => Promise<readonly BodyRowItem[] | null>,
+  ) {
+    this.digits = String(rows).length;
+    this.pages = new RowPages(read, () => this.draw());
+    this.space.className = "body-space";
+    this.window.className = "body-window";
+    this.window.append(this.shift);
+    this.space.append(this.window);
+    host.replaceChildren(this.space);
+    host.addEventListener("scroll", this.onScroll);
+    host.addEventListener("wheel", this.onWheel, { passive: false });
+    host.addEventListener("keydown", this.onKey);
+    this.resized = new ResizeObserver(() => this.measure());
+    this.resized.observe(host);
+    this.setFontSize(fontSize);
+  }
+
+  destroy(): void {
+    this.pages.stop();
+    this.resized.disconnect();
+    this.host.removeEventListener("scroll", this.onScroll);
+    this.host.removeEventListener("wheel", this.onWheel);
+    this.host.removeEventListener("keydown", this.onKey);
+    this.host.replaceChildren();
+  }
+
+  setFontSize(fontSize: number): void {
+    const row = this.top / this.rowH;
+    this.rowH = Math.round(fontSize * LEADING);
+    this.host.style.setProperty("--body-font-size", `${fontSize}px`);
+    this.host.style.setProperty("--body-row-h", `${this.rowH}px`);
+    this.widest = 0;
+    this.space.style.minWidth = "";
+    this.top = row * this.rowH;
+    this.measure();
+  }
+
+  /** Marks a match and brings it into sight; `null` marks none. */
+  show(found: FoundItem | null): void {
+    const before = this.found;
+    this.found = found;
+    for (const row of [before?.row, found?.row]) {
+      const drawn = row === undefined ? undefined : this.drawn.get(row);
+      if (drawn) drawn.full = false;
+    }
+    this.seeking = found !== null;
+    const { viewportH } = this.map;
+    if (found !== null) {
+      const top = found.row * this.rowH;
+      if (top < this.top || top + this.rowH > this.top + viewportH) {
+        this.place(top - (viewportH - this.rowH) / 2);
+        return;
+      }
+    }
+    this.draw();
+  }
+
+  /** The container's size or the rows' height changed. */
+  private measure(): void {
+    // Its tab is behind another: it has no size, and keeps its place.
+    if (this.host.clientHeight === 0) return;
+    this.map = scrollMap(this.rows * this.rowH, this.host.clientHeight);
+    this.space.style.height = `${this.map.spacerH}px`;
+    this.window.style.height = `${Math.min(this.map.contentH, this.map.viewportH)}px`;
+    this.place(this.top);
+  }
+
+  private place(top: number): void {
+    this.top = Math.min(Math.max(0, top), maxContentTop(this.map));
+    this.host.scrollTop = toScroll(this.map, this.top);
+    this.left = this.host.scrollTop;
+    this.draw();
+  }
+
+  private readonly onScroll = (): void => {
+    if (this.host.clientHeight === 0 || this.host.scrollTop === this.left) return;
+    this.left = this.host.scrollTop;
+    this.top = toContent(this.map, this.left);
+    this.draw();
+  };
+
+  /** Scaled, a turn of the wheel would pass over rows: it moves the content itself. */
+  private readonly onWheel = (event: WheelEvent): void => {
+    if (!isScaled(this.map) || event.ctrlKey || event.shiftKey || event.deltaY === 0) return;
+    event.preventDefault();
+    this.host.scrollLeft += event.deltaX;
+    this.place(this.top + wheelPixels(event.deltaY, event.deltaMode, this.rowH, this.map.viewportH));
+  };
+
+  private readonly onKey = (event: KeyboardEvent): void => {
+    if (event.altKey || event.metaKey) return;
+    const to = this.target(event.key, event.shiftKey);
+    if (to === null || (event.ctrlKey && event.key !== "Home" && event.key !== "End")) return;
+    event.preventDefault();
+    this.place(to);
+  };
+
+  private target(key: string, shift: boolean): number | null {
+    const page = this.map.viewportH - this.rowH;
+    switch (key) {
+      case "ArrowDown":
+        return this.top + this.rowH;
+      case "ArrowUp":
+        return this.top - this.rowH;
+      case "PageDown":
+        return this.top + page;
+      case "PageUp":
+        return this.top - page;
+      case " ":
+        return this.top + (shift ? -page : page);
+      case "Home":
+        return 0;
+      case "End":
+        return maxContentTop(this.map);
+      default:
+        return null;
+    }
+  }
+
+  private draw(): void {
+    const first = Math.floor(this.top / this.rowH);
+    const end = Math.min(this.rows, Math.ceil((this.top + this.map.viewportH) / this.rowH));
+    this.pages.want(first, end);
+    for (const [row, { element }] of this.drawn) {
+      if (row >= first && row < end) continue;
+      element.remove();
+      this.drawn.delete(row);
+    }
+    // A row that stays keeps its element, and with it what the person selected in it.
+    let before: Element | null = null;
+    for (let row = first; row < end; row += 1) {
+      let drawn = this.drawn.get(row);
+      if (drawn === undefined) {
+        const element = document.createElement("div");
+        element.className = "body-row";
+        drawn = { element, full: false };
+        this.drawn.set(row, drawn);
+        if (before === null) this.shift.prepend(element);
+        else before.after(element);
+      }
+      before = drawn.element;
+      const item = drawn.full ? undefined : this.pages.row(row);
+      if (item !== undefined) {
+        this.fill(drawn.element, row, item);
+        drawn.full = true;
+      }
+    }
+    this.shift.style.transform = `translateY(${first * this.rowH - this.top}px)`;
+    const width = this.window.scrollWidth;
+    if (width > this.widest) {
+      this.widest = width;
+      this.space.style.minWidth = `max(100%, ${width}px)`;
+    }
+    if (this.seeking) this.seek();
+  }
+
+  private fill(element: HTMLElement, row: number, { line, text }: BodyRowItem): void {
+    const number = span("body-line", (line === null ? "" : String(line)).padStart(this.digits));
+    number.ariaHidden = "true";
+    const content = span("body-text");
+    if (this.found?.row === row) {
+      const { column, length } = this.found;
+      const mark = document.createElement("mark");
+      mark.className = "body-mark";
+      mark.append(text.slice(column, column + length));
+      content.append(text.slice(0, column), mark, text.slice(column + length));
+    } else content.append(text);
+    element.replaceChildren(number, content);
+  }
+
+  /** Scrolls sideways to the match, when it is out of sight. */
+  private seek(): void {
+    const drawn = this.found === null ? undefined : this.drawn.get(this.found.row);
+    const mark = drawn?.full ? drawn.element.querySelector(".body-mark") : null;
+    const numbers = drawn?.element.querySelector(".body-line");
+    if (!mark || !numbers) return;
+    this.seeking = false;
+    const seen = this.host.getBoundingClientRect();
+    const place = mark.getBoundingClientRect();
+    const from = seen.left + numbers.getBoundingClientRect().width;
+    const to = seen.left + this.host.clientWidth;
+    if (place.left >= from && place.right <= to) return;
+    this.host.scrollLeft += place.left - from - (to - from) / 3;
+  }
+}

@@ -1,0 +1,154 @@
+// What a tab does with its sends (src/sends.ts), the rows it reads of an answer (src/rowPages.ts)
+// and how sizes and times are written (src/amounts.ts), with a core made here.
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { setImmediate as settled } from "node:timers/promises";
+import { sizeText, timeText } from "../src/amounts.ts";
+import { PAGE, RowPages } from "../src/rowPages.ts";
+import { TabSends, underWay } from "../src/sends.ts";
+
+const DRAFT = { method: "GET", address: "http://a", body: "" };
+const DONE = { kind: "done", answer: { status: 200, reason: "OK", milliseconds: 1, length: 0, rows: 0 } };
+
+/** A core that answers when told to, and notes what it is asked. */
+function core() {
+  const asked = [];
+  const calls = [];
+  const views = [];
+  const commands = {
+    send: (draft, told) => new Promise((resolve) => asked.push({ draft, told, answer: resolve })),
+    cancel: (send) => calls.push(`cancel ${send}`),
+    forget: (send) => calls.push(`forget ${send}`),
+  };
+  return { asked, calls, views, tab: new TabSends(commands, (view) => views.push(view)) };
+}
+
+test("a tab shows the core's state, even one that came before the send's number", async () => {
+  const { asked, views, tab } = core();
+  void tab.send(DRAFT);
+  assert.deepEqual(views, [{ kind: "asked" }]);
+  asked[0].told({ kind: "waiting" });
+  assert.equal(views.length, 1);
+  asked[0].answer({ send: 7 });
+  await settled();
+  assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: { kind: "waiting" } });
+  assert.ok(underWay(views.at(-1)));
+  asked[0].told(DONE);
+  assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: DONE });
+  assert.ok(!underWay(views.at(-1)));
+});
+
+test("pressing Send again while a send is on its way sends nothing", async () => {
+  const { asked, calls, tab } = core();
+  void tab.send(DRAFT);
+  void tab.send(DRAFT);
+  assert.equal(asked.length, 1, "before it has a number");
+  asked[0].answer({ send: 1 });
+  await settled();
+  void tab.send(DRAFT);
+  asked[0].told({ kind: "waiting" });
+  void tab.send(DRAFT);
+  assert.equal(asked.length, 1);
+  tab.cancel();
+  assert.deepEqual(calls, ["cancel 1"]);
+  asked[0].told({ kind: "cancelled" });
+  void tab.send(DRAFT);
+  assert.equal(asked.length, 2);
+  assert.deepEqual(calls, ["cancel 1", "forget 1"], "the answer before is let go");
+});
+
+test("what a send that was let go still says is not shown", async () => {
+  const { asked, calls, views, tab } = core();
+  void tab.send(DRAFT);
+  tab.forget();
+  asked[0].answer({ send: 3 });
+  await settled();
+  assert.deepEqual(calls, ["forget 3"], "it had no number when its tab closed");
+  asked[0].told(DONE);
+  assert.deepEqual(views, [{ kind: "asked" }]);
+});
+
+test("a request that is refused was not sent, and can be sent once it is right", async () => {
+  const { asked, calls, views, tab } = core();
+  void tab.send(DRAFT);
+  const error = { kind: "notSent", problem: { kind: "notAddress" } };
+  asked[0].answer({ error });
+  await settled();
+  assert.deepEqual(views.at(-1), { kind: "refused", error });
+  tab.cancel();
+  void tab.send(DRAFT);
+  assert.equal(asked.length, 2);
+  assert.deepEqual(calls, []);
+});
+
+/** Pages over rows that are their own number, read when told to. */
+function pages() {
+  const reads = [];
+  let arrived = 0;
+  const rows = new RowPages(
+    (first, count) => new Promise((resolve) => reads.push({ first, give: () => resolve(Array.from({ length: count }, (_, i) => first + i)), fail: () => resolve(null) })),
+    () => (arrived += 1),
+  );
+  return { reads, rows, arrived: () => arrived };
+}
+
+test("rows are read by pages, and only the ones in sight by then", async () => {
+  const { reads, rows, arrived } = pages();
+  rows.want(PAGE - 1, PAGE + 1);
+  assert.equal(rows.row(PAGE), undefined);
+  // The person goes on while the first page is read: the pages passed are not.
+  for (const page of [10, 20, 30]) rows.want(page * PAGE, page * PAGE + 5);
+  assert.deepEqual(reads.map((read) => read.first), [0]);
+  reads[0].give();
+  await settled();
+  assert.deepEqual(reads.map((read) => read.first), [0, 30 * PAGE]);
+  reads[1].give();
+  await settled();
+  assert.equal(rows.row(30 * PAGE + 4), 30 * PAGE + 4);
+  assert.equal(rows.row(3), 3);
+  assert.equal(arrived(), 2);
+  assert.equal(reads.length, 2);
+});
+
+test("few pages are kept, and never without the ones in sight", async () => {
+  const { reads, rows } = pages();
+  for (let page = 0; page < 40; page += 1) {
+    rows.want(page * PAGE, (page + 1) * PAGE + 1);
+    while (rows.row(page * PAGE) === undefined || rows.row((page + 1) * PAGE) === undefined) {
+      reads.at(-1).give();
+      await settled();
+    }
+  }
+  assert.equal(reads.length, 41);
+  assert.equal(rows.row(0), undefined);
+  assert.notEqual(rows.row(35 * PAGE), undefined);
+});
+
+test("once rows cannot be read, or nobody looks, no more are asked for", async () => {
+  const failed = pages();
+  failed.rows.want(0, 1);
+  failed.reads[0].fail();
+  await settled();
+  failed.rows.want(PAGE, PAGE + 1);
+  assert.equal(failed.reads.length, 1);
+  assert.equal(failed.arrived(), 0);
+
+  const stopped = pages();
+  stopped.rows.want(0, 1);
+  stopped.rows.stop();
+  stopped.reads[0].give();
+  await settled();
+  assert.equal(stopped.arrived(), 0);
+});
+
+test("sizes and times are short, in the interface's language", () => {
+  const plain = (text) => text.replaceAll(/\s/g, " ");
+  assert.equal(plain(sizeText(0, "en")), "0 B");
+  assert.equal(plain(sizeText(999, "en")), "999 B");
+  assert.equal(plain(sizeText(1500, "en")), "1.5 kB");
+  assert.equal(plain(sizeText(104_857_600, "es")), "104,9 MB");
+  assert.equal(plain(sizeText(5e12, "en")), "5,000 GB");
+  assert.equal(plain(timeText(3.14, "en")), "3.1 ms");
+  assert.equal(plain(timeText(152.4, "en")), "152 ms");
+  assert.equal(plain(timeText(1520, "es")), "1,5 s");
+});

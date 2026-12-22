@@ -12,12 +12,13 @@
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
+import { LINES, NEEDLE, serve } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -48,8 +49,13 @@ const settingsFile = join(personal, "api", "settings.toml");
 mkdirSync(join(personal, "api"), { recursive: true });
 writeFileSync(settingsFile, '# kept by the smoke test\nschema_version = 1\n\n[appearance]\nlanguage = "en"\ntheme = "light"\n\n[shortcuts]\nsend_request = "Ctrl+J"\n');
 
+// Where the app puts a body that is too big for its memory.
+const temporary = join(top, "temporary");
+mkdirSync(temporary);
+const server = await serve();
+
 async function start() {
-  const env = { ...process.env, SPELAION_USER_DIR: personal, WEBVIEW2_USER_DATA_FOLDER: join(top, "webview") };
+  const env = { ...process.env, TMP: temporary, TEMP: temporary, TMPDIR: temporary, SPELAION_USER_DIR: personal, WEBVIEW2_USER_DATA_FOLDER: join(top, "webview") };
   const driver = windows
     ? await cdp({ app, env, port: Number(process.env.SMOKE_CDP_PORT ?? 9565), log })
     : await webdriver({
@@ -120,6 +126,33 @@ const steps = [
       await page.waitFor("the JSON colored", `document.querySelector('.code-name') && document.querySelector('.code-string') && document.querySelector('.code-literal')`);
       await page.accessible("a request in the light theme");
       await page.shot("02-request-light");
+    },
+  ],
+  [
+    "a request is sent once, and its answer is shown",
+    async () => {
+      const method = await page.inFront(".request-method");
+      await driver.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(method)});
+        Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, 'POST');
+        e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      await page.sendTo(`${server.address}/{{user}}`);
+      await page.waitFor("a variable refused", `document.querySelector('.request-refused')?.textContent.includes('“user” is a variable')`);
+      await page.accessible("a request that cannot be sent");
+      await page.sendTo(`${server.address}/echo`);
+      await page.waitForAnswer("200 OK");
+      const shown = await page.waitFor("the answer's rows", `[...document.querySelectorAll('.body-text')].map((row) => row.textContent).join('\\n')`);
+      const echoed = JSON.parse(shown);
+      expect(echoed.method === "POST" && echoed.type === "application/json" && echoed.body === '{"name": "ana", "age": 42}', `the server got ${shown}`);
+      expect(server.asked("/echo") === 1, `the server was asked ${server.asked("/echo")} times`);
+      await page.searchFor("NAME");
+      await page.waitFor("the match marked", `document.querySelector('.body-mark')?.textContent === 'name'`);
+      await page.accessible("an answer in the light theme");
+      await page.shot("11-answer-light");
+      await page.sendTo("http://127.0.0.1:1/");
+      await page.waitForAnswer("No response");
+      await page.waitFor("why, and that nothing arrived", `document.querySelector('.answer-problem')?.textContent.includes('port 1. The server did not receive the request.')`);
+      await page.accessible("a request with no answer");
+      await page.shot("12-no-answer-light");
       await page.clickButton("New request", { label: true });
       await page.waitForTabs(["New request 1", "New request 2*"]);
     },
@@ -318,6 +351,76 @@ const steps = [
     },
   ],
   [
+    "an answer of 100 MB opens, scrolls and is searched, and the window goes on",
+    async () => {
+      // The page answers every question at once, all the while: it is never busy for long.
+      const evaluate = driver.evaluate;
+      let slowest = 0;
+      driver.evaluate = async (expression) => {
+        const from = performance.now();
+        const value = await evaluate.call(driver, expression);
+        slowest = Math.max(slowest, performance.now() - from);
+        return value;
+      };
+      const lines = `[...document.querySelectorAll('.body-line')].map((line) => Number(line.textContent))`;
+      const whole = `[...document.querySelectorAll('.body-row')].every((row) => row.textContent.includes('"id"'))`;
+      const at = (what, first) => page.waitFor(what, `${lines}[0] === ${first} && ${whole}`);
+      const timed = async (what, run) => {
+        const from = performance.now();
+        await run();
+        log(`${what}: ${Math.round(performance.now() - from)} ms`);
+      };
+      await page.press("F5");
+      await page.waitForTabs(["Petición nueva 1*"]);
+      await timed("opened", async () => {
+        await page.sendTo(`${server.address}/big`);
+        await page.waitForAnswer("200 OK");
+        await at("the first rows", 1);
+      });
+      await page.waitFor("its size", `/1\\d\\d(,\\d)?\\sMB/.test(document.querySelector('.answer-detail').textContent)`);
+      const view = await page.inFront(".body-view");
+      await driver.pressKey(view, "End");
+      await page.waitFor("the last row", `${lines}.at(-1) === ${LINES} && ${whole}`);
+      expect((await driver.evaluate(`document.querySelectorAll('.body-row').length`)) < 100, "rows out of sight are in the page");
+      await driver.evaluate(`(() => { const view = document.querySelector('.body-view'); view.scrollTop = view.scrollHeight / 2; })()`);
+      const middle = await page.waitFor("rows in the middle", `Math.abs(${lines}[0] - ${LINES / 2}) < 2000 && ${whole} && ${lines}[0]`);
+      // A turn of the wheel moves by rows, however long the body is.
+      await driver.evaluate(`(() => { const view = document.querySelector('.body-view'); view.dispatchEvent(new WheelEvent('wheel', { deltaY: 10, deltaMode: 1, cancelable: true })); })()`);
+      await at("ten rows further", middle + 10);
+      await driver.pressKey(view, "Home");
+      await at("the first rows again", 1);
+      await timed("searched to the last line", async () => {
+        await page.searchFor(NEEDLE);
+        await page.waitFor("the match in the last row", `document.querySelector('.body-mark')?.textContent === ${JSON.stringify(NEEDLE)} && ${lines}.at(-1) === ${LINES}`);
+      });
+      await timed("searched for what is not there", async () => {
+        await page.searchFor("nobody wrote this");
+        await page.waitFor("that it is not there", `document.querySelector('.body-search-outcome').textContent === 'No está'`);
+      });
+      await page.searchFor("user 777777", { shift: true });
+      await page.waitFor("a match found backwards", `document.querySelector('.body-mark')?.closest('.body-row').textContent.includes('"id": 0777777')`);
+      driver.evaluate = evaluate;
+      log(`the page took ${Math.round(slowest)} ms at the most to answer`);
+      expect(slowest < 1_000, `the page was busy for ${Math.round(slowest)} ms`);
+      await page.accessible("a big answer in the dark theme");
+      await page.shot("13-big-answer-dark-spanish");
+      // Its file goes away with its tab. Only Windows shows that there is one.
+      const files = () => readdirSync(temporary).filter((name) => name.startsWith(".tmp"));
+      if (windows) expect(files().length === 1, `the body's file: ${files().join(", ") || "none"}`);
+      await page.sendTo(`${server.address}/endless`);
+      await page.waitForAnswer("Descargando");
+      await page.clickButton("Cancelar");
+      await page.waitForAnswer("Cancelada");
+      for (const deadline = Date.now() + 5_000; server.cut() === 0; await sleep(50)) expect(Date.now() < deadline, "the server was not told that nobody waits");
+      expect(files().length === 0, `the earlier body's file is still there: ${files().join(", ")}`);
+      expect(server.asked("/big") === 1 && server.asked("/endless") === 1, "a request was sent twice");
+      await page.clickButton("Cerrar Petición nueva 1", { label: true });
+      await page.waitForDialog("Se perderá lo escrito en «Petición nueva 1».");
+      await page.clickButton("Cerrar y perderlo");
+      await page.waitForNoDialog();
+    },
+  ],
+  [
     "the tab in front is in sight, however many there are",
     async () => {
       const inSight = `(() => { const t = document.querySelector('.tab[data-active=true]').getBoundingClientRect(), s = document.querySelector('.tab-strip').getBoundingClientRect(); return t.left >= s.left && t.right <= s.right; })()`;
@@ -382,6 +485,7 @@ for (const [name, run] of steps) {
   }
 }
 await driver.quit().catch(() => {});
+server.close();
 // WebView2 lets go of its profile a moment after the app ends.
 for (const deadline = Date.now() + 15_000; ; await sleep(500)) {
   try {

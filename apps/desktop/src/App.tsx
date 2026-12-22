@@ -11,7 +11,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, closed, cycled, type Draft, moved, NO_TABS, opened, type Tabs, unsaved, withBody } from "./drafts";
+import { activated, closed, cycled, type Draft, edited, moved, NO_TABS, opened, type Tabs, unsaved, type Written } from "./drafts";
 import { errorText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, keysOf, needsTab, setKeysInForce } from "./keymap";
@@ -180,7 +180,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
 
   const { editorFontSize: fontSize, editorLineNumbers: lineNumbers, editorWordWrap: wordWrap } = settings;
   const preferences = useMemo<EditorPreferences>(() => ({ fontSize, lineNumbers, wordWrap }), [fontSize, lineNumbers, wordWrap]);
-  const onBody = useCallback((id: number, body: string) => setTabs((now) => withBody(now, id, body)), []);
+  const onWrite = useCallback((id: number, change: Partial<Written>) => setTabs((now) => edited(now, id, change)), []);
 
   const front = () => {
     if (dialog === null) return null;
@@ -259,7 +259,7 @@ export default function App({ initial }: { initial: SettingsState | null }) {
           <div className="workspace">
             {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
             {tabs.tabs.map((tab) => (
-              <RequestTab key={tab.id} draft={tab} active={tab.id === tabs.active} preferences={preferences} onBody={onBody} />
+              <RequestTab key={tab.id} draft={tab} active={tab.id === tabs.active} preferences={preferences} onWrite={onWrite} />
             ))}
           </div>
         </main>

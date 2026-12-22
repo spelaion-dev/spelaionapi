@@ -24,8 +24,12 @@ import { setTimeout as sleep } from "node:timers/promises";
  *  of each. */
 const KEYS = {
   Tab: { code: 9, webdriver: "\uE004" },
-  Enter: { code: 13, webdriver: "\uE007" },
+  // With what it types: a form is sent by the character, not by the key.
+  Enter: { code: 13, text: "\r", webdriver: "\uE007" },
   Escape: { code: 27, webdriver: "\uE00C" },
+  PageDown: { code: 34, webdriver: "\uE00F" },
+  End: { code: 35, webdriver: "\uE010" },
+  Home: { code: 36, webdriver: "\uE011" },
   ArrowDown: { code: 40, webdriver: "\uE015" },
   ArrowRight: { code: 39, webdriver: "\uE014" },
   F5: { code: 116, webdriver: "\uE035" },
@@ -244,10 +248,10 @@ export async function cdp({ app, env, port, log }) {
       await input("Input.insertText", { text });
     },
     async pressKey(selector, key, { shift = false, ctrl = false } = {}) {
-      const { code, name } = keyOf(key);
+      const { code, name, text } = keyOf(key);
       await focus(selector);
-      for (const type of ["rawKeyDown", "keyUp"]) {
-        await input("Input.dispatchKeyEvent", { type, key, code: name, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) });
+      for (const type of [text === undefined ? "rawKeyDown" : "keyDown", "keyUp"]) {
+        await input("Input.dispatchKeyEvent", { type, key, text: type === "keyDown" ? text : undefined, code: name, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) });
       }
     },
     async screenshot(file) {

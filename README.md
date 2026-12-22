@@ -10,8 +10,9 @@ An open-source desktop HTTP client of the Spelaion family, for teams.
 - **AI agents** get access through an MCP server, and nothing by default.
 
 ## Status
-Just started: there is nothing to use yet. The desktop app opens, with its settings and a tab to
-write in, but does not send anything. The first release, v0.1, will send a request.
+Just started: there is nothing to install yet. The desktop app sends a request written in a tab,
+with its method, its address and a JSON body, and shows what it gets. It cannot save one yet, and
+has no headers, environments nor credentials. The first release will be v0.1.
 
 ## Out of scope
 Accounts and a cloud, JavaScript scripts, mocks, monitors, API design, load tests, a built-in AI
