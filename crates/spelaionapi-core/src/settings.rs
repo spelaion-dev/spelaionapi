@@ -10,10 +10,11 @@ use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
+use spelaion_files::atomic::{self, NewFileMode};
+use spelaion_files::edit::merge_tables;
 use toml_edit::DocumentMut;
 
 use crate::problem::{FileProblem, ProblemReason};
-use crate::{atomic, merge};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
@@ -389,7 +390,7 @@ fn write_settings(
                     .map_err(|_| would_not_read_back("it is not a TOML document".into()))
             };
             let mut merged = document(old)?;
-            merge::merge_tables(merged.as_table_mut(), document(&fresh)?.as_table(), false);
+            merge_tables(merged.as_table_mut(), document(&fresh)?.as_table(), false);
             merged.to_string()
         }
         None => fresh,
@@ -405,7 +406,7 @@ fn write_settings(
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(io_error)?;
     }
-    atomic::replace(file, text.as_bytes()).map_err(io_error)
+    atomic::replace(file, text.as_bytes(), NewFileMode::OwnerOnly).map_err(io_error)
 }
 
 #[cfg(test)]
