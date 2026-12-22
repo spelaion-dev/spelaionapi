@@ -11,7 +11,7 @@ use tokio::net::TcpListener;
 use super::tls::TlsConfigs;
 use super::*;
 
-const BLOCKED: Duration = Duration::from_secs(2);
+const BLOCKED: Duration = Duration::from_secs(3);
 
 /// Takes its time and its thread, as Windows does to ask whether a certificate was revoked.
 #[derive(Debug)]
@@ -85,14 +85,15 @@ async fn client_that_blocks() -> (Client, Outgoing) {
     let client = Client {
         shared: Arc::new(shared),
     };
-    let address = format!("https://localhost:{}/", server().await);
+    // In numbers: with all of them at once, looking up a name takes most of the limit.
+    let address = format!("https://127.0.0.1:{}/", server().await);
     (client, Outgoing::new("GET", &address, &[], "").unwrap())
 }
 
 async fn a_limit_passes() {
     let (client, outgoing) = client_that_blocks().await;
     let limits = Limits {
-        connect: Duration::from_millis(300),
+        connect: Duration::from_millis(600),
         whole: None,
     };
     let terms = Terms {
