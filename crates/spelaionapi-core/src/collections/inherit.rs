@@ -8,6 +8,7 @@ use super::guard::Beside;
 use super::model::{Auth, FolderDefaults, Options, Request, Row};
 use super::tree::{Collections, Defaults};
 use crate::problem::FileProblem;
+use crate::secrets::{is_secret_name, may_be_secret};
 
 /// Where a value is from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -141,11 +142,20 @@ pub(crate) struct Together {
     /// The ones that are sent.
     pub headers: Vec<Row>,
     pub auth: Auth,
+    /// What a folder gives among those headers that may be secret.
+    pub credentials: Vec<GivenCredential>,
     pub beside: Option<Beside>,
     /// In seconds.
     pub connect_timeout: Option<u32>,
     /// In seconds.
     pub timeout: Option<u32>,
+}
+
+/// A header that may be secret, given by a folder.
+pub(crate) struct GivenCredential {
+    pub name: String,
+    /// By whom, and for which server.
+    pub folder: Arc<FolderOrigin>,
 }
 
 impl Inherited {
@@ -173,14 +183,30 @@ impl Inherited {
         options: &Options,
     ) -> Together {
         self.by_level(headers, auth, options, &Origin::Default);
+        self.headers.retain(|header| header.value.enabled);
+        let credentials = self
+            .headers
+            .iter()
+            .filter_map(|Resolved { value: row, origin }| {
+                let Origin::Folder(folder) = origin else {
+                    return None;
+                };
+                let value = row.value.as_deref().unwrap_or_default();
+                let is_one = is_secret_name(&row.name) || may_be_secret(&row.name, value);
+                (is_one && !value.is_empty()).then(|| GivenCredential {
+                    name: row.name.clone(),
+                    folder: folder.clone(),
+                })
+            })
+            .collect();
         Together {
             base_url: self.base_url.map(|base| base.value),
             headers: self
                 .headers
                 .into_iter()
                 .map(|header| header.value)
-                .filter(|header| header.enabled)
                 .collect(),
+            credentials,
             beside: self.beside,
             auth: self.auth.map_or(Auth::None, |auth| auth.value),
             connect_timeout: self.connect_timeout.map(|given| given.value),

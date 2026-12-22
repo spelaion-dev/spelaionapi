@@ -36,6 +36,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::open_request,
             requests::save_request,
             requests::save_new_request,
+            requests::credentials_to_save,
             requests::create_folder,
             requests::rename_item,
             requests::move_item,

@@ -14,7 +14,7 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, changeOf, closed, cycled, type Draft, edited, moved, opened, unsaved, type Written } from "./drafts";
+import { activated, changeOf, closed, cycled, type Draft, edited, editedItem, moved, opened, unsaved, type Written } from "./drafts";
 import { errorText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TreeCommand } from "./keymap";
@@ -372,6 +372,10 @@ export default function App({ initial }: { initial: SettingsState | null }) {
             tree={tree}
             folder={there ? wanted : null}
             name={suggestedName(tab.address)}
+            credentials={async () => {
+              const result = await commands.credentialsToSave(editedItem(tab));
+              return result.status === "ok" ? result.data : [];
+            }}
             onSave={async (place, name) => {
               const failure = await requests.saveNew(tab.id, place, name);
               if (failure === null) {

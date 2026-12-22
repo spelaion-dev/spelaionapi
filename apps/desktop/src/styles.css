@@ -1365,6 +1365,21 @@ button {
 .request-notice > .button {
   flex: none;
 }
+/* A credential that a file has as text. */
+.request-warning,
+.dialog-warning {
+  margin: 0;
+  color: var(--warning-fg);
+  background: var(--warning-soft);
+  overflow-wrap: anywhere;
+}
+.request-warning {
+  padding: var(--space-sm) var(--space-lg);
+}
+.dialog-warning {
+  padding: var(--space-sm) var(--space-md);
+  border-radius: var(--radius-md);
+}
 .request-notice-error {
   color: var(--danger-fg);
   background: var(--danger-soft);

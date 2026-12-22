@@ -50,6 +50,8 @@ export const commands = {
 	saveRequest: (shown: ShownItem, edited: EditedItem_Deserialize, over: boolean) => typedError<OpenedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_request", { shown, edited, over })),
 	/**  Saves what a tab has as a new request called `name`. */
 	saveNewRequest: (place: WhereItem, name: string, edited: EditedItem_Deserialize) => typedError<OpenedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_new_request", { place, name, edited })),
+	/**  The headers and parameters of a tab whose credential would go to its file as text. */
+	credentialsToSave: (edited: EditedItem_Deserialize) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("credentials_to_save", { edited })),
 	/**  Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below. */
 	createFolder: (inside: string | null, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_folder", { inside, name })),
 	renameItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("rename_item", { item, name })),
@@ -331,7 +333,9 @@ export type DraftItem_Serialize = {
 /**  Why a draft is not sent. */
 export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "authNotYet" } | 
 /**  A file of the body, as the request names it. */
-{ kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" };
+{ kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
+/**  A folder's credential, that `file` gives for another server. */
+{ kind: "credentialElsewhere"; name: string; file: string };
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
 export type EditedItem = EditedItem_Serialize | EditedItem_Deserialize;
@@ -458,6 +462,8 @@ export type OpenedItem_Deserialize = {
 	name: string,
 	/**  What saving it asks for. */
 	version: number,
+	/**  The headers and parameters whose credential is in the file as text. */
+	credentials: string[],
 	edited: EditedItem_Deserialize,
 };
 
@@ -467,6 +473,8 @@ export type OpenedItem_Serialize = {
 	name: string,
 	/**  What saving it asks for. */
 	version: number,
+	/**  The headers and parameters whose credential is in the file as text. */
+	credentials: string[],
 	edited: EditedItem_Serialize,
 };
 

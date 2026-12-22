@@ -1,4 +1,4 @@
-import { type FormEvent, type ReactNode, useId, useState } from "react";
+import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TreeItemItem, WhereItem } from "../bindings";
 import { canGoIn, namesTo, parentOf, type Tree } from "../tree";
@@ -130,6 +130,7 @@ export function SaveDialog({
   tree,
   folder,
   name: suggested,
+  credentials: asked,
   onSave,
   onCancel,
 }: {
@@ -137,6 +138,8 @@ export function SaveDialog({
   /** The one it is offered in; `null` for the first one. */
   folder: string | null;
   name: string;
+  /** The headers and parameters whose credential would go to the file as text. */
+  credentials: () => Promise<readonly string[]>;
   onSave: Act<[place: WhereItem, name: string]>;
   onCancel: () => void;
 }) {
@@ -145,6 +148,9 @@ export function SaveDialog({
   const [name, setName] = useState(suggested);
   const [inside, setInside] = useState(folder ?? tree.folders[0]?.id ?? NONE);
   const [collection, setCollection] = useState("");
+  const [credentials, setCredentials] = useState<readonly string[]>([]);
+  // The tab does not change behind the dialog.
+  useEffect(() => void asked().then(setCredentials), []);
   const isNew = inside === NONE;
   const place: WhereItem = isNew ? { kind: "newCollection", name: collection } : { kind: "folder", id: inside };
   return (
@@ -166,6 +172,7 @@ export function SaveDialog({
           </select>
         </div>
       )}
+      {credentials.length > 0 && <p className="dialog-warning">{t("save.credentials", { names: credentials.join(", ") })}</p>}
       {isNew && <NameField label={t("save.collection")} value={collection} focus={false} onChange={setCollection} />}
     </FormDialog>
   );

@@ -14,7 +14,7 @@ use spelaionapi_core::collections::{
     Body, CollectionsFolder, Content, Defaults, Edited, Folder, Inherited, Part, Request,
     ResolveError, Row, SaveError, TreeItem,
 };
-use spelaionapi_core::personal_folder;
+use spelaionapi_core::{literal_credentials, personal_folder};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -69,6 +69,7 @@ impl Known {
         OpenedItem {
             name: request.name.clone().unwrap_or_else(|| own.to_owned()),
             edited: Edited::of(&request).into(),
+            credentials: literal_credentials(request.headers.iter().chain(&request.query)),
             version: self.read(&id, request),
             id,
         }
@@ -259,6 +260,8 @@ pub struct OpenedItem {
     pub name: String,
     /// What saving it asks for.
     pub version: u32,
+    /// The headers and parameters whose credential is in the file as text.
+    pub credentials: Vec<String>,
     pub edited: EditedItem,
 }
 
@@ -636,6 +639,13 @@ pub async fn save_new_request(
         Ok(known.opened(id, now))
     })
     .await
+}
+
+/// The headers and parameters of a tab whose credential would go to its file as text.
+#[command]
+pub async fn credentials_to_save(edited: EditedItem) -> CmdResult<Vec<String>> {
+    let Edited { headers, query, .. } = edited.into();
+    Ok(literal_credentials(headers.iter().chain(&query)))
 }
 
 /// Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below.

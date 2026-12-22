@@ -61,8 +61,9 @@ export type Place =
    *  it was opened. `folder` is the one it was opened in: it is sent with what that gives. */
   | { readonly kind: "new"; readonly number: number; readonly folder: string | null }
   /** In the file of `request`. `was` is what the tab had when the file said the same, and
-   *  `version` is the core's name for that. */
-  | { readonly kind: "saved"; readonly request: string; readonly name: string; readonly version: number; readonly was: EditedItem };
+   *  `version` is the core's name for that. `credentials` are the headers and parameters whose
+   *  credential is in the file as text. */
+  | { readonly kind: "saved"; readonly request: string; readonly name: string; readonly version: number; readonly credentials: readonly string[]; readonly was: EditedItem };
 
 export type Draft = Written & {
   readonly id: number;
@@ -130,11 +131,11 @@ function writtenBody(body: EditedItem["body"], row: (item: RowItem) => Row): Dra
 
 /** With the tab of a saved request in front, as its file has it. One that is open already takes
  *  what the file says when `over`, or when nothing in it would be lost. */
-export function shown(tabs: Tabs, { id: request, name, version, edited: says }: OpenedItem, over = false): Tabs {
+export function shown(tabs: Tabs, { id: request, name, version, credentials, edited: says }: OpenedItem, over = false): Tabs {
   const found = tabOf(tabs, request);
   if (found !== undefined && !over && isChanged(found)) return { ...tabs, active: found.id };
   const written = writtenIn(says);
-  const place: Place = { kind: "saved", request, name, version, was: editedItem(written) };
+  const place: Place = { kind: "saved", request, name, version, credentials, was: editedItem(written) };
   const id = found?.id ?? tabs.nextId;
   const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1 };
   if (found === undefined) return { tabs: [...tabs.tabs, tab], active: id, nextId: id + 1 };
@@ -147,8 +148,8 @@ export function readAgain(tabs: Tabs, item: OpenedItem, over = false): Tabs {
 }
 
 /** Once tab `id` was saved: `sent` is what it had then, and it may have more by now. */
-export function saved(tabs: Tabs, id: number, { id: request, name, version }: OpenedItem, sent: EditedItem): Tabs {
-  return withPlace(tabs, (tab) => (tab.id === id ? { kind: "saved", request, name, version, was: sent } : tab.place));
+export function saved(tabs: Tabs, id: number, { id: request, name, version, credentials }: OpenedItem, sent: EditedItem): Tabs {
+  return withPlace(tabs, (tab) => (tab.id === id ? { kind: "saved", request, name, version, credentials, was: sent } : tab.place));
 }
 
 function withPlace(tabs: Tabs, place: (tab: Draft) => Place): Tabs {

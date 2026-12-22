@@ -104,7 +104,8 @@
     "chooseFile": "Choose a file…",
     "fileFrom": "Named from the folder of this request, or by its whole path. It is read as it is when the request is sent.",
     "fileWhole": "Named by its whole path. It is read as it is when the request is sent.",
-    "fileType": "It says what it is only if a “Content-Type” header does."
+    "fileType": "It says what it is only if a “Content-Type” header does.",
+    "credentials": "In the file of this request as text, for whoever reads it: {{names}}."
   },
   "rows": {
     "enabled": "Sent",
@@ -177,7 +178,8 @@
       "notWhole": "This request is in no folder yet: name the file “{{file}}” by its whole path. Nothing was sent.",
       "unreadable": "The file “{{file}}” of the body cannot be read: {{detail}}. Nothing was sent."
     },
-    "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them."
+    "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them.",
+    "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address is of another one. Nothing was sent."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",
@@ -305,7 +307,8 @@
     "text": "Everything written in the tab goes to its file: a password or a token too.",
     "confirm": "Save",
     "newCollection": "A new collection",
-    "collection": "Name of the collection"
+    "collection": "Name of the collection",
+    "credentials": "It goes to the file as text, for whoever reads it: {{names}}."
   },
   "overwrite": {
     "title": "Save over what changed?",

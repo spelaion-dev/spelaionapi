@@ -78,6 +78,7 @@ function isOfAddress(error: CommandError): boolean {
     case "authNotYet":
     case "bodyFile":
     case "typeOfParts":
+    case "credentialElsewhere":
       return false;
     default: {
       const unknown: never = error.problem;
@@ -309,6 +310,7 @@ export const RequestTab = memo(function RequestTab({
       )}
       {section === "headers" && (
         <div className="request-section">
+          {place.kind === "saved" && place.credentials.length > 0 && <p className="request-warning">{t("request.credentials", { names: place.credentials.join(", ") })}</p>}
           <RowsTable
             kind="header"
             rows={headers}

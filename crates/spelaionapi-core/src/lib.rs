@@ -7,11 +7,13 @@ pub mod body;
 pub mod collections;
 mod personal;
 mod problem;
+mod secrets;
 pub mod send;
 mod settings;
 
 pub use personal::{USER_DIR_VARIABLE, personal_folder};
 pub use problem::{FileProblem, ProblemReason};
+pub use secrets::literal_credentials;
 pub use settings::{
     Appearance, EDITOR_FONT_SIZES, EditorSettings, INTERFACE_SIZES, InvalidSetting, Language,
     SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingChange, SettingProblem, Settings, SettingsError,
