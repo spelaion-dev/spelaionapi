@@ -25,6 +25,14 @@ equal "a client that does not know the CA refuses web" 60 "$(code https://web/ec
 equal "the echo has the body and repeated headers" 'POST hola ["1","2"]' "$(get -H 'X-A: 1' -H 'X-A: 2' \
   -d hola http://web/echo | jq -r '"\(.method) \(.body) \(.headers["X-A"] | tojson)"')"
 
+# More than the server's memory (mem_limit in compose.yaml), and not a byte of it given back.
+equal "a 300 MB upload arrives whole" "300000000 $(head -c 300000000 /dev/zero | sha256sum | cut -d ' ' -f 1) null" \
+  "$(head -c 300000000 /dev/zero | get -T - http://web/echo | jq -r '"\(.body_bytes) \(.body_sha256) \(.body)"')"
+equal "a body of 64 KiB comes back" 65536 \
+  "$(head -c 65536 /dev/zero | tr '\0' a | get -T - http://web/echo | jq -r '.body | length')"
+equal "and one byte more does not" null \
+  "$(head -c 65537 /dev/zero | tr '\0' a | get -T - http://web/echo | jq -r .body)"
+
 equal "web:9443 knows the client certificate" "SpelaionAPI test client" \
   "$(get --cert /keys/client.pem --key /keys/client-key.pem https://web:9443/echo |
     jq -r .client_certificate)"
@@ -77,6 +85,17 @@ equal "a whole response before its connection closes" whole "$(get http://web/cu
 connections() { get --rate 1/s -o /dev/null -o /dev/null -w '%{num_connects} ' "$1" "$1"; }
 equal "a connection is kept for the next request" "1 0 " "$(connections http://web/echo)"
 equal "but not after /cut/afterwards" "1 1 " "$(connections http://web/cut/afterwards)"
+# Two requests written on one connection, by something that never sends again.
+twice() {
+  { printf 'GET /cut/reused?id=%s HTTP/1.1\r\nHost: web\r\n\r\n' "$1"; sleep 1
+    printf 'GET /cut/reused?id=%s HTTP/1.1\r\nHost: web\r\n\r\n' "$1"; sleep 1; } |
+    timeout 5 nc web 80 | grep -c '^HTTP/1.1 200'
+}
+equal "/cut/reused answers only the first request of a connection" 1 "$(twice "$id-reused")"
+equal "though both arrived" 2 "$(get "http://web/seen/$id-reused")"
+# curl does send again when a kept connection dies: /cut/reused catches it.
+get -o /dev/null -o /dev/null "http://web/cut/reused?id=$id-again" "http://web/cut/reused?id=$id-again"
+equal "a client that sends again on its own is counted" 3 "$(get "http://web/seen/$id-again")"
 
 # As a person's route: each hop with its known host key, and no way around one.
 mkdir -p -m 700 /root/.ssh

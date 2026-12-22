@@ -49,7 +49,7 @@ docker compose down
 
 | Path | Answer |
 |---|---|
-| `/echo` | What arrived, as JSON: `method`, `url`, `protocol`, `host`, `headers`, `body` (up to 64 KiB), `body_bytes`, `body_sha256`, `tls` and `client_certificate`. Header names come with their capitals normalized and without their order |
+| `/echo` | What arrived, as JSON: `method`, `url`, `protocol`, `host`, `headers`, `body` (only if it has at most 64 KiB), `body_bytes`, `body_sha256`, `tls` and `client_certificate`. Header names come with their capitals normalized and without their order |
 | `/seen/NAME` | How many requests with `?id=NAME` have reached this server, at any path. A request is counted when it arrives, before it is answered: this is how a test proves that it was sent once |
 | `/redirect/STATUS?to=ADDRESS` | That status (300 to 399) with `Location: ADDRESS`, as it was given |
 | `/compressed/gzip`, `/br`, `/zstd` | The same JSON document in that encoding, whatever the client accepts. `/compressed/identity` is the document itself |
@@ -60,7 +60,8 @@ docker compose down
 | `/cut/stream` | The same for that request only: in HTTP/2 its stream is reset and the connection goes on. In HTTP/1.1 the connection closes |
 | `/cut/body` | 1600 bytes of the 3200 it announced, then a cut |
 | `/cut/chunked` | 1600 bytes without an announced length, then a cut |
-| `/cut/afterwards` | A whole response, and 200 ms later the connection closes without warning: one a client's pool still believes in |
+| `/cut/afterwards` | A whole response, and 200 ms later the connection closes. The response does not announce it, but a client that watches its idle connections sees it and opens another |
+| `/cut/reused` | A whole response to the first request of a connection. When another arrives by the same connection, nothing: it closes. It is what a client sees when its pool gives it a dead connection, every time. A client that sends again on its own is caught: two requests with `?id=NAME` count three in `/seen/NAME` |
 
 ## The keys
 

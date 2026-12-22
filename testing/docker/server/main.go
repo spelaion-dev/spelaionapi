@@ -8,6 +8,7 @@
 package main
 
 import (
+	"bytes"
 	"context"
 	"crypto/sha256"
 	"crypto/tls"
@@ -23,6 +24,7 @@ import (
 	"os"
 	"strconv"
 	"sync"
+	"sync/atomic"
 	"time"
 )
 
@@ -75,9 +77,19 @@ func main() {
 
 type connectionKey struct{}
 
+// arrival is the connection requests come by, and how many have come by it.
+type arrival struct {
+	conn     net.Conn
+	requests atomic.Int64
+}
+
+func arrivalOf(r *http.Request) *arrival {
+	return r.Context().Value(connectionKey{}).(*arrival)
+}
+
 // connection is the TCP connection a request came by, to close it under the HTTP server.
 func connection(r *http.Request) net.Conn {
-	conn := r.Context().Value(connectionKey{}).(net.Conn)
+	conn := arrivalOf(r).conn
 	if secure, ok := conn.(*tls.Conn); ok {
 		return secure.NetConn()
 	}
@@ -94,7 +106,7 @@ func serve(address string, handler http.Handler, http2 bool, config *tls.Config)
 		Protocols: protocols,
 		TLSConfig: config,
 		ConnContext: func(ctx context.Context, conn net.Conn) context.Context {
-			return context.WithValue(ctx, connectionKey{}, conn)
+			return context.WithValue(ctx, connectionKey{}, &arrival{conn: conn})
 		},
 	}
 	if config == nil {
@@ -129,6 +141,7 @@ var (
 
 func counted(next http.Handler) http.Handler {
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		arrivalOf(r).requests.Add(1)
 		if id := r.URL.Query().Get("id"); id != "" {
 			seenLock.Lock()
 			seen[id]++
@@ -197,11 +210,22 @@ func routes() http.Handler {
 	mux.HandleFunc("/cut/chunked", func(w http.ResponseWriter, r *http.Request) {
 		cutBody(w)
 	})
-	// A whole response with nothing that says so, and then the connection closes: one that a
-	// client's pool still believes in.
+	// A whole response that does not say the connection will close, and then it closes. A client
+	// that watches its idle connections sees it and opens another.
 	mux.HandleFunc("/cut/afterwards", func(w http.ResponseWriter, r *http.Request) {
 		conn := connection(r)
 		time.AfterFunc(200*time.Millisecond, func() { conn.Close() })
+		fmt.Fprintln(w, "whole")
+	})
+	// The first request of a connection is answered. Any later one, whatever the path of those
+	// before it, arrives and the connection dies: what a client sees when its pool gives it a
+	// dead connection, but every time.
+	mux.HandleFunc("/cut/reused", func(w http.ResponseWriter, r *http.Request) {
+		io.Copy(io.Discard, r.Body)
+		if arrivalOf(r).requests.Load() > 1 {
+			connection(r).Close()
+			return
+		}
 		fmt.Fprintln(w, "whole")
 	})
 	return mux
@@ -214,25 +238,35 @@ func cutBody(w http.ResponseWriter) {
 	panic(http.ErrAbortHandler)
 }
 
-// echo answers with what arrived.
+// echoed is the longest body /echo gives back.
+const echoed = 64 * 1024
+
+// echo answers with what arrived. The body is never whole in memory: an upload of any size must
+// not take the server down.
 func echo(w http.ResponseWriter, r *http.Request) {
-	body, err := io.ReadAll(r.Body)
+	digest := sha256.New()
+	var start bytes.Buffer
+	size, err := io.Copy(digest, io.TeeReader(io.LimitReader(r.Body, echoed), &start))
+	if err == nil {
+		var rest int64
+		rest, err = io.Copy(digest, r.Body)
+		size += rest
+	}
 	if err != nil {
 		http.Error(w, err.Error(), http.StatusBadRequest)
 		return
 	}
-	digest := sha256.Sum256(body)
 	answer := map[string]any{
 		"method":      r.Method,
 		"url":         r.RequestURI,
 		"protocol":    r.Proto,
 		"host":        r.Host,
 		"headers":     r.Header,
-		"body_bytes":  len(body),
-		"body_sha256": hex.EncodeToString(digest[:]),
+		"body_bytes":  size,
+		"body_sha256": hex.EncodeToString(digest.Sum(nil)),
 	}
-	if len(body) <= 64*1024 {
-		answer["body"] = string(body)
+	if size <= echoed {
+		answer["body"] = start.String()
 	}
 	if r.TLS != nil {
 		answer["tls"] = tls.VersionName(r.TLS.Version)
