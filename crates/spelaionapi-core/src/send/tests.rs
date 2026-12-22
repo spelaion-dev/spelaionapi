@@ -77,26 +77,30 @@ async fn server() -> u16 {
     port
 }
 
-#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
-async fn neither_a_limit_nor_a_cancel_waits_for_a_verification_that_blocks() {
-    let client = Client {
-        shared: Arc::new(Shared {
-            idle: Arc::default(),
-            tls: Arc::new(TlsConfigs::verified_by(Arc::new(Blocking))),
-        }),
+async fn client_that_blocks() -> (Client, Outgoing) {
+    let shared = Shared {
+        idle: Arc::default(),
+        tls: Arc::new(TlsConfigs::verified_by(Arc::new(Blocking))),
     };
-    let port = server().await;
-    let outgoing = || Outgoing::new("GET", &format!("https://localhost:{port}/"), &[], "").unwrap();
+    let client = Client {
+        shared: Arc::new(shared),
+    };
+    let address = format!("https://localhost:{}/", server().await);
+    (client, Outgoing::new("GET", &address, &[], "").unwrap())
+}
 
-    let started = Instant::now();
+async fn a_limit_passes() {
+    let (client, outgoing) = client_that_blocks().await;
+    let limits = Limits {
+        connect: Duration::from_millis(300),
+        whole: None,
+    };
     let terms = Terms {
-        limits: Limits {
-            connect: Duration::from_millis(300),
-            whole: None,
-        },
+        limits,
         ..Terms::default()
     };
-    let state = client.send(outgoing(), terms).ended().await;
+    let started = Instant::now();
+    let state = client.send(outgoing, terms).ended().await;
     assert!(started.elapsed() < BLOCKED / 2, "{:?}", started.elapsed());
     assert!(
         matches!(&state, SendState::Failed(failure)
@@ -104,13 +108,33 @@ async fn neither_a_limit_nor_a_cancel_waits_for_a_verification_that_blocks() {
                 && matches!(failure.error.problem, SendProblem::TimedOut { .. })),
         "{state:?}"
     );
+}
 
-    // The thread is free again.
-    tokio::time::sleep(BLOCKED).await;
+async fn a_cancel_is_heard() {
+    let (client, outgoing) = client_that_blocks().await;
     let started = Instant::now();
-    let mut sending = client.send(outgoing(), Terms::default());
+    let mut sending = client.send(outgoing, Terms::default());
     tokio::time::sleep(Duration::from_millis(300)).await;
     sending.cancel();
     assert!(matches!(sending.ended().await, SendState::Cancelled));
     assert!(started.elapsed() < BLOCKED / 2, "{:?}", started.elapsed());
+}
+
+/// A blocked thread only holds the rest up when it was the one looking after the timers, about
+/// one time in ten. So it is tried many times, each with threads of its own.
+#[test]
+fn neither_a_limit_nor_a_cancel_waits_for_a_verification_that_blocks() {
+    std::thread::scope(|scope| {
+        for at in 0..40 {
+            scope.spawn(move || {
+                let mut runtime = tokio::runtime::Builder::new_multi_thread();
+                let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
+                if at % 2 == 0 {
+                    runtime.block_on(a_limit_passes());
+                } else {
+                    runtime.block_on(a_cancel_is_heard());
+                }
+            });
+        }
+    });
 }
