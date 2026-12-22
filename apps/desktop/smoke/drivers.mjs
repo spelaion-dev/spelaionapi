@@ -16,6 +16,7 @@
 // - `quit()`: ends the session and the app.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
 
@@ -268,17 +269,49 @@ export async function cdp({ app, env, port, log }) {
   };
 }
 
+/** Waits until nothing listens on `port`. */
+async function untilFree(port) {
+  const listening = () =>
+    new Promise((resolve) => {
+      const socket = connect(port, "127.0.0.1");
+      const answer = (value) => {
+        socket.destroy();
+        resolve(value);
+      };
+      socket.once("connect", () => answer(true));
+      socket.once("error", () => answer(false));
+    });
+  for (const deadline = Date.now() + 10_000; await listening(); await sleep(100)) {
+    if (Date.now() >= deadline) throw new Error(`port ${port} is taken: another WebDriver would be driven`);
+  }
+}
+
 /** WebKitWebDriver through tauri-driver, started here with `env` so that the app, which it
  *  starts, inherits it. `nativeDriver` is WebKitWebDriver's path when it is not on PATH. */
 export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log }) {
-  const args = ["--port", String(port)];
+  const nativePort = port + 1;
+  // A restart's earlier drivers hold their ports a moment after they are told to end, and
+  // tauri-driver gives up at once on a port that is taken.
+  await untilFree(port);
+  await untilFree(nativePort);
+  const args = ["--port", String(port), "--native-port", String(nativePort)];
   if (nativeDriver) args.push("--native-driver", nativeDriver);
   const server = spawn(tauriDriver, args, { env, stdio: ["ignore", "pipe", "pipe"] });
   server.stdout.on("data", (d) => log(`tauri-driver: ${d}`));
   server.stderr.on("data", (d) => log(`tauri-driver: ${d}`));
-  server.on("exit", (code) => log(`tauri-driver exited with ${code}`));
+  const exited = new Promise((resolve) =>
+    server.on("exit", (code) => {
+      log(`tauri-driver exited with ${code}`);
+      resolve(code);
+    }),
+  );
   const url = `http://127.0.0.1:${port}`;
-  await until("tauri-driver", 30_000, async () => ((await fetch(`${url}/status`)).ok ? true : undefined));
+  await Promise.race([
+    until("tauri-driver", 30_000, async () => ((await fetch(`${url}/status`)).ok ? true : undefined)),
+    exited.then((code) => {
+      throw new Error(`tauri-driver ended with ${code} before it answered`);
+    }),
+  ]);
   const request = async (method, path, body) => {
     const response = await fetch(`${url}${path}`, {
       method,
@@ -342,6 +375,7 @@ export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log
     async quit() {
       await request("DELETE", base).catch(() => {});
       server.kill();
+      await Promise.race([exited, sleep(5_000)]);
     },
   };
 }
