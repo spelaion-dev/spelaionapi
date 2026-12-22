@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use rustls::pki_types::pem::PemObject;
 use serde_json::Value;
-use servers::{end, fetch, get, until};
+use servers::{end, fetch, get, text, until};
 use spelaionapi_core::send::{
     Answer, Arrival, CertificateDer, Client, Failure, HttpVersion, Outgoing, Phase, SendProblem,
     SendState, Terms, TlsProblem, TlsSettings,
@@ -53,7 +53,7 @@ async fn failure(client: &Client, address: &str) -> Arc<Failure> {
 /// How many requests with `?id=NAME` have reached the server.
 async fn seen(server: &str, name: &str) -> u64 {
     let answer = answer(&Client::new(), &format!("{server}/seen/{name}")).await;
-    let text = String::from_utf8_lossy(&answer.body).into_owned();
+    let text = text(&answer);
     let number: String = text.chars().filter(char::is_ascii_digit).collect();
     number.parse().unwrap_or_else(|_| panic!("{text}"))
 }
@@ -84,7 +84,7 @@ async fn the_server_reads_what_was_sent_by_each_version() {
             panic!("{state:?}");
         };
         assert_eq!(answer.head.version, version);
-        let read: Value = serde_json::from_slice(&answer.body).unwrap();
+        let read: Value = serde_json::from_str(&text(&answer)).unwrap();
         assert_eq!(read["protocol"], protocol);
         assert_eq!(read["method"], "PUT");
         assert_eq!(read["url"], "/echo?q=a%20b");
@@ -206,4 +206,16 @@ async fn cancelling_leaves_an_http2_connection_open() {
     let times = answer(&client, &format!("{SECURE}/echo")).await.timings;
     assert_eq!((times.tcp, times.tls), (None, None));
     assert_eq!(seen(SECURE, &name).await, 1);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs testing/docker"]
+async fn a_body_is_read_out_of_its_encoding() {
+    let client = Client::new();
+    let plain = answer(&client, &format!("{SECURE}/compressed/identity")).await;
+    for encoding in ["gzip", "br", "zstd"] {
+        let encoded = answer(&client, &format!("{SECURE}/compressed/{encoding}")).await;
+        assert_eq!(text(&encoded), text(&plain), "{encoding}");
+        assert_ne!(encoded.received, encoded.body.len(), "{encoding}");
+    }
 }

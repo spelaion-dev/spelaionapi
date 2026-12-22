@@ -5,6 +5,7 @@
 //! before. An answer that points somewhere else is an answer: it is not followed here.
 
 mod connect;
+mod draft;
 mod error;
 mod idle;
 mod lifecycle;
@@ -26,6 +27,7 @@ use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
+use crate::body::Body;
 use connect::{Connection, Sender, open};
 use error::chain;
 use idle::{Idle, Key};
@@ -34,6 +36,7 @@ use receive::{head_of, receive};
 use tls::TlsConfigs;
 use upload::Upload;
 
+pub use draft::{Draft, DraftProblem};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
@@ -177,9 +180,10 @@ async fn run(shared: &Shared, outgoing: Outgoing, terms: Terms, lifecycle: &Arc<
         .whole
         .and_then(|after| Deadline::new(Limit::Whole, after));
     match exchange(shared, &outgoing, &terms, whole, lifecycle).await {
-        Ok((head, body)) => lifecycle.done(|timings| Answer {
+        Ok((head, body, received)) => lifecycle.done(|timings| Answer {
             head,
             body,
+            received,
             timings,
         }),
         Err(error) => lifecycle.failed(error),
@@ -192,7 +196,7 @@ async fn exchange(
     terms: &Terms,
     whole: Option<Deadline>,
     lifecycle: &Arc<Lifecycle>,
-) -> Result<(Arc<Head>, bytes::Bytes), SendError> {
+) -> Result<(Arc<Head>, Body, u64), SendError> {
     let key = Key {
         environment: terms.environment.clone(),
         server: outgoing.server.clone(),
@@ -218,9 +222,9 @@ async fn exchange(
     };
     let head = Arc::new(head_of(&response));
     lifecycle.answered(head.clone());
-    let body = receive(response.into_body(), &head, lifecycle, whole).await?;
+    let (body, received) = receive(response.into_body(), &head, lifecycle, whole).await?;
     shared.idle.keep(key, connection).await;
-    Ok((head, body))
+    Ok((head, body, received))
 }
 
 /// A task that ends when nobody waits for it.

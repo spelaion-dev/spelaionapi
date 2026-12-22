@@ -8,10 +8,12 @@ use bytes::Bytes;
 use hyper::Response;
 use hyper::body::{Body as _, Incoming};
 use hyper::ext::ReasonPhrase;
+use tokio::sync::{mpsc, oneshot};
 
 use super::Deadline;
 use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, Phase, Timings};
+use crate::body::{Body, Coding, StoreError, store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum HttpVersion {
@@ -43,21 +45,14 @@ impl fmt::Debug for Head {
 }
 
 /// A whole answer.
-#[derive(Clone)]
+#[derive(Debug, Clone)]
 pub struct Answer {
     pub head: Arc<Head>,
-    pub body: Bytes,
+    /// Out of the encoding it came in. One that this client does not know is left on.
+    pub body: Body,
+    /// Bytes of the body as they came.
+    pub received: u64,
     pub timings: Timings,
-}
-
-impl fmt::Debug for Answer {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Answer")
-            .field("head", &self.head)
-            .field("body", &self.body.len())
-            .field("timings", &self.timings)
-            .finish()
-    }
 }
 
 pub(super) fn head_of(response: &Response<Incoming>) -> Head {
@@ -101,31 +96,72 @@ async fn next(incoming: &mut Incoming) -> Option<Result<Bytes, hyper::Error>> {
     }
 }
 
-/// The body of an answer, to its end.
+/// How many pieces wait to be kept before no more are asked for.
+const WAITING: usize = 8;
+
+/// The body of an answer, to its end, and how much of it came.
 pub(super) async fn receive(
     mut incoming: Incoming,
     head: &Arc<Head>,
     lifecycle: &Lifecycle,
     whole: Option<Deadline>,
-) -> Result<Bytes, SendError> {
-    let mut body = Vec::new();
+) -> Result<(Body, u64), SendError> {
+    let failed = |problem| SendError::new(Phase::Download, problem);
+    let codings = codings_of(head);
+    let encoding: Vec<&str> = codings.iter().map(|coding| coding.name()).collect();
+    let encoding = encoding.join(", ");
+    // Decoding and writing block, so they have a thread of their own. It ends by itself when
+    // this is dropped, which is how a send is cancelled.
+    let (send, pieces) = mpsc::channel(WAITING);
+    let (reply, kept) = oneshot::channel();
+    tokio::task::spawn_blocking(move || store(pieces, &codings, reply));
+    let mut received = 0;
     loop {
         let piece = Deadline::hold(whole, next(&mut incoming))
             .await
             .map_err(|passed| passed.error(Phase::Download))?;
         match piece {
-            None => return Ok(body.into()),
+            None => break,
             Some(Ok(piece)) => {
-                body.extend_from_slice(&piece);
-                lifecycle.received(head, body.len() as u64);
+                received += piece.len() as u64;
+                lifecycle.received(head, received);
+                let taken = Deadline::hold(whole, send.send(piece))
+                    .await
+                    .map_err(|passed| passed.error(Phase::Download))?;
+                // Whoever keeps it gave up, and says why below.
+                if taken.is_err() {
+                    break;
+                }
             }
             Some(Err(error)) => {
                 let detail = chain(&error);
-                return Err(SendError::new(
-                    Phase::Download,
-                    SendProblem::Lost { detail },
-                ));
+                return Err(failed(SendProblem::Lost { detail }));
             }
         }
     }
+    drop(send);
+    match Deadline::hold(whole, kept).await {
+        Ok(Ok(Ok(body))) => Ok((body, received)),
+        Ok(Ok(Err(StoreError::NotDecoded(error)))) => Err(failed(SendProblem::NotDecoded {
+            encoding,
+            detail: chain(&error),
+        })),
+        Ok(Ok(Err(StoreError::NotKept(error)))) => Err(failed(SendProblem::NotKept {
+            detail: chain(&error),
+        })),
+        // It panicked.
+        Ok(Err(_)) => Err(failed(SendProblem::Internal)),
+        Err(passed) => Err(passed.error(Phase::Download)),
+    }
+}
+
+/// What the body is encoded in. With one that is not known, nothing is taken off.
+fn codings_of(head: &Head) -> Vec<Coding> {
+    let written: Vec<&str> = head
+        .headers
+        .iter()
+        .filter(|(name, _)| name == "content-encoding")
+        .map(|(_, value)| &**value)
+        .collect();
+    Coding::all_of(&written.join(",")).unwrap_or_default()
 }

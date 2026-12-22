@@ -45,6 +45,10 @@ pub enum SendProblem {
     Lost { detail: String },
     #[error("what answered does not speak HTTP: {detail}")]
     NotHttp { detail: String },
+    #[error("the answer says it is in {encoding}, and it could not be decoded: {detail}")]
+    NotDecoded { encoding: String, detail: String },
+    #[error("there was nowhere to keep the answer: {detail}")]
+    NotKept { detail: String },
     #[error("{} s passed, the limit {limit}", after.as_secs_f64())]
     TimedOut { limit: Limit, after: Duration },
     /// A bug of ours.

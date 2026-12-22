@@ -51,7 +51,7 @@ async fn a_request_goes_as_it_was_written() {
     let outgoing = Outgoing::new("PROPFIND", &address, &rows, "{\"a\":1}").unwrap();
     let answer = done(end(&mut Client::new().send(outgoing, Terms::default())).await);
     assert_eq!(
-        String::from_utf8_lossy(&answer.body),
+        text(&answer),
         format!(
             "PROPFIND /a%20b?q=1 HTTP/1.1\nHost: 127.0.0.1:{}\nX-First: 1\nX-First: ñ\n\
              Accept: text/csv\nUser-Agent: me\nAccept-Encoding: gzip, br, zstd\n\
@@ -86,6 +86,50 @@ async fn an_answer_that_points_elsewhere_is_not_followed() {
 }
 
 /// A server that takes 200 ms to answer, and stops as long in the middle of its body.
+/// Answers with `body`, saying that it is in `encoding`.
+async fn encoded(encoding: &'static str, body: &'static [u8]) -> Server {
+    server(move |mut talk| async move {
+        talk.head().await;
+        let length = body.len();
+        talk.write(format!(
+            "HTTP/1.1 200 OK\r\nContent-Encoding: {encoding}\r\nContent-Length: {length}\r\n\r\n"
+        ))
+        .await;
+        talk.write(body).await;
+    })
+    .await
+}
+
+#[tokio::test]
+async fn a_body_is_taken_out_of_its_encoding_or_the_send_says_that_it_could_not_be() {
+    // `hi` in two gzip members, by Python's gzip.
+    const HI: &[u8] = b"\x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xcb\x00\x00\xe7\x06\x6b\x91\x01\x00\x00\x00\
+                        \x1f\x8b\x08\x00\x00\x00\x00\x00\x02\xff\xcb\x04\x00\x71\x36\x6c\xe6\x01\x00\x00\x00";
+    let client = Client::new();
+    let get = async |server: &Server| {
+        let address = format!("http://127.0.0.1:{}/", server.port);
+        fetch(&client, address, Terms::default()).await
+    };
+    let answer = done(get(&encoded("x-gzip", HI).await).await);
+    assert_eq!(text(&answer), "hi");
+    assert_eq!(answer.received, HI.len() as u64);
+
+    // One that this client did not ask for and does not know is left on.
+    let unknown = done(get(&encoded("aes128gcm", b"\x01").await).await);
+    assert_eq!(unknown.body.bytes(0, 10).unwrap(), b"\x01");
+
+    let failure = failed(get(&encoded("gzip", b"not gzip at all").await).await);
+    assert_eq!(failure.error.phase, Phase::Download);
+    assert_eq!(failure.error.arrival, Arrival::Yes);
+    match &failure.error.problem {
+        SendProblem::NotDecoded { encoding, detail } => {
+            assert_eq!(encoding, "gzip");
+            assert!(!detail.is_empty());
+        }
+        other => panic!("{other:?}"),
+    }
+}
+
 async fn slow(authority: &Authority, alpn: &[&str]) -> Server {
     secure(authority, &["localhost"], VALID, alpn, |_| async {
         tokio::time::sleep(Duration::from_millis(200)).await;
@@ -109,7 +153,7 @@ async fn every_part_has_its_time_and_a_connection_is_used_again() {
         let address = format!("https://localhost:{}/", server.port);
         let answer = done(fetch(&client, &address, authority.trusted()).await);
         assert_eq!(answer.head.version, version);
-        assert_eq!(answer.body, "half whole");
+        assert_eq!(text(&answer), "half whole");
         let times = answer.timings;
         for part in [times.dns, times.tcp, times.tls, times.upload] {
             assert!(part.is_some(), "{times:?}");
@@ -161,7 +205,7 @@ async fn an_answer_that_comes_before_the_whole_request_is_read() {
     let address = format!("http://127.0.0.1:{}/", server.port);
     let outgoing = Outgoing::new("POST", &address, &[], vec![b'a'; 50_000_000]).unwrap();
     let answer = done(end(&mut client.send(outgoing, Terms::default())).await);
-    assert_eq!((answer.head.status, &answer.body[..]), (413, &b"no"[..]));
+    assert_eq!((answer.head.status, &*text(&answer)), (413, "no"));
 }
 
 #[tokio::test]

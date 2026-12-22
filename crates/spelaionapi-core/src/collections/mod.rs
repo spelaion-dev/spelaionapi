@@ -30,4 +30,5 @@ pub use model::{
 pub use reading::{InvalidRequest, RequestProblem};
 pub use saving::SaveError;
 pub use schemas::{folder_schema, request_schema};
+pub(crate) use template::{Unreplaced, unreplaced};
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};

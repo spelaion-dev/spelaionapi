@@ -44,6 +44,23 @@ pub(super) fn has_variable(value: &str) -> bool {
         .any(|piece| matches!(piece, Piece::Variable(_)))
 }
 
+/// What a value still has that is never sent as text.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum Unreplaced {
+    Variable(String),
+    /// A `{{` that starts no variable.
+    Mistyped,
+}
+
+/// The first of them, if there is any.
+pub(crate) fn unreplaced(value: &str) -> Option<Unreplaced> {
+    pieces(value).into_iter().find_map(|piece| match piece {
+        Piece::Text(_) => None,
+        Piece::Variable(name) => Some(Unreplaced::Variable(name.to_owned())),
+        Piece::Mistyped => Some(Unreplaced::Mistyped),
+    })
+}
+
 /// Letters, digits, `_`, `-` and `.`.
 pub(super) fn is_variable_name(name: &str) -> bool {
     !name.is_empty()
