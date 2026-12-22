@@ -154,6 +154,7 @@ fn why(error: &TlsError) -> TlsProblem {
                 TlsProblem::OtherName
             }
             CertificateError::Revoked => TlsProblem::Revoked,
+            CertificateError::Other(said) => said_by_macos(&said.0.to_string()),
             // Not our enum: rustls adds to it.
             _ => TlsProblem::BadCertificate,
         },
@@ -170,6 +171,17 @@ fn why(error: &TlsError) -> TlsProblem {
             TlsProblem::ClientCertificate
         }
         _ => TlsProblem::Other,
+    }
+}
+
+/// What macOS says of a certificate, when `rustls-platform-verifier` does not tell it apart: its
+/// text, and its number at the end.
+fn said_by_macos(said: &str) -> TlsProblem {
+    match said.rsplit_once(": ").map(|(_, number)| number) {
+        // errSecCertificateExpired and errSecCertificateNotValidYet.
+        Some("-67818") => TlsProblem::Expired,
+        Some("-67819") => TlsProblem::NotValidYet,
+        Some(_) | None => TlsProblem::BadCertificate,
     }
 }
 
@@ -202,5 +214,29 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncWrite for Secured<S> {
 
     fn poll_shutdown(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<io::Result<()>> {
         Pin::new(&mut self.stream).poll_shutdown(cx)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io;
+    use std::sync::Arc;
+
+    use rustls::OtherError;
+
+    use super::*;
+
+    #[test]
+    fn what_macos_says_of_a_date_is_told_apart() {
+        let told = |said: &str| {
+            let said = OtherError(Arc::new(io::Error::other(said.to_owned())));
+            why(&TlsError::InvalidCertificate(CertificateError::Other(said)))
+        };
+        let expired = "“a cert” certificate is expired: -67818";
+        assert_eq!(told(expired), TlsProblem::Expired);
+        assert_eq!(told("not yet: -67819"), TlsProblem::NotValidYet);
+        for other in ["", "-67818", "a: -67843", "-67818: a"] {
+            assert_eq!(told(other), TlsProblem::BadCertificate, "{other}");
+        }
     }
 }
