@@ -53,11 +53,13 @@ export class Page {
   }
 
   /** Waits for the transitions under way: half way through one, a color is neither the old one
-   *  nor the new, and its contrast says nothing. One that never ends is not waited for. */
+   *  nor the new, and its contrast says nothing. Other animations are not waited for: the
+   *  editor's cursor blinks once without the focus and for ever with it, so a wait that starts
+   *  before the focus comes back would never end. */
   async settled() {
     await this.driver.evaluate(
       `Promise.all(document.getAnimations()
-         .filter((a) => Number.isFinite(a.effect.getComputedTiming().endTime))
+         .filter((a) => a instanceof CSSTransition)
          .map((a) => a.finished.catch(() => {}))).then(() => true)`,
     );
   }
