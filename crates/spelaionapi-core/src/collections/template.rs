@@ -44,6 +44,20 @@ pub(super) fn has_variable(value: &str) -> bool {
         .any(|piece| matches!(piece, Piece::Variable(_)))
 }
 
+/// How many variables `value` has, and the rest of it.
+pub(crate) fn variables_in(value: &str) -> (usize, String) {
+    let mut variables = 0;
+    let mut rest = String::new();
+    for piece in pieces(value) {
+        match piece {
+            Piece::Text(text) => rest.push_str(text),
+            Piece::Variable(_) => variables += 1,
+            Piece::Mistyped => rest.push_str("{{"),
+        }
+    }
+    (variables, rest)
+}
+
 /// What a value still has that is never sent as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unreplaced {

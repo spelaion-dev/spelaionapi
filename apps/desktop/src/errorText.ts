@@ -176,6 +176,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":
       return t("draft.typeOfParts");
+    case "credentialElsewhere":
+      return t("draft.credentialElsewhere", { name: problem.name, file: problem.file });
     default: {
       const unknown: never = problem;
       return unknown;

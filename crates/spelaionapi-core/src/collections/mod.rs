@@ -28,7 +28,7 @@ mod template;
 mod tree;
 
 pub use editing::TreeItem;
-pub(crate) use guard::{Beside, open_body_file};
+pub(crate) use guard::{Beside, is_same_server, open_body_file};
 pub use guard::{BodyFileProblem, body_file_stays_inside};
 pub(crate) use inherit::Together;
 pub use inherit::{
@@ -44,5 +44,5 @@ pub use reading::{InvalidRequest, RequestProblem};
 pub use saving::SaveError;
 pub use schemas::{folder_schema, request_schema};
 pub use tab::Edited;
-pub(crate) use template::{Unreplaced, unreplaced};
+pub(crate) use template::{Unreplaced, unreplaced, variables_in};
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};

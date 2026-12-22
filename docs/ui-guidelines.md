@@ -120,7 +120,8 @@ a time.
   opens. It is named from the request's folder when it is in the collection, and by its whole path
   when it is not. One that is missing is named before anything is sent.
 - **Saving** (Ctrl+S) writes only what changed. The first time it asks for a name and a folder, and
-  says that a password written in the tab is saved too.
+  says that a password written in the tab is saved too: it names the headers and parameters whose
+  credential would be in the file as text.
 - **A file that changed outside** is shown at once by a tab with nothing of its own. One with
   changes says so over the request, and asks before it writes over the file.
 - **What the page cannot edit** in a file, such as its authentication, is kept.

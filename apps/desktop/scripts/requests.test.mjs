@@ -149,7 +149,7 @@ const file = {
   headers: [row("X-On", "1", { description: "Why" }), row("X-Off", null, { enabled: false })],
   body: { type: "text", kind: "json", text: "{}", variables: false },
 };
-const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, edited: { ...file, ...change } });
+const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, credentials: [], edited: { ...file, ...change } });
 const open = (change) => shown(NO_TABS, item(change));
 const type = (tabs, write) => edited(tabs, tabs.tabs[0].id, write);
 

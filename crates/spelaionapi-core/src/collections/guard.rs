@@ -7,6 +7,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 
 use spelaion_files::FileOf;
+use url::Url;
 
 use super::reading::is_reserved;
 use super::template::has_variable;
@@ -166,6 +167,19 @@ pub(crate) fn open_body_file(
 /// One written here would be in git for everyone who can read it.
 pub(super) fn is_by_variable(value: &str) -> bool {
     has_variable(value)
+}
+
+/// Whether `address` is of the server that `base_url` names: the same scheme, host and port. What
+/// a folder gives that may be secret goes nowhere else (ADR-002). A folder with no `base_url`
+/// does not say where it may go, and one that still has a variable is not known.
+pub(crate) fn is_same_server(address: &str, base_url: Option<&str>) -> bool {
+    let read = |address: &str| {
+        let url = Url::parse(address.trim()).ok()?;
+        let host = url.host()?.to_owned();
+        Some((url.scheme().to_owned(), host, url.port_or_known_default()?))
+    };
+    let given = base_url.and_then(read);
+    given.is_some() && given == read(address)
 }
 
 /// Whether `path` is a link, to a file or to a folder: what is written there lands elsewhere.

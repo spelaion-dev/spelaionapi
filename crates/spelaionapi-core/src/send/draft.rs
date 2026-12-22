@@ -2,6 +2,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::path::PathBuf;
 use std::time::Duration;
 
 use super::Limits;
@@ -9,6 +10,7 @@ use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
     Auth, Body, BodyFileProblem, Inherited, Options, PathProblem, Row, Together, fill_path,
+    is_same_server,
 };
 
 /// What a tab has. It may hold a secret that the person typed: `Debug` shows only its method.
@@ -65,6 +67,9 @@ pub enum DraftProblem {
         "with a body in parts, `Content-Type` is written with them: it says what separates them"
     )]
     TypeOfParts,
+    /// It is not sent there: an inherited secret stays with its folder's `base_url` (ADR-002).
+    #[error("`{name}` is given by {} for its own `base_url`, and the address is of another server", file.display())]
+    CredentialElsewhere { name: String, file: PathBuf },
 }
 
 /// What the values of `auth` say, in the order they are looked at.
@@ -133,6 +138,16 @@ impl Draft {
             .chain(texts_of(&given.auth))
             .chain(self.body.iter().flat_map(content::values_of));
         content::check_variables(texts)?;
+
+        for credential in given.credentials {
+            let own = credential.folder.base_url.as_deref();
+            if !is_same_server(&address, own) {
+                return Err(DraftProblem::CredentialElsewhere {
+                    name: credential.name,
+                    file: credential.folder.file.clone(),
+                });
+            }
+        }
 
         // What it holds is a variable, which has no value here.
         if given.auth != Auth::None {
@@ -387,6 +402,67 @@ mod tests {
             token: "literal".into(),
         });
         assert_eq!(refused(&own, ""), DraftProblem::AuthNotYet);
+    }
+
+    #[test]
+    fn what_may_be_secret_in_a_folder_goes_only_to_its_server() {
+        let gives = |base: &str, header: &str| {
+            format!("{base}\nheaders = [{{ name = \"{header}\", value = \"hunter2\" }}]")
+        };
+        let base = "base_url = \"https://api.test/v1\"";
+        let is_stopped = |address: &str, outer: &str, inner: &str| {
+            let sent = draft(address).outgoing_in(given(outer, inner));
+            match sent.map(|_| ()) {
+                Err(DraftProblem::CredentialElsewhere { name, file }) => {
+                    assert!(file.ends_with("_folder.toml"));
+                    assert!(!name.is_empty());
+                    true
+                }
+                Ok(()) => false,
+                other => panic!("{other:?}"),
+            }
+        };
+        for header in ["Authorization", "Cookie", "X-Api-Key", "X-Auth"] {
+            let outer = gives(base, header);
+            for address in [
+                "/x",
+                "https://api.test/other",
+                "HTTPS://API.test:443/",
+                // A `\\` ends the server's name, as a `/` does.
+                "https://api.test\\@other.test/",
+            ] {
+                assert!(!is_stopped(address, &outer, ""), "{header}, {address}");
+            }
+            for address in [
+                "http://api.test/v1/x",
+                "https://api.test:8443/v1/x",
+                "https://api.test.evil.example/v1/x",
+                "https://other.test/?https://api.test/v1",
+            ] {
+                assert!(is_stopped(address, &outer, ""), "{header}, {address}");
+            }
+            // A folder in it that is of another server does not take it there.
+            let elsewhere = "base_url = \"https://other.test\"";
+            assert!(is_stopped("/x", &outer, elsewhere), "{header}");
+            assert!(!is_stopped("https://api.test/x", &outer, elsewhere));
+            // One that does not say where it may go.
+            assert!(is_stopped("https://api.test/x", &gives("", header), ""));
+        }
+        let plain = gives(base, "X-Team");
+        assert!(!is_stopped("https://other.test/", &plain, ""));
+
+        // The request's own goes where the person says, and takes the place of the folder's.
+        let mut own = draft("https://other.test/");
+        own.headers = vec![Row::new("authorization", "mine")];
+        let (sent, _) = own
+            .outgoing_in(given(&gives(base, "Authorization"), ""))
+            .unwrap();
+        assert_eq!(sent.headers["authorization"], "mine");
+        own.headers = vec![off("Authorization", "")];
+        assert!(
+            own.outgoing_in(given(&gives(base, "Authorization"), ""))
+                .is_ok()
+        );
     }
 
     #[test]

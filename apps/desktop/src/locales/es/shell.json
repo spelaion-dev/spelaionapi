@@ -104,7 +104,8 @@
     "chooseFile": "Elegir un fichero…",
     "fileFrom": "Se nombra desde la carpeta de esta petición, o con su ruta completa. Se lee tal cual al enviar la petición.",
     "fileWhole": "Se nombra con su ruta completa. Se lee tal cual al enviar la petición.",
-    "fileType": "Solo dice qué es si lo dice una cabecera «Content-Type»."
+    "fileType": "Solo dice qué es si lo dice una cabecera «Content-Type».",
+    "credentials": "Está en el fichero de esta petición como texto, para quien lo lea: {{names}}."
   },
   "rows": {
     "enabled": "Se envía",
@@ -177,7 +178,8 @@
       "notWhole": "Esta petición no está aún en ninguna carpeta: nombra el fichero «{{file}}» con su ruta completa. No se ha enviado nada.",
       "unreadable": "El fichero «{{file}}» del cuerpo no se puede leer: {{detail}}. No se ha enviado nada."
     },
-    "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas."
+    "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas.",
+    "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección es de otro. No se ha enviado nada."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
@@ -305,7 +307,8 @@
     "text": "Todo lo escrito en la pestaña va a su archivo: también una contraseña o un token.",
     "confirm": "Guardar",
     "newCollection": "Una colección nueva",
-    "collection": "Nombre de la colección"
+    "collection": "Nombre de la colección",
+    "credentials": "Va al fichero como texto, para quien lo lea: {{names}}."
   },
   "overwrite": {
     "title": "¿Guardar encima de lo que cambió?",

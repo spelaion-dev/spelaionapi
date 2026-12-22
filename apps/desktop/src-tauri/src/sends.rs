@@ -197,6 +197,11 @@ pub enum DraftProblemItem {
         problem: BodyFileProblemItem,
     },
     TypeOfParts,
+    /// A folder's credential, that `file` gives for another server.
+    CredentialElsewhere {
+        name: String,
+        file: String,
+    },
 }
 
 /// Why the file of a body is not sent.
@@ -250,6 +255,10 @@ impl From<DraftProblem> for DraftProblemItem {
                 problem: problem.into(),
             },
             DraftProblem::TypeOfParts => Self::TypeOfParts,
+            DraftProblem::CredentialElsewhere { name, file } => Self::CredentialElsewhere {
+                name,
+                file: file.display().to_string(),
+            },
         }
     }
 }
