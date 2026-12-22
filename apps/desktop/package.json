@@ -13,6 +13,7 @@
     "check": "node scripts/check-i18n.mjs && node scripts/check-ui-text.mjs && node scripts/check-ui-tokens.mjs && node scripts/check-commands.mjs && npm test",
     "typecheck": "tsc --noEmit",
     "test": "node --test \"scripts/*.test.mjs\"",
+    "icons": "node scripts/icons.mjs",
     "bindings": "cargo run -q -p spelaionapi-desktop --features bindings --bin export-bindings",
     "smoke": "node smoke/run.mjs",
     "smoke:build": "node smoke/build.mjs",

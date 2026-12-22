@@ -1,0 +1,11 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 24 24">
+  <!-- SpelaionAPI at 24px, drawn on the pixel grid: the same mark as icon.svg with five-pixel
+       nodes, a whole-pixel ring and a two-pixel upper arm, and no margin around the tile.
+       `npm run icons` puts it into icon.ico. -->
+  <rect x=".5" y=".5" width="23" height="23" rx="4.9" fill="#f1ece1" stroke="#ddd6c8"/>
+  <path d="M12 14 V5.5 M12 14 L5.5 18 M12 14 L18.5 18" fill="none" stroke="#17233f" stroke-width="2"/>
+  <circle cx="12" cy="5.5" r="2.5" fill="#17233f"/>
+  <circle cx="5.5" cy="18.5" r="2.5" fill="#17233f"/>
+  <circle cx="18.5" cy="18.5" r="2.5" fill="#17233f"/>
+  <circle cx="12" cy="14" r="3" fill="#f29d1d" stroke="#17233f" stroke-width="2"/>
+</svg>

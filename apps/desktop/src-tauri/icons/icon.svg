@@ -1,8 +1,11 @@
 <svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1024 1024">
-  <!-- Spelaion, the brand's own mark: the sigma of σπήλαιον (cave) with a caver's lamp inside its
-       ring. Light tile, the main version. Flat shapes only. -->
+  <!-- SpelaionAPI: services joined to one point, and that point is the caver's lamp of the family.
+       The three arms are 120 degrees apart. Light tile, the main version. Flat shapes only.
+       Source of every icon size (`npm run icons`). -->
   <rect x="32" y="32" width="960" height="960" rx="216" fill="#f1ece1" stroke="#ddd6c8" stroke-width="6"/>
-  <circle cx="424" cy="512" r="200" fill="none" stroke="#17233f" stroke-width="104"/>
-  <path d="M424 312 H792" fill="none" stroke="#17233f" stroke-width="104" stroke-linecap="round"/>
-  <circle cx="424" cy="512" r="68" fill="#f29d1d"/>
+  <path d="M512 560 V272 M512 560 L263 704 M512 560 L761 704" fill="none" stroke="#17233f" stroke-width="76"/>
+  <circle cx="512" cy="272" r="88" fill="#17233f"/>
+  <circle cx="263" cy="704" r="88" fill="#17233f"/>
+  <circle cx="761" cy="704" r="88" fill="#17233f"/>
+  <circle cx="512" cy="560" r="120" fill="#f29d1d" stroke="#17233f" stroke-width="76"/>
 </svg>
