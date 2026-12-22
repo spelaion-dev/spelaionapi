@@ -18,7 +18,9 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
-use spelaionapi_core::send::{Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings};
+use spelaionapi_core::send::{
+    Answer, Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings,
+};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
@@ -315,6 +317,11 @@ pub async fn end(sending: &mut Sending) -> SendState {
 /// Sends a GET and waits for its end.
 pub async fn fetch(client: &Client, address: impl AsRef<str>, terms: Terms) -> SendState {
     end(&mut client.send(get(address), terms)).await
+}
+
+/// A whole body, for one that is short.
+pub fn text(answer: &Answer) -> String {
+    String::from_utf8(answer.body.bytes(0, usize::MAX).unwrap()).unwrap()
 }
 
 /// Waits, for a while, until `true`.

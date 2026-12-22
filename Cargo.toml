@@ -12,14 +12,21 @@ publish = false
 [workspace.dependencies]
 spelaionapi-core = { path = "crates/spelaionapi-core" }
 
+# A response's `Content-Encoding`: brotli, gzip and zstd, each in Rust alone, since what they
+# read comes from any server.
+brotli-decompressor = "6"
 bytes = "1"
+flate2 = "1"
 # The HTTP client (ADR-003): one connection at a time, over a stream of ours. `hyper-util` only
 # joins it with tokio.
 hyper = { version = "1", features = ["client", "http1", "http2"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+memchr = "2"
+regex = "1"
 # TLS (ADR-003): `aws-lc-rs` does the cryptography, and the system says whom to trust.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"
+ruzstd = "0.9"
 # The JSON Schemas of requests and folders, generated from their types.
 schemars = "1"
 serde = { version = "1", features = ["derive"] }

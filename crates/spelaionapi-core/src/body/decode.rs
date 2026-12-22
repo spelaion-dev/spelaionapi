@@ -1,0 +1,328 @@
+//! A body on its way to where it is kept, taken out of the encodings it came in.
+
+use std::io::{self, BufRead, BufReader, Read};
+
+use brotli_decompressor::Decompressor;
+use bytes::Bytes;
+use flate2::read::MultiGzDecoder;
+use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
+use tokio::sync::mpsc::Receiver;
+use tokio::sync::oneshot::Sender;
+
+use super::{Body, Writer};
+
+/// How much is decoded at a time.
+const PIECE: usize = 64 * 1024;
+
+/// A `Content-Encoding` that is taken off.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Coding {
+    Brotli,
+    Gzip,
+    Zstd,
+}
+
+impl Coding {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Brotli => "br",
+            Self::Gzip => "gzip",
+            Self::Zstd => "zstd",
+        }
+    }
+
+    /// The ones of a `Content-Encoding`, in the order they were put on. `None` if there is one
+    /// that is not known: the body is then kept as it came.
+    pub fn all_of(header: &str) -> Option<Vec<Self>> {
+        header
+            .split(',')
+            .map(|name| name.trim().to_ascii_lowercase())
+            .filter(|name| !name.is_empty() && name != "identity")
+            .map(|name| match &*name {
+                "br" => Some(Self::Brotli),
+                "gzip" | "x-gzip" => Some(Self::Gzip),
+                "zstd" => Some(Self::Zstd),
+                _ => None,
+            })
+            .collect()
+    }
+}
+
+#[derive(Debug)]
+pub(crate) enum StoreError {
+    /// It is not what its `Content-Encoding` says.
+    NotDecoded(io::Error),
+    /// There was nowhere to keep it.
+    NotKept(io::Error),
+}
+
+/// Keeps the body that arrives by `pieces`, decoded, and answers by `reply`. It blocks until
+/// they end, or until nobody waits for the answer: a few bytes can decode to a very long body.
+pub(crate) fn store(
+    pieces: Receiver<Bytes>,
+    codings: &[Coding],
+    reply: Sender<Result<Body, StoreError>>,
+) {
+    if let Some(stored) = read_all(pieces, codings, &reply) {
+        // Nobody waits any more: what was kept goes away here.
+        let _ = reply.send(stored);
+    }
+}
+
+fn read_all(
+    pieces: Receiver<Bytes>,
+    codings: &[Coding],
+    reply: &Sender<Result<Body, StoreError>>,
+) -> Option<Result<Body, StoreError>> {
+    let mut arriving = Arriving {
+        pieces,
+        now: Bytes::new(),
+    };
+    let mut writer = Writer::new();
+    // Nothing at all is a body with nothing in any encoding: what a HEAD gets.
+    if arriving.fill_buf().is_ok_and(<[u8]>::is_empty) {
+        return Some(Ok(writer.finish()));
+    }
+    let mut source: Box<dyn Read> = Box::new(arriving);
+    for coding in codings.iter().rev() {
+        source = match coding {
+            Coding::Brotli => Box::new(Decompressor::new(source, PIECE)),
+            Coding::Gzip => Box::new(MultiGzDecoder::new(source)),
+            Coding::Zstd => Box::new(Zstd::new(source)),
+        };
+    }
+    let mut piece = vec![0; PIECE];
+    while !reply.is_closed() {
+        match source.read(&mut piece) {
+            Ok(0) => return Some(Ok(writer.finish())),
+            Ok(read) => {
+                if let Err(error) = writer.write(&piece[..read]) {
+                    return Some(Err(StoreError::NotKept(error)));
+                }
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Some(Err(StoreError::NotDecoded(error))),
+        }
+    }
+    None
+}
+
+/// The pieces of a body as they arrive, one after another.
+struct Arriving {
+    pieces: Receiver<Bytes>,
+    now: Bytes,
+}
+
+impl BufRead for Arriving {
+    fn fill_buf(&mut self) -> io::Result<&[u8]> {
+        while self.now.is_empty() {
+            match self.pieces.blocking_recv() {
+                Some(piece) => self.now = piece,
+                None => break,
+            }
+        }
+        Ok(&self.now)
+    }
+
+    fn consume(&mut self, amount: usize) {
+        self.now = self.now.split_off(amount);
+    }
+}
+
+impl Read for Arriving {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        let read = self.fill_buf()?.read(buffer)?;
+        self.consume(read);
+        Ok(read)
+    }
+}
+
+/// Every frame of a zstd body: the decoder reads one.
+struct Zstd<R: Read> {
+    source: BufReader<R>,
+    decoder: FrameDecoder,
+    in_frame: bool,
+}
+
+impl<R: Read> Zstd<R> {
+    fn new(source: R) -> Self {
+        Self {
+            source: BufReader::new(source),
+            decoder: FrameDecoder::new(),
+            in_frame: false,
+        }
+    }
+
+    /// Starts the next frame. `false`: there are no more.
+    fn next_frame(&mut self) -> io::Result<bool> {
+        while !self.source.fill_buf()?.is_empty() {
+            match self.decoder.init(&mut self.source) {
+                Ok(()) => return Ok(true),
+                // A frame for somebody else, which says how long it is.
+                Err(FrameDecoderError::ReadFrameHeaderError(ReadFrameHeaderError::SkipFrame {
+                    length,
+                    ..
+                })) => {
+                    let mut skipped = (&mut self.source).take(length.into());
+                    if io::copy(&mut skipped, &mut io::sink())? < length.into() {
+                        return Err(io::ErrorKind::UnexpectedEof.into());
+                    }
+                }
+                Err(error) => return Err(io::Error::other(error)),
+            }
+        }
+        Ok(false)
+    }
+}
+
+impl<R: Read> Read for Zstd<R> {
+    fn read(&mut self, buffer: &mut [u8]) -> io::Result<usize> {
+        loop {
+            if self.in_frame {
+                while self.decoder.can_collect() == 0 && !self.decoder.is_finished() {
+                    self.decoder
+                        .decode_blocks(&mut self.source, BlockDecodingStrategy::UptoBlocks(1))
+                        .map_err(io::Error::other)?;
+                }
+                if self.decoder.can_collect() > 0 {
+                    return self.decoder.read(buffer);
+                }
+                self.in_frame = false;
+            }
+            if !self.next_frame()? {
+                return Ok(0);
+            }
+            self.in_frame = true;
+        }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::io::Write;
+
+    use ruzstd::encoding::{CompressionLevel, compress_to_vec};
+
+    use super::*;
+
+    fn gzip(content: &[u8]) -> Vec<u8> {
+        let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+        encoder.write_all(content).unwrap();
+        encoder.finish().unwrap()
+    }
+
+    fn zstd(content: &[u8]) -> Vec<u8> {
+        compress_to_vec(content, CompressionLevel::Fastest)
+    }
+
+    /// `hello hello hello\n` a hundred times, by Node's brotli: there is no encoder here.
+    const BROTLI: &[u8] = &[
+        0x1b, 0x07, 0x07, 0xf8, 0x8d, 0x94, 0x6e, 0xde, 0x44, 0x55, 0x86, 0xd6, 0x0a, 0x20, 0x6c,
+        0x6f, 0x0a, 0x1e, 0xc7, 0xea, 0x80, 0x10, 0x58, 0xad, 0xb0, 0x12,
+    ];
+
+    fn stored(content: &[u8], codings: &[Coding], piece: usize) -> Result<Vec<u8>, StoreError> {
+        let count = content.len() / piece + 1;
+        let (send, pieces) = tokio::sync::mpsc::channel(count);
+        for piece in content.chunks(piece) {
+            send.try_send(Bytes::copy_from_slice(piece)).unwrap();
+        }
+        drop(send);
+        let (reply, mut stored) = tokio::sync::oneshot::channel();
+        store(pieces, codings, reply);
+        let body = stored.try_recv().unwrap()?;
+        Ok(body.bytes(0, usize::MAX).unwrap())
+    }
+
+    #[test]
+    fn a_header_says_what_was_put_on_and_in_which_order() {
+        use Coding::{Brotli, Gzip, Zstd};
+        for (header, expected) in [
+            ("", Some(vec![])),
+            ("identity", Some(vec![])),
+            ("GZIP", Some(vec![Gzip])),
+            ("x-gzip, br,,zstd", Some(vec![Gzip, Brotli, Zstd])),
+            ("deflate", None),
+            ("gzip, aes128gcm", None),
+        ] {
+            assert_eq!(Coding::all_of(header), expected, "{header}");
+        }
+    }
+
+    #[test]
+    fn each_encoding_is_taken_off_however_it_arrives() {
+        let content: Vec<u8> = (0..60_000u32).flat_map(u32::to_le_bytes).collect();
+        let twice = [gzip(&content), gzip(b"more")].concat();
+        let frames = [
+            zstd(&content),
+            // A frame to skip: its number, how long it is, and what it says.
+            [
+                &0x184D_2A50u32.to_le_bytes()[..],
+                &3u32.to_le_bytes(),
+                b"abc",
+            ]
+            .concat(),
+            zstd(b"more"),
+        ]
+        .concat();
+        let more = [&content[..], b"more"].concat();
+        let hello = b"hello hello hello\n".repeat(100);
+        for piece in [1, 1000, usize::MAX / 2] {
+            for (body, codings, expected) in [
+                (&content, &[][..], &content),
+                (&gzip(&content), &[Coding::Gzip], &content),
+                (&twice, &[Coding::Gzip], &more),
+                (&zstd(&content), &[Coding::Zstd], &content),
+                (&frames, &[Coding::Zstd], &more),
+                (&BROTLI.to_vec(), &[Coding::Brotli], &hello),
+                (
+                    &zstd(&gzip(&content)),
+                    &[Coding::Gzip, Coding::Zstd],
+                    &content,
+                ),
+                (&Vec::new(), &[Coding::Gzip, Coding::Brotli], &Vec::new()),
+            ] {
+                let kept = stored(body, codings, piece).unwrap();
+                assert!(kept == *expected, "{codings:?} in pieces of {piece}");
+            }
+        }
+    }
+
+    #[test]
+    fn what_is_cut_or_is_something_else_is_an_error() {
+        let content = b"hello hello hello\n".repeat(100);
+        for coding in [Coding::Gzip, Coding::Zstd, Coding::Brotli] {
+            let whole = match coding {
+                Coding::Gzip => gzip(&content),
+                Coding::Zstd => zstd(&content),
+                Coding::Brotli => BROTLI.to_vec(),
+            };
+            for body in [&whole[..whole.len() / 2], b"not that at all"] {
+                assert!(
+                    matches!(stored(body, &[coding], 5), Err(StoreError::NotDecoded(_))),
+                    "{coding:?}"
+                );
+            }
+        }
+    }
+    #[test]
+    fn it_ends_when_nobody_waits_even_with_more_to_decode() {
+        let (send, pieces) = tokio::sync::mpsc::channel(1);
+        send.try_send(gzip(&vec![0; 1 << 20]).into()).unwrap();
+        let (reply, stored) = tokio::sync::oneshot::channel();
+        drop(stored);
+        let (say, ended) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            store(pieces, &[Coding::Gzip], reply);
+            say.send(()).unwrap();
+        });
+        // `send` is still open: read to its end, it would wait for ever.
+        assert!(
+            ended
+                .recv_timeout(std::time::Duration::from_secs(10))
+                .is_ok()
+        );
+        drop(send);
+    }
+}

@@ -3,6 +3,7 @@
 //!
 //! What goes where is in `docs/architecture.md`.
 
+pub mod body;
 pub mod collections;
 mod personal;
 mod problem;
