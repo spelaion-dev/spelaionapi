@@ -6,6 +6,7 @@ use std::time::{Duration, Instant};
 
 use hyper::Response;
 use servers::*;
+use spelaionapi_core::body::{Look, NotFormatted};
 use spelaionapi_core::send::{
     Answer, Arrival, Client, ConnectPhase, Failure, HttpVersion, Limit, Outgoing, Phase,
     SendProblem, SendState, Terms, TlsProblem, Unreached,
@@ -61,6 +62,40 @@ async fn a_request_goes_as_it_was_written() {
     );
     assert_eq!((answer.head.status, &*answer.head.reason), (200, "OK"));
     assert_eq!(answer.head.version, HttpVersion::Http1_1);
+}
+
+#[tokio::test]
+async fn an_answer_can_be_laid_out_and_named_and_is_still_the_one_that_came() {
+    let answered = async |content_type: &'static str, body: &'static str| {
+        let server = server(move |mut talk| async move {
+            talk.head().await;
+            let length = body.len();
+            talk.write(format!(
+                "HTTP/1.1 200 OK\r\nContent-Type: {content_type}\r\n\
+                 Content-Disposition: attachment; filename=\"../evil.exe\"\r\n\
+                 Content-Length: {length}\r\n\r\n{body}"
+            ))
+            .await;
+        })
+        .await;
+        let address = format!("http://127.0.0.1:{}/", server.port);
+        done(fetch(&Client::new(), address, Terms::default()).await)
+    };
+    let answer = answered("application/problem+json", "{\"a\":[1]}").await;
+    let made = answer.formatted().unwrap();
+    assert_eq!(made.bytes(0, 100).unwrap(), b"{\n  \"a\": [\n    1\n  ]\n}");
+    assert_eq!((made.rows(), answer.body.rows()), (5, 1));
+    assert_eq!(text(&answer), "{\"a\":[1]}");
+    assert_eq!(answer.file_name(), "response.json");
+
+    let broken = answered("application/json", "{\"a\":").await;
+    assert_eq!(broken.formatted().unwrap_err(), NotFormatted::Malformed);
+    assert_eq!(text(&broken), "{\"a\":");
+
+    let page = answered("text/html", "<script>alert(1)</script>").await;
+    assert_eq!(page.look(), Look::Text);
+    assert_eq!(page.formatted().unwrap_err(), NotFormatted::NotOne);
+    assert_eq!(page.file_name(), "response.html");
 }
 
 #[tokio::test]

@@ -13,6 +13,7 @@ bytes = { workspace = true }
 flate2 = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
+imagesize = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
 rustls = { workspace = true }
