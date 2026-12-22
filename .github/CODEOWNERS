@@ -19,10 +19,12 @@
 /crates/**/*trust*          @petilolz @frglez
 /crates/**/*guard*          @petilolz @frglez
 
-# Where a credential may be sent: redirects, cookies, and the verification of TLS.
+# Where a credential may be sent: redirects, cookies, the verification of TLS, and the
+# connections kept open, which never go from one environment to another.
 /crates/**/*redirect*       @petilolz @frglez
 /crates/**/*cookie*         @petilolz @frglez
 /crates/**/*tls*            @petilolz @frglez
+/crates/**/idle.rs          @petilolz @frglez
 
 # Agent access, the audit and the MCP server.
 /crates/spelaionapi-mcp/    @petilolz @frglez
