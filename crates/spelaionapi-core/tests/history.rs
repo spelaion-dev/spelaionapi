@@ -371,6 +371,12 @@ async fn a_secret_that_is_a_part_of_what_was_typed_is_not_kept() {
         ("Cookie", format!("p=%7B%22t%22%3A%22{PART}%22%7D")),
         ("X-Api-Key", format!("id=1234, key={PART}")),
         ("Authorization", format!("ApiKey ana:{PART}")),
+        (
+            "Authorization",
+            format!("SharedAccessSignature sr=a.test&sig={PART}&se=1767225600"),
+        ),
+        ("Cookie", format!("u=ana|{PART}")),
+        ("X-Api-Key", format!("ana/{PART}")),
     ] {
         let mut draft = to(&server, "/a");
         draft.headers.push(Row::new(header, value.as_str()));

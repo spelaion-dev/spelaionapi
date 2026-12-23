@@ -124,7 +124,14 @@ impl KnownSecrets {
 }
 
 fn is_around(c: char) -> bool {
-    c.is_whitespace() || "\"'`,;=:<>{}[]()".contains(c)
+    c.is_whitespace() || "\"'`,;=:<>{}[]()&|".contains(c)
+}
+
+/// What can join a secret to another text, as in `ana/secret`, and can be a letter of one too, as
+/// in base64: what is around it is looked for apart, and together all the same. A `-` or a `_` is
+/// not one: a word of any text has them.
+fn may_join(c: char) -> bool {
+    is_around(c) || (c.is_ascii_punctuation() && !matches!(c, '-' | '_'))
 }
 
 fn add_word(to: &mut Forms, name: &str, word: &str) {
@@ -142,6 +149,7 @@ fn add_pieces(to: &mut Forms, name: &str, text: &str) {
             for piece in [text.trim_matches(is_around)]
                 .into_iter()
                 .chain(text.split(is_around))
+                .chain(text.split(may_join))
             {
                 add_word(to, name, piece);
             }
@@ -440,6 +448,16 @@ mod tests {
             "Token ana%3Asek-9f8e7d6c5b",
             r#"Custom id="ana:sek-9f8e7d6c5b", realm="x""#,
             "Custom id=1; key=sek-9f8e7d6c5b",
+            // Joined by what is no mark of a list.
+            "SharedAccessSignature sr=a.test%2Fd1&sig=sek-9f8e7d6c5b&se=1767225600",
+            "u=ana|sek-9f8e7d6c5b",
+            "u=ana%7Csek-9f8e7d6c5b; a=1",
+            "ana/sek-9f8e7d6c5b",
+            "ana%2Fsek-9f8e7d6c5b",
+            "s=s:ana.sek-9f8e7d6c5b",
+            "ana@sek-9f8e7d6c5b",
+            "ana+sek-9f8e7d6c5b",
+            "ana~sek-9f8e7d6c5b#1",
         ] {
             let mut known = KnownSecrets::default();
             known.add_written("x", written);
@@ -470,6 +488,12 @@ mod tests {
                 &["/v1/users", "username", "response"],
             ),
             ("s=a%2Fb%2Bc", &["a%2Fb%2Bc", "a/b+c"], &["s"]),
+            // Of base64: whole, and not only what is around its own signs.
+            (
+                "u=ab+cd/efgh==|x",
+                &["ab+cd/efgh", "ab%2Bcd%2Fefgh"],
+                &["ab+cd"],
+            ),
             ("Bearer {{token}}", &[], &["token", "Bearer"]),
         ] {
             let mut known = KnownSecrets::default();
