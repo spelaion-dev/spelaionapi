@@ -263,6 +263,27 @@ fn nothing_of_a_team_is_read_nor_written_through_a_link_to_all_its_requests() {
     assert!(outside.path("c/new.toml").exists());
 }
 
+/// What a team's folder gives is not left out in silence: a request would go without it.
+#[cfg(unix)]
+#[test]
+fn a_teams_linked_file_is_not_read() {
+    use std::os::unix::fs::symlink;
+    let place = Place::empty();
+    let outside = Place::empty();
+    outside.write("r.toml", GET);
+    outside.write("_folder.toml", "schema_version = 1\n");
+    place.write("c/own.toml", GET);
+    symlink(outside.path("r.toml"), place.path("c/r.toml")).unwrap();
+    symlink(outside.path("_folder.toml"), place.path("c/_folder.toml")).unwrap();
+    for (of, is_read) in [(FileOf::Team, false), (FileOf::Person, true)] {
+        let folder = place.folder(of);
+        let all = folder.load();
+        assert_eq!(all.request("c/r").unwrap().content.is_ok(), is_read);
+        assert!(all.request("c/own").unwrap().content.is_ok());
+        assert_eq!(folder.given_in("c").is_ok(), is_read);
+    }
+}
+
 /// Unix alone: Windows asks for a permission to link a file.
 #[cfg(unix)]
 #[test]

@@ -17,6 +17,7 @@ mod receive;
 #[cfg(test)]
 mod tests;
 mod tls;
+mod tls_certificate;
 
 use std::sync::Arc;
 use std::time::Duration;
@@ -372,10 +373,10 @@ fn not_answered(
     let error = error.error();
     let detail = chain(error);
     // The handshake was over for us and not for the server: it never read the request.
-    if connection.refusal.happened() {
+    if let Some(reason) = connection.refusal.why() {
         let problem = SendProblem::Tls {
             host: outgoing.server.name(),
-            reason: TlsProblem::ClientCertificate,
+            reason,
             detail,
         };
         return NotAnswered::Failed(SendError::new(Phase::Tls, problem));

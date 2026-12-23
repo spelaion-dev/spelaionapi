@@ -1202,7 +1202,7 @@ export type TlsItem_Serialize = {
 	verify: boolean | null,
 };
 
-export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherName" | "revoked" | "badCertificate" | "clientCertificate" | "notTls" | "nothingInCommon" | "other";
+export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherName" | "revoked" | "badCertificate" | "clientCertificate" | "clientCertificateRefused" | "notTls" | "nothingInCommon" | "other";
 
 /**  How an environment's type looks. */
 export type ToneItem = "neutral" | "green" | "blue" | "amber" | "red";

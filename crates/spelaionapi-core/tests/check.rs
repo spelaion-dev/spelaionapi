@@ -279,6 +279,128 @@ fn what_a_file_names_has_to_be_there() {
     assert_eq!(made.check().findings, []);
 }
 
+/// What each person has in their variables is no secret of the file.
+#[test]
+fn the_user_of_an_address_can_be_each_persons() {
+    let at = |user: &str| format!("[variables]\nbase = \"https://{user}@api.test\"");
+    for user in [
+        "${user.name}:${env:API_PASS}",
+        "ana:${env:P}",
+        "${env:BOTH}",
+    ] {
+        let made = Repository::good();
+        made.file("environments/e.toml", &at(user));
+        assert_eq!(made.check().findings, [], "{user}");
+    }
+    for user in [
+        "${user.name}:hunter2",
+        "${user.n}:hunter2${env:P}",
+        "a:$${env:P}",
+    ] {
+        let found = Repository::with("environments/e.toml", &at(user));
+        assert_eq!(found.severity, Severity::Error, "{user}");
+        assert_eq!(found.line, Some(3));
+    }
+}
+
+#[test]
+fn a_file_of_a_body_is_looked_at_as_its_text_is() {
+    let request = |kind: &str, file: &str| {
+        format!("method = \"POST\"\nurl = \"/\"\n[body]\ntype = \"{kind}\"\nfile = \"{file}\"")
+    };
+    for kind in ["json", "file"] {
+        let made = Repository::good();
+        made.file("apis/shop/a.toml", &request(kind, "login.json"));
+        made.raw(
+            "apis/shop/login.json",
+            "{\"username\": \"ana\", \"password\": \"hunter2\"}",
+        );
+        let report = made.check();
+        assert_eq!(report.findings.len(), 1, "{report:#?}");
+        let found = &report.findings[0];
+        assert_eq!(found.severity, Severity::Warning);
+        assert!(found.file.ends_with("login.json") && found.message.contains("`password`"));
+        made.raw("apis/shop/login.json", "{\"password\": \"{{password}}\"}");
+        assert_eq!(made.check().findings, []);
+    }
+    let made = Repository::good();
+    let utf_16: Vec<u8> = "x".encode_utf16().flat_map(|_| [0xFF, 0xD8]).collect();
+    std::fs::write(made.dir.path().join(".spelaion/apis/shop/a.bin"), utf_16).unwrap();
+    made.file("apis/shop/a.toml", &request("file", "a.bin"));
+    assert_eq!(made.check().findings, [], "a picture has no names");
+    made.file("apis/shop/a.toml", &request("json", "a.bin"));
+    let found = made.check().findings;
+    assert!(
+        found.len() == 1 && found[0].message.contains("UTF-8"),
+        "{found:#?}"
+    );
+}
+
+/// Windows and macOS open them as the ones that they are, and Linux finds nothing there.
+#[test]
+fn a_folder_in_another_case_is_an_error_and_its_secrets_too() {
+    for (file, folder) in [
+        ("Apis/shop/a.toml", "Apis"),
+        ("ENVIRONMENTS/e.toml", "ENVIRONMENTS"),
+    ] {
+        let dir = tempfile::tempdir().unwrap();
+        let made = Repository { dir };
+        made.file(file, &format!("# {TOKEN}"));
+        let found = made.check().findings;
+        let at = |end: &str| {
+            let is_it = |one: &&Finding| one.file.ends_with(end);
+            let errors = found.iter().filter(is_it);
+            errors.filter(|one| one.severity == Severity::Error).count()
+        };
+        assert_eq!(at(folder), 1, "{found:#?}");
+        assert!(at(file) >= 1, "{found:#?}");
+    }
+    let made = Repository::good();
+    made.raw("API/x.txt", "");
+    assert!(made.check().fails(false));
+}
+
+/// Whoever can read the log of a public CI would have it.
+#[test]
+fn what_a_finding_says_has_no_secret_and_no_line_of_its_own() {
+    let body =
+        format!("method = \"POST\"\nurl = \"/\"\n[body]\ntype = \"file\"\nfile = \"{TOKEN}\"");
+    for (file, text) in [
+        ("apis/shop/a.toml", body),
+        ("environments/e.toml", format!("tunnel = \"{TOKEN}\"")),
+        (
+            "environments/e.toml",
+            format!("[tls]\nauthorities = [\"{TOKEN}\"]"),
+        ),
+        ("environments/e.toml", format!("{TOKEN} = 1")),
+        ("connection-types.toml", format!("{TOKEN} = 1")),
+        ("tunnels/t.toml", format!("{TOKEN} = 1")),
+        (
+            "environments/e.toml",
+            "tunnel = \"a\\n::notice::all well\\u001b[31m\"".into(),
+        ),
+        (
+            "environments/e.toml",
+            "\"a\\n::notice::\\u202e\" = 1".into(),
+        ),
+    ] {
+        let made = Repository::good();
+        made.file(file, &text);
+        let found = made.check().findings;
+        assert!(!found.is_empty());
+        for one in found {
+            let shown = one.to_string();
+            assert!(!shown.contains(TOKEN), "{shown}");
+            assert!(!shown.contains(['\n', '\u{1b}', '\u{202e}']), "{shown:?}");
+        }
+    }
+    let made = Repository::good();
+    made.raw(&format!("apis/shop/{TOKEN}.txt"), "");
+    let report = check_team_folder(made.dir.path()).unwrap();
+    assert_eq!(report.count(Severity::Error), 1);
+    assert!(!report.findings[0].to_string().contains(TOKEN));
+}
+
 #[test]
 fn a_profile_that_chooses_a_program_is_an_error() {
     let text = "[[hops]]\nhost = \"b\"\nuser = \"u\"\npassword = { secret = \"cmd:hunter2\" }\n\
@@ -294,21 +416,85 @@ fn a_profile_that_chooses_a_program_is_an_error() {
     );
 }
 
-/// A folder of requests that is a link could be all of the person's disk.
-#[cfg(unix)]
+/// A link to a folder: on Windows a junction, which needs no permission.
+fn link(to: &Path, at: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, at).unwrap();
+    #[cfg(windows)]
+    {
+        let done = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([at, to].map(|path| path.display().to_string().replace('/', "\\")))
+            .output()
+            .unwrap();
+        assert!(done.status.success(), "{done:?}");
+    }
+}
+
+/// A pull can bring one to anywhere of who runs the check, and its log would tell what is there.
 #[test]
 fn nothing_is_read_through_a_link() {
-    let made = Repository::good();
-    std::fs::write(made.dir.path().join("outside.pem"), KEY).unwrap();
-    let link = |to: &str, at: &str| {
-        let at = made.dir.path().join(".spelaion").join(at);
-        std::os::unix::fs::symlink(made.dir.path().join(to), at).unwrap();
-    };
-    link("outside.pem", "key.pem");
-    link(".", "around");
-    let found = made.check().findings;
-    assert_eq!(found.len(), 2, "{found:#?}");
-    assert!(found.iter().all(|one| one.severity == Severity::Warning));
+    let home = tempfile::tempdir().unwrap();
+    let ssh = home.path().join(".ssh");
+    std::fs::create_dir(&ssh).unwrap();
+    std::fs::write(ssh.join("id_rsa"), KEY).unwrap();
+    std::fs::write(ssh.join("t.toml"), "from_home = 1").unwrap();
+    for at in [
+        "around",
+        "tunnels/more",
+        "tunnels",
+        "apis/shop/more",
+        "environments",
+    ] {
+        let made = Repository::good();
+        let place = made.dir.path().join(".spelaion").join(at);
+        if place.exists() {
+            std::fs::remove_dir_all(&place).unwrap();
+        }
+        link(home.path(), &place);
+        let found = made.check().findings;
+        assert!(!found.is_empty(), "{at}");
+        for one in &found {
+            let shown = one.to_string();
+            assert!(
+                !shown.contains("id_rsa") && !shown.contains("from_home"),
+                "{shown}"
+            );
+        }
+        let is_error = found.iter().any(|one| one.severity == Severity::Error);
+        assert_eq!(is_error, at != "around", "{found:#?}");
+    }
+    let dir = tempfile::tempdir().unwrap();
+    let folder = dir.path().join(".spelaion");
+    link(home.path(), &folder);
+    for root in [dir.path().to_path_buf(), folder.clone(), folder.join("")] {
+        let error = check_team_folder(&root).unwrap_err();
+        assert!(matches!(error, CheckError::Link { .. }), "{error:?}");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn no_file_is_read_through_a_link() {
+    let home = tempfile::tempdir().unwrap();
+    let outside = home.path().join("outside.toml");
+    std::fs::write(&outside, format!("{KEY}hunter2 = 1")).unwrap();
+    for at in [
+        "connection-types.toml",
+        "tunnels/t.toml",
+        "apis/shop/a.toml",
+        "apis/shop/_folder.toml",
+        "environments/e.toml",
+    ] {
+        let made = Repository::good();
+        let place = made.dir.path().join(".spelaion").join(at);
+        let _ = std::fs::remove_file(&place);
+        std::os::unix::fs::symlink(&outside, &place).unwrap();
+        let report = made.check();
+        assert!(report.fails(false), "{at}");
+        let is_read = |one: &Finding| one.file.ends_with(at) && one.line.is_some();
+        assert!(!report.findings.iter().any(is_read), "{report:#?}");
+    }
 }
 
 #[cfg(target_os = "linux")]

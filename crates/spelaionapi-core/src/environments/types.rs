@@ -11,6 +11,8 @@ use spelaion_files::types::{
     CONNECTION_TYPES_FILE, PRODUCTION, Tone, TypeConfig, TypesFile, parse_types, type_id,
 };
 
+use super::reading::{EnvironmentProblem, invalid};
+use crate::collections::is_link;
 use crate::problem::FileProblem;
 
 /// The ones that are there with no file: their tone.
@@ -58,6 +60,11 @@ impl Types {
 
     /// The ones of the team in `folder` alone, as nobody in particular sees them.
     pub fn of_the_team(folder: &Path) -> Result<Self, FileProblem> {
+        let file = folder.join(CONNECTION_TYPES_FILE);
+        if is_link(&file) {
+            let reason = invalid("", EnvironmentProblem::Link);
+            return Err(FileProblem::new(&file, reason));
+        }
         Ok(Self {
             team: read(folder, FileOf::Team)?,
             person: TypesFile::default(),

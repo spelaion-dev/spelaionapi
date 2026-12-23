@@ -1,6 +1,7 @@
 //! The requests of a folder: its collections, their folders and what each file says.
 
 use std::fs::DirEntry;
+use std::fs::File;
 use std::io;
 use std::path::{Component, Path, PathBuf};
 
@@ -217,10 +218,16 @@ impl CollectionsFolder {
         self.beside(id).name(path)
     }
 
-    /// Why the file `file`, which the body of a request in the folder `id` names with no
-    /// variables, would not be sent.
-    pub(crate) fn body_file_problem(&self, id: &str, file: &str) -> Option<BodyFileProblem> {
-        open_body_file(file, Some(&self.beside(id))).err()
+    /// The file `file`, which the body of a request in the folder `id` names with no variables,
+    /// or why it would not be sent. Its path is as it is named.
+    pub(crate) fn body_file(
+        &self,
+        id: &str,
+        file: &str,
+    ) -> Result<(PathBuf, File), BodyFileProblem> {
+        let beside = self.beside(id);
+        let (_, opened) = open_body_file(file, Some(&beside))?;
+        Ok((beside.at(file), opened))
     }
 
     /// What the folders give to whatever is in the folder `id`, as their files are now.
@@ -233,7 +240,7 @@ impl CollectionsFolder {
                 .map_err(|_| ResolveError::NoFolder { id: id.to_owned() })?;
             let file = folder.join(DEFAULTS_FILE);
             if file.is_file() {
-                given.by(&defaults(file))?;
+                given.by(&defaults(file, self.of))?;
             }
         }
         Ok(given)
@@ -400,7 +407,7 @@ impl Reader {
             let id = format!("{}/{}", folder.id, found.name);
             match found.kind {
                 Kind::Folder => folder.folders.push(self.folder(id, found.path)),
-                Kind::Defaults => folder.defaults = defaults(found.path),
+                Kind::Defaults => folder.defaults = defaults(found.path, self.of),
                 Kind::Request => {
                     let id = id.strip_suffix(EXTENSION).unwrap_or(&id).to_owned();
                     folder.requests.push(RequestEntry {
@@ -422,7 +429,7 @@ impl Reader {
         if is_reserved(name) {
             return Err(misplaced(file, RequestProblem::ReservedFile));
         }
-        parse_request(file, &read(file)?, Whose { of: self.of, id })
+        parse_request(file, &read(file, self.of)?, Whose { of: self.of, id })
     }
 
     /// What is read of `folder`, by name.
@@ -479,14 +486,18 @@ impl Reader {
     }
 }
 
-fn defaults(file: PathBuf) -> Defaults {
-    match read(&file).and_then(|text| parse_defaults(&file, &text)) {
+fn defaults(file: PathBuf, of: FileOf) -> Defaults {
+    match read(&file, of).and_then(|text| parse_defaults(&file, &text)) {
         Ok(says) => Defaults::Loaded { file, says },
         Err(problem) => Defaults::Broken(problem),
     }
 }
 
-fn read(file: &Path) -> Result<String, FileProblem> {
+/// A team's file that is a link is not read: a pull can bring one to anything of the person's.
+fn read(file: &Path, of: FileOf) -> Result<String, FileProblem> {
+    if of == FileOf::Team && is_link(file) {
+        return Err(misplaced(file, RequestProblem::LinkedFolder));
+    }
     std::fs::read_to_string(file).map_err(|error| FileProblem::unreadable(file, &error))
 }
 

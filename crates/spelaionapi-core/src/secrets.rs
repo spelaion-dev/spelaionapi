@@ -73,6 +73,9 @@ static ATTRIBUTES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"([\w:.-]+)\s*=\s*("[^"]*"|'[^']*')"#).expect("a regular expression")
 });
 
+/// What the user and the password of an address are told by.
+pub(crate) const USER: &str = "user:password";
+
 /// A value that may be secret: what it is called, and where it is in its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) struct Found {
@@ -185,7 +188,7 @@ pub(crate) fn by_shape(text: &str) -> impl Iterator<Item = Found> {
         let user = found.get(1)?;
         let is_one = !is_left_to_variables(&user.as_str().replace(':', ""));
         is_one.then(|| Found {
-            name: "user:password".to_owned(),
+            name: USER.to_owned(),
             at: user.range(),
         })
     });
@@ -199,7 +202,7 @@ pub(crate) fn in_address(address: &str) -> Vec<Found> {
         .and_then(|found| found.get(1))
         .filter(|user| !is_left_to_variables(&user.as_str().replace(':', "")))
         .map(|user| Found {
-            name: "user:password".to_owned(),
+            name: USER.to_owned(),
             at: user.range(),
         });
     in_order(user.into_iter().chain(by_shape(address)).collect())
@@ -648,7 +651,7 @@ fn in_text(text: &str) -> Vec<Found> {
 }
 
 /// Each place once: what is inside another one, or goes on from it, is with it.
-fn in_order(mut found: Vec<Found>) -> Vec<Found> {
+pub(crate) fn in_order(mut found: Vec<Found>) -> Vec<Found> {
     found.sort_by_key(|one| (one.at.start, std::cmp::Reverse(one.at.end)));
     let mut apart: Vec<Found> = Vec::new();
     for one in found {
