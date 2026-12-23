@@ -66,6 +66,17 @@ fn is_there(program: &str) -> bool {
         .is_ok_and(|status| status.success())
 }
 
+/// Whether `program` reads `\u` inside `$'…'`, as browsers write it. The bash of macOS is the 3.2,
+/// of before it.
+fn reads_unicode_escapes(program: &str) -> bool {
+    let asks = Command::new(program)
+        .args(["-c", r"printf %s $'\u0041'"])
+        .stdin(Stdio::null())
+        .output()
+        .unwrap();
+    asks.stdout == b"A"
+}
+
 /// The words that this program is given when `shell` runs `text`, which starts with `curl`.
 fn asked(shell: Shell, program: &str, text: &str, dir: &Path) -> Vec<String> {
     let own = std::env::current_exe().unwrap().display().to_string();
@@ -210,8 +221,17 @@ fn what_is_read_is_what_the_shell_reads(shell: Shell, program: &str, dir: &Path)
             r#"curl http://a --data-raw "a ^& b ""c"" 100%""#,
         ],
     };
+    // Only there: a bash that is new enough and does not read it as this does must fail.
+    let old_bash =
+        cfg!(target_os = "macos") && program == "bash" && !reads_unicode_escapes(program);
+    if old_bash {
+        println!("curl_shells: `\\u` NOT TESTED with {program}: it is too old to read it");
+    }
     for text in texts {
-        let text = text.replace("--data-raw", "-H Content-Type:text/plain --data-raw");
+        let mut text = text.replace("--data-raw", "-H Content-Type:text/plain --data-raw");
+        if old_bash {
+            text = text.replace(r"\u00f1 ", "");
+        }
         let given = asked(shell, program, &text, dir);
         let pasted = read_curl(&text, Some(shell)).unwrap();
         let read = match pasted.body {
