@@ -8,7 +8,9 @@ use url::form_urlencoded;
 use super::draft::DraftProblem;
 use super::outgoing::OutgoingProblem;
 use super::payload::{OpenedFile, Payload};
-use crate::collections::{Beside, Body, Content, Part, Row, Unreplaced, open_body_file, replaced};
+use crate::collections::{
+    Beside, Body, Content, Part, Row, Unreplaced, is_as_trusted, open_body_file, replaced,
+};
 
 /// What is sent, and what it says it is.
 #[derive(Default)]
@@ -47,6 +49,11 @@ pub(super) fn values_of(body: &Body) -> BodyValues<'_> {
         Body::File { file } => found.files.push(file),
     }
     found
+}
+
+/// The names of the files that `body` sends.
+pub(crate) fn files_of(body: &Body) -> Vec<&String> {
+    values_of(body).files
 }
 
 /// The names of the fields and the parts that are sent.
@@ -201,7 +208,10 @@ fn open(file: &str, beside: Option<&Beside>) -> Result<OpenedFile, DraftProblem>
         file: file.to_owned(),
         problem,
     };
-    let (path, opened) = open_body_file(file, beside).map_err(not_opened)?;
+    let (path, mut opened) = open_body_file(file, beside).map_err(not_opened)?;
+    is_as_trusted(&path, &mut opened, beside)
+        .map_err(|error| not_opened((&error).into()))?
+        .map_err(DraftProblem::FileNotTrusted)?;
     OpenedFile::new(path, opened).map_err(|error| not_opened((&error).into()))
 }
 

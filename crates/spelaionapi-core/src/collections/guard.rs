@@ -5,12 +5,14 @@
 use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
+use std::sync::Arc;
 
 use spelaion_files::FileOf;
 use url::Url;
 
 use super::reading::is_reserved;
 use super::template::has_variable;
+use crate::trust::{FileNow, Vetted, contents_of};
 
 /// Whether the path `file` of the request `id` (`<collection>/…/<request>`), as it is written,
 /// stays inside its collection. A team's request can name no other file: a pull could send
@@ -47,6 +49,29 @@ pub(crate) struct Beside {
     /// The folder it is in: `<collection>/…`.
     pub folder: String,
     pub of: FileOf,
+    /// What a team's files have to be to be sent. `None`: it was not looked at.
+    pub vetted: Option<Arc<Vetted>>,
+}
+
+/// Whether the file that is really in `path`, and is open, can be sent by a request that is in
+/// `beside`: a team's, only as the person trusted it.
+pub(crate) fn is_as_trusted(
+    path: &Path,
+    opened: &mut File,
+    beside: Option<&Beside>,
+) -> io::Result<Result<(), Box<FileNow>>> {
+    let Some(Beside {
+        of: FileOf::Team,
+        vetted,
+        ..
+    }) = beside
+    else {
+        return Ok(Ok(()));
+    };
+    let vetted = vetted
+        .as_ref()
+        .ok_or_else(|| io::Error::other("the team's folder is not trusted"))?;
+    Ok(vetted.check(path, contents_of(opened)?))
 }
 
 impl Beside {
@@ -124,7 +149,11 @@ pub(crate) fn open_body_file(
     let path = match beside {
         None if !Path::new(file).is_absolute() => return Err(BodyFileProblem::NotWhole),
         None => PathBuf::from(file),
-        Some(beside @ Beside { apis, folder, of }) => {
+        Some(
+            beside @ Beside {
+                apis, folder, of, ..
+            },
+        ) => {
             let named = beside.at(file);
             match of {
                 FileOf::Person => named,
@@ -251,6 +280,7 @@ mod tests {
                 apis: self.at("team/apis"),
                 folder: "shop/orders".into(),
                 of,
+                vetted: None,
             };
             let (_, mut opened) = open_body_file(file, Some(&beside))?;
             let mut text = String::new();
@@ -340,6 +370,7 @@ mod tests {
             apis: made.at("team/apis"),
             folder: folder.into(),
             of: FileOf::Team,
+            vetted: None,
         };
         for (folder, file, name) in [
             ("shop/orders", "team/apis/shop/orders/a.json", "a.json"),

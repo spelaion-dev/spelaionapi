@@ -4,11 +4,14 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
+use spelaion_files::FileOf;
+
 use super::guard::{Beside, is_same_host, is_same_server};
 use super::model::{Auth, FolderDefaults, Options, Request, Row};
 use super::tree::{Collections, Defaults};
 use crate::problem::FileProblem;
 use crate::secrets::{is_secret_name, may_be_secret};
+use crate::trust::Vetted;
 
 /// Where a value is from.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -123,7 +126,13 @@ pub struct Inherited {
     follow_redirects: Option<Resolved<bool>>,
     /// Where it is given: `None` in no folder.
     beside: Option<Beside>,
+    /// What each of those folders says, as it was read: what trust is decided on.
+    pub(super) levels: Levels,
 }
+
+/// What each folder that a request is in says, by its id, from the outside in. `None`: it has no
+/// `_folder.toml`.
+pub(crate) type Levels = Vec<(String, Option<FolderDefaults>)>;
 
 /// The nearest one wins.
 fn give<T: Clone>(given: &mut Option<Resolved<T>>, value: Option<&T>, origin: &Origin) {
@@ -185,6 +194,25 @@ impl Inherited {
     /// Where the request is.
     pub(crate) fn beside(&self) -> Option<&Beside> {
         self.beside.as_ref()
+    }
+
+    pub(crate) fn levels(&self) -> &Levels {
+        &self.levels
+    }
+
+    /// Its folders are as they were trusted, and its files are to be as `vetted` says.
+    pub(crate) fn vetted(&mut self, vetted: Arc<Vetted>) {
+        if let Some(beside) = &mut self.beside {
+            beside.vetted = Some(vetted);
+        }
+    }
+
+    /// Not when they are a team's and nobody has looked at whether they are trusted.
+    pub(crate) fn can_be_sent(&self) -> bool {
+        self.beside.as_ref().is_none_or(|beside| match beside.of {
+            FileOf::Person => true,
+            FileOf::Team => beside.vetted.is_some(),
+        })
     }
 
     /// How the folders say who sends, and which one does; `None` when none says it.

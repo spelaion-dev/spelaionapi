@@ -127,6 +127,7 @@ impl Person {
             given,
             environment: environment.map(|id| folder.open(id).unwrap()),
             request: None,
+            trusted: None,
         };
         let sources = SecretSources {
             environment: Arc::new(|name| (name == "KEPT").then(|| SECRET.to_owned())),

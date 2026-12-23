@@ -29,7 +29,7 @@ mod tree;
 
 pub use editing::{TreeItem, body_file_from};
 pub(crate) use editing::{as_file_name, given, written_name};
-pub(crate) use guard::{Beside, is_link, is_same_server, open_body_file};
+pub(crate) use guard::{Beside, is_as_trusted, is_link, is_same_server, open_body_file};
 pub use guard::{BodyFileProblem, body_file_stays_inside};
 pub(crate) use inherit::Together;
 pub use inherit::{
@@ -53,4 +53,4 @@ pub(crate) use template::{
     variables_in,
 };
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};
-pub(crate) use tree::{is_read, works_everywhere};
+pub(crate) use tree::{DEFAULTS_FILE, is_read, works_everywhere};

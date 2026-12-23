@@ -578,6 +578,8 @@ export type DraftItem_Serialize = {
 export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
+/**  Something of a team has to be reviewed first. */
+{ kind: "notTrusted" } | 
 /**  A folder's credential, that `file` gives for another server. */
 { kind: "credentialElsewhere"; name: string; file: string };
 
@@ -980,12 +982,20 @@ export type NotInEnvironmentItem = NotInEnvironmentItem_Serialize | NotInEnviron
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Deserialize = 
 /**  The `${…}` of a variable's text that are worth nothing. */
-{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | 
+/**  Something of the team in `folder` has to be reviewed first. */
+{ kind: "notTrusted"; folder: string } | 
+/**  What the person trusts could not be read. */
+{ kind: "trust"; detail: string } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
 /**  The `${…}` of a variable's text that are worth nothing. */
-{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Serialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Serialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | 
+/**  Something of the team in `folder` has to be reviewed first. */
+{ kind: "notTrusted"; folder: string } | 
+/**  What the person trusts could not be read. */
+{ kind: "trust"; detail: string } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };

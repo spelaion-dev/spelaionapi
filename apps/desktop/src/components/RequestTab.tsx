@@ -106,6 +106,7 @@ function isOfAddress(error: CommandError): boolean {
     case "keyInHeader":
     case "bodyFile":
     case "typeOfParts":
+    case "notTrusted":
     case "credentialElsewhere":
       return false;
     default: {

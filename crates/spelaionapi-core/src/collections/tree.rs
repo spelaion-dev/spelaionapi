@@ -19,7 +19,7 @@ use super::saving::{SaveError, save};
 use crate::problem::FileProblem;
 
 /// What a folder gives to everything below it.
-const DEFAULTS_FILE: &str = "_folder.toml";
+pub(crate) const DEFAULTS_FILE: &str = "_folder.toml";
 pub(super) const EXTENSION: &str = ".toml";
 
 /// Where a team folder (`.spelaion/`) or the personal one keeps its requests.
@@ -70,6 +70,15 @@ pub struct RequestEntry {
     pub file: PathBuf,
     /// A file that does not load is still here, with why.
     pub content: Result<Request, FileProblem>,
+}
+
+impl Defaults {
+    fn says(self) -> Option<FolderDefaults> {
+        match self {
+            Self::Loaded { says, .. } => Some(says),
+            Self::None | Self::Broken(_) => None,
+        }
+    }
 }
 
 impl Folder {
@@ -204,11 +213,12 @@ impl CollectionsFolder {
             .map_err(SaveError::DoesNotLoad)
     }
 
-    fn beside(&self, folder: &str) -> Beside {
+    pub(crate) fn beside(&self, folder: &str) -> Beside {
         Beside {
             apis: self.apis.clone(),
             folder: folder.to_owned(),
             of: self.of,
+            vetted: None,
         }
     }
 
@@ -239,9 +249,13 @@ impl CollectionsFolder {
                 .folder_to_save_in(Some(&id[..end]))
                 .map_err(|_| ResolveError::NoFolder { id: id.to_owned() })?;
             let file = folder.join(DEFAULTS_FILE);
-            if file.is_file() {
-                given.by(&defaults(file, self.of))?;
-            }
+            let said = if file.is_file() {
+                defaults(file, self.of)
+            } else {
+                Defaults::None
+            };
+            given.by(&said)?;
+            given.levels.push((id[..end].to_owned(), said.says()));
         }
         Ok(given)
     }

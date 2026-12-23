@@ -46,7 +46,7 @@ use redirects::{Next, after, tls_elsewhere};
 use tls::TlsConfigs;
 
 pub(crate) use auth_secret::secrets_of;
-pub(crate) use content::{sent_parts, written_form};
+pub(crate) use content::{files_of, sent_parts, written_form};
 pub use cookies::CookieShown;
 pub(crate) use cookies::SentCookies;
 pub use draft::{Draft, DraftProblem};

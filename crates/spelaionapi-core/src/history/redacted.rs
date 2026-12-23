@@ -166,6 +166,7 @@ impl Trace {
             given,
             environment,
             request,
+            trusted: _,
         } = unsent;
         let whole = draft.whole(given.clone(), |value| values.has_secret_in(value))?;
         let mut known = values.known();
@@ -241,7 +242,7 @@ impl Trace {
         let beside = given.as_ref().and_then(|given| given.beside());
         Ok(Self {
             at: now(),
-            request_id: request.clone(),
+            request_id: request.as_ref().map(|request| request.id.clone()),
             folder: beside.map(|beside| beside.folder.clone()),
             environment: environment.as_ref().map(|own| {
                 let name = own.says.name.clone();

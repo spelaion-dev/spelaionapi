@@ -4,30 +4,39 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::Arc;
 
-use spelaion_files::Secret;
 use spelaion_files::keychain::{self, KeychainError};
 use spelaion_files::secret_reading::SecretSources;
 use spelaion_files::user::load_user_variables;
 use spelaion_files::vars::{self, Variable};
+use spelaion_files::{FileOf, Secret};
 
 use super::folder::OpenEnvironment;
 use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
 use super::send_guard::{self, Question};
 use super::tls_files::{TlsFileProblem, tls_after_clear, tls_settings};
 use super::types::Asks;
-use crate::collections::Inherited;
+use crate::collections::{Beside, Inherited, Request};
 use crate::history::Trace;
 use crate::problem::FileProblem;
 use crate::send::{
     Client, Draft, DraftProblem, Following, Made, Outgoing, Redirects, Sending, Terms, TlsSettings,
 };
+use crate::trust::{Review, TrustError, TrustedFolders, Used, Vetted};
 
 /// Why a request is not sent. Nothing went out, and nothing here holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotSent {
     #[error("{0}")]
-    Draft(#[from] DraftProblem),
+    Draft(DraftProblem),
+    /// Something that it uses of a team was never trusted, or is not as it was: it is reviewed
+    /// first.
+    #[error("the team's folder {} is not trusted, or changed after it was", .0.root().display())]
+    NotTrusted(Box<Review>),
+    /// What the person trusts is not known.
+    #[error("what is trusted could not be read: {0}")]
+    Trust(#[from] TrustError),
     #[error("{0}")]
     Value(ValueError),
     #[error("a team's request does not use the environment of another team")]
@@ -68,6 +77,15 @@ pub enum NotSent {
     EnvironmentChanged,
     #[error("the secret of `{name}` was not kept: {error}")]
     NotKept { name: String, error: KeychainError },
+}
+
+impl From<DraftProblem> for NotSent {
+    fn from(problem: DraftProblem) -> Self {
+        match problem {
+            DraftProblem::FileNotTrusted(file) => Self::NotTrusted(Box::new((*file).into())),
+            problem => Self::Draft(problem),
+        }
+    }
 }
 
 /// A request that can be sent. What it holds may be secret.
@@ -121,10 +139,48 @@ pub struct Unsent {
     /// `None`: in no environment, with no variables.
     pub environment: Option<OpenEnvironment>,
     /// The saved request that it is, for the history.
-    pub request: Option<String>,
+    pub request: Option<SavedRequest>,
+    /// What the person trusts. With `None`, nothing of a team is sent.
+    pub trusted: Option<TrustedFolders>,
+}
+
+/// The saved request that a tab shows.
+#[derive(Clone)]
+pub struct SavedRequest {
+    pub id: String,
+    /// What its file said when the tab was given it: what the person did not write in the tab is
+    /// from there.
+    pub says: Request,
 }
 
 impl Unsent {
+    /// Whether what it uses of a team is as the person trusted it. `None`: it uses nothing of one.
+    fn vet(&self) -> Result<Option<Arc<Vetted>>, NotSent> {
+        let is_teams = |beside: &&Beside| beside.of == FileOf::Team;
+        let beside = self.given.as_ref().and_then(Inherited::beside);
+        let beside = beside.filter(is_teams);
+        let environment = self.environment.as_ref();
+        let environment = environment.filter(|one| one.of() == FileOf::Team);
+        // With both, they are of the same team.
+        let folder = match (beside, environment) {
+            (Some(beside), _) => beside.apis.parent().unwrap_or(&beside.apis),
+            (None, Some(environment)) => environment.folder(),
+            (None, None) => return Ok(None),
+        };
+        let trusted = self.trusted.as_ref().ok_or(DraftProblem::NotTrusted)?;
+        let request = self.request.as_ref();
+        let used = Used {
+            given: self.given.as_ref().filter(|_| beside.is_some()),
+            request: request.map(|one| (one.id.as_str(), &one.says)),
+            body: self.draft.body.as_ref(),
+            environment,
+        };
+        match trusted.vet(folder, &used)? {
+            Ok(vetted) => Ok(Some(Arc::new(vetted))),
+            Err(review) => Err(NotSent::NotTrusted(Box::new(review))),
+        }
+    }
+
     /// Reads its secrets and opens its files, which can take a while and must not be on an
     /// async runtime's thread. Sends nothing.
     pub fn prepare(self, sources: &SecretSources) -> Result<Step, NotSent> {
@@ -143,10 +199,21 @@ impl Unsent {
     }
 
     fn with(
-        self,
+        mut self,
         typed: BTreeMap<String, Secret>,
         sources: &SecretSources,
     ) -> Result<Step, NotSent> {
+        // Before anything: that they are of the same team is what lets one be looked at for both.
+        let beside = self.given.as_ref().and_then(Inherited::beside);
+        if let Some(environment) = &self.environment
+            && !send_guard::can_use(beside, environment)
+        {
+            return Err(NotSent::AnotherTeams);
+        }
+        let vetted = self.vet()?;
+        if let (Some(given), Some(vetted)) = (&mut self.given, &vetted) {
+            given.vetted(vetted.clone());
+        }
         let Some(environment) = self.environment.clone() else {
             let values = Values::default();
             let given = self.given.clone();
@@ -165,10 +232,6 @@ impl Unsent {
         };
         if environment.says.tunnel.is_some() {
             return Err(NotSent::TunnelNotYet);
-        }
-        let beside = self.given.as_ref().and_then(Inherited::beside);
-        if !send_guard::can_use(beside, &environment) {
-            return Err(NotSent::AnotherTeams);
         }
         let uses = self.draft.uses(self.given.clone())?;
         if uses.has_mistyped {
@@ -195,8 +258,10 @@ impl Unsent {
         check_hosts(&environment, &values, &outgoing, sources)?;
         // In clear there is nobody to verify, nor anybody to show a certificate to.
         let tls = match &environment.says.tls {
-            Some(tls) if outgoing.is_secure() => tls_settings(&environment, tls, sources)?,
-            Some(tls) if follows => tls_after_clear(&environment, tls)?,
+            Some(tls) if outgoing.is_secure() => {
+                tls_settings(&environment, tls, sources, vetted.as_deref())?
+            }
+            Some(tls) if follows => tls_after_clear(&environment, tls, vetted.as_deref())?,
             Some(_) | None => TlsSettings::default(),
         };
         let trace = Trace::of(&self, &values)?;

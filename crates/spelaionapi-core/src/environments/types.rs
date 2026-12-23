@@ -3,6 +3,7 @@
 //! team. What it asks before a send only adds up: no file turns it off, but the person's, for
 //! themselves, where no team says what the type is.
 
+use std::collections::BTreeMap;
 use std::io;
 use std::path::Path;
 
@@ -69,6 +70,15 @@ impl Types {
             team: read(folder, FileOf::Team)?,
             person: TypesFile::default(),
         })
+    }
+
+    /// What the team says of the type that `label` names.
+    pub fn of_team(&self, label: &str) -> Option<&TypeConfig> {
+        self.team.types.get(&type_id(label))
+    }
+
+    pub fn teams(self) -> BTreeMap<String, TypeConfig> {
+        self.team.types.into_iter().collect()
     }
 
     /// `None`: `label` names no type, and is only a label.

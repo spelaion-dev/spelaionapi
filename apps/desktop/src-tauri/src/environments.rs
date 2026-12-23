@@ -2,7 +2,7 @@
 //! of a request are worth in it. The core reads and writes their files, keeps their secrets, and
 //! decides what is asked before a send (`sends`). A value that is shown never has a secret.
 //!
-//! Only the person's own: a team's folder is opened once it can be trusted (API-29).
+//! Only the person's own: a team's folder is opened once the app can show its review (`trust`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,11 +18,13 @@ use spelaion_files::types::Tone;
 use spelaionapi_core::collections::SaveError;
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
-    EnvironmentsFolder, NotSent, OpenEnvironment, OpenError, Renamed, SecretAt, Shown, Tls,
-    TlsFileProblem, Unsent, Value, ValueError, active_environment, set_active_environment,
+    EnvironmentsFolder, NotSent, OpenEnvironment, OpenError, Renamed, SavedRequest, SecretAt,
+    Shown, Tls, TlsFileProblem, Unsent, Value, ValueError, active_environment,
+    set_active_environment,
 };
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::IdentityProblem;
+use spelaionapi_core::trust::TrustedFolders;
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 
@@ -454,7 +456,13 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
     blocking(move || {
         Ok(Unsent {
             environment: opened(draft.environment.as_deref())?,
-            request: draft.saved.clone(),
+            // What the tab was given of its file, for the core to look at.
+            request: draft
+                .saved
+                .clone()
+                .zip(saved.clone())
+                .map(|(id, says)| SavedRequest { id, says }),
+            trusted: Some(TrustedFolders::new(&personal()?)),
             draft: draft.with(saved),
             given,
         })
@@ -615,6 +623,14 @@ pub enum NotInEnvironmentItem {
         detail: String,
     },
     AnotherTeams,
+    /// Something of the team in `folder` has to be reviewed first.
+    NotTrusted {
+        folder: String,
+    },
+    /// What the person trusts could not be read.
+    Trust {
+        detail: String,
+    },
     TunnelNotYet,
     SecretInFileName {
         name: String,
@@ -678,6 +694,12 @@ impl From<NotSent> for CommandError {
                 problem: error.into(),
             },
             NotSent::AnotherTeams => NotInEnvironmentItem::AnotherTeams,
+            NotSent::NotTrusted(review) => NotInEnvironmentItem::NotTrusted {
+                folder: review.root().display().to_string(),
+            },
+            NotSent::Trust(error) => NotInEnvironmentItem::Trust {
+                detail: error.to_string(),
+            },
             NotSent::TunnelNotYet => NotInEnvironmentItem::TunnelNotYet,
             NotSent::SecretInFileName { name } => NotInEnvironmentItem::SecretInFileName { name },
             NotSent::SecretInHost { name } => NotInEnvironmentItem::SecretInHost { name },
