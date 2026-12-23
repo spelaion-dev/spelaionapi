@@ -268,6 +268,11 @@ export async function cdp({ app, env, port, log }) {
       await call("Page.addScriptToEvaluateOnNewDocument", { source: script });
       await call("Page.reload");
     },
+    /** What the page is told of `prefers-reduced-motion`: `reduce`, `no-preference`, or with
+     *  `null` what the system says. GitHub's Windows says `reduce`. */
+    async motion(preference) {
+      await call("Emulation.setEmulatedMedia", { features: preference === null ? [] : [{ name: "prefers-reduced-motion", value: preference }] });
+    },
     askToClose() {
       // Without /F it only asks: every window of the process is sent WM_CLOSE.
       execFileSync("taskkill", ["/PID", String(child.pid)]);
