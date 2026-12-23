@@ -308,6 +308,7 @@ async fn exchange(
             headers,
             has_gone,
             followed,
+            cookies,
         ) {
             Next::End(why) => why,
             Next::Ask(asked) => {

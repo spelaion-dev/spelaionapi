@@ -275,6 +275,26 @@ impl Trace {
         for cookies in self.cookies.all() {
             known.add_written("", &cookies);
         }
+        // The code of a redirect that was not followed: its body usually has the address too.
+        if let SendState::Done(answer) = state
+            && (300..400).contains(&answer.head.status)
+        {
+            for (_, address) in answer
+                .head
+                .headers
+                .iter()
+                .filter(|(name, _)| is_location(name))
+            {
+                let after = address
+                    .split_once(['?', '#'])
+                    .map_or("", |(_, after)| after);
+                for (_, value) in
+                    url::form_urlencoded::parse(after.replace(['?', '#'], "&").as_bytes())
+                {
+                    known.add_written("", &value);
+                }
+            }
+        }
         let out = |text: &str| known.out_of(text);
         // One that is too short to be looked for may be anywhere in what came back.
         let can_tell = known.can_be_found();
@@ -324,6 +344,9 @@ impl Trace {
                 head.reason = out(&head.reason);
                 let mut hiding = Hiding::new(HIDDEN);
                 for (name, value) in &mut head.headers {
+                    if is_location(name) {
+                        *value = without_query(value);
+                    }
                     let value_now = hiding.value(name, &out(value));
                     *value = out(&value_now);
                     *name = out(&hiding.name(name, name));
@@ -388,15 +411,19 @@ fn now() -> i64 {
     })
 }
 
-/// An address that a server said, without what is in its query: a code that gives a session has
-/// any name there.
+fn is_location(name: &str) -> bool {
+    name.eq_ignore_ascii_case("location")
+}
+
+/// An address that a server said, without what is in its query or after its `#`: a code that
+/// gives a session has any name there.
 fn without_query(address: &str) -> String {
-    let (path, query) = address.split_once('?').unwrap_or((address, ""));
+    let end = address.find(['?', '#']).unwrap_or(address.len());
+    let (path, after) = address.split_at(end);
     let path = Hiding::new(HIDDEN).address(path);
-    if query.is_empty() {
-        path
-    } else {
-        format!("{path}?{HIDDEN}")
+    match after.get(..1) {
+        Some(sign) if after.len() > 1 => format!("{path}{sign}{HIDDEN}"),
+        Some(_) | None => path,
     }
 }
 

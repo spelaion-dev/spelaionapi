@@ -356,6 +356,102 @@ async fn a_body_goes_on_only_to_its_own_server() {
 }
 
 #[tokio::test]
+async fn no_session_reaches_another_server_in_an_address() {
+    const SESSION: &str = "abcdef123456";
+    let (other, there) = pointing(vec![]).await;
+    let to = |rest: &str| found(at(&other, rest));
+    let (server, _) = pointing(vec![
+        ("/typed", to(&format!("/x?session={SESSION}"))),
+        ("/pin", to("/x?pin=907")),
+        (
+            "/set",
+            format!("200 OK\r\nSet-Cookie: sid={SESSION}; Path=/"),
+        ),
+    ])
+    .await;
+    let person = Person::new();
+    let stopped = |answer: &Arc<Answer>| {
+        assert_eq!(answer.not_followed, Some(NotFollowed::SecretElsewhere));
+        assert!(there.all().is_empty());
+    };
+    for cookie in [format!("sid={SESSION}"), format!("a=1; sid={SESSION}")] {
+        let draft = Draft {
+            headers: vec![Row::new("Cookie", cookie)],
+            ..get_of(&at(&server, "/typed"))
+        };
+        stopped(&done(person.send(draft, None, None).await.0));
+    }
+    person.get(&at(&server, "/set"), None).await;
+    stopped(&person.get(&at(&server, "/typed"), None).await);
+    assert!(!person.history_has(SESSION));
+    let pin = Draft {
+        auth: Some(Auth::ApiKey {
+            name: "pin".into(),
+            value: "907".into(),
+            place: ApiKeyPlace::Query,
+        }),
+        ..get_of(&at(&server, "/pin"))
+    };
+    stopped(&done(person.send(pin, None, None).await.0));
+}
+
+#[tokio::test]
+async fn the_code_of_one_that_is_not_followed_is_not_kept() {
+    const CODE: &str = "onetimecode77";
+    let (server, _) = pointing(vec![
+        (
+            "/a",
+            found(format!("http://other.test/cb?code={CODE}&state=9")),
+        ),
+        ("/b", found(format!("/cb#code={CODE}"))),
+    ])
+    .await;
+    let person = Person::new();
+    for path in ["/a", "/b"] {
+        let draft = Draft {
+            options: Options {
+                follow_redirects: Some(false),
+                ..Options::default()
+            },
+            ..get_of(&at(&server, path))
+        };
+        let (state, past) = person.send(draft, None, None).await;
+        // The person sees it.
+        assert!(format!("{:?}", done(state).head.headers).contains(CODE));
+        assert!(!person.history_has(CODE));
+        let kept = done(past.state);
+        let (_, location) = &kept.head.headers[0];
+        assert!(
+            location.ends_with("***") && location.contains("/cb"),
+            "{location}"
+        );
+    }
+}
+
+/// The usual redirect of a company's own server.
+#[tokio::test(flavor = "multi_thread")]
+async fn from_clear_to_tls_the_authorities_of_the_environment_are_trusted() {
+    let authority = Authority::new();
+    let server = secure(
+        &authority,
+        &["localhost"],
+        VALID,
+        &["http/1.1"],
+        |_| async { Ok(Response::new(Pieces::whole(""))) },
+    )
+    .await;
+    let to = format!("https://localhost:{}/", server.port);
+    let (clear, _) = pointing(vec![("/", found(&to))]).await;
+    let person = Person::new();
+    person.write("environments/ca.pem", &authority.pem());
+    person.environment("known", "[tls]\nauthorities = [\"ca.pem\"]");
+    let answer = person.get(&at(&clear, "/"), Some("known")).await;
+    assert_eq!((answer.head.status, answer.hops.len()), (200, 1));
+    let (state, _) = person.send(get_of(&at(&clear, "/")), Some("e"), None).await;
+    assert!(matches!(state, SendState::Failed(_)), "{state:?}");
+}
+
+#[tokio::test]
 async fn what_an_environment_asks_about_is_not_done_by_an_answer() {
     let (other, there) = pointing(vec![]).await;
     let (server, here) = pointing(vec![

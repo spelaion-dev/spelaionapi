@@ -17,6 +17,7 @@ use hyper::header::{HeaderValue, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
+use super::cookies::SentCookies;
 use super::lifecycle::Timings;
 use super::outgoing::{Outgoing, read_address, usual_headers};
 use super::payload::Payload;
@@ -107,7 +108,7 @@ pub(super) struct Asked {
 }
 
 /// What comes after the answer to `from`. `has_gone` says whether its whole body went, and
-/// `before` how many were followed.
+/// `before` how many were followed. `cookies` are the ones that went in the send.
 pub(super) fn after(
     redirects: &Redirects,
     from: &Outgoing,
@@ -115,6 +116,7 @@ pub(super) fn after(
     headers: &HeaderMap,
     has_gone: bool,
     before: usize,
+    cookies: &SentCookies,
 ) -> Next {
     let Redirects::Follow(following) = redirects else {
         return Next::End(None);
@@ -125,7 +127,7 @@ pub(super) fn after(
     if before >= MOST {
         return Next::End(Some(NotFollowed::TooMany));
     }
-    match follow(following, from, status, headers, has_gone) {
+    match follow(following, from, status, headers, has_gone, cookies) {
         Ok(asked) => Next::Ask(Box::new(asked)),
         Err(why) => Next::End(Some(why)),
     }
@@ -137,12 +139,17 @@ fn follow(
     status: u16,
     headers: &HeaderMap,
     has_gone: bool,
+    cookies: &SentCookies,
 ) -> Result<Asked, NotFollowed> {
     let address = pointed_to(from, headers).ok_or(NotFollowed::NotAddress)?;
     let (server, authority, target) =
         read_address(address.as_str()).map_err(|_| NotFollowed::NotAddress)?;
     let elsewhere = server != from.server;
-    if elsewhere && known.is_in(address.as_str()) {
+    let mut known = known.clone();
+    for cookies in cookies.all() {
+        known.add_written("", &cookies);
+    }
+    if elsewhere && known.may_be_in(address.as_str()) {
         return Err(NotFollowed::SecretElsewhere);
     }
 
@@ -170,7 +177,7 @@ fn follow(
     }
 
     let mut kept = if elsewhere {
-        only_reading(&from.headers, known)
+        only_reading(&from.headers, &known)
     } else {
         from.headers.clone()
     };
@@ -229,7 +236,7 @@ fn pointed_to(from: &Outgoing, headers: &HeaderMap) -> Option<Url> {
 fn only_reading(headers: &HeaderMap, known: &KnownSecrets) -> HeaderMap {
     let has_none = |name: &HeaderName, value: &HeaderValue| {
         std::str::from_utf8(value.as_bytes())
-            .is_ok_and(|text| !known.is_in(text) && !may_be_secret(name.as_str(), text))
+            .is_ok_and(|text| !known.may_be_in(text) && !may_be_secret(name.as_str(), text))
     };
     let mut kept = HeaderMap::new();
     for name in [ACCEPT, ACCEPT_LANGUAGE, ACCEPT_ENCODING, USER_AGENT] {
@@ -299,7 +306,8 @@ mod tests {
         status: u16,
         to: &[&str],
     ) -> Result<Asked, Option<NotFollowed>> {
-        match after(redirects, from, status, &located(to), true, 0) {
+        let cookies = SentCookies::default();
+        match after(redirects, from, status, &located(to), true, 0, &cookies) {
             Next::Ask(asked) => Ok(*asked),
             Next::End(why) => Err(why),
         }
@@ -481,6 +489,7 @@ mod tests {
             &located(&["/b"]),
             has_gone,
             before,
+            &SentCookies::default(),
         ) {
             Next::Ask(_) => None,
             Next::End(why) => why,
@@ -503,6 +512,81 @@ mod tests {
             assert_eq!(why(result), Some(NotFollowed::SecretElsewhere), "{to}");
         }
         assert!(next_with(&redirects, &from, 301, &["/?key=p%26ss+word"]).is_ok());
+    }
+
+    #[test]
+    fn nor_a_short_one_nor_the_value_of_a_cookie() {
+        let elsewhere = |written: &str, to: &str| {
+            let mut known = KnownSecrets::default();
+            known.add("pin", "907");
+            known.add_written("", written);
+            let redirects = Redirects::Follow(Following {
+                known,
+                asks: Asks::default(),
+            });
+            let from = asked("GET", FROM, &[("User-Agent", "me/907")], "");
+            next_with(&redirects, &from, 302, &[to])
+        };
+        for (written, to) in [
+            ("", "https://other.test/x?pin=907"),
+            ("555", "https://other.test/x?pin=555"),
+            ("", "https://other.test/x?pin=%39%30%37"),
+            (
+                "sid=abcdef123456",
+                "https://other.test/x?session=abcdef123456",
+            ),
+            ("a=1; sid=abcdef123456", "https://other.test/abcdef123456"),
+            // What is no cookie beside it does not hide it.
+            (
+                "flag; sid=\"abcdef123456\"",
+                "https://other.test/?s=abcdef123456",
+            ),
+            ("sid=abc%2Fdef%3D", "https://other.test/?s=abc/def="),
+            (
+                "Digest username=\"ana\", response=\"abcdef123456\"",
+                "https://other.test/?r=abcdef123456",
+            ),
+            (
+                "SharedAccessSignature sr=a.test&sig=abcdef123456&se=17",
+                "https://other.test/?r=abcdef123456",
+            ),
+        ] {
+            let why = why(elsewhere(written, to));
+            assert_eq!(why, Some(NotFollowed::SecretElsewhere), "{written}, {to}");
+        }
+        let gone = elsewhere("theme=dark; a=1", "https://other.test/1")
+            .unwrap()
+            .outgoing;
+        assert!(!format!("{:?}", gone.headers).contains("907"));
+        assert!(elsewhere("sid=abcdef123456", "/x?session=abcdef123456&pin=907").is_ok());
+    }
+
+    #[test]
+    fn a_yes_to_a_method_that_is_said_is_for_that_one() {
+        let said = [("X-HTTP-Method-Override", "PATCH")];
+        for before_every_send in [false, true] {
+            let redirects = Redirects::Follow(Following {
+                known: KnownSecrets::default(),
+                asks: Asks {
+                    before_changes: true,
+                    before_every_send,
+                },
+            });
+            let patch = "https://api.test/a?_method=PATCH";
+            for (method, address, headers, status, to, goes) in [
+                ("GET", patch, &[][..], 302, "/b?_method=DELETE", false),
+                ("GET", patch, &[], 302, "/b?_method=patch", true),
+                ("GET", patch, &[], 302, "/b", true),
+                ("POST", FROM, &said, 307, "/b?_method=DELETE", false),
+                ("POST", FROM, &said, 307, "/b?_method=PATCH", true),
+                ("POST", FROM, &said, 303, "/b", false),
+            ] {
+                let from = asked(method, address, headers, "");
+                let result = next_with(&redirects, &from, status, &[to]);
+                let expected = (!goes).then_some(Some(NotFollowed::Asks));
+                assert_eq!(result.err(), expected, "{method} {address} {to}");
+            }
+        }
     }
 
     #[test]
