@@ -8,7 +8,7 @@
 
 mod servers;
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -16,21 +16,26 @@ use rustls::pki_types::pem::PemObject;
 use serde_json::Value;
 use servers::{end, fetch, get, text, until};
 use spelaionapi_core::send::{
-    Answer, Arrival, CertificateDer, Client, Failure, HttpVersion, Outgoing, Phase, SendProblem,
-    SendState, Terms, TlsProblem, TlsSettings,
+    Answer, Arrival, CertificateDer, Client, ClientIdentity, Failure, HttpVersion, Outgoing, Phase,
+    PrivateKeyDer, SendProblem, SendState, Terms, TlsProblem, TlsSettings,
 };
 
 const CLEAR: &str = "http://127.0.0.1:24401";
 const SECURE: &str = "https://127.0.0.1:24402";
 const SECURE_OLD: &str = "https://127.0.0.1:24403";
 
+fn keys() -> PathBuf {
+    Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/docker/keys")
+}
+
 fn trusted() -> Terms {
-    let keys = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../testing/docker/keys");
+    let keys = keys();
     let authority = CertificateDer::from_pem_file(keys.join("ca.pem"))
         .expect("testing/docker/keys/ca.pem: start testing/docker first");
     Terms {
         tls: TlsSettings {
             authorities: vec![authority],
+            ..TlsSettings::default()
         },
         ..Terms::default()
     }
@@ -171,6 +176,32 @@ async fn a_server_that_asks_for_a_client_certificate_says_so() {
         assert_eq!(failure.error.phase, Phase::Tls);
         assert_eq!(failure.error.arrival, Arrival::No);
     }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs testing/docker"]
+async fn a_client_certificate_opens_a_server_that_asks_for_it() {
+    let chain = vec![CertificateDer::from_pem_file(keys().join("client.pem")).unwrap()];
+    let key = PrivateKeyDer::from_pem_file(keys().join("client-key.pem")).unwrap();
+    let mut terms = trusted();
+    terms.tls.identity = Some(ClientIdentity::new(chain, key).unwrap());
+    match fetch(&Client::new(), "https://127.0.0.1:24404/echo", terms).await {
+        SendState::Done(answer) => assert_eq!(answer.head.status, 200),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Its authority is nobody's: only who says that it is not verified gets to it.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs testing/docker"]
+async fn a_server_of_nobody_is_reached_only_without_verifying_it() {
+    let address = format!("{SECURE}/echo");
+    let state = fetch(&Client::new(), &address, Terms::default()).await;
+    assert!(matches!(state, SendState::Failed(_)), "{state:?}");
+    let mut terms = Terms::default();
+    terms.tls.unverified = true;
+    let state = fetch(&Client::new(), &address, terms).await;
+    assert!(matches!(state, SendState::Done(_)), "{state:?}");
 }
 
 #[tokio::test(flavor = "multi_thread")]

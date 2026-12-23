@@ -13,7 +13,7 @@ export type SendView =
   | { readonly kind: "refused"; readonly error: CommandError }
   /** The core waits for the person: nothing was sent. */
   | { readonly kind: "waiting"; readonly send: number; readonly ask: SendAsk }
-  | { readonly kind: "sent"; readonly send: number; readonly state: SendStateItem };
+  | { readonly kind: "sent"; readonly send: number; readonly state: SendStateItem; readonly unverified: boolean };
 
 export const NOTHING: SendView = { kind: "nothing" };
 
@@ -68,7 +68,7 @@ export function underWay(view: SendView): boolean {
 }
 
 /** What was asked once: the core tells its states by one channel, from the first to the last. */
-type Turn = { state: SendStateItem; isSent: boolean };
+type Turn = { state: SendStateItem; isSent: boolean; unverified: boolean };
 
 /** The sends of one tab, one at a time. */
 export class TabSends {
@@ -89,13 +89,13 @@ export class TabSends {
   async send(draft: DraftItem): Promise<void> {
     if (underWay(this.view)) return;
     this.forget();
-    const turn: Turn = { state: { kind: "preparing" }, isSent: false };
+    const turn: Turn = { state: { kind: "preparing" }, isSent: false, unverified: false };
     this.turn = turn;
     this.set({ kind: "asked" });
     const told = (state: SendStateItem) => {
       // Its first states can come before the answer that says that it was sent.
       turn.state = state;
-      if (turn.isSent && turn === this.turn && this.number !== null) this.set({ kind: "sent", send: this.number, state });
+      if (turn.isSent && turn === this.turn && this.number !== null) this.set({ kind: "sent", send: this.number, state, unverified: turn.unverified });
     };
     const number = await this.core.start();
     if (typeof number !== "number") return this.goOn(turn, number);
@@ -182,7 +182,8 @@ export class TabSends {
     if (turn !== this.turn) return;
     if (next.kind === "sent") {
       turn.isSent = true;
-      this.set({ kind: "sent", send, state: turn.state });
+      turn.unverified = next.unverified;
+      this.set({ kind: "sent", send, state: turn.state, unverified: next.unverified });
     } else this.set({ kind: "waiting", send, ask: next });
   }
 

@@ -54,6 +54,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             open_tabs::set_tabs_aside,
             environments::list_environments,
             environments::choose_environment,
+            environments::choose_certificate_file,
             environments::open_environment,
             environments::create_environment,
             environments::save_environment,

@@ -1,8 +1,9 @@
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { EnvironmentSaysItem_Serialize as EnvironmentSaysItem, EnvironmentTypeItem_Serialize as EnvironmentTypeItem } from "../bindings";
-import { type EnvironmentForm, formOf, isKept, PLACES, problemOf, type VariableRow, withoutVariable, withVariable } from "../environments";
+import { asWritten, type EnvironmentForm, formOf, isKept, PLACES, problemOf, type VariableRow, withFile, withoutVariable, withVariable } from "../environments";
 import { typeName } from "../environmentTexts";
+import { FileField } from "./FileField";
 import { Icon } from "./Icons";
 import { FormDialog } from "./RequestDialogs";
 
@@ -125,11 +126,71 @@ function VariablesTable({ form, onChange }: { form: EnvironmentForm; onChange: (
   );
 }
 
+/** Whom its servers are verified by, and who this side is for them. */
+function TlsFields({ form, onChange, onChoose }: { form: EnvironmentForm; onChange: (change: Partial<EnvironmentForm>) => void; onChoose: () => Promise<string | null> }) {
+  const { t } = useTranslation("shell");
+  const id = useId();
+  const [isOpen] = useState(form.authorities !== "" || form.clientCertificate !== "" || form.clientKey !== "" || form.unverified);
+  const choose = async (put: (file: string) => Partial<EnvironmentForm>) => {
+    const file = await onChoose();
+    if (file !== null) onChange(put(file));
+  };
+  return (
+    <details className="field-group" open={isOpen}>
+      <summary>{t("environment.tls")}</summary>
+      <div className="field">
+        <label htmlFor={`${id}-authorities`}>{t("environment.authorities")}</label>
+        <textarea id={`${id}-authorities`} className="input input-code" rows={2} aria-describedby={`${id}-authorities-help`} spellCheck={false} value={form.authorities} onChange={(event) => onChange({ authorities: event.target.value })} />
+        <div className="field-actions">
+          <button type="button" className="button" aria-label={t("environment.chooseAuthority")} onClick={() => void choose((file) => ({ authorities: withFile(form.authorities, file) }))}>
+            {t("request.chooseFile")}
+          </button>
+        </div>
+        <p id={`${id}-authorities-help`} className="field-help">
+          {t("environment.authoritiesHelp")}
+        </p>
+      </div>
+      <div className="field-row field-row-even">
+        <div className="field">
+          <span className="field-label">{t("environment.clientCertificate")}</span>
+          <FileField
+            label={t("environment.clientCertificate")}
+            choose={t("environment.chooseClientCertificate")}
+            value={form.clientCertificate}
+            describedBy={`${id}-client`}
+            onChange={(clientCertificate) => onChange({ clientCertificate })}
+            onChoose={() => void choose((file) => ({ clientCertificate: asWritten(file) }))}
+          />
+        </div>
+        <div className="field">
+          <span className="field-label">{t("environment.clientKey")}</span>
+          <FileField label={t("environment.clientKey")} choose={t("environment.chooseClientKey")} value={form.clientKey} describedBy={`${id}-client`} onChange={(clientKey) => onChange({ clientKey })} onChoose={() => void choose((file) => ({ clientKey: asWritten(file) }))} />
+        </div>
+      </div>
+      <p id={`${id}-client`} className="field-help">
+        {t("environment.clientHelp")}
+      </p>
+      <div className="field">
+        <div className="check-field">
+          <input id={`${id}-unverified`} type="checkbox" className="checkbox" checked={form.unverified} aria-describedby={form.unverified ? `${id}-unverified-help` : undefined} onChange={(event) => onChange({ unverified: event.target.checked })} />
+          <label htmlFor={`${id}-unverified`}>{t("environment.doNotVerify")}</label>
+        </div>
+        {form.unverified && (
+          <p id={`${id}-unverified-help`} className="field-error">
+            {t("unverified.why")}
+          </p>
+        )}
+      </div>
+    </details>
+  );
+}
+
 /** An environment: its name, its type, its variables and where its secrets may go. */
 export function EnvironmentDialog({
   id: environment,
   says,
   types,
+  onChooseFile,
   onSave,
   onDelete,
   onCancel,
@@ -138,6 +199,8 @@ export function EnvironmentDialog({
   /** What its file said when the dialog opened: it is saved over that, and over nothing else. */
   says: EnvironmentSaysItem;
   types: readonly EnvironmentTypeItem[];
+  /** The whole path of a file; `null` when none was chosen. */
+  onChooseFile: () => Promise<string | null>;
   /** Says why it could not be saved, in words; `null` when it was. */
   onSave: (form: EnvironmentForm) => Promise<string | null>;
   onDelete: () => void;
@@ -215,6 +278,7 @@ export function EnvironmentDialog({
           </>
         )}
       </div>
+      <TlsFields form={form} onChange={change} onChoose={onChooseFile} />
       <div className="field">
         <label htmlFor={`${id}-description`}>{t("environment.description")}</label>
         <input id={`${id}-description`} type="text" className="input" value={form.description} onChange={(event) => change({ description: event.target.value })} />

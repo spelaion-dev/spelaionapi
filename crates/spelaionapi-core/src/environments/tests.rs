@@ -843,6 +843,17 @@ fn a_file_that_is_wrong_says_where_and_repeats_no_value() {
         ("[variables]\nKEY = \"\"\nkey = \"\"", 4, "variables.key"),
         ("hosts = [\"a\", \"https://hunter2\"]", 2, "hosts[2]"),
         ("tunnel = \"${hunter2}\"", 2, "tunnel"),
+        (
+            "[tls]\nauthorities = [\"a\", \" \"]",
+            3,
+            "tls.authorities[2]",
+        ),
+        ("[tls]\nclient_key = \"hunter2\"", 3, "tls.client_key"),
+        (
+            "[tls]\nclient_certificate = \"a\"\nclient_key = \"${hunter2}\"",
+            4,
+            "tls.client_key",
+        ),
     ] {
         person.environment("e", text);
         let OpenError::DoesNotLoad(problem) = person.folder().open("e").unwrap_err() else {
@@ -856,7 +867,10 @@ fn a_file_that_is_wrong_says_where_and_repeats_no_value() {
         assert_eq!(wrong.field, field);
         assert_ne!(wrong.problem, Wrong::ReservedFile);
     }
-    for (text, reason) in [("[tls]", "tls"), ("schema = 2", "schema")] {
+    for (text, reason) in [
+        ("[tls]\ninsecure = true", "insecure"),
+        ("schema = 2", "schema"),
+    ] {
         person.environment("e", text);
         let told = person.folder().open("e").unwrap_err().to_string();
         assert!(told.contains(reason), "{told}");

@@ -4,6 +4,7 @@ import { sizeText, timeText } from "../amounts";
 import type { AnswerItem, CommandError_Serialize as CommandError, HeaderItem, SendStateItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { BodyView } from "./BodyView";
+import { UnverifiedMark } from "./EnvironmentPicker";
 import { Icon } from "./Icons";
 import { Segmented } from "./Segmented";
 
@@ -44,6 +45,7 @@ type Said = {
 export function AnswerPanel({
   send,
   state,
+  unverified,
   view,
   saving,
   fontSize,
@@ -53,6 +55,8 @@ export function AnswerPanel({
 }: {
   send: number;
   state: SendStateItem;
+  /** Anybody could be the server: it is said for as long as the send is in sight. */
+  unverified: boolean;
   view: AnswerView;
   saving: Saving;
   fontSize: number;
@@ -98,6 +102,7 @@ export function AnswerPanel({
           {status}
         </p>
         <span className="answer-detail">{detail}</span>
+        {unverified && <UnverifiedMark />}
         {underWay && (
           <button type="button" className="button answer-end" onClick={onCancel}>
             {t("answer.cancel")}

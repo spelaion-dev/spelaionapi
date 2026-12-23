@@ -497,7 +497,10 @@ impl From<Why> for WhyAskItem {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum NextItem {
     /// It was sent: its states are on their way.
-    Sent,
+    Sent {
+        /// Its server is not verified, and the page says so for as long as it shows it.
+        unverified: bool,
+    },
     /// It waits for `answer_secrets`.
     Secrets {
         environment: Option<EnvironmentItem>,
@@ -510,6 +513,8 @@ pub enum NextItem {
         method: String,
         /// `https://api.test`
         to: String,
+        /// That server is not verified.
+        unverified: bool,
     },
 }
 
@@ -575,7 +580,8 @@ impl Sends {
             Step::Ready(ready) => {
                 let sending = ready.send(&self.client);
                 tell(&sending, on_state);
-                (NextItem::Sent, One::Sent(sending))
+                let unverified = sending.is_unverified();
+                (NextItem::Sent { unverified }, One::Sent(sending))
             }
             Step::AskSecrets(secrets) => {
                 let asked = secrets.asked().iter().map(|asked| AskedSecretItem {
@@ -594,6 +600,7 @@ impl Sends {
                     why: question.why().into(),
                     method: question.method().to_owned(),
                     to: question.to(),
+                    unverified: question.is_unverified(),
                 };
                 (next, One::Question(question, on_state))
             }

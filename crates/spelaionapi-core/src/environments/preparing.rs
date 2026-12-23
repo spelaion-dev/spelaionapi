@@ -14,9 +14,10 @@ use spelaion_files::vars::{self, Variable};
 use super::folder::OpenEnvironment;
 use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
 use super::send_guard::{self, Question};
+use super::tls_files::{TlsFileProblem, tls_settings};
 use crate::collections::Inherited;
 use crate::problem::FileProblem;
-use crate::send::{Client, Draft, DraftProblem, Limits, Outgoing, Sending, Terms};
+use crate::send::{Client, Draft, DraftProblem, Outgoing, Sending, Terms, TlsSettings};
 
 /// Why a request is not sent. Nothing went out, and nothing here holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -40,6 +41,16 @@ pub enum NotSent {
         names: Vec<String>,
         /// `https://api.test`.
         to: String,
+    },
+    /// A server that is given one knows who this is.
+    #[error("the client certificate cannot go to {to}: it is not in the environment's `hosts`")]
+    CertificateElsewhere { to: String },
+    /// One of the files that its `[tls]` names.
+    #[error("{file}, in the environment's `[tls]`: {problem}")]
+    TlsFile {
+        /// As the environment's file has it.
+        file: String,
+        problem: TlsFileProblem,
     },
     #[error("`{host}`, in the environment's `hosts`, is no host")]
     NotHost {
@@ -65,6 +76,11 @@ pub struct Ready {
 impl Ready {
     pub(super) fn outgoing(&self) -> &Outgoing {
         &self.outgoing
+    }
+
+    /// Whether its server is not verified.
+    pub(super) fn is_unverified(&self) -> bool {
+        self.terms.is_unverified(&self.outgoing)
     }
 
     /// Sends it, once.
@@ -118,7 +134,10 @@ impl Unsent {
     ) -> Result<Step, NotSent> {
         let Some(environment) = self.environment.clone() else {
             let (outgoing, limits) = self.draft.outgoing_with(self.given, &Values::default())?;
-            let terms = terms(limits, None);
+            let terms = Terms {
+                limits,
+                ..Terms::default()
+            };
             return Ok(Step::Ready(Box::new(Ready { outgoing, terms })));
         };
         if environment.says.tunnel.is_some() {
@@ -147,17 +166,18 @@ impl Unsent {
         }
         let (outgoing, limits) = self.draft.outgoing_with(self.given, &values)?;
         check_hosts(&environment, &values, &outgoing, sources)?;
-        let terms = terms(limits, Some(environment.key()));
+        // In clear there is nobody to verify, nor anybody to show a certificate to.
+        let tls = match &environment.says.tls {
+            Some(tls) if outgoing.is_secure() => tls_settings(&environment, tls, sources)?,
+            Some(_) | None => TlsSettings::default(),
+        };
+        let terms = Terms {
+            environment: Some(environment.key()),
+            tls,
+            limits,
+        };
         let ready = Ready { outgoing, terms };
         Ok(send_guard::guard(ready, environment))
-    }
-}
-
-fn terms(limits: Limits, environment: Option<String>) -> Terms {
-    Terms {
-        environment,
-        limits,
-        ..Terms::default()
     }
 }
 
@@ -167,23 +187,26 @@ fn check_hosts(
     outgoing: &Outgoing,
     sources: &SecretSources,
 ) -> Result<(), NotSent> {
+    let hosts = environment.says.hosts.iter().flatten();
+    let user = persons_variables(environment, hosts)?;
+    let expand = |text: &str| vars::expand(text, &user, sources.environment.as_ref());
+    send_guard::check_hosts(environment, values, outgoing, &expand)
+}
+
+/// The person's variables, if one of `texts` names one: with none, their file is not read.
+pub(super) fn persons_variables<'a>(
+    environment: &OpenEnvironment,
+    mut texts: impl Iterator<Item = &'a String>,
+) -> Result<BTreeMap<String, String>, NotSent> {
     let is_of_the_person = |text: &String| {
         vars::variables(text).is_ok_and(|all| all.iter().any(|v| matches!(v, Variable::User(_))))
     };
-    let user = if environment
-        .says
-        .hosts
-        .iter()
-        .flatten()
-        .any(is_of_the_person)
-    {
+    if texts.any(is_of_the_person) {
         load_user_variables(environment.personal())
-            .map_err(|problem| NotSent::UserFile(problem.into()))?
+            .map_err(|problem| NotSent::UserFile(problem.into()))
     } else {
-        BTreeMap::new()
-    };
-    let expand = |text: &str| vars::expand(text, &user, sources.environment.as_ref());
-    send_guard::check_hosts(environment, values, outgoing, &expand)
+        Ok(BTreeMap::new())
+    }
 }
 
 /// A request that waits for secrets that only the person has. Dropping it sends nothing.

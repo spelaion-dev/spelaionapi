@@ -10,9 +10,9 @@ import { TabSends, underWay } from "../src/sends.ts";
 const DRAFT = { method: "GET", address: "http://a", path: {}, headers: [], body: null };
 const DONE = { kind: "done", answer: { status: 200, reason: "OK", length: 0, rows: 0 } };
 
-const sent = (send) => ({ send, next: { kind: "sent" } });
+const sent = (send, unverified = false) => ({ send, next: { kind: "sent", unverified } });
 const SECRETS = { kind: "secrets", environment: null, asked: [{ name: "token", canBeKept: true }] };
-const CONFIRM = { kind: "confirm", environment: null, why: "changes", method: "DELETE", to: "http://a" };
+const CONFIRM = { kind: "confirm", environment: null, why: "changes", method: "DELETE", to: "http://a", unverified: false };
 
 /** A core that answers when told to, and notes what it is asked. */
 function core({ first = 1, isSent = true } = {}) {
@@ -43,10 +43,10 @@ test("a tab shows the core's state, even one that came before the send's number"
   assert.equal(views.length, 1);
   asked[0].answer(sent(7));
   await settled();
-  assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: { kind: "waiting" } });
+  assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: { kind: "waiting" }, unverified: false });
   assert.ok(underWay(views.at(-1)));
   asked[0].told(DONE);
-  assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: DONE });
+  assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: DONE, unverified: false });
   assert.ok(!underWay(views.at(-1)));
 });
 
@@ -109,7 +109,7 @@ test("a send that asks is sent only after each answer, and its states are told",
   assert.deepEqual(views.at(-1), { kind: "asked" }, "it is not sent yet");
   asked[2].answer(sent(5));
   await settled();
-  assert.deepEqual(views.at(-1), { kind: "sent", send: 5, state: { kind: "waiting" } });
+  assert.deepEqual(views.at(-1), { kind: "sent", send: 5, state: { kind: "waiting" }, unverified: false });
   asked[0].told(DONE);
   assert.deepEqual([views.at(-1).state, calls], [DONE, []]);
 });
@@ -179,7 +179,7 @@ test("one that had just been sent when it was stopped says how it ended", async 
   asked[0].answer(sent(1));
   await settled();
   asked[0].told({ kind: "cancelled" });
-  assert.deepEqual([calls, views.at(-1)], [["cancel 1"], { kind: "sent", send: 1, state: { kind: "cancelled" } }]);
+  assert.deepEqual([calls, views.at(-1)], [["cancel 1"], { kind: "sent", send: 1, state: { kind: "cancelled" }, unverified: false }]);
 });
 
 /** Pages over rows that are their own number, read when told to. */
@@ -252,4 +252,21 @@ test("sizes and times are short, in the interface's language", () => {
   assert.equal(plain(timeText(3.14, "en")), "3.1 ms");
   assert.equal(plain(timeText(152.4, "en")), "152 ms");
   assert.equal(plain(timeText(1520, "es")), "1,5 s");
+});
+
+test("that a server is not verified is said in every state of its send, and not of the next", async () => {
+  const { asked, views, tab } = core();
+  void tab.send(DRAFT);
+  await settled();
+  asked[0].answer(sent(1, true));
+  await settled();
+  for (const state of [{ kind: "waiting" }, DONE]) {
+    asked[0].told(state);
+    assert.deepEqual(views.at(-1), { kind: "sent", send: 1, state, unverified: true });
+  }
+  void tab.send(DRAFT);
+  await settled();
+  asked[1].answer(sent(2));
+  await settled();
+  assert.equal(views.at(-1).unverified, false);
 });

@@ -10,6 +10,8 @@ use std::sync::{Arc, Mutex};
 use std::task::{Context, Poll};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use bytes::Bytes;
 use hyper::body::{Body, Frame, Incoming};
 use hyper::service::service_fn;
@@ -18,6 +20,7 @@ use hyper_util::rt::{TokioExecutor, TokioIo};
 use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsagePurpose};
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+use rustls::server::WebPkiClientVerifier;
 use spelaionapi_core::send::{
     Answer, Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings,
 };
@@ -232,6 +235,8 @@ impl Body for Pieces {
 pub struct Authority {
     pub certificate: CertificateDer<'static>,
     issuer: Issuer<'static, KeyPair>,
+    /// Whether its servers want a client certificate, of its own.
+    pub asks_who: bool,
 }
 
 /// Days from today a certificate is valid: Apple's systems refuse one of more than 825.
@@ -252,7 +257,26 @@ impl Authority {
         Self {
             certificate,
             issuer,
+            asks_who: false,
         }
+    }
+
+    /// A client certificate and its key, as PEM.
+    pub fn client(&self) -> (String, String) {
+        let key = KeyPair::generate().unwrap();
+        let mut params = CertificateParams::new(Vec::new()).unwrap();
+        params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
+        params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
+        dated(&mut params, VALID);
+        let certificate = params.signed_by(&key, &self.issuer).unwrap();
+        (
+            pem("CERTIFICATE", certificate.der()),
+            pem("PRIVATE KEY", &key.serialize_der()),
+        )
+    }
+
+    pub fn pem(&self) -> String {
+        pem("CERTIFICATE", &self.certificate)
     }
 
     fn server(&self, names: &[&str], valid: (i64, i64), alpn: &[&str]) -> Arc<ServerConfig> {
@@ -265,10 +289,18 @@ impl Authority {
         dated(&mut params, valid);
         let certificate = params.signed_by(&key, &self.issuer).unwrap();
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-        let mut config = ServerConfig::builder_with_provider(provider)
+        let config = ServerConfig::builder_with_provider(provider.clone())
             .with_safe_default_protocol_versions()
-            .unwrap()
-            .with_no_client_auth()
+            .unwrap();
+        let config = if self.asks_who {
+            let mut ours = rustls::RootCertStore::empty();
+            ours.add(self.certificate.clone()).unwrap();
+            let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(ours), provider);
+            config.with_client_cert_verifier(verifier.build().unwrap())
+        } else {
+            config.with_no_client_auth()
+        };
+        let mut config = config
             .with_single_cert(
                 vec![certificate.der().clone()],
                 PrivateKeyDer::Pkcs8(key.serialize_der().into()),
@@ -283,10 +315,24 @@ impl Authority {
         Terms {
             tls: TlsSettings {
                 authorities: vec![self.certificate.clone()],
+                ..TlsSettings::default()
             },
             ..Terms::default()
         }
     }
+}
+
+fn pem(what: &str, der: &[u8]) -> String {
+    let text = STANDARD.encode(der);
+    let lines: Vec<_> = text
+        .as_bytes()
+        .chunks(64)
+        .map(String::from_utf8_lossy)
+        .collect();
+    format!(
+        "-----BEGIN {what}-----\n{}\n-----END {what}-----\n",
+        lines.join("\n")
+    )
 }
 
 fn dated(params: &mut CertificateParams, (from, to): (i64, i64)) {
@@ -322,8 +368,14 @@ where
             let (acceptor, attend, ours) = (acceptor.clone(), attend.clone(), ours.clone());
             tokio::spawn(async move {
                 // A client that does not trust it goes away here.
-                let Ok(stream) = acceptor.accept(stream).await else {
-                    return;
+                let stream = match acceptor.accept(stream).into_fallible().await {
+                    Ok(stream) => stream,
+                    Err((_, mut stream)) => {
+                        // To close with something left to read would lose what it was told.
+                        let _ = stream.shutdown().await;
+                        let _ = tokio::io::copy(&mut stream, &mut tokio::io::sink()).await;
+                        return;
+                    }
                 };
                 let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
                 let service = service_fn(move |request: Request<Incoming>| {

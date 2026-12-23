@@ -475,7 +475,12 @@
       "reservedName": "that name of the keychain is of something else: write keychain, or another name",
       "runsAProgram": "op:// and cmd: run a program, and a team's file does not choose one: write keychain, prompt or env:NAME"
     },
-    "sameButCase": "another variable has the same name, but for its case"
+    "sameButCase": "another variable has the same name, but for its case",
+    "noFile": "the file of a certificate or of a key needs a name",
+    "fileNotBeside": "a team's authorities are beside the environment's file, or below it",
+    "notEachPersons": "each person has their own: a team's file has one ${user.name} or ${env:NAME}, and nothing else",
+    "halfIdentity": "a client certificate needs its key, and a key its certificate",
+    "unverified": "a team's folder cannot turn off the verification of a server"
   },
   "crash": {
     "title": "SpelaionAPI has stopped working",
@@ -601,7 +606,17 @@
     "delete": "Delete…",
     "deleteText": "Its file is deleted, and so are the secrets that only it has in the keychain. This cannot be undone.",
     "secretsNotKept": "The environment was not saved, because its secrets could not go to the keychain: {{problem}}",
-    "secretsNotForgotten": "The environment was not deleted, because its secrets could not be deleted from the keychain: {{problem}}"
+    "secretsNotForgotten": "The environment was not deleted, because its secrets could not be deleted from the keychain: {{problem}}",
+    "tls": "Secure connection",
+    "authorities": "Authorities that it trusts besides the system’s",
+    "authoritiesHelp": "PEM files, one in each line. They are trusted in this environment alone.",
+    "chooseAuthority": "Choose the file of an authority",
+    "clientCertificate": "Client certificate",
+    "clientKey": "Its private key",
+    "chooseClientCertificate": "Choose the file of the client certificate",
+    "chooseClientKey": "Choose the file of the private key",
+    "clientHelp": "PEM files, for a server that asks who you are. Only their paths are kept here, and a key with a password cannot be used yet.",
+    "doNotVerify": "Do not verify its servers"
   },
   "variables": {
     "caption": "Variables of the request",
@@ -640,7 +655,9 @@
     "notHost": "“{{host}}”, among the servers that the secrets of this environment can go to, is not a server. Nothing was sent.",
     "changed": "The environment changed after it asked. Nothing was sent: send it again to see it as it is now.",
     "gone": "The environment “{{name}}” is not there any more: choose another one. Nothing was sent.",
-    "doesNotLoad": "The environment does not load, so nothing was sent. {{detail}}"
+    "doesNotLoad": "The environment does not load, so nothing was sent. {{detail}}",
+    "certificateElsewhere": "{{to}} is not one of the servers that the client certificate of this environment can go to. Nothing was sent.",
+    "tlsFile": "{{file}}: {{problem}}. Nothing was sent."
   },
   "secret": {
     "noKeychain": "this system has no keychain running.",
@@ -653,5 +670,24 @@
     "timedOut": "“{{program}}” did not end in {{seconds}} s.",
     "notText": "what “{{program}}” printed is not text.",
     "printedNothing": "the program printed nothing."
+  },
+  "unverified": {
+    "mark": "Not verified",
+    "with": "{{type}} · servers not verified",
+    "why": "Its server is not verified: anybody on the way could be it, and read or change what is sent."
+  },
+  "tlsFile": {
+    "noValue": "one of its variables has no value",
+    "notWhole": "in a team's environment it is named by its whole path",
+    "notThere": "the file is not there",
+    "notAFile": "it is not a file, or it is too large to be a certificate",
+    "outside": "it is outside the team's environments",
+    "unreadable": "it could not be read: {{detail}}",
+    "noCertificate": "there is no certificate in it, written as PEM",
+    "noKey": "there is no private key in it, written as PEM",
+    "keyWithPassword": "its private key has a password, and this version cannot ask for it",
+    "anotherKey": "the key is not the certificate's",
+    "badKey": "its key is damaged, or of a kind that cannot be used",
+    "badCertificate": "its certificate cannot be used"
   }
 }

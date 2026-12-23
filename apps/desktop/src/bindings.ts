@@ -101,6 +101,11 @@ export const commands = {
 	listEnvironments: () => typedError<EnvironmentsState_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_environments")),
 	/**  Keeps the one that is chosen, for the next time that the app starts. `null`: none. */
 	chooseEnvironment: (id: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("choose_environment", { id })),
+	/**
+	 *  Asks the person for the file of a certificate or of a key, in the system's own dialog, and says
+	 *  where it is. `null` when they closed the dialog. Nothing of it is read.
+	 */
+	chooseCertificateFile: () => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_certificate_file")),
 	/**  What the file of an environment says, to be edited. */
 	openEnvironment: (id: string) => typedError<EnvironmentSaysItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("open_environment", { id })),
 	/**  Makes a new one with nothing in it, and answers with its id. */
@@ -499,6 +504,8 @@ export type EnvironmentItem_Deserialize = {
 	type?: EnvironmentTypeItem_Deserialize | null,
 	/**  Its file does not load: nothing is sent in it. */
 	problem?: FileProblemItem_Deserialize | null,
+	/**  Anybody can be the servers that it sends to: it is always marked. */
+	unverified: boolean,
 };
 
 /**  An environment as it is named where it is chosen, and where it asks. */
@@ -511,10 +518,12 @@ export type EnvironmentItem_Serialize = {
 	type: EnvironmentTypeItem_Serialize | null,
 	/**  Its file does not load: nothing is sent in it. */
 	problem: FileProblemItem_Serialize | null,
+	/**  Anybody can be the servers that it sends to: it is always marked. */
+	unverified: boolean,
 };
 
 /**  What an environment's file says that it cannot. */
-export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "sameButCase" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" };
+export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "sameButCase" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "noFile" } | { kind: "fileNotBeside" } | { kind: "notEachPersons" } | { kind: "halfIdentity" } | { kind: "unverified" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" };
 
 /**
  *  What an environment's file says. A text of it may be a secret that the person wrote there: it
@@ -533,6 +542,7 @@ export type EnvironmentSaysItem_Deserialize = {
 	tunnel?: string | null,
 	/**  Where its secrets may go; `null` for anywhere. */
 	hosts?: string[] | null,
+	tls?: TlsItem_Deserialize | null,
 	variables: { [key in string]: ValueItem },
 };
 
@@ -547,6 +557,7 @@ export type EnvironmentSaysItem_Serialize = {
 	tunnel: string | null,
 	/**  Where its secrets may go; `null` for anywhere. */
 	hosts: string[] | null,
+	tls: TlsItem_Serialize | null,
 	variables: { [key in string]: ValueItem },
 };
 
@@ -712,24 +723,32 @@ export type NextItem = NextItem_Serialize | NextItem_Deserialize;
 /**  Where a request that was asked to be sent is. */
 export type NextItem_Deserialize = 
 /**  It was sent: its states are on their way. */
-{ kind: "sent" } | 
+{ kind: "sent"; 
+/**  Its server is not verified, and the page says so for as long as it shows it. */
+unverified: boolean } | 
 /**  It waits for `answer_secrets`. */
 { kind: "secrets"; environment?: EnvironmentItem_Deserialize | null; asked: AskedSecretItem[] } | 
 /**  It waits for `confirm_send`. */
 { kind: "confirm"; environment: EnvironmentItem_Deserialize; why: WhyAskItem; method: string; 
 /**  `https://api.test` */
-to: string };
+to: string; 
+/**  That server is not verified. */
+unverified: boolean };
 
 /**  Where a request that was asked to be sent is. */
 export type NextItem_Serialize = 
 /**  It was sent: its states are on their way. */
-{ kind: "sent" } | 
+{ kind: "sent"; 
+/**  Its server is not verified, and the page says so for as long as it shows it. */
+unverified: boolean } | 
 /**  It waits for `answer_secrets`. */
 { kind: "secrets"; environment: EnvironmentItem_Serialize | null; asked: AskedSecretItem[] } | 
 /**  It waits for `confirm_send`. */
 { kind: "confirm"; environment: EnvironmentItem_Serialize; why: WhyAskItem; method: string; 
 /**  `https://api.test` */
-to: string };
+to: string; 
+/**  That server is not verified. */
+unverified: boolean };
 
 /**  Why a text is no command to paste. */
 export type NotCurlItem = "anotherCommand" | "noAddress";
@@ -743,12 +762,12 @@ export type NotInEnvironmentItem = NotInEnvironmentItem_Serialize | NotInEnviron
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Deserialize = 
 /**  The `${…}` of a variable's text that are worth nothing. */
-{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
 /**  The `${…}` of a variable's text that are worth nothing. */
-{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Serialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Serialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
@@ -1157,6 +1176,30 @@ export type TimingsItem = {
 	 */
 	parts: PartItem[],
 	total: number,
+};
+
+/**  Why a certificate or a key is not used. */
+export type TlsFileProblemItem = { kind: "noValue" } | { kind: "notWhole" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "unreadable"; detail: string } | { kind: "noCertificate" } | { kind: "noKey" } | { kind: "keyWithPassword" } | { kind: "anotherKey" } | { kind: "badKey" } | { kind: "badCertificate" };
+
+/**  The certificates that an environment names, by their files. */
+export type TlsItem = TlsItem_Serialize | TlsItem_Deserialize;
+
+/**  The certificates that an environment names, by their files. */
+export type TlsItem_Deserialize = {
+	authorities: string[],
+	clientCertificate?: string | null,
+	clientKey?: string | null,
+	/**  `false`: its servers are not verified. `null`: its file does not say, and they are. */
+	verify?: boolean | null,
+};
+
+/**  The certificates that an environment names, by their files. */
+export type TlsItem_Serialize = {
+	authorities: string[],
+	clientCertificate: string | null,
+	clientKey: string | null,
+	/**  `false`: its servers are not verified. `null`: its file does not say, and they are. */
+	verify: boolean | null,
 };
 
 export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherName" | "revoked" | "badCertificate" | "clientCertificate" | "notTls" | "nothingInCommon" | "other";

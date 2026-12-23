@@ -42,6 +42,16 @@
       "const": 1,
       "minimum": 0
     },
+    "tls": {
+      "anyOf": [
+        {
+          "$ref": "#/$defs/Tls"
+        },
+        {
+          "type": "null"
+        }
+      ]
+    },
     "tunnel": {
       "description": "The network profile to go through. Without one, a direct connection.",
       "type": [
@@ -75,6 +85,41 @@
       "required": [
         "secret"
       ]
+    },
+    "Tls": {
+      "description": "How its servers are verified, and who this side is for them. A file is named by its whole path\nor from the environment's, and has PEM.",
+      "type": "object",
+      "properties": {
+        "authorities": {
+          "description": "The files of the authorities that are trusted besides the system's. A team's are beside\nthe environment's file, or below.",
+          "type": "array",
+          "items": {
+            "type": "string"
+          }
+        },
+        "client_certificate": {
+          "description": "The file of the client certificate, for a server that asks for one: only to one of\n`hosts`, if there are. `${user.<name>}` and `${env:<NAME>}` are replaced in it; in a\nteam's file it is one of them, since each person has their own.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "client_key": {
+          "description": "The file of its private key, without a password. It can be the same one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "verify": {
+          "description": "`false`: anybody can be the server. Only in the person's own file.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "additionalProperties": false
     },
     "Value": {
       "description": "What a variable is worth: a text, or where its secret is.",

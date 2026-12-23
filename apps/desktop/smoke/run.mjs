@@ -566,6 +566,13 @@ const steps = [
       await choosePlace(2, "prompt");
       await page.accessible("the dialog of an environment");
       await page.shot("32-environment-light");
+      const press = (selector) => driver.evaluate(`document.querySelector('dialog[open] .field-group ${selector}').click()`);
+      await press("summary");
+      await press("input[type=checkbox]");
+      await page.waitFor("what not verifying means", `document.querySelector('dialog[open] .field-group .field-error')?.textContent === ${JSON.stringify(texts.en.unverified.why)}`);
+      await page.accessible("the certificates of an environment");
+      await page.shot("37-certificates-light");
+      await press("input[type=checkbox]");
       await page.clickButton(environment.save);
       await page.waitForNoDialog();
       const said = readFileSync(file, "utf8");
@@ -614,6 +621,25 @@ const steps = [
       await page.waitForAnswer("200 OK");
       expect(server.asked("/guarded") === 2 && server.asked("/elsewhere/guarded") === 0, "it was not sent once, where it was asked about");
       expect(!readFileSync(file, "utf8").includes("hunter"), "a secret is in the environment's file");
+
+      // Its server is not verified: it is said before it is sent, and of the send itself.
+      const marks = (where, count) => page.waitFor(`${count} marks in ${where}`, `document.querySelectorAll('.tab-panel:not([hidden]) ${where} .unverified-mark').length === ${count}`);
+      await marks(".answer-bar", 0);
+      writeFileSync(file, `${said.replace(server.address, server.address.replace("http:", "https:"))}\n[tls]\nverify = false\n`);
+      await chooseIn(".request-method", "GET");
+      await page.sendByCommand();
+      await page.waitForDialog(ask.secretsTitle);
+      await page.waitFor("what is not verified, before its secret is typed", `document.querySelector('dialog[open]').textContent.includes(${JSON.stringify(texts.en.unverified.why)})`);
+      await page.fill("token", "hunter2");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      // That server has no TLS: what fails is marked too.
+      await marks(".answer-bar", 1);
+      await page.waitFor("the failure", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')`);
+      await marks(".answer-bar", 1);
+      await page.accessible("a send that is not verified");
+      await page.shot("36-unverified-light");
+      writeFileSync(file, said);
 
       await page.press("E", { ctrl: true });
       await page.waitFor("the menu", `document.querySelector('[role=menu]')`);

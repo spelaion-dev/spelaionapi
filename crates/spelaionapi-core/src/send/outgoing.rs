@@ -130,6 +130,11 @@ impl Outgoing {
         })
     }
 
+    /// Whether it goes by TLS.
+    pub(crate) fn is_secure(&self) -> bool {
+        self.server.secure
+    }
+
     /// The host and the port that it is sent to.
     pub(crate) fn sent_to(&self) -> (Host<String>, u16) {
         (self.server.host.clone(), self.server.port)

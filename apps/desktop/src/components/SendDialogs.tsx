@@ -1,3 +1,4 @@
+import type { TFunction } from "i18next";
 import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TypedSecretItem } from "../bindings";
@@ -8,6 +9,9 @@ import { FormDialog } from "./RequestDialogs";
 
 /** What the person answers to a send that asks. */
 export type SendAnswer = { readonly kind: "secrets"; readonly typed: TypedSecretItem[] } | { readonly kind: "yes" } | { readonly kind: "no" };
+
+/** What is asked, and that anybody could be who it goes to. */
+const withUnverified = (t: TFunction<"shell">, text: string, unverified: boolean) => (unverified ? `${text} ${t("unverified.why")}` : text);
 
 type Typed = Readonly<Record<string, { readonly secret: string; readonly keep: boolean }>>;
 const NOTHING_TYPED = { secret: "", keep: false };
@@ -21,7 +25,7 @@ function SecretsDialog({ ask, onAnswer }: { ask: Extract<SendAsk, { kind: "secre
   return (
     <FormDialog
       title={t("ask.secretsTitle")}
-      description={t("ask.secretsText", { name: ask.environment?.name ?? "" })}
+      description={withUnverified(t, t("ask.secretsText", { name: ask.environment?.name ?? "" }), ask.environment?.unverified ?? false)}
       confirm={t("request.send")}
       ready={ask.asked.every(({ name }) => of(name).secret !== "")}
       onConfirm={async () => {
@@ -62,12 +66,12 @@ export function SendAskDialog({ ask, onAnswer }: { ask: SendAsk; onAnswer: (answ
     case "secrets":
       return <SecretsDialog ask={ask} onAnswer={onAnswer} />;
     case "confirm": {
-      const { method, to, why, environment } = ask;
+      const { method, to, why, environment, unverified } = ask;
       const type = environment.type === null ? environment.label : typeName(t, environment.type);
       return (
         <ConfirmDialog
           title={t("ask.confirmTitle", { name: type === null ? environment.name : t("environment.withType", { name: environment.name, type }) })}
-          text={t(`ask.why.${why}`, { method, to })}
+          text={withUnverified(t, t(`ask.why.${why}`, { method, to }), unverified)}
           confirm={t("ask.confirm", { method })}
           cancel={t("ask.dismiss")}
           onConfirm={() => onAnswer({ kind: "yes" })}

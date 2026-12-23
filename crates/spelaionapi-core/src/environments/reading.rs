@@ -12,8 +12,9 @@ use spelaion_files::vars;
 use toml::Spanned;
 
 use super::hosts_guard::HostRule;
-use super::model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Value};
+use super::model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
 use super::secret_values::check_reference;
+use super::tls_files::check_tls;
 use crate::collections::{is_variable_name, with_lf};
 use crate::problem::{FileProblem, ProblemReason, check_version};
 
@@ -36,6 +37,19 @@ pub enum EnvironmentProblem {
     NotReplaced,
     #[error("a host is written `host`, `host:port` or `*.domain`")]
     NotHost,
+    #[error("the file of a certificate or of a key has a name")]
+    NoFile,
+    /// A pull could have it read anything of the person's.
+    #[error("a team's authorities are beside the environment's file, or below")]
+    FileOutside,
+    #[error(
+        "each person has their own: a team's file has one `${{user.<name>}}` or `${{env:<NAME>}}`, and nothing else"
+    )]
+    NotEachPersons,
+    #[error("a client certificate needs its key, and a key its certificate")]
+    HalfIdentity,
+    #[error("a team's folder cannot turn off the verification of a server")]
+    Unverified,
     #[error("a file here cannot be named agents.toml or tools.toml: SpelaionSSH reads them")]
     ReservedFile,
     #[error("the name of the file is not text")]
@@ -74,6 +88,7 @@ struct Raw {
     env: Option<String>,
     tunnel: Option<String>,
     hosts: Option<Vec<String>>,
+    tls: Option<Tls>,
     #[serde(default)]
     variables: BTreeMap<String, Spanned<toml::Value>>,
 }
@@ -106,6 +121,7 @@ pub(super) fn parse_environment(
         env: raw.env,
         tunnel: raw.tunnel,
         hosts: raw.hosts,
+        tls: raw.tls,
         variables,
     };
     check(&environment, of).map_err(|InvalidEnvironment { field, problem }| {
@@ -115,10 +131,15 @@ pub(super) fn parse_environment(
     Ok(environment)
 }
 
-/// Where the first field of `field` is: `hosts` for `hosts[2]`.
+/// Where `field` is, or what has it: `hosts` for `hosts[2]`.
 fn find(text: &str, field: &str) -> Option<Range<usize>> {
     let document = toml_edit::Document::parse(text).ok()?;
-    document.get(field.split(['.', '[']).next()?)?.span()
+    let mut names = field.split(['.', '[']);
+    let mut found = document.get(names.next()?)?;
+    while let Some(inner) = names.next().and_then(|name| found.get(name)) {
+        found = inner;
+    }
+    found.span()
 }
 
 fn read_value(value: toml::Value) -> Option<Value> {
@@ -163,6 +184,9 @@ fn check(environment: &Environment, of: FileOf) -> Result<(), InvalidEnvironment
             Ok(_) if HostRule::read(&host.replace("$$", "$")).is_some() => {}
             Ok(_) => return wrong(field(), EnvironmentProblem::NotHost),
         }
+    }
+    if let Some(tls) = &environment.tls {
+        check_tls(tls, of)?;
     }
     let mut names = BTreeSet::new();
     for (name, value) in &environment.variables {

@@ -1,7 +1,7 @@
 // What the page asks the core to save of an environment (src/environments.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { chosenOf, formOf, isKept, problemOf, savedOf, withoutVariable, withVariable } from "../src/environments.ts";
+import { asWritten, chosenOf, formOf, isKept, problemOf, savedOf, withFile, withoutVariable, withVariable } from "../src/environments.ts";
 
 const SAYS = {
   name: "Shop",
@@ -9,6 +9,7 @@ const SAYS = {
   label: "Production",
   tunnel: "bastion",
   hosts: ["*.shop.test"],
+  tls: null,
   variables: {
     base: { kind: "text", value: "https://shop.test" },
     token: { kind: "secret", value: "keychain" },
@@ -59,4 +60,22 @@ test("an environment that is gone is still the one that was chosen", () => {
   assert.deepEqual(chosenOf(state), { kind: "gone", id: "prod" });
   assert.deepEqual(chosenOf({ ...state, active: null }), { kind: "none" });
   assert.equal(chosenOf({ ...state, active: "dev" }).environment.name, "Dev");
+});
+
+test("what a file says of its certificates goes on as it says it", () => {
+  const none = { authorities: [], clientCertificate: null, clientKey: null, verify: null };
+  for (const tls of [none, { ...none, verify: true }, { ...none, verify: false }, { authorities: ["a.pem", "b.pem"], clientCertificate: "c.pem", clientKey: "k.pem", verify: null }]) {
+    const says = { ...SAYS, tls };
+    assert.deepEqual(savedOf(formOf(says), says).now, says);
+  }
+  // Verified again, it says nothing of it, and with nothing else there is no section.
+  const open = { ...SAYS, tls: { ...none, verify: false } };
+  assert.equal(savedOf({ ...formOf(open), unverified: false }, open).now.tls, null);
+  assert.equal(savedOf({ ...formOf(SAYS), unverified: true }, SAYS).now.tls.verify, false);
+});
+
+test("a chosen file is named so that nothing of its path is a variable", () => {
+  assert.equal(asWritten("C:/a${b}$.pem"), "C:/a$${b}$$.pem");
+  assert.equal(withFile("", "a.pem"), "a.pem");
+  assert.equal(withFile("a.pem\n", "b.pem"), "a.pem\nb.pem");
 });

@@ -6,6 +6,7 @@ import type {
   EnvironmentsState_Serialize as EnvironmentsState,
   NewSecretItem,
   RenamedVariableItem,
+  TlsItem_Serialize as TlsItem,
   ValueItem,
 } from "./bindings";
 
@@ -46,6 +47,11 @@ export type EnvironmentForm = {
   readonly limited: boolean;
   /** One in each line. */
   readonly hosts: string;
+  /** The files of the authorities, one in each line. */
+  readonly authorities: string;
+  readonly clientCertificate: string;
+  readonly clientKey: string;
+  readonly unverified: boolean;
   readonly variables: readonly VariableRow[];
   readonly nextRow: number;
 };
@@ -71,6 +77,10 @@ export function formOf(says: EnvironmentSaysItem): EnvironmentForm {
     label: says.label ?? "",
     limited: says.hosts !== null,
     hosts: (says.hosts ?? []).join("\n"),
+    authorities: (says.tls?.authorities ?? []).join("\n"),
+    clientCertificate: says.tls?.clientCertificate ?? "",
+    clientKey: says.tls?.clientKey ?? "",
+    unverified: says.tls?.verify === false,
     variables,
     nextRow: variables.length,
   };
@@ -127,6 +137,27 @@ function valueOf({ place, value }: VariableRow): ValueItem {
   }
 }
 
+/** A path that was chosen, as the file of a client certificate is written: `$` starts a variable. */
+export const asWritten = (path: string) => path.replaceAll("$", "$$$$");
+
+/** With one more file, in its line. */
+export const withFile = (files: string, file: string) => (files.trim() === "" ? file : `${files.trimEnd()}\n${file}`);
+
+const linesOf = (text: string) =>
+  text
+    .split("\n")
+    .map((line) => line.trim())
+    .filter((line) => line !== "");
+
+const isEmpty = ({ authorities, clientCertificate, clientKey, verify }: TlsItem) => authorities.length === 0 && clientCertificate === null && clientKey === null && verify === null;
+
+/** With nothing in it there is none, unless its file has it so. */
+function tlsOf(form: EnvironmentForm, was: TlsItem | null): TlsItem | null {
+  const said = was?.verify === false ? null : (was?.verify ?? null);
+  const now: TlsItem = { authorities: linesOf(form.authorities), clientCertificate: orNull(form.clientCertificate), clientKey: orNull(form.clientKey), verify: form.unverified ? false : said };
+  return isEmpty(now) && (was === null || !isEmpty(was)) ? null : now;
+}
+
 const orNull = (text: string) => (text.trim() === "" ? null : text.trim());
 
 /** What the core is asked to save, over what the file said (`was`). */
@@ -140,12 +171,8 @@ export function savedOf(form: EnvironmentForm, was: EnvironmentSaysItem): { read
       label: orNull(form.label),
       // The page does not edit it.
       tunnel: was.tunnel,
-      hosts: form.limited
-        ? form.hosts
-            .split("\n")
-            .map((host) => host.trim())
-            .filter((host) => host !== "")
-        : null,
+      hosts: form.limited ? linesOf(form.hosts) : null,
+      tls: tlsOf(form, was.tls),
       variables: Object.fromEntries(rows.map((row) => [row.name, valueOf(row)])),
     },
     typed: inKeychain.filter(({ secret }) => secret !== "").map(({ name, secret }) => ({ name, secret })),
