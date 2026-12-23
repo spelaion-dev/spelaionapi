@@ -176,7 +176,7 @@ pub(crate) fn may_be_secret(name: &str, value: &str) -> bool {
 }
 
 /// What `text` has with the shape of a secret, whatever it is, and who sends an address in it.
-fn by_shape(text: &str) -> impl Iterator<Item = Found> {
+pub(crate) fn by_shape(text: &str) -> impl Iterator<Item = Found> {
     let shapes = SHAPES.find_iter(text).map(|found| Found {
         name: String::new(),
         at: found.range(),

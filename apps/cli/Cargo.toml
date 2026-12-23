@@ -14,5 +14,8 @@ path = "src/main.rs"
 [dependencies]
 spelaionapi-core.workspace = true
 
+[dev-dependencies]
+tempfile = { workspace = true }
+
 [lints]
 workspace = true

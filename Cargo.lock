@@ -4460,6 +4460,7 @@ name = "spelaionapi-cli"
 version = "0.1.0"
 dependencies = [
  "spelaionapi-core",
+ "tempfile",
 ]
 
 [[package]]

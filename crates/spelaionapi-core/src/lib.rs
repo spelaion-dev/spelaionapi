@@ -4,6 +4,7 @@
 //! What goes where is in `docs/architecture.md`.
 
 pub mod body;
+pub mod check;
 pub mod collections;
 pub mod curl;
 pub mod environments;
