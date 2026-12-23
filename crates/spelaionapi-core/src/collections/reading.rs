@@ -66,7 +66,7 @@ pub enum RequestProblem {
     ReservedFile,
     #[error("it is not in a collection: a request goes in a folder of `apis`")]
     NotInCollection,
-    #[error("it is a link to a folder: what is there is not read")]
+    #[error("it is a link: what is there is not read")]
     LinkedFolder,
     #[error("the name of the file is not text")]
     NameNotText,

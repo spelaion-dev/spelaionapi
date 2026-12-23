@@ -19,6 +19,7 @@ use std::path::{Path, PathBuf};
 
 use spelaion_files::FileOf;
 use spelaion_files::profiles::{TUNNELS_DIR, find_profiles};
+use spelaion_files::types::CONNECTION_TYPES_FILE;
 use spelaion_files::vars;
 
 use crate::collections::{
@@ -27,6 +28,7 @@ use crate::collections::{
 };
 use crate::environments::{Environment, EnvironmentsFolder};
 use crate::problem::FileProblem;
+use written_secrets::Ours;
 
 const TEAM_FOLDER: &str = ".spelaion";
 
@@ -62,7 +64,8 @@ pub struct Finding {
 impl fmt::Display for Finding {
     /// `<file>:<line>:<column>: <severity>: <message>`, as compilers write it.
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(f, "{}", self.file.display())?;
+        // The name of a file can be anything too.
+        f.write_str(&written_secrets::shown(&self.file.display().to_string()))?;
         if let Some(line) = self.line {
             write!(f, ":{line}")?;
             if let Some(column) = self.column {
@@ -101,15 +104,25 @@ impl Report {
 pub enum CheckError {
     #[error("there is no `.spelaion` folder in {}", root.display())]
     NoTeamFolder { root: PathBuf },
+    /// A pull can bring it so: what is there is not of the repository.
+    #[error("{} is a link: what is there was not looked at", folder.display())]
+    Link { folder: PathBuf },
 }
 
 /// Looks at the team's folder of the repository in `root`, or at `root` when it is one.
 pub fn check_team_folder(root: &Path) -> Result<Report, CheckError> {
     let inside = root.join(TEAM_FOLDER);
-    let folder = if inside.is_dir() {
+    // Without a `/` at its end, which would follow the link.
+    let itself = root.with_file_name(TEAM_FOLDER);
+    let is_itself = root.file_name().is_some_and(|name| name == TEAM_FOLDER);
+    let folder = if is_link(&inside) {
+        return Err(CheckError::Link { folder: inside });
+    } else if inside.is_dir() {
         inside
-    } else if root.is_dir() && root.file_name().is_some_and(|name| name == TEAM_FOLDER) {
-        root.to_path_buf()
+    } else if is_itself && is_link(&itself) {
+        return Err(CheckError::Link { folder: itself });
+    } else if is_itself && itself.is_dir() {
+        itself
     } else {
         let root = root.to_path_buf();
         return Err(CheckError::NoTeamFolder { root });
@@ -125,6 +138,9 @@ pub fn check_team_folder(root: &Path) -> Result<Report, CheckError> {
         folder,
         mut findings,
     } = check;
+    for finding in &mut findings {
+        finding.message = written_secrets::shown(&finding.message);
+    }
     findings.sort_by(|a, b| {
         (&a.file, a.line, a.column, a.severity, &a.message)
             .cmp(&(&b.file, b.line, b.column, b.severity, &b.message))
@@ -237,6 +253,10 @@ impl Check {
             Content::File { file } => vec![file.clone()],
             Content::Text { .. } => Vec::new(),
         };
+        let is_text = matches!(
+            &request.body,
+            Some(Body::Json(_) | Body::Xml(_) | Body::Text(_))
+        );
         let named = match &request.body {
             Some(Body::Json(content) | Body::Xml(content) | Body::Text(content)) => one(content),
             Some(Body::Multipart { parts }) => {
@@ -247,10 +267,25 @@ impl Check {
             Some(Body::Form { .. }) | None => Vec::new(),
         };
         for file in named {
-            if variable_names(&file).is_empty()
-                && let Some(problem) = of.body_file_problem(folder, &file)
-            {
-                self.say(Severity::Error, at, format!("its body, {file}: {problem}"));
+            if !variable_names(&file).is_empty() {
+                continue;
+            }
+            let (path, opened) = match of.body_file(folder, &file) {
+                Ok(found) => found,
+                Err(problem) => {
+                    self.say(Severity::Error, at, format!("its body, {file}: {problem}"));
+                    continue;
+                }
+            };
+            match written_secrets::in_body_file(opened) {
+                Ok(Some(names)) => self.may_have_credentials(&path, names),
+                Ok(None) if is_text => {
+                    let message = "it is not UTF-8: whether it has a secret was not looked at";
+                    self.say(Severity::Warning, &path, message);
+                }
+                // A picture, or another file.
+                Ok(None) => {}
+                Err(error) => self.does_not_load(&FileProblem::unreadable(&path, &error)),
             }
         }
     }
@@ -269,7 +304,7 @@ impl Check {
             match &entry.content {
                 Ok(says) => {
                     self.may_have_credentials(&entry.file, written_secrets::in_environment(says));
-                    self.tunnel(&entry.file, says, &profiles);
+                    self.tunnel(&entry.file, says, profiles.as_ref());
                 }
                 Err(problem) => self.does_not_load(problem),
             }
@@ -277,16 +312,12 @@ impl Check {
         all.environments.len()
     }
 
-    /// The names of the network profiles, the ones that do not load too.
-    fn profiles(&mut self) -> BTreeSet<String> {
+    /// The names of the network profiles, the ones that do not load too. `None`: one is a link,
+    /// which `files` says, and none is read.
+    fn profiles(&mut self) -> Option<BTreeSet<String>> {
         let tunnels = self.folder.join(TUNNELS_DIR);
-        if is_link(&tunnels) {
-            self.say(
-                Severity::Error,
-                &tunnels,
-                "it is a link, and is not followed",
-            );
-            return BTreeSet::new();
+        if has_link(&tunnels) {
+            return None;
         }
         let (found, problems) = find_profiles(&tunnels);
         for problem in problems {
@@ -308,11 +339,11 @@ impl Check {
             }
             names.insert(profile.name);
         }
-        names
+        Some(names)
     }
 
-    fn tunnel(&mut self, file: &Path, says: &Environment, profiles: &BTreeSet<String>) {
-        let Some(tunnel) = says.tunnel.as_deref() else {
+    fn tunnel(&mut self, file: &Path, says: &Environment, profiles: Option<&BTreeSet<String>>) {
+        let (Some(tunnel), Some(profiles)) = (says.tunnel.as_deref(), profiles) else {
             return;
         };
         // What a variable is worth is each person's.
@@ -326,16 +357,8 @@ impl Check {
 
     /// Every file of the folder, whoever's it is, by its name and by what is written in it.
     fn files(&mut self) {
-        let own = self.folder.join("api");
-        if std::fs::symlink_metadata(&own).is_ok() {
-            let message = "what an agent can do, and whom to trust, is each person's: \
-                a team's folder has no `api`";
-            self.say(Severity::Error, &own, message);
-        }
-        let ours = ["apis", "environments"].map(|name| self.folder.join(name));
         let mut folders = vec![self.folder.clone()];
         while let Some(folder) = folders.pop() {
-            let is_ours = ours.iter().any(|own| folder.starts_with(own));
             let entries = match std::fs::read_dir(&folder) {
                 Ok(entries) => entries,
                 Err(error) => {
@@ -349,14 +372,30 @@ impl Check {
             for entry in entries {
                 let path = entry.path();
                 let name = entry.file_name().to_string_lossy().into_owned();
-                if is_ours {
+                // As the systems that do not tell case apart find them.
+                let inside = path.strip_prefix(&self.folder).unwrap_or(&path);
+                let top = inside.iter().next().unwrap_or_default();
+                let top = top.to_string_lossy().to_lowercase();
+                let ours = match top.as_str() {
+                    "apis" => Some(Ours::Requests),
+                    "environments" => Some(Ours::Environments),
+                    _ => None,
+                };
+                if folder == self.folder {
+                    self.at_the_top(&path, &name);
+                } else if ours.is_some() {
                     self.name(&path, &name, &mut names);
                 }
                 match entry.file_type() {
                     // What is there may be outside the repository.
                     Ok(kind) if kind.is_symlink() => {
                         let message = "it is a link: what is there was not looked at";
-                        self.say(Severity::Warning, &path, message);
+                        let severity = if top == TUNNELS_DIR {
+                            Severity::Error
+                        } else {
+                            Severity::Warning
+                        };
+                        self.say(severity, &path, message);
                     }
                     Ok(kind) if kind.is_dir() => folders.push(path),
                     Ok(_) => {
@@ -367,8 +406,7 @@ impl Check {
                                 each person's: a team's folder has no file of this name";
                             self.say(Severity::Error, &path, message);
                         }
-                        self.findings
-                            .extend(written_secrets::in_file(&path, is_ours));
+                        self.findings.extend(written_secrets::in_file(&path, ours));
                     }
                     Err(error) => self.does_not_load(&FileProblem::unreadable(&path, &error)),
                 }
@@ -376,8 +414,29 @@ impl Check {
         }
     }
 
+    /// What is in the folder itself, by its name.
+    fn at_the_top(&mut self, path: &Path, name: &str) {
+        if name.eq_ignore_ascii_case("api") {
+            let message = "what an agent can do, and whom to trust, is each person's: \
+                a team's folder has no `api`";
+            self.say(Severity::Error, path, message);
+        }
+        for own in ["apis", "environments", TUNNELS_DIR, CONNECTION_TYPES_FILE] {
+            if name != own && name.eq_ignore_ascii_case(own) {
+                let message = format!(
+                    "it is `{own}` for Windows and macOS, and nothing for Linux: write it so"
+                );
+                self.say(Severity::Error, path, message);
+            }
+        }
+    }
+
     /// Whether every system can have it, and beside the others.
     fn name(&mut self, path: &Path, name: &str, others: &mut BTreeMap<String, String>) {
+        if written_secrets::is_in_name(name) {
+            let message = "its name has the shape of a secret: whoever has the repository has it";
+            self.say(Severity::Error, path, message);
+        }
         if !works_everywhere(name) {
             let message = "Windows, macOS or Linux cannot have this name";
             self.say(Severity::Warning, path, message);
@@ -389,4 +448,17 @@ impl Check {
             self.say(Severity::Error, path, message);
         }
     }
+}
+
+/// Whether `folder` is a link, or has one, however deep.
+fn has_link(folder: &Path) -> bool {
+    if is_link(folder) {
+        return true;
+    }
+    let entries = std::fs::read_dir(folder).into_iter().flatten().flatten();
+    entries.into_iter().any(|entry| match entry.file_type() {
+        Ok(kind) => kind.is_symlink() || (kind.is_dir() && has_link(&entry.path())),
+        // Not told: it is not read.
+        Err(_) => true,
+    })
 }

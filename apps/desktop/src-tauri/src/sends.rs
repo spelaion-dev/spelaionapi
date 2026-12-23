@@ -187,6 +187,7 @@ mirror!(
         Revoked,
         BadCertificate,
         ClientCertificate,
+        ClientCertificateRefused,
         NotTls,
         NothingInCommon,
         Other

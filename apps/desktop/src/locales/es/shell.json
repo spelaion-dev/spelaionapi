@@ -280,6 +280,7 @@
       "revoked": "El certificado de «{{host}}» está revocado.",
       "badCertificate": "El certificado de «{{host}}» no está bien hecho.",
       "clientCertificate": "«{{host}}» pide un certificado de cliente.",
+      "clientCertificateRefused": "«{{host}}» no ha aceptado el certificado de cliente de este entorno.",
       "notTls": "«{{host}}» no responde con TLS en ese puerto: puede que sea http://.",
       "nothingInCommon": "«{{host}}» no ofrece una versión de TLS que esta aplicación acepte.",
       "other": "No se ha podido asegurar la conexión con «{{host}}»."
@@ -462,7 +463,7 @@
     "fileOutside": "el archivo no está dentro de la colección, o su ruta no está escrita con «/»",
     "reservedFile": "aquí un archivo no puede llamarse agents.toml ni tools.toml: los lee SpelaionSSH",
     "notInCollection": "no está en una colección: una petición va en una carpeta de «apis»",
-    "linkedFolder": "es un enlace a una carpeta: lo que hay ahí no se lee",
+    "linkedFolder": "es un enlace: lo que hay ahí no se lee",
     "nameNotText": "el nombre del archivo no es texto",
     "notVariableName": "el nombre de una variable lleva letras, números, «_», «-» y «.»",
     "notValue": "es un texto, o «{ secret = \"…\" }»",

@@ -94,6 +94,8 @@ pub enum TlsProblem {
     BadCertificate,
     #[error("it asks for a client certificate")]
     ClientCertificate,
+    #[error("it did not accept the client certificate")]
+    ClientCertificateRefused,
     #[error("it does not speak TLS on that port")]
     NotTls,
     #[error("it has no version or cipher in common with this client")]

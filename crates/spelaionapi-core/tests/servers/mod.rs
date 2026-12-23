@@ -21,6 +21,7 @@ use rcgen::{BasicConstraints, CertificateParams, IsCa, Issuer, KeyPair, KeyUsage
 use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
+use rustls::sign::{CertifiedKey, SingleCertAndKey};
 use spelaionapi_core::send::{
     Answer, Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings,
 };
@@ -237,6 +238,46 @@ pub struct Authority {
     issuer: Issuer<'static, KeyPair>,
     /// Whether its servers want a client certificate, of its own.
     pub asks_who: bool,
+    /// Whether the certificates that it makes are of version 1.
+    pub old: bool,
+    /// Whether its servers show a certificate whose key they do not have.
+    pub lies: bool,
+    /// The version of TLS that its servers speak, when it is only one.
+    pub only: Option<&'static rustls::SupportedProtocolVersion>,
+}
+
+/// `certificate` as one of version 1, which says neither its version nor any extension. Who
+/// issued it did not sign that.
+fn of_version_1(certificate: &[u8]) -> CertificateDer<'static> {
+    /// The values in a DER, each one whole, and where what is in it starts.
+    fn values(mut from: &[u8]) -> Vec<(&[u8], usize)> {
+        let mut values = Vec::new();
+        while !from.is_empty() {
+            let more = usize::from(from[1].saturating_sub(0x80));
+            let start = 2 + more;
+            let long = from[2..start]
+                .iter()
+                .fold(0, |len, byte| len * 256 + usize::from(*byte));
+            let len = if more == 0 { from[1].into() } else { long };
+            values.push((&from[..start + len], start));
+            from = &from[start + len..];
+        }
+        values
+    }
+    fn sequence(inside: &[u8]) -> Vec<u8> {
+        let len = u16::try_from(inside.len()).unwrap().to_be_bytes();
+        [&[0x30, 0x82], &len[..], inside].concat()
+    }
+    let (whole, start) = values(certificate)[0];
+    let parts = values(&whole[start..]);
+    let (signed, start) = parts[0];
+    let kept: Vec<u8> = values(&signed[start..])
+        .into_iter()
+        .filter(|(value, _)| !matches!(value[0], 0xA0 | 0xA3))
+        .flat_map(|(value, _)| value.to_vec())
+        .collect();
+    let all = [sequence(&kept), parts[1].0.to_vec(), parts[2].0.to_vec()].concat();
+    sequence(&all).into()
 }
 
 /// Days from today a certificate is valid: Apple's systems refuse one of more than 825.
@@ -258,6 +299,9 @@ impl Authority {
             certificate,
             issuer,
             asks_who: false,
+            old: false,
+            lies: false,
+            only: None,
         }
     }
 
@@ -268,11 +312,20 @@ impl Authority {
         params.extended_key_usages = vec![rcgen::ExtendedKeyUsagePurpose::ClientAuth];
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         dated(&mut params, VALID);
-        let certificate = params.signed_by(&key, &self.issuer).unwrap();
+        let certificate = self.made(&params, &key);
         (
-            pem("CERTIFICATE", certificate.der()),
+            pem("CERTIFICATE", &certificate),
             pem("PRIVATE KEY", &key.serialize_der()),
         )
+    }
+
+    fn made(&self, params: &CertificateParams, key: &KeyPair) -> CertificateDer<'static> {
+        let certificate = params.signed_by(key, &self.issuer).unwrap().der().clone();
+        if self.old {
+            of_version_1(&certificate)
+        } else {
+            certificate
+        }
     }
 
     pub fn pem(&self) -> String {
@@ -287,10 +340,20 @@ impl Authority {
         params.key_usages = vec![KeyUsagePurpose::DigitalSignature];
         params.use_authority_key_identifier_extension = true;
         dated(&mut params, valid);
-        let certificate = params.signed_by(&key, &self.issuer).unwrap();
+        let certificate = self.made(&params, &key);
+        let own = if self.lies {
+            KeyPair::generate().unwrap()
+        } else {
+            key
+        };
         let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
+        let own = PrivateKeyDer::Pkcs8(own.serialize_der().into());
+        let own = provider.key_provider.load_private_key(own).unwrap();
+        let versions = self
+            .only
+            .map_or(rustls::ALL_VERSIONS.to_vec(), |one| vec![one]);
         let config = ServerConfig::builder_with_provider(provider.clone())
-            .with_safe_default_protocol_versions()
+            .with_protocol_versions(&versions)
             .unwrap();
         let config = if self.asks_who {
             let mut ours = rustls::RootCertStore::empty();
@@ -300,12 +363,9 @@ impl Authority {
         } else {
             config.with_no_client_auth()
         };
-        let mut config = config
-            .with_single_cert(
-                vec![certificate.der().clone()],
-                PrivateKeyDer::Pkcs8(key.serialize_der().into()),
-            )
-            .unwrap();
+        // Not `with_single_cert`, which takes neither an old one nor another's.
+        let shown = SingleCertAndKey::from(CertifiedKey::new(vec![certificate], own));
+        let mut config = config.with_cert_resolver(Arc::new(shown));
         config.alpn_protocols = alpn.iter().map(|name| name.as_bytes().to_vec()).collect();
         Arc::new(config)
     }

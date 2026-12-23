@@ -11,12 +11,12 @@ use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
-use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
-use rustls::sign::CertifiedKey;
+use rustls::sign::{CertifiedKey, SigningKey, SingleCertAndKey};
 use rustls::{
     AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError,
-    InconsistentKeys, SignatureScheme,
+    SignatureScheme,
 };
 use rustls_platform_verifier::Verifier;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -24,6 +24,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use super::error::{SendProblem, TlsProblem, chain};
+use super::tls_certificate::PublicKey;
 
 /// How a server is verified. A connection opened with one is never used with another.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -44,6 +45,7 @@ struct Identity {
     /// Its own first, and then the ones of who signed it.
     chain: Vec<CertificateDer<'static>>,
     key: PrivateKeyDer<'static>,
+    signs: Arc<dyn SigningKey>,
 }
 
 /// Why a certificate and a key are no identity. It says nothing of the key.
@@ -67,15 +69,12 @@ impl ClientIdentity {
             .key_provider
             .load_private_key(key.clone_key())
             .map_err(|_| IdentityProblem::BadKey)?;
-        match CertifiedKey::new(chain.clone(), signs).keys_match() {
-            Ok(()) | Err(TlsError::InconsistentKeys(InconsistentKeys::Unknown)) => {
-                Ok(Self(Arc::new(Identity { chain, key })))
-            }
-            Err(TlsError::InconsistentKeys(InconsistentKeys::KeyMismatch)) => {
-                Err(IdentityProblem::AnotherKey)
-            }
-            Err(_) => Err(IdentityProblem::BadCertificate),
+        let own = chain.first().ok_or(IdentityProblem::BadCertificate)?;
+        let own = PublicKey::of(own).map_err(|_| IdentityProblem::BadCertificate)?;
+        if signs.public_key().is_some_and(|key| *key != *own.whole) {
+            return Err(IdentityProblem::AnotherKey);
         }
+        Ok(Self(Arc::new(Identity { chain, key, signs })))
     }
 }
 
@@ -160,7 +159,9 @@ fn configure(settings: &TlsSettings) -> Result<ClientConfig, TlsError> {
         .with_custom_certificate_verifier(verifier);
     let mut config = match identity {
         Some(ClientIdentity(identity)) => {
-            config.with_client_auth_cert(identity.chain.clone(), identity.key.clone_key())?
+            // They were found to be of each other already.
+            let shown = CertifiedKey::new(identity.chain.clone(), identity.signs.clone());
+            config.with_client_cert_resolver(Arc::new(SingleCertAndKey::from(shown)))
         }
         None => config.with_no_client_auth(),
     };
@@ -192,7 +193,8 @@ impl ServerCertVerifier for Anybody {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
         let algorithms = &self.0.signature_verification_algorithms;
-        verify_tls12_signature(message, cert, dss, algorithms)
+        PublicKey::of(cert)?.verify_tls12(message, dss, algorithms)?;
+        Ok(HandshakeSignatureValid::assertion())
     }
 
     fn verify_tls13_signature(
@@ -202,7 +204,8 @@ impl ServerCertVerifier for Anybody {
         dss: &DigitallySignedStruct,
     ) -> Result<HandshakeSignatureValid, TlsError> {
         let algorithms = &self.0.signature_verification_algorithms;
-        verify_tls13_signature(message, cert, dss, algorithms)
+        PublicKey::of(cert)?.verify_tls13(message, dss, algorithms)?;
+        Ok(HandshakeSignatureValid::assertion())
     }
 
     fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
@@ -210,31 +213,64 @@ impl ServerCertVerifier for Anybody {
     }
 }
 
-/// A server that wants a client certificate says so after the handshake (TLS 1.3), when the
-/// request is already on its way and hyper no longer tells one error from another.
+/// A server that wants a client certificate, or does not accept the one that it is shown, says so
+/// after the handshake (TLS 1.3), when the request is already on its way and hyper no longer
+/// tells one error from another.
 #[derive(Clone, Default)]
-pub(super) struct Refusal(Arc<OnceLock<()>>);
+pub(super) struct Refusal {
+    why: Arc<OnceLock<TlsProblem>>,
+    /// Whether this side has a certificate to show.
+    has_identity: bool,
+}
 
 impl Refusal {
-    pub fn happened(&self) -> bool {
-        self.0.get().is_some()
+    pub fn why(&self) -> Option<TlsProblem> {
+        self.why.get().copied()
     }
 
-    fn look(&self, error: &io::Error) {
-        if matches!(
-            tls_error(error),
-            Some(TlsError::AlertReceived(
-                AlertDescription::CertificateRequired
-            ))
-        ) {
-            let _ = self.0.set(());
+    fn look(&self, error: &io::Error, was_heard: bool) {
+        let Some(TlsError::AlertReceived(alert)) = tls_error(error) else {
+            return;
+        };
+        if let Some(why) = of_the_client(*alert, self.has_identity, was_heard) {
+            let _ = self.why.set(why);
         }
+    }
+}
+
+/// What `alert` says of this side's certificate, if it does. After the server `was_heard`, some
+/// can be of something else.
+fn of_the_client(
+    alert: AlertDescription,
+    has_identity: bool,
+    was_heard: bool,
+) -> Option<TlsProblem> {
+    match alert {
+        AlertDescription::CertificateRequired => Some(TlsProblem::ClientCertificate),
+        AlertDescription::BadCertificate
+        | AlertDescription::UnsupportedCertificate
+        | AlertDescription::CertificateRevoked
+        | AlertDescription::CertificateExpired
+        | AlertDescription::CertificateUnknown
+        | AlertDescription::UnknownCA
+            if has_identity =>
+        {
+            Some(TlsProblem::ClientCertificateRefused)
+        }
+        AlertDescription::AccessDenied | AlertDescription::DecryptError
+            if has_identity && !was_heard =>
+        {
+            Some(TlsProblem::ClientCertificateRefused)
+        }
+        // Not our enum: rustls adds to it.
+        _ => None,
     }
 }
 
 pub(super) struct Secured<S> {
     stream: TlsStream<S>,
     pub refusal: Refusal,
+    was_heard: bool,
 }
 
 impl<S> Secured<S> {
@@ -260,15 +296,26 @@ pub(super) async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
         .map_err(|error| failed(TlsProblem::Other, chain(&error)))?;
     let server = ServerName::try_from(name.to_owned())
         .map_err(|error| failed(TlsProblem::OtherName, chain(&error)))?;
+    let has_identity = settings.identity.is_some();
     match TlsConnector::from(config).connect(server, stream).await {
         Ok(stream) => Ok(Secured {
             stream,
-            refusal: Refusal::default(),
+            refusal: Refusal {
+                why: Arc::default(),
+                has_identity,
+            },
+            was_heard: false,
         }),
-        Err(error) => Err(failed(
-            tls_error(&error).map_or(TlsProblem::Other, why),
-            chain(&error),
-        )),
+        Err(error) => {
+            let reason = match tls_error(&error) {
+                Some(TlsError::AlertReceived(alert)) => {
+                    of_the_client(*alert, has_identity, false).unwrap_or_else(|| of_alert(*alert))
+                }
+                Some(error) => why(error),
+                None => TlsProblem::Other,
+            };
+            Err(failed(reason, chain(&error)))
+        }
     }
 }
 
@@ -295,17 +342,22 @@ fn why(error: &TlsError) -> TlsProblem {
             _ => TlsProblem::BadCertificate,
         },
         TlsError::InvalidMessage(_) => TlsProblem::NotTls,
-        TlsError::PeerIncompatible(_)
-        | TlsError::NoApplicationProtocol
-        | TlsError::AlertReceived(
-            AlertDescription::ProtocolVersion
-            | AlertDescription::HandshakeFailure
-            | AlertDescription::InsufficientSecurity
-            | AlertDescription::NoApplicationProtocol,
-        ) => TlsProblem::NothingInCommon,
-        TlsError::AlertReceived(AlertDescription::CertificateRequired) => {
-            TlsProblem::ClientCertificate
+        TlsError::PeerIncompatible(_) | TlsError::NoApplicationProtocol => {
+            TlsProblem::NothingInCommon
         }
+        TlsError::AlertReceived(alert) => of_alert(*alert),
+        _ => TlsProblem::Other,
+    }
+}
+
+/// What the server said to end the handshake, but for what it says of this side's certificate.
+fn of_alert(alert: AlertDescription) -> TlsProblem {
+    match alert {
+        AlertDescription::ProtocolVersion
+        | AlertDescription::HandshakeFailure
+        | AlertDescription::InsufficientSecurity
+        | AlertDescription::NoApplicationProtocol => TlsProblem::NothingInCommon,
+        // Not our enum: rustls adds to it.
         _ => TlsProblem::Other,
     }
 }
@@ -327,9 +379,12 @@ impl<S: AsyncRead + AsyncWrite + Unpin> AsyncRead for Secured<S> {
         cx: &mut Context<'_>,
         buf: &mut ReadBuf<'_>,
     ) -> Poll<io::Result<()>> {
+        let before = buf.filled().len();
         let read = Pin::new(&mut self.stream).poll_read(cx, buf);
-        if let Poll::Ready(Err(error)) = &read {
-            self.refusal.look(error);
+        match &read {
+            Poll::Ready(Err(error)) => self.refusal.look(error, self.was_heard),
+            Poll::Ready(Ok(())) if buf.filled().len() > before => self.was_heard = true,
+            Poll::Ready(Ok(())) | Poll::Pending => {}
         }
         read
     }
@@ -361,6 +416,29 @@ mod tests {
     use rustls::OtherError;
 
     use super::*;
+
+    #[test]
+    fn what_a_server_says_of_a_certificate_is_told_when_one_was_shown() {
+        use AlertDescription::{AccessDenied, CertificateRequired, DecryptError, UnknownCA};
+        let refused = Some(TlsProblem::ClientCertificateRefused);
+        for (alert, has_identity, was_heard, expected) in [
+            (UnknownCA, true, false, refused),
+            (UnknownCA, true, true, refused),
+            (UnknownCA, false, false, None),
+            (DecryptError, true, false, refused),
+            (AccessDenied, true, true, None),
+            (
+                CertificateRequired,
+                false,
+                false,
+                Some(TlsProblem::ClientCertificate),
+            ),
+            (AlertDescription::InternalError, true, false, None),
+        ] {
+            let told = of_the_client(alert, has_identity, was_heard);
+            assert_eq!(told, expected, "{alert:?}");
+        }
+    }
 
     #[test]
     fn what_macos_says_of_a_date_is_told_apart() {

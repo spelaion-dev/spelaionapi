@@ -198,6 +198,88 @@ async fn a_send_that_is_not_verified_says_so_and_no_other_is_like_it() {
     assert!(!clear.send(&client).is_unverified());
 }
 
+const VERSIONS: [&rustls::SupportedProtocolVersion; 2] =
+    [&rustls::version::TLS12, &rustls::version::TLS13];
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_certificate_of_version_1_is_enough_when_nobody_looks_at_it() {
+    let made = Made::new();
+    let mut authority = Authority::new();
+    authority.old = true;
+    let (certificate, key) = authority.client();
+    let (another, _) = authority.client();
+    made.write(
+        "personal/environments/me.pem",
+        &format!("{key}{certificate}"),
+    );
+    made.write("personal/environments/other.pem", &another);
+    let folder = made.person("open", "[tls]\nverify = false");
+    let who = |certificate: &str| {
+        format!(
+            "[tls]\nverify = false\nclient_certificate = \"{certificate}\"\nclient_key = \"me.pem\""
+        )
+    };
+    made.person("mine", &who("me.pem"));
+    made.person("another", &who("other.pem"));
+    for only in VERSIONS {
+        authority.only = Some(only);
+        let server = up(&authority, &["localhost"], VALID).await;
+        let address = format!("https://localhost:{}/", server.port);
+        for id in ["open", "mine"] {
+            let sent = prepare(&folder, id, &address).unwrap();
+            assert_eq!(answered(&mut sent.send(&Client::new())).await, 200, "{id}");
+        }
+        assert_eq!(
+            problem(prepare(&folder, "another", &address)),
+            Problem::Identity(IdentityProblem::AnotherKey)
+        );
+    }
+}
+
+/// Not verifying a server is not knowing whose it is: it still has to have the key of what it
+/// shows, or whoever has seen a certificate could show it.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_server_that_is_not_verified_has_the_key_of_its_certificate() {
+    let made = Made::new();
+    let folder = made.person("open", "[tls]\nverify = false");
+    for only in VERSIONS {
+        for old in [false, true] {
+            let mut authority = Authority::new();
+            authority.lies = true;
+            authority.old = old;
+            authority.only = Some(only);
+            let server = up(&authority, &["localhost"], VALID).await;
+            let address = format!("https://localhost:{}/", server.port);
+            let sent = prepare(&folder, "open", &address).unwrap();
+            let told = refused(&mut sent.send(&Client::new())).await;
+            assert_eq!(told, TlsProblem::BadCertificate);
+            assert_eq!(server.seen.times(""), 0);
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_certificate_that_is_not_accepted_is_told() {
+    let made = Made::new();
+    let mut authority = Authority::new();
+    authority.asks_who = true;
+    let (certificate, key) = Authority::new().client();
+    made.write("personal/environments/ca.pem", &authority.pem());
+    made.write("personal/environments/me.pem", &(key + &certificate));
+    let folder = made.person(
+        "e",
+        "[tls]\nauthorities = [\"ca.pem\"]\nclient_certificate = \"me.pem\"\nclient_key = \"me.pem\"",
+    );
+    for only in VERSIONS {
+        authority.only = Some(only);
+        let server = up(&authority, &["localhost"], VALID).await;
+        let address = format!("https://localhost:{}/", server.port);
+        let sent = prepare(&folder, "e", &address).unwrap();
+        let told = refused(&mut sent.send(&Client::new())).await;
+        assert_eq!(told, TlsProblem::ClientCertificateRefused, "{only:?}");
+    }
+}
+
 #[tokio::test(flavor = "multi_thread")]
 async fn a_client_certificate_is_shown_to_who_asks_for_it() {
     let made = Made::new();
