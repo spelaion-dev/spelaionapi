@@ -107,7 +107,8 @@
     "fileFrom": "Named from the folder of this request, or by its whole path. It is read as it is when the request is sent.",
     "fileWhole": "Named by its whole path. It is read as it is when the request is sent.",
     "fileType": "It says what it is only if a “Content-Type” header does.",
-    "credentials": "In the file of this request as text, for whoever reads it: {{names}}."
+    "credentials": "In the file of this request as text, for whoever reads it: {{names}}.",
+    "variables": "Variables"
   },
   "rows": {
     "enabled": "Sent",
@@ -165,7 +166,7 @@
     "braces": "The address has a brace that is not part of a name such as {id}.",
     "noPathValue": "“{{name}}” has no value: write it in Parameters.",
     "dotsInPath": "With the value of “{{name}}” the address would go to another folder: it cannot be “.” or “..”.",
-    "variable": "“{{name}}” is a variable, and this version cannot give it a value. Nothing was sent.",
+    "variable": "“{{name}}” is a variable with no value here: give it one in the environment that is chosen beside Send. Nothing was sent.",
     "mistyped": "There are two opening braces that do not make a variable. Nothing was sent.",
     "noBaseUrl": "The address starts with “/”, and no folder of this request has a “base_url” to put before it.",
     "twoCredentials": "A header and the authentication both say who sends: leave only one.",
@@ -181,7 +182,8 @@
       "unreadable": "The file “{{file}}” of the body cannot be read: {{detail}}. Nothing was sent."
     },
     "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them.",
-    "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent."
+    "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent.",
+    "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",
@@ -362,9 +364,14 @@
       "move_item": "Move what is selected in Requests",
       "delete_item": "Delete what is selected in Requests",
       "paste_curl": "Paste a cURL command",
-      "copy_as_curl": "Copy as a cURL command"
+      "copy_as_curl": "Copy as a cURL command",
+      "choose_environment": "Choose the environment",
+      "new_environment": "New environment",
+      "edit_environment": "Edit the environment that is chosen",
+      "delete_environment": "Delete the environment that is chosen"
     },
-    "unselected": "Needs something selected in Requests"
+    "unselected": "Needs something selected in Requests",
+    "noEnvironment": "Needs an environment that is chosen"
   },
   "settings": {
     "title": "Settings",
@@ -417,7 +424,9 @@
     "window": "Could not change the window: {{detail}}",
     "noAnswer": "There is no response any more.",
     "notRead": "The response could not be read: {{detail}}",
-    "notChosen": "That file cannot be used: {{detail}}"
+    "notChosen": "That file cannot be used: {{detail}}",
+    "environments": "Something of the environments could not be done: {{detail}}",
+    "notAsked": "That send does not wait for an answer any more. Nothing was sent."
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -454,7 +463,18 @@
     "reservedFile": "a file here cannot be named agents.toml or tools.toml: SpelaionSSH reads them",
     "notInCollection": "it is not in a collection: a request goes in a folder of “apis”",
     "linkedFolder": "it is a link to a folder: what is there is not read",
-    "nameNotText": "the name of the file is not text"
+    "nameNotText": "the name of the file is not text",
+    "notVariableName": "the name of a variable has letters, digits, “_”, “-” and “.”",
+    "notValue": "it is a text, or “{ secret = \"…\" }”",
+    "notReplaced": "a “${” starts neither “${user.name}” nor “${env:NAME}”: write “$$” for a “$”",
+    "notHost": "a server is written as a host, a host with its port, or *.example.com",
+    "link": "it is a link: what is there may be outside the team's folder",
+    "reference": {
+      "notAReference": "it does not say where a secret is: write keychain, prompt, env:NAME, op://… or cmd:…, never the secret itself",
+      "vault": "Vault is not supported: use env:, op:// or cmd:",
+      "reservedName": "that name of the keychain is of something else: write keychain, or another name",
+      "runsAProgram": "op:// and cmd: run a program, and a team's file does not choose one: write keychain, prompt or env:NAME"
+    }
   },
   "crash": {
     "title": "SpelaionAPI has stopped working",
@@ -531,5 +551,105 @@
     },
     "variables": "What were variables of the shell are variables of the request: {{names}}.",
     "files": "When it is sent, it takes these files from this computer: {{names}}."
+  },
+  "environment": {
+    "none": "No environment",
+    "gone": "{{name}} (not there any more)",
+    "label": "Environment: {{name}}",
+    "withType": "{{name}} ({{type}})",
+    "choose": "Choose an environment",
+    "asksEverySend": "{{type}} · asks before every send",
+    "asksChanges": "{{type}} · asks before a change",
+    "doesNotLoad": "Does not load",
+    "edit": "Edit “{{name}}”…",
+    "new": "New environment…",
+    "newTitle": "New environment",
+    "editTitle": "Environment “{{name}}”",
+    "type": "Type",
+    "noType": "None",
+    "types": {
+      "dev": "Development",
+      "test": "Test",
+      "prod": "Production"
+    },
+    "variables": "Variables",
+    "variablesHelp": "A request takes each one by its name: {{example}}. A secret is never written in the file.",
+    "place": "Its value is",
+    "places": {
+      "text": "In the file",
+      "keychain": "A secret, in the keychain",
+      "prompt": "A secret, asked each time",
+      "reference": "A secret, somewhere else"
+    },
+    "nameOf": "Name of variable {{row}}",
+    "placeOf": "Where the value of variable {{row}} is",
+    "valueOf": "Value of variable {{row}}",
+    "removeOf": "Remove variable {{row}}",
+    "kept": "As it is in the keychain",
+    "askedFirst": "Asked for the first time it is used",
+    "asked": "Asked for before each send",
+    "referenceExample": "env:NAME, op://… or cmd:…",
+    "noName": "A variable has no name.",
+    "twice": "There are two variables called “{{name}}”.",
+    "limited": "Its secrets go only to some servers",
+    "hosts": "Servers that its secrets can go to",
+    "hostsHelp": "One in each line: a host, a host with its port, or *.example.com for every one below a domain.",
+    "nowhere": "With none here, its secrets go nowhere: a request that uses one is not sent. Write one in each line: a host, a host with its port, or *.example.com.",
+    "description": "Description",
+    "save": "Save",
+    "delete": "Delete…",
+    "deleteText": "Its file is deleted, and so are the secrets that only it has in the keychain. This cannot be undone.",
+    "secretsNotKept": "The environment is saved, but not its secrets in the keychain: {{problem}}"
+  },
+  "variables": {
+    "caption": "Variables of the request",
+    "nothing": "This request uses no variable. Write one as {{example}} in its address, its headers or its body.",
+    "empty": "Empty",
+    "hidden": "Hidden: it may be a secret",
+    "secret": "Secret ({{reference}})",
+    "none": "It has no value here",
+    "missing": "It needs {{names}}, which has no value"
+  },
+  "ask": {
+    "secretsTitle": "A secret is needed",
+    "secretsText": "“{{name}}” does not have it. Nothing has been sent yet.",
+    "keep": "Keep it in the system's keychain",
+    "confirmTitle": "Send to {{name}}?",
+    "confirm": "Send {{method}}",
+    "dismiss": "Do not send",
+    "why": {
+      "everySend": "This environment asks before every request. This one is {{method}}, to {{to}}.",
+      "changes": "{{method}} to {{to}} may change what is there.",
+      "anotherMethod": "It goes to {{to}} as {{method}}, but it tells the server to take it as another method: it may change what is there."
+    }
+  },
+  "inEnvironment": {
+    "missing": "The variable “{{name}}” needs {{missing}}, which has no value. Nothing was sent.",
+    "userFile": "Your own variables do not load, so nothing was sent. {{detail}}",
+    "reference": "The variable “{{name}}”: {{problem}}. Nothing was sent.",
+    "secret": "The secret of “{{name}}” could not be read: {{problem}} Nothing was sent.",
+    "notKept": "The secret of “{{name}}” could not be kept: {{problem}} Nothing was sent.",
+    "folder": "The environment's folder could not be found: {{detail}}. Nothing was sent.",
+    "anotherTeams": "The environment is another team's, and this request cannot use it. Nothing was sent.",
+    "tunnelNotYet": "The environment goes through a tunnel, and this version cannot use one yet. Nothing was sent.",
+    "secretInFileName": "“{{name}}” is a secret, and it cannot be in the name of a file. Nothing was sent.",
+    "secretInHost": "“{{name}}” is a secret, and it cannot be in the name of the server. Nothing was sent.",
+    "secretElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and the request has: {{names}}. Nothing was sent.",
+    "notHost": "“{{host}}”, among the servers that the secrets of this environment can go to, is not a server. Nothing was sent.",
+    "changed": "The environment changed after it asked. Nothing was sent: send it again to see it as it is now.",
+    "gone": "The environment “{{name}}” is not there any more: choose another one. Nothing was sent.",
+    "doesNotLoad": "The environment does not load, so nothing was sent. {{detail}}"
+  },
+  "secret": {
+    "noKeychain": "this system has no keychain running.",
+    "keychain": "the system's keychain answered: {{detail}}.",
+    "notKept": "the system's keychain took it, and does not have it.",
+    "noVariable": "there is no variable {{variable}} in the environment of this app.",
+    "notRun": "“{{program}}” could not be run: {{detail}}.",
+    "exited": "“{{program}}” ended with {{status}}.",
+    "exitedSaying": "“{{program}}” ended with {{status}}: {{said}}.",
+    "timedOut": "“{{program}}” did not end in {{seconds}} s.",
+    "notText": "what “{{program}}” printed is not text.",
+    "printedNothing": "the program printed nothing."
   }
 }

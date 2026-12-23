@@ -107,7 +107,8 @@
     "fileFrom": "Se nombra desde la carpeta de esta petición, o con su ruta completa. Se lee tal cual al enviar la petición.",
     "fileWhole": "Se nombra con su ruta completa. Se lee tal cual al enviar la petición.",
     "fileType": "Solo dice qué es si lo dice una cabecera «Content-Type».",
-    "credentials": "Está en el fichero de esta petición como texto, para quien lo lea: {{names}}."
+    "credentials": "Está en el fichero de esta petición como texto, para quien lo lea: {{names}}.",
+    "variables": "Variables"
   },
   "rows": {
     "enabled": "Se envía",
@@ -165,7 +166,7 @@
     "braces": "La dirección lleva una llave que no es de un nombre como {id}.",
     "noPathValue": "«{{name}}» no tiene valor: escríbelo en Parámetros.",
     "dotsInPath": "Con el valor de «{{name}}» la dirección iría a otra carpeta: no puede ser «.» ni «..».",
-    "variable": "«{{name}}» es una variable, y esta versión no puede darle un valor. No se ha enviado nada.",
+    "variable": "«{{name}}» es una variable sin valor aquí: dáselo en el entorno elegido junto a Enviar. No se ha enviado nada.",
     "mistyped": "Hay dos llaves de apertura que no forman una variable. No se ha enviado nada.",
     "noBaseUrl": "La dirección empieza por «/», y ninguna carpeta de esta petición tiene un «base_url» que poner delante.",
     "twoCredentials": "Una cabecera y la autenticación dicen las dos quién envía: deja solo una.",
@@ -181,7 +182,8 @@
       "unreadable": "El fichero «{{file}}» del cuerpo no se puede leer: {{detail}}. No se ha enviado nada."
     },
     "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas.",
-    "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada."
+    "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada.",
+    "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
@@ -362,9 +364,14 @@
       "move_item": "Mover lo seleccionado en Peticiones",
       "delete_item": "Eliminar lo seleccionado en Peticiones",
       "paste_curl": "Pegar un comando de cURL",
-      "copy_as_curl": "Copiar como comando de cURL"
+      "copy_as_curl": "Copiar como comando de cURL",
+      "choose_environment": "Elegir el entorno",
+      "new_environment": "Entorno nuevo",
+      "edit_environment": "Editar el entorno elegido",
+      "delete_environment": "Eliminar el entorno elegido"
     },
-    "unselected": "Necesita algo seleccionado en Peticiones"
+    "unselected": "Necesita algo seleccionado en Peticiones",
+    "noEnvironment": "Necesita un entorno elegido"
   },
   "settings": {
     "title": "Ajustes",
@@ -417,7 +424,9 @@
     "window": "No se pudo cambiar la ventana: {{detail}}",
     "noAnswer": "Ya no hay respuesta.",
     "notRead": "No se ha podido leer la respuesta: {{detail}}",
-    "notChosen": "Ese fichero no se puede usar: {{detail}}"
+    "notChosen": "Ese fichero no se puede usar: {{detail}}",
+    "environments": "Algo de los entornos no se ha podido hacer: {{detail}}",
+    "notAsked": "Ese envío ya no espera una respuesta. No se ha enviado nada."
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -454,7 +463,18 @@
     "reservedFile": "aquí un archivo no puede llamarse agents.toml ni tools.toml: los lee SpelaionSSH",
     "notInCollection": "no está en una colección: una petición va en una carpeta de «apis»",
     "linkedFolder": "es un enlace a una carpeta: lo que hay ahí no se lee",
-    "nameNotText": "el nombre del archivo no es texto"
+    "nameNotText": "el nombre del archivo no es texto",
+    "notVariableName": "el nombre de una variable lleva letras, números, «_», «-» y «.»",
+    "notValue": "es un texto, o «{ secret = \"…\" }»",
+    "notReplaced": "un «${» no empieza ni «${user.nombre}» ni «${env:NOMBRE}»: escribe «$$» para un «$»",
+    "notHost": "un servidor se escribe como un host, un host con su puerto, o *.example.com",
+    "link": "es un enlace: lo que hay ahí puede estar fuera de la carpeta del equipo",
+    "reference": {
+      "notAReference": "no dice dónde está un secreto: escribe keychain, prompt, env:NOMBRE, op://… o cmd:…, nunca el propio secreto",
+      "vault": "Vault no se admite: usa env:, op:// o cmd:",
+      "reservedName": "ese nombre del llavero es de otra cosa: escribe keychain, u otro nombre",
+      "runsAProgram": "op:// y cmd: ejecutan un programa, y el archivo de un equipo no elige ninguno: escribe keychain, prompt o env:NOMBRE"
+    }
   },
   "crash": {
     "title": "SpelaionAPI ha dejado de funcionar",
@@ -531,5 +551,105 @@
     },
     "variables": "Lo que eran variables del intérprete son variables de la petición: {{names}}.",
     "files": "Al enviarla, toma estos ficheros de este ordenador: {{names}}."
+  },
+  "environment": {
+    "none": "Sin entorno",
+    "gone": "{{name}} (ya no está)",
+    "label": "Entorno: {{name}}",
+    "withType": "{{name}} ({{type}})",
+    "choose": "Elegir un entorno",
+    "asksEverySend": "{{type}} · pregunta antes de cada envío",
+    "asksChanges": "{{type}} · pregunta antes de un cambio",
+    "doesNotLoad": "No carga",
+    "edit": "Editar «{{name}}»…",
+    "new": "Entorno nuevo…",
+    "newTitle": "Entorno nuevo",
+    "editTitle": "Entorno «{{name}}»",
+    "type": "Tipo",
+    "noType": "Ninguno",
+    "types": {
+      "dev": "Desarrollo",
+      "test": "Pruebas",
+      "prod": "Producción"
+    },
+    "variables": "Variables",
+    "variablesHelp": "Una petición usa cada una por su nombre: {{example}}. Un secreto nunca se escribe en el archivo.",
+    "place": "Su valor está",
+    "places": {
+      "text": "En el archivo",
+      "keychain": "Secreto, en el llavero",
+      "prompt": "Secreto, se pide cada vez",
+      "reference": "Secreto, en otro sitio"
+    },
+    "nameOf": "Nombre de la variable {{row}}",
+    "placeOf": "Dónde está el valor de la variable {{row}}",
+    "valueOf": "Valor de la variable {{row}}",
+    "removeOf": "Quitar la variable {{row}}",
+    "kept": "Como está en el llavero",
+    "askedFirst": "Se pide la primera vez que se usa",
+    "asked": "Se pide antes de cada envío",
+    "referenceExample": "env:NOMBRE, op://… o cmd:…",
+    "noName": "Hay una variable sin nombre.",
+    "twice": "Hay dos variables que se llaman «{{name}}».",
+    "limited": "Sus secretos solo van a algunos servidores",
+    "hosts": "Servidores a los que pueden ir sus secretos",
+    "hostsHelp": "Uno en cada línea: un servidor, un servidor con su puerto, o *.example.com para todos los de un dominio.",
+    "nowhere": "Sin ninguno aquí, sus secretos no van a ningún sitio: una petición que use uno no se envía. Escribe uno en cada línea: un servidor, un servidor con su puerto, o *.example.com.",
+    "description": "Descripción",
+    "save": "Guardar",
+    "delete": "Eliminar…",
+    "deleteText": "Se elimina su archivo, y también los secretos del llavero que son solo suyos. No se puede deshacer.",
+    "secretsNotKept": "El entorno se ha guardado, pero no sus secretos en el llavero: {{problem}}"
+  },
+  "variables": {
+    "caption": "Variables de la petición",
+    "nothing": "Esta petición no usa ninguna variable. Escribe una como {{example}} en su dirección, sus cabeceras o su cuerpo.",
+    "empty": "Vacía",
+    "hidden": "Oculto: puede ser un secreto",
+    "secret": "Secreto ({{reference}})",
+    "none": "Aquí no tiene valor",
+    "missing": "Necesita {{names}}, que no tiene valor"
+  },
+  "ask": {
+    "secretsTitle": "Hace falta un secreto",
+    "secretsText": "«{{name}}» no lo tiene. Todavía no se ha enviado nada.",
+    "keep": "Guardarlo en el llavero del sistema",
+    "confirmTitle": "¿Enviar a {{name}}?",
+    "confirm": "Enviar {{method}}",
+    "dismiss": "No enviar",
+    "why": {
+      "everySend": "Este entorno pregunta antes de cada petición. Esta es {{method}}, a {{to}}.",
+      "changes": "{{method}} a {{to}} puede cambiar lo que hay allí.",
+      "anotherMethod": "Va a {{to}} como {{method}}, pero le dice al servidor que la tome como otro método: puede cambiar lo que hay allí."
+    }
+  },
+  "inEnvironment": {
+    "missing": "La variable «{{name}}» necesita {{missing}}, que no tiene valor. No se ha enviado nada.",
+    "userFile": "Tus variables no cargan, así que no se ha enviado nada. {{detail}}",
+    "reference": "La variable «{{name}}»: {{problem}}. No se ha enviado nada.",
+    "secret": "No se ha podido leer el secreto de «{{name}}»: {{problem}} No se ha enviado nada.",
+    "notKept": "No se ha podido guardar el secreto de «{{name}}»: {{problem}} No se ha enviado nada.",
+    "folder": "No se ha encontrado la carpeta del entorno: {{detail}}. No se ha enviado nada.",
+    "anotherTeams": "El entorno es de otro equipo, y esta petición no puede usarlo. No se ha enviado nada.",
+    "tunnelNotYet": "El entorno va por un túnel, y esta versión todavía no puede usarlos. No se ha enviado nada.",
+    "secretInFileName": "«{{name}}» es un secreto, y no puede ir en el nombre de un fichero. No se ha enviado nada.",
+    "secretInHost": "«{{name}}» es un secreto, y no puede ir en el nombre del servidor. No se ha enviado nada.",
+    "secretElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y la petición lleva: {{names}}. No se ha enviado nada.",
+    "notHost": "«{{host}}», entre los servidores a los que pueden ir los secretos de este entorno, no es un servidor. No se ha enviado nada.",
+    "changed": "El entorno ha cambiado después de preguntar. No se ha enviado nada: envíala otra vez para verlo como está ahora.",
+    "gone": "El entorno «{{name}}» ya no está: elige otro. No se ha enviado nada.",
+    "doesNotLoad": "El entorno no carga, así que no se ha enviado nada. {{detail}}"
+  },
+  "secret": {
+    "noKeychain": "este sistema no tiene ningún llavero en marcha.",
+    "keychain": "el llavero del sistema ha respondido: {{detail}}.",
+    "notKept": "el llavero del sistema lo aceptó, y no lo tiene.",
+    "noVariable": "no hay ninguna variable {{variable}} en el entorno de esta aplicación.",
+    "notRun": "no se ha podido ejecutar «{{program}}»: {{detail}}.",
+    "exited": "«{{program}}» terminó con {{status}}.",
+    "exitedSaying": "«{{program}}» terminó con {{status}}: {{said}}.",
+    "timedOut": "«{{program}}» no terminó en {{seconds}} s.",
+    "notText": "lo que escribió «{{program}}» no es texto.",
+    "printedNothing": "el programa no escribió nada."
   }
 }

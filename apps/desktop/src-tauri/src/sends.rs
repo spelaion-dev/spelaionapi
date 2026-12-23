@@ -8,16 +8,20 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
+use spelaion_files::Secret;
+use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{BodyFileProblem, PathProblem, Request, Row};
+use spelaionapi_core::environments::{Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, Limits, OutgoingProblem,
-    Phase, SendError, SendProblem, SendState, Sending, Terms, TlsProblem, Unreached,
+    Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, OutgoingProblem, Phase,
+    SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
 };
 use spelaionapi_desktop_macros::command;
 use tauri::State;
 use tauri::ipc::Channel;
 
 use crate::answers::{AnswerItem, TimingsItem, blocking};
+use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
 use crate::requests::{BodyItem, Requests};
 
@@ -31,7 +35,25 @@ pub struct Sends {
 #[derive(Default)]
 struct Open {
     last: u32,
-    sends: HashMap<u32, Sending>,
+    sends: HashMap<u32, One>,
+}
+
+/// Where one of the sends is.
+enum One {
+    /// Being prepared: letting it go stops it from being sent.
+    Working,
+    Secrets(Box<SecretsAsked>, Channel<SendStateItem>),
+    Question(Box<Question>, Channel<SendStateItem>),
+    Sent(Sending),
+}
+
+impl One {
+    fn sending(&self) -> Option<&Sending> {
+        match self {
+            Self::Sent(sending) => Some(sending),
+            Self::Working | Self::Secrets(..) | Self::Question(..) => None,
+        }
+    }
 }
 
 impl Sends {
@@ -41,7 +63,13 @@ impl Sends {
 
     /// The answer of a send that has one, whole.
     pub fn answer(&self, send: u32) -> CmdResult<Arc<Answer>> {
-        match self.open().sends.get(&send).map(Sending::state) {
+        let state = self
+            .open()
+            .sends
+            .get(&send)
+            .and_then(One::sending)
+            .map(Sending::state);
+        match state {
             Some(SendState::Done(answer)) => Ok(answer),
             Some(
                 SendState::Preparing
@@ -71,6 +99,8 @@ pub struct DraftItem {
     pub folder: Option<String>,
     /// The saved request it is, whose file has the rest: its authentication and its options.
     pub saved: Option<String>,
+    /// The environment that it is sent in; `null` for none.
+    pub environment: Option<String>,
 }
 
 #[derive(Clone, Deserialize, Type)]
@@ -187,6 +217,9 @@ pub enum DraftProblemItem {
     Variable {
         name: String,
     },
+    VariableInName {
+        name: String,
+    },
     Mistyped,
     NoBaseUrl,
     TwoCredentials,
@@ -246,6 +279,7 @@ impl From<DraftProblem> for DraftProblemItem {
                 PathProblem::Dots { name } => Self::DotsInPath { name },
             },
             DraftProblem::Variable { name } => Self::Variable { name },
+            DraftProblem::VariableInName { name } => Self::VariableInName { name },
             DraftProblem::Mistyped => Self::Mistyped,
             DraftProblem::NoBaseUrl => Self::NoBaseUrl,
             DraftProblem::TwoCredentials => Self::TwoCredentials,
@@ -427,50 +461,141 @@ impl From<&SendState> for SendStateItem {
     }
 }
 
-/// Sends what a tab has, once, and answers with the send's number. Its states go by `on_state`
-/// as they change, up to the last. The answer is kept until `forget_send`.
-#[command]
-pub async fn send_request(
-    draft: DraftItem,
-    on_state: Channel<SendStateItem>,
-    sends: State<'_, Sends>,
-    requests: State<'_, Requests>,
-) -> CmdResult<u32> {
-    let place = draft
-        .folder
-        .clone()
-        .map(|folder| (folder, draft.saved.clone()));
-    let in_folder = match place {
-        Some((folder, id)) => Some(Requests::to_send(&requests, folder, id).await?),
-        None => None,
-    };
-    // The files of its body are opened.
-    let (outgoing, limits) = blocking(move || {
-        match in_folder {
-            Some((saved, given)) => draft.with(saved).outgoing_in(given),
-            None => draft
-                .with(None)
-                .outgoing()
-                .map(|sent| (sent, Limits::default())),
+/// A secret that the person has to say before a send.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedSecretItem {
+    /// The variable's.
+    pub name: String,
+    /// Whether it can go to the keychain, and not be asked for again.
+    pub can_be_kept: bool,
+}
+
+/// Why a send is asked about.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum WhyAskItem {
+    EverySend,
+    Changes,
+    AnotherMethod,
+}
+
+impl From<Why> for WhyAskItem {
+    fn from(why: Why) -> Self {
+        match why {
+            Why::EverySend => Self::EverySend,
+            Why::Changes => Self::Changes,
+            Why::AnotherMethod => Self::AnotherMethod,
         }
-        .map_err(|problem| CommandError::NotSent {
-            problem: problem.into(),
-        })
-    })
-    .await?;
-    let terms = Terms {
-        limits,
-        ..Terms::default()
-    };
-    let sending = sends.client.send(outgoing, terms);
+    }
+}
+
+/// Where a request that was asked to be sent is.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum NextItem {
+    /// It was sent: its states are on their way.
+    Sent,
+    /// It waits for `answer_secrets`.
+    Secrets {
+        environment: Option<EnvironmentItem>,
+        asked: Vec<AskedSecretItem>,
+    },
+    /// It waits for `confirm_send`.
+    Confirm {
+        environment: EnvironmentItem,
+        why: WhyAskItem,
+        method: String,
+        /// `https://api.test`
+        to: String,
+    },
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedSendItem {
+    /// The number that the page knows it by, from the first to the last.
+    pub send: u32,
+    pub next: NextItem,
+}
+
+/// What the person typed for a secret that was asked for. It has no `Debug`.
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TypedSecretItem {
+    pub name: String,
+    pub secret: String,
+    /// Whether it goes to the keychain.
+    pub keep: bool,
+}
+
+impl Sends {
+    /// Does what comes next for the send `id`, which is `Working`: sends it, or keeps what it
+    /// has to ask. One that was let go meanwhile is not sent.
+    fn go_on(
+        &self,
+        id: u32,
+        step: CmdResult<Step>,
+        on_state: Channel<SendStateItem>,
+    ) -> CmdResult<AskedSendItem> {
+        let mut open = self.open();
+        if !matches!(open.sends.get(&id), Some(One::Working)) {
+            return Err(CommandError::NotAsked);
+        }
+        let step = match step {
+            Ok(step) => step,
+            Err(error) => {
+                open.sends.remove(&id);
+                return Err(error);
+            }
+        };
+        let (next, one) = match step {
+            Step::Ready(ready) => {
+                let sending = ready.send(&self.client);
+                tell(&sending, on_state);
+                (NextItem::Sent, One::Sent(sending))
+            }
+            Step::AskSecrets(secrets) => {
+                let asked = secrets.asked().iter().map(|asked| AskedSecretItem {
+                    name: asked.name.clone(),
+                    can_be_kept: asked.can_be_kept(),
+                });
+                let next = NextItem::Secrets {
+                    environment: secrets.environment().map(EnvironmentItem::from),
+                    asked: asked.collect(),
+                };
+                (next, One::Secrets(secrets, on_state))
+            }
+            Step::Ask(question) => {
+                let next = NextItem::Confirm {
+                    environment: question.environment().into(),
+                    why: question.why().into(),
+                    method: question.method().to_owned(),
+                    to: question.to(),
+                };
+                (next, One::Question(question, on_state))
+            }
+        };
+        open.sends.insert(id, one);
+        Ok(AskedSendItem { send: id, next })
+    }
+
+    /// Takes what the send `id` waits for with `wanted`, once: a second answer finds nothing.
+    fn take<T>(&self, id: u32, wanted: impl FnOnce(One) -> Result<T, One>) -> CmdResult<T> {
+        let mut open = self.open();
+        let one = open.sends.remove(&id).ok_or(CommandError::NotAsked)?;
+        let (one, taken) = match wanted(one) {
+            Ok(taken) => (One::Working, Ok(taken)),
+            Err(one) => (one, Err(CommandError::NotAsked)),
+        };
+        open.sends.insert(id, one);
+        taken
+    }
+}
+
+/// Tells the page every state of a send, up to the last.
+fn tell(sending: &Sending, on_state: Channel<SendStateItem>) {
     let mut states = sending.states();
-    let id = {
-        let mut open = sends.open();
-        open.last += 1;
-        let id = open.last;
-        open.sends.insert(id, sending);
-        id
-    };
     tauri::async_runtime::spawn(async move {
         loop {
             let (state, last) = {
@@ -483,23 +608,111 @@ pub async fn send_request(
             }
         }
     });
-    Ok(id)
+}
+
+/// Sends what a tab has, once, or answers with what has to be asked first. Its states go by
+/// `on_state` as they change, up to the last. It is kept until `forget_send`.
+#[command]
+pub async fn send_request(
+    draft: DraftItem,
+    on_state: Channel<SendStateItem>,
+    sends: State<'_, Sends>,
+    requests: State<'_, Requests>,
+) -> CmdResult<AskedSendItem> {
+    let unsent = unsent(draft, &requests).await?;
+    let id = {
+        let mut open = sends.open();
+        open.last += 1;
+        let id = open.last;
+        open.sends.insert(id, One::Working);
+        id
+    };
+    // Its secrets are read, and the files of its body are opened.
+    let step = blocking(move || Ok(unsent.prepare(&SecretSources::system())?)).await;
+    sends.go_on(id, step, on_state)
+}
+
+/// Goes on with a send that asked for some secrets.
+#[command]
+pub async fn answer_secrets(
+    send: u32,
+    typed: Vec<TypedSecretItem>,
+    sends: State<'_, Sends>,
+) -> CmdResult<AskedSendItem> {
+    let (secrets, on_state) = sends.take(send, |one| match one {
+        One::Secrets(secrets, on_state) => Ok((secrets, on_state)),
+        other @ (One::Working | One::Question(..) | One::Sent(_)) => Err(other),
+    })?;
+    let typed = typed.into_iter().map(|one| TypedSecret {
+        name: one.name,
+        secret: Secret::new(one.secret),
+        keep: one.keep,
+    });
+    let typed = typed.collect();
+    let step = blocking(move || Ok(secrets.typed(typed, &SecretSources::system())?)).await;
+    sends.go_on(send, step, on_state)
+}
+
+/// The person said yes to the send that asked, which is what is sent.
+#[command]
+pub async fn confirm_send(send: u32, sends: State<'_, Sends>) -> CmdResult<AskedSendItem> {
+    let (question, on_state) = sends.take(send, |one| match one {
+        One::Question(question, on_state) => Ok((question, on_state)),
+        other @ (One::Working | One::Secrets(..) | One::Sent(_)) => Err(other),
+    })?;
+    let step = blocking(move || Ok(Step::Ready(Box::new(question.yes()?)))).await;
+    sends.go_on(send, step, on_state)
 }
 
 /// Stops a send. Its last state says that it has, or that it had ended just before.
 #[command]
 pub async fn cancel_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
-    if let Some(sending) = sends.open().sends.get_mut(&send) {
+    if let Some(One::Sent(sending)) = sends.open().sends.get_mut(&send) {
         sending.cancel();
     }
     Ok(())
 }
 
-/// Lets go of a send and of its answer: one under way is cancelled, and a body in a file is
-/// deleted.
+/// Lets go of a send and of its answer: one that waits is not sent, one under way is cancelled,
+/// and a body in a file is deleted.
 #[command]
 pub async fn forget_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
     let forgotten = sends.open().sends.remove(&send);
     drop(forgotten);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn with(id: u32, one: One) -> Sends {
+        let sends = Sends::default();
+        sends.open().sends.insert(id, one);
+        sends
+    }
+
+    #[test]
+    fn a_send_that_was_let_go_while_it_was_prepared_goes_no_further() {
+        let states = || Channel::new(|_| Ok(()));
+        let failed = || Err(CommandError::NoAnswer);
+        let sends = Sends::default();
+        let error = sends.go_on(1, failed(), states()).unwrap_err();
+        assert_eq!(error, CommandError::NotAsked);
+        assert!(sends.open().sends.is_empty());
+        // And one that failed is let go.
+        let sends = with(1, One::Working);
+        let error = sends.go_on(1, failed(), states()).unwrap_err();
+        assert_eq!(error, CommandError::NoAnswer);
+        assert!(sends.open().sends.is_empty());
+    }
+
+    #[test]
+    fn an_answer_is_taken_once_and_only_by_what_asked_for_it() {
+        let sends = with(1, One::Working);
+        let nothing = sends.take::<()>(1, Err).unwrap_err();
+        assert_eq!(nothing, CommandError::NotAsked);
+        assert!(sends.open().sends.contains_key(&1), "it goes on as it was");
+        assert!(sends.take(2, |_| Ok(())).is_err());
+    }
 }

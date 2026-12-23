@@ -96,6 +96,9 @@ for (const [name, theme] of THEMES) {
     }
     // What a status is, in the answer's bar.
     for (const text of ["--success-fg", "--warning-fg", "--danger-fg"]) atLeast(theme, text, "--panel", 4.5, `${text} as a status`);
+    // An environment's type, on its own badge.
+    for (const tone of ["success", "info", "warning", "danger"]) atLeast(theme, `--${tone}-fg`, `--${tone}-soft`, 4.5, `a ${tone} badge`);
+    atLeast(theme, "--fg", "--bg", 4.5, "a badge of no color");
     // A match in an answer's body, and the line around it.
     atLeast(theme, "--fg", "--warning-soft", 4.5, "a match in a body");
     atLeast(theme, "--accent", "--editor-bg", 3, "the line around a match");

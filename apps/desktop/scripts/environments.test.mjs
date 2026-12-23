@@ -1,0 +1,62 @@
+// What the page asks the core to save of an environment (src/environments.ts).
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { chosenOf, formOf, isKept, problemOf, savedOf, withoutVariable, withVariable } from "../src/environments.ts";
+
+const SAYS = {
+  name: "Shop",
+  description: null,
+  label: "Production",
+  tunnel: "bastion",
+  hosts: ["*.shop.test"],
+  variables: {
+    base: { kind: "text", value: "https://shop.test" },
+    token: { kind: "secret", value: "keychain" },
+    otp: { kind: "secret", value: "prompt" },
+    ci: { kind: "secret", value: "env:CI_TOKEN" },
+  },
+};
+
+test("a form with no change says what the file says", () => {
+  assert.deepEqual(savedOf(formOf(SAYS), SAYS), { now: SAYS, typed: [], renamed: [] });
+  for (const hosts of [null, []]) {
+    const says = { ...SAYS, hosts };
+    assert.deepEqual(savedOf(formOf(says), says).now.hosts, hosts, "nowhere is not anywhere");
+  }
+});
+
+test("a secret goes only to the keychain, and follows its variable's name", () => {
+  let form = formOf(SAYS);
+  const token = form.variables[1];
+  assert.ok(isKept(token));
+  form = withVariable(form, token.id, { name: "key" });
+  form = withVariable(form, form.nextRow, { name: "new" });
+  form = withVariable(form, form.nextRow - 1, { place: "keychain", secret: "hunter2" });
+  const { now, typed, renamed } = savedOf(form, SAYS);
+  assert.deepEqual(renamed, [{ from: "token", to: "key" }]);
+  assert.deepEqual(typed, [{ name: "new", secret: "hunter2" }]);
+  assert.deepEqual(now.variables.new, { kind: "secret", value: "keychain" });
+  assert.ok(!JSON.stringify(now).includes("hunter2"));
+  // It is a text now: what was typed for the keychain is neither kept nor written.
+  const text = savedOf(withVariable(form, form.nextRow - 1, { place: "text" }), SAYS);
+  assert.deepEqual([text.typed, text.now.variables.new], [[], { kind: "text", value: "" }]);
+});
+
+test("a row with nothing is none, and two of a name are not saved as one", () => {
+  let form = formOf(SAYS);
+  form = withVariable(form, form.nextRow, { value: "x" });
+  assert.deepEqual(problemOf(form), { kind: "noName" });
+  form = withVariable(form, form.nextRow - 1, { name: " base " });
+  assert.deepEqual(problemOf(form), { kind: "twice", name: "base" });
+  form = withVariable(form, form.nextRow - 1, { name: "", value: "" });
+  assert.equal(problemOf(form), null);
+  assert.deepEqual(savedOf(form, SAYS).now, SAYS);
+  assert.ok(!("base" in savedOf(withoutVariable(form, 0), SAYS).now.variables));
+});
+
+test("an environment that is gone is still the one that was chosen", () => {
+  const state = { environments: [{ id: "dev", name: "Dev" }], types: [], problems: [], active: "prod" };
+  assert.deepEqual(chosenOf(state), { kind: "gone", id: "prod" });
+  assert.deepEqual(chosenOf({ ...state, active: null }), { kind: "none" });
+  assert.equal(chosenOf({ ...state, active: "dev" }).environment.name, "Dev");
+});

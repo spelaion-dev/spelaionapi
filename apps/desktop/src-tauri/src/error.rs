@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::curl::NotCurlItem;
+use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
 use crate::problems::{FileProblemItem, SettingProblemItem};
 use crate::requests::SaveProblemItem;
 use crate::sends::DraftProblemItem;
@@ -59,6 +60,21 @@ pub enum CommandError {
     /// The folder that the request is in is not there. Nothing was sent.
     #[error("there is no folder {id}")]
     NoFolder { id: String },
+    /// A request that cannot be sent in its environment. Nothing was sent.
+    #[error("the request cannot be sent in its environment: {problem:?}")]
+    NotInEnvironment { problem: Box<NotInEnvironmentItem> },
+    /// The environment is not there. Nothing was sent.
+    #[error("there is no environment {id}")]
+    NoEnvironment { id: String },
+    /// The environment does not load, or the types that say what it asks. Nothing was sent.
+    #[error("the environment does not load: {}", problem.file)]
+    EnvironmentDoesNotLoad { problem: FileProblemItem },
+    /// The environment's file is as it was asked to be; the keychain is not.
+    #[error("the environment's secrets are not as its file says: {problem:?}")]
+    SecretsNotKept { problem: SecretProblemItem },
+    /// Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent.
+    #[error("nothing was asked")]
+    NotAsked,
     /// What was pasted is no cURL command that a request can be made of.
     #[error("it is no cURL command: {problem:?}")]
     NotCurl { problem: NotCurlItem },

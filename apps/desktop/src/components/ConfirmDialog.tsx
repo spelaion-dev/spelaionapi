@@ -21,7 +21,15 @@ export function ConfirmDialog({
   onCancel: () => void;
 }) {
   return (
-    <Dialog title={title} size="sm" onCancel={onCancel}>
+    <Dialog
+      title={title}
+      size="sm"
+      onCancel={onCancel}
+      onKeyDown={(event) => {
+        // The Enter that is still held since before it opened answers nothing.
+        if (event.key === "Enter" && event.repeat) event.preventDefault();
+      }}
+    >
       <p className="dialog-text">{text}</p>
       <div className="dialog-actions">
         <button type="button" className="button" data-autofocus onClick={onCancel}>

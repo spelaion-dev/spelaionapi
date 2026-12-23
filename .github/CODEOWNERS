@@ -15,9 +15,11 @@
 /crates/**/*redact*         @petilolz @frglez
 /crates/**/*keychain*       @petilolz @frglez
 
-# The trust of team folders, and the questions a guarded environment asks before sending.
+# The trust of team folders, and environments: what their secrets are worth and where they may
+# go, and the questions a guarded one asks before sending.
 /crates/**/*trust*          @petilolz @frglez
 /crates/**/*guard*          @petilolz @frglez
+/crates/spelaionapi-core/src/environments/  @petilolz @frglez
 
 # Where a credential may be sent: redirects, cookies, the verification of TLS, and the
 # connections kept open, which never go from one environment to another.

@@ -23,8 +23,8 @@ A workbench, not a dashboard: people spend hours in it reading requests and resp
 - **Honest.** Nothing is shown for what does not exist yet: no disabled buttons, "coming soon"
   or sample data.
 
-Which environment a request goes to, and whether it is guarded, must be clear at a glance once
-there are environments.
+Which environment a request goes to, and whether it is guarded, is clear at a glance: it stands
+beside Send in every tab.
 
 ## Tokens
 Use tokens, never literals. Outside the two token blocks, neither `styles.css` nor a component
@@ -130,6 +130,16 @@ a time.
 - **A file that changed outside** is shown at once by a tab with nothing of its own. One with
   changes says so over the request, and asks before it writes over the file.
 - **What the page cannot edit** in a file, such as its authentication, is kept.
+- **The environment** (`EnvironmentPicker`) stands between the address and Send: its name, and its
+  type as a badge with its text, its color and a shield if it asks before a send. It is the same one
+  for every tab. One that is gone or does not load stays there and says so, and nothing is sent.
+- **The variables** that the request uses are one of its parts (`UsedVariables`), each with its value
+  there or why it has none. A secret says where it is read, never its value.
+- **An environment is edited** in a dialog (`EnvironmentDialog`), saved whole with Save. A secret that
+  is kept is never shown: writing another replaces it.
+- **What a send asks** (`SendAskDialog`) comes from the core: the secrets that only the person has, and
+  whether to send at all in a guarded environment. That one says the method, the server and why it
+  asks; its button says the method, and the focus starts on "Do not send". Escape sends nothing.
 - **Sending** is asked for once: a key that is held down does not ask again. What is wrong is said
   under the address, and nothing is sent.
 

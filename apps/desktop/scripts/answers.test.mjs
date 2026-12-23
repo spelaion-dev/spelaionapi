@@ -10,6 +10,10 @@ import { TabSends, underWay } from "../src/sends.ts";
 const DRAFT = { method: "GET", address: "http://a", path: {}, headers: [], body: null };
 const DONE = { kind: "done", answer: { status: 200, reason: "OK", length: 0, rows: 0 } };
 
+const sent = (send) => ({ send, next: { kind: "sent" } });
+const SECRETS = { kind: "secrets", environment: null, asked: [{ name: "token", canBeKept: true }] };
+const CONFIRM = { kind: "confirm", environment: null, why: "changes", method: "DELETE", to: "http://a" };
+
 /** A core that answers when told to, and notes what it is asked. */
 function core() {
   const asked = [];
@@ -17,6 +21,8 @@ function core() {
   const views = [];
   const commands = {
     send: (draft, told) => new Promise((resolve) => asked.push({ draft, told, answer: resolve })),
+    answerSecrets: (send, typed) => new Promise((resolve) => asked.push({ send, typed, answer: resolve })),
+    confirm: (send) => new Promise((resolve) => asked.push({ send, answer: resolve })),
     cancel: (send) => calls.push(`cancel ${send}`),
     forget: (send) => calls.push(`forget ${send}`),
   };
@@ -29,7 +35,7 @@ test("a tab shows the core's state, even one that came before the send's number"
   assert.deepEqual(views, [{ kind: "asked" }]);
   asked[0].told({ kind: "waiting" });
   assert.equal(views.length, 1);
-  asked[0].answer({ send: 7 });
+  asked[0].answer(sent(7));
   await settled();
   assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: { kind: "waiting" } });
   assert.ok(underWay(views.at(-1)));
@@ -43,7 +49,7 @@ test("pressing Send again while a send is on its way sends nothing", async () =>
   void tab.send(DRAFT);
   void tab.send(DRAFT);
   assert.equal(asked.length, 1, "before it has a number");
-  asked[0].answer({ send: 1 });
+  asked[0].answer(sent(1));
   await settled();
   void tab.send(DRAFT);
   asked[0].told({ kind: "waiting" });
@@ -61,11 +67,56 @@ test("what a send that was let go still says is not shown", async () => {
   const { asked, calls, views, tab } = core();
   void tab.send(DRAFT);
   tab.forget();
-  asked[0].answer({ send: 3 });
+  asked[0].answer(sent(3));
   await settled();
   assert.deepEqual(calls, ["forget 3"], "it had no number when its tab closed");
   asked[0].told(DONE);
   assert.deepEqual(views, [{ kind: "asked" }]);
+});
+
+test("a send that asks is sent only after each answer, and its states are told", async () => {
+  const { asked, calls, views, tab } = core();
+  void tab.send(DRAFT);
+  asked[0].answer({ send: 5, next: SECRETS });
+  await settled();
+  assert.deepEqual(views.at(-1), { kind: "waiting", send: 5, ask: SECRETS });
+  void tab.send(DRAFT);
+  void tab.confirm();
+  assert.equal(asked.length, 1, "neither another send nor an answer to something else");
+  const typed = [{ name: "token", secret: "x", keep: false }];
+  void tab.answerSecrets(typed);
+  void tab.answerSecrets(typed);
+  assert.deepEqual([asked.length, asked[1].send, asked[1].typed], [2, 5, typed]);
+  asked[1].answer({ send: 5, next: CONFIRM });
+  await settled();
+  void tab.confirm();
+  void tab.confirm();
+  assert.equal(asked.length, 3, "it is confirmed once");
+  asked[0].told({ kind: "waiting" });
+  assert.deepEqual(views.at(-1), { kind: "asked" }, "it is not sent yet");
+  asked[2].answer(sent(5));
+  await settled();
+  assert.deepEqual(views.at(-1), { kind: "sent", send: 5, state: { kind: "waiting" } });
+  asked[0].told(DONE);
+  assert.deepEqual([views.at(-1).state, calls], [DONE, []]);
+});
+
+test("saying no, or closing the tab, lets go of what waits", async () => {
+  const { asked, calls, views, tab } = core();
+  void tab.send(DRAFT);
+  asked[0].answer({ send: 1, next: CONFIRM });
+  await settled();
+  tab.dismiss();
+  assert.deepEqual([views.at(-1), calls], [{ kind: "nothing" }, ["forget 1"]]);
+  void tab.send(DRAFT);
+  asked[1].answer({ send: 2, next: CONFIRM });
+  await settled();
+  void tab.confirm();
+  tab.forget();
+  assert.deepEqual(calls, ["forget 1", "forget 2"], "even while the core gets it ready");
+  asked[2].answer({ error: { kind: "notAsked" } });
+  await settled();
+  assert.deepEqual(views.at(-1), { kind: "asked" }, "nothing is shown of it");
 });
 
 test("a request that is refused was not sent, and can be sent once it is right", async () => {

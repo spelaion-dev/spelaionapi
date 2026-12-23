@@ -2,7 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
-import { commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem } from "../bindings";
+import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem } from "../bindings";
 import {
   BODY_KINDS,
   type BodyKind,
@@ -25,21 +25,29 @@ import {
 } from "../drafts";
 import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
-import { NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
+import { NOTHING, type SendAsk, type SendCommands, type SendView, TabSends, underWay } from "../sends";
+import type { Environments } from "../useEnvironments";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { CodeEditor, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
+import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
 import { PartsTable, PathTable, RowsTable } from "./RowsTable";
 import { Segmented } from "./Segmented";
+import type { SendAnswer } from "./SendDialogs";
+import { UsedVariables } from "./UsedVariables";
+
+type Answered = { readonly status: "ok"; readonly data: AskedSendItem } | { readonly status: "error"; readonly error: CommandError };
+const answered = (result: Answered) => (result.status === "ok" ? result.data : { error: result.error });
 
 const CORE: SendCommands = {
   send: async (draft, told) => {
     const states = new Channel<SendStateItem>();
     states.onmessage = told;
-    const result = await commands.sendRequest(draft, states);
-    return result.status === "ok" ? { send: result.data } : { error: result.error };
+    return answered(await commands.sendRequest(draft, states));
   },
+  answerSecrets: async (send, typed) => answered(await commands.answerSecrets(send, typed)),
+  confirm: async (send) => answered(await commands.confirmSend(send)),
   cancel: (send) => void commands.cancelSend(send),
   forget: (send) => void commands.forgetSend(send),
 };
@@ -49,9 +57,11 @@ export type TabHandle = {
   readonly run: (command: RequestCommand) => void;
   /** Whether it would do something now. */
   readonly can: (command: RequestCommand) => boolean;
+  /** Answers what its send asks. */
+  readonly answer: (answer: SendAnswer) => void;
 };
 
-type Section = "parameters" | "headers" | "body";
+type Section = "parameters" | "headers" | "body" | "variables";
 
 /** The send whose answer has a body to save, if there is one. */
 function savable(view: SendView): number | null {
@@ -75,6 +85,7 @@ function isOfAddress(error: CommandError): boolean {
     case "dotsInPath":
     // These can be anywhere in the request.
     case "variable":
+    case "variableInName":
     case "mistyped":
     case "twoCredentials":
     case "authNotYet":
@@ -96,17 +107,23 @@ export const RequestTab = memo(function RequestTab({
   draft,
   active,
   preferences,
+  environments,
+  environmentActions,
   change,
   notSaved,
   onReload,
   onWrite,
   onHandle,
+  onAsk,
   onPasteCurl,
   onCloseNotice,
 }: {
   draft: Draft;
   active: boolean;
   preferences: EditorPreferences;
+  /** Where it is sent; `null` while it is not known, and then nothing is. */
+  environments: Environments | null;
+  environmentActions: EnvironmentActions;
   /** What its file is now, when it is not what the tab was given. */
   change: FileNowItem | null;
   /** Why it was not saved, the last time that it was asked for. */
@@ -115,6 +132,8 @@ export const RequestTab = memo(function RequestTab({
   onReload: (request: string) => void;
   onWrite: (id: number, write: (now: Written) => Partial<Written>) => void;
   onHandle: (id: number, handle: TabHandle | null) => void;
+  /** Its send asks something, or with `null` nothing any more. */
+  onAsk: (id: number, ask: SendAsk | null) => void;
   /** A whole cURL command was pasted in the address. */
   onPasteCurl: (id: number, text: string) => void;
   onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
@@ -147,7 +166,32 @@ export const RequestTab = memo(function RequestTab({
     else if (result.data !== null) named(result.data);
   };
 
-  const send = () => void sends.current?.send(draftItem(draft));
+  const asking = view.kind === "waiting" ? view.ask : null;
+  useEffect(() => {
+    if (asking === null) return;
+    onAsk(id, asking);
+    return () => onAsk(id, null);
+  }, [id, asking, onAsk]);
+  const picker = useRef<HTMLButtonElement>(null);
+
+  const item = draftItem(draft, environments?.state.active ?? null);
+  const send = () => {
+    if (environments !== null) void sends.current?.send(item);
+  };
+  const answer = (given: SendAnswer) => {
+    switch (given.kind) {
+      case "secrets":
+        return void sends.current?.answerSecrets(given.typed);
+      case "yes":
+        return void sends.current?.confirm();
+      case "no":
+        return sends.current?.dismiss();
+      default: {
+        const unknown: never = given;
+        return unknown;
+      }
+    }
+  };
   const cancel = () => sends.current?.cancel();
   const save = async () => {
     const asked = savable(view);
@@ -167,6 +211,8 @@ export const RequestTab = memo(function RequestTab({
         return cancel();
       case "save_response":
         return void save();
+      case "choose_environment":
+        return picker.current?.click();
       default: {
         const unknown: never = command;
         return unknown;
@@ -176,21 +222,23 @@ export const RequestTab = memo(function RequestTab({
   const can = (command: RequestCommand): boolean => {
     switch (command) {
       case "send_request":
-        return !underWay(view);
+        return !underWay(view) && environments !== null;
       case "cancel_request":
         return underWay(view);
       case "save_response":
         return savable(view) !== null;
+      case "choose_environment":
+        return environments !== null;
       default: {
         const unknown: never = command;
         return unknown;
       }
     }
   };
-  const latest = useRef({ run, can, view });
-  latest.current = { run, can, view };
+  const latest = useRef({ run, can, answer, view });
+  latest.current = { run, can, answer, view };
   useEffect(() => {
-    onHandle(id, { run: (command) => latest.current.run(command), can: (command) => latest.current.can(command) });
+    onHandle(id, { run: (command) => latest.current.run(command), can: (command) => latest.current.can(command), answer: (given) => latest.current.answer(given) });
     return () => onHandle(id, null);
   }, [id, onHandle]);
 
@@ -211,6 +259,7 @@ export const RequestTab = memo(function RequestTab({
     ["parameters", counted(t("request.parameters"), names.length + count(query))],
     ["headers", counted(t("request.headers"), count(headers))],
     ["body", hasBody(body) ? t("request.bodyWith", { kind }) : t("request.body")],
+    ["variables", t("request.variables")],
   ];
   const sendKeys = shownKeys("send_request");
   const wrongAddress = view.kind === "refused" && isOfAddress(view.error);
@@ -279,11 +328,12 @@ export const RequestTab = memo(function RequestTab({
             onPasteCurl(id, text);
           }}
         />
+        <EnvironmentPicker environments={environments} button={picker} actions={environmentActions} />
         <button
           type="submit"
           className="button button-primary"
           title={sendKeys === "" ? undefined : t("withShortcut", { label: t("request.send"), shortcut: sendKeys })}
-          disabled={underWay(view)}
+          disabled={underWay(view) || environments === null}
         >
           {t("request.send")}
         </button>
@@ -342,6 +392,7 @@ export const RequestTab = memo(function RequestTab({
           />
         </div>
       )}
+      {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
       {section === "body" && notChosen !== null && (
         <p className="field-error request-refused" role="alert">
           {errorText(t, notChosen)}

@@ -8,15 +8,19 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	/**
-	 *  Sends what a tab has, once, and answers with the send's number. Its states go by `on_state`
-	 *  as they change, up to the last. The answer is kept until `forget_send`.
+	 *  Sends what a tab has, once, or answers with what has to be asked first. Its states go by
+	 *  `on_state` as they change, up to the last. It is kept until `forget_send`.
 	 */
-	sendRequest: (draft: DraftItem_Deserialize, onState: Channel<SendStateItem>) => typedError<number, CommandError_Serialize>(__TAURI_INVOKE("send_request", { draft, onState })),
+	sendRequest: (draft: DraftItem_Deserialize, onState: Channel<SendStateItem>) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("send_request", { draft, onState })),
+	/**  Goes on with a send that asked for some secrets. */
+	answerSecrets: (send: number, typed: TypedSecretItem[]) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("answer_secrets", { send, typed })),
+	/**  The person said yes to the send that asked, which is what is sent. */
+	confirmSend: (send: number) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("confirm_send", { send })),
 	/**  Stops a send. Its last state says that it has, or that it had ended just before. */
 	cancelSend: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("cancel_send", { send })),
 	/**
-	 *  Lets go of a send and of its answer: one under way is cancelled, and a body in a file is
-	 *  deleted.
+	 *  Lets go of a send and of its answer: one that waits is not sent, one under way is cancelled,
+	 *  and a body in a file is deleted.
 	 */
 	forgetSend: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("forget_send", { send })),
 	/**  Lays an answer's body out to be read, once: `read_body` and `find_in_body` have it then. */
@@ -85,6 +89,25 @@ export const commands = {
 	 *  can start again without them.
 	 */
 	setTabsAside: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_tabs_aside")),
+	listEnvironments: () => typedError<EnvironmentsState_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_environments")),
+	/**  Keeps the one that is chosen, for the next time that the app starts. `null`: none. */
+	chooseEnvironment: (id: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("choose_environment", { id })),
+	/**  What the file of an environment says, to be edited. */
+	openEnvironment: (id: string) => typedError<EnvironmentSaysItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("open_environment", { id })),
+	/**  Makes a new one with nothing in it, and answers with its id. */
+	createEnvironment: (name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_environment", { name })),
+	/**
+	 *  Makes the environment `id` say `now`, if its file still says `was`. The secrets that are typed
+	 *  go to the keychain, and the one of a variable that has another name goes on with it.
+	 */
+	saveEnvironment: (id: string, was: EnvironmentSaysItem_Deserialize, now: EnvironmentSaysItem_Deserialize, typed: NewSecretItem[], renamed: RenamedVariableItem[]) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("save_environment", { id, was, now, typed, renamed })),
+	/**  Deletes an environment, and the secrets that are only its own. */
+	deleteEnvironment: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_environment", { id })),
+	/**
+	 *  The variables that a tab's request uses, with what its folders give, and what each one is
+	 *  worth where it would be sent. Reads no secret.
+	 */
+	variablesUsed: (draft: DraftItem_Deserialize) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_used", { draft })),
 	/**  Reads a cURL command. With no `shell`, its quotes say whose it is. */
 	readCurl: (text: string, shell: ShellItem | null) => typedError<PastedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_curl", { text, shell })),
 	/**
@@ -143,6 +166,28 @@ export type AnswerItem = {
 };
 
 export type ArrivalItem = "no" | "maybe" | "yes";
+
+/**  A secret that the person has to say before a send. */
+export type AskedSecretItem = {
+	/**  The variable's. */
+	name: string,
+	/**  Whether it can go to the keychain, and not be asked for again. */
+	canBeKept: boolean,
+};
+
+export type AskedSendItem = AskedSendItem_Serialize | AskedSendItem_Deserialize;
+
+export type AskedSendItem_Deserialize = {
+	/**  The number that the page knows it by, from the first to the last. */
+	send: number,
+	next: NextItem_Deserialize,
+};
+
+export type AskedSendItem_Serialize = {
+	/**  The number that the page knows it by, from the first to the last. */
+	send: number,
+	next: NextItem_Serialize,
+};
 
 /**  Why the file of a body is not sent. */
 export type BodyFileProblemItem = { kind: "noName" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "notWhole" } | { kind: "unreadable"; detail: string };
@@ -269,6 +314,16 @@ command: string } |
 { kind: "folderDoesNotLoad"; problem: FileProblemItem_Deserialize } | 
 /**  The folder that the request is in is not there. Nothing was sent. */
 { kind: "noFolder"; id: string } | 
+/**  A request that cannot be sent in its environment. Nothing was sent. */
+{ kind: "notInEnvironment"; problem: NotInEnvironmentItem_Deserialize } | 
+/**  The environment is not there. Nothing was sent. */
+{ kind: "noEnvironment"; id: string } | 
+/**  The environment does not load, or the types that say what it asks. Nothing was sent. */
+{ kind: "environmentDoesNotLoad"; problem: FileProblemItem_Deserialize } | 
+/**  The environment's file is as it was asked to be; the keychain is not. */
+{ kind: "secretsNotKept"; problem: SecretProblemItem_Deserialize } | 
+/**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
+{ kind: "notAsked" } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
@@ -317,6 +372,16 @@ command: string } |
 { kind: "folderDoesNotLoad"; problem: FileProblemItem_Serialize } | 
 /**  The folder that the request is in is not there. Nothing was sent. */
 { kind: "noFolder"; id: string } | 
+/**  A request that cannot be sent in its environment. Nothing was sent. */
+{ kind: "notInEnvironment"; problem: NotInEnvironmentItem_Serialize } | 
+/**  The environment is not there. Nothing was sent. */
+{ kind: "noEnvironment"; id: string } | 
+/**  The environment does not load, or the types that say what it asks. Nothing was sent. */
+{ kind: "environmentDoesNotLoad"; problem: FileProblemItem_Serialize } | 
+/**  The environment's file is as it was asked to be; the keychain is not. */
+{ kind: "secretsNotKept"; problem: SecretProblemItem_Serialize } | 
+/**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
+{ kind: "notAsked" } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
@@ -355,6 +420,8 @@ export type DraftItem_Deserialize = {
 	folder?: string | null,
 	/**  The saved request it is, whose file has the rest: its authentication and its options. */
 	saved?: string | null,
+	/**  The environment that it is sent in; `null` for none. */
+	environment?: string | null,
 };
 
 /**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
@@ -370,10 +437,12 @@ export type DraftItem_Serialize = {
 	folder: string | null,
 	/**  The saved request it is, whose file has the rest: its authentication and its options. */
 	saved: string | null,
+	/**  The environment that it is sent in; `null` for none. */
+	environment: string | null,
 };
 
 /**  Why a draft is not sent. */
-export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "authNotYet" } | 
+export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "authNotYet" } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  A folder's credential, that `file` gives for another server. */
@@ -402,6 +471,122 @@ export type EditedItem_Serialize = {
 	path: { [key in string]: string },
 	headers: RowItem_Serialize[],
 	body: BodyItem_Serialize,
+};
+
+/**  An environment as it is named where it is chosen, and where it asks. */
+export type EnvironmentItem = EnvironmentItem_Serialize | EnvironmentItem_Deserialize;
+
+/**  An environment as it is named where it is chosen, and where it asks. */
+export type EnvironmentItem_Deserialize = {
+	id: string,
+	name: string,
+	/**  What its file has as its type, even if there is no such one. */
+	label?: string | null,
+	/**  The type that `label` names. */
+	type?: EnvironmentTypeItem_Deserialize | null,
+	/**  Its file does not load: nothing is sent in it. */
+	problem?: FileProblemItem_Deserialize | null,
+};
+
+/**  An environment as it is named where it is chosen, and where it asks. */
+export type EnvironmentItem_Serialize = {
+	id: string,
+	name: string,
+	/**  What its file has as its type, even if there is no such one. */
+	label: string | null,
+	/**  The type that `label` names. */
+	type: EnvironmentTypeItem_Serialize | null,
+	/**  Its file does not load: nothing is sent in it. */
+	problem: FileProblemItem_Serialize | null,
+};
+
+/**  What an environment's file says that it cannot. */
+export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" };
+
+/**
+ *  What an environment's file says. A text of it may be a secret that the person wrote there: it
+ *  has no `Debug`.
+ */
+export type EnvironmentSaysItem = EnvironmentSaysItem_Serialize | EnvironmentSaysItem_Deserialize;
+
+/**
+ *  What an environment's file says. A text of it may be a secret that the person wrote there: it
+ *  has no `Debug`.
+ */
+export type EnvironmentSaysItem_Deserialize = {
+	name?: string | null,
+	description?: string | null,
+	label?: string | null,
+	tunnel?: string | null,
+	/**  Where its secrets may go; `null` for anywhere. */
+	hosts?: string[] | null,
+	variables: { [key in string]: ValueItem },
+};
+
+/**
+ *  What an environment's file says. A text of it may be a secret that the person wrote there: it
+ *  has no `Debug`.
+ */
+export type EnvironmentSaysItem_Serialize = {
+	name: string | null,
+	description: string | null,
+	label: string | null,
+	tunnel: string | null,
+	/**  Where its secrets may go; `null` for anywhere. */
+	hosts: string[] | null,
+	variables: { [key in string]: ValueItem },
+};
+
+export type EnvironmentTypeItem = EnvironmentTypeItem_Serialize | EnvironmentTypeItem_Deserialize;
+
+export type EnvironmentTypeItem_Deserialize = {
+	/**  `dev`, `test` and `prod` are always there: the page has their names. */
+	id: string,
+	/**  `null` when no file gives it one. */
+	name?: string | null,
+	tone: ToneItem,
+	asksBeforeChanges: boolean,
+	asksBeforeEverySend: boolean,
+};
+
+export type EnvironmentTypeItem_Serialize = {
+	/**  `dev`, `test` and `prod` are always there: the page has their names. */
+	id: string,
+	/**  `null` when no file gives it one. */
+	name: string | null,
+	tone: ToneItem,
+	asksBeforeChanges: boolean,
+	asksBeforeEverySend: boolean,
+};
+
+export type EnvironmentsState = EnvironmentsState_Serialize | EnvironmentsState_Deserialize;
+
+export type EnvironmentsState_Deserialize = {
+	/**  In alphabetical order. */
+	environments: EnvironmentItem_Deserialize[],
+	/**  The ones that an environment can have. */
+	types: EnvironmentTypeItem_Deserialize[],
+	/**  What is of none of them. */
+	problems: FileProblemItem_Deserialize[],
+	/**
+	 *  The one that was chosen last. It may not be there any more: nothing is sent in it then,
+	 *  and never in another one, nor in none.
+	 */
+	active?: string | null,
+};
+
+export type EnvironmentsState_Serialize = {
+	/**  In alphabetical order. */
+	environments: EnvironmentItem_Serialize[],
+	/**  The ones that an environment can have. */
+	types: EnvironmentTypeItem_Serialize[],
+	/**  What is of none of them. */
+	problems: FileProblemItem_Serialize[],
+	/**
+	 *  The one that was chosen last. It may not be there any more: nothing is sent in it then,
+	 *  and never in another one, nor in none.
+	 */
+	active: string | null,
 };
 
 /**  What the file of an open request is now, when it is not what it was. */
@@ -502,11 +687,55 @@ export type NamedFileItem = {
 	file: string,
 };
 
+/**  The secret that the person typed for a variable. It has no `Debug`. */
+export type NewSecretItem = {
+	name: string,
+	secret: string,
+};
+
+/**  Where a request that was asked to be sent is. */
+export type NextItem = NextItem_Serialize | NextItem_Deserialize;
+
+/**  Where a request that was asked to be sent is. */
+export type NextItem_Deserialize = 
+/**  It was sent: its states are on their way. */
+{ kind: "sent" } | 
+/**  It waits for `answer_secrets`. */
+{ kind: "secrets"; environment?: EnvironmentItem_Deserialize | null; asked: AskedSecretItem[] } | 
+/**  It waits for `confirm_send`. */
+{ kind: "confirm"; environment: EnvironmentItem_Deserialize; why: WhyAskItem; method: string; 
+/**  `https://api.test` */
+to: string };
+
+/**  Where a request that was asked to be sent is. */
+export type NextItem_Serialize = 
+/**  It was sent: its states are on their way. */
+{ kind: "sent" } | 
+/**  It waits for `answer_secrets`. */
+{ kind: "secrets"; environment: EnvironmentItem_Serialize | null; asked: AskedSecretItem[] } | 
+/**  It waits for `confirm_send`. */
+{ kind: "confirm"; environment: EnvironmentItem_Serialize; why: WhyAskItem; method: string; 
+/**  `https://api.test` */
+to: string };
+
 /**  Why a text is no command to paste. */
 export type NotCurlItem = "anotherCommand" | "noAddress";
 
 /**  Why an answer is not laid out to be read. */
 export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "notKept"; detail: string };
+
+/**  Why a request is not sent in its environment, when it is not for how it is written. */
+export type NotInEnvironmentItem = NotInEnvironmentItem_Serialize | NotInEnvironmentItem_Deserialize;
+
+/**  Why a request is not sent in its environment, when it is not for how it is written. */
+export type NotInEnvironmentItem_Deserialize = 
+/**  The `${…}` of a variable's text that are worth nothing. */
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "notHost"; host: string } | { kind: "changed" };
+
+/**  Why a request is not sent in its environment, when it is not for how it is written. */
+export type NotInEnvironmentItem_Serialize = 
+/**  The `${…}` of a variable's text that are worth nothing. */
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Serialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
@@ -617,7 +846,11 @@ export type ProblemReasonItem_Deserialize = { kind: "couldNotRead"; detail: stri
  */
 { kind: "newerVersion"; found: string; reads: number } | { kind: "wrongSchemaVersion"; expected: number; found: string } | { kind: "setting"; field: string; problem: SettingProblemItem } | 
 /**  `field` is `null` when it is about the file itself. */
-{ kind: "request"; field?: string | null; problem: RequestProblemItem };
+{ kind: "request"; field?: string | null; problem: RequestProblemItem } | 
+/**  `field` is `null` when it is about the file itself. */
+{ kind: "environment"; field?: string | null; problem: EnvironmentProblemItem } | 
+/**  Of a file that the products share, in the words of the crate that reads it. */
+{ kind: "shared"; detail: string };
 
 /**  Why a file did not load. */
 export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string } | { kind: "unknownField"; field: string } | { kind: "missingField"; field: string } | { kind: "syntax" } | { kind: "wrongType" } | { kind: "unknownValue"; expected: string[] } | { kind: "missingSchemaVersion"; expected: number } | 
@@ -627,13 +860,25 @@ export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string
  */
 { kind: "newerVersion"; found: string; reads: number } | { kind: "wrongSchemaVersion"; expected: number; found: string } | { kind: "setting"; field: string; problem: SettingProblemItem } | 
 /**  `field` is `null` when it is about the file itself. */
-{ kind: "request"; field: string | null; problem: RequestProblemItem };
+{ kind: "request"; field: string | null; problem: RequestProblemItem } | 
+/**  `field` is `null` when it is about the file itself. */
+{ kind: "environment"; field: string | null; problem: EnvironmentProblemItem } | 
+/**  Of a file that the products share, in the words of the crate that reads it. */
+{ kind: "shared"; detail: string };
+
+/**  Why a text does not say where a secret is. */
+export type ReferenceProblemItem = "notAReference" | "vault" | "reservedName" | "runsAProgram";
 
 /**  A request or a folder that has another id. */
 export type RelocatedItem = {
 	id: string,
 	/**  How each of the files of the tabs is named now, in the order that they were given. */
 	files: string[],
+};
+
+export type RenamedVariableItem = {
+	from: string,
+	to: string,
 };
 
 export type RequestItem = RequestItem_Serialize | RequestItem_Deserialize;
@@ -762,6 +1007,27 @@ export type SearchProblemItem = { kind: "empty" } | { kind: "tooLong" };
 /**  Where a search starts from: `after` and `before` have the offset of the match they leave. */
 export type SearchStartItem = { kind: "top" } | { kind: "after"; offset: number } | { kind: "before"; offset: number };
 
+/**  Why a secret was not read or not kept. */
+export type SecretProblemItem = SecretProblemItem_Serialize | SecretProblemItem_Deserialize;
+
+/**  Why a secret was not read or not kept. */
+export type SecretProblemItem_Deserialize = { kind: "noKeychain" } | { kind: "keychain"; detail: string } | 
+/**  The keychain took it, and does not have it. */
+{ kind: "notKept" } | 
+/**  A variable of the app's own environment. */
+{ kind: "noVariable"; variable: string } | { kind: "notRun"; program: string; detail: string } | { kind: "exited"; program: string; status: string; 
+/**  The start of what it said, for the person only. */
+said?: string | null } | { kind: "timedOut"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
+
+/**  Why a secret was not read or not kept. */
+export type SecretProblemItem_Serialize = { kind: "noKeychain" } | { kind: "keychain"; detail: string } | 
+/**  The keychain took it, and does not have it. */
+{ kind: "notKept" } | 
+/**  A variable of the app's own environment. */
+{ kind: "noVariable"; variable: string } | { kind: "notRun"; program: string; detail: string } | { kind: "exited"; program: string; status: string; 
+/**  The start of what it said, for the person only. */
+said: string | null } | { kind: "timedOut"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
+
 export type SendErrorItem = {
 	phase: PhaseItem,
 	problem: SendProblemItem,
@@ -882,6 +1148,9 @@ export type TimingsItem = {
 
 export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherName" | "revoked" | "badCertificate" | "clientCertificate" | "notTls" | "nothingInCommon" | "other";
 
+/**  How an environment's type looks. */
+export type ToneItem = "neutral" | "green" | "blue" | "amber" | "red";
+
 export type TreeItemItem = { kind: "request"; id: string } | { kind: "folder"; id: string };
 
 /**  The tree, flat: an id says where each one is. */
@@ -907,10 +1176,38 @@ export type TreeState_Serialize = {
 	changed: ChangedItem_Serialize[],
 };
 
+/**  What the person typed for a secret that was asked for. It has no `Debug`. */
+export type TypedSecretItem = {
+	name: string,
+	secret: string,
+	/**  Whether it goes to the keychain. */
+	keep: boolean,
+};
+
 export type UnreachedItem = "refused" | "noAnswer" | "noRoute" | "other";
+
+export type UsedVariableItem = UsedVariableItem_Serialize | UsedVariableItem_Deserialize;
+
+export type UsedVariableItem_Deserialize = {
+	name: string,
+	worth: WorthItem_Deserialize,
+};
+
+export type UsedVariableItem_Serialize = {
+	name: string,
+	worth: WorthItem_Serialize,
+};
+
+/**  What a variable is worth in an environment's file: a text, or where its secret is. */
+export type ValueItem = { kind: "text"; value: string } | 
+/**  `keychain`, `prompt`…: never the secret. */
+{ kind: "secret"; value: string };
 
 /**  Where a new request goes. */
 export type WhereItem = { kind: "folder"; id: string } | { kind: "newCollection"; name: string };
+
+/**  Why a send is asked about. */
+export type WhyAskItem = "everySend" | "changes" | "anotherMethod";
 
 export type WhyItem = "unknown" | "notHere" | "unsafe" | "notRun" | "another" | "terminal" | "lineEnds";
 
@@ -919,6 +1216,31 @@ export type WhyItem = "unknown" | "notHere" | "unsafe" | "notRun" | "another" | 
  *  asks about what is not saved, then calls `close_window`; or keeps it open.
  */
 export type WindowCloseRequested = null;
+
+/**  What a variable is worth, as it can be shown. */
+export type WorthItem = WorthItem_Serialize | WorthItem_Deserialize;
+
+/**  What a variable is worth, as it can be shown. */
+export type WorthItem_Deserialize = { kind: "text"; text: string } | 
+/**  A text that may be a secret. */
+{ kind: "hidden" } | 
+/**  Where it is read when it is sent. */
+{ kind: "secret"; reference: string } | 
+/**  Nothing gives it a value. */
+{ kind: "none" } | 
+/**  The `${…}` of its text that are worth nothing. */
+{ kind: "missing"; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize };
+
+/**  What a variable is worth, as it can be shown. */
+export type WorthItem_Serialize = { kind: "text"; text: string } | 
+/**  A text that may be a secret. */
+{ kind: "hidden" } | 
+/**  Where it is read when it is sent. */
+{ kind: "secret"; reference: string } | 
+/**  Nothing gives it a value. */
+{ kind: "none" } | 
+/**  The `${…}` of its text that are worth nothing. */
+{ kind: "missing"; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize };
 
 /**  What is written in a tab. It may hold a secret: it has no `Debug`. */
 export type WrittenItem = WrittenItem_Serialize | WrittenItem_Deserialize;

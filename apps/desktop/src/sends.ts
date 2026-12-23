@@ -1,6 +1,9 @@
 // What a tab sends, and what it shows of it: the core's state, whole, as the core tells it. The
 // answer's body stays in the core, and is let go with the tab or when the tab sends again.
-import type { CommandError_Serialize as CommandError, DraftItem, SendStateItem } from "./bindings";
+import type { AskedSendItem_Serialize as AskedSendItem, CommandError_Serialize as CommandError, DraftItem, NextItem_Serialize as NextItem, SendStateItem, TypedSecretItem } from "./bindings";
+
+/** What the core asks before it sends: some secrets, or whether to send at all. */
+export type SendAsk = Exclude<NextItem, { kind: "sent" }>;
 
 export type SendView =
   | { readonly kind: "nothing" }
@@ -8,13 +11,19 @@ export type SendView =
   | { readonly kind: "asked" }
   /** It cannot be sent as it is written: nothing was. */
   | { readonly kind: "refused"; readonly error: CommandError }
+  /** The core waits for the person: nothing was sent. */
+  | { readonly kind: "waiting"; readonly send: number; readonly ask: SendAsk }
   | { readonly kind: "sent"; readonly send: number; readonly state: SendStateItem };
 
 export const NOTHING: SendView = { kind: "nothing" };
 
+type Answer = AskedSendItem | { readonly error: CommandError };
+
 /** The core's commands, as a tab uses them. */
 export type SendCommands = {
-  readonly send: (draft: DraftItem, told: (state: SendStateItem) => void) => Promise<{ readonly send: number } | { readonly error: CommandError }>;
+  readonly send: (draft: DraftItem, told: (state: SendStateItem) => void) => Promise<Answer>;
+  readonly answerSecrets: (send: number, typed: TypedSecretItem[]) => Promise<Answer>;
+  readonly confirm: (send: number) => Promise<Answer>;
   readonly cancel: (send: number) => void;
   readonly forget: (send: number) => void;
 };
@@ -41,6 +50,7 @@ function ended(state: SendStateItem): boolean {
 export function underWay(view: SendView): boolean {
   switch (view.kind) {
     case "asked":
+    case "waiting":
       return true;
     case "sent":
       return !ended(view.state);
@@ -54,13 +64,18 @@ export function underWay(view: SendView): boolean {
   }
 }
 
+/** What was asked once: the core tells its states by one channel, from the first to the last. */
+type Turn = { state: SendStateItem; isSent: boolean };
+
 /** The sends of one tab, one at a time. */
 export class TabSends {
   private readonly core: SendCommands;
   private readonly show: (view: SendView) => void;
   private view: SendView = NOTHING;
-  /** Counts what was asked, so what an earlier send still says is not taken for the last one's. */
-  private turn = 0;
+  /** The last one that was asked, so what an earlier one still says is not taken for its. */
+  private turn: Turn | null = null;
+  /** The number that the core gave it, once it has one. */
+  private number: number | null = null;
 
   constructor(core: SendCommands, show: (view: SendView) => void) {
     this.core = core;
@@ -71,34 +86,75 @@ export class TabSends {
   async send(draft: DraftItem): Promise<void> {
     if (underWay(this.view)) return;
     this.forget();
-    const turn = this.turn;
+    const turn: Turn = { state: { kind: "preparing" }, isSent: false };
+    this.turn = turn;
     this.set({ kind: "asked" });
-    // Its first states can come before its number.
-    let send: number | null = null;
-    let state: SendStateItem = { kind: "preparing" };
-    const answer = await this.core.send(draft, (told) => {
-      state = told;
-      if (send !== null && turn === this.turn) this.set({ kind: "sent", send, state });
-    });
-    if ("error" in answer) {
-      if (turn === this.turn) this.set({ kind: "refused", error: answer.error });
-      return;
-    }
-    send = answer.send;
-    if (turn === this.turn) this.set({ kind: "sent", send, state });
-    // Its tab closed before it had a number.
-    else this.core.forget(send);
+    const told = (state: SendStateItem) => {
+      // Its first states can come before its number.
+      turn.state = state;
+      if (turn.isSent && turn === this.turn && this.number !== null) this.set({ kind: "sent", send: this.number, state });
+    };
+    this.goOn(turn, await this.core.send(draft, told));
+  }
+
+  /** What the person typed for the secrets that were asked for. */
+  answerSecrets(typed: TypedSecretItem[]): Promise<void> {
+    return this.answer("secrets", (send) => this.core.answerSecrets(send, typed));
+  }
+
+  /** The person said yes to the send that is asked about. */
+  confirm(): Promise<void> {
+    return this.answer("confirm", (send) => this.core.confirm(send));
+  }
+
+  /** The person said no: nothing is sent. */
+  dismiss(): void {
+    if (this.view.kind !== "waiting") return;
+    this.forget();
+    this.set(NOTHING);
   }
 
   cancel(): void {
     if (this.view.kind === "sent") this.core.cancel(this.view.send);
+    else this.dismiss();
   }
 
-  /** Lets go of the send and of its answer: one on its way is cancelled. */
+  /** Lets go of the send and of its answer: one that waits is not sent, and one on its way is
+   *  cancelled. */
   forget(): void {
-    this.turn += 1;
-    if (this.view.kind === "sent") this.core.forget(this.view.send);
+    if (this.number !== null) this.core.forget(this.number);
+    this.turn = null;
+    this.number = null;
     this.view = NOTHING;
+  }
+
+  /** Answers what is asked, once: the core has it then, and nothing waits any more. */
+  private async answer(kind: SendAsk["kind"], ask: (send: number) => Promise<Answer>): Promise<void> {
+    const { view, turn } = this;
+    if (view.kind !== "waiting" || view.ask.kind !== kind || turn === null) return;
+    this.set({ kind: "asked" });
+    this.goOn(turn, await ask(view.send));
+  }
+
+  private goOn(turn: Turn, answer: Answer): void {
+    if ("error" in answer) {
+      if (turn !== this.turn) return;
+      // The core has let it go.
+      this.number = null;
+      this.set({ kind: "refused", error: answer.error });
+      return;
+    }
+    const { send, next } = answer;
+    if (turn !== this.turn) {
+      // Its tab closed before it had a number.
+      this.core.forget(send);
+      return;
+    }
+    this.number = send;
+    if (next.kind === "sent") {
+      turn.isSent = true;
+      this.set({ kind: "sent", send, state: turn.state });
+    } else this.set({ kind: "waiting", send, ask: next });
   }
 
   private set(view: SendView): void {

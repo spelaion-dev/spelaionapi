@@ -119,7 +119,9 @@ test("the core is asked to send what is in sight, and nothing that is no longer 
     body: { type: "text", kind: "xml", text: "<a/>", variables: true },
     folder: null,
     saved: null,
+    environment: null,
   });
+  assert.equal(draftItem(now, "prod").environment, "prod");
   const none = { ...now, body: { ...now.body, kind: "none" } };
   assert.deepEqual(draftItem(none).body, { type: "none" });
   assert.ok(hasBody(now.body) && !hasBody(none.body) && !hasBody(blank.body));

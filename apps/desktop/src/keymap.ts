@@ -12,6 +12,10 @@ export type CommandId =
   | "save_response"
   | "paste_curl"
   | "copy_as_curl"
+  | "choose_environment"
+  | "new_environment"
+  | "edit_environment"
+  | "delete_environment"
   | "filter_requests"
   | "new_collection"
   | "new_folder"
@@ -41,6 +45,10 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "save_response", keys: "" },
   { id: "paste_curl", keys: "" },
   { id: "copy_as_curl", keys: "" },
+  { id: "choose_environment", keys: "Ctrl+E" },
+  { id: "new_environment", keys: "" },
+  { id: "edit_environment", keys: "" },
+  { id: "delete_environment", keys: "" },
   { id: "filter_requests", keys: "Ctrl+Shift+E" },
   { id: "new_collection", keys: "" },
   { id: "new_folder", keys: "" },
@@ -176,10 +184,10 @@ export function shownKeys(id: CommandId): string {
 }
 
 /** A command of the request in front, which it carries out itself. */
-export type RequestCommand = "send_request" | "cancel_request" | "save_response";
+export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "choose_environment";
 
 export function isRequestCommand(id: CommandId): id is RequestCommand {
-  return id === "send_request" || id === "cancel_request" || id === "save_response";
+  return id === "send_request" || id === "cancel_request" || id === "save_response" || id === "choose_environment";
 }
 
 /** A command of what is selected in the tree of requests. */
@@ -197,12 +205,16 @@ export function needsTab(id: CommandId): boolean {
     case "cancel_request":
     case "save_response":
     case "copy_as_curl":
+    case "choose_environment":
     case "close_tab":
     case "next_tab":
     case "previous_tab":
       return true;
     case "new_request":
     case "paste_curl":
+    case "new_environment":
+    case "edit_environment":
+    case "delete_environment":
     case "filter_requests":
     case "new_collection":
     case "new_folder":

@@ -5,7 +5,10 @@
 use serde::Serialize;
 use specta::Type;
 use spelaionapi_core::collections::RequestProblem;
+use spelaionapi_core::environments::EnvironmentProblem;
 use spelaionapi_core::{FileProblem, ProblemReason, SettingProblem};
+
+use crate::environments::ReferenceProblemItem;
 
 /// Why a setting cannot have its value.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -97,6 +100,37 @@ impl From<&RequestProblem> for RequestProblemItem {
     }
 }
 
+/// What an environment's file says that it cannot.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum EnvironmentProblemItem {
+    NotVariableName,
+    NotValue,
+    Reference { problem: ReferenceProblemItem },
+    NotReplaced,
+    NotHost,
+    ReservedFile,
+    NameNotText,
+    Link,
+}
+
+impl From<&EnvironmentProblem> for EnvironmentProblemItem {
+    fn from(problem: &EnvironmentProblem) -> Self {
+        match problem {
+            EnvironmentProblem::NotVariableName => Self::NotVariableName,
+            EnvironmentProblem::NotValue => Self::NotValue,
+            EnvironmentProblem::Reference(problem) => Self::Reference {
+                problem: (*problem).into(),
+            },
+            EnvironmentProblem::NotReplaced => Self::NotReplaced,
+            EnvironmentProblem::NotHost => Self::NotHost,
+            EnvironmentProblem::ReservedFile => Self::ReservedFile,
+            EnvironmentProblem::NameNotText => Self::NameNotText,
+            EnvironmentProblem::Link => Self::Link,
+        }
+    }
+}
+
 /// Why a file did not load.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -136,6 +170,15 @@ pub enum ProblemReasonItem {
     Request {
         field: Option<String>,
         problem: RequestProblemItem,
+    },
+    /// `field` is `null` when it is about the file itself.
+    Environment {
+        field: Option<String>,
+        problem: EnvironmentProblemItem,
+    },
+    /// Of a file that the products share, in the words of the crate that reads it.
+    Shared {
+        detail: String,
     },
 }
 
@@ -191,6 +234,13 @@ impl From<&FileProblem> for FileProblemItem {
             ProblemReason::Request(invalid) => ProblemReasonItem::Request {
                 field: Some(invalid.field.clone()).filter(|field| !field.is_empty()),
                 problem: (&invalid.problem).into(),
+            },
+            ProblemReason::Environment(invalid) => ProblemReasonItem::Environment {
+                field: Some(invalid.field.clone()).filter(|field| !field.is_empty()),
+                problem: (&invalid.problem).into(),
+            },
+            ProblemReason::Shared { detail } => ProblemReasonItem::Shared {
+                detail: detail.clone(),
             },
         };
         Self {

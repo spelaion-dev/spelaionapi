@@ -471,8 +471,8 @@ export function folderOf(place: Place): string | null {
   return place.kind === "new" ? place.folder : place.request.slice(0, place.request.lastIndexOf("/"));
 }
 
-/** What the core is asked to send. */
-export function draftItem(draft: Draft): DraftItem {
+/** What the core is asked to send, and in which environment. */
+export function draftItem(draft: Draft, environment: string | null = null): DraftItem {
   const { method, address, headers, body, place } = draft;
   return {
     method,
@@ -482,6 +482,7 @@ export function draftItem(draft: Draft): DraftItem {
     body: bodyItem(body),
     folder: folderOf(place),
     saved: place.kind === "saved" ? place.request : null,
+    environment,
   };
 }
 

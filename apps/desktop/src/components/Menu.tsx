@@ -10,12 +10,14 @@ export type MenuItem = {
   readonly disabled?: boolean;
   /** A second line, quieter: why it is disabled, for one. */
   readonly detail?: string;
+  /** One of a few that exclude each other, and whether it is the one. */
+  readonly checked?: boolean;
   /** A line above it, keeping it apart from the items before. */
   readonly separatorBefore?: boolean;
 } & ({ readonly onSelect: () => void; readonly items?: undefined } | { readonly items: readonly MenuItem[]; readonly onSelect?: undefined });
 
 /** The menu's own items that can be chosen, not its submenu's. */
-const OWN_ENABLED = ':scope > [role="menuitem"]:not([aria-disabled="true"])';
+const OWN_ENABLED = ':scope > :is([role="menuitem"], [role="menuitemradio"]):not([aria-disabled="true"])';
 
 /** A context menu at a point of the window (docs/ui-guidelines.md, "Menus"), kept inside it.
  *  The arrows move between items, Enter or a click chooses one, and Escape, a click outside or
@@ -115,7 +117,8 @@ export function Menu({
           {item.separatorBefore && <div role="separator" className="menu-separator" />}
           <button
             type="button"
-            role="menuitem"
+            role={item.checked === undefined ? "menuitem" : "menuitemradio"}
+            aria-checked={item.checked}
             className={[item.danger ? "menu-item menu-item-danger" : "menu-item", item.detail === undefined ? "" : "menu-item-detailed"].join(" ").trim()}
             aria-disabled={item.disabled === true}
             aria-haspopup={item.items === undefined ? undefined : "menu"}
@@ -143,6 +146,11 @@ export function Menu({
                 <span>{item.label}</span>
                 <span className="menu-item-detail">{item.detail}</span>
               </>
+            )}
+            {item.checked === true && (
+              <span className="menu-item-more" aria-hidden="true">
+                <Icon name="chosen" />
+              </span>
             )}
             {item.items !== undefined && (
               <span className="menu-item-more" aria-hidden="true">
