@@ -149,9 +149,14 @@ impl OpenTabs {
     }
 
     /// Writes the open tabs, instead of those that were there. Says, for each one, the names of
-    /// what it has and is not written because it may be secret.
-    pub fn keep(&self, tabs: &[OpenTab]) -> io::Result<Vec<Vec<String>>> {
-        let (tabs, lost) = tabs.iter().map(kept).unzip();
+    /// what it has and is not written because it may be secret. What its file still says in
+    /// `files` is not lost.
+    pub fn keep(
+        &self,
+        tabs: &[OpenTab],
+        files: &CollectionsFolder,
+    ) -> io::Result<Vec<Vec<String>>> {
+        let (tabs, lost) = tabs.iter().map(|tab| kept(tab, files)).unzip();
         let text = toml::to_string(&KeptTabs {
             schema_version: VERSION,
             tabs,
@@ -201,14 +206,18 @@ impl OpenTabs {
 }
 
 /// A tab as it is written, and the names of what it loses.
-fn kept(tab: &OpenTab) -> (KeptTab, Vec<String>) {
-    let was = match &tab.place {
-        Place::New { .. } => None,
-        Place::Saved { was, .. } => was.as_deref(),
-    };
+fn kept(tab: &OpenTab, files: &CollectionsFolder) -> (KeptTab, Vec<String>) {
     let (written, lost) = match &tab.written {
         Some(written) => {
-            let (written, lost) = Kept::of(written, was);
+            // The file may be gone, or somebody may have changed it: nothing is there any more.
+            let file = match &tab.place {
+                Place::New { .. } => None,
+                Place::Saved { request, was } => was.as_deref().filter(|was| {
+                    let now = files.read_request(request).ok().flatten();
+                    now.as_ref() == Some(*was)
+                }),
+            };
+            let (written, lost) = Kept::of(written, file);
             (Some(written), lost)
         }
         None => (None, Vec::new()),
@@ -347,7 +356,7 @@ mod tests {
 
         /// What comes back of `tabs`, and what was lost of each.
         fn again(&self, tabs: &[OpenTab]) -> (Vec<RestoredTab>, Vec<Vec<String>>) {
-            let lost = self.tabs.keep(tabs).unwrap();
+            let lost = self.tabs.keep(tabs, &self.files).unwrap();
             assert!(!self.kept().contains("hunter"), "{}", self.kept());
             (self.restore(), lost)
         }
@@ -532,6 +541,35 @@ mod tests {
     }
 
     #[test]
+    fn what_a_file_has_no_more_is_lost_and_is_told_before() {
+        let person = Person::new();
+        let tab = person.tab(|edited| edited.method = "PUT".into());
+        let file = person.dir.path().join("apis/c/r.toml");
+        let tells = |now: Option<String>| {
+            match now {
+                Some(says) => person.write(&says),
+                None => fs::remove_file(&file).unwrap(),
+            }
+            let (back, lost) = person.again(std::slice::from_ref(&tab));
+            let Some(Written { edited, .. }) = &back[0].written else {
+                panic!("nothing came back");
+            };
+            let value = edited.headers[0].value.clone().unwrap();
+            (value, lost.concat(), back[0].missing.clone())
+        };
+        let names = ["Authorization", "password"].map(str::to_owned).to_vec();
+        let gone = (String::new(), names.clone(), names);
+        // One with another secret is the same file, and not the same secret.
+        let another = FILE_SAYS.replace("Bearer hunter1", "Bearer hunter2");
+        assert_eq!(tells(Some(another)), gone);
+        assert_eq!(tells(Some(FILE_SAYS.replace("GET", "POST"))), gone);
+        assert_eq!(tells(Some("schema_version = 1".into())), gone);
+        let there = ("Bearer hunter1".to_owned(), Vec::new(), Vec::new());
+        assert_eq!(tells(Some(FILE_SAYS.into())), there);
+        assert_eq!(tells(None), gone);
+    }
+
+    #[test]
     fn a_secret_that_is_the_name_of_something_is_not_written() {
         const TOKEN: &str = "ghp_hunter0123456789abcd";
         let person = Person::new();
@@ -576,7 +614,7 @@ mod tests {
             written: None,
             ..person.tab(|_| {})
         };
-        person.tabs.keep(&[tab]).unwrap();
+        person.tabs.keep(&[tab], &person.files).unwrap();
         assert!(!person.kept().contains("http"), "{}", person.kept());
         person.write(&FILE_SAYS.replace("GET", "POST"));
         let back = person.restore();
@@ -610,7 +648,8 @@ mod tests {
     #[test]
     fn what_cannot_be_shown_is_put_aside_once() {
         let person = Person::new();
-        person.tabs.keep(&[person.tab(|_| {})]).unwrap();
+        let tab = person.tab(|_| {});
+        person.tabs.keep(&[tab], &person.files).unwrap();
         let kept = person.kept();
         // Told twice, the second one takes nothing away.
         person.tabs.set_aside().unwrap();
@@ -636,9 +675,10 @@ mod tests {
             let body = Some(Body::Text(text(body)));
             new_tab(Edited { body, ..blank() }, Vec::new())
         };
-        person.tabs.keep(&[with("short")]).unwrap();
+        let keep = |tab: OpenTab| person.tabs.keep(&[tab], &person.files);
+        keep(with("short")).unwrap();
         let before = person.kept();
-        assert!(person.tabs.keep(&[with(&"a".repeat(MOST))]).is_err());
+        assert!(keep(with(&"a".repeat(MOST))).is_err());
         assert!(person.kept() == before);
     }
 }
