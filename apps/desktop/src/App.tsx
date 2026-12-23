@@ -1,30 +1,36 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
+import { EnvironmentDialog } from "./components/EnvironmentDialog";
+import type { EnvironmentActions } from "./components/EnvironmentPicker";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
 import { RequestTab, type TabHandle } from "./components/RequestTab";
 import type { TreeActions } from "./components/RequestTree";
+import { SendAskDialog } from "./components/SendDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, pasted, restored, unsaved, type Written } from "./drafts";
+import { savedOf } from "./environments";
 import { errorText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
 import { pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
+import type { SendAsk } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
 import { folderSelected, keyOf } from "./tree";
+import { useEnvironments } from "./useEnvironments";
 import { type Forgotten, useKeeping } from "./useKeeping";
 import { useRequests } from "./useRequests";
 import { useTabs } from "./useTabs";
@@ -47,6 +53,10 @@ type Open =
   /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
   | { readonly kind: "copyCurl"; readonly tab: Draft }
+  | { readonly kind: "newEnvironment" }
+  /** `says`: what its file said when the dialog opened. */
+  | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem }
+  | { readonly kind: "deleteEnvironment"; readonly id: string; readonly name: string }
   /** A new folder, or a collection when it is inside none. */
   | { readonly kind: "folder"; readonly inside: string | null }
   | { readonly kind: "rename" | "move" | "delete"; readonly item: TreeItemItem; readonly name: string };
@@ -80,6 +90,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const changed = requests.tree?.changed ?? NO_CHANGES;
   const keepNow = useKeeping(tabsState, changed, open.status === "ok" && open.data !== null);
   const [dialog, setDialog] = useState<Open | null>(null);
+  /** What the sends of the tabs ask, each after the one before. */
+  const [asks, setAsks] = useState<readonly { readonly tab: number; readonly ask: SendAsk }[]>([]);
+  const onAsk = useCallback((tab: number, ask: SendAsk | null) => {
+    setAsks((now) => [...now.filter((one) => one.tab !== tab), ...(ask === null ? [] : [{ tab, ask }])]);
+  }, []);
+  const blocked = dialog !== null || asks.length > 0;
+  const { environments, problem: environmentsProblem, refresh: refreshEnvironments, choose: chooseEnvironment } = useEnvironments();
+  /** What could not be done with an environment, in words. */
+  const [notDone, setNotDone] = useState<string | null>(null);
   const [failure, setFailure] = useState<CommandError | null>(null);
 
   const keys = useMemo(() => bindings(settings.shortcuts), [settings.shortcuts]);
@@ -135,7 +154,29 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     else handles.current.set(id, handle);
   }, []);
   const handleInFront = () => (tabs.active === null ? undefined : handles.current.get(tabs.active));
+  /** The environment that is chosen, when it can be edited or deleted. */
+  const chosenEnvironment = environments?.chosen.kind === "one" ? environments.chosen.environment : null;
+  const editEnvironment = async (id: string) => {
+    setNotDone(null);
+    const result = await commands.openEnvironment(id);
+    if (result.status === "ok") setDialog({ kind: "environment", id, says: result.data });
+    else setNotDone(errorText(t, result.error));
+    void refreshEnvironments();
+  };
+  const edit = useRef(editEnvironment);
+  edit.current = editEnvironment;
+  const environmentActions = useMemo<EnvironmentActions>(
+    () => ({
+      choose: (id) => void chooseEnvironment(id),
+      create: () => setDialog({ kind: "newEnvironment" }),
+      edit: (id) => void edit.current(id),
+    }),
+    [chooseEnvironment],
+  );
+
   const unavailable = (id: CommandId): string | null => {
+    if (id === "edit_environment" && (chosenEnvironment === null || chosenEnvironment.problem !== null)) return t("palette.noEnvironment");
+    if (id === "delete_environment" && chosenEnvironment === null) return t("palette.noEnvironment");
     if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
     if (id === "filter_requests" && (requests.tree?.count ?? 0) === 0) return t("palette.notNow");
@@ -242,6 +283,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "copy_as_curl":
         if (tabs.active !== null) copyCurl(tabs.active);
         return;
+      case "new_environment":
+        environmentActions.create();
+        return;
+      case "edit_environment":
+        if (chosenEnvironment !== null) environmentActions.edit(chosenEnvironment.id);
+        return;
+      case "delete_environment":
+        if (chosenEnvironment !== null) setDialog({ kind: "deleteEnvironment", id: chosenEnvironment.id, name: chosenEnvironment.name });
+        return;
       case "filter_requests":
         // The panel is there before this ends: what is typed next goes to the filter.
         flushSync(() => setPanel(REQUESTS));
@@ -260,6 +310,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "send_request":
       case "cancel_request":
       case "save_response":
+      case "choose_environment":
         handleInFront()?.run(id);
         return;
       case "command_palette":
@@ -301,12 +352,12 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   };
 
   // The listeners below live as long as the window and call what the last render made.
-  const latest = useRef({ keys, run, askToClose, dialog });
-  latest.current = { keys, run, askToClose, dialog };
+  const latest = useRef({ keys, run, askToClose, blocked });
+  latest.current = { keys, run, askToClose, blocked };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // The app's keys do not act behind a dialog.
-      if (event.defaultPrevented || latest.current.dialog !== null) return;
+      if (event.defaultPrevented || latest.current.blocked) return;
       const command = commandFor(keysOf(event), latest.current.keys);
       if (command === null) return;
       event.preventDefault();
@@ -360,7 +411,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     return failure;
   };
   const front = () => {
-    if (dialog === null) return null;
+    if (dialog === null) {
+      const [first] = asks;
+      return first === undefined ? null : <SendAskDialog key={`${first.tab}-${first.ask.kind}`} ask={first.ask} onAnswer={(answer) => handles.current.get(first.tab)?.answer(answer)} />;
+    }
     switch (dialog.kind) {
       case "palette":
         return (
@@ -480,6 +534,68 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { tab } = dialog;
         return <CopyCurlDialog onWrite={(shell, secrets) => commands.copyAsCurl(draftItem(tab), shell, secrets)} onCancel={() => setDialog(null)} />;
       }
+      case "newEnvironment":
+        return (
+          <NameDialog
+            title={t("environment.newTitle")}
+            initial=""
+            confirm={t("tree.create")}
+            onName={async (name) => {
+              const result = await commands.createEnvironment(name);
+              if (result.status === "error") return errorText(t, result.error);
+              await chooseEnvironment(result.data);
+              setDialog(null);
+              await editEnvironment(result.data);
+              return null;
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      case "environment": {
+        const { id, says } = dialog;
+        return (
+          <EnvironmentDialog
+            id={id}
+            says={says}
+            types={environments?.state.types ?? []}
+            onSave={async (form) => {
+              const { now, typed, renamed } = savedOf(form, says);
+              const result = await commands.saveEnvironment(id, says, now, typed, renamed);
+              await refreshEnvironments();
+              if (result.status === "ok") {
+                setDialog(null);
+                return null;
+              }
+              // Its file is saved: what is saved next goes over that.
+              if (result.error.kind === "secretsNotKept") setDialog({ kind: "environment", id, says: now });
+              return errorText(t, result.error);
+            }}
+            onDelete={() => setDialog({ kind: "deleteEnvironment", id, name: says.name ?? id })}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "deleteEnvironment": {
+        const { id, name } = dialog;
+        return (
+          <ConfirmDialog
+            title={t("tree.deleteTitle", { name })}
+            text={t("environment.deleteText")}
+            confirm={t("tree.delete")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              setNotDone(null);
+              void commands.deleteEnvironment(id).then(async (result) => {
+                if (result.status === "error") setNotDone(errorText(t, result.error));
+                else if (environments?.state.active === id) await chooseEnvironment(null);
+                await refreshEnvironments();
+              });
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
       case "folder": {
         const { inside } = dialog;
         return (
@@ -535,9 +651,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
 
   return (
     <div className="app" data-side-panel={panel.kind} data-sidebar-side={settings.sidebar}>
-      <TitleBar blocked={dialog !== null} onSearch={() => run("command_palette")} onClose={() => void askToClose("window")} />
+      <TitleBar blocked={blocked} onSearch={() => run("command_palette")} onClose={() => void askToClose("window")} />
       {/* What a dialog blocks: everything but the title bar, which moves and closes the window. */}
-      <div className="app-regions" inert={dialog !== null}>
+      <div className="app-regions" inert={blocked}>
         <ActivityBar
           panel={panel}
           settingsOpen={dialog?.kind === "settings"}
@@ -573,6 +689,11 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               {t("errors.window", { detail: errorText(t, failure) })}
             </p>
           )}
+          {(environmentsProblem !== null || notDone !== null) && (
+            <p className="notice" role="alert">
+              {t("errors.environments", { detail: notDone ?? (environmentsProblem === null ? "" : errorText(t, environmentsProblem)) })}
+            </p>
+          )}
           <div className="workspace">
             {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
             {tabs.tabs.map((tab) => (
@@ -581,11 +702,14 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
                 draft={tab}
                 active={tab.id === tabs.active}
                 preferences={preferences}
+                environments={environments}
+                environmentActions={environmentActions}
                 change={changeOf(tab, changed)}
                 notSaved={requests.notSaved?.tab === tab.id ? requests.notSaved.reason : null}
                 onReload={onReload}
                 onWrite={onWrite}
                 onHandle={onHandle}
+                onAsk={onAsk}
                 onPasteCurl={onPasteCurl}
                 onCloseNotice={onCloseNotice}
               />

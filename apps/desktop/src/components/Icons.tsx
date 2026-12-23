@@ -4,6 +4,7 @@
 // from a number written here; it is drawn in `currentColor` and hidden from assistive technology
 // (the control around it carries the name). Only the icons listed here reach the bundle.
 import {
+  Check,
   ChevronDown,
   ChevronRight,
   ChevronUp,
@@ -24,6 +25,7 @@ import {
   Search,
   Send,
   Settings,
+  ShieldCheck,
   Square,
   X,
 } from "lucide-react";
@@ -35,10 +37,13 @@ const ICONS = {
   chevronClosed: ChevronRight,
   chevronOpen: ChevronDown,
   chooseFile: FileUp,
+  chosen: Check,
   close: X,
   error: CircleAlert,
   folder: Folder,
   folderOpen: FolderOpen,
+  /** An environment that asks before a send. */
+  guarded: ShieldCheck,
   hideSidePanel: PanelLeftClose,
   more: Ellipsis,
   next: ChevronDown,

@@ -1,0 +1,152 @@
+// The person's environments, as the page shows and edits them. What is asked before a send, and
+// what a secret is, are the core's to say: here is only a form over its file.
+import type {
+  EnvironmentItem_Serialize as EnvironmentItem,
+  EnvironmentSaysItem_Serialize as EnvironmentSaysItem,
+  EnvironmentsState_Serialize as EnvironmentsState,
+  NewSecretItem,
+  RenamedVariableItem,
+  ValueItem,
+} from "./bindings";
+
+/** The one that is chosen. One that is not there any more, or does not load, is still the one:
+ *  nothing is sent then, and never in another one. */
+export type Chosen = { readonly kind: "none" } | { readonly kind: "gone"; readonly id: string } | { readonly kind: "one"; readonly environment: EnvironmentItem };
+
+export function chosenOf(state: EnvironmentsState): Chosen {
+  if (state.active === null) return { kind: "none" };
+  const environment = state.environments.find(({ id }) => id === state.active);
+  return environment === undefined ? { kind: "gone", id: state.active } : { kind: "one", environment };
+}
+
+/** Where a variable's value is: in the file, in the keychain, with the person each time, or
+ *  where a reference says. */
+export type ValuePlace = "text" | "keychain" | "prompt" | "reference";
+
+export const PLACES: readonly ValuePlace[] = ["text", "keychain", "prompt", "reference"];
+
+export type VariableRow = {
+  readonly id: number;
+  readonly name: string;
+  readonly place: ValuePlace;
+  /** The text, or the reference. */
+  readonly value: string;
+  /** The secret that was typed for the keychain, not kept yet. */
+  readonly secret: string;
+  /** Its name in the file, when it was in the keychain there: its secret goes on with it. */
+  readonly kept: string | null;
+};
+
+/** What the dialog of an environment has. */
+export type EnvironmentForm = {
+  readonly name: string;
+  readonly description: string;
+  readonly label: string;
+  /** Whether its secrets go only to `hosts`. With none there, they go nowhere. */
+  readonly limited: boolean;
+  /** One in each line. */
+  readonly hosts: string;
+  readonly variables: readonly VariableRow[];
+  readonly nextRow: number;
+};
+
+function rowOf(id: number, name: string, { kind, value }: ValueItem): VariableRow {
+  const row = { id, name, value: "", secret: "", kept: null };
+  if (kind === "text") return { ...row, place: "text", value };
+  switch (value.trim()) {
+    case "keychain":
+      return { ...row, place: "keychain", kept: name };
+    case "prompt":
+      return { ...row, place: "prompt" };
+    default:
+      return { ...row, place: "reference", value };
+  }
+}
+
+export function formOf(says: EnvironmentSaysItem): EnvironmentForm {
+  const variables = Object.entries(says.variables).map(([name, value], at) => rowOf(at, name, value));
+  return {
+    name: says.name ?? "",
+    description: says.description ?? "",
+    label: says.label ?? "",
+    limited: says.hosts !== null,
+    hosts: (says.hosts ?? []).join("\n"),
+    variables,
+    nextRow: variables.length,
+  };
+}
+
+/** Changes a row, or makes one of the blank one that the table ends with. */
+export function withVariable(form: EnvironmentForm, id: number, change: Partial<Omit<VariableRow, "id" | "kept">>): EnvironmentForm {
+  if (id !== form.nextRow) return { ...form, variables: form.variables.map((row) => (row.id === id ? { ...row, ...change } : row)) };
+  const blank: VariableRow = { id, name: "", place: "text", value: "", secret: "", kept: null };
+  return { ...form, variables: [...form.variables, { ...blank, ...change }], nextRow: id + 1 };
+}
+
+export function withoutVariable(form: EnvironmentForm, id: number): EnvironmentForm {
+  return { ...form, variables: form.variables.filter((row) => row.id !== id) };
+}
+
+/** A row where nothing was left is none. */
+const isWritten = ({ name, value, secret, place }: VariableRow) => name.trim() !== "" || value !== "" || secret !== "" || place !== "text";
+
+/** Whether the secret of a row is in the keychain already, and nothing was typed to replace it. */
+export function isKept({ place, kept, secret }: VariableRow): boolean {
+  return place === "keychain" && kept !== null && secret === "";
+}
+
+/** Why the form is no environment yet: the file cannot say it, so the core would not know. */
+export type FormProblem = { readonly kind: "noName" } | { readonly kind: "twice"; readonly name: string };
+
+export function problemOf({ variables }: EnvironmentForm): FormProblem | null {
+  const names = new Set<string>();
+  for (const row of variables.filter(isWritten)) {
+    const name = row.name.trim();
+    if (name === "") return { kind: "noName" };
+    if (names.has(name)) return { kind: "twice", name };
+    names.add(name);
+  }
+  return null;
+}
+
+function valueOf({ place, value }: VariableRow): ValueItem {
+  switch (place) {
+    case "text":
+      return { kind: "text", value };
+    case "keychain":
+    case "prompt":
+      return { kind: "secret", value: place };
+    case "reference":
+      return { kind: "secret", value: value.trim() };
+    default: {
+      const unknown: never = place;
+      return unknown;
+    }
+  }
+}
+
+const orNull = (text: string) => (text.trim() === "" ? null : text.trim());
+
+/** What the core is asked to save, over what the file said (`was`). */
+export function savedOf(form: EnvironmentForm, was: EnvironmentSaysItem): { readonly now: EnvironmentSaysItem; readonly typed: NewSecretItem[]; readonly renamed: RenamedVariableItem[] } {
+  const rows = form.variables.filter(isWritten).map((row) => ({ ...row, name: row.name.trim() }));
+  const inKeychain = rows.filter(({ place }) => place === "keychain");
+  return {
+    now: {
+      name: orNull(form.name),
+      description: orNull(form.description),
+      label: orNull(form.label),
+      // The page does not edit it.
+      tunnel: was.tunnel,
+      hosts: form.limited
+        ? form.hosts
+            .split("\n")
+            .map((host) => host.trim())
+            .filter((host) => host !== "")
+        : null,
+      variables: Object.fromEntries(rows.map((row) => [row.name, valueOf(row)])),
+    },
+    typed: inKeychain.filter(({ secret }) => secret !== "").map(({ name, secret }) => ({ name, secret })),
+    renamed: inKeychain.flatMap(({ name, kept }) => (kept === null || kept === name ? [] : [{ from: kept, to: name }])),
+  };
+}

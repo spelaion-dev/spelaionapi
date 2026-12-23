@@ -8,6 +8,7 @@
 
 mod answers;
 mod curl;
+mod environments;
 mod error;
 #[cfg(target_os = "macos")]
 mod menu;
@@ -27,6 +28,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
             sends::send_request,
+            sends::answer_secrets,
+            sends::confirm_send,
             sends::cancel_send,
             sends::forget_send,
             answers::format_body,
@@ -48,6 +51,13 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             open_tabs::restore_tabs,
             open_tabs::keep_tabs,
             open_tabs::set_tabs_aside,
+            environments::list_environments,
+            environments::choose_environment,
+            environments::open_environment,
+            environments::create_environment,
+            environments::save_environment,
+            environments::delete_environment,
+            environments::variables_used,
             curl::read_curl,
             curl::copy_as_curl,
             settings::get_settings,

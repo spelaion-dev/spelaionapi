@@ -15,15 +15,18 @@ export function FormDialog({
   size = "sm",
   confirm,
   ready,
+  start,
   onConfirm,
   onCancel,
   children,
 }: {
   title: string;
   description?: string;
-  size?: "sm" | "md";
+  size?: "sm" | "md" | "lg";
   confirm: string;
   ready: boolean;
+  /** At the other end of its actions. */
+  start?: ReactNode;
   onConfirm: Act<[]>;
   onCancel: () => void;
   children: ReactNode;
@@ -49,6 +52,7 @@ export function FormDialog({
           </p>
         )}
         <div className="dialog-actions">
+          {start}
           <button type="button" className="button" onClick={onCancel}>
             {t("dialog.cancel")}
           </button>

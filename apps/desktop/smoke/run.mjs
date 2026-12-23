@@ -348,6 +348,7 @@ const steps = [
       await page.press("S", { ctrl: true });
       const saved = await waitForFile("shop/orders/upload.toml", "mine");
       expect(saved.includes('file = "../upload.json"'), `it was saved with another file: ${saved}`);
+      await page.waitFor("the tab saying that it was saved", `!document.querySelector('.tab-changed')`);
       await page.clickButton("Close Upload", { label: true });
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
       rmSync(join(apis, "shop/orders/upload.toml"));
@@ -521,6 +522,111 @@ const steps = [
       await page.press("Escape");
       await page.waitForNoDialog();
       await page.choose(request.sections, "headers");
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
+    "a request is sent in an environment, which asks for its secret and before a change",
+    async () => {
+      const { request, environment, variables, ask, dialog, inEnvironment, palette, tree } = texts.en;
+      const file = join(personal, "environments/shop.toml");
+      const picker = (name) => page.waitFor(`the environment ${name}`, `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === ${JSON.stringify(name)}`);
+      const refused = (text) => page.waitFor("why it is not sent", `document.querySelector('.tab-panel:not([hidden]) .request-refused')?.textContent === ${JSON.stringify(text)}`);
+      const variable = (name, worth) =>
+        page.waitFor(`${name} worth ${worth}`, `[...document.querySelectorAll('.tab-panel:not([hidden]) .rows tbody tr')].some((row) => row.cells[0].textContent === ${JSON.stringify(name)} && row.cells[1].textContent === ${JSON.stringify(worth)})`);
+      const choosePlace = async (row, value) =>
+        driver.evaluate(`(() => { const e = document.querySelector(${JSON.stringify(rowField(environment.placeOf, row))});
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, ${JSON.stringify(value)});
+          e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+      const secret = async () => {
+        await page.waitForDialog(ask.secretsTitle);
+        await page.fill("token", "hunter2");
+      };
+
+      await page.press("T", { ctrl: true });
+      await page.replace(".request-address", "{{base}}/guarded?token={{token}}");
+      await picker(environment.none);
+      await page.choose(request.sections, "variables");
+      await variable("base", variables.none);
+      await page.sendByCommand();
+      await refused(texts.en.draft.variable.replace("{{name}}", "base"));
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
+      await page.clickButton(environment.new);
+      await page.waitForDialog(environment.newTitle);
+      await page.fill(dialog.name, "Shop");
+      await page.press("Enter");
+      await page.waitForDialog(environment.editTitle.replace("{{name}}", "Shop"));
+      await page.select(environment.type, "prod");
+      await page.replaceIn(rowField(environment.nameOf, 1), "base");
+      await page.replaceIn(rowField(environment.valueOf, 1), server.address);
+      await page.replaceIn(rowField(environment.nameOf, 2), "token");
+      // Never the keychain: this machine's is the person's.
+      await choosePlace(2, "prompt");
+      await page.accessible("the dialog of an environment");
+      await page.shot("32-environment-light");
+      await page.clickButton(environment.save);
+      await page.waitForNoDialog();
+      const said = readFileSync(file, "utf8");
+      expect(said.includes('env = "prod"') && said.includes('secret = "prompt"'), `the environment is\n${said}`);
+      await variable("base", server.address);
+      await variable("token", variables.secret.replace("{{reference}}", "prompt"));
+      await page.accessible("the variables of a request");
+
+      await page.sendByCommand();
+      await secret();
+      await page.accessible("the question for a secret");
+      await page.shot("33-secret-light");
+      expect(server.asked("/guarded") === 0, "it was sent before its secret was typed");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForAnswer("200 OK");
+      const { url } = await echoed();
+      expect(url === "/guarded?token=hunter2", `the server was asked for ${url}`);
+
+      await chooseIn(".request-method", "DELETE");
+      await page.sendByCommand();
+      await secret();
+      await page.press("Enter");
+      await page.waitForDialog(ask.confirm.replace("{{method}}", "DELETE"));
+      await page.waitFor("the focus in what sends nothing", `document.activeElement?.textContent === ${JSON.stringify(ask.dismiss)}`);
+      await page.accessible("the question before a change in production");
+      await page.shot("34-confirm-light");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      expect(server.asked("/guarded") === 1, "it was sent without a yes");
+      await page.sendByCommand();
+      await secret();
+      await page.press("Enter");
+      await page.waitForDialog(ask.confirm.replace("{{method}}", "DELETE"));
+      // Somebody else changes where it goes, after it was asked about.
+      writeFileSync(file, said.replace(server.address, `${server.address}/elsewhere`));
+      await page.clickButton(ask.confirm.replace("{{method}}", "DELETE"));
+      await refused(inEnvironment.changed);
+      writeFileSync(file, said);
+      await page.sendByCommand();
+      await secret();
+      await page.press("Enter");
+      await page.waitForDialog(ask.confirm.replace("{{method}}", "DELETE"));
+      await page.clickButton(ask.confirm.replace("{{method}}", "DELETE"));
+      await page.waitForNoDialog();
+      await page.waitForAnswer("200 OK");
+      expect(server.asked("/guarded") === 2 && server.asked("/elsewhere/guarded") === 0, "it was not sent once, where it was asked about");
+      expect(!readFileSync(file, "utf8").includes("hunter"), "a secret is in the environment's file");
+
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
+      await page.accessible("the menu of the environments");
+      await page.shot("35-environments-light");
+      await page.press("Escape");
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.delete_environment);
+      await page.press("Enter");
+      await page.waitForDialog(tree.deleteTitle.replace("{{name}}", "Shop"));
+      await page.clickButton(tree.delete);
+      await picker(environment.none);
+      expect(!existsSync(file), "the environment is still there");
       await loseTab();
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
     },
@@ -844,6 +950,32 @@ const steps = [
       await page.shot("25-save-dark-spanish");
       await page.clickButton(dialog.cancel);
       await page.waitForNoDialog();
+      // The badge of each type, in the menu's button and beside its name.
+      const { environment } = texts.es;
+      const environmentFile = join(personal, "environments/live.toml");
+      mkdirSync(join(personal, "environments"), { recursive: true });
+      for (const [type, name] of Object.entries(environment.types)) {
+        writeFileSync(environmentFile, `schema_version = 1\nname = "Live"\nenv = "${type}"\n[variables]\ntoken = { secret = "prompt" }\n`);
+        await page.comeBack();
+        await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+        const item = await page.mark("the environment", `[...document.querySelectorAll('[role=menuitemradio]')].find((one) => one.textContent.includes(${JSON.stringify(`Live${name}`)}))`);
+        await driver.evaluate(`document.querySelector(${JSON.stringify(item)}).click()`);
+        await page.waitFor("its badge", `document.querySelector('.tab-panel:not([hidden]) .environment-type')?.textContent === ${JSON.stringify(name)}`);
+        await page.accessible(`the badge "${name}", in the dark theme`);
+      }
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.es.palette.commands.edit_environment);
+      await page.press("Enter");
+      await page.waitForDialog(environment.editTitle.replace("{{name}}", "Live"));
+      await page.accessible("the dialog of an environment, in the dark theme");
+      await page.shot("36-environment-dark-spanish");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      rmSync(environmentFile);
+      await page.comeBack();
+      await page.waitFor("an environment that is gone", `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === ${JSON.stringify(environment.gone.replace("{{name}}", "live"))}`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      await page.clickButton(environment.none);
     },
   ],
   [

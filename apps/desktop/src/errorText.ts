@@ -5,12 +5,15 @@ import type {
   BodyFileProblemItem,
   CommandError_Serialize as CommandError,
   DraftProblemItem,
+  EnvironmentProblemItem,
   FileProblemItem_Serialize as FileProblemItem,
   NotFormattedItem,
+  NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
   NotShownItem,
   RequestProblemItem,
   SaveProblemItem_Serialize as SaveProblemItem,
   SearchProblemItem,
+  SecretProblemItem_Serialize as SecretProblemItem,
   SendErrorItem,
   SettingProblemItem,
 } from "./bindings";
@@ -83,6 +86,85 @@ function requestProblemText(t: Say, problem: RequestProblemItem): string {
   }
 }
 
+function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string {
+  switch (problem.kind) {
+    case "reference":
+      return t(`problems.reference.${problem.problem}`);
+    case "notVariableName":
+    case "notValue":
+    case "notReplaced":
+    case "notHost":
+    case "reservedFile":
+    case "nameNotText":
+    case "link":
+      return t(`problems.${problem.kind}`);
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+/** Why a secret was not read, or not kept. */
+function secretProblemText(t: Say, problem: SecretProblemItem): string {
+  switch (problem.kind) {
+    case "noKeychain":
+    case "notKept":
+    case "printedNothing":
+      return t(`secret.${problem.kind}`);
+    case "keychain":
+      return t("secret.keychain", { detail: problem.detail });
+    case "noVariable":
+      return t("secret.noVariable", { variable: problem.variable });
+    case "notRun":
+      return t("secret.notRun", { program: problem.program, detail: problem.detail });
+    case "exited":
+      return problem.said === null
+        ? t("secret.exited", { program: problem.program, status: problem.status })
+        : t("secret.exitedSaying", { program: problem.program, status: problem.status, said: problem.said });
+    case "timedOut":
+      return t("secret.timedOut", { program: problem.program, seconds: problem.seconds });
+    case "notText":
+      return t("secret.notText", { program: problem.program });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
+/** Why a request is not sent in its environment. */
+function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
+  switch (problem.kind) {
+    case "missing":
+      return t("inEnvironment.missing", { name: problem.name, missing: problem.missing.join(", ") });
+    case "userFile":
+      return t("inEnvironment.userFile", { detail: fileProblemText(t, problem.problem) });
+    case "reference":
+      return t("inEnvironment.reference", { name: problem.name, problem: t(`problems.reference.${problem.problem}`) });
+    case "secret":
+    case "notKept":
+      return t(`inEnvironment.${problem.kind}`, { name: problem.name, problem: secretProblemText(t, problem.problem) });
+    case "folder":
+      return t("inEnvironment.folder", { detail: problem.detail });
+    case "secretInFileName":
+    case "secretInHost":
+      return t(`inEnvironment.${problem.kind}`, { name: problem.name });
+    case "secretElsewhere":
+      return t("inEnvironment.secretElsewhere", { names: problem.names.join(", "), to: problem.to });
+    case "notHost":
+      return t("inEnvironment.notHost", { host: problem.host });
+    case "anotherTeams":
+    case "tunnelNotYet":
+    case "changed":
+      return t(`inEnvironment.${problem.kind}`);
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
   switch (reason.kind) {
     case "couldNotRead":
@@ -109,6 +191,12 @@ function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
       const problem = requestProblemText(t, reason.problem);
       return reason.field === null ? problem : t("problems.setting", { field: reason.field, problem });
     }
+    case "environment": {
+      const problem = environmentProblemText(t, reason.problem);
+      return reason.field === null ? problem : t("problems.setting", { field: reason.field, problem });
+    }
+    case "shared":
+      return reason.detail;
     default: {
       const unknown: never = reason;
       return unknown;
@@ -164,6 +252,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.dotsInPath", { name: problem.name });
     case "variable":
       return t("draft.variable", { name: problem.name });
+    case "variableInName":
+      return t("draft.variableInName", { name: problem.name });
     case "mistyped":
       return t("draft.mistyped");
     case "noBaseUrl":
@@ -314,6 +404,16 @@ export function errorText(t: Say, error: CommandError): string {
       return t("draft.folderDoesNotLoad", { detail: fileProblemText(t, error.problem) });
     case "noFolder":
       return t("draft.noFolder", { folder: error.id });
+    case "notInEnvironment":
+      return notInEnvironmentText(t, error.problem);
+    case "noEnvironment":
+      return t("inEnvironment.gone", { name: error.id });
+    case "environmentDoesNotLoad":
+      return t("inEnvironment.doesNotLoad", { detail: fileProblemText(t, error.problem) });
+    case "secretsNotKept":
+      return t("environment.secretsNotKept", { problem: secretProblemText(t, error.problem) });
+    case "notAsked":
+      return t("errors.notAsked");
     case "notCurl":
       return t(`curl.not.${error.problem}`);
     case "noAnswer":
