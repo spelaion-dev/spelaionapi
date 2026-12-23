@@ -1,7 +1,7 @@
 //! Reading an environment's file: what it says, checked, or why it cannot be used and in which
 //! line. No problem repeats a value: a secret may be written where a reference goes.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
 
@@ -22,6 +22,9 @@ use crate::problem::{FileProblem, ProblemReason, check_version};
 pub enum EnvironmentProblem {
     #[error("the name of a variable has letters, digits, `_`, `-` and `.`")]
     NotVariableName,
+    /// The system's keychain may ignore case, and one would have the secret of the other.
+    #[error("another variable has the same name, but for its case")]
+    SameButCase,
     #[error("it is a text, or `{{ secret = \"…\" }}`")]
     NotValue,
     #[error("{0}")]
@@ -161,10 +164,14 @@ fn check(environment: &Environment, of: FileOf) -> Result<(), InvalidEnvironment
             Ok(_) => return wrong(field(), EnvironmentProblem::NotHost),
         }
     }
+    let mut names = BTreeSet::new();
     for (name, value) in &environment.variables {
         let field = || format!("variables.{name}");
         if !is_variable_name(name) {
             return wrong(field(), EnvironmentProblem::NotVariableName);
+        }
+        if !names.insert(name.to_ascii_lowercase()) {
+            return wrong(field(), EnvironmentProblem::SameButCase);
         }
         match value {
             Value::Text(text) => {

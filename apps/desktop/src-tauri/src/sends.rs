@@ -40,6 +40,8 @@ struct Open {
 
 /// Where one of the sends is.
 enum One {
+    /// It has its number, and what it sends has not come yet.
+    New,
     /// Being prepared: letting it go stops it from being sent.
     Working,
     Secrets(Box<SecretsAsked>, Channel<SendStateItem>),
@@ -51,7 +53,7 @@ impl One {
     fn sending(&self) -> Option<&Sending> {
         match self {
             Self::Sent(sending) => Some(sending),
-            Self::Working | Self::Secrets(..) | Self::Question(..) => None,
+            Self::New | Self::Working | Self::Secrets(..) | Self::Question(..) => None,
         }
     }
 }
@@ -530,6 +532,26 @@ pub struct TypedSecretItem {
 }
 
 impl Sends {
+    fn number(&self) -> u32 {
+        let mut open = self.open();
+        open.last += 1;
+        let id = open.last;
+        open.sends.insert(id, One::New);
+        id
+    }
+
+    /// Stops the send `id`: one on its way says so by its states, and any other is let go, and
+    /// is never sent. Whether it was let go.
+    fn stop(&self, id: u32) -> bool {
+        let mut open = self.open();
+        if let Some(One::Sent(sending)) = open.sends.get_mut(&id) {
+            sending.cancel();
+            return false;
+        }
+        open.sends.remove(&id);
+        true
+    }
+
     /// Does what comes next for the send `id`, which is `Working`: sends it, or keeps what it
     /// has to ask. One that was let go meanwhile is not sent.
     fn go_on(
@@ -610,26 +632,34 @@ fn tell(sending: &Sending, on_state: Channel<SendStateItem>) {
     });
 }
 
-/// Sends what a tab has, once, or answers with what has to be asked first. Its states go by
-/// `on_state` as they change, up to the last. It is kept until `forget_send`.
+/// The number of a send that is about to be asked for. The page has it before anything is
+/// prepared, which can take as long as a program that says a secret: it can let it go meanwhile.
+#[command]
+pub async fn new_send(sends: State<'_, Sends>) -> CmdResult<u32> {
+    Ok(sends.number())
+}
+
+/// Sends what a tab has, once, or answers with what has to be asked first. `send` is its number,
+/// of `new_send`. Its states go by `on_state` as they change, up to the last. It is kept until
+/// `forget_send`.
 #[command]
 pub async fn send_request(
+    send: u32,
     draft: DraftItem,
     on_state: Channel<SendStateItem>,
     sends: State<'_, Sends>,
     requests: State<'_, Requests>,
 ) -> CmdResult<AskedSendItem> {
-    let unsent = unsent(draft, &requests).await?;
-    let id = {
-        let mut open = sends.open();
-        open.last += 1;
-        let id = open.last;
-        open.sends.insert(id, One::Working);
-        id
+    sends.take(send, |one| match one {
+        One::New => Ok(()),
+        other @ (One::Working | One::Secrets(..) | One::Question(..) | One::Sent(_)) => Err(other),
+    })?;
+    let step = match unsent(draft, &requests).await {
+        // Its secrets are read, and the files of its body are opened.
+        Ok(unsent) => blocking(move || Ok(unsent.prepare(&SecretSources::system())?)).await,
+        Err(error) => Err(error),
     };
-    // Its secrets are read, and the files of its body are opened.
-    let step = blocking(move || Ok(unsent.prepare(&SecretSources::system())?)).await;
-    sends.go_on(id, step, on_state)
+    sends.go_on(send, step, on_state)
 }
 
 /// Goes on with a send that asked for some secrets.
@@ -641,7 +671,7 @@ pub async fn answer_secrets(
 ) -> CmdResult<AskedSendItem> {
     let (secrets, on_state) = sends.take(send, |one| match one {
         One::Secrets(secrets, on_state) => Ok((secrets, on_state)),
-        other @ (One::Working | One::Question(..) | One::Sent(_)) => Err(other),
+        other @ (One::New | One::Working | One::Question(..) | One::Sent(_)) => Err(other),
     })?;
     let typed = typed.into_iter().map(|one| TypedSecret {
         name: one.name,
@@ -658,19 +688,17 @@ pub async fn answer_secrets(
 pub async fn confirm_send(send: u32, sends: State<'_, Sends>) -> CmdResult<AskedSendItem> {
     let (question, on_state) = sends.take(send, |one| match one {
         One::Question(question, on_state) => Ok((question, on_state)),
-        other @ (One::Working | One::Secrets(..) | One::Sent(_)) => Err(other),
+        other @ (One::New | One::Working | One::Secrets(..) | One::Sent(_)) => Err(other),
     })?;
     let step = blocking(move || Ok(Step::Ready(Box::new(question.yes()?)))).await;
     sends.go_on(send, step, on_state)
 }
 
-/// Stops a send. Its last state says that it has, or that it had ended just before.
+/// Stops a send. `true`: it had not been sent, and it will not be. `false`: it had, and its last
+/// state says that it was stopped, or that it had ended just before.
 #[command]
-pub async fn cancel_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
-    if let Some(One::Sent(sending)) = sends.open().sends.get_mut(&send) {
-        sending.cancel();
-    }
-    Ok(())
+pub async fn cancel_send(send: u32, sends: State<'_, Sends>) -> CmdResult<bool> {
+    Ok(sends.stop(send))
 }
 
 /// Lets go of a send and of its answer: one that waits is not sent, one under way is cancelled,
@@ -684,6 +712,8 @@ pub async fn forget_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
+    use spelaionapi_core::environments::Unsent;
+
     use super::*;
 
     fn with(id: u32, one: One) -> Sends {
@@ -714,5 +744,28 @@ mod tests {
         assert_eq!(nothing, CommandError::NotAsked);
         assert!(sends.open().sends.contains_key(&1), "it goes on as it was");
         assert!(sends.take(2, |_| Ok(())).is_err());
+    }
+
+    #[test]
+    fn a_send_that_is_stopped_while_its_secrets_are_read_is_never_sent() {
+        let unsent = Unsent {
+            draft: Draft {
+                method: "POST".into(),
+                address: "http://127.0.0.1:1".into(),
+                ..Draft::default()
+            },
+            given: None,
+            environment: None,
+        };
+        for state in [One::New, One::Working] {
+            let sends = with(1, state);
+            assert!(sends.stop(1), "it was not on its way");
+            let step = Ok(unsent.clone().prepare(&SecretSources::system()).unwrap());
+            let error = sends.go_on(1, step, Channel::new(|_| Ok(()))).unwrap_err();
+            assert_eq!(error, CommandError::NotAsked);
+            assert!(sends.open().sends.is_empty());
+        }
+        let sends = Sends::default();
+        assert_ne!(sends.number(), sends.number());
     }
 }

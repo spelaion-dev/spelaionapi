@@ -2,7 +2,7 @@
 //! they are (ADR-002). A secret is a `Secret` until it is written in what is sent, and no error
 //! here holds one.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::Path;
 
@@ -41,6 +41,14 @@ impl Values {
             Worth::Text(text) => text.clone(),
             Worth::Secret(secret) => secret.expose().to_owned(),
         })
+    }
+
+    /// What `name` is worth, if it is no secret.
+    pub fn text(&self, name: &str) -> Option<String> {
+        match self.by_name.get(name)? {
+            Worth::Text(text) => Some(text.clone()),
+            Worth::Secret(_) => None,
+        }
     }
 
     pub fn secret(&self, name: &str) -> Option<&Secret> {
@@ -259,6 +267,16 @@ pub enum Shown {
     UserFile(FileProblem),
 }
 
+/// Whether `worth`, which the text of the variable `name` is worth, can be shown: neither its
+/// name, nor those of what it takes from the person, nor its shape say that it is a secret.
+fn may_be_told(name: &str, text: &str, worth: &str) -> bool {
+    let is_of_a_secret = |variable: &Variable| match variable {
+        Variable::User(name) | Variable::Env(name) => is_secret_name(name),
+    };
+    let takes_one = vars::variables(text).is_ok_and(|all| all.iter().any(is_of_a_secret));
+    !(takes_one || is_secret_name(name) || may_be_secret(name, worth))
+}
+
 /// Reads no secret.
 pub(super) fn shown(
     environment: Option<&OpenEnvironment>,
@@ -275,8 +293,8 @@ pub(super) fn shown(
             reference: shown_reference(&at.secret).to_owned(),
         },
         Value::Text(text) => match expanded(name, text, environment.personal(), sources) {
-            Ok(text) if is_secret_name(name) || may_be_secret(name, &text) => Shown::Hidden,
-            Ok(text) => Shown::Text(text),
+            Ok(shown) if may_be_told(name, text, &shown) => Shown::Text(shown),
+            Ok(_) => Shown::Hidden,
             Err(ValueError::Missing { missing, .. }) => Shown::Missing(missing),
             Err(ValueError::UserFile(problem)) => Shown::UserFile(problem),
             Err(
@@ -296,8 +314,54 @@ pub struct Renamed {
     pub to: String,
 }
 
-/// Leaves the keychain as an environment that was saved says it: what was typed is kept, a
-/// secret follows its variable's name, and one that nothing uses any more is forgotten.
+/// What was changed in the keychain, to leave it as it was if the rest cannot be done.
+#[derive(Default)]
+pub(super) struct Changed {
+    /// Each entry with what it had, in the order they were changed.
+    before: Vec<(String, Option<Secret>)>,
+}
+
+impl Changed {
+    fn remember(
+        &mut self,
+        keychain: &dyn Keychain,
+        entry: String,
+        secret: &Secret,
+    ) -> Result<(), KeychainError> {
+        if !keychain.available() {
+            return Err(KeychainError::Unavailable);
+        }
+        let had = keychain.get(&entry)?;
+        self.before.push((entry.clone(), had));
+        keychain::remember(keychain, &entry, secret)
+    }
+
+    fn forget(&mut self, keychain: &dyn Keychain, entry: String) -> Result<(), KeychainError> {
+        if !keychain.available() {
+            return Ok(());
+        }
+        let Some(had) = keychain.get(&entry)? else {
+            return Ok(());
+        };
+        self.before.push((entry.clone(), Some(had)));
+        keychain::forget(keychain, &entry, None)
+    }
+
+    /// Puts everything back, as far as the keychain lets it: the last one first, since two
+    /// entries can be the same one.
+    pub fn undo(self, keychain: &dyn Keychain) {
+        for (entry, had) in self.before.into_iter().rev() {
+            let _ = match had {
+                Some(secret) => keychain::remember(keychain, &entry, &secret),
+                None => keychain::forget(keychain, &entry, None),
+            };
+        }
+    }
+}
+
+/// Leaves the keychain as an environment that is being saved says it: what was typed is kept, a
+/// secret follows its variable's name, and one that nothing uses any more is forgotten. All of
+/// it or, with an error, nothing: the same can then be asked for again.
 pub(super) fn keep_secrets(
     keychain: &dyn Keychain,
     file: &ReferenceIn,
@@ -306,8 +370,27 @@ pub(super) fn keep_secrets(
     now: &BTreeMap<String, Value>,
     typed: &BTreeMap<String, Secret>,
     renamed: &[Renamed],
-) -> Result<(), KeychainError> {
+) -> Result<Changed, KeychainError> {
+    let mut changed = Changed::default();
     let entry = |variable: &str| own_entry(file, environment, variable);
+    match change_secrets(keychain, &entry, was, now, typed, renamed, &mut changed) {
+        Ok(()) => Ok(changed),
+        Err(error) => {
+            changed.undo(keychain);
+            Err(error)
+        }
+    }
+}
+
+fn change_secrets(
+    keychain: &dyn Keychain,
+    entry: &dyn Fn(&str) -> String,
+    was: &BTreeMap<String, Value>,
+    now: &BTreeMap<String, Value>,
+    typed: &BTreeMap<String, Secret>,
+    renamed: &[Renamed],
+    changed: &mut Changed,
+) -> Result<(), KeychainError> {
     // Read before any is written: two can exchange their names.
     let mut moved = Vec::new();
     for Renamed { from, to } in renamed {
@@ -322,18 +405,47 @@ pub(super) fn keep_secrets(
         .map(|(name, secret)| (*name, secret))
         .chain(typed)
         .collect();
-    for (name, secret) in &written {
-        keychain::remember(keychain, &entry(name), secret)?;
-    }
-    let is_written = |name: &String| written.iter().any(|(own, _)| *own == name);
-    let is_left = |name: &String| {
-        let took_another_name = renamed.iter().any(|one| one.from == *name);
-        !is_written(name) && (!is_own(now.get(name)) || took_another_name)
-    };
+    let mut left = Vec::new();
     for name in was.keys().filter(|name| is_own(was.get(*name))) {
-        if is_left(name) {
-            keychain::forget(keychain, &entry(name), None)?;
+        let took_another_name = renamed.iter().any(|one| one.from == *name);
+        let is_written = written.iter().any(|(own, _)| *own == name);
+        if is_written || (is_own(now.get(name)) && !took_another_name) {
+            continue;
         }
+        // Windows' keychain ignores case: `Token` is then the entry that `token` is written in.
+        // Looked at before that, when they can only have the same by being the same.
+        let other_case = written
+            .iter()
+            .find(|(own, _)| own.eq_ignore_ascii_case(name));
+        if let Some((own, _)) = other_case
+            && keychain.get(&entry(own))? == keychain.get(&entry(name))?
+        {
+            continue;
+        }
+        left.push(name);
+    }
+    for (name, secret) in &written {
+        changed.remember(keychain, entry(name), secret)?;
+    }
+    for name in left {
+        changed.forget(keychain, entry(name))?;
     }
     Ok(())
+}
+
+/// Forgets the entries of `variables`, all or, with an error, none.
+pub(super) fn forget_secrets(
+    keychain: &dyn Keychain,
+    file: &ReferenceIn,
+    environment: &str,
+    variables: &BTreeSet<String>,
+) -> Result<Changed, KeychainError> {
+    let mut changed = Changed::default();
+    for name in variables {
+        if let Err(error) = changed.forget(keychain, own_entry(file, environment, name)) {
+            changed.undo(keychain);
+            return Err(error);
+        }
+    }
+    Ok(changed)
 }

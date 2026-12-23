@@ -474,7 +474,8 @@
       "vault": "Vault is not supported: use env:, op:// or cmd:",
       "reservedName": "that name of the keychain is of something else: write keychain, or another name",
       "runsAProgram": "op:// and cmd: run a program, and a team's file does not choose one: write keychain, prompt or env:NAME"
-    }
+    },
+    "sameButCase": "another variable has the same name, but for its case"
   },
   "crash": {
     "title": "SpelaionAPI has stopped working",
@@ -590,7 +591,7 @@
     "asked": "Asked for before each send",
     "referenceExample": "env:NAME, op://… or cmd:…",
     "noName": "A variable has no name.",
-    "twice": "There are two variables called “{{name}}”.",
+    "twice": "There are two variables called “{{name}}”, or that differ only in case.",
     "limited": "Its secrets go only to some servers",
     "hosts": "Servers that its secrets can go to",
     "hostsHelp": "One in each line: a host, a host with its port, or *.example.com for every one below a domain.",
@@ -599,7 +600,8 @@
     "save": "Save",
     "delete": "Delete…",
     "deleteText": "Its file is deleted, and so are the secrets that only it has in the keychain. This cannot be undone.",
-    "secretsNotKept": "The environment is saved, but not its secrets in the keychain: {{problem}}"
+    "secretsNotKept": "The environment was not saved, because its secrets could not go to the keychain: {{problem}}",
+    "secretsNotForgotten": "The environment was not deleted, because its secrets could not be deleted from the keychain: {{problem}}"
   },
   "variables": {
     "caption": "Variables of the request",

@@ -105,6 +105,7 @@ impl From<&RequestProblem> for RequestProblemItem {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum EnvironmentProblemItem {
     NotVariableName,
+    SameButCase,
     NotValue,
     Reference { problem: ReferenceProblemItem },
     NotReplaced,
@@ -118,6 +119,7 @@ impl From<&EnvironmentProblem> for EnvironmentProblemItem {
     fn from(problem: &EnvironmentProblem) -> Self {
         match problem {
             EnvironmentProblem::NotVariableName => Self::NotVariableName,
+            EnvironmentProblem::SameButCase => Self::SameButCase,
             EnvironmentProblem::NotValue => Self::NotValue,
             EnvironmentProblem::Reference(problem) => Self::Reference {
                 problem: (*problem).into(),

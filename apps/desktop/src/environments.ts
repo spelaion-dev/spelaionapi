@@ -103,8 +103,10 @@ export function problemOf({ variables }: EnvironmentForm): FormProblem | null {
   for (const row of variables.filter(isWritten)) {
     const name = row.name.trim();
     if (name === "") return { kind: "noName" };
-    if (names.has(name)) return { kind: "twice", name };
-    names.add(name);
+    // The system's keychain may ignore case: the core takes them for one too.
+    const same = name.toLowerCase();
+    if (names.has(same)) return { kind: "twice", name };
+    names.add(same);
   }
   return null;
 }

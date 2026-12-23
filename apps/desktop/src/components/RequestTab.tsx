@@ -41,14 +41,21 @@ type Answered = { readonly status: "ok"; readonly data: AskedSendItem } | { read
 const answered = (result: Answered) => (result.status === "ok" ? result.data : { error: result.error });
 
 const CORE: SendCommands = {
-  send: async (draft, told) => {
+  start: async () => {
+    const result = await commands.newSend();
+    return result.status === "ok" ? result.data : { error: result.error };
+  },
+  send: async (send, draft, told) => {
     const states = new Channel<SendStateItem>();
     states.onmessage = told;
-    return answered(await commands.sendRequest(draft, states));
+    return answered(await commands.sendRequest(send, draft, states));
   },
   answerSecrets: async (send, typed) => answered(await commands.answerSecrets(send, typed)),
   confirm: async (send) => answered(await commands.confirmSend(send)),
-  cancel: (send) => void commands.cancelSend(send),
+  cancel: async (send) => {
+    const result = await commands.cancelSend(send);
+    return result.status === "ok" && result.data;
+  },
   forget: (send) => void commands.forgetSend(send),
 };
 
@@ -192,7 +199,7 @@ export const RequestTab = memo(function RequestTab({
       }
     }
   };
-  const cancel = () => sends.current?.cancel();
+  const cancel = () => void sends.current?.cancel();
   const save = async () => {
     const asked = savable(view);
     if (asked === null || saving.kind === "asking") return;

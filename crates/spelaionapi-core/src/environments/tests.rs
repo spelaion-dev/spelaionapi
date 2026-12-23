@@ -23,11 +23,41 @@ struct Memory {
     entries: Mutex<BTreeMap<String, String>>,
     /// Accepts what is written, and drops it.
     forgets: bool,
+    /// As Windows' does.
+    ignores_case: bool,
+    /// How many more changes it takes before it is locked.
+    takes: Mutex<Option<usize>>,
 }
 
 impl Memory {
     fn names(&self) -> Vec<String> {
         self.entries.lock().unwrap().keys().cloned().collect()
+    }
+
+    fn named(&self, entry: &str) -> String {
+        if self.ignores_case {
+            entry.to_lowercase()
+        } else {
+            entry.to_owned()
+        }
+    }
+
+    fn change(&self, entry: &str) -> Result<(), KeychainError> {
+        match self.takes.lock().unwrap().as_mut() {
+            Some(0) => Err(KeychainError::Failed {
+                entry: entry.to_owned(),
+                message: "locked".into(),
+            }),
+            Some(left) => {
+                *left -= 1;
+                Ok(())
+            }
+            None => Ok(()),
+        }
+    }
+
+    fn all(&self) -> BTreeMap<String, String> {
+        self.entries.lock().unwrap().clone()
     }
 }
 
@@ -36,17 +66,23 @@ impl Keychain for Memory {
         true
     }
     fn get(&self, entry: &str) -> Result<Option<Secret>, KeychainError> {
-        Ok(self.entries.lock().unwrap().get(entry).map(Secret::new))
+        let entry = self.named(entry);
+        Ok(self.entries.lock().unwrap().get(&entry).map(Secret::new))
     }
     fn set(&self, entry: &str, secret: &Secret) -> Result<(), KeychainError> {
+        self.change(entry)?;
         if !self.forgets {
             let secret = secret.expose().to_owned();
-            self.entries.lock().unwrap().insert(entry.into(), secret);
+            self.entries
+                .lock()
+                .unwrap()
+                .insert(self.named(entry), secret);
         }
         Ok(())
     }
     fn delete(&self, entry: &str) -> Result<(), KeychainError> {
-        self.entries.lock().unwrap().remove(entry);
+        self.change(entry)?;
+        self.entries.lock().unwrap().remove(&self.named(entry));
         Ok(())
     }
 }
@@ -431,6 +467,47 @@ fn a_secret_is_not_put_where_it_would_be_told() {
         let error = person.refused(get(address));
         assert!(matches!(error, NotSent::SecretInHost { .. }), "{error}");
     }
+    // By where it is: a part of one is told too, and it is not even asked for.
+    let slash = "[variables]\nkey = { secret = \"keychain\" }\nasked = { secret = \"prompt\" }\n\
+        scheme = \"https:/\"\nhalf = \"https:\"\nbase = \"https://a.test\"";
+    let other = Person::with(slash);
+    let entry = "~/environment/e/key/value";
+    for worth in ["abcd/efgh", "abcd?e", "abcd#e", "local"] {
+        other.keychain.set(entry, &Secret::new(worth)).unwrap();
+        for address in [
+            "https://{{key}}/x",
+            "https://{{asked}}/x",
+            "https://a.test{{key}}/x",
+            "https://a.test:{{key}}/x",
+            "{{key}}/x",
+            "{{key}}://a.test/x",
+            "{{base}}{{key}}/x",
+            "https:/{{key}}/x",
+            "https:{{key}}/x",
+            "https:\\\\{{key}}/x",
+            "https:\t//{{key}}/x",
+            "https:///{{key}}/x",
+            "{{scheme}}/{{key}}/x",
+            "{{half}}/{{key}}/x",
+        ] {
+            let error = other.refused(get(address));
+            assert!(
+                matches!(error, NotSent::SecretInHost { .. }),
+                "{address}: {error}"
+            );
+        }
+    }
+    let mut in_braces = get("https:/{a}/x");
+    in_braces.path = BTreeMap::from([("a".into(), "{{key}}".into())]);
+    other.prepare(in_braces).map(|_| ()).unwrap_err();
+    // In its place it can be a part of the host's name.
+    for (host, worth) in [("localhost", "local"), ("api.test", "test")] {
+        other.keychain.set(entry, &Secret::new(worth)).unwrap();
+        for after in ["x?key={{key}}", "{{key}}", "{{key}}?a=1"] {
+            other.sent(get(&format!("https://{host}/{after}")));
+        }
+        other.sent(get("{{base}}/{{key}}"));
+    }
     let part = Part {
         name: "a".into(),
         value: None,
@@ -716,13 +793,19 @@ fn what_a_variable_is_worth_is_shown_without_its_secrets() {
         r#"[variables]
         host = "${user.host}"
         id = "7"
+        db = "${env:DB_PASSWORD}"
+        mine = "a ${user.api_token}"
+        place = "${env:PLACE}"
         password = "hunter2"
         token = { secret = "cmd:pass show hunter2" }
         "#,
     );
     let mut draft = get("https://{{host}}/{{id}}?p={{password}}&g={{gone}}");
-    draft.headers = vec![Row::new("X-A", "{{token}}{{id}}")];
-    let shown = person.unsent(draft).variables(&person.sources()).unwrap();
+    draft.headers = vec![Row::new("X-A", "{{token}}{{id}}{{db}}{{mine}}{{place}}")];
+    person.write("personal/user.toml", "[vars]\napi_token = \"plain\"");
+    let mut sources = person.sources();
+    sources.environment = Arc::new(|_| Some("plain".to_owned()));
+    let shown = person.unsent(draft).variables(&sources).unwrap();
     let reference = "cmd:pass show hunter2".to_owned();
     let expected = [
         ("host", Shown::Missing(vec!["${user.host}".into()])),
@@ -730,6 +813,9 @@ fn what_a_variable_is_worth_is_shown_without_its_secrets() {
         ("password", Shown::Hidden),
         ("gone", Shown::None),
         ("token", Shown::Secret { reference }),
+        ("db", Shown::Hidden),
+        ("mine", Shown::Hidden),
+        ("place", Shown::Text("plain".into())),
     ];
     assert_eq!(shown, expected.map(|(name, shown)| (name.into(), shown)));
     assert!(person.programs.0.lock().unwrap().is_empty());
@@ -754,6 +840,7 @@ fn a_file_that_is_wrong_says_where_and_repeats_no_value() {
         ),
         ("[variables]\na = \"${hunter2}\"", 3, "variables.a"),
         ("[variables]\n\"a b\" = \"\"", 3, "variables.a b"),
+        ("[variables]\nKEY = \"\"\nkey = \"\"", 4, "variables.key"),
         ("hosts = [\"a\", \"https://hunter2\"]", 2, "hosts[2]"),
         ("tunnel = \"${hunter2}\"", 2, "tunnel"),
     ] {
@@ -875,5 +962,169 @@ fn an_environment_that_does_not_load_is_beside_the_rest() {
             person.folder().open(id),
             Err(OpenError::NoEnvironment { .. })
         ));
+    }
+}
+
+/// `variables`, each one in the keychain.
+fn kept(variables: &[&str]) -> Environment {
+    let own = || {
+        Value::Secret(SecretAt {
+            secret: "keychain".into(),
+        })
+    };
+    Environment {
+        variables: variables.iter().map(|v| ((*v).into(), own())).collect(),
+        ..Environment::default()
+    }
+}
+
+fn written(variables: &[&str]) -> String {
+    let own = |name: &&str| format!("{name} = {{ secret = \"keychain\" }}\n");
+    let all: String = variables.iter().map(own).collect();
+    format!("[variables]\n{all}")
+}
+
+fn renamed(all: &[(&str, &str)]) -> Vec<Renamed> {
+    let one = |(from, to): &(&str, &str)| Renamed {
+        from: (*from).into(),
+        to: (*to).into(),
+    };
+    all.iter().map(one).collect()
+}
+
+const E: &str = "~/environment/e";
+
+#[test]
+fn a_secret_follows_a_name_that_changes_only_its_case() {
+    for ignores_case in [true, false] {
+        let mut person = Person::with(&written(&["Token"]));
+        person.keychain = Arc::new(Memory {
+            ignores_case,
+            ..Memory::default()
+        });
+        person.keep(&format!("{E}/Token/value"));
+        let (was, now) = (person.folder().open("e").unwrap().says, kept(&["token"]));
+        let names = renamed(&[("Token", "token")]);
+        let keychain = person.keychain.as_ref();
+        let typed = BTreeMap::new();
+        person
+            .folder()
+            .save("e", &was, &now, &typed, &names, keychain)
+            .unwrap();
+        let expected = BTreeMap::from([(format!("{E}/token/value"), SECRET.to_owned())]);
+        assert_eq!(keychain.all(), expected, "ignores case: {ignores_case}");
+        // And two of them are never one secret.
+        let both = kept(&["token", "TOKEN"]);
+        let was = person.folder().open("e").unwrap().says;
+        let told = person
+            .folder()
+            .save("e", &was, &both, &typed, &[], keychain);
+        assert!(matches!(told, Err(ChangeError::File(_))));
+        assert_eq!(keychain.all(), expected);
+    }
+}
+
+#[test]
+fn a_save_that_the_keychain_stops_changes_nothing_and_can_be_done_again() {
+    let names = ["a", "b", "gone", "old"];
+    // Two exchange their names, one has another, one is removed and one is typed.
+    let changes = renamed(&[("a", "b"), ("b", "a"), ("old", "new")]);
+    let now = kept(&["a", "b", "new", "typed"]);
+    let typed = BTreeMap::from([("typed".to_owned(), Secret::new("t"))]);
+    let entry = |name: &str| format!("{E}/{name}/value");
+    let mut stopped = 0;
+    for takes in 0.. {
+        let person = Person::with(&written(&names));
+        for name in names {
+            let secret = Secret::new(name);
+            person.keychain.set(&entry(name), &secret).unwrap();
+        }
+        let before = person.keychain.all();
+        let was = person.folder().open("e").unwrap().says;
+        let keychain = person.keychain.as_ref();
+        let save = || {
+            person
+                .folder()
+                .save("e", &was, &now, &typed, &changes, keychain)
+        };
+        *keychain.takes.lock().unwrap() = Some(takes);
+        let told = save();
+        *keychain.takes.lock().unwrap() = None;
+        if told.is_err() {
+            assert!(matches!(told, Err(ChangeError::SecretsNotKept(_))));
+            assert_eq!(person.folder().open("e").unwrap().says, was);
+            // Locked, it cannot be put back either: nothing that there was is lost.
+            if takes == 0 {
+                assert_eq!(keychain.all(), before);
+            }
+            stopped += 1;
+        }
+        if takes == 0 || told.is_ok() {
+            if told.is_err() {
+                save().unwrap();
+            }
+            let expected = [("a", "b"), ("b", "a"), ("new", "old"), ("typed", "t")];
+            let expected = expected.map(|(name, secret)| (entry(name), secret.to_owned()));
+            assert_eq!(keychain.all(), expected.into(), "{takes}");
+        }
+        if told.is_ok() {
+            break;
+        }
+    }
+    assert_eq!(stopped, 6, "four are written and two forgotten");
+}
+
+#[test]
+fn a_file_that_is_not_saved_leaves_the_keychain_as_it_was() {
+    let person = Person::with(&written(&["old", "gone"]));
+    for name in ["old", "gone"] {
+        person.keep(&format!("{E}/{name}/value"));
+    }
+    let before = person.keychain.all();
+    let was = person.folder().open("e").unwrap().says;
+    // Somebody else changes it meanwhile.
+    person.environment("e", &format!("name = \"x\"\n{}", written(&["old", "gone"])));
+    let typed = BTreeMap::from([("new".to_owned(), Secret::new("typed"))]);
+    let told = person.folder().save(
+        "e",
+        &was,
+        &kept(&["new", "other"]),
+        &typed,
+        &renamed(&[("old", "other")]),
+        person.keychain.as_ref(),
+    );
+    assert!(matches!(told, Err(ChangeError::File(_))));
+    assert_eq!(person.keychain.all(), before);
+}
+
+#[test]
+fn an_environment_is_deleted_with_its_secrets_or_not_at_all() {
+    let own = written(&["token"]);
+    for text in [
+        own.clone(),
+        // These do not load.
+        format!("port = 8080\n{own}"),
+        format!("{own}= nonsense"),
+        "[variables.token]\nsecret = 'keychain'\nmore = 1".to_owned(),
+        "variables.token.secret = \"keychain\"\nport = 1".to_owned(),
+        format!("{own}TOKEN = \"\""),
+    ] {
+        let person = Person::with(&text);
+        let entry = format!("{E}/token/value");
+        person.keep(&entry);
+        person.keep("~/environment/other/token/value");
+        let keychain = person.keychain.as_ref();
+        let file = person.personal().join("environments/e.toml");
+        *keychain.takes.lock().unwrap() = Some(0);
+        let told = person.folder().delete("e", keychain);
+        assert!(
+            matches!(told, Err(ChangeError::SecretsNotForgotten(_))),
+            "{text}"
+        );
+        assert!(file.exists() && keychain.all().contains_key(&entry));
+        *keychain.takes.lock().unwrap() = None;
+        person.folder().delete("e", keychain).unwrap();
+        assert!(!file.exists());
+        assert_eq!(keychain.names(), ["~/environment/other/token/value"]);
     }
 }

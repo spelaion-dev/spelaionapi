@@ -8,16 +8,25 @@ import * as __TAURI_EVENT from "@tauri-apps/api/event";
 /** Commands */
 export const commands = {
 	/**
-	 *  Sends what a tab has, once, or answers with what has to be asked first. Its states go by
-	 *  `on_state` as they change, up to the last. It is kept until `forget_send`.
+	 *  The number of a send that is about to be asked for. The page has it before anything is
+	 *  prepared, which can take as long as a program that says a secret: it can let it go meanwhile.
 	 */
-	sendRequest: (draft: DraftItem_Deserialize, onState: Channel<SendStateItem>) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("send_request", { draft, onState })),
+	newSend: () => typedError<number, CommandError_Serialize>(__TAURI_INVOKE("new_send")),
+	/**
+	 *  Sends what a tab has, once, or answers with what has to be asked first. `send` is its number,
+	 *  of `new_send`. Its states go by `on_state` as they change, up to the last. It is kept until
+	 *  `forget_send`.
+	 */
+	sendRequest: (send: number, draft: DraftItem_Deserialize, onState: Channel<SendStateItem>) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("send_request", { send, draft, onState })),
 	/**  Goes on with a send that asked for some secrets. */
 	answerSecrets: (send: number, typed: TypedSecretItem[]) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("answer_secrets", { send, typed })),
 	/**  The person said yes to the send that asked, which is what is sent. */
 	confirmSend: (send: number) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("confirm_send", { send })),
-	/**  Stops a send. Its last state says that it has, or that it had ended just before. */
-	cancelSend: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("cancel_send", { send })),
+	/**
+	 *  Stops a send. `true`: it had not been sent, and it will not be. `false`: it had, and its last
+	 *  state says that it was stopped, or that it had ended just before.
+	 */
+	cancelSend: (send: number) => typedError<boolean, CommandError_Serialize>(__TAURI_INVOKE("cancel_send", { send })),
 	/**
 	 *  Lets go of a send and of its answer: one that waits is not sent, one under way is cancelled,
 	 *  and a body in a file is deleted.
@@ -320,8 +329,10 @@ command: string } |
 { kind: "noEnvironment"; id: string } | 
 /**  The environment does not load, or the types that say what it asks. Nothing was sent. */
 { kind: "environmentDoesNotLoad"; problem: FileProblemItem_Deserialize } | 
-/**  The environment's file is as it was asked to be; the keychain is not. */
+/**  The environment is not saved: its file and the keychain are as they were. */
 { kind: "secretsNotKept"; problem: SecretProblemItem_Deserialize } | 
+/**  Nor is it deleted. */
+{ kind: "secretsNotForgotten"; problem: SecretProblemItem_Deserialize } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  What was pasted is no cURL command that a request can be made of. */
@@ -378,8 +389,10 @@ command: string } |
 { kind: "noEnvironment"; id: string } | 
 /**  The environment does not load, or the types that say what it asks. Nothing was sent. */
 { kind: "environmentDoesNotLoad"; problem: FileProblemItem_Serialize } | 
-/**  The environment's file is as it was asked to be; the keychain is not. */
+/**  The environment is not saved: its file and the keychain are as they were. */
 { kind: "secretsNotKept"; problem: SecretProblemItem_Serialize } | 
+/**  Nor is it deleted. */
+{ kind: "secretsNotForgotten"; problem: SecretProblemItem_Serialize } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  What was pasted is no cURL command that a request can be made of. */
@@ -501,7 +514,7 @@ export type EnvironmentItem_Serialize = {
 };
 
 /**  What an environment's file says that it cannot. */
-export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" };
+export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "sameButCase" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" };
 
 /**
  *  What an environment's file says. A text of it may be a secret that the person wrote there: it

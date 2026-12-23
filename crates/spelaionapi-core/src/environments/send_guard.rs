@@ -13,7 +13,7 @@ use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
 use super::types::Asks;
 use crate::collections::Beside;
-use crate::send::{Outgoing, Uses};
+use crate::send::{Draft, Outgoing, Uses};
 
 /// Why a send is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -146,14 +146,15 @@ pub(super) fn can_use(beside: Option<&Beside>, environment: &OpenEnvironment) ->
 }
 
 /// A secret goes in a value that is sent, and not where it would be told: the name of a file is
-/// in its problems and in the parts of a body.
-pub(super) fn check_places(uses: &Uses, values: &Values) -> Result<(), NotSent> {
-    match uses
-        .in_files
-        .iter()
-        .find(|name| values.secret(name).is_some())
-    {
-        Some(name) => Err(NotSent::SecretInFileName { name: name.clone() }),
+/// in its problems and in the parts of a body, and the one of a host is asked to other servers.
+/// Every variable of `uses` has a value or, if it is a secret, may still be asked for.
+pub(super) fn check_places(draft: &Draft, uses: &Uses, values: &Values) -> Result<(), NotSent> {
+    let is_secret = |name: &&String| values.text(name).is_none();
+    if let Some(name) = uses.in_files.iter().find(is_secret) {
+        return Err(NotSent::SecretInFileName { name: name.clone() });
+    }
+    match draft.unknown_in_server(uses, |name| values.text(name)) {
+        Some(name) => Err(NotSent::SecretInHost { name }),
         None => Ok(()),
     }
 }
@@ -161,7 +162,6 @@ pub(super) fn check_places(uses: &Uses, values: &Values) -> Result<(), NotSent> 
 /// Whether the secrets of `values` may go where `outgoing` does.
 pub(super) fn check_hosts(
     environment: &OpenEnvironment,
-    uses: &Uses,
     values: &Values,
     outgoing: &Outgoing,
     variables: &dyn Fn(&str) -> Result<String, VariableError>,
@@ -171,17 +171,6 @@ pub(super) fn check_hosts(
         return Ok(());
     }
     let (host, port) = outgoing.sent_to();
-    // The name of a host is asked to other servers, and told when it is not reached.
-    let name = host.to_string();
-    let is_in_it = |variable: &&String| {
-        values.secret(variable).is_some_and(|secret| {
-            let secret = secret.expose().to_lowercase();
-            !secret.is_empty() && name.contains(&secret)
-        })
-    };
-    if let Some(name) = uses.in_address.iter().find(is_in_it) {
-        return Err(NotSent::SecretInHost { name: name.clone() });
-    }
     let Some(hosts) = &environment.says.hosts else {
         return Ok(());
     };

@@ -963,6 +963,21 @@ const steps = [
         await page.waitFor("its badge", `document.querySelector('.tab-panel:not([hidden]) .environment-type')?.textContent === ${JSON.stringify(name)}`);
         await page.accessible(`the badge "${name}", in the dark theme`);
       }
+      // However many there are, the last item can be reached.
+      const many = Array.from({ length: 30 }, (_, n) => join(personal, `environments/many-${n}.toml`));
+      for (const one of many) writeFileSync(one, 'schema_version = 1\nenv = "prod"\n');
+      await page.comeBack();
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      await page.waitFor("the long menu", `document.querySelectorAll('[role=menuitemradio]').length > 30`);
+      await driver.evaluate(`[...document.querySelectorAll('[role=menu] > button')].at(-1).scrollIntoView()`);
+      const reached = await driver.evaluate(`(() => { const last = [...document.querySelectorAll('[role=menu] > button')].at(-1);
+        const { left, top, bottom } = last.getBoundingClientRect();
+        return bottom <= window.innerHeight && document.elementFromPoint(left + 5, (top + bottom) / 2) === last; })()`);
+      expect(reached, "the last item of a long menu is out of the window");
+      await page.shot("37-many-dark-spanish");
+      await page.press("Escape");
+      for (const one of many) rmSync(one);
+      await page.comeBack();
       await page.press("P", { ctrl: true, shift: true });
       await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.es.palette.commands.edit_environment);
       await page.press("Enter");

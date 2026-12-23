@@ -48,14 +48,15 @@ export function Menu({
     setSub({ id, x: box.right, y: box.top });
   };
 
-  // Placed where it was asked for, moved back inside the window when it would leave it.
+  // Placed where it was asked for, moved back inside the window when it would leave it: also when
+  // it gets longer while it is open.
   useLayoutEffect(() => {
     const menu = ref.current;
     if (!menu) return;
     const { width, height } = menu.getBoundingClientRect();
     menu.style.left = `${Math.max(0, Math.min(x, window.innerWidth - width))}px`;
     menu.style.top = `${Math.max(0, Math.min(y, window.innerHeight - height))}px`;
-  }, [x, y]);
+  }, [x, y, items]);
 
   // Once, while it is open: a parent drawn again (a submenu's) does not move the focus back.
   const closeRef = useRef(onClose);

@@ -606,7 +606,10 @@ impl From<ChangeError> for CommandError {
     fn from(error: ChangeError) -> Self {
         match error {
             ChangeError::File(error) => SaveError::into(error),
-            ChangeError::Secrets(error) => Self::SecretsNotKept {
+            ChangeError::SecretsNotKept(error) => Self::SecretsNotKept {
+                problem: error.into(),
+            },
+            ChangeError::SecretsNotForgotten(error) => Self::SecretsNotForgotten {
                 problem: error.into(),
             },
         }
