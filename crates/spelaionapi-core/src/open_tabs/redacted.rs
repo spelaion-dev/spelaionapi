@@ -21,9 +21,12 @@ struct Whole<T> {
 #[derive(Serialize, Deserialize)]
 struct KeptRow {
     row: Row,
-    /// The file's row that has the value hidden here.
+    /// The file's row that has what is hidden here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_file: Option<usize>,
+    /// What that is, by its names.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    hidden: Vec<String>,
 }
 
 /// What a tab has, as it is written.
@@ -80,6 +83,7 @@ fn rows(rows: &[Row], file: &[Row], missing: &mut Vec<String>) -> Vec<KeptRow> {
         KeptRow {
             row: hidden,
             in_file,
+            hidden: hiding.hidden,
         }
     };
     rows.iter().map(one).collect()
@@ -87,7 +91,7 @@ fn rows(rows: &[Row], file: &[Row], missing: &mut Vec<String>) -> Vec<KeptRow> {
 
 impl Kept {
     /// What is kept of `written`, and the names of what is not. `file` is what the file of its
-    /// request says, when the tab has seen it.
+    /// request says, when that is what the tab has seen: what it has can be read there again.
     pub fn of(written: &Written, file: Option<&Request>) -> (Self, Vec<String>) {
         let Written { edited, others } = written;
         let Edited {
@@ -107,6 +111,14 @@ impl Kept {
             query: rows(query, file.map_or(&[], |f| &f.query), &mut missing),
             path: path
                 .iter()
+                .filter(|(name, _)| {
+                    let mut hiding = Hiding::new("");
+                    let is_kept = hiding.name(name, name) == **name;
+                    missing.append(&mut hiding.hidden);
+                    is_kept
+                })
+                .collect::<Vec<_>>()
+                .into_iter()
                 .map(|(name, value)| {
                     let own = file.and_then(|f| f.path.get(name));
                     let hide = |hiding: &mut Hiding, value: &mut String| {
@@ -142,11 +154,15 @@ impl Kept {
             }
         }
         fn rows(kept: Vec<KeptRow>, file: Option<&[Row]>, missing: &mut Vec<String>) -> Vec<Row> {
-            let one = |KeptRow { mut row, in_file }: KeptRow| {
-                if let Some(at) = in_file {
+            let one = |kept: KeptRow| {
+                let mut row = kept.row;
+                if let Some(at) = kept.in_file {
                     match file.and_then(|rows| rows.get(at)) {
-                        Some(own) => row.value.clone_from(&own.value),
-                        None => missing.push(row.name.clone()),
+                        Some(own) => {
+                            row.name.clone_from(&own.name);
+                            row.value.clone_from(&own.value);
+                        }
+                        None => missing.extend(kept.hidden),
                     }
                 }
                 row
@@ -185,13 +201,20 @@ pub(super) fn seen(request: &Request) -> Option<String> {
     request.url = hiding.address(&request.url);
     hiding.rows(&mut request.query);
     hiding.rows(&mut request.headers);
-    for (name, value) in &mut request.path {
-        *value = hiding.value(name, value);
-    }
+    let path = std::mem::take(&mut request.path).into_iter();
+    request.path = path
+        .map(|(name, value)| (hiding.name(&name, &name), hiding.value(&name, &value)))
+        .collect();
     match &mut request.auth {
-        Some(Auth::Basic { password, .. }) => *password = hiding.value("password", password),
+        Some(Auth::Basic { username, password }) => {
+            *username = hiding.name(username, username);
+            *password = hiding.value("password", password);
+        }
         Some(Auth::Bearer { token }) => *token = hiding.value("token", token),
-        Some(Auth::ApiKey { value, .. }) => *value = hiding.value("api_key", value),
+        Some(Auth::ApiKey { name, value, .. }) => {
+            *name = hiding.name(name, name);
+            *value = hiding.value("api_key", value);
+        }
         Some(Auth::None) | None => {}
     }
     if let Some(body) = &mut request.body {

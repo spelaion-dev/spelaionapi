@@ -6,6 +6,8 @@
 //! showing one costs a password. It is no proof: a secret with a common name and no shape of its
 //! own, in a body of plain text, is not found.
 
+use std::borrow::Cow;
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -34,21 +36,38 @@ static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:[A-Za-z][\w+.-]*:)?//([^/?#\s]*)@").expect("a regular expression")
 });
 
-/// `name=value` or `name: value`, in a text that says nothing else of itself.
-static PAIRS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"([\w.\[\]-]+)["']?[ \t]*[=:][ \t]*("[^"\r\n]*"|'[^'\r\n]*'|[^\s&;,"'<>]+)"#)
-        .expect("a regular expression")
+/// The user and the password of an address that is anywhere in a text.
+static USERS: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"//([^/?#\s"'<>@]+:[^/?#\s"'<>]*)@"#).expect("a regular expression")
 });
 
-/// An element with only text in it. What it is called and what it says.
-static ELEMENTS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?s)<([\w:.-]+)(?:\s[^<>]*)?>((?:<!\[CDATA\[.*?\]\]>|[^<])+)</")
-        .expect("a regular expression")
+/// `name=` or `name: `, in a text that says nothing else of itself. Its quotes may be escaped.
+static NAMES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r#"([\w.\[\]%-]+)["'\\]*[ \t]*([=:])[ \t]*"#).expect("a regular expression")
 });
 
-/// A start of a tag, with its attributes.
-static TAGS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"<[\w:.-]+\s[^<>]*>").expect("a regular expression"));
+/// What ends the value of a `name=`: the next one.
+static NEXT_NAME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"&[\w.\[\]%-]+=").expect("a regular expression"));
+
+/// How a GraphQL document starts, after its comments.
+static GRAPHQL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:\s|#[^\n]*\n)*(?:(?:query|mutation|subscription)\s*\w*\s*[({@]",
+        r"|fragment\s+\w+\s+on\s|\{\s*\w+\s*\()",
+    ))
+    .expect("a regular expression")
+});
+
+/// A tag, with whether it closes, its name and its attributes. What is in a `CDATA` or in a
+/// comment is no tag.
+static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?s)<!\[CDATA\[.*?(?:\]\]>|\z)|<!--.*?(?:-->|\z)",
+        r#"|<(/?)([\w:.-]+)((?:[^<>"']|"[^"<]*"|'[^'<]*')*|[^<>]*)>"#,
+    ))
+    .expect("a regular expression")
+});
 
 static ATTRIBUTES: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r#"([\w:.-]+)\s*=\s*("[^"]*"|'[^']*')"#).expect("a regular expression")
@@ -147,12 +166,21 @@ pub(crate) fn may_be_secret(name: &str, value: &str) -> bool {
     is_secret_name(name) && !is_left_to_variables(value)
 }
 
-/// What `text` has with the shape of a secret, whatever it is.
+/// What `text` has with the shape of a secret, whatever it is, and who sends an address in it.
 fn by_shape(text: &str) -> impl Iterator<Item = Found> {
-    SHAPES.find_iter(text).map(|found| Found {
+    let shapes = SHAPES.find_iter(text).map(|found| Found {
         name: String::new(),
         at: found.range(),
-    })
+    });
+    let users = USERS.captures_iter(text).filter_map(|found| {
+        let user = found.get(1)?;
+        let is_one = !is_left_to_variables(&user.as_str().replace(':', ""));
+        is_one.then(|| Found {
+            name: "user:password".to_owned(),
+            at: user.range(),
+        })
+    });
+    shapes.chain(users)
 }
 
 /// In an address, without its query: who sends it, and what has the shape of a secret.
@@ -168,24 +196,119 @@ pub(crate) fn in_address(address: &str) -> Vec<Found> {
     in_order(user.into_iter().chain(by_shape(address)).collect())
 }
 
-/// In a JSON text, whatever it has of JSON: it may be half written, or have variables. Each place
-/// is a whole value, with its quotes when it has them.
-pub(crate) fn in_json(text: &str) -> Vec<Found> {
+/// Past the `{{name}}` that starts at `at`.
+fn variable_at(text: &str, at: usize) -> Option<usize> {
+    let name = text.as_bytes()[at..].strip_prefix(b"{{")?;
+    let is_of_it = |byte: &u8| byte.is_ascii_alphanumeric() || b"_-.".contains(byte);
+    let len = name.iter().position(|byte| !is_of_it(byte))?;
+    (len > 0 && name[len..].starts_with(b"}}")).then_some(at + len + 4)
+}
+
+/// Where `text` starts to say what it is: after its first spaces and variables.
+fn start_of(text: &str) -> &str {
+    let mut start = text.trim_start();
+    while let Some(end) = variable_at(start, 0) {
+        start = start[end..].trim_start();
+    }
+    start
+}
+
+/// Whether `text` is a JSON, an XML or a GraphQL document, or starts as one.
+fn is_document(text: &str) -> bool {
+    let start = start_of(text);
+    start.starts_with(['{', '[', '<']) || GRAPHQL.is_match(start)
+}
+
+/// What may be secret in `text`, and whether each place has its quotes too. What a text says of
+/// itself decides how it is read, not what it is said to be.
+fn found_in(text: &str) -> (Vec<Found>, bool) {
+    let start = start_of(text);
+    let is_one_string = || {
+        let start = start.trim_end().as_bytes();
+        start.len() > 1 && start[0] == b'"' && end_of_string(start, 0) == Some(start.len())
+    };
+    if GRAPHQL.is_match(start) {
+        (in_brackets(text, Notation::GraphQl), true)
+    } else if start.starts_with(['{', '[']) || is_one_string() {
+        (in_brackets(text, Notation::Json), true)
+    } else if start.starts_with('<') {
+        (in_xml(text), false)
+    } else {
+        (in_text(text), false)
+    }
+}
+
+/// What makes secret a text that is a value inside another one: a JSON in a string of a JSON, or
+/// a GraphQL document.
+fn secret_inside(text: &str) -> Option<String> {
+    let (found, _) = found_in(text);
+    found.into_iter().next().map(|found| found.name)
+}
+
+/// How a text that has names, values and brackets is written.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Notation {
+    /// Whatever it has of it: it may be half written, have variables, or names without quotes.
+    Json,
+    /// Its own variables (`$password`), the types they have and the other names that it gives to
+    /// what it asks for are no values.
+    GraphQl,
+}
+
+/// What is in a bracket of a GraphQL document.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Holds {
+    /// The variables that it has, each with its type.
+    Variables,
+    /// What it asks for.
+    Fields,
+    /// What a field is given. In a JSON, everything.
+    Values,
+}
+
+/// In a JSON or a GraphQL text. Each place is a whole value, with its quotes when it has them.
+fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
     let bytes = text.as_bytes();
+    let is_graphql = notation == Notation::GraphQl;
     let mut found = Vec::new();
-    // For each `{` or `[` that is open, the name that makes secret all that is in it.
-    let mut open: Vec<Option<String>> = Vec::new();
+    // For each bracket that is open, the name that makes secret all that is in it.
+    let mut open: Vec<(Option<String>, Holds)> = Vec::new();
+    // Until the next comma or the next name: a value without quotes can have several words.
     let mut key: Option<String> = None;
+    let mut has_value = false;
     let mut at = 0;
     while let Some(byte) = bytes.get(at) {
+        if let Some(end) = variable_at(text, at) {
+            has_value = true;
+            at = end;
+            continue;
+        }
+        let holds = open.last().map(|(_, holds)| *holds);
         match byte {
             b'{' | b'[' => {
-                let above = open.last().cloned().flatten();
+                let above = open.last().and_then(|(secret, _)| secret.clone());
                 let own = key.take().filter(|key| is_secret_name(key));
-                open.push(own.or(above));
+                let first = if is_graphql {
+                    Holds::Fields
+                } else {
+                    Holds::Values
+                };
+                open.push((own.or(above), holds.unwrap_or(first)));
+                at += 1;
+            }
+            b'(' if is_graphql => {
+                let above = open.last().and_then(|(secret, _)| secret.clone());
+                let first = Holds::Variables;
+                open.push((above, holds.map_or(first, |_| Holds::Values)));
+                key = None;
                 at += 1;
             }
             b'}' | b']' => {
+                open.pop();
+                key = None;
+                at += 1;
+            }
+            b')' if is_graphql => {
                 open.pop();
                 key = None;
                 at += 1;
@@ -194,107 +317,296 @@ pub(crate) fn in_json(text: &str) -> Vec<Found> {
                 key = None;
                 at += 1;
             }
+            b'!' | b'=' | b'|' | b'&' if is_graphql => at += 1,
+            b'#' if is_graphql => {
+                let end = end_of_line(text, at);
+                found.extend(in_text(&text[at..end]).into_iter().map(|one| Found {
+                    at: at + one.at.start..at + one.at.end,
+                    ..one
+                }));
+                at = end;
+            }
             b':' => at += 1,
             byte if byte.is_ascii_whitespace() => at += 1,
             _ => {
-                let end = if *byte == b'"' {
-                    end_of_string(bytes, at)
-                } else {
-                    let ends = |b: &u8| matches!(b, b',' | b'}' | b']' | b':' | b'"' | b'{' | b'[');
-                    let rest = &bytes[at..];
-                    let len = rest
-                        .iter()
-                        .position(|b| ends(b) || b.is_ascii_whitespace())
-                        .unwrap_or(rest.len());
-                    at + len.max(1)
-                };
-                let written = &text[at..end];
-                let inside = written.trim_matches('"');
-                let is_key = *byte == b'"'
-                    && bytes[end..].iter().find(|b| !b.is_ascii_whitespace()) == Some(&b':');
-                if is_key && key.is_none() {
-                    key = Some(inside.to_owned());
-                } else {
-                    let name = key.take();
-                    let above = open.last().cloned().flatten();
-                    let is_word = matches!(written, "null" | "true" | "false");
-                    let by_name = name
-                        .clone()
-                        .filter(|name| is_secret_name(name))
-                        .or(above)
-                        .filter(|_| !is_word && !is_left_to_variables(inside));
-                    let by_shape = SHAPES.is_match(inside).then(|| name.unwrap_or_default());
-                    if let Some(name) = by_name.or(by_shape) {
-                        let at = at..end;
-                        found.push(Found { name, at });
+                let quoted = quoted_at(text, at, notation);
+                let is_quoted = quoted.is_some();
+                let (end, says) = quoted.unwrap_or_else(|| {
+                    let end = end_of_word(bytes, at, notation);
+                    (end, Cow::Borrowed(&text[at..end]))
+                });
+                let place = at..end;
+                at = end;
+                let secret_key = key.as_ref().filter(|key| is_secret_name(key));
+                let next = bytes[end..].iter().find(|b| !b.is_ascii_whitespace());
+                if next == Some(&b':') && (has_value || secret_key.is_none()) {
+                    if SHAPES.is_match(&says) {
+                        let name = String::new();
+                        found.push(Found { name, at: place });
+                    }
+                    key = Some(says.into_owned());
+                    has_value = false;
+                    continue;
+                }
+                if is_graphql && !is_quoted {
+                    let is_name = says.starts_with(|c: char| c.is_alphabetic() || c == '_');
+                    match holds {
+                        _ if says.starts_with('$') => continue,
+                        // What a variable is worth when nobody says it goes after its type.
+                        Some(Holds::Variables) if is_name => continue,
+                        Some(Holds::Fields) | None if is_name => {
+                            key = None;
+                            continue;
+                        }
+                        Some(Holds::Variables | Holds::Fields | Holds::Values) | None => {}
                     }
                 }
-                at = end;
+                has_value = true;
+                let is_word = !is_quoted && matches!(&*says, "null" | "true" | "false");
+                let above = open.last().and_then(|(secret, _)| secret.as_ref());
+                let by_name = secret_key
+                    .or(above)
+                    .filter(|_| !is_word && !is_left_to_variables(&says))
+                    .cloned();
+                let by_shape = || {
+                    let is_one = SHAPES.is_match(&says);
+                    is_one.then(|| key.clone().unwrap_or_default())
+                };
+                let inside = || is_quoted.then(|| secret_inside(&says)).flatten();
+                if let Some(name) = by_name.or_else(by_shape).or_else(inside) {
+                    found.push(Found { name, at: place });
+                }
             }
         }
     }
     found
 }
 
-/// Past the closing quote of the string that starts at `start`, or the end of the text.
-fn end_of_string(bytes: &[u8], start: usize) -> usize {
+/// The string that starts at `at`: where it ends and what it says. One with `"` may be half
+/// written; a `'` that nothing closes starts none.
+fn quoted_at(text: &str, at: usize, notation: Notation) -> Option<(usize, Cow<'_, str>)> {
+    let rest = &text[at..];
+    if notation == Notation::GraphQl
+        && let Some(long) = rest.strip_prefix("\"\"\"")
+    {
+        let len = long.find("\"\"\"");
+        let says = &long[..len.unwrap_or(long.len())];
+        let end = len.map_or(text.len(), |len| at + len + 6);
+        return Some((end, Cow::Borrowed(says)));
+    }
+    if !rest.starts_with(['"', '\'']) {
+        return None;
+    }
+    match end_of_string(rest.as_bytes(), 0) {
+        Some(len) => Some((at + len, unescaped(&rest[1..len - 1]))),
+        None if rest.starts_with('"') => Some((text.len(), unescaped(&rest[1..]))),
+        None => None,
+    }
+}
+
+/// Past the quote that closes the string that starts at `start`; `None` when nothing does.
+fn end_of_string(bytes: &[u8], start: usize) -> Option<usize> {
+    let quote = bytes.get(start)?;
     let mut at = start + 1;
     while let Some(byte) = bytes.get(at) {
         match byte {
             b'\\' => at += 2,
-            b'"' => return at + 1,
+            byte if byte == quote => return Some(at + 1),
             _ => at += 1,
         }
     }
-    bytes.len()
+    None
 }
 
-/// In an XML text: what elements and attributes say.
-pub(crate) fn in_xml(text: &str) -> Vec<Found> {
-    let mut found = Vec::new();
-    for element in ELEMENTS.captures_iter(text) {
-        if let (Some(name), Some(says)) = (element.get(1), element.get(2)) {
-            let own = name.as_str().rsplit(':').next().unwrap_or_default();
-            if is_secret_name(own) && !is_left_to_variables(says.as_str()) {
-                found.push(Found {
-                    name: own.to_owned(),
-                    at: says.range(),
-                });
-            }
-        }
+/// Past the word that starts at `at`.
+fn end_of_word(bytes: &[u8], at: usize, notation: Notation) -> usize {
+    let ends = |byte: &u8| {
+        byte.is_ascii_whitespace()
+            || b",}]:\"{[".contains(byte)
+            || (notation == Notation::GraphQl && b"()=!|&".contains(byte))
+    };
+    let rest = &bytes[at..];
+    let len = rest.iter().position(ends).unwrap_or(rest.len());
+    at + len.max(1)
+}
+
+fn end_of_line(text: &str, at: usize) -> usize {
+    text[at..]
+        .find(['\r', '\n'])
+        .map_or(text.len(), |len| at + len)
+}
+
+/// What a string of a JSON says, without its `\`.
+fn unescaped(written: &str) -> Cow<'_, str> {
+    if !written.contains('\\') {
+        return Cow::Borrowed(written);
     }
-    for tag in TAGS.find_iter(text) {
-        for attribute in ATTRIBUTES.captures_iter(tag.as_str()) {
-            if let (Some(name), Some(says)) = (attribute.get(1), attribute.get(2)) {
-                let inside = says.start() + 1..says.end() - 1;
-                let value = &tag.as_str()[inside.clone()];
-                if is_secret_name(name.as_str()) && !is_left_to_variables(value) {
-                    found.push(Found {
-                        name: name.as_str().to_owned(),
-                        at: tag.start() + inside.start..tag.start() + inside.end,
-                    });
+    let mut says = String::with_capacity(written.len());
+    let mut rest = written.chars();
+    while let Some(letter) = rest.next() {
+        if letter != '\\' {
+            says.push(letter);
+            continue;
+        }
+        match rest.next() {
+            Some('n') => says.push('\n'),
+            Some('r') => says.push('\r'),
+            Some('t') => says.push('\t'),
+            Some('b' | 'f') => says.push(' '),
+            Some('u') => {
+                let code = rest.as_str().get(..4);
+                let code = code.and_then(|code| u32::from_str_radix(code, 16).ok());
+                if let Some(code) = code {
+                    rest.nth(3);
+                    says.push(char::from_u32(code).unwrap_or(char::REPLACEMENT_CHARACTER));
                 }
             }
+            Some(other) => says.push(other),
+            None => {}
         }
     }
+    Cow::Owned(says)
+}
+
+/// In an XML text: what its elements, its attributes and its comments say. What has a secret
+/// name makes secret all that is in it.
+fn in_xml(text: &str) -> Vec<Found> {
+    let mut found = Vec::new();
+    // The elements that are open, each with the name that makes secret what is in it.
+    let mut open: Vec<(&str, Option<&str>)> = Vec::new();
+    let mut times: HashMap<&str, usize> = HashMap::new();
+    let mut after = 0;
+    for tag in MARKUP.captures_iter(text) {
+        let (Some(whole), Some(name), Some(says)) = (tag.get(0), tag.get(2), tag.get(3)) else {
+            continue;
+        };
+        let above = open.last().and_then(|(_, secret)| *secret);
+        found.extend(said_in(text, after..whole.start(), above));
+        after = whole.end();
+        let name = name.as_str();
+        if tag.get(1).is_some_and(|sign| !sign.is_empty()) {
+            // One that closes nothing leaves what is open as it is.
+            while times.get(name).is_some_and(|times| *times > 0) {
+                let Some((closed, _)) = open.pop() else {
+                    break;
+                };
+                times.entry(closed).and_modify(|times| *times -= 1);
+                if closed == name {
+                    break;
+                }
+            }
+            continue;
+        }
+        let own = name.rsplit(':').next().unwrap_or_default();
+        let secret = Some(own).filter(|own| is_secret_name(own)).or(above);
+        for attribute in ATTRIBUTES.captures_iter(says.as_str()) {
+            let (Some(name), Some(quoted)) = (attribute.get(1), attribute.get(2)) else {
+                continue;
+            };
+            // It says how the names are written.
+            if name.as_str().starts_with("xmlns") {
+                continue;
+            }
+            let from = says.start() + quoted.start() + 1;
+            let at = from..from + quoted.len() - 2;
+            let named = Some(name.as_str()).filter(|name| is_secret_name(name));
+            found.extend(said_in(text, at, named.or(secret)));
+        }
+        if !says.as_str().trim_end().ends_with('/') {
+            open.push((name, secret));
+            *times.entry(name).or_default() += 1;
+        }
+    }
+    let above = open.last().and_then(|(_, secret)| *secret);
+    found.extend(said_in(text, after..text.len(), above));
     found.extend(by_shape(text));
     in_order(found)
 }
 
-/// In a text of which nothing is known: a pair of a name and a value, and what has the shape of
-/// a secret.
-pub(crate) fn in_text(text: &str) -> Vec<Found> {
+/// What `at` has when it may be secret, without the spaces around it: all that it says, when
+/// `secret` makes it so.
+fn said_in(text: &str, at: Range<usize>, secret: Option<&str>) -> Option<Found> {
+    let start = at.end - text[at.clone()].trim_start().len();
+    let written = text[at].trim();
+    if written.is_empty() {
+        return None;
+    }
+    let marks = [
+        ("<![CDATA[", ""),
+        ("]]>", ""),
+        ("<!--", ""),
+        ("-->", ""),
+        ("&lt;", "<"),
+        ("&gt;", ">"),
+        ("&quot;", "\""),
+        ("&apos;", "'"),
+        ("&amp;", "&"),
+    ];
+    let says = marks
+        .iter()
+        .filter(|(mark, _)| written.contains(mark))
+        .fold(Cow::Borrowed(written), |says, (mark, is)| {
+            Cow::Owned(says.replace(mark, is))
+        });
+    let name = match secret {
+        Some(name) => (!is_left_to_variables(&says)).then(|| name.to_owned()),
+        // Something that is no tag, as `<?xml …?>`: it would be read here again for ever.
+        None if says.len() == written.len() && written.starts_with('<') => {
+            in_text(written).into_iter().next().map(|found| found.name)
+        }
+        None => secret_inside(&says),
+    };
+    name.map(|name| Found {
+        name,
+        at: start..start + written.len(),
+    })
+}
+
+/// In a text of which nothing is known: what is after a secret name, and what has the shape of
+/// a secret. After `name:` it is the rest of the line, and after `name=` all until the next one:
+/// a password can have spaces, commas and quotes.
+fn in_text(text: &str) -> Vec<Found> {
     let mut found = Vec::new();
-    for pair in PAIRS.captures_iter(text) {
-        if let (Some(name), Some(says)) = (pair.get(1), pair.get(2)) {
-            let inside = says.as_str().trim_matches(['"', '\'']);
-            if is_secret_name(name.as_str()) && !is_left_to_variables(inside) {
-                let quoted = usize::from(says.len() != inside.len());
-                found.push(Found {
-                    name: name.as_str().to_owned(),
-                    at: says.start() + quoted..says.start() + quoted + inside.len(),
-                });
+    let mut at = 0;
+    let mut line_end = 0;
+    while let Some(pair) = NAMES.captures_at(text, at) {
+        let (Some(whole), Some(name), Some(sign)) = (pair.get(0), pair.get(1), pair.get(2)) else {
+            break;
+        };
+        at = whole.end();
+        let name = form_urlencoded::parse(name.as_str().as_bytes()).next();
+        let name = name.map(|(name, _)| name).unwrap_or_default();
+        if !is_secret_name(&name) {
+            continue;
+        }
+        // A line can be long, and have many.
+        if line_end < at {
+            line_end = end_of_line(text, at);
+        }
+        let line = &text[at..line_end];
+        let value = match sign.as_str() {
+            "=" => {
+                let quoted = match line.starts_with(['"', '\'']) {
+                    true => end_of_string(line.as_bytes(), 0).unwrap_or_default(),
+                    false => 0,
+                };
+                let next = NEXT_NAME.find_at(line, quoted);
+                &line[..next.map_or(line.len(), |next| next.start())]
             }
+            _ => line,
+        };
+        let value = value.trim_end();
+        let quoted = ['"', '\'']
+            .into_iter()
+            .find_map(|quote| value.strip_prefix(quote)?.strip_suffix(quote));
+        let start = at + usize::from(quoted.is_some());
+        let inside = quoted.unwrap_or(value);
+        at = start + inside.len();
+        if may_be_secret(&name, inside) {
+            found.push(Found {
+                name: name.into_owned(),
+                at: start..at,
+            });
         }
     }
     found.extend(by_shape(text));
@@ -340,6 +652,13 @@ pub fn literal_credentials<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<S
     names
 }
 
+/// What a secret that has no name is told by.
+fn start_of_secret(secret: &str) -> String {
+    let secret = secret.trim_start_matches(['"', '\'']);
+    let start: String = secret.chars().take(4).collect();
+    format!("{start}…")
+}
+
 /// Takes out of a request what may be secret.
 pub(crate) struct Hiding {
     /// What goes in its place. With nothing, a value that has a secret goes whole.
@@ -354,17 +673,21 @@ impl Hiding {
         Self { instead, hidden }
     }
 
+    /// A name can be a secret too: it is told as one that has none.
     fn told(&mut self, name: &str) {
-        if !self.hidden.iter().any(|one| one == name) {
-            self.hidden.push(name.to_owned());
+        let name = match SHAPES.find(name) {
+            Some(secret) => start_of_secret(secret.as_str()),
+            None => name.to_owned(),
+        };
+        if !self.hidden.contains(&name) {
+            self.hidden.push(name);
         }
     }
 
     fn told_all(&mut self, text: &str, found: &[Found]) {
         for Found { name, at } in found {
             if name.is_empty() {
-                let start: String = text[at.clone()].chars().take(4).collect();
-                self.told(&format!("{start}…"));
+                self.told(&start_of_secret(&text[at.clone()]));
             } else {
                 self.told(name);
             }
@@ -374,11 +697,18 @@ impl Hiding {
     /// The value of what is called `name`: a header, a parameter or a field.
     pub fn value(&mut self, name: &str, value: &str) -> String {
         if !may_be_secret(name, value) {
-            // Where somebody comes from: `Referer: https://a/?token=…`.
-            return if value.contains("://") {
-                self.address(value)
+            // A field can be a whole JSON.
+            let now = if is_document(value) {
+                self.text(value)
             } else {
                 value.to_owned()
+            };
+            // Where somebody comes from: `Referer: https://a/?token=…`.
+            let is_address = value.contains("://") && !start_of(value).starts_with(['{', '[']);
+            return if is_address && now == value {
+                self.address(value)
+            } else {
+                now
             };
         }
         self.told(name);
@@ -417,8 +747,20 @@ impl Hiding {
             match (equals, decoded) {
                 (Some(equals), Some((name, value))) if may_be_secret(&name, &value) => {
                     self.told(&name);
-                    now.push_str(&part[..=equals]);
+                    now.push_str(&self.name(&name, &part[..equals]));
+                    now.push('=');
                     now.push_str(self.instead);
+                }
+                (Some(equals), Some((name, value)))
+                    if is_document(&value) && self.is_told_inside(&value) =>
+                {
+                    now.push_str(&self.name(&name, &part[..equals]));
+                    now.push('=');
+                    now.push_str(self.instead);
+                }
+                (equals, Some((name, _))) if SHAPES.is_match(&name) => {
+                    now.push_str(&self.name(&name, &name));
+                    now.push_str(equals.map_or("", |equals| &part[equals..]));
                 }
                 _ => {
                     let found: Vec<Found> = by_shape(part).collect();
@@ -431,28 +773,36 @@ impl Hiding {
         now + &self.text(after)
     }
 
+    /// The name `name`, as it is `written`: a token is pasted there by mistake, and sent.
+    pub fn name(&mut self, name: &str, written: &str) -> String {
+        if !SHAPES.is_match(name) {
+            return written.to_owned();
+        }
+        self.told(name);
+        self.instead.to_owned()
+    }
+
+    /// Whether `text` has something secret, which is told.
+    fn is_told_inside(&mut self, text: &str) -> bool {
+        let (found, _) = found_in(text);
+        self.told_all(text, &found);
+        !found.is_empty()
+    }
+
     pub fn rows(&mut self, rows: &mut [Row]) {
         for Row { name, value, .. } in rows {
             if let Some(value) = value {
                 *value = self.value(name, value);
             }
+            *name = self.name(name, name);
         }
     }
 
-    /// What a text says of itself decides how it is read: not what it is said to be.
     pub fn text(&mut self, text: &str) -> String {
-        let start = text.trim_start();
-        let found = if start.starts_with(['{', '[']) {
-            in_json(text)
-        } else if start.starts_with('<') {
-            in_xml(text)
-        } else {
-            in_text(text)
-        };
+        let (found, with_quotes) = found_in(text);
         self.told_all(text, &found);
-        let is_quoted = |found: &Found| text[found.at.clone()].starts_with('"');
-        // A value of a JSON goes with its quotes.
-        if start.starts_with(['{', '[']) && found.iter().any(is_quoted) {
+        let is_quoted = |found: &Found| text[found.at.clone()].starts_with(['"', '\'']);
+        if with_quotes && found.iter().any(is_quoted) {
             return replaced(text, &found, &format!("\"{}\"", self.instead));
         }
         replaced(text, &found, self.instead)
@@ -470,13 +820,13 @@ impl Hiding {
                 for part in parts {
                     if let Some(value) = &mut part.value {
                         let by_name = self.value(&part.name, value);
-                        // A part can be a whole JSON.
                         *value = if by_name == *value {
                             self.text(value)
                         } else {
                             by_name
                         };
                     }
+                    part.name = self.name(&part.name, &part.name);
                 }
             }
             Body::File { .. } => {}
@@ -562,6 +912,10 @@ mod tests {
         replaced(text, found, "~")
     }
 
+    fn in_json(text: &str) -> Vec<Found> {
+        in_brackets(text, Notation::Json)
+    }
+
     #[test]
     fn json_hides_whole_values_however_it_is_written() {
         for (text, expected) in [
@@ -590,14 +944,115 @@ mod tests {
                 r#"{"a": {"password": "x"}, "b": "y"}"#,
                 r#"{"a": {"password": ~}, "b": "y"}"#,
             ),
-            ("{'password': ñ}", "{'password': ñ}"),
+            ("{'password': ñ}", "{'password': ~}"),
+            (
+                "{'password': 'a, b', 'c': 'd'}",
+                "{'password': ~, 'c': 'd'}",
+            ),
+            (r#"{password: "a", b: "c"}"#, r#"{password: ~, b: "c"}"#),
+            ("{password: a b, c: d}", "{password: ~ ~, c: d}"),
+            ("{password: a:b, c: d}", "{password: ~:~, c: d}"),
+            (r#"{"pass\u0077ord": "a"}"#, r#"{"pass\u0077ord": ~}"#),
+            (
+                r#"{"pin": {{pin}}, "n": {{n}}}"#,
+                r#"{"pin": {{pin}}, "n": {{n}}}"#,
+            ),
+            (r#"{"pin": {{n}}7}"#, r#"{"pin": {{n}}~}"#),
             ("]}{{", "]}{{"),
             ("", ""),
         ] {
             assert_eq!(hidden(text, &in_json(text)), expected, "{text}");
         }
-        let text = format!(r#"{{"note": "{JWT}"}}"#);
-        assert_eq!(hidden(&text, &in_json(&text)), r#"{"note": ~}"#);
+        for text in [
+            format!(r#"{{"note": "{JWT}"}}"#),
+            format!(r#"{{"note": "it is {JWT}"}}"#),
+        ] {
+            assert_eq!(hidden(&text, &in_json(&text)), r#"{"note": ~}"#);
+        }
+        let text = format!(r#"{{"{JWT}": 1}}"#);
+        assert_eq!(hidden(&text, &in_json(&text)), "{~: 1}");
+    }
+
+    #[test]
+    fn json_hides_a_string_that_has_a_secret_in_it() {
+        for (text, expected) in [
+            (
+                r#"{"payload": "{\"password\":\"hunter2\"}", "a": 1}"#,
+                r#"{"payload": ~, "a": 1}"#,
+            ),
+            // Twice, as what a service puts in a queue is.
+            (
+                r#"["{\"a\":\"{\\\"password\\\":\\\"hunter2\\\"}\"}"]"#,
+                "[~]",
+            ),
+            (r#"{"xml": "<a><token>x</token></a>"}"#, r#"{"xml": ~}"#),
+            (r#"{"log": "a\nAuthorization: Bearer x"}"#, r#"{"log": ~}"#),
+            (r#"{"to": "https://a/?a=1&token=x"}"#, r#"{"to": ~}"#),
+            (r#"{"db": "postgres://ana:x@a/b"}"#, r#"{"db": ~}"#),
+            (
+                r#"{"to": "https://a/?token={{t}}", "b": "{\"token\":\"{{t}}\"}"}"#,
+                r#"{"to": "https://a/?token={{t}}", "b": "{\"token\":\"{{t}}\"}"}"#,
+            ),
+            (
+                r#"{"note": "at 10:30, a=b"}"#,
+                r#"{"note": "at 10:30, a=b"}"#,
+            ),
+        ] {
+            assert_eq!(hidden(text, &in_json(text)), expected, "{text}");
+        }
+    }
+
+    #[test]
+    fn graphql_hides_what_is_written_and_not_its_variables() {
+        for (text, expected) in [
+            (
+                r#"mutation { login(user: "ana", password: "hunter2") { id } }"#,
+                r#"mutation { login(user: "ana", password: ~) { id } }"#,
+            ),
+            (
+                r#"{ login(password: "hunter2" user: "ana") { token } }"#,
+                r#"{ login(password: ~ user: "ana") { token } }"#,
+            ),
+            (
+                r#"mutation L { login(input: {password: "x", a: 1}, pin: 12) }"#,
+                "mutation L { login(input: {password: ~, a: 1}, pin: ~) }",
+            ),
+            (
+                r#"query ($password: String = "x", $a: Int = 1) { b(a: $a) }"#,
+                "query ($password: String = ~, $a: Int = 1) { b(a: $a) }",
+            ),
+            (
+                "mutation { a(password: \"\"\"x \"y\" z\"\"\") } # token: x",
+                "mutation { a(password: ~) } # token: ~",
+            ),
+            (
+                r#"mutation { a(b: "{\"token\":\"x\"}") }"#,
+                "mutation { a(b: ~) }",
+            ),
+            (
+                "mutation { a(password: hunter2) }",
+                "mutation { a(password: ~) }",
+            ),
+        ] {
+            let (found, _) = found_in(text);
+            assert_eq!(hidden(text, &found), expected, "{text}");
+        }
+        for text in [
+            "mutation L($password: String!, $keys: [String!]!) {\n  login(password: $password, keys: $keys) { token: accessToken session { id } }\n}",
+            "{ login(password: $password) { token } }",
+            "query { a(token: \"{{token}}\") { key } }",
+            "fragment A on Session { token key: id }",
+        ] {
+            assert_eq!(found_in(text).0, [], "{text}");
+            let text = format!(
+                r#"{{"query": "{}"}}"#,
+                text.replace('"', "\\\"").replace('\n', "\\n")
+            );
+            assert_eq!(found_in(&text).0, [], "{text}");
+        }
+        let query =
+            r#"{"query":"mutation { login(user: \"ana\", password: \"hunter2\") { id } }"}"#;
+        assert_eq!(hidden(query, &in_json(query)), r#"{"query":~}"#);
     }
 
     #[test]
@@ -616,6 +1071,29 @@ mod tests {
                 r#"<login user="ana" apiKey='~' token="{{t}}"/>"#,
             ),
             ("<password>", "<password>"),
+            ("<password> hunter2", "<password> ~"),
+            (
+                "<credentials>\n<user>ana</user><value>hunter2</value></credentials><a>b</a>",
+                "<credentials>\n<user>~</user><value>~</value></credentials><a>b</a>",
+            ),
+            (
+                "<secret>a<br>b</x>c<i/>d</secret>e",
+                "<secret>~<br>~</x>~<i/>~</secret>e",
+            ),
+            (
+                r#"<Password xmlns="urn:a" Type="b>c">x</Password>"#,
+                r#"<Password xmlns="urn:a" Type="~">~</Password>"#,
+            ),
+            ("<token>{{t}}</token>", "<token>{{t}}</token>"),
+            (
+                "<a>{\"password\": \"x\"}</a><b><![CDATA[<c><pin>1</pin></c>]]></b>",
+                "<a>~</a><b>~</b>",
+            ),
+            ("<a>&lt;password&gt;x&lt;/password&gt;</a>", "<a>~</a>"),
+            (
+                "<?xml version=\"1.0\"?><!-- password: x --><a>b</a>",
+                "~<a>b</a>",
+            ),
         ] {
             assert_eq!(hidden(text, &in_xml(text)), expected, "{text}");
         }
@@ -627,6 +1105,29 @@ mod tests {
             ("user=ana&password=x&b=1", "user=ana&password=~&b=1"),
             ("token: abc\nname: b", "token: ~\nname: b"),
             ("secret = \"a b\"", "secret = \"~\""),
+            ("secret=\"a&b=c\"&d=e", "secret=\"~\"&d=e"),
+            (
+                "Authorization: Bearer x\r\nb: c",
+                "Authorization: ~\r\nb: c",
+            ),
+            ("Cookie: a=x; b=y, z\nc: d", "Cookie: ~\nc: d"),
+            ("Cookie: a={{b}}; c=", "Cookie: a={{b}}; c="),
+            ("password: correct horse; battery, x", "password: ~"),
+            (
+                "user=ana&password=hun,ter2 'x;y&b=1",
+                "user=ana&password=~&b=1",
+            ),
+            ("password=a&b&c=1", "password=~&c=1"),
+            ("user%5Bpassword%5D=x&b=1", "user%5Bpassword%5D=~&b=1"),
+            (
+                r#"{{a}} said \"token\": \"x\""#,
+                r#"{{a}} said \"token\": ~"#,
+            ),
+            (
+                "in https://a/?b=1: password: x",
+                "in https://a/?b=1: password: ~",
+            ),
+            ("ftp://ana:x@a/b", "ftp://~@a/b"),
             ("password={{p}}", "password={{p}}"),
             ("nothing here", "nothing here"),
         ] {
@@ -696,6 +1197,10 @@ mod tests {
             ),
             ("https://a/?", "https://a/?"),
             ("https://a?a=1&&b", "https://a?a=1&&b"),
+            (
+                "https://a?a=%7B%22token%22%3A%22x%22%7D&b={\"c\":1}",
+                "https://a?a=HIDDEN&b={\"c\":1}",
+            ),
         ] {
             assert_eq!(hiding.address(address), expected);
         }
@@ -761,5 +1266,84 @@ mod tests {
         let parts = vec![part(r#"{"secret": ""}"#)];
         assert_eq!(body, Body::Multipart { parts });
         assert_eq!(hiding.hidden, ["password", "secret"]);
+    }
+    #[test]
+    fn a_secret_that_is_the_name_of_something_is_hidden() {
+        const TOKEN: &str = "ghp_0123456789abcdefghij";
+        let mut hiding = Hiding::new("HIDDEN");
+        for (address, expected) in [
+            (format!("https://a/?{TOKEN}&b=1"), "https://a/?HIDDEN&b=1"),
+            (format!("https://a/?{TOKEN}=1"), "https://a/?HIDDEN=1"),
+            (
+                format!("https://a/?{TOKEN}_token=x"),
+                "https://a/?HIDDEN=HIDDEN",
+            ),
+            (
+                format!("https://a/?{}=1", TOKEN.replace('_', "%5F")),
+                "https://a/?HIDDEN=1",
+            ),
+        ] {
+            assert_eq!(hiding.address(&address), expected, "{address}");
+        }
+        let mut rows = [
+            Row::new(TOKEN, ""),
+            Row::new(format!("{TOKEN}-key"), "x"),
+            Row::new("a", format!("{{\"{TOKEN}\": 1}}")),
+        ];
+        hiding.rows(&mut rows);
+        assert_eq!(
+            rows,
+            [
+                Row::new("HIDDEN", ""),
+                Row::new("HIDDEN", "HIDDEN"),
+                Row::new("a", "HIDDEN"),
+            ]
+        );
+        let mut body = Body::Multipart {
+            parts: vec![crate::collections::Part {
+                name: TOKEN.into(),
+                value: None,
+                file: Some("a".into()),
+                content_type: None,
+                enabled: true,
+                description: None,
+            }],
+        };
+        hiding.body(&mut body);
+        assert!(matches!(&body, Body::Multipart { parts } if parts[0].name == "HIDDEN"));
+        // What is told of it is written too.
+        assert_eq!(hiding.hidden, ["ghp_…", "a"]);
+    }
+
+    #[test]
+    fn a_field_that_is_a_document_is_told_without_its_secrets() {
+        let mut hiding = Hiding::new("HIDDEN");
+        for (value, expected) in [
+            (
+                r#"{"to": "https://a", "password": "x"}"#,
+                r#"{"to": "https://a", "password": "HIDDEN"}"#,
+            ),
+            ("<https://a/?token=x>; rel=next", "<https://a/?token=HIDDEN"),
+            ("{{base}}://a?token=x", "{{base}}://a?token=HIDDEN"),
+            ("{{a}}: b", "{{a}}: b"),
+        ] {
+            assert_eq!(hiding.value("payload", value), expected, "{value}");
+        }
+        assert_eq!(hiding.hidden, ["password", "token"]);
+    }
+
+    /// Whoever writes a body does not make the app stop: each level is shorter than the one before.
+    #[test]
+    fn a_document_in_a_document_ends() {
+        let mut text = "password".to_owned();
+        for _ in 0..200 {
+            text = format!("<a>{}</a>", text.replace('&', "&amp;").replace('<', "&lt;"));
+        }
+        assert_eq!(found_in(&text).0, []);
+        for text in [
+            "<?xml?>", "\"\"", "\"", "'", "{'", "<", "<!--", "((((", "{{", "query {(",
+        ] {
+            assert_eq!(found_in(text).0, [], "{text}");
+        }
     }
 }

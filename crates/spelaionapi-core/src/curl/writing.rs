@@ -56,8 +56,17 @@ pub fn copy_as_curl(
         }
     }
 
+    let mut hiding = Hiding::new(HIDDEN);
     let mut headers = given.headers;
-    let mut address = with_path(&address, &draft.path)?;
+    let mut path = draft.path.clone();
+    if secrets == Secrets::Hidden {
+        // By its name: once it is in the address it has none.
+        path.retain(|name, _| address.contains(&format!("{{{name}}}")));
+        for (name, value) in &mut path {
+            *value = hiding.value(name, value);
+        }
+    }
+    let mut address = with_path(&address, &path)?;
     let mut user = None;
     match given.auth {
         Auth::None => {}
@@ -74,11 +83,14 @@ pub fn copy_as_curl(
         },
     }
     let mut body = draft.body.clone();
-    let mut hiding = Hiding::new(HIDDEN);
     if secrets == Secrets::Hidden {
         address = hiding.address(&address);
         hiding.rows(&mut headers);
-        user = user.map(|(name, password)| (name, hiding.value("password", &password)));
+        user = user.map(|(name, password)| {
+            // Some services have their key as the user.
+            let name = hiding.name(&name, &name);
+            (name, hiding.value("password", &password))
+        });
         if let Some(body) = &mut body {
             hiding.body(body);
         }
@@ -370,6 +382,59 @@ mod tests {
             assert_eq!(shown.text.matches("hunter2").count(), 4);
             assert_eq!(shown.hidden, [""; 0]);
         }
+    }
+
+    #[test]
+    fn a_secret_is_hidden_wherever_it_is() {
+        const TOKEN: &str = "ghp_hunter20123456789abcd";
+        let with = |change: &dyn Fn(&mut Draft)| {
+            let mut draft = draft("POST", "https://a.test/x");
+            change(&mut draft);
+            for shell in Shell::ALL {
+                let hidden = copied(&draft, shell, Secrets::Hidden);
+                assert!(!hidden.text.contains("hunter2"), "{}", hidden.text);
+                assert!(!hidden.hidden.is_empty(), "{}", hidden.text);
+                let told = hidden.hidden.concat();
+                assert!(!told.contains("hunter2"), "{told}");
+            }
+            copied(&draft, Shell::Bash, Secrets::Hidden)
+        };
+        let body = |text: &str| Some(Body::Text(self::text(text)));
+        let path = |address: &str, value: &str| {
+            with(&|draft| {
+                draft.address = address.into();
+                draft.path = [("token".to_owned(), value.to_owned())].into();
+            })
+        };
+        let reset = path("https://a.test/reset/{token}/x", "hunter2");
+        assert_eq!(again(&reset).address, "https://a.test/reset/HIDDEN/x");
+        let reset = path("https://a.test/{token}/{{a}}", "{{a}}hunter2");
+        assert_eq!(again(&reset).address, "https://a.test/HIDDEN/{{a}}");
+        for text in [
+            "Authorization: Bearer hunter2",
+            "user=ana&password=a,hunter2",
+            "password: correct horse hunter2",
+            r#"{"query":"mutation { login(password: \"hunter2\") { id } }"}"#,
+            r#"{"payload":"{\"password\":\"hunter2\"}"}"#,
+            r#"{password: "hunter2"}"#,
+            "<credentials><value>hunter2</value></credentials>",
+        ] {
+            with(&|draft| draft.body = body(text));
+        }
+        with(&|draft| draft.headers = vec![Row::new(TOKEN, "1")]);
+        with(&|draft| draft.address = format!("https://a.test/?{TOKEN}"));
+        with(&|draft| {
+            draft.auth = Some(Auth::Basic {
+                username: TOKEN.into(),
+                password: String::new(),
+            });
+        });
+        // Its variables are what a person has to fill, and stay.
+        let mut draft = draft("GET", "https://a.test/{token}");
+        draft.path = [("token".to_owned(), "{{token}}".to_owned())].into();
+        let copied = copied(&draft, Shell::Bash, Secrets::Hidden);
+        assert_eq!(again(&copied).address, "https://a.test/{{token}}");
+        assert_eq!(copied.hidden, [""; 0]);
     }
 
     #[test]
