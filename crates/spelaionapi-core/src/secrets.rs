@@ -148,6 +148,15 @@ fn is_left_to_variables(value: &str) -> bool {
     rest.is_empty() || (variables > 0 && SCHEMES.contains(&rest.as_str()))
 }
 
+/// The same for what is after a name in a text, where the marks of a JSON may be around it:
+/// `"{{token}}",`.
+fn is_left_to_variables_in_marks(value: &str) -> bool {
+    let (variables, rest) = variables_in(value);
+    let rest = rest.replace(['"', '\'', ',', ']', '}'], "");
+    let rest = rest.trim().to_lowercase();
+    variables > 0 && (rest.is_empty() || SCHEMES.contains(&rest.as_str()))
+}
+
 /// Whether `value`, called `name`, may be a secret that is written there.
 pub(crate) fn may_be_secret(name: &str, value: &str) -> bool {
     if SHAPES.is_match(value) {
@@ -219,6 +228,26 @@ fn is_document(text: &str) -> bool {
     start.starts_with(['{', '[', '<']) || GRAPHQL.is_match(start)
 }
 
+/// Whether `text` is one JSON or several, one after another. It may have variables, and be half
+/// written: then all that it has until its end is of a JSON.
+fn is_json(text: &str) -> bool {
+    let mut json = String::with_capacity(text.len());
+    let mut from = 0;
+    while let Some(len) = text[from..].find("{{") {
+        let at = from + len;
+        json.push_str(&text[from..at]);
+        // `{{{a}}: 1}` has its variable after the first `{`.
+        (from, json) = match variable_at(text, at) {
+            Some(end) => (end, json + "0"),
+            None => (at + 1, json + "{"),
+        };
+    }
+    json.push_str(&text[from..]);
+    serde_json::Deserializer::from_str(&json)
+        .into_iter::<serde::de::IgnoredAny>()
+        .all(|one| one.map_or_else(|error| error.is_eof(), |_| true))
+}
+
 /// What may be secret in `text`, and whether each place has its quotes too. What a text says of
 /// itself decides how it is read, not what it is said to be.
 fn found_in(text: &str) -> (Vec<Found>, bool) {
@@ -229,6 +258,11 @@ fn found_in(text: &str) -> (Vec<Found>, bool) {
     };
     if GRAPHQL.is_match(start) {
         (in_brackets(text, Notation::GraphQl), true)
+    } else if start.starts_with(['{', '[']) && !is_json(start) {
+        // A log, an INI file or what a program prints of itself start so too.
+        let mut found = in_brackets(text, Notation::Json);
+        found.extend(in_text(text));
+        (in_order(found), true)
     } else if start.starts_with(['{', '[']) || is_one_string() {
         (in_brackets(text, Notation::Json), true)
     } else if start.starts_with('<') {
@@ -602,7 +636,7 @@ fn in_text(text: &str) -> Vec<Found> {
         let start = at + usize::from(quoted.is_some());
         let inside = quoted.unwrap_or(value);
         at = start + inside.len();
-        if may_be_secret(&name, inside) {
+        if may_be_secret(&name, inside) && !is_left_to_variables_in_marks(inside) {
             found.push(Found {
                 name: name.into_owned(),
                 at: start..at,
@@ -1137,6 +1171,69 @@ mod tests {
         assert_eq!(hidden(&text, &in_text(&text)), "it is ~, really");
         let text = format!("token={JWT}");
         assert_eq!(hidden(&text, &in_text(&text)), "token=~", "once");
+    }
+
+    #[test]
+    fn a_text_that_starts_as_a_json_and_is_none_is_read_as_a_text_too() {
+        for (text, expected) in [
+            (
+                "[default]\naws_secret_access_key = hunter2\nregion = eu",
+                "[default]\naws_secret_access_key = ~\nregion = eu",
+            ),
+            (
+                "[INFO] GET https://b.test/?token=hunter2 200",
+                "[INFO] GET https://b.test/?token=~",
+            ),
+            ("{user=ana, password=hunter2}", "{user=ana, password=~"),
+            ("[a] ftp://ana:x@a/b", "[a] ftp://~@a/b"),
+            ("[a] password: b, c; d", "[a] password: ~"),
+            (
+                "[2026-12-23 10:00] Cookie: a=x; b=y, z\nc: d",
+                "[2026-12-23 10:00] Cookie: ~\nc: d",
+            ),
+            ("{\"a\": 1} token=x", "{\"a\": 1} token=~"),
+            ("{{a}} [b] token=x", "{{a}} [b] token=~"),
+            (
+                "[a] token={{t}}\npin = {{pin}}",
+                "[a] token={{t}}\npin = {{pin}}",
+            ),
+            // With a comma too many.
+            (
+                "{\n\"token\": \"Bearer {{t}}\",\n\"pin\": {{pin}},\n\"password\": \"x\"\n,}",
+                "{\n\"token\": \"Bearer {{t}}\",\n\"pin\": {{pin}},\n\"password\": ~\n,}",
+            ),
+        ] {
+            assert_eq!(hidden(text, &found_in(text).0), expected, "{text}");
+        }
+        // In a string of a JSON, it is hidden whole.
+        let text = r#"{"log": "[INFO] token=x", "a": 1}"#;
+        assert_eq!(hidden(text, &found_in(text).0), r#"{"log": ~, "a": 1}"#);
+    }
+
+    #[test]
+    fn a_json_is_read_only_as_one() {
+        for (text, expected) in [
+            (
+                r#"{"password": "x", "n": {{n}}, "b": "c"}"#,
+                r#"{"password": ~, "n": {{n}}, "b": "c"}"#,
+            ),
+            (
+                r#"{"password": "x", "to": "https://a/?token={{t}}", "b": "#,
+                r#"{"password": ~, "to": "https://a/?token={{t}}", "b": "#,
+            ),
+            (
+                "{\"token\": \"{{t}}\", \"a\": 1}\n{\"token\": \"x\", \"a\": 2}",
+                "{\"token\": \"{{t}}\", \"a\": 1}\n{\"token\": ~, \"a\": 2}",
+            ),
+        ] {
+            assert_eq!(hidden(text, &found_in(text).0), expected, "{text}");
+        }
+        for text in ["{", "[{{a}}", "{\"a", "[1, {{a}}] {}", "{\"a\": \"{{\"}"] {
+            assert!(is_json(text), "{text}");
+        }
+        for text in ["[a]", "{a: 1}", "{\"a\": 1,}", "[1] a", "{{{a}}: 1}", "{{"] {
+            assert!(!is_json(text), "{text}");
+        }
     }
 
     #[test]

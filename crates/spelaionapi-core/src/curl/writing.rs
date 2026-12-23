@@ -417,6 +417,9 @@ mod tests {
             r#"{"payload":"{\"password\":\"hunter2\"}"}"#,
             r#"{password: "hunter2"}"#,
             "<credentials><value>hunter2</value></credentials>",
+            "[default]\naws_secret_access_key = hunter2",
+            "[INFO] GET https://b.test/?token=hunter2 200",
+            "{user=ana, password=hunter2}",
         ] {
             with(&|draft| draft.body = body(text));
         }
