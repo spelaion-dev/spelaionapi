@@ -86,11 +86,11 @@ fn texts_of(auth: &Auth) -> Vec<&String> {
 }
 
 /// The variables of what is sent, each once and in order.
-#[derive(Debug, Default, PartialEq, Eq)]
+#[derive(Default)]
 pub(crate) struct Uses {
     pub names: Vec<String>,
-    /// The ones of the address, before its path.
-    pub in_address: Vec<String>,
+    /// The whole address, as it is typed. It may have a secret: this has no `Debug`.
+    pub address: String,
     /// The ones of the name of a file.
     pub in_files: Vec<String>,
     /// The ones that only say which server a folder's credential is for. They are not sent.
@@ -128,8 +128,11 @@ impl Draft {
     /// The variables that it uses with what its folders give.
     pub(crate) fn uses(&self, given: Option<Inherited>) -> Result<Uses, DraftProblem> {
         let whole = self.whole(given, |_| false)?;
-        let mut uses = Uses::default();
-        uses.in_address = uses.add(&whole.address());
+        let mut uses = Uses {
+            address: whole.address(),
+            ..Uses::default()
+        };
+        uses.add(&whole.address());
         for text in self.texts(&whole.given) {
             uses.add(text);
         }
@@ -146,6 +149,34 @@ impl Draft {
             uses.to_compare.extend(names);
         }
         Ok(uses)
+    }
+
+    /// The first variable that `worth` does not know and that would be in what says which server
+    /// the request goes to: by where it is, whatever it is worth. `uses` is this draft's.
+    pub(crate) fn unknown_in_server(
+        &self,
+        uses: &Uses,
+        worth: impl Fn(&str) -> Option<String>,
+    ) -> Option<String> {
+        // Each one is a word in its place, and the address is made as the one that is sent.
+        let word = |at: usize| format!("zz{at}unknownzz");
+        let with_words = |name: &str| {
+            let at = uses.names.iter().position(|own| own == name)?;
+            Some(worth(name).unwrap_or_else(|| word(at)))
+        };
+        let address = &uses.address;
+        let (path, _) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+        let mut in_path = BTreeMap::new();
+        for (name, value) in &self.path {
+            in_path.insert(name.clone(), replaced(value, with_words).ok()?);
+        }
+        // What is wrong with it is told when it is made to be sent.
+        let made = replace_in_address(path, with_words).ok()?;
+        let made = fill_path(&made, &in_path).ok()?;
+        let server = up_to_path(&made);
+        let is_in_it = |at: &usize| server.contains(&word(*at));
+        let at = (0..uses.names.len()).find(is_in_it)?;
+        uses.names.get(at).cloned()
     }
 
     /// Every value but the address and the names of files, in the order they are looked at.
@@ -296,6 +327,18 @@ impl Whole {
             Some(_) | None => self.written.clone(),
         }
     }
+}
+
+/// `address` before its path, as whoever reads an address finds it: `https:/a.test` and
+/// `https:\\a.test` say a server too, and what is taken out of an address hides none.
+fn up_to_path(address: &str) -> String {
+    let read = address.replace(['\t', '\n', '\r'], "");
+    let after_scheme = read.find(':').map_or(0, |at| at + 1);
+    let slashes = |c: char| matches!(c, '/' | '\\');
+    let server = read[after_scheme..].trim_start_matches(slashes);
+    let start = read.len() - server.len();
+    let end = server.find(|c| slashes(c) || matches!(c, '?' | '#'));
+    read[..start + end.unwrap_or(server.len())].to_owned()
 }
 
 /// `query` with what would not arrive as it reads encoded: a `%` that encodes nothing, which a

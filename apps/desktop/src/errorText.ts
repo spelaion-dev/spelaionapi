@@ -91,6 +91,7 @@ function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string
     case "reference":
       return t(`problems.reference.${problem.problem}`);
     case "notVariableName":
+    case "sameButCase":
     case "notValue":
     case "notReplaced":
     case "notHost":
@@ -412,6 +413,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("inEnvironment.doesNotLoad", { detail: fileProblemText(t, error.problem) });
     case "secretsNotKept":
       return t("environment.secretsNotKept", { problem: secretProblemText(t, error.problem) });
+    case "secretsNotForgotten":
+      return t("environment.secretsNotForgotten", { problem: secretProblemText(t, error.problem) });
     case "notAsked":
       return t("errors.notAsked");
     case "notCurl":

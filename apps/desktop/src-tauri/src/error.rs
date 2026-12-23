@@ -69,9 +69,12 @@ pub enum CommandError {
     /// The environment does not load, or the types that say what it asks. Nothing was sent.
     #[error("the environment does not load: {}", problem.file)]
     EnvironmentDoesNotLoad { problem: FileProblemItem },
-    /// The environment's file is as it was asked to be; the keychain is not.
-    #[error("the environment's secrets are not as its file says: {problem:?}")]
+    /// The environment is not saved: its file and the keychain are as they were.
+    #[error("the environment's secrets were not kept: {problem:?}")]
     SecretsNotKept { problem: SecretProblemItem },
+    /// Nor is it deleted.
+    #[error("the environment's secrets were not deleted: {problem:?}")]
+    SecretsNotForgotten { problem: SecretProblemItem },
     /// Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent.
     #[error("nothing was asked")]
     NotAsked,

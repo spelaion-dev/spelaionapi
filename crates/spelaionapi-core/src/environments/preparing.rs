@@ -16,7 +16,7 @@ use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, 
 use super::send_guard::{self, Question};
 use crate::collections::Inherited;
 use crate::problem::FileProblem;
-use crate::send::{Client, Draft, DraftProblem, Limits, Outgoing, Sending, Terms, Uses};
+use crate::send::{Client, Draft, DraftProblem, Limits, Outgoing, Sending, Terms};
 
 /// Why a request is not sent. Nothing went out, and nothing here holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -137,7 +137,7 @@ impl Unsent {
                 ValueError::None { name } => DraftProblem::Variable { name }.into(),
                 error => NotSent::Value(error),
             })?;
-        send_guard::check_places(&uses, &values)?;
+        send_guard::check_places(&self.draft, &uses, &values)?;
         if !asked.is_empty() {
             return Ok(Step::AskSecrets(Box::new(SecretsAsked {
                 unsent: self,
@@ -146,7 +146,7 @@ impl Unsent {
             })));
         }
         let (outgoing, limits) = self.draft.outgoing_with(self.given, &values)?;
-        check_hosts(&environment, &uses, &values, &outgoing, sources)?;
+        check_hosts(&environment, &values, &outgoing, sources)?;
         let terms = terms(limits, Some(environment.key()));
         let ready = Ready { outgoing, terms };
         Ok(send_guard::guard(ready, environment))
@@ -163,7 +163,6 @@ fn terms(limits: Limits, environment: Option<String>) -> Terms {
 
 fn check_hosts(
     environment: &OpenEnvironment,
-    uses: &Uses,
     values: &Values,
     outgoing: &Outgoing,
     sources: &SecretSources,
@@ -184,7 +183,7 @@ fn check_hosts(
         BTreeMap::new()
     };
     let expand = |text: &str| vars::expand(text, &user, sources.environment.as_ref());
-    send_guard::check_hosts(environment, uses, values, outgoing, &expand)
+    send_guard::check_hosts(environment, values, outgoing, &expand)
 }
 
 /// A request that waits for secrets that only the person has. Dropping it sends nothing.

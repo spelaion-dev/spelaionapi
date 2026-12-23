@@ -1,21 +1,22 @@
 //! The environments of a folder, `environments/<name>.toml` in a `.spelaion/` or in the personal
 //! folder (ADR-002): read, saved and deleted. One that does not load is there beside the rest.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::io;
 use std::path::{Path, PathBuf};
 
 use spelaion_files::atomic::NewFileMode;
-use spelaion_files::keychain::{self, Keychain, KeychainError};
+use spelaion_files::keychain::{Keychain, KeychainError};
+use spelaion_files::reference::ReferenceIn;
 use spelaion_files::{FileOf, Secret};
 
 use super::model::Environment;
 use super::reading::{EnvironmentProblem, check_new, invalid, parse_environment};
-use super::secret_values::{Renamed, is_own, keep_secrets, own_entry, references_in};
+use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secrets, references_in};
 use super::types::{EnvironmentType, Types};
 use crate::collections::{
-    SaveError, as_file_name, given, is_link, is_read, is_reserved, save, works_everywhere,
-    written_name,
+    SaveError, as_file_name, given, is_link, is_read, is_reserved, is_variable_name, save,
+    works_everywhere, written_name,
 };
 use crate::problem::FileProblem;
 
@@ -114,9 +115,12 @@ pub enum OpenError {
 pub enum ChangeError {
     #[error("{0}")]
     File(#[from] SaveError),
-    /// The file says it, and the keychain does not have its secrets as it says.
-    #[error("saved, but not its secrets: {0}")]
-    Secrets(KeychainError),
+    /// The file and the keychain are as they were.
+    #[error("not saved, since its secrets were not kept: {0}")]
+    SecretsNotKept(KeychainError),
+    /// Nor is it deleted: its file says which they are.
+    #[error("not deleted, since its secrets were not: {0}")]
+    SecretsNotForgotten(KeychainError),
 }
 
 impl EnvironmentsFolder {
@@ -334,8 +338,8 @@ impl EnvironmentsFolder {
         })
     }
 
-    /// Makes the environment `id` say `now`, if its file still says `was`, and then leaves the
-    /// keychain as it says: `typed` has the new secrets, by their variable.
+    /// Makes the environment `id` say `now`, if its file still says `was`, and leaves the
+    /// keychain as it says: `typed` has the new secrets, by their variable. Both or neither.
     pub fn save(
         &self,
         id: &str,
@@ -345,49 +349,81 @@ impl EnvironmentsFolder {
         renamed: &[Renamed],
         keychain: &dyn Keychain,
     ) -> Result<(), ChangeError> {
-        self.write(id, Some(was), now)?;
+        check_new(&self.file(id)?, now, self.of).map_err(SaveError::Invalid)?;
         let uses_it = |says: &Environment| says.variables.values().any(|v| is_own(Some(v)));
         if !uses_it(was) && !uses_it(now) {
-            return Ok(());
+            return Ok(self.write(id, Some(was), now)?);
         }
-        let file = references_in(&self.folder, self.of).map_err(|source| SaveError::Io {
-            file: self.folder.clone(),
-            source,
-        })?;
-        let (was, now) = (&was.variables, &now.variables);
-        keep_secrets(keychain, &file, id, was, now, typed, renamed).map_err(ChangeError::Secrets)
+        let file = self.references()?;
+        let (old, new) = (&was.variables, &now.variables);
+        let changed = keep_secrets(keychain, &file, id, old, new, typed, renamed)
+            .map_err(ChangeError::SecretsNotKept)?;
+        self.write(id, Some(was), now).map_err(|error| {
+            changed.undo(keychain);
+            error.into()
+        })
     }
 
-    /// Deletes the environment `id`, and the secrets that were its own.
+    fn references(&self) -> Result<ReferenceIn, SaveError> {
+        references_in(&self.folder, self.of).map_err(|source| SaveError::Io {
+            file: self.folder.clone(),
+            source,
+        })
+    }
+
+    /// Deletes the environment `id`, and before it the secrets that are its own: once it is
+    /// gone nothing says which they were.
     pub fn delete(&self, id: &str, keychain: &dyn Keychain) -> Result<(), ChangeError> {
         let file = self.file(id)?;
-        let name = format!("{id}{EXTENSION}");
-        // One that does not load does not say which are its own.
-        let says = self.read_file(&file, &name).ok();
+        let failed = |source| SaveError::Io {
+            file: file.clone(),
+            source,
+        };
+        let text = match std::fs::read(&file) {
+            Ok(text) => text,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
+            Err(error) => return Err(failed(error).into()),
+        };
+        let own = self.own_secrets(&file, &String::from_utf8_lossy(&text));
+        let changed = if own.is_empty() {
+            Changed::default()
+        } else {
+            forget_secrets(keychain, &self.references()?, id, &own)
+                .map_err(ChangeError::SecretsNotForgotten)?
+        };
         match std::fs::remove_file(&file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
-                return Err(SaveError::Io {
-                    file,
-                    source: error,
-                }
-                .into());
+                changed.undo(keychain);
+                Err(failed(error).into())
             }
-            Ok(()) | Err(_) => {}
+            Ok(()) | Err(_) => Ok(()),
         }
-        let variables = says.map(|says| says.variables).unwrap_or_default();
-        let own = variables.iter().filter(|(_, value)| is_own(Some(value)));
-        let own: Vec<&String> = own.map(|(name, _)| name).collect();
-        if own.is_empty() {
-            return Ok(());
+    }
+
+    /// The variables of `text`, an environment's, that may have an entry of their own. When it
+    /// does not load they are not known, and each word that could be the name of one is taken:
+    /// nothing else uses the entries that they would have.
+    fn own_secrets(&self, file: &Path, text: &str) -> BTreeSet<String> {
+        if let Ok(says) = parse_environment(file, text, self.of) {
+            let own = says.variables.into_iter();
+            return own
+                .filter(|(_, value)| is_own(Some(value)))
+                .map(|(name, _)| name)
+                .collect();
         }
-        let references = references_in(&self.folder, self.of)
-            .map_err(|source| SaveError::Io { file, source })?;
-        let mut result = Ok(());
-        for name in own {
-            let entry = own_entry(&references, id, name);
-            // Every one is tried.
-            result = result.and(keychain::forget(keychain, &entry, None));
+        // With no other way of writing it: a `\u006b` is not looked for.
+        if !text.contains("keychain") {
+            return BTreeSet::new();
         }
-        result.map_err(ChangeError::Secrets)
+        let words = text.split(|c: char| !c.is_ascii() || !is_variable_name(&c.to_string()));
+        words
+            .flat_map(|word| [Some(word), word.strip_prefix("variables.")])
+            .flatten()
+            // `variables.token.secret`
+            .flat_map(|word| [Some(word), word.strip_suffix(".secret")])
+            .flatten()
+            .filter(|word| is_variable_name(word))
+            .map(str::to_owned)
+            .collect()
     }
 }

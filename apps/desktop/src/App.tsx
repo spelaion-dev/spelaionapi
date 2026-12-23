@@ -566,8 +566,6 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
                 setDialog(null);
                 return null;
               }
-              // Its file is saved: what is saved next goes over that.
-              if (result.error.kind === "secretsNotKept") setDialog({ kind: "environment", id, says: now });
               return errorText(t, result.error);
             }}
             onDelete={() => setDialog({ kind: "deleteEnvironment", id, name: says.name ?? id })}

@@ -27,6 +27,7 @@ pub use error::{CmdResult, CommandError};
 fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
     tauri_specta::Builder::<tauri::Wry>::new()
         .commands(tauri_specta::collect_commands![
+            sends::new_send,
             sends::send_request,
             sends::answer_secrets,
             sends::confirm_send,

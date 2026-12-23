@@ -46,8 +46,8 @@ test("a row with nothing is none, and two of a name are not saved as one", () =>
   let form = formOf(SAYS);
   form = withVariable(form, form.nextRow, { value: "x" });
   assert.deepEqual(problemOf(form), { kind: "noName" });
-  form = withVariable(form, form.nextRow - 1, { name: " base " });
-  assert.deepEqual(problemOf(form), { kind: "twice", name: "base" });
+  form = withVariable(form, form.nextRow - 1, { name: " BASE " });
+  assert.deepEqual(problemOf(form), { kind: "twice", name: "BASE" }, "a keychain may ignore case");
   form = withVariable(form, form.nextRow - 1, { name: "", value: "" });
   assert.equal(problemOf(form), null);
   assert.deepEqual(savedOf(form, SAYS).now, SAYS);

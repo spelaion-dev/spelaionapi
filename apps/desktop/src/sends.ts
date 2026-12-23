@@ -7,7 +7,7 @@ export type SendAsk = Exclude<NextItem, { kind: "sent" }>;
 
 export type SendView =
   | { readonly kind: "nothing" }
-  /** The core has been asked, and has not given the send its number yet. */
+  /** The core gets it ready, and may be reading its secrets: it has not been sent. */
   | { readonly kind: "asked" }
   /** It cannot be sent as it is written: nothing was. */
   | { readonly kind: "refused"; readonly error: CommandError }
@@ -21,10 +21,13 @@ type Answer = AskedSendItem | { readonly error: CommandError };
 
 /** The core's commands, as a tab uses them. */
 export type SendCommands = {
-  readonly send: (draft: DraftItem, told: (state: SendStateItem) => void) => Promise<Answer>;
+  /** The number of a new send. The core prepares nothing for it yet. */
+  readonly start: () => Promise<number | { readonly error: CommandError }>;
+  readonly send: (send: number, draft: DraftItem, told: (state: SendStateItem) => void) => Promise<Answer>;
   readonly answerSecrets: (send: number, typed: TypedSecretItem[]) => Promise<Answer>;
   readonly confirm: (send: number) => Promise<Answer>;
-  readonly cancel: (send: number) => void;
+  /** Whether it had not been sent, and will not be. */
+  readonly cancel: (send: number) => Promise<boolean>;
   readonly forget: (send: number) => void;
 };
 
@@ -90,11 +93,19 @@ export class TabSends {
     this.turn = turn;
     this.set({ kind: "asked" });
     const told = (state: SendStateItem) => {
-      // Its first states can come before its number.
+      // Its first states can come before the answer that says that it was sent.
       turn.state = state;
       if (turn.isSent && turn === this.turn && this.number !== null) this.set({ kind: "sent", send: this.number, state });
     };
-    this.goOn(turn, await this.core.send(draft, told));
+    const number = await this.core.start();
+    if (typeof number !== "number") return this.goOn(turn, number);
+    if (turn !== this.turn) {
+      // Its tab closed, or the person stopped it, before it had a number.
+      this.core.forget(number);
+      return;
+    }
+    this.number = number;
+    this.goOn(turn, await this.core.send(number, draft, told));
   }
 
   /** What the person typed for the secrets that were asked for. */
@@ -114,9 +125,31 @@ export class TabSends {
     this.set(NOTHING);
   }
 
-  cancel(): void {
-    if (this.view.kind === "sent") this.core.cancel(this.view.send);
-    else this.dismiss();
+  async cancel(): Promise<void> {
+    switch (this.view.kind) {
+      case "sent":
+        await this.core.cancel(this.view.send);
+        return;
+      case "waiting":
+        return this.dismiss();
+      case "asked": {
+        const { turn, number } = this;
+        // It may have just been sent: then its states say how it ended.
+        if (number !== null && !(await this.core.cancel(number))) return;
+        if (turn !== this.turn) return;
+        this.turn = null;
+        this.number = null;
+        this.set(NOTHING);
+        return;
+      }
+      case "nothing":
+      case "refused":
+        return;
+      default: {
+        const unknown: never = this.view;
+        return unknown;
+      }
+    }
   }
 
   /** Lets go of the send and of its answer: one that waits is not sent, and one on its way is
@@ -145,12 +178,8 @@ export class TabSends {
       return;
     }
     const { send, next } = answer;
-    if (turn !== this.turn) {
-      // Its tab closed before it had a number.
-      this.core.forget(send);
-      return;
-    }
-    this.number = send;
+    // It was let go: the core has forgotten it by its number.
+    if (turn !== this.turn) return;
     if (next.kind === "sent") {
       turn.isSent = true;
       this.set({ kind: "sent", send, state: turn.state });
