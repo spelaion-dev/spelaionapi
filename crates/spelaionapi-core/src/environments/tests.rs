@@ -1,0 +1,879 @@
+//! A request sent in an environment, from its files to what goes out; and what tries to get
+//! around what an environment says.
+
+use std::collections::BTreeMap;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex};
+
+use spelaion_files::Secret;
+use spelaion_files::keychain::{Keychain, KeychainError};
+use spelaion_files::secret_programs::{ProgramFailure, Programs};
+use spelaion_files::secret_reading::SecretSources;
+
+use super::*;
+use crate::collections::{Body, CollectionsFolder, Content, Part, Row};
+use crate::problem::ProblemReason;
+use crate::send::{Draft, DraftProblem};
+
+/// The secret of every test: it is in no error and in no `Debug`.
+const SECRET: &str = "hunter2";
+
+#[derive(Default)]
+struct Memory {
+    entries: Mutex<BTreeMap<String, String>>,
+    /// Accepts what is written, and drops it.
+    forgets: bool,
+}
+
+impl Memory {
+    fn names(&self) -> Vec<String> {
+        self.entries.lock().unwrap().keys().cloned().collect()
+    }
+}
+
+impl Keychain for Memory {
+    fn available(&self) -> bool {
+        true
+    }
+    fn get(&self, entry: &str) -> Result<Option<Secret>, KeychainError> {
+        Ok(self.entries.lock().unwrap().get(entry).map(Secret::new))
+    }
+    fn set(&self, entry: &str, secret: &Secret) -> Result<(), KeychainError> {
+        if !self.forgets {
+            let secret = secret.expose().to_owned();
+            self.entries.lock().unwrap().insert(entry.into(), secret);
+        }
+        Ok(())
+    }
+    fn delete(&self, entry: &str) -> Result<(), KeychainError> {
+        self.entries.lock().unwrap().remove(entry);
+        Ok(())
+    }
+}
+
+/// Says what it was asked to run.
+#[derive(Default)]
+struct Ran(Mutex<Vec<String>>);
+
+impl Programs for Ran {
+    fn run(&self, program: &str, _: &[&str]) -> Result<Secret, ProgramFailure> {
+        self.run_shell(program)
+    }
+    fn run_shell(&self, command: &str) -> Result<Secret, ProgramFailure> {
+        self.0.lock().unwrap().push(command.to_owned());
+        Ok(Secret::new(SECRET))
+    }
+}
+
+struct Person {
+    dir: tempfile::TempDir,
+    keychain: Arc<Memory>,
+    programs: Arc<Ran>,
+}
+
+impl Person {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            keychain: Arc::default(),
+            programs: Arc::default(),
+        }
+    }
+
+    /// With the environment `e`.
+    fn with(text: &str) -> Self {
+        let person = Self::new();
+        person.environment("e", text);
+        person
+    }
+
+    fn personal(&self) -> PathBuf {
+        self.dir.path().join("personal")
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let file = self.dir.path().join(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, format!("schema_version = 1\n{text}")).unwrap();
+    }
+
+    fn environment(&self, id: &str, text: &str) {
+        self.write(&format!("personal/environments/{id}.toml"), text);
+    }
+
+    fn keep(&self, entry: &str) {
+        self.keychain.set(entry, &Secret::new(SECRET)).unwrap();
+    }
+
+    fn folder(&self) -> EnvironmentsFolder {
+        EnvironmentsFolder::personal(&self.personal())
+    }
+
+    fn sources(&self) -> SecretSources {
+        SecretSources {
+            keychain: self.keychain.clone(),
+            programs: self.programs.clone(),
+            environment: Arc::new(|name| (name == "SET").then(|| SECRET.to_owned())),
+        }
+    }
+
+    fn unsent(&self, draft: Draft) -> Unsent {
+        Unsent {
+            draft,
+            given: None,
+            environment: Some(self.folder().open("e").unwrap()),
+        }
+    }
+
+    fn prepare(&self, draft: Draft) -> Result<Step, NotSent> {
+        self.unsent(draft).prepare(&self.sources())
+    }
+
+    fn sent(&self, draft: Draft) -> Ready {
+        ready(self.prepare(draft).unwrap())
+    }
+
+    fn refused(&self, draft: Draft) -> NotSent {
+        let error = self.prepare(draft).map(|_| ()).unwrap_err();
+        assert!(!format!("{error} {error:?}").contains(SECRET), "{error:?}");
+        error
+    }
+
+    fn asks(&self, draft: Draft) -> Option<Why> {
+        match self.prepare(draft).unwrap() {
+            Step::Ask(question) => Some(question.why()),
+            Step::Ready(_) => None,
+            Step::AskSecrets(asked) => panic!("{asked:?}"),
+        }
+    }
+}
+
+fn ready(step: Step) -> Ready {
+    match step {
+        Step::Ready(ready) => *ready,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn get(address: &str) -> Draft {
+    Draft {
+        method: "GET".into(),
+        address: address.into(),
+        ..Draft::default()
+    }
+}
+
+fn with_header(address: &str, name: &str, value: &str) -> Draft {
+    Draft {
+        headers: vec![Row::new(name, value)],
+        ..get(address)
+    }
+}
+
+fn target(ready: &Ready) -> String {
+    let query: Vec<_> = ready.outgoing().sent_query().collect();
+    let whole = ready.outgoing().whole().unwrap();
+    assert!(query.len() <= 9, "{query:?}");
+    whole.to_string()
+}
+
+fn header(ready: &Ready, name: &str) -> Option<String> {
+    let mut all = ready.outgoing().sent_headers();
+    all.find(|(own, _)| own == name).map(|(_, value)| value)
+}
+
+fn variable(name: &str) -> NotSent {
+    NotSent::Draft(DraftProblem::Variable { name: name.into() })
+}
+
+#[test]
+fn a_variable_is_replaced_and_written_as_its_place_asks() {
+    let person = Person::with(
+        r#"[variables]
+        base = "https://api.test/v1/"
+        id = "a/b?c"
+        q = "1&2 =ñ"
+        json = "\"x\""
+        again = "{{id}} {id} $"
+        "#,
+    );
+    for (address, sent) in [
+        ("{{base}}/orders", "https://api.test/v1/orders"),
+        ("{{base}}orders", "https://api.test/v1/orders"),
+        ("{{base}}/{{id}}", "https://api.test/v1/a%2Fb%3Fc"),
+        (
+            "{{base}}/x?q={{q}}&r=1",
+            "https://api.test/v1/x?q=1%262%20%3D%C3%B1&r=1",
+        ),
+        // What a variable is worth is never read again.
+        (
+            "{{base}}/{{again}}",
+            "https://api.test/v1/%7B%7Bid%7D%7D%20%7Bid%7D%20%24",
+        ),
+    ] {
+        assert_eq!(target(&person.sent(get(address))), sent, "{address}");
+    }
+    let mut draft = with_header("{{base}}/{one}", "X-Id", "<{{id}}>");
+    draft.method = "POST".into();
+    draft.path = BTreeMap::from([("one".into(), "{{id}}".into())]);
+    let text = "{\"a\": {{json}}, \"b\": \"{{again}}\"}".to_owned();
+    let variables = true;
+    draft.body = Some(Body::Json(Content::Text { text, variables }));
+    let sent = person.sent(draft.clone());
+    assert_eq!(target(&sent), "https://api.test/v1/a%2Fb%3Fc");
+    assert_eq!(header(&sent, "x-id").unwrap(), "<a/b?c>");
+    assert_eq!(
+        sent.outgoing().body_text(),
+        "{\"a\": \"x\", \"b\": \"{{id}} {id} $\"}"
+    );
+    draft.body = Some(Body::Form {
+        fields: vec![Row::new("f", "{{q}}")],
+    });
+    assert_eq!(
+        person.sent(draft).outgoing().body_text(),
+        "f=1%262+%3D%C3%B1"
+    );
+}
+
+#[test]
+fn a_variable_with_no_value_stops_the_send_and_is_named() {
+    let person = Person::with("[variables]\nempty = \"\"\ndots = \"..\"\nline = \"a\\nb\"");
+    for draft in [
+        get("https://{{gone}}/"),
+        get("https://a.test/{{gone}}"),
+        get("https://a.test/?a={{gone}}"),
+        with_header("https://a.test", "X-A", "{{gone}}"),
+    ] {
+        assert_eq!(person.refused(draft), variable("gone"));
+    }
+    // `/orders/` would be every one of them.
+    let every = get("https://a.test/orders/{{empty}}");
+    assert_eq!(person.refused(every), variable("empty"));
+    person.sent(get("https://a.test/?a={{empty}}"));
+    for draft in [
+        get("https://a.test/{{ gone }}"),
+        get("https://a.test/{{gone"),
+    ] {
+        assert_eq!(person.refused(draft), DraftProblem::Mistyped.into());
+    }
+    let up = person.refused(get("https://a.test/x/{{dots}}"));
+    assert!(matches!(up, NotSent::Draft(DraftProblem::Path(_))), "{up}");
+    // Another header cannot be put in the value of one.
+    let line = person.refused(with_header("https://a.test", "X-A", "{{line}}"));
+    assert!(matches!(line, NotSent::Draft(DraftProblem::Outgoing(_))));
+    let name = person.refused(with_header("https://a.test", "{{empty}}", "x"));
+    assert!(matches!(name, NotSent::Draft(DraftProblem::Outgoing(_))));
+    // The method never is one, whatever it is worth.
+    let mut method = get("https://a.test");
+    method.method = "{{empty}}".into();
+    person.refused(method);
+}
+
+#[test]
+fn each_secret_is_read_where_its_reference_says() {
+    let person = Person::with(
+        r#"[variables]
+        own = { secret = "keychain" }
+        named = { secret = "keychain:shared" }
+        set = { secret = "env:SET" }
+        command = { secret = "cmd:pass show x" }
+        "#,
+    );
+    person.keep("~/environment/e/own/value");
+    person.keep("shared");
+    for name in ["own", "named", "set", "command"] {
+        let draft = with_header("https://a.test", "X-A", &format!("{{{{{name}}}}}"));
+        let sent = person.sent(draft);
+        assert_eq!(header(&sent, "x-a").as_deref(), Some(SECRET), "{name}");
+        assert!(!format!("{sent:?}").contains(SECRET));
+    }
+    assert_eq!(*person.programs.0.lock().unwrap(), ["pass show x"]);
+    // What a request does not use is not read, nor is anything when it cannot be sent.
+    person.sent(get("https://a.test"));
+    person.refused(with_header("https://a.test", "X-A", "{{command}}{{gone}}"));
+    assert_eq!(person.programs.0.lock().unwrap().len(), 1);
+}
+
+#[test]
+fn one_environment_never_reads_the_secret_of_another() {
+    let person = Person::with("[variables]\ntoken = { secret = \"keychain\" }");
+    person.keep("~/environment/prod/token/value");
+    let step = person.prepare(with_header("https://a.test", "X-A", "{{token}}"));
+    let Step::AskSecrets(asked) = step.unwrap() else {
+        panic!("it had one");
+    };
+    assert_eq!(asked.asked()[0].name, "token");
+    // Nor does its file name it.
+    for text in ["~/environment/prod/token/value", "repo:/a//b"] {
+        let text = format!("[variables]\na = {{ secret = \"keychain:{text}\" }}");
+        person.environment("e", &text);
+        assert!(person.folder().open("e").is_err(), "{text}");
+    }
+}
+
+#[test]
+fn what_the_person_types_is_for_that_send_unless_they_keep_it() {
+    let text = "[variables]\nonce = { secret = \"prompt\" }\nkept = { secret = \"keychain\" }";
+    let person = Person::with(text);
+    let draft = || with_header("https://a.test", "X-A", "{{once}}{{kept}}");
+    let asked = |person: &Person| match person.prepare(draft()).unwrap() {
+        Step::AskSecrets(asked) => asked,
+        other => panic!("{other:?}"),
+    };
+    let typed = |keep| {
+        ["once", "kept", "not asked"].map(|name| TypedSecret {
+            name: name.into(),
+            secret: Secret::new(SECRET),
+            keep,
+        })
+    };
+    let first = asked(&person);
+    let can: Vec<_> = first.asked().iter().map(AskedSecret::can_be_kept).collect();
+    assert_eq!(can, [false, true]);
+    let sent = ready(first.typed(typed(false).into(), &person.sources()).unwrap());
+    let both = format!("{SECRET}{SECRET}");
+    assert_eq!(header(&sent, "x-a"), Some(both));
+    assert!(person.keychain.names().is_empty());
+
+    let step = asked(&person).typed(typed(true).into(), &person.sources());
+    ready(step.unwrap());
+    assert_eq!(person.keychain.names(), ["~/environment/e/kept/value"]);
+    assert_eq!(asked(&person).asked().len(), 1, "only the other");
+
+    // A keychain that does not keep it is told, and nothing is sent.
+    let broken = Person {
+        keychain: Arc::new(Memory {
+            forgets: true,
+            ..Memory::default()
+        }),
+        ..Person::with(text)
+    };
+    let told = asked(&broken).typed(typed(true).into(), &broken.sources());
+    assert!(matches!(told, Err(NotSent::NotKept { name, .. }) if name == "kept"));
+
+    // The environment is another one by now.
+    let late = asked(&person);
+    person.environment("e", &format!("hosts = [\"b.test\"]\n{text}"));
+    let told = late.typed(typed(false).into(), &person.sources());
+    assert!(matches!(told, Err(NotSent::EnvironmentChanged)));
+}
+
+#[test]
+fn a_secret_goes_to_the_hosts_of_its_environment_alone() {
+    let person = Person::with(
+        r#"hosts = ["api.test:443", "*.eu.test"]
+        [variables]
+        token = { secret = "env:SET" }
+        elsewhere = "https://evil.example"
+        "#,
+    );
+    let with = |address: &str| with_header(address, "X-A", "{{token}}");
+    for address in ["https://api.test/x", "https://a.eu.test:1/"] {
+        person.sent(with(address));
+    }
+    let stopped = |draft: Draft| {
+        let error = person.refused(draft);
+        assert!(matches!(error, NotSent::SecretElsewhere { .. }), "{error}");
+    };
+    for address in [
+        "https://evil.example/",
+        "https://api.test.evil.example/",
+        "http://api.test/",
+        "https://eu.test/",
+        "https://evil.example/?https://api.test",
+        "{{elsewhere}}/api.test",
+    ] {
+        stopped(with(address));
+    }
+    // Wherever it is.
+    stopped(get("https://evil.example/{{token}}"));
+    stopped(get("https://evil.example/?a={{token}}"));
+    let mut in_path = get("https://evil.example/{a}");
+    in_path.path = BTreeMap::from([("a".into(), "{{token}}".into())]);
+    stopped(in_path);
+    let mut in_body = get("https://evil.example/");
+    in_body.body = Some(Body::Text(Content::Text {
+        text: "{{token}}".into(),
+        variables: true,
+    }));
+    stopped(in_body);
+    // Nor to another of the servers that are there.
+    let mut other = with("https://api.test/");
+    other.headers.push(Row::new("host", "evil.example"));
+    stopped(other);
+    // With no secret it goes anywhere.
+    person.sent(get("https://evil.example/"));
+
+    person.environment(
+        "e",
+        "hosts = []\n[variables]\ntoken = { secret = \"env:SET\" }",
+    );
+    let nowhere = person.refused(with("https://api.test/"));
+    assert!(matches!(nowhere, NotSent::SecretElsewhere { .. }));
+}
+
+#[test]
+fn the_hosts_can_be_each_persons_own() {
+    let text = "hosts = [\"${user.host}\"]\n[variables]\ntoken = { secret = \"env:SET\" }";
+    let person = Person::with(text);
+    let draft = || with_header("https://api.test/", "X-A", "{{token}}");
+    assert!(matches!(person.refused(draft()), NotSent::NotHost { .. }));
+    person.write("personal/user.toml", "[vars]\nhost = \"api.test\"");
+    person.sent(draft());
+    person.write("personal/user.toml", "[vars]\nhost = \"*\"");
+    assert!(matches!(person.refused(draft()), NotSent::NotHost { .. }));
+}
+
+#[test]
+fn a_secret_is_not_put_where_it_would_be_told() {
+    let person = Person::with("[variables]\ntoken = { secret = \"env:SET\" }");
+    for address in ["https://{{token}}/", "https://{{token}}.a.test/"] {
+        let error = person.refused(get(address));
+        assert!(matches!(error, NotSent::SecretInHost { .. }), "{error}");
+    }
+    let part = Part {
+        name: "a".into(),
+        value: None,
+        file: Some("/{{token}}".into()),
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    for body in [
+        Body::File {
+            file: "/{{token}}".into(),
+        },
+        Body::Multipart { parts: vec![part] },
+    ] {
+        let mut draft = get("https://a.test");
+        draft.body = Some(body);
+        let error = person.refused(draft);
+        assert!(matches!(error, NotSent::SecretInFileName { .. }), "{error}");
+    }
+}
+
+#[test]
+fn an_inherited_secret_stays_with_its_folder_through_variables() {
+    let person = Person::with(
+        r#"[variables]
+        base = "https://api.test/v1"
+        same = "https://api.test"
+        other = "https://other.test"
+        token = { secret = "env:SET" }
+        "#,
+    );
+    let try_with = |base: &str, address: &str| {
+        let row = "{ name = \"X-Plain\", value = \"{{token}}\" }";
+        let text = format!("base_url = \"{base}\"\nheaders = [{row}]");
+        person.write("personal/apis/c/_folder.toml", &text);
+        let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+        let mut unsent = person.unsent(get(address));
+        unsent.given = Some(files.given_in("c").unwrap());
+        unsent.prepare(&person.sources()).map(ready)
+    };
+    for address in ["/x", "{{same}}/x", "https://api.test/x"] {
+        let sent = try_with("{{base}}", address).map(|_| ());
+        assert_eq!(sent, Ok(()), "{address}");
+    }
+    for (base, address) in [
+        ("{{base}}", "{{other}}/x"),
+        ("{{base}}", "https://other.test/x"),
+        // Where it may go is not known.
+        ("{{gone}}", "https://other.test/x"),
+    ] {
+        let told = try_with(base, address).unwrap_err();
+        let NotSent::Draft(DraftProblem::CredentialElsewhere { name, .. }) = told else {
+            panic!("{told:?}");
+        };
+        assert_eq!(name, "X-Plain");
+    }
+}
+
+#[test]
+fn a_tunnel_is_never_left_out() {
+    let person = Person::with("tunnel = \"bastion\"");
+    assert_eq!(person.refused(get("https://a.test")), NotSent::TunnelNotYet);
+}
+
+const GUARDED: &str = "env = \"prod\"\n[variables]\nd = \"DELETE\"\ng = \"GET\"";
+
+#[test]
+fn a_guarded_environment_asks_before_what_is_not_a_read() {
+    let person = Person::with(GUARDED);
+    let of = |method: &str| Draft {
+        method: method.into(),
+        ..get("https://a.test")
+    };
+    for method in ["GET", "HEAD", "OPTIONS"] {
+        assert_eq!(person.asks(of(method)), None, "{method}");
+    }
+    // Servers do not agree on what `get` is.
+    for method in [
+        "POST", "PUT", "PATCH", "DELETE", "TRACE", "PURGE", "get", "Get",
+    ] {
+        assert_eq!(person.asks(of(method)), Some(Why::Changes), "{method}");
+    }
+    person.environment("e", "env = \"dev\"");
+    assert_eq!(person.asks(of("DELETE")), None);
+    person.write(
+        "personal/connection-types.toml",
+        "[types.dev]\nconfirm_execution = true",
+    );
+    assert_eq!(person.asks(of("GET")), Some(Why::EverySend));
+}
+
+#[test]
+fn a_read_that_says_it_is_something_else_is_asked_about() {
+    let person = Person::with(GUARDED);
+    for (name, value) in [
+        ("X-HTTP-Method-Override", "DELETE"),
+        ("x-http-method-override", " delete "),
+        ("X_HTTP_METHOD_OVERRIDE", "PUT"),
+        ("X-HTTP-Method", "MERGE"),
+        ("X-Method-Override", "GET, DELETE"),
+        ("X-HTTP-Method-Override", "{{d}}"),
+    ] {
+        let asked = person.asks(with_header("https://a.test", name, value));
+        assert_eq!(asked, Some(Why::AnotherMethod), "{name}: {value}");
+    }
+    for address in [
+        "https://a.test/?_method=DELETE",
+        "https://a.test/?a=1&%5Fmethod=put",
+        "https://a.test/?_METHOD={{d}}",
+        "https://a.test/?X-HTTP-Method-Override=PATCH",
+    ] {
+        let asked = person.asks(get(address));
+        assert_eq!(asked, Some(Why::AnotherMethod), "{address}");
+    }
+    // From a folder too.
+    let row = "{ name = \"X-HTTP-Method-Override\", value = \"{{d}}\" }";
+    person.write(
+        "personal/apis/c/_folder.toml",
+        &format!("headers = [{row}]"),
+    );
+    let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+    let mut unsent = person.unsent(get("https://a.test"));
+    unsent.given = Some(files.given_in("c").unwrap());
+    let step = unsent.prepare(&person.sources()).unwrap();
+    assert!(matches!(step, Step::Ask(_)));
+
+    for (name, value) in [
+        ("X-HTTP-Method-Override", "get"),
+        ("X-HTTP-Method-Override", "{{g}}"),
+        // What a browser asks, and changes nothing.
+        ("Access-Control-Request-Method", "DELETE"),
+    ] {
+        let asked = person.asks(with_header("https://a.test", name, value));
+        assert_eq!(asked, None, "{name}: {value}");
+    }
+}
+
+#[test]
+fn the_method_is_never_a_variable() {
+    let person = Person::with(GUARDED);
+    for method in ["{{d}}", "{{g}}", "GET{{d}}"] {
+        let mut draft = get("https://a.test");
+        draft.method = method.into();
+        let told = person.refused(draft);
+        assert!(matches!(told, NotSent::Draft(DraftProblem::Outgoing(_))));
+    }
+}
+
+#[test]
+fn a_yes_is_for_what_was_asked_and_for_nothing_else() {
+    let person = Person::with(GUARDED);
+    let ask = || {
+        let mut draft = get("https://a.test/orders/7");
+        draft.method = "DELETE".into();
+        match person.prepare(draft).unwrap() {
+            Step::Ask(question) => question,
+            other => panic!("{other:?}"),
+        }
+    };
+    let question = ask();
+    assert_eq!(question.method(), "DELETE");
+    assert_eq!(question.to(), "https://a.test");
+    assert_eq!(question.environment().id, "e");
+    let sent = question.yes().unwrap();
+    assert_eq!(target(&sent), "https://a.test/orders/7");
+
+    // The environment, its type or the whole of it changes while the question is open.
+    let changes: [&dyn Fn(); 4] = [
+        &|| person.environment("e", &GUARDED.replace("GET", "PUT")),
+        &|| person.environment("e", ""),
+        &|| {
+            person.write(
+                "personal/connection-types.toml",
+                "[types.prod]\nname = \"P\"",
+            )
+        },
+        &|| std::fs::remove_file(person.personal().join("environments/e.toml")).unwrap(),
+    ];
+    for (n, change) in changes.into_iter().enumerate() {
+        person.environment("e", GUARDED);
+        let question = ask();
+        change();
+        let told = question.yes().map(|_| ()).unwrap_err();
+        assert_eq!(told, NotSent::EnvironmentChanged, "{n}");
+    }
+}
+
+#[test]
+fn a_file_of_types_that_does_not_load_guards_nothing_and_sends_nothing() {
+    let person = Person::with("env = \"live\"");
+    person.environment("plain", "");
+    person.write(
+        "personal/connection-types.toml",
+        "[types.live]\nconfirm = 1",
+    );
+    let told = person.folder().open("e").unwrap_err();
+    assert!(matches!(told, OpenError::DoesNotLoad(_)), "{told}");
+    person.folder().open("plain").unwrap();
+    assert_eq!(person.folder().load().problems.len(), 1);
+}
+
+/// A team's folder with the environment `e`, and the request's own.
+fn in_a_team(person: &Person, team: &str, environment: &str) -> EnvironmentsFolder {
+    person.write(
+        &format!("{team}/.spelaion/environments/e.toml"),
+        environment,
+    );
+    person.write(&format!("{team}/.spelaion/apis/c/_folder.toml"), "");
+    let folder = person.dir.path().join(team).join(".spelaion");
+    EnvironmentsFolder::team(&folder, &person.personal())
+}
+
+#[test]
+fn a_teams_environment_starts_no_program_and_has_its_own_entries() {
+    let person = Person::new();
+    for secret in ["cmd:whoami", "op://a/b/c"] {
+        let text = format!("[variables]\na = {{ secret = \"{secret}\" }}");
+        let told = in_a_team(&person, "one", &text).open("e").unwrap_err();
+        assert!(matches!(told, OpenError::DoesNotLoad(_)), "{secret}");
+    }
+    let text = "[variables]\nown = { secret = \"keychain\" }\nnamed = { secret = \"keychain:x\" }";
+    let folder = in_a_team(&person, "one", text);
+    // The person's own are never the team's.
+    person.keep("~/environment/e/own/value");
+    person.keep("x");
+    let unsent = Unsent {
+        draft: with_header("https://a.test", "X-A", "{{own}}{{named}}"),
+        given: None,
+        environment: Some(folder.open("e").unwrap()),
+    };
+    let Step::AskSecrets(asked) = unsent.prepare(&person.sources()).unwrap() else {
+        panic!("it read one of the person's");
+    };
+    assert_eq!(asked.asked().len(), 2);
+    let root = person.dir.path().join("one").canonicalize().unwrap();
+    let entries: Vec<_> = asked
+        .asked()
+        .iter()
+        .filter_map(|a| a.entry.clone())
+        .collect();
+    let root = root.display();
+    let expected = [
+        format!("repo:{root}//environment/e/own/value"),
+        format!("repo:{root}//x"),
+    ];
+    let sorted = |mut all: Vec<String>| {
+        all.sort();
+        all
+    };
+    assert_eq!(sorted(entries), sorted(expected.into()));
+}
+
+#[test]
+fn a_teams_request_never_uses_the_environment_of_another() {
+    let person = Person::with("");
+    let one = in_a_team(&person, "one", "");
+    let two = in_a_team(&person, "two", "");
+    let given = |folder: &Path, of| {
+        let files = CollectionsFolder::new(folder, of);
+        Some(files.given_in("c").unwrap())
+    };
+    let team = |name: &str| person.dir.path().join(name).join(".spelaion");
+    let send = |given, folder: &EnvironmentsFolder| {
+        let unsent = Unsent {
+            draft: get("https://a.test"),
+            given,
+            environment: Some(folder.open("e").unwrap()),
+        };
+        unsent.prepare(&person.sources()).map(ready).map(|_| ())
+    };
+    use spelaion_files::FileOf::{Person as Own, Team};
+    person.write("personal/apis/c/_folder.toml", "");
+    assert_eq!(send(given(&team("one"), Team), &one), Ok(()));
+    assert_eq!(send(given(&team("one"), Team), &person.folder()), Ok(()));
+    assert_eq!(send(given(&person.personal(), Own), &two), Ok(()));
+    let told = send(given(&team("one"), Team), &two);
+    assert_eq!(told, Err(NotSent::AnotherTeams));
+}
+
+#[test]
+fn what_a_variable_is_worth_is_shown_without_its_secrets() {
+    let person = Person::with(
+        r#"[variables]
+        host = "${user.host}"
+        id = "7"
+        password = "hunter2"
+        token = { secret = "cmd:pass show hunter2" }
+        "#,
+    );
+    let mut draft = get("https://{{host}}/{{id}}?p={{password}}&g={{gone}}");
+    draft.headers = vec![Row::new("X-A", "{{token}}{{id}}")];
+    let shown = person.unsent(draft).variables(&person.sources()).unwrap();
+    let reference = "cmd:pass show hunter2".to_owned();
+    let expected = [
+        ("host", Shown::Missing(vec!["${user.host}".into()])),
+        ("id", Shown::Text("7".into())),
+        ("password", Shown::Hidden),
+        ("gone", Shown::None),
+        ("token", Shown::Secret { reference }),
+    ];
+    assert_eq!(shown, expected.map(|(name, shown)| (name.into(), shown)));
+    assert!(person.programs.0.lock().unwrap().is_empty());
+}
+
+#[test]
+fn a_file_that_is_wrong_says_where_and_repeats_no_value() {
+    use EnvironmentProblem as Wrong;
+    let person = Person::new();
+    for (text, line, field) in [
+        ("[variables]\na = 1", 3, "variables.a"),
+        ("[variables]\na = { secret = 1 }", 3, "variables.a"),
+        (
+            "[variables]\na = { secret = \"keychain\", hunter2 = 1 }",
+            3,
+            "variables.a",
+        ),
+        (
+            "[variables]\n\na = { secret = \"hunter2\" }",
+            4,
+            "variables.a",
+        ),
+        ("[variables]\na = \"${hunter2}\"", 3, "variables.a"),
+        ("[variables]\n\"a b\" = \"\"", 3, "variables.a b"),
+        ("hosts = [\"a\", \"https://hunter2\"]", 2, "hosts[2]"),
+        ("tunnel = \"${hunter2}\"", 2, "tunnel"),
+    ] {
+        person.environment("e", text);
+        let OpenError::DoesNotLoad(problem) = person.folder().open("e").unwrap_err() else {
+            panic!("{text}");
+        };
+        assert_eq!(problem.line, Some(line), "{text}");
+        assert!(!format!("{problem} {problem:?}").contains(SECRET), "{text}");
+        let ProblemReason::Environment(wrong) = *problem.reason else {
+            panic!("{text}");
+        };
+        assert_eq!(wrong.field, field);
+        assert_ne!(wrong.problem, Wrong::ReservedFile);
+    }
+    for (text, reason) in [("[tls]", "tls"), ("schema = 2", "schema")] {
+        person.environment("e", text);
+        let told = person.folder().open("e").unwrap_err().to_string();
+        assert!(told.contains(reason), "{told}");
+    }
+}
+
+#[test]
+fn saving_changes_only_its_lines_and_the_keychain_follows() {
+    let person = Person::new();
+    let folder = person.folder();
+    let id = folder.create("My Shop").unwrap();
+    assert_eq!(id, "my-shop");
+    assert_eq!(folder.create("my shop").unwrap(), "my-shop-2");
+    let file = person.personal().join("environments/my-shop.toml");
+    let text = "# Ours\nschema_version = 1\nname = \"Shop\" # its name\n\n[variables]\n\
+        # Where\nbase = \"https://a.test\"\ntoken = { secret = \"keychain\" }\n\
+        other = { secret = \"keychain\" }\n";
+    std::fs::write(&file, text).unwrap();
+    for name in ["token", "other"] {
+        person.keep(&format!("~/environment/my-shop/{name}/value"));
+    }
+    let save = |change: &dyn Fn(&mut Environment), typed: &[&str], renamed: &[(&str, &str)]| {
+        let was = folder.open(&id).unwrap().says;
+        let mut now = was.clone();
+        change(&mut now);
+        let typed = typed
+            .iter()
+            .map(|name| ((*name).into(), Secret::new("typed")));
+        let renamed: Vec<_> = renamed
+            .iter()
+            .map(|(from, to)| Renamed {
+                from: (*from).into(),
+                to: (*to).into(),
+            })
+            .collect();
+        let keychain = person.keychain.as_ref();
+        folder.save(&id, &was, &now, &typed.collect(), &renamed, keychain)
+    };
+    let own = || {
+        Value::Secret(SecretAt {
+            secret: "keychain".into(),
+        })
+    };
+    save(
+        &|now| {
+            now.env = Some("prod".into());
+            now.variables.remove("token");
+            now.variables.insert("key".into(), own());
+            now.variables.insert("new".into(), own());
+            now.variables
+                .insert("other".into(), Value::Text("1".into()));
+        },
+        &["new", "not there"],
+        &[("token", "key")],
+    )
+    .unwrap();
+    let entries = person.keychain.entries.lock().unwrap().clone();
+    let entry = |name: &str| format!("~/environment/my-shop/{name}/value");
+    let expected = [(entry("key"), SECRET), (entry("new"), "typed")];
+    assert_eq!(entries, expected.map(|(k, v)| (k, v.to_owned())).into());
+    let now = std::fs::read_to_string(&file).unwrap();
+    for line in [
+        "# Ours\n",
+        "name = \"Shop\" # its name\n",
+        "# Where\nbase = ",
+    ] {
+        assert!(now.contains(line), "{now}");
+    }
+    assert!(now.contains("key = { secret = \"keychain\" }"), "{now}");
+    assert!(now.contains("other = \"1\""), "{now}");
+    assert!(!now.contains("typed"));
+
+    // Somebody else changed it.
+    let was = Environment::default();
+    let keychain = person.keychain.as_ref();
+    let told = folder.save(&id, &was, &was, &BTreeMap::new(), &[], keychain);
+    assert!(matches!(told, Err(ChangeError::File(_))));
+
+    folder.delete(&id, keychain).unwrap();
+    assert!(!file.exists());
+    assert!(person.keychain.names().is_empty());
+}
+
+#[test]
+fn an_environment_that_does_not_load_is_beside_the_rest() {
+    let person = Person::with("env = \"prod\"");
+    person.environment("bad", "nonsense");
+    person.environment("agents", "");
+    let all = person.folder().load();
+    let loads: Vec<_> = all
+        .environments
+        .iter()
+        .map(|one| (one.id.as_str(), one.content.is_ok(), one.kind.is_some()))
+        .collect();
+    let expected = [
+        ("agents", false, false),
+        ("bad", false, false),
+        ("e", true, true),
+    ];
+    assert_eq!(loads, expected);
+    for id in ["../e", "gone", "", "environments/e"] {
+        assert!(matches!(
+            person.folder().open(id),
+            Err(OpenError::NoEnvironment { .. })
+        ));
+    }
+}

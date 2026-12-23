@@ -1,4 +1,4 @@
-//! Saving a request or a `_folder.toml`: what changed is merged into the file as it is, so its
+//! Saving a request, a `_folder.toml` or an environment: what changed is merged into the file as it is, so its
 //! comments, its order and every other line stay; read back before it is written; and replaced
 //! atomically. A file that does not load, a newer version's too, is never rewritten.
 
@@ -15,7 +15,7 @@ use super::reading::with_lf;
 use super::rows::{lay_out, merge_rows};
 use crate::problem::FileProblem;
 
-/// Why a request or a folder was not saved. The file, if there was one, is as it was.
+/// Why a request, a folder or an environment was not saved. The file, if there was one, is as it was.
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
     /// It has a value it cannot have.
@@ -63,7 +63,7 @@ pub enum SaveError {
 static SAVING: Mutex<()> = Mutex::new(());
 
 /// The tables a file writes under a header of their own (`[auth]`).
-const TABLES: [&str; 4] = ["path", "auth", "body", "options"];
+const TABLES: [&str; 5] = ["path", "auth", "body", "options", "variables"];
 
 /// Where rows are.
 const ROWS: [&[&str]; 4] = [
@@ -74,7 +74,7 @@ const ROWS: [&[&str]; 4] = [
 ];
 
 /// Makes `file` say `now`, if it still says `was` (`None`: there is no file).
-pub(super) fn save<T: Serialize + PartialEq>(
+pub(crate) fn save<T: Serialize + PartialEq>(
     file: &Path,
     was: Option<&T>,
     now: &T,
@@ -210,7 +210,7 @@ fn find_mut<'a>(document: &'a mut DocumentMut, path: &[&str]) -> Option<&'a mut 
 /// What the file writes though it is what its absence means (`headers = []`,
 /// `variables = true`) stays: nobody changed it.
 fn keep_what_need_not_be_written(old: &DocumentMut, fresh: &mut DocumentMut) {
-    for key in ["query", "headers", "path", "options"] {
+    for key in ["query", "headers", "path", "options", "variables"] {
         let empty = |item: &Item| {
             item.as_array().is_some_and(Array::is_empty)
                 || item.as_table_like().is_some_and(TableLike::is_empty)

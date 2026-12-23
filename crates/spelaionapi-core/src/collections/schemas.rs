@@ -8,7 +8,7 @@ use super::model::{FolderDefaults, Request};
 /// Where the schemas are published.
 const PUBLISHED: &str = "https://spelaion.dev/schema/api/";
 
-fn schema<T: JsonSchema>(file: &str) -> Schema {
+pub(crate) fn schema<T: JsonSchema>(file: &str) -> Schema {
     let mut schema = SchemaGenerator::default().into_root_schema_for::<T>();
     schema.insert("$id".to_owned(), format!("{PUBLISHED}{file}").into());
     schema
@@ -37,6 +37,10 @@ mod tests {
         for (file, schema) in [
             ("request.schema.json", request_schema()),
             ("folder.schema.json", folder_schema()),
+            (
+                "environment.schema.json",
+                crate::environments::environment_schema(),
+            ),
         ] {
             let expected = serde_json::to_string_pretty(&schema).unwrap() + "\n";
             let path = folder.join(file);

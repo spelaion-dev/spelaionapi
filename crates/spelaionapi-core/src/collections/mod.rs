@@ -28,7 +28,8 @@ mod template;
 mod tree;
 
 pub use editing::{TreeItem, body_file_from};
-pub(crate) use guard::{Beside, is_same_server, open_body_file};
+pub(crate) use editing::{as_file_name, given, written_name};
+pub(crate) use guard::{Beside, is_link, is_same_server, open_body_file};
 pub use guard::{BodyFileProblem, body_file_stays_inside};
 pub(crate) use inherit::Together;
 pub use inherit::{
@@ -39,12 +40,17 @@ pub use model::{
     Request, Row,
 };
 pub use path::PathProblem;
-pub(crate) use path::{encoded_in_path, fill_path};
+pub(crate) use path::{NotReplaced, encoded_in_path, fill_path, replace_in_address};
 pub use reading::{InvalidRequest, RequestProblem};
+pub(crate) use reading::{is_reserved, with_lf};
 pub use saving::SaveError;
+pub(crate) use saving::save;
+pub(crate) use schemas::schema;
 pub use schemas::{folder_schema, request_schema};
 pub use tab::Edited;
 pub(crate) use template::{
-    Unreplaced, around_variables, has_mistyped, is_variable_name, unreplaced, variables_in,
+    Unreplaced, around_variables, has_mistyped, is_variable_name, replaced, variable_names,
+    variables_in,
 };
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};
+pub(crate) use tree::{is_read, works_everywhere};

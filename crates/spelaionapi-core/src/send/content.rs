@@ -8,9 +8,7 @@ use url::form_urlencoded;
 use super::draft::DraftProblem;
 use super::outgoing::OutgoingProblem;
 use super::payload::{OpenedFile, Payload};
-use crate::collections::{
-    Beside, Body, Content, Part, Row, Unreplaced, open_body_file, unreplaced,
-};
+use crate::collections::{Beside, Body, Content, Part, Row, Unreplaced, open_body_file, replaced};
 
 /// What is sent, and what it says it is.
 #[derive(Default)]
@@ -20,50 +18,121 @@ pub(super) struct Written {
     pub content_type: Option<String>,
 }
 
-/// The values of `body` where a variable is replaced, which none may be left in. A name of a
-/// file is one of them; what the file says is not.
-pub(super) fn values_of(body: &Body) -> Vec<&String> {
+/// The values of `body` where a variable is replaced, and the names of files among them, which
+/// are said apart. What a file has is not one of them.
+#[derive(Default)]
+pub(super) struct BodyValues<'a> {
+    pub texts: Vec<&'a String>,
+    pub files: Vec<&'a String>,
+}
+
+pub(super) fn values_of(body: &Body) -> BodyValues<'_> {
+    let mut found = BodyValues::default();
     match body {
         Body::Json(content) | Body::Xml(content) | Body::Text(content) => match content {
-            Content::Text { text, variables } => variables.then_some(text).into_iter().collect(),
-            Content::File { file } => vec![file],
+            Content::Text { text, variables } => found.texts.extend(variables.then_some(text)),
+            Content::File { file } => found.files.push(file),
         },
-        Body::Form { fields } => sent(fields)
-            .flat_map(|row| [Some(&row.name), row.value.as_ref()])
-            .flatten()
-            .collect(),
-        Body::Multipart { parts } => sent_parts(parts)
-            .flat_map(|part| {
-                let Part {
-                    name,
-                    value,
-                    file,
-                    content_type,
-                    enabled: _,
-                    description: _,
-                } = part;
-                [
-                    Some(name),
-                    value.as_ref(),
-                    file.as_ref(),
-                    content_type.as_ref(),
-                ]
-            })
-            .flatten()
-            .collect(),
-        Body::File { file } => vec![file],
+        Body::Form { fields } => {
+            let values = sent(fields).filter_map(|row| row.value.as_ref());
+            found.texts.extend(values);
+        }
+        Body::Multipart { parts } => {
+            for part in sent_parts(parts) {
+                found.texts.extend(&part.value);
+                found.texts.extend(&part.content_type);
+                found.files.extend(&part.file);
+            }
+        }
+        Body::File { file } => found.files.push(file),
+    }
+    found
+}
+
+/// The names of the fields and the parts that are sent.
+fn names_of(body: &Body) -> Vec<&String> {
+    match body {
+        Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. } => Vec::new(),
+        Body::Form { fields } => sent(fields).map(|row| &row.name).collect(),
+        Body::Multipart { parts } => sent_parts(parts).map(|part| &part.name).collect(),
     }
 }
 
-/// The first variable that is left in `texts`.
+/// `body` with its variables replaced. A name has none, as in a file (ADR-002).
+pub(super) fn with_values(
+    body: &Body,
+    worth: impl Fn(&str) -> Option<String>,
+) -> Result<Body, DraftProblem> {
+    let is_with_one = |name: &&String| name.contains("{{");
+    if let Some(name) = names_of(body).into_iter().find(is_with_one) {
+        return Err(DraftProblem::VariableInName { name: name.clone() });
+    }
+    let value = |text: &String| replaced(text, &worth);
+    let maybe = |text: &Option<String>| text.as_ref().map(value).transpose();
+    let content = |content: &Content| {
+        Ok::<_, Unreplaced>(match content {
+            Content::Text { text, variables } => Content::Text {
+                text: if *variables {
+                    value(text)?
+                } else {
+                    text.clone()
+                },
+                variables: false,
+            },
+            Content::File { file } => Content::File { file: value(file)? },
+        })
+    };
+    Ok(match body {
+        Body::Json(written) => Body::Json(content(written)?),
+        Body::Xml(written) => Body::Xml(content(written)?),
+        Body::Text(written) => Body::Text(content(written)?),
+        Body::Form { fields } => {
+            let one = |row: &Row| {
+                Ok(Row {
+                    value: maybe(&row.value)?,
+                    ..row.clone()
+                })
+            };
+            let fields: Result<_, Unreplaced> = sent(fields).map(one).collect();
+            Body::Form { fields: fields? }
+        }
+        Body::Multipart { parts } => {
+            let one = |part: &Part| {
+                Ok(Part {
+                    value: maybe(&part.value)?,
+                    file: maybe(&part.file)?,
+                    content_type: maybe(&part.content_type)?,
+                    ..part.clone()
+                })
+            };
+            let parts: Result<_, Unreplaced> = sent_parts(parts).map(one).collect();
+            Body::Multipart { parts: parts? }
+        }
+        Body::File { file } => Body::File { file: value(file)? },
+    })
+}
+
+impl From<Unreplaced> for DraftProblem {
+    fn from(left: Unreplaced) -> Self {
+        match left {
+            Unreplaced::Variable(name) => Self::Variable { name },
+            Unreplaced::Mistyped => Self::Mistyped,
+        }
+    }
+}
+
+/// The first `{{` of `texts` that `worth` does not replace.
 pub(super) fn check_variables<'a>(
     texts: impl IntoIterator<Item = &'a String>,
+    worth: impl Fn(&str) -> Option<String>,
 ) -> Result<(), DraftProblem> {
-    match texts.into_iter().find_map(|text| unreplaced(text)) {
-        None => Ok(()),
-        Some(Unreplaced::Variable(name)) => Err(DraftProblem::Variable { name }),
-        Some(Unreplaced::Mistyped) => Err(DraftProblem::Mistyped),
+    for text in texts {
+        // A name that is worth nothing is told, whatever comes after it.
+        if text.contains("{{") {
+            replaced(text, &worth)?;
+        }
     }
+    Ok(())
 }
 
 /// Without the ones that are turned off, or have nothing written.
@@ -290,7 +359,12 @@ mod tests {
             written.content_type.as_deref(),
             Some("application/x-www-form-urlencoded")
         );
-        assert!(!values_of(&body).iter().any(|value| value.contains("{{")));
+        assert!(
+            !values_of(&body)
+                .texts
+                .iter()
+                .any(|value| value.contains("{{"))
+        );
         let nothing = write(&Body::Form { fields: vec![] }, None, None).unwrap();
         assert_eq!((nothing.payload.len(), nothing.content_type), (0, None));
     }

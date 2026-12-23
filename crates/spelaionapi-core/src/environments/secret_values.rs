@@ -1,0 +1,339 @@
+//! What the variables of a send are worth, their secrets read from where the environment says
+//! they are (ADR-002). A secret is a `Secret` until it is written in what is sent, and no error
+//! here holds one.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::Path;
+
+use spelaion_files::keychain::{self, Keychain, KeychainError};
+use spelaion_files::keychain_names::FolderRoot;
+use spelaion_files::reference::{
+    ReferenceIn, ReferenceProblem, SecretReference, SecretSource, TeamPrograms, secret_source,
+    shown_reference,
+};
+use spelaion_files::secret_reading::{ReadSecret, SecretError, SecretSources, read_secret};
+use spelaion_files::user::load_user_variables;
+use spelaion_files::vars::{self, Variable, VariableError};
+use spelaion_files::{FileOf, Secret};
+
+use super::folder::OpenEnvironment;
+use super::model::{SecretAt, Value};
+use crate::collections::variable_names;
+use crate::problem::FileProblem;
+use crate::secrets::{is_secret_name, may_be_secret};
+use crate::send::Uses;
+
+/// What each variable of a send is worth. It may hold secrets: it has no `Debug`.
+#[derive(Default)]
+pub(crate) struct Values {
+    by_name: BTreeMap<String, Worth>,
+}
+
+enum Worth {
+    Text(String),
+    Secret(Secret),
+}
+
+impl Values {
+    pub fn get(&self, name: &str) -> Option<String> {
+        Some(match self.by_name.get(name)? {
+            Worth::Text(text) => text.clone(),
+            Worth::Secret(secret) => secret.expose().to_owned(),
+        })
+    }
+
+    pub fn secret(&self, name: &str) -> Option<&Secret> {
+        match self.by_name.get(name)? {
+            Worth::Text(_) => None,
+            Worth::Secret(secret) => Some(secret),
+        }
+    }
+
+    /// Whether `value`, before it is replaced, has a secret of these.
+    pub fn has_secret_in(&self, value: &str) -> bool {
+        variable_names(value)
+            .iter()
+            .any(|name| self.secret(name).is_some())
+    }
+
+    /// The names of the secrets, in order.
+    pub fn secrets(&self) -> Vec<String> {
+        let is_secret = |name: &&String| self.secret(name).is_some();
+        self.by_name.keys().filter(is_secret).cloned().collect()
+    }
+}
+
+/// A secret that the person has to type.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct AskedSecret {
+    /// The variable's.
+    pub name: String,
+    /// The entry of the keychain that it can be kept in; `None`: it is asked for each time.
+    pub(super) entry: Option<String>,
+}
+
+impl AskedSecret {
+    /// Whether it can be kept, and not asked for again.
+    pub fn can_be_kept(&self) -> bool {
+        self.entry.is_some()
+    }
+}
+
+/// Why a variable has no value to send.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum ValueError {
+    #[error("the variable `{name}` has no value")]
+    None { name: String },
+    /// `${user.<name>}` and `${env:<NAME>}` of its text that are worth nothing.
+    #[error("the variable `{name}` needs {}", missing.join(", "))]
+    Missing { name: String, missing: Vec<String> },
+    /// The person's `user.toml`.
+    #[error("{0}")]
+    UserFile(FileProblem),
+    #[error("the variable `{name}`: {problem}")]
+    Reference {
+        name: String,
+        problem: ReferenceProblem,
+    },
+    #[error("the secret of the variable `{name}` was not read: {error}")]
+    Secret { name: String, error: SecretError },
+    /// Where the team's folder is, which the names of its secrets start with.
+    #[error("the environment's folder could not be found: {detail}")]
+    Folder { detail: String },
+}
+
+/// Whether `text` can be a secret's reference in a file of `of`'s: a team's chooses no program.
+pub(super) fn check_reference(text: &str, of: FileOf) -> Result<(), ReferenceProblem> {
+    let reference: SecretReference = text.parse()?;
+    match of {
+        FileOf::Team if reference.runs_a_program() => Err(ReferenceProblem::RunsAProgram),
+        FileOf::Team | FileOf::Person => Ok(()),
+    }
+}
+
+/// What the entry of a variable is called. The environment is in it: one never reads another's.
+fn own_name(environment: &str, variable: &str) -> String {
+    format!("environment/{environment}/{variable}/value")
+}
+
+/// Whose the references of a file in `folder` are.
+pub(super) fn references_in(folder: &Path, of: FileOf) -> io::Result<ReferenceIn> {
+    Ok(match of {
+        FileOf::Person => ReferenceIn::Person,
+        FileOf::Team => ReferenceIn::Team {
+            root: FolderRoot::of(folder.parent().unwrap_or(folder))?,
+            programs: TeamPrograms::Refuse,
+        },
+    })
+}
+
+/// The keychain entry that is `variable`'s alone.
+pub(super) fn own_entry(file: &ReferenceIn, environment: &str, variable: &str) -> String {
+    file.scope().entry(&own_name(environment, variable))
+}
+
+/// Whether the secret is in the variable's own entry, which nothing else uses.
+pub(super) fn is_own(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Secret(SecretAt { secret })) => {
+            matches!(secret.parse(), Ok(SecretReference::Keychain))
+        }
+        Some(Value::Text(_)) | None => false,
+    }
+}
+
+/// What the variables that `uses` names are worth in `environment`, and which ones the person has to say.
+/// `typed` has what they already said.
+pub(super) fn read_values(
+    environment: &OpenEnvironment,
+    uses: &Uses,
+    typed: &BTreeMap<String, Secret>,
+    sources: &SecretSources,
+) -> Result<(Values, Vec<AskedSecret>), ValueError> {
+    // Before any secret is read, which may ask to unlock the keychain or start a program.
+    let mut values = Values::default();
+    let mut secrets = Vec::new();
+    for name in &uses.names {
+        match environment.says.variables.get(name) {
+            None => return Err(ValueError::None { name: name.clone() }),
+            Some(Value::Text(text)) => {
+                let text = expanded(name, text, environment.personal(), sources)?;
+                values.by_name.insert(name.clone(), Worth::Text(text));
+            }
+            Some(Value::Secret(at)) => secrets.push((name, &at.secret)),
+        }
+    }
+    // Nothing is asked for one that is not sent: what it is compared with is then not known.
+    for name in &uses.to_compare {
+        if let Some(Value::Text(text)) = environment.says.variables.get(name)
+            && let Ok(text) = expanded(name, text, environment.personal(), sources)
+        {
+            values.by_name.insert(name.clone(), Worth::Text(text));
+        }
+    }
+    let mut asked = Vec::new();
+    if secrets.is_empty() {
+        return Ok((values, asked));
+    }
+    let file = references_in(environment.folder(), environment.of()).map_err(|error| {
+        ValueError::Folder {
+            detail: error.to_string(),
+        }
+    })?;
+    for (name, reference) in secrets {
+        let read = match typed.get(name) {
+            Some(secret) => ReadSecret::Found(secret.clone()),
+            None => {
+                let own = own_entry(&file, &environment.id, name);
+                let source: SecretSource =
+                    secret_source(reference, &file, &own).map_err(|problem| {
+                        ValueError::Reference {
+                            name: name.clone(),
+                            problem,
+                        }
+                    })?;
+                read_secret(&source, None, sources).map_err(|error| ValueError::Secret {
+                    name: name.clone(),
+                    error,
+                })?
+            }
+        };
+        match read {
+            ReadSecret::Found(secret) => {
+                values.by_name.insert(name.clone(), Worth::Secret(secret));
+            }
+            ReadSecret::Ask { remember_in } => asked.push(AskedSecret {
+                name: name.clone(),
+                entry: remember_in,
+            }),
+        }
+    }
+    Ok((values, asked))
+}
+
+/// `text`, of the variable `name`, with its `${…}` replaced.
+pub(super) fn expanded(
+    name: &str,
+    text: &str,
+    personal: &Path,
+    sources: &SecretSources,
+) -> Result<String, ValueError> {
+    let is_of_the_person = |variable: &Variable| matches!(variable, Variable::User(_));
+    let user = if vars::variables(text).is_ok_and(|all| all.iter().any(is_of_the_person)) {
+        load_user_variables(personal).map_err(|problem| ValueError::UserFile(problem.into()))?
+    } else {
+        BTreeMap::new()
+    };
+    vars::expand(text, &user, sources.environment.as_ref()).map_err(|error| {
+        let missing = match error {
+            VariableError::Missing { variables } => {
+                variables.iter().map(ToString::to_string).collect()
+            }
+            // The file did not load with one of these.
+            VariableError::Unclosed
+            | VariableError::NotAVariable { .. }
+            | VariableError::InvalidName { .. } => vec!["${…}".to_owned()],
+        };
+        ValueError::Missing {
+            name: name.to_owned(),
+            missing,
+        }
+    })
+}
+
+/// What a variable is worth, as it can be shown: never a secret, nor what may be one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Shown {
+    Text(String),
+    /// A text that may be a secret, by its name or its shape.
+    Hidden,
+    /// Where it is read when it is sent.
+    Secret {
+        reference: String,
+    },
+    /// Nothing gives it a value here.
+    None,
+    /// `${…}` that are worth nothing.
+    Missing(Vec<String>),
+    UserFile(FileProblem),
+}
+
+/// Reads no secret.
+pub(super) fn shown(
+    environment: Option<&OpenEnvironment>,
+    name: &str,
+    sources: &SecretSources,
+) -> Shown {
+    let Some((environment, value)) =
+        environment.and_then(|own| Some((own, own.says.variables.get(name)?)))
+    else {
+        return Shown::None;
+    };
+    match value {
+        Value::Secret(at) => Shown::Secret {
+            reference: shown_reference(&at.secret).to_owned(),
+        },
+        Value::Text(text) => match expanded(name, text, environment.personal(), sources) {
+            Ok(text) if is_secret_name(name) || may_be_secret(name, &text) => Shown::Hidden,
+            Ok(text) => Shown::Text(text),
+            Err(ValueError::Missing { missing, .. }) => Shown::Missing(missing),
+            Err(ValueError::UserFile(problem)) => Shown::UserFile(problem),
+            Err(
+                ValueError::None { .. }
+                | ValueError::Reference { .. }
+                | ValueError::Secret { .. }
+                | ValueError::Folder { .. },
+            ) => Shown::None,
+        },
+    }
+}
+
+/// A variable that has another name, and goes on with its secret.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Renamed {
+    pub from: String,
+    pub to: String,
+}
+
+/// Leaves the keychain as an environment that was saved says it: what was typed is kept, a
+/// secret follows its variable's name, and one that nothing uses any more is forgotten.
+pub(super) fn keep_secrets(
+    keychain: &dyn Keychain,
+    file: &ReferenceIn,
+    environment: &str,
+    was: &BTreeMap<String, Value>,
+    now: &BTreeMap<String, Value>,
+    typed: &BTreeMap<String, Secret>,
+    renamed: &[Renamed],
+) -> Result<(), KeychainError> {
+    let entry = |variable: &str| own_entry(file, environment, variable);
+    // Read before any is written: two can exchange their names.
+    let mut moved = Vec::new();
+    for Renamed { from, to } in renamed {
+        let goes_on = is_own(was.get(from)) && is_own(now.get(to)) && !typed.contains_key(to);
+        if goes_on && let Some(secret) = keychain.get(&entry(from))? {
+            moved.push((to, secret));
+        }
+    }
+    let typed = typed.iter().filter(|(name, _)| is_own(now.get(*name)));
+    let written: Vec<_> = moved
+        .iter()
+        .map(|(name, secret)| (*name, secret))
+        .chain(typed)
+        .collect();
+    for (name, secret) in &written {
+        keychain::remember(keychain, &entry(name), secret)?;
+    }
+    let is_written = |name: &String| written.iter().any(|(own, _)| *own == name);
+    let is_left = |name: &String| {
+        let took_another_name = renamed.iter().any(|one| one.from == *name);
+        !is_written(name) && (!is_own(now.get(name)) || took_another_name)
+    };
+    for name in was.keys().filter(|name| is_own(was.get(*name))) {
+        if is_left(name) {
+            keychain::forget(keychain, &entry(name), None)?;
+        }
+    }
+    Ok(())
+}

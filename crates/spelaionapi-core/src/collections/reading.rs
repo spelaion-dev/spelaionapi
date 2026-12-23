@@ -269,7 +269,7 @@ pub(super) fn misplaced(file: &Path, problem: RequestProblem) -> FileProblem {
 }
 
 /// Git may write CRLF on Windows: the same file, whose body is sent with LF (ADR-002).
-pub(super) fn with_lf(text: &str) -> String {
+pub(crate) fn with_lf(text: &str) -> String {
     text.replace("\r\n", "\n")
 }
 
@@ -780,7 +780,7 @@ fn check_options(options: &Options) -> Checked<()> {
     Ok(())
 }
 
-pub(super) fn is_reserved(file_name: &str) -> bool {
+pub(crate) fn is_reserved(file_name: &str) -> bool {
     RESERVED_FILES
         .iter()
         .any(|reserved| reserved.eq_ignore_ascii_case(file_name))

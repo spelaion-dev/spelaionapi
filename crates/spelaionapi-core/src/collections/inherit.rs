@@ -144,6 +144,8 @@ pub(crate) struct Together {
     pub auth: Auth,
     /// What a folder gives among those headers that may be secret.
     pub credentials: Vec<GivenCredential>,
+    /// The `base_url` of each folder that gives one of those headers.
+    pub own_servers: Vec<String>,
     pub beside: Option<Beside>,
     /// In seconds.
     pub connect_timeout: Option<u32>,
@@ -161,9 +163,13 @@ pub(crate) struct GivenCredential {
 }
 
 impl GivenCredential {
-    /// Whether what is sent to `address` may have it (ADR-002).
-    pub fn is_for(&self, address: &str) -> bool {
-        is_same_server(address, self.folder.base_url.as_deref()) && self.is_for_its_host()
+    /// Whether what is sent to `address` may have it (ADR-002). `replace` gives a value with
+    /// its variables replaced; `None` when one of them has no value: it is for nobody then.
+    pub fn is_for(&self, address: &str, replace: impl Fn(&str) -> Option<String>) -> bool {
+        let own = self.folder.base_url.as_deref().and_then(&replace);
+        let is_its_host =
+            |host: &String| replace(host).is_some_and(|host| is_same_host(&host, own.as_deref()));
+        is_same_server(address, own.as_deref()) && self.hosts.iter().all(is_its_host)
     }
 
     pub fn is_for_its_host(&self) -> bool {
@@ -173,6 +179,11 @@ impl GivenCredential {
 }
 
 impl Inherited {
+    /// Where the request is.
+    pub(crate) fn beside(&self) -> Option<&Beside> {
+        self.beside.as_ref()
+    }
+
     pub(super) fn in_folder(beside: Beside) -> Self {
         Self {
             beside: Some(beside),
@@ -189,12 +200,14 @@ impl Inherited {
         Ok(())
     }
 
-    /// With what a request in a tab says.
+    /// With what a request in a tab says. `has_secret` says whether a value has a variable that
+    /// is a secret: what its name does not tell.
     pub(crate) fn with(
         mut self,
         headers: &[Row],
         auth: Option<&Auth>,
         options: &Options,
+        has_secret: impl Fn(&str) -> bool,
     ) -> Together {
         self.by_level(headers, auth, options, &Origin::Default);
         self.headers.retain(|header| header.value.enabled);
@@ -217,7 +230,9 @@ impl Inherited {
                     return None;
                 };
                 let value = row.value.as_deref().unwrap_or_default();
-                let is_one = is_secret_name(&row.name) || may_be_secret(&row.name, value);
+                let is_one = is_secret_name(&row.name)
+                    || may_be_secret(&row.name, value)
+                    || has_secret(value);
                 (is_one && !value.is_empty()).then(|| GivenCredential {
                     name: row.name.clone(),
                     folder: folder.clone(),
@@ -225,7 +240,12 @@ impl Inherited {
                 })
             })
             .collect();
+        let own_server = |header: &Resolved<Row>| match &header.origin {
+            Origin::Folder(folder) => folder.base_url.clone(),
+            Origin::Request { .. } | Origin::Default => None,
+        };
         Together {
+            own_servers: self.headers.iter().filter_map(own_server).collect(),
             base_url: self.base_url.map(|base| base.value),
             headers: self
                 .headers

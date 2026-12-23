@@ -1,4 +1,4 @@
-//! A request as it is typed in a tab, with no environment behind it.
+//! A request as it is typed in a tab, and what it is once its variables are replaced.
 
 use std::collections::BTreeMap;
 use std::fmt;
@@ -9,8 +9,10 @@ use super::Limits;
 use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Inherited, Options, PathProblem, Row, Together, fill_path,
+    Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Row, Together,
+    encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced, variable_names,
 };
+use crate::environments::Values;
 
 /// What a tab has. It may hold a secret that the person typed: `Debug` shows only its method.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -45,11 +47,13 @@ pub enum DraftProblem {
     Outgoing(#[from] OutgoingProblem),
     #[error(transparent)]
     Path(#[from] PathProblem),
-    /// `{{name}}` is never sent as text, and here nothing gives it a value.
+    /// `{{name}}` is never sent as text, and nothing gives it a value.
     #[error("the variable `{name}` has no value")]
     Variable { name: String },
     #[error("a `{{{{` starts no variable")]
     Mistyped,
+    #[error("the name `{name}` cannot have a variable")]
+    VariableInName { name: String },
     #[error("the address starts with `/`, and no folder has a `base_url`")]
     NoBaseUrl,
     #[error("`Authorization` is in a header and in the authentication: only one can say who sends")]
@@ -81,19 +85,85 @@ fn texts_of(auth: &Auth) -> Vec<&String> {
     }
 }
 
+/// The variables of what is sent, each once and in order.
+#[derive(Debug, Default, PartialEq, Eq)]
+pub(crate) struct Uses {
+    pub names: Vec<String>,
+    /// The ones of the address, before its path.
+    pub in_address: Vec<String>,
+    /// The ones of the name of a file.
+    pub in_files: Vec<String>,
+    /// The ones that only say which server a folder's credential is for. They are not sent.
+    pub to_compare: Vec<String>,
+    /// Whether there is a `{{` that starts none.
+    pub has_mistyped: bool,
+}
+
+impl Uses {
+    fn add(&mut self, text: &str) -> Vec<String> {
+        let names: Vec<String> = variable_names(text).into_iter().map(Into::into).collect();
+        for name in &names {
+            if !self.names.contains(name) {
+                self.names.push(name.clone());
+            }
+        }
+        self.has_mistyped |= has_mistyped(text);
+        names
+    }
+}
+
 impl Draft {
-    /// In no folder. Opens the files of its body, which can take a while.
+    /// In no folder and in no environment. Opens the files of its body, which can take a while.
     pub fn outgoing(&self) -> Result<Outgoing, DraftProblem> {
-        self.read(None).map(|(outgoing, _)| outgoing)
+        self.outgoing_with(None, &Values::default())
+            .map(|(outgoing, _)| outgoing)
     }
 
-    /// With what its folders give, and how long it may take. Opens the files of its body too.
+    /// With what its folders give, and how long it may take, in no environment. Opens the files
+    /// of its body too.
     pub fn outgoing_in(&self, given: Inherited) -> Result<(Outgoing, Limits), DraftProblem> {
-        self.read(Some(given))
+        self.outgoing_with(Some(given), &Values::default())
     }
 
-    /// What goes together: nothing is replaced nor opened yet.
-    pub(crate) fn whole(&self, given: Option<Inherited>) -> Result<Whole, DraftProblem> {
+    /// The variables that it uses with what its folders give.
+    pub(crate) fn uses(&self, given: Option<Inherited>) -> Result<Uses, DraftProblem> {
+        let whole = self.whole(given, |_| false)?;
+        let mut uses = Uses::default();
+        uses.in_address = uses.add(&whole.address());
+        for text in self.texts(&whole.given) {
+            uses.add(text);
+        }
+        for file in self
+            .body
+            .iter()
+            .flat_map(|body| content::values_of(body).files)
+        {
+            let names = uses.add(file);
+            uses.in_files.extend(names);
+        }
+        for base in &whole.given.own_servers {
+            let names = variable_names(base).into_iter().map(str::to_owned);
+            uses.to_compare.extend(names);
+        }
+        Ok(uses)
+    }
+
+    /// Every value but the address and the names of files, in the order they are looked at.
+    fn texts<'a>(&'a self, given: &'a Together) -> impl Iterator<Item = &'a String> {
+        self.path
+            .values()
+            .chain(given.headers.iter().filter_map(|row| row.value.as_ref()))
+            .chain(texts_of(&given.auth))
+            .chain(self.body.iter().flat_map(|b| content::values_of(b).texts))
+    }
+
+    /// What goes together: nothing is replaced nor opened yet. `has_secret` says whether a value
+    /// has a variable that is a secret.
+    pub(crate) fn whole(
+        &self,
+        given: Option<Inherited>,
+        has_secret: impl Fn(&str) -> bool,
+    ) -> Result<Whole, DraftProblem> {
         let own: Vec<Row> = self
             .headers
             .iter()
@@ -104,42 +174,56 @@ impl Draft {
             .filter(|row| !row.name.is_empty() || row.value.as_ref().is_some_and(|v| !v.is_empty()))
             .collect();
         let in_a_folder = given.is_some();
-        let given = given
-            .unwrap_or_default()
-            .with(&own, self.auth.as_ref(), &self.options);
-        let written = self.address.trim();
-        let address = match &given.base_url {
-            Some(base) if written.starts_with('/') => {
-                format!("{}{written}", base.trim_end_matches('/'))
-            }
-            None if written.starts_with('/') && in_a_folder => return Err(DraftProblem::NoBaseUrl),
-            Some(_) | None => written.to_owned(),
-        };
+        let given =
+            given
+                .unwrap_or_default()
+                .with(&own, self.auth.as_ref(), &self.options, has_secret);
+        let written = self.address.trim().to_owned();
+        let goes_after = written.starts_with('/');
+        if goes_after && in_a_folder && given.base_url.is_none() {
+            return Err(DraftProblem::NoBaseUrl);
+        }
         let is_authorization = |row: &Row| row.name.eq_ignore_ascii_case("authorization");
         if given.auth != Auth::None && given.headers.iter().any(is_authorization) {
             return Err(DraftProblem::TwoCredentials);
         }
-        Ok(Whole { address, given })
+        Ok(Whole { written, given })
     }
 
-    fn read(&self, given: Option<Inherited>) -> Result<(Outgoing, Limits), DraftProblem> {
-        let Whole { address, given } = self.whole(given)?;
-        let headers: Vec<(String, String)> = given
-            .headers
-            .into_iter()
-            .map(|row| (row.name, row.value.unwrap_or_default()))
-            .collect();
+    /// With its variables as `values` says, in what its folders give. Opens the files of its
+    /// body.
+    pub(crate) fn outgoing_with(
+        &self,
+        given: Option<Inherited>,
+        values: &Values,
+    ) -> Result<(Outgoing, Limits), DraftProblem> {
+        let worth = |name: &str| values.get(name);
+        let whole = self.whole(given, |value| values.has_secret_in(value))?;
+        let address = whole.address();
+        let files = self.body.iter().flat_map(|b| content::values_of(b).files);
+        let texts = [&address].into_iter().chain(self.texts(&whole.given));
+        content::check_variables(texts.chain(files), worth)?;
+        let given = whole.given;
 
-        let texts = [&address]
-            .into_iter()
-            .chain(self.path.values())
-            .chain(headers.iter().map(|(_, value)| value))
-            .chain(texts_of(&given.auth))
-            .chain(self.body.iter().flat_map(content::values_of));
-        content::check_variables(texts)?;
+        let mut headers: Vec<(String, String)> = Vec::new();
+        for row in given.headers {
+            let value = replaced(&row.value.unwrap_or_default(), worth)?;
+            headers.push((row.name, value));
+        }
+
+        // A brace after the path is a character as any other.
+        let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+        let path = replace_in_address(path, worth).map_err(|problem| match problem {
+            NotReplaced::Left(left) => DraftProblem::from(left),
+            NotReplaced::Path(problem) => problem.into(),
+        })?;
+        let query = replaced(query, |name| Some(encoded_in_path(&worth(name)?)))?;
+        let address = format!("{path}{query}");
 
         for credential in given.credentials {
-            if !credential.is_for(&address) {
+            // As the address: a `base_url` may be one variable.
+            let replace = |value: &str| replaced(value, worth).ok();
+            if !credential.is_for(&address, replace) {
                 return Err(DraftProblem::CredentialElsewhere {
                     name: credential.name,
                     file: credential.folder.file.clone(),
@@ -147,14 +231,16 @@ impl Draft {
             }
         }
 
-        // What it holds is a variable, which has no value here.
+        // Its variables have a value, and this version does not write it yet.
         if given.auth != Auth::None {
             return Err(DraftProblem::AuthNotYet);
         }
 
-        // A brace after the path is a character as any other.
-        let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
-        let address = fill_path(path, &self.path)? + &as_it_reads(query);
+        let mut in_path = BTreeMap::new();
+        for (name, value) in &self.path {
+            in_path.insert(name.clone(), replaced(value, worth)?);
+        }
+        let address = fill_path(&path, &in_path)? + &as_it_reads(&query);
 
         let is_type = |name: &str| name.eq_ignore_ascii_case("content-type");
         let given_type = headers.iter().find(|(name, _)| is_type(name));
@@ -162,7 +248,8 @@ impl Draft {
             None => Written::default(),
             Some(body) => {
                 let given_type = given_type.map(|(_, value)| value.as_str());
-                content::write(body, given.beside.as_ref(), given_type)?
+                let body = content::with_values(body, worth)?;
+                content::write(&body, given.beside.as_ref(), given_type)?
             }
         };
         // A header says what the body is, unless it is in parts: then it lacks what separates
@@ -194,9 +281,21 @@ impl Draft {
 
 /// A tab with what its folders give.
 pub(crate) struct Whole {
-    /// After the `base_url`, if it goes there.
-    pub address: String,
+    /// The address, as it is typed.
+    written: String,
     pub given: Together,
+}
+
+impl Whole {
+    /// After the `base_url`, if it goes there.
+    pub fn address(&self) -> String {
+        match &self.given.base_url {
+            Some(base) if self.written.starts_with('/') => {
+                format!("{}{}", base.trim_end_matches('/'), self.written)
+            }
+            Some(_) | None => self.written.clone(),
+        }
+    }
 }
 
 /// `query` with what would not arrive as it reads encoded: a `%` that encodes nothing, which a

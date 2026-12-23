@@ -11,7 +11,7 @@ use crate::collections::{
     is_same_server, variables_in,
 };
 use crate::secrets::Hiding;
-use crate::send::{Draft, DraftProblem, Whole, as_it_reads, sent_parts, written_form};
+use crate::send::{Draft, DraftProblem, as_it_reads, sent_parts, written_form};
 
 /// Whether a copy has what may be secret in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -40,7 +40,9 @@ pub fn copy_as_curl(
     shell: Shell,
     secrets: Secrets,
 ) -> Result<Copied, DraftProblem> {
-    let Whole { address, given } = draft.whole(given)?;
+    let whole = draft.whole(given, |_| false)?;
+    let address = whole.address();
+    let given = whole.given;
     if secrets == Secrets::Shown {
         // The one that a send would stop is not written to go there either.
         for credential in &given.credentials {

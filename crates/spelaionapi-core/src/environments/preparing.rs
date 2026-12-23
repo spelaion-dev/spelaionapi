@@ -1,0 +1,250 @@
+//! From what a tab has to what is sent in an environment: its secrets are read, or asked for;
+//! what it is allowed is checked (`send_guard`); and a guarded environment asks. Each step has
+//! all that the next one needs, so that what is sent is what was looked at.
+
+use std::collections::BTreeMap;
+use std::fmt;
+
+use spelaion_files::Secret;
+use spelaion_files::keychain::{self, KeychainError};
+use spelaion_files::secret_reading::SecretSources;
+use spelaion_files::user::load_user_variables;
+use spelaion_files::vars::{self, Variable};
+
+use super::folder::OpenEnvironment;
+use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
+use super::send_guard::{self, Question};
+use crate::collections::Inherited;
+use crate::problem::FileProblem;
+use crate::send::{Client, Draft, DraftProblem, Limits, Outgoing, Sending, Terms, Uses};
+
+/// Why a request is not sent. Nothing went out, and nothing here holds a secret.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotSent {
+    #[error("{0}")]
+    Draft(#[from] DraftProblem),
+    #[error("{0}")]
+    Value(ValueError),
+    #[error("a team's request does not use the environment of another team")]
+    AnotherTeams,
+    /// It would go directly, which is not what the environment says.
+    #[error("this version cannot send through a tunnel, and the environment has one")]
+    TunnelNotYet,
+    #[error("the secret of `{name}` cannot be in the name of a file")]
+    SecretInFileName { name: String },
+    #[error("the secret of `{name}` cannot be the name of a host")]
+    SecretInHost { name: String },
+    #[error("{} cannot go to {to}: it is not in the environment's `hosts`", names.join(", "))]
+    SecretElsewhere {
+        /// The variables'.
+        names: Vec<String>,
+        /// `https://api.test`.
+        to: String,
+    },
+    #[error("`{host}`, in the environment's `hosts`, is no host")]
+    NotHost {
+        /// As the file has it.
+        host: String,
+    },
+    #[error("the person's variables do not load: {0}")]
+    UserFile(FileProblem),
+    /// While the person was asked.
+    #[error("the environment changed after it was asked about")]
+    EnvironmentChanged,
+    #[error("the secret of `{name}` was not kept: {error}")]
+    NotKept { name: String, error: KeychainError },
+}
+
+/// A request that can be sent. What it holds may be secret.
+#[derive(Debug)]
+pub struct Ready {
+    outgoing: Outgoing,
+    terms: Terms,
+}
+
+impl Ready {
+    pub(super) fn outgoing(&self) -> &Outgoing {
+        &self.outgoing
+    }
+
+    /// Sends it, once.
+    pub fn send(self, client: &Client) -> Sending {
+        client.send(self.outgoing, self.terms)
+    }
+}
+
+/// What comes next for a request.
+#[derive(Debug)]
+pub enum Step {
+    Ready(Box<Ready>),
+    /// The person has to say some secrets.
+    AskSecrets(Box<SecretsAsked>),
+    /// The environment asks before it is sent.
+    Ask(Box<Question>),
+}
+
+/// A request to be sent, and where.
+#[derive(Clone)]
+pub struct Unsent {
+    pub draft: Draft,
+    /// What its folders give; `None`, it is in none.
+    pub given: Option<Inherited>,
+    /// `None`: in no environment, with no variables.
+    pub environment: Option<OpenEnvironment>,
+}
+
+impl Unsent {
+    /// Reads its secrets and opens its files, which can take a while and must not be on an
+    /// async runtime's thread. Sends nothing.
+    pub fn prepare(self, sources: &SecretSources) -> Result<Step, NotSent> {
+        self.with(BTreeMap::new(), sources)
+    }
+
+    /// The variables that it uses, in order, and what each one is worth. Reads no secret.
+    pub fn variables(self, sources: &SecretSources) -> Result<Vec<(String, Shown)>, DraftProblem> {
+        let uses = self.draft.uses(self.given)?;
+        let environment = self.environment.as_ref();
+        let worth = |name: String| {
+            let shown = shown(environment, &name, sources);
+            (name, shown)
+        };
+        Ok(uses.names.into_iter().map(worth).collect())
+    }
+
+    fn with(
+        self,
+        typed: BTreeMap<String, Secret>,
+        sources: &SecretSources,
+    ) -> Result<Step, NotSent> {
+        let Some(environment) = self.environment.clone() else {
+            let (outgoing, limits) = self.draft.outgoing_with(self.given, &Values::default())?;
+            let terms = terms(limits, None);
+            return Ok(Step::Ready(Box::new(Ready { outgoing, terms })));
+        };
+        if environment.says.tunnel.is_some() {
+            return Err(NotSent::TunnelNotYet);
+        }
+        let beside = self.given.as_ref().and_then(Inherited::beside);
+        if !send_guard::can_use(beside, &environment) {
+            return Err(NotSent::AnotherTeams);
+        }
+        let uses = self.draft.uses(self.given.clone())?;
+        if uses.has_mistyped {
+            return Err(DraftProblem::Mistyped.into());
+        }
+        let (values, asked) =
+            read_values(&environment, &uses, &typed, sources).map_err(|error| match error {
+                ValueError::None { name } => DraftProblem::Variable { name }.into(),
+                error => NotSent::Value(error),
+            })?;
+        send_guard::check_places(&uses, &values)?;
+        if !asked.is_empty() {
+            return Ok(Step::AskSecrets(Box::new(SecretsAsked {
+                unsent: self,
+                asked,
+                typed,
+            })));
+        }
+        let (outgoing, limits) = self.draft.outgoing_with(self.given, &values)?;
+        check_hosts(&environment, &uses, &values, &outgoing, sources)?;
+        let terms = terms(limits, Some(environment.key()));
+        let ready = Ready { outgoing, terms };
+        Ok(send_guard::guard(ready, environment))
+    }
+}
+
+fn terms(limits: Limits, environment: Option<String>) -> Terms {
+    Terms {
+        environment,
+        limits,
+        ..Terms::default()
+    }
+}
+
+fn check_hosts(
+    environment: &OpenEnvironment,
+    uses: &Uses,
+    values: &Values,
+    outgoing: &Outgoing,
+    sources: &SecretSources,
+) -> Result<(), NotSent> {
+    let is_of_the_person = |text: &String| {
+        vars::variables(text).is_ok_and(|all| all.iter().any(|v| matches!(v, Variable::User(_))))
+    };
+    let user = if environment
+        .says
+        .hosts
+        .iter()
+        .flatten()
+        .any(is_of_the_person)
+    {
+        load_user_variables(environment.personal())
+            .map_err(|problem| NotSent::UserFile(problem.into()))?
+    } else {
+        BTreeMap::new()
+    };
+    let expand = |text: &str| vars::expand(text, &user, sources.environment.as_ref());
+    send_guard::check_hosts(environment, uses, values, outgoing, &expand)
+}
+
+/// A request that waits for secrets that only the person has. Dropping it sends nothing.
+pub struct SecretsAsked {
+    unsent: Unsent,
+    asked: Vec<AskedSecret>,
+    /// The ones that they said before, for this send.
+    typed: BTreeMap<String, Secret>,
+}
+
+impl fmt::Debug for SecretsAsked {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("SecretsAsked")
+            .field("asked", &self.asked)
+            .finish_non_exhaustive()
+    }
+}
+
+/// What the person typed for a variable.
+#[derive(Debug, Clone)]
+pub struct TypedSecret {
+    pub name: String,
+    pub secret: Secret,
+    /// Whether it goes to the keychain. Only one that can be kept does.
+    pub keep: bool,
+}
+
+impl SecretsAsked {
+    pub fn asked(&self) -> &[AskedSecret] {
+        &self.asked
+    }
+
+    pub fn environment(&self) -> Option<&OpenEnvironment> {
+        self.unsent.environment.as_ref()
+    }
+
+    /// Goes on with what the person typed. What they asked to keep is kept first: nothing is
+    /// sent if it cannot be.
+    pub fn typed(
+        mut self,
+        secrets: Vec<TypedSecret>,
+        sources: &SecretSources,
+    ) -> Result<Step, NotSent> {
+        let environment = self.unsent.environment.as_ref();
+        if !environment.is_some_and(OpenEnvironment::is_as_it_was) {
+            return Err(NotSent::EnvironmentChanged);
+        }
+        for TypedSecret { name, secret, keep } in secrets {
+            // Nothing else is taken: only these were asked for.
+            let Some(asked) = self.asked.iter().find(|asked| asked.name == name) else {
+                continue;
+            };
+            if keep
+                && let Some(entry) = &asked.entry
+                && let Err(error) = keychain::remember(sources.keychain.as_ref(), entry, &secret)
+            {
+                return Err(NotSent::NotKept { name, error });
+            }
+            self.typed.insert(name, secret);
+        }
+        self.unsent.with(self.typed, sources)
+    }
+}

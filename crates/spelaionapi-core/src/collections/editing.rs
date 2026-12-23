@@ -77,7 +77,7 @@ fn joined(inside: Option<&str>, own: &str) -> String {
 }
 
 /// `name` without the spaces around it, as a person gave it.
-fn given(name: &str) -> Result<&str, SaveError> {
+pub(crate) fn given(name: &str) -> Result<&str, SaveError> {
     let name = name.trim();
     if name.is_empty() {
         Err(SaveError::NoName)
@@ -87,13 +87,13 @@ fn given(name: &str) -> Result<&str, SaveError> {
 }
 
 /// What a file writes as its `name`: nothing when its own name says it.
-fn written_name(name: &str, own: &str) -> Option<String> {
+pub(crate) fn written_name(name: &str, own: &str) -> Option<String> {
     (name != own).then(|| name.to_owned())
 }
 
 /// `name` as a file's: `Search orders` is `search-orders`. Every system can have it, and it
 /// needs no quotes in a terminal.
-fn as_file_name(name: &str) -> String {
+pub(crate) fn as_file_name(name: &str) -> String {
     const LONGEST: usize = 60;
     let mut file = String::new();
     for letter in name.chars().flat_map(char::to_lowercase) {

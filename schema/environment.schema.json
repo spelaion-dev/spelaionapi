@@ -1,0 +1,92 @@
+{
+  "$id": "https://spelaion.dev/schema/api/environment.schema.json",
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Environment",
+  "description": "Where requests go, and what their variables are worth there:\n`.spelaion/environments/<name>.toml`.",
+  "type": "object",
+  "properties": {
+    "description": {
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "env": {
+      "description": "An environment type, by its id: its badge, and what asks before a send. `dev`, `test`,\n`prod`, or one of `connection-types.toml`.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "hosts": {
+      "description": "Where its secrets may go: `host`, `host:port` or `*.domain`, at any depth and without the\ndomain itself. With no port, any port. Without this field there is no limit.",
+      "type": [
+        "array",
+        "null"
+      ],
+      "items": {
+        "type": "string"
+      }
+    },
+    "name": {
+      "description": "The name people see. By default, the file's.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "schema_version": {
+      "description": "Format version of this file.",
+      "type": "integer",
+      "format": "uint32",
+      "const": 1,
+      "minimum": 0
+    },
+    "tunnel": {
+      "description": "The network profile to go through. Without one, a direct connection.",
+      "type": [
+        "string",
+        "null"
+      ]
+    },
+    "variables": {
+      "description": "What each `{{name}}` of a request is worth.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Value"
+      }
+    }
+  },
+  "additionalProperties": false,
+  "required": [
+    "schema_version"
+  ],
+  "$defs": {
+    "SecretAt": {
+      "description": "Where a secret is, never the secret itself.",
+      "type": "object",
+      "properties": {
+        "secret": {
+          "description": "`keychain`, `keychain:<name>`, `prompt` or `env:<VAR>`; in the person's own file,\n`op://…` and `cmd:<command>` too.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secret"
+      ]
+    },
+    "Value": {
+      "description": "What a variable is worth: a text, or where its secret is.",
+      "anyOf": [
+        {
+          "description": "`${user.<name>}` and `${env:<NAME>}` are replaced in it, and `$$` is a `$`.",
+          "type": "string"
+        },
+        {
+          "$ref": "#/$defs/SecretAt"
+        }
+      ]
+    }
+  }
+}
