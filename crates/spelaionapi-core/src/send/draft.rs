@@ -14,6 +14,7 @@ use crate::collections::{
     encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced, variable_names,
 };
 use crate::environments::Values;
+use crate::trust::FileNow;
 
 /// What a tab has. It may hold a secret that the person typed: `Debug` shows only its method.
 #[derive(Clone, Default, PartialEq, Eq)]
@@ -79,6 +80,12 @@ pub enum DraftProblem {
     /// It is not sent there: an inherited secret stays with its folder's `base_url` (ADR-002).
     #[error("`{name}` is given by {} for its own `base_url`, and the address or its `Host` is of another server", file.display())]
     CredentialElsewhere { name: String, file: PathBuf },
+    /// Nothing of a team is sent before the person reviewed it (`trust`).
+    #[error("the team's folder is not trusted, or changed after it was")]
+    NotTrusted,
+    /// The same, of a file of its body.
+    #[error("a file of the body is not as it was trusted")]
+    FileNotTrusted(Box<FileNow>),
 }
 
 /// What the values of `auth` say, in the order they are looked at.
@@ -232,6 +239,9 @@ impl Draft {
         given: Option<Inherited>,
         values: &Values,
     ) -> Result<Made, DraftProblem> {
+        if given.as_ref().is_some_and(|given| !given.can_be_sent()) {
+            return Err(DraftProblem::NotTrusted);
+        }
         let worth = |name: &str| values.get(name);
         let whole = self.whole(given, |value| values.has_secret_in(value))?;
         let address = whole.address();

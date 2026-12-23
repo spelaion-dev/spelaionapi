@@ -2,7 +2,7 @@
 //! reads and writes their files; here each open one keeps what its file said, so that a file
 //! somebody else changed is never written over without asking.
 //!
-//! Only the person's own: a team's folder is opened once it can be trusted (API-29).
+//! Only the person's own: a team's folder is opened once the app can show its review (`trust`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;

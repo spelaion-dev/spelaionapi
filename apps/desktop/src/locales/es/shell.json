@@ -185,6 +185,7 @@
       "unreadable": "El fichero «{{file}}» del cuerpo no se puede leer: {{detail}}. No se ha enviado nada."
     },
     "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas.",
+    "notTrusted": "Algo de la carpeta del equipo es nuevo o ha cambiado desde que confiaste en ella. Revísalo antes de enviar esto.",
     "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada.",
     "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada.",
     "colonInUser": "El usuario lleva «:», que es lo que lo separa de la contraseña. No se ha enviado nada.",
@@ -678,6 +679,8 @@
     "notKept": "No se ha podido guardar el secreto de «{{name}}»: {{problem}} No se ha enviado nada.",
     "folder": "No se ha encontrado la carpeta del entorno: {{detail}}. No se ha enviado nada.",
     "anotherTeams": "El entorno es de otro equipo, y esta petición no puede usarlo. No se ha enviado nada.",
+    "notTrusted": "Algo de la carpeta del equipo {{folder}} es nuevo o ha cambiado desde que confiaste en ella, y hay que revisarlo antes. No se ha enviado nada.",
+    "trust": "No se ha podido leer en qué confías: {{detail}}. No se ha enviado nada.",
     "tunnelNotYet": "El entorno va por un túnel, y esta versión todavía no puede usarlos. No se ha enviado nada.",
     "secretInFileName": "«{{name}}» es un secreto, y no puede ir en el nombre de un fichero. No se ha enviado nada.",
     "secretInHost": "«{{name}}» es un secreto, y no puede ir en el nombre del servidor. No se ha enviado nada.",

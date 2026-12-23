@@ -14,7 +14,10 @@ use super::model::Tls;
 use super::preparing::{NotSent, persons_variables};
 use super::reading::{EnvironmentProblem, InvalidEnvironment};
 use crate::collections::{body_file_stays_inside, is_link};
-use crate::send::{CertificateDer, ClientIdentity, IdentityProblem, PrivateKeyDer, TlsSettings};
+use crate::send::{
+    CertificateDer, ClientIdentity, DraftProblem, IdentityProblem, PrivateKeyDer, TlsSettings,
+};
+use crate::trust::Vetted;
 
 /// Far more than the certificates of one side take.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
@@ -103,9 +106,19 @@ fn failed(file: &str) -> impl FnOnce(TlsFileProblem) -> NotSent + use<> {
     move |problem| NotSent::TlsFile { file, problem }
 }
 
+/// Where the authorities of `environment` are, without the ones that it cannot name.
+pub(super) fn authority_files(environment: &OpenEnvironment) -> Vec<PathBuf> {
+    let files = environment.says.tls.iter().flat_map(|tls| &tls.authorities);
+    let (folder, beside) = (environment.folder(), environment.beside());
+    let at = |file: &String| authority(folder, &beside, environment.of(), file).ok();
+    files.filter_map(at).collect()
+}
+
+/// `vetted` is what a team's have to be: with none, no authority of a team is used.
 fn authorities(
     environment: &OpenEnvironment,
     tls: &Tls,
+    vetted: Option<&Vetted>,
 ) -> Result<Vec<CertificateDer<'static>>, NotSent> {
     let mut authorities = Vec::new();
     for file in &tls.authorities {
@@ -115,9 +128,16 @@ fn authorities(
             environment.of(),
             file,
         )
-        .and_then(|path| certificates(&path))
+        .and_then(|path| Ok((read(&path)?, path)))
         .map_err(failed(file))?;
-        authorities.extend(found);
+        let (text, path) = found;
+        if environment.of() == FileOf::Team {
+            let vetted = vetted.ok_or(DraftProblem::NotTrusted)?;
+            vetted
+                .check_bytes(&path, &text)
+                .map_err(DraftProblem::FileNotTrusted)?;
+        }
+        authorities.extend(certificates_in(&text).map_err(failed(file))?);
     }
     Ok(authorities)
 }
@@ -127,9 +147,10 @@ fn authorities(
 pub(super) fn tls_after_clear(
     environment: &OpenEnvironment,
     tls: &Tls,
+    vetted: Option<&Vetted>,
 ) -> Result<TlsSettings, NotSent> {
     Ok(TlsSettings {
-        authorities: authorities(environment, tls)?,
+        authorities: authorities(environment, tls, vetted)?,
         ..TlsSettings::default()
     })
 }
@@ -139,12 +160,13 @@ pub(super) fn tls_settings(
     environment: &OpenEnvironment,
     tls: &Tls,
     sources: &SecretSources,
+    vetted: Option<&Vetted>,
 ) -> Result<TlsSettings, NotSent> {
     // Nobody is asked about a server that is not verified.
     let authorities = if tls.is_unverified() {
         Vec::new()
     } else {
-        authorities(environment, tls)?
+        authorities(environment, tls, vetted)?
     };
     let identity = match (&tls.client_certificate, &tls.client_key) {
         (Some(certificate), Some(key)) => {
@@ -253,7 +275,11 @@ fn read(path: &Path) -> Result<Vec<u8>, TlsFileProblem> {
 }
 
 fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsFileProblem> {
-    let found: Result<Vec<_>, pem::Error> = CertificateDer::pem_slice_iter(&read(path)?).collect();
+    certificates_in(&read(path)?)
+}
+
+fn certificates_in(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, TlsFileProblem> {
+    let found: Result<Vec<_>, pem::Error> = CertificateDer::pem_slice_iter(text).collect();
     match found {
         Ok(found) if !found.is_empty() => Ok(found),
         Ok(_) | Err(_) => Err(TlsFileProblem::NoCertificate),

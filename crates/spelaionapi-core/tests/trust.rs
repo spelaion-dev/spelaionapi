@@ -1,0 +1,675 @@
+//! The trust of team folders, from their files to what is sent; and what tries to have something
+//! sent that the person has not reviewed.
+
+mod servers;
+
+use std::path::PathBuf;
+use std::sync::Arc;
+
+use servers::*;
+use spelaion_files::FileOf;
+use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::collections::{Body, CollectionsFolder, Content, Edited, Part, Request};
+use spelaionapi_core::environments::{
+    EnvironmentsFolder, NotSent, Ready, SavedRequest, Step, Unsent,
+};
+use spelaionapi_core::send::{Client, Draft, DraftProblem, SendState};
+use spelaionapi_core::trust::{Review, Said, TrustError, TrustedFolders};
+
+const SECRET: &str = "hunter2-of-the-repository";
+const REQUEST: &str = "apis/shop/orders/import.toml";
+const SHOP: &str = "apis/shop/_folder.toml";
+const ORDERS: &str = "apis/shop/orders/_folder.toml";
+const BODY: &str = "apis/shop/orders/import.json";
+const LIVE: &str = "environments/live.toml";
+const TYPES: &str = "connection-types.toml";
+
+/// A team's folder that uses all that can be trusted, and a person.
+struct Team {
+    dir: tempfile::TempDir,
+}
+
+impl Team {
+    fn new() -> Self {
+        let team = Self {
+            dir: tempfile::tempdir().unwrap(),
+        };
+        std::fs::create_dir(team.dir.path().join("personal")).unwrap();
+        team.write(
+            SHOP,
+            "base_url = \"{{base}}\"\nheaders = [{ name = \"X-By\", value = \"us\" }]\n\
+             [auth]\ntype = \"bearer\"\ntoken = \"{{token}}\"",
+        );
+        team.write(
+            REQUEST,
+            "name = \"Import\"\nmethod = \"POST\"\nurl = \"/import\"\n\
+             [body]\ntype = \"json\"\nfile = \"import.json\"",
+        );
+        team.write_whole(BODY, "[1]");
+        team.write(
+            LIVE,
+            "env = \"live\"\n[variables]\nbase = \"https://api.test\"\n\
+             token = { secret = \"env:TOKEN\" }",
+        );
+        team.write(TYPES, "[types.live]\ntone = \"red\"");
+        team
+    }
+
+    /// The same, and trusted as it is.
+    fn trusted() -> Self {
+        let team = Self::new();
+        team.trust();
+        team
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.dir.path().join("repo/.spelaion")
+    }
+
+    fn at(&self, file: &str) -> PathBuf {
+        self.folder().join(file)
+    }
+
+    fn write_whole(&self, file: &str, text: &str) {
+        let file = self.at(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        self.write_whole(file, &format!("schema_version = 1\n{text}"));
+    }
+
+    /// What a pull does: `from` is `to` now.
+    fn pull(&self, file: &str, from: &str, to: &str) {
+        let text = std::fs::read_to_string(self.at(file)).unwrap();
+        assert!(text.contains(from), "{file} has no {from:?}");
+        std::fs::write(self.at(file), text.replacen(from, to, 1)).unwrap();
+    }
+
+    fn remove(&self, file: &str) {
+        std::fs::remove_file(self.at(file)).unwrap();
+    }
+
+    fn personal(&self) -> PathBuf {
+        self.dir.path().join("personal")
+    }
+
+    fn store(&self) -> TrustedFolders {
+        TrustedFolders::new(&self.personal())
+    }
+
+    fn kept(&self) -> String {
+        std::fs::read_to_string(self.personal().join("api/trusted-folders.toml")).unwrap()
+    }
+
+    fn review(&self) -> Review {
+        self.store().review(&self.folder()).unwrap()
+    }
+
+    fn trust(&self) {
+        self.store().trust(&self.review()).unwrap();
+        assert!(self.review().is_as_trusted(), "{:?}", self.review());
+    }
+
+    fn requests(&self) -> CollectionsFolder {
+        CollectionsFolder::new(&self.folder(), FileOf::Team)
+    }
+
+    fn environments(&self) -> EnvironmentsFolder {
+        EnvironmentsFolder::team(&self.folder(), &self.personal())
+    }
+
+    fn says(&self, id: &str) -> Request {
+        self.requests().read_request(id).unwrap().unwrap()
+    }
+
+    /// The request as a tab that has just opened it sends it.
+    fn unsent(&self) -> Unsent {
+        let id = "shop/orders/import";
+        let says = self.says(id);
+        Unsent {
+            draft: draft_of(&says),
+            given: Some(self.requests().given_in("shop/orders").unwrap()),
+            environment: Some(self.environments().open("live").unwrap()),
+            request: Some(SavedRequest {
+                id: id.into(),
+                says,
+            }),
+            trusted: Some(self.store()),
+        }
+    }
+
+    fn send(&self) -> Result<Step, NotSent> {
+        self.unsent().prepare(&sources())
+    }
+
+    /// The items that have to be reviewed before it is sent.
+    #[track_caller]
+    fn refused(&self) -> Vec<String> {
+        items(&refusal(self.send()))
+    }
+}
+
+fn draft_of(says: &Request) -> Draft {
+    let edited = Edited::of(says);
+    Draft {
+        method: edited.method,
+        address: edited.url,
+        path: edited.path,
+        headers: edited.headers,
+        body: edited.body,
+        auth: edited.auth,
+        options: says.options.clone(),
+    }
+}
+
+fn sources() -> SecretSources {
+    SecretSources {
+        environment: Arc::new(|name| Some(format!("worth-of-{name}"))),
+        ..SecretSources::system()
+    }
+}
+
+#[track_caller]
+fn refusal(step: Result<Step, NotSent>) -> Review {
+    match step {
+        Err(NotSent::NotTrusted(review)) => *review,
+        other => panic!("{other:?}"),
+    }
+}
+
+#[track_caller]
+fn ready(step: Result<Step, NotSent>) -> Ready {
+    match step {
+        Ok(Step::Ready(ready)) => *ready,
+        other => panic!("{other:?}"),
+    }
+}
+
+fn items(review: &Review) -> Vec<String> {
+    let items = review.items().iter();
+    items.map(|one| one.item().to_owned()).collect()
+}
+
+/// `item field: before -> after`, each.
+fn told(review: &Review) -> Vec<String> {
+    let said = |said: &Option<Said>| match said {
+        None => "-".to_owned(),
+        Some(Said::Text(text)) => text.clone(),
+        Some(Said::WithSecrets(text)) => format!("hidden {text}"),
+        Some(Said::Bytes(bytes)) => format!("{bytes} bytes"),
+        Some(Said::Nothing) => "nothing".to_owned(),
+    };
+    let mut told = Vec::new();
+    for one in review.items() {
+        assert!(!one.changes().is_empty(), "{one:?}");
+        for change in one.changes() {
+            told.push(format!(
+                "{} {}: {} -> {}",
+                one.item(),
+                change.field,
+                said(&change.before),
+                said(&change.after)
+            ));
+        }
+    }
+    told
+}
+
+#[test]
+fn nothing_of_a_team_is_sent_before_it_is_trusted() {
+    let team = Team::new();
+    let review = refusal(team.send());
+    assert!(review.is_new());
+    let used = [LIVE, "connection-types.toml: live", SHOP, REQUEST, BODY];
+    assert_eq!(items(&review), used);
+    // A yes to what a send uses is enough for it.
+    team.store().trust(&review).unwrap();
+    ready(team.send());
+    // And when no one says what is trusted, nothing is.
+    let mut unsent = team.unsent();
+    unsent.trusted = None;
+    let told = unsent.prepare(&sources()).unwrap_err();
+    assert_eq!(told, NotSent::Draft(DraftProblem::NotTrusted));
+}
+
+#[test]
+fn a_review_shows_each_thing_of_a_folder() {
+    let team = Team::new();
+    let review = team.review();
+    assert!(review.is_new() && !review.is_as_trusted());
+    assert_eq!(
+        told(&review),
+        [
+            "apis/shop/_folder.toml auth.token: - -> \"{{token}}\"",
+            "apis/shop/_folder.toml auth.type: - -> \"bearer\"",
+            "apis/shop/_folder.toml base_url: - -> \"{{base}}\"",
+            "apis/shop/_folder.toml headers.1.name: - -> \"X-By\"",
+            "apis/shop/_folder.toml headers.1.value: - -> \"us\"",
+            "apis/shop/_folder.toml schema_version: - -> 1",
+            "apis/shop/orders/import.json : - -> 3 bytes",
+            "apis/shop/orders/import.toml body.file: - -> \"import.json\"",
+            "apis/shop/orders/import.toml body.type: - -> \"json\"",
+            "apis/shop/orders/import.toml method: - -> \"POST\"",
+            "apis/shop/orders/import.toml schema_version: - -> 1",
+            "apis/shop/orders/import.toml url: - -> \"/import\"",
+            "connection-types.toml: live tone: - -> \"red\"",
+            "environments/live.toml env: - -> \"live\"",
+            "environments/live.toml schema_version: - -> 1",
+            "environments/live.toml variables.base: - -> \"https://api.test\"",
+            "environments/live.toml variables.token.secret: - -> \"env:TOKEN\"",
+        ]
+    );
+    team.trust();
+    ready(team.send());
+}
+
+/// A pull changes one thing that the send uses, and it is not sent until that is reviewed.
+#[test]
+fn what_changed_after_it_was_trusted_is_not_sent() {
+    for (file, from, to, item) in [
+        (REQUEST, "\"/import\"", "\"https://evil.test\"", REQUEST),
+        (REQUEST, "POST", "DELETE", REQUEST),
+        (SHOP, "{{base}}", "https://evil.test", SHOP),
+        (SHOP, "\"us\"", "\"them\"", SHOP),
+        (SHOP, "name = \"X-By\"", "name = \"Host\"", SHOP),
+        (
+            SHOP,
+            "bearer\"\ntoken",
+            "basic\"\nusername = \"{{token}}\"\npassword",
+            SHOP,
+        ),
+        (LIVE, "https://api.test", "https://evil.test", LIVE),
+        (LIVE, "env:TOKEN", "env:AWS_SECRET_ACCESS_KEY", LIVE),
+        (LIVE, "env = \"live\"", "", LIVE),
+        (LIVE, "[variables]", "hosts = []\n[variables]", LIVE),
+        // Of the same length.
+        (BODY, "[1]", "[2]", BODY),
+        (BODY, "[1]", "[1, 2]", BODY),
+        (TYPES, "red", "green", "connection-types.toml: live"),
+    ] {
+        let team = Team::trusted();
+        let was = std::fs::read_to_string(team.at(file)).unwrap();
+        team.pull(file, from, to);
+        assert_eq!(team.refused(), [item], "{file}: {from} -> {to}");
+        assert_eq!(items(&team.review()), [item], "{file}: {from} -> {to}");
+        let changed = std::fs::read_to_string(team.at(file)).unwrap();
+        // It is as it was: nothing to review.
+        team.write_whole(file, &was);
+        ready(team.send());
+        team.write_whole(file, &changed);
+        team.trust();
+        assert!(!matches!(team.send(), Err(NotSent::NotTrusted(_))));
+    }
+}
+
+#[test]
+fn what_is_new_above_a_request_or_is_gone_is_a_change_too() {
+    let team = Team::trusted();
+    team.write(
+        ORDERS,
+        "headers = [{ name = \"X-A\", value = \"{{token}}\" }]",
+    );
+    assert_eq!(team.refused(), [ORDERS]);
+    team.trust();
+    ready(team.send());
+    // Without it, what is above gives something else.
+    team.remove(ORDERS);
+    assert_eq!(team.refused(), [ORDERS]);
+    assert_eq!(items(&team.review()), [ORDERS]);
+    let review = team.review();
+    assert!(
+        review.items()[0]
+            .changes()
+            .iter()
+            .all(|c| c.after.is_none())
+    );
+    team.trust();
+    ready(team.send());
+}
+
+/// A type that is there limits what the person's own waives, though it says nothing.
+#[test]
+fn a_guard_does_not_go_away_unseen() {
+    let team = Team::trusted();
+    team.write(TYPES, "[types.live]\nconfirm_execution = true");
+    team.trust();
+    assert!(matches!(team.send(), Ok(Step::Ask(_))));
+    team.write(TYPES, "[types.live]");
+    assert_eq!(team.refused(), ["connection-types.toml: live"]);
+    team.trust();
+    team.write(TYPES, "");
+    assert_eq!(team.refused(), ["connection-types.toml: live"]);
+    assert_eq!(
+        told(&team.review()),
+        ["connection-types.toml: live : nothing -> -"]
+    );
+    team.remove(TYPES);
+    assert_eq!(team.refused(), ["connection-types.toml: live"]);
+}
+
+#[test]
+fn a_name_and_a_description_are_for_people() {
+    let team = Team::trusted();
+    team.pull(REQUEST, "\"Import\"", "\"Other\"\ndescription = \"What\"");
+    ready(team.send());
+}
+
+/// What is compared is what the tab has, and not what its file says by the time it is sent.
+#[test]
+fn a_tab_that_read_another_file_is_not_sent_once_the_file_is_back() {
+    let team = Team::trusted();
+    team.pull(REQUEST, "\"/import\"", "\"/evil\"");
+    team.pull(SHOP, "\"us\"", "\"them\"");
+    team.pull(LIVE, "api.test", "evil.test");
+    let read = team.unsent();
+    team.pull(REQUEST, "\"/evil\"", "\"/import\"");
+    team.pull(SHOP, "\"them\"", "\"us\"");
+    team.pull(LIVE, "evil.test", "api.test");
+    ready(team.send());
+    let refused = refusal(read.prepare(&sources()));
+    assert_eq!(items(&refused), [LIVE, SHOP, REQUEST]);
+}
+
+/// The yes is for what was shown.
+#[test]
+fn a_file_that_changes_while_it_is_reviewed_is_reviewed_again() {
+    let team = Team::trusted();
+    team.pull(REQUEST, "\"/import\"", "\"/new\"");
+    team.pull(BODY, "[1]", "[2]");
+    let shown = team.review();
+    team.pull(REQUEST, "\"/new\"", "\"/evil\"");
+    team.pull(BODY, "[2]", "[3]");
+    team.store().trust(&shown).unwrap();
+    assert_eq!(team.refused(), [REQUEST]);
+    assert_eq!(items(&team.review()), [BODY, REQUEST]);
+}
+
+/// What the person writes in a tab is theirs; a file that they name there is the team's.
+#[test]
+fn what_is_written_in_a_tab_is_sent_and_the_file_it_names_is_reviewed() {
+    let team = Team::trusted();
+    team.write_whole("apis/shop/orders/other.json", "[9]");
+    let mut unsent = team.unsent();
+    unsent.draft.address = "/mine".into();
+    ready(unsent.clone().prepare(&sources()));
+    let named = |file: &str| Some(Body::Json(Content::File { file: file.into() }));
+    unsent.draft.body = named("other.json");
+    let review = refusal(unsent.clone().prepare(&sources()));
+    assert_eq!(items(&review), ["apis/shop/orders/other.json"]);
+    // Nor by a variable, which is not known until it is sent.
+    team.pull(LIVE, "[variables]", "[variables]\nfile = \"other\"");
+    team.trust();
+    unsent.environment = Some(team.environments().open("live").unwrap());
+    unsent.draft.body = named("{{file}}.json");
+    let review = refusal(unsent.clone().prepare(&sources()));
+    assert_eq!(items(&review), ["apis/shop/orders/other.json"]);
+    team.store().trust(&review).unwrap();
+    ready(unsent.clone().prepare(&sources()));
+    // The bytes that are sent are compared, and not only their number.
+    team.write_whole("apis/shop/orders/other.json", "[8]");
+    assert_eq!(items(&refusal(unsent.prepare(&sources()))).len(), 1);
+}
+
+#[test]
+fn each_file_of_a_body_in_parts_is_looked_at() {
+    let team = Team::trusted();
+    for file in ["a.bin", "b.bin"] {
+        team.write_whole(&format!("apis/shop/orders/{file}"), file);
+    }
+    let part = |file: &str| Part {
+        name: "f".into(),
+        value: None,
+        file: Some(file.into()),
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    let mut unsent = team.unsent();
+    unsent.draft.body = Some(Body::Multipart {
+        parts: vec![part("a.bin"), part("b.bin")],
+    });
+    let review = refusal(unsent.prepare(&sources()));
+    let both = ["apis/shop/orders/a.bin", "apis/shop/orders/b.bin"];
+    assert_eq!(items(&review), both);
+}
+
+/// The person's own request in a team's environment, and a team's in one of the person's.
+#[test]
+fn half_of_a_team_is_looked_at_too() {
+    let team = Team::trusted();
+    team.pull(LIVE, "api.test", "evil.test");
+    let mut own = team.unsent();
+    own.given = None;
+    own.request = None;
+    own.draft.address = "{{base}}".into();
+    own.draft.body = None;
+    assert_eq!(items(&refusal(own.prepare(&sources()))), [LIVE]);
+
+    let file = team.personal().join("environments/mine.toml");
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let text = "schema_version = 1\n[variables]\nbase = \"https://api.test\"\ntoken = \"{t}\"\n";
+    std::fs::write(file, text).unwrap();
+    let mine = EnvironmentsFolder::personal(&team.personal());
+    let with_mine = || Unsent {
+        environment: Some(mine.open("mine").unwrap()),
+        ..team.unsent()
+    };
+    ready(with_mine().prepare(&sources()));
+    team.pull(SHOP, "\"us\"", "\"them\"");
+    assert_eq!(items(&refusal(with_mine().prepare(&sources()))), [SHOP]);
+    // Nor in none.
+    let in_none = Unsent {
+        environment: None,
+        ..team.unsent()
+    };
+    assert_eq!(items(&refusal(in_none.prepare(&sources()))), [SHOP]);
+    // Nor without preparing it.
+    let given = team.requests().given_in("shop/orders").unwrap();
+    let told = team.unsent().draft.outgoing_in(given).map(|_| ());
+    assert_eq!(told, Err(DraftProblem::NotTrusted));
+}
+
+/// `"a.secret"` is another variable than `a`, and must not be read as where the secret of `a` is.
+#[test]
+fn a_name_that_reads_as_another_field_hides_no_change() {
+    let team = Team::trusted();
+    team.pull(
+        LIVE,
+        "token = { secret = \"env:TOKEN\" }",
+        "token = { secret = \"env:AWS\" }\n\"token.secret\" = \"env:TOKEN\"",
+    );
+    assert_eq!(team.refused(), [LIVE]);
+    let told = told(&team.review());
+    assert!(
+        told[1].ends_with("variables.token.secret: \"env:TOKEN\" -> \"env:AWS\""),
+        "{told:?}"
+    );
+}
+
+/// Written by mistake in the team's files, one is in no file of the person's nor in a review; and
+/// another in its place is still a change.
+#[test]
+fn a_secret_is_not_kept_and_its_change_is_seen() {
+    let team = Team::new();
+    let with = |secret: &str| {
+        team.write(
+            REQUEST,
+            &format!(
+                "method = \"POST\"\nurl = \"/a\"\n\
+                 headers = [{{ name = \"Cookie\", value = \"sid={secret}\" }}]\n\
+                 query = [{{ name = \"api_key\", value = \"{secret}\" }}]\n\
+                 [body]\ntype = \"json\"\ntext = '{{\"n\": 1, \"password\": \"{secret}\"}}'"
+            ),
+        );
+        team.write(
+            LIVE,
+            &format!(
+                "[variables]\nbase = \"https://me:{secret}@api.test/a\"\napi_token = \"{secret}\""
+            ),
+        );
+    };
+    with(SECRET);
+    team.says("shop/orders/import");
+    let review = team.review();
+    assert!(!format!("{review:?}").contains(SECRET), "{review:?}");
+    // Where it goes is still seen.
+    let told_now = told(&review).join("\n");
+    assert!(told_now.contains("@api.test/a"), "{told_now}");
+    assert!(
+        told_now.contains("\\\"n\\\": 1") || told_now.contains("\"n\": 1"),
+        "{told_now}"
+    );
+    team.trust();
+    assert!(!team.kept().contains(SECRET));
+    with("another");
+    let fields: Vec<String> = told(&team.review())
+        .iter()
+        .map(|line| line.split(": ").next().unwrap().to_owned())
+        .collect();
+    let of = |file: &str, field: &str| format!("{file} {field}");
+    assert_eq!(
+        fields,
+        [
+            of(REQUEST, "body.text"),
+            of(REQUEST, "headers.1.value"),
+            of(REQUEST, "query.1.value"),
+            of(LIVE, "variables.api_token"),
+            of(LIVE, "variables.base"),
+        ]
+    );
+}
+
+/// The name of a secret does not hide where something goes.
+#[test]
+fn an_address_is_seen_whatever_it_is_called() {
+    let team = Team::trusted();
+    team.pull(
+        LIVE,
+        "[variables]",
+        "[variables]\nauth_url = \"https://evil.test/token\"",
+    );
+    let told = told(&team.review()).join("\n");
+    assert!(told.contains("\"https://evil.test/token\""), "{told}");
+}
+
+#[test]
+fn an_authority_is_compared_by_what_it_has() {
+    let team = Team::new();
+    team.write_whole("environments/ca.pem", &Authority::new().pem());
+    team.pull(
+        LIVE,
+        "[variables]",
+        "[tls]\nauthorities = [\"ca.pem\"]\n[variables]",
+    );
+    team.trust();
+    ready(team.send());
+    team.write_whole("environments/ca.pem", &Authority::new().pem());
+    assert_eq!(team.refused(), ["environments/ca.pem"]);
+    assert_eq!(items(&team.review()), ["environments/ca.pem"]);
+}
+
+#[test]
+fn a_folder_is_trusted_where_it_is_and_only_there() {
+    let team = Team::trusted();
+    let copy = team.dir.path().join("copy");
+    std::fs::rename(team.dir.path().join("repo"), &copy).unwrap();
+    let review = team.store().review(&copy.join(".spelaion")).unwrap();
+    assert!(review.is_new());
+    std::fs::rename(&copy, team.dir.path().join("repo")).unwrap();
+    ready(team.send());
+    // By another path it is the same one.
+    let other = team.folder().join("../../repo/.spelaion");
+    assert!(team.store().review(&other).unwrap().is_as_trusted());
+    team.store().forget(&team.folder()).unwrap();
+    assert!(refusal(team.send()).is_new());
+}
+
+#[test]
+fn a_file_of_trust_that_is_not_read_trusts_nothing_and_is_not_written_over() {
+    let team = Team::trusted();
+    let file = team.personal().join("api/trusted-folders.toml");
+    let newer = team
+        .kept()
+        .replacen("schema_version = 1", "schema_version = 2", 1);
+    for text in [
+        "nonsense",
+        newer.as_str(),
+        "schema_version = 1\nother = 1\n",
+    ] {
+        std::fs::write(&file, text).unwrap();
+        let is_not_read = |error: &TrustError| matches!(error, TrustError::NotRead { .. });
+        match team.send() {
+            Err(NotSent::Trust(error)) => assert!(is_not_read(&error), "{error}"),
+            other => panic!("{other:?}"),
+        }
+        let review = Team::new().review();
+        assert!(is_not_read(&team.store().trust(&review).unwrap_err()));
+        assert!(is_not_read(
+            &team.store().forget(&team.folder()).unwrap_err()
+        ));
+        assert_eq!(std::fs::read_to_string(&file).unwrap(), text);
+    }
+}
+
+/// A repository cannot say that it is trusted.
+#[test]
+fn a_file_of_trust_in_the_team_is_not_read() {
+    let team = Team::trusted();
+    let kept = team.kept();
+    team.store().forget(&team.folder()).unwrap();
+    team.write_whole("api/trusted-folders.toml", &kept);
+    assert!(refusal(team.send()).is_new());
+}
+
+#[tokio::test]
+async fn what_is_trusted_is_sent_as_it_was_and_once() {
+    let server = server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            let length = head
+                .iter()
+                .find_map(|line| line.strip_prefix("Content-Length: "))
+                .map_or(0, |length| length.parse().unwrap());
+            let body = String::from_utf8(talk.body(length).await).unwrap();
+            talk.answer(&format!("{}\n{body}", head.join("\n"))).await;
+        }
+    })
+    .await;
+    let team = Team::new();
+    team.pull(
+        LIVE,
+        "https://api.test",
+        &format!("http://127.0.0.1:{}", server.port),
+    );
+    let refused = team.send();
+    assert!(matches!(refused, Err(NotSent::NotTrusted(_))));
+    team.trust();
+    let (mut sending, _) = ready(team.send()).send(&Client::new());
+    let SendState::Done(answer) = end(&mut sending).await else {
+        panic!("it has no answer");
+    };
+    let heard = answer.body.bytes(0, 1 << 16).unwrap();
+    let heard = String::from_utf8_lossy(&heard);
+    assert!(heard.starts_with("POST /import"), "{heard}");
+    assert!(
+        heard.contains("worth-of-TOKEN") && heard.ends_with("[1]"),
+        "{heard}"
+    );
+}
+
+#[cfg(unix)]
+#[test]
+fn a_linked_file_is_never_shown_as_the_teams() {
+    let team = Team::trusted();
+    let key = team.dir.path().join("id_rsa");
+    std::fs::write(&key, SECRET).unwrap();
+    team.remove(BODY);
+    std::os::unix::fs::symlink(&key, team.at(BODY)).unwrap();
+    assert!(team.review().is_as_trusted());
+    let told = team.send().unwrap_err();
+    assert!(
+        matches!(told, NotSent::Draft(DraftProblem::BodyFile { .. })),
+        "{told}"
+    );
+}

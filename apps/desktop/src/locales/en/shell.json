@@ -185,6 +185,7 @@
       "unreadable": "The file “{{file}}” of the body cannot be read: {{detail}}. Nothing was sent."
     },
     "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them.",
+    "notTrusted": "Something of the team's folder is new or has changed since you trusted it. Review it before you send this.",
     "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent.",
     "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
     "colonInUser": "The user has a “:”, which is what separates it from the password. Nothing was sent.",
@@ -678,6 +679,8 @@
     "notKept": "The secret of “{{name}}” could not be kept: {{problem}} Nothing was sent.",
     "folder": "The environment's folder could not be found: {{detail}}. Nothing was sent.",
     "anotherTeams": "The environment is another team's, and this request cannot use it. Nothing was sent.",
+    "notTrusted": "Something of the team's folder {{folder}} is new or has changed since you trusted it, and has to be reviewed first. Nothing was sent.",
+    "trust": "What you trust could not be read: {{detail}}. Nothing was sent.",
     "tunnelNotYet": "The environment goes through a tunnel, and this version cannot use one yet. Nothing was sent.",
     "secretInFileName": "“{{name}}” is a secret, and it cannot be in the name of a file. Nothing was sent.",
     "secretInHost": "“{{name}}” is a secret, and it cannot be in the name of the server. Nothing was sent.",

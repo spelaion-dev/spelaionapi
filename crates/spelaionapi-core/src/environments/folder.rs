@@ -8,12 +8,13 @@ use std::path::{Path, PathBuf};
 use spelaion_files::atomic::NewFileMode;
 use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::reference::ReferenceIn;
+use spelaion_files::types::{TypeConfig, type_id};
 use spelaion_files::{FileOf, Secret};
 
 use super::model::Environment;
 use super::reading::{EnvironmentProblem, check_new, invalid, parse_environment};
 use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secrets, references_in};
-use super::tls_files::check_authorities;
+use super::tls_files::{authority_files, check_authorities};
 use super::types::{EnvironmentType, Types};
 use crate::collections::{
     SaveError, as_file_name, given, is_link, is_read, is_reserved, is_variable_name, save,
@@ -70,14 +71,30 @@ pub struct OpenEnvironment {
     pub says: Environment,
     /// What its `env` names. `None`: nothing, or only a label.
     pub kind: Option<EnvironmentType>,
+    /// What the team says of that type, when it is a team's.
+    teams_type: Option<TypeConfig>,
 }
 
 impl OpenEnvironment {
+    /// The type that a team's environment names, and what the team says of it: one that it does
+    /// not have now may have been what asked. `None`: it names none, or is the person's.
+    pub(crate) fn teams_type(&self) -> Option<(String, Option<&TypeConfig>)> {
+        self.from.is_of_a_team()?;
+        let label = self.says.env.as_deref()?;
+        let id = Some(type_id(label)).filter(|id| !id.is_empty())?;
+        Some((id, self.teams_type.as_ref()))
+    }
+
+    /// Where the authorities that it names are. One that it cannot name is not here.
+    pub(crate) fn authority_files(&self) -> Vec<PathBuf> {
+        authority_files(self)
+    }
+
     pub fn name(&self) -> &str {
         self.says.name.as_deref().unwrap_or(&self.id)
     }
 
-    pub(super) fn folder(&self) -> &Path {
+    pub(crate) fn folder(&self) -> &Path {
         &self.from.folder
     }
 
@@ -85,7 +102,7 @@ impl OpenEnvironment {
         &self.from.personal
     }
 
-    pub(super) fn of(&self) -> FileOf {
+    pub(crate) fn of(&self) -> FileOf {
         self.from.of
     }
 
@@ -294,16 +311,41 @@ impl EnvironmentsFolder {
             .read_file(&file, &name)
             .map_err(OpenError::DoesNotLoad)?;
         let label = says.env.as_deref().filter(|label| !label.trim().is_empty());
-        let kind = match label {
-            Some(label) => self.types().map_err(OpenError::DoesNotLoad)?.named(label),
-            None => None,
+        let (kind, teams_type) = match label {
+            Some(label) => {
+                let types = self.types().map_err(OpenError::DoesNotLoad)?;
+                (types.named(label), types.of_team(label).cloned())
+            }
+            None => (None, None),
         };
         Ok(OpenEnvironment {
             from: self.clone(),
             id: id.to_owned(),
             says,
             kind,
+            teams_type,
         })
+    }
+
+    /// The team's environments that load, to be compared and not to send in them: what their
+    /// types ask is not known.
+    pub(crate) fn of_the_team(&self) -> Vec<OpenEnvironment> {
+        let loaded = self.load_with(Ok(Types::default())).environments;
+        let one = |entry: EnvironmentEntry| {
+            Some(OpenEnvironment {
+                from: self.clone(),
+                id: entry.id,
+                says: entry.content.ok()?,
+                kind: None,
+                teams_type: None,
+            })
+        };
+        loaded.into_iter().filter_map(one).collect()
+    }
+
+    /// What the team says of each type; `None` when that does not load.
+    pub(crate) fn types_of_the_team(&self) -> Option<BTreeMap<String, TypeConfig>> {
+        Types::of_the_team(&self.folder).ok().map(Types::teams)
     }
 
     /// The file of `id`, to write it.

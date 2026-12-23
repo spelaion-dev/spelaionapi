@@ -14,6 +14,7 @@ use super::*;
 use crate::collections::{Body, CollectionsFolder, Content, Part, Row};
 use crate::problem::ProblemReason;
 use crate::send::{Draft, DraftProblem};
+use crate::trust::TrustedFolders;
 
 /// The secret of every test: it is in no error and in no `Debug`.
 const SECRET: &str = "hunter2";
@@ -159,6 +160,7 @@ impl Person {
             given: None,
             environment: Some(self.folder().open("e").unwrap()),
             request: None,
+            trusted: None,
         }
     }
 
@@ -718,6 +720,8 @@ fn in_a_team(person: &Person, team: &str, environment: &str) -> EnvironmentsFold
     );
     person.write(&format!("{team}/.spelaion/apis/c/_folder.toml"), "");
     let folder = person.dir.path().join(team).join(".spelaion");
+    let trusted = TrustedFolders::new(&person.personal());
+    trusted.trust(&trusted.review(&folder).unwrap()).unwrap();
     EnvironmentsFolder::team(&folder, &person.personal())
 }
 
@@ -739,6 +743,7 @@ fn a_teams_environment_starts_no_program_and_has_its_own_entries() {
         given: None,
         environment: Some(folder.open("e").unwrap()),
         request: None,
+        trusted: Some(TrustedFolders::new(&person.personal())),
     };
     let Step::AskSecrets(asked) = unsent.prepare(&person.sources()).unwrap() else {
         panic!("it read one of the person's");
@@ -778,6 +783,7 @@ fn a_teams_request_never_uses_the_environment_of_another() {
             given,
             environment: Some(folder.open("e").unwrap()),
             request: None,
+            trusted: Some(TrustedFolders::new(&person.personal())),
         };
         unsent.prepare(&person.sources()).map(ready).map(|_| ())
     };

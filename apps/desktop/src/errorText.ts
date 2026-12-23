@@ -190,6 +190,10 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
     case "notHost":
       return t("inEnvironment.notHost", { host: problem.host });
+    case "notTrusted":
+      return t("inEnvironment.notTrusted", { folder: problem.folder });
+    case "trust":
+      return t("inEnvironment.trust", { detail: problem.detail });
     case "anotherTeams":
     case "tunnelNotYet":
     case "changed":
@@ -306,6 +310,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":
       return t("draft.typeOfParts");
+    case "notTrusted":
+      return t("draft.notTrusted");
     case "credentialElsewhere":
       return t("draft.credentialElsewhere", { name: problem.name, file: problem.file });
     default: {

@@ -256,6 +256,8 @@ pub enum DraftProblemItem {
         problem: BodyFileProblemItem,
     },
     TypeOfParts,
+    /// Something of a team has to be reviewed first.
+    NotTrusted,
     /// A folder's credential, that `file` gives for another server.
     CredentialElsewhere {
         name: String,
@@ -317,6 +319,7 @@ impl From<DraftProblem> for DraftProblemItem {
                 problem: problem.into(),
             },
             DraftProblem::TypeOfParts => Self::TypeOfParts,
+            DraftProblem::NotTrusted | DraftProblem::FileNotTrusted(_) => Self::NotTrusted,
             DraftProblem::CredentialElsewhere { name, file } => Self::CredentialElsewhere {
                 name,
                 file: file.display().to_string(),
@@ -830,6 +833,7 @@ mod tests {
             given: None,
             environment: None,
             request: None,
+            trusted: None,
         };
         for state in [One::New, One::Working] {
             let sends = with(1, state);

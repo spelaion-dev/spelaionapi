@@ -27,6 +27,7 @@ fn trace_with(address: &str, body: Option<collections::Body>) -> Trace {
         given: None,
         environment: None,
         request: None,
+        trusted: None,
     };
     match unsent.prepare(&SecretSources::system()).unwrap() {
         Step::Ready(ready) => ready.into_trace(),

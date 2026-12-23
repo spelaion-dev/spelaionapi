@@ -22,6 +22,7 @@ use spelaionapi_core::history::History;
 use spelaionapi_core::send::{
     Client, Draft, IdentityProblem, SendProblem, SendState, Sending, TlsProblem,
 };
+use spelaionapi_core::trust::TrustedFolders;
 
 const BOTH: &[&str] = &["h2", "http/1.1"];
 
@@ -75,6 +76,19 @@ fn prepare(folder: &EnvironmentsFolder, id: &str, address: &str) -> Result<Ready
     prepare_with(folder, id, address, Path::new("/nowhere"))
 }
 
+/// Whatever the team has now is trusted.
+fn trusted(folder: &EnvironmentsFolder) -> TrustedFolders {
+    // `<dir>/repo/.spelaion/<id>`, or `<dir>/personal/<id>`.
+    let key = PathBuf::from(folder.key("x"));
+    let own = key.parent().unwrap();
+    let trusted = TrustedFolders::new(&own.with_file_name("personal"));
+    if own.ends_with(".spelaion") {
+        let review = trusted.review(own).unwrap();
+        trusted.trust(&review).unwrap();
+    }
+    trusted
+}
+
 fn prepare_with(
     folder: &EnvironmentsFolder,
     id: &str,
@@ -92,6 +106,7 @@ fn prepare_with(
         given: None,
         environment,
         request: None,
+        trusted: Some(trusted(folder)),
     };
     match unsent.prepare(&sources(client))? {
         Step::Ready(ready) => Ok(*ready),

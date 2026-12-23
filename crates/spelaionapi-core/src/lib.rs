@@ -16,6 +16,7 @@ mod problem;
 mod secrets;
 pub mod send;
 mod settings;
+pub mod trust;
 
 pub use personal::{USER_DIR_VARIABLE, personal_folder};
 pub use problem::{FileProblem, ProblemReason};
