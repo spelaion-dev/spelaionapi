@@ -10,7 +10,6 @@ use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
     Auth, Body, BodyFileProblem, Inherited, Options, PathProblem, Row, Together, fill_path,
-    is_same_server,
 };
 
 /// What a tab has. It may hold a secret that the person typed: `Debug` shows only its method.
@@ -68,7 +67,7 @@ pub enum DraftProblem {
     )]
     TypeOfParts,
     /// It is not sent there: an inherited secret stays with its folder's `base_url` (ADR-002).
-    #[error("`{name}` is given by {} for its own `base_url`, and the address is of another server", file.display())]
+    #[error("`{name}` is given by {} for its own `base_url`, and the address or its `Host` is of another server", file.display())]
     CredentialElsewhere { name: String, file: PathBuf },
 }
 
@@ -140,8 +139,7 @@ impl Draft {
         content::check_variables(texts)?;
 
         for credential in given.credentials {
-            let own = credential.folder.base_url.as_deref();
-            if !is_same_server(&address, own) {
+            if !credential.is_for(&address) {
                 return Err(DraftProblem::CredentialElsewhere {
                     name: credential.name,
                     file: credential.folder.file.clone(),
@@ -448,7 +446,41 @@ mod tests {
             // One that does not say where it may go.
             assert!(is_stopped("https://api.test/x", &gives("", header), ""));
         }
+        // The `Host` says which of the servers that are there it is for.
+        let to_host = |host: &str, outer: &str, inner: &str| {
+            let mut sent = draft("https://api.test/x");
+            sent.headers = vec![Row::new("host", host)];
+            sent.headers.retain(|_| !host.is_empty());
+            let sent = sent.outgoing_in(given(outer, inner));
+            match sent.map(|_| ()) {
+                Err(DraftProblem::CredentialElsewhere { .. }) => true,
+                Ok(()) => false,
+                other => panic!("{other:?}"),
+            }
+        };
+        let outer = gives(base, "X-Api-Key");
+        for host in ["api.test", "API.test", "api.test:443"] {
+            assert!(!to_host(host, &outer, ""), "{host}");
+        }
+        for host in [
+            "other.test",
+            "api.test:8443",
+            "api.test@other.test",
+            "api.test.",
+        ] {
+            assert!(to_host(host, &outer, ""), "{host}");
+        }
+        let host = "{ name = \"Host\", value = \"other.test\" }";
+        let inner = format!("headers = [{host}]");
+        assert!(to_host("", &outer, &inner), "another folder's");
+        assert!(!to_host("api.test", &outer, &inner));
+        // Who gives the credential can say that it is for another one of the same place.
+        let own = outer.replace("headers = [", &format!("headers = [{host}, "));
+        assert!(!to_host("", &own, ""));
+        assert!(to_host("third.test", &own, ""));
+
         let plain = gives(base, "X-Team");
+        assert!(!to_host("other.test", &plain, ""));
         assert!(!is_stopped("https://other.test/", &plain, ""));
 
         // The request's own goes where the person says, and takes the place of the folder's.

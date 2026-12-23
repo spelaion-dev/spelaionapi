@@ -181,7 +181,7 @@
       "unreadable": "El fichero «{{file}}» del cuerpo no se puede leer: {{detail}}. No se ha enviado nada."
     },
     "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas.",
-    "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección es de otro. No se ha enviado nada."
+    "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
