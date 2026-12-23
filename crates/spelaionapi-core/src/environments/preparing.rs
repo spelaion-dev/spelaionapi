@@ -14,7 +14,7 @@ use spelaion_files::vars::{self, Variable};
 use super::folder::OpenEnvironment;
 use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
 use super::send_guard::{self, Question};
-use super::tls_files::{TlsFileProblem, tls_settings};
+use super::tls_files::{TlsFileProblem, tls_after_clear, tls_settings};
 use super::types::Asks;
 use crate::collections::Inherited;
 use crate::history::Trace;
@@ -196,6 +196,7 @@ impl Unsent {
         // In clear there is nobody to verify, nor anybody to show a certificate to.
         let tls = match &environment.says.tls {
             Some(tls) if outgoing.is_secure() => tls_settings(&environment, tls, sources)?,
+            Some(tls) if follows => tls_after_clear(&environment, tls)?,
             Some(_) | None => TlsSettings::default(),
         };
         let trace = Trace::of(&self, &values)?;

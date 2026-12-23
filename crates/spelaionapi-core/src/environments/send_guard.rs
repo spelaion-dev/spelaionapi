@@ -2,6 +2,7 @@
 //! guarded one (ADR-002). A request that has to be asked about is inside its [`Question`], and
 //! only a yes takes it out: no adapter can send it without asking, nor send another instead.
 
+use std::collections::BTreeSet;
 use std::path::Path;
 
 use spelaion_files::FileOf;
@@ -93,7 +94,7 @@ fn why_to_ask(asks: Asks, outgoing: &Outgoing) -> Option<Why> {
     } else if !is_read(outgoing.method()) {
         Some(Why::Changes)
     } else {
-        says_another_method(outgoing).then_some(Why::AnotherMethod)
+        (!other_methods(outgoing).is_empty()).then_some(Why::AnotherMethod)
     }
 }
 
@@ -106,9 +107,9 @@ pub(crate) fn covers(asks: Asks, from: &Outgoing, to: &Outgoing) -> bool {
     if why_to_ask(asks, from).is_none() || from.to() != to.to() {
         return false;
     }
-    let is_plain_read = is_read(to.method()) && !says_another_method(to);
-    let is_as_it_was =
-        from.method() == to.method() && (says_another_method(from) || !says_another_method(to));
+    let (said, says) = (other_methods(from), other_methods(to));
+    let is_plain_read = is_read(to.method()) && says.is_empty();
+    let is_as_it_was = from.method() == to.method() && says.is_subset(&said);
     is_plain_read || is_as_it_was
 }
 
@@ -117,9 +118,10 @@ fn is_read(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
-/// Whether what is sent as a read tells the server that it is something else. It is looked for in
-/// what is sent, with nothing left to replace: a variable cannot hide it.
-fn says_another_method(outgoing: &Outgoing) -> bool {
+/// The methods that change something and that a request tells the server it is, whatever it is
+/// sent as. They are looked for in what is sent, with nothing left to replace: a variable cannot
+/// hide one.
+fn other_methods(outgoing: &Outgoing) -> BTreeSet<String> {
     const HEADERS: [&str; 6] = [
         "x-http-method-override",
         "x-http-method",
@@ -140,13 +142,14 @@ fn says_another_method(outgoing: &Outgoing) -> bool {
         let name = name.trim().to_ascii_lowercase();
         all.contains(&name.as_str()) || all.contains(&name.replace('_', "-").as_str())
     };
-    let is_other = |value: &str| !is_read(value.trim().to_ascii_uppercase().as_str());
-    outgoing
-        .sent_headers()
-        .any(|(name, value)| named(&name, &HEADERS) && is_other(&value))
-        || outgoing
-            .sent_query()
-            .any(|(name, value)| named(&name, &PARAMETERS) && is_other(&value))
+    let headers = outgoing.sent_headers();
+    let query = outgoing.sent_query();
+    headers
+        .filter(|(name, _)| named(name, &HEADERS))
+        .chain(query.filter(|(name, _)| named(name, &PARAMETERS)))
+        .map(|(_, value)| value.trim().to_ascii_uppercase())
+        .filter(|method| !is_read(method))
+        .collect()
 }
 
 /// Whether a request that is in `beside` can use `environment`: a team's never uses another

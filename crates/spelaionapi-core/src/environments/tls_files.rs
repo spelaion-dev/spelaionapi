@@ -98,19 +98,17 @@ fn is_only(text: &str, found: &[Variable]) -> bool {
     found.len() == 1 && text.starts_with("${") && text.find('}') == Some(text.len() - 1)
 }
 
-/// What `tls` says, with its files read.
-pub(super) fn tls_settings(
+fn failed(file: &str) -> impl FnOnce(TlsFileProblem) -> NotSent + use<> {
+    let file = file.to_owned();
+    move |problem| NotSent::TlsFile { file, problem }
+}
+
+fn authorities(
     environment: &OpenEnvironment,
     tls: &Tls,
-    sources: &SecretSources,
-) -> Result<TlsSettings, NotSent> {
-    let failed = |file: &str| {
-        let file = file.to_owned();
-        move |problem| NotSent::TlsFile { file, problem }
-    };
+) -> Result<Vec<CertificateDer<'static>>, NotSent> {
     let mut authorities = Vec::new();
-    // Nobody is asked about a server that is not verified.
-    for file in tls.authorities.iter().filter(|_| !tls.is_unverified()) {
+    for file in &tls.authorities {
         let found = authority(
             environment.folder(),
             &environment.beside(),
@@ -121,6 +119,33 @@ pub(super) fn tls_settings(
         .map_err(failed(file))?;
         authorities.extend(found);
     }
+    Ok(authorities)
+}
+
+/// What `tls` says for what is sent in clear, which can be pointed to a server that is not: that
+/// one is another, always verified and never told who this is.
+pub(super) fn tls_after_clear(
+    environment: &OpenEnvironment,
+    tls: &Tls,
+) -> Result<TlsSettings, NotSent> {
+    Ok(TlsSettings {
+        authorities: authorities(environment, tls)?,
+        ..TlsSettings::default()
+    })
+}
+
+/// What `tls` says, with its files read.
+pub(super) fn tls_settings(
+    environment: &OpenEnvironment,
+    tls: &Tls,
+    sources: &SecretSources,
+) -> Result<TlsSettings, NotSent> {
+    // Nobody is asked about a server that is not verified.
+    let authorities = if tls.is_unverified() {
+        Vec::new()
+    } else {
+        authorities(environment, tls)?
+    };
     let identity = match (&tls.client_certificate, &tls.client_key) {
         (Some(certificate), Some(key)) => {
             let user = persons_variables(environment, [certificate, key].into_iter())?;

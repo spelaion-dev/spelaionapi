@@ -42,7 +42,11 @@ pub(crate) struct KnownSecrets {
     whole: Forms,
     /// What is in something that was written, and may be a word as any other: `dark`, of a cookie.
     parts: Forms,
-    has_short: bool,
+    /// The ones that are too short to be taken out.
+    short: Forms,
+    /// The whole value of each cookie and of each parameter that was written: one may be a
+    /// session, and none is a piece of another text.
+    values: Forms,
 }
 
 impl KnownSecrets {
@@ -50,7 +54,7 @@ impl KnownSecrets {
     pub fn add(&mut self, name: &str, secret: &str) {
         for secret in [secret, secret.trim()] {
             if !secret.is_empty() && secret.len() < SHORTEST {
-                self.has_short = true;
+                each_form(&mut self.short, name, secret);
             }
             add_forms(&mut self.whole, name, secret);
         }
@@ -68,6 +72,10 @@ impl KnownSecrets {
             own.push(' ');
             String::new()
         });
+        add_values(&mut self.values, name, &own);
+        if !own.trim().is_empty() && own.trim().len() < SHORTEST {
+            each_form(&mut self.values, name, own.trim());
+        }
         let first = own.trim_start().split_once(char::is_whitespace);
         let after = first.filter(|(word, _)| !word.contains(['=', ';', ',', ':']));
         if let Some(values) = after.and_then(|(_, rest)| values_of(rest, ',')) {
@@ -99,7 +107,7 @@ impl KnownSecrets {
     /// Whether every one can be found: one that is too short cannot, and then nothing that came
     /// back is kept.
     pub fn can_be_found(&self) -> bool {
-        !self.has_short
+        self.short.is_empty()
     }
 
     /// `text`, which came back, without them.
@@ -108,9 +116,11 @@ impl KnownSecrets {
         replaced(text, &found, HIDDEN)
     }
 
-    /// Whether `text` has a whole one.
-    pub fn is_in(&self, text: &str) -> bool {
-        !found_in(text, self.whole.iter()).is_empty()
+    /// Whether `text`, which would go to another server, has one: also one that is short, or the
+    /// whole value of a cookie. It can be there by chance, and then what would go does not.
+    pub fn may_be_in(&self, text: &str) -> bool {
+        let all = self.whole.iter().chain(&self.short).chain(&self.values);
+        !found_in(text, all).is_empty()
     }
 
     /// `text`, which the person wrote, without the whole ones, and the names of the ones that it
@@ -162,10 +172,36 @@ fn add_pieces(to: &mut Forms, name: &str, text: &str) {
     });
 }
 
-fn add_forms(to: &mut Forms, name: &str, secret: &str) {
-    if secret.len() < SHORTEST {
-        return;
+/// The value of each `name=value` of `text`, a cookie or the parameters of a scheme, whatever
+/// else it has, and what each one says once undone.
+fn add_values(to: &mut Forms, name: &str, text: &str) {
+    for between in [&[';'][..], &[';', ','], &[';', ',', '&']] {
+        for pair in text.split(between) {
+            let Some((called, value)) = pair.split_once('=') else {
+                continue;
+            };
+            // The scheme can be before the first one.
+            let called = called.split_whitespace().last().unwrap_or_default();
+            // A cookie can be called so.
+            if between.len() > 1 && TOLD.contains(&&*called.to_lowercase()) {
+                continue;
+            }
+            each_undone(value, |written| {
+                if let Ok(value) = std::str::from_utf8(&written.bytes) {
+                    add_word(to, name, value.trim_matches(is_around));
+                }
+            });
+        }
     }
+}
+
+fn add_forms(to: &mut Forms, name: &str, secret: &str) {
+    if secret.len() >= SHORTEST {
+        each_form(to, name, secret);
+    }
+}
+
+fn each_form(to: &mut Forms, name: &str, secret: &str) {
     let bytes = secret.as_bytes();
     for form in [
         secret.to_owned(),
