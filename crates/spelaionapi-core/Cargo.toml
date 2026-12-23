@@ -22,6 +22,7 @@ rustls-platform-verifier = { workspace = true }
 ruzstd = { workspace = true }
 schemars = { workspace = true }
 serde = { workspace = true }
+serde_json = { workspace = true }
 spelaion-files = { workspace = true }
 spelaion-transport = { workspace = true }
 tempfile = { workspace = true }
@@ -36,7 +37,6 @@ url = { workspace = true }
 # The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.
 h2 = "0.4"
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
-serde_json = { workspace = true }
 time = "0.3"
 tokio = { workspace = true, features = ["io-util"] }
 

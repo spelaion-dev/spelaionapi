@@ -490,6 +490,28 @@ mod tests {
         assert_eq!(back[0].missing, names);
     }
 
+    /// `again` fails when the file that is written has `hunter2`.
+    #[test]
+    fn a_text_that_only_starts_as_a_json_is_not_written_with_its_secrets() {
+        for (body, name) in [
+            (
+                "[default]\naws_secret_access_key = hunter2",
+                "aws_secret_access_key",
+            ),
+            ("[INFO] GET https://b.test/?token=hunter2 200", "token"),
+            ("{user=ana, password=hunter2}", "password"),
+        ] {
+            let person = Person::new();
+            let edited = Edited {
+                body: Some(Body::Text(text(body))),
+                ..blank()
+            };
+            let (back, lost) = person.again(&[new_tab(edited, Vec::new())]);
+            assert_eq!(lost, [[name]], "{body}");
+            assert_eq!(back[0].missing, [name], "{body}");
+        }
+    }
+
     #[test]
     fn what_the_file_has_is_taken_from_it_again() {
         let person = Person::new();
