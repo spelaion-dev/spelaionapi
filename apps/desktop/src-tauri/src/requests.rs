@@ -12,7 +12,7 @@ use specta::Type;
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
     Body, CollectionsFolder, Content, Defaults, Edited, Folder, Inherited, Part, Request,
-    ResolveError, Row, SaveError, TreeItem,
+    ResolveError, Row, SaveError, TreeItem, body_file_from,
 };
 use spelaionapi_core::{literal_credentials, personal_folder};
 use spelaionapi_desktop_macros::command;
@@ -287,6 +287,33 @@ impl From<TreeItemItem> for TreeItem {
             TreeItemItem::Folder(id) => Self::Folder(id),
         }
     }
+}
+
+/// A file that the body of a tab names, saved or not.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct NamedFileItem {
+    /// What it is named from: the tab's request, or the folder that it was opened in.
+    pub from: TreeItemItem,
+    pub file: String,
+}
+
+/// A request or a folder that has another id.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RelocatedItem {
+    pub id: String,
+    /// How each of the files of the tabs is named now, in the order that they were given.
+    pub files: Vec<String>,
+}
+
+/// A tab that is a new request now.
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedNewItem {
+    pub opened: OpenedItem,
+    /// How each of its files is named now, in the order that they were given.
+    pub files: Vec<String>,
 }
 
 /// Where a new request goes.
@@ -621,32 +648,56 @@ fn save(
     Ok(known.opened(id, now))
 }
 
-/// Saves what a tab has as a new request called `name`.
+/// Saves what a tab has as a new request called `name`. Its files are named from the folder
+/// `from` until now: they go on being the same ones. `named` has them all, for the types of body
+/// that it does not have now too.
 #[command]
 pub async fn save_new_request(
     place: WhereItem,
     name: String,
     edited: EditedItem,
+    from: Option<String>,
+    named: Vec<String>,
     requests: State<'_, Requests>,
-) -> CmdResult<OpenedItem> {
+) -> CmdResult<SavedNewItem> {
     on_files(&requests, move |files, known| {
-        let request = Edited::from(edited).over(None);
-        let (folder, new) = match place {
-            WhereItem::Folder { id } => (id, false),
-            WhereItem::NewCollection { name } => (files.create_folder(None, &name)?, true),
-        };
-        let id = files
-            .create_request(&folder, &name, &request)
-            .inspect_err(|_| {
-                if new {
-                    // Made for it a moment ago: there is nothing else in it.
-                    let _ = files.delete(&TreeItem::Folder(folder.clone()));
-                }
-            })?;
-        let now = files.read_request(&id)?.unwrap_or(request);
-        Ok(known.opened(id, now))
+        save_new(files, known, place, &name, edited, from.as_deref(), named)
     })
     .await
+}
+
+fn save_new(
+    files: &CollectionsFolder,
+    known: &mut Known,
+    place: WhereItem,
+    name: &str,
+    edited: EditedItem,
+    from: Option<&str>,
+    mut named: Vec<String>,
+) -> CmdResult<SavedNewItem> {
+    let request = Edited::from(edited).over(None);
+    let (folder, new) = match place {
+        WhereItem::Folder { id } => (id, false),
+        WhereItem::NewCollection { name } => (files.create_folder(None, &name)?, true),
+    };
+    let id = files
+        .create_request(&folder, name, &request, from)
+        .inspect_err(|_| {
+            if new {
+                // Made for it a moment ago: there is nothing else in it.
+                let _ = files.delete(&TreeItem::Folder(folder.clone()));
+            }
+        })?;
+    if let Some(from) = from {
+        for file in &mut named {
+            *file = body_file_from(file, from, &folder);
+        }
+    }
+    let now = files.read_request(&id)?.unwrap_or(request);
+    Ok(SavedNewItem {
+        opened: known.opened(id, now),
+        files: named,
+    })
 }
 
 /// The headers and parameters of a tab whose credential would go to its file as text.
@@ -670,13 +721,15 @@ pub async fn create_folder(
 }
 
 /// Does what gives `item` another id, and goes on knowing the open requests by theirs. One whose
-/// file said what its tab was given still does: what changed in it is ours.
+/// file said what its tab was given still does: what changed in it is ours. Says how the tabs
+/// name their files `named` from then on, as the saved requests do.
 fn relocated(
     files: &CollectionsFolder,
     known: &mut Known,
     item: &TreeItem,
+    named: Vec<NamedFileItem>,
     act: impl FnOnce() -> Result<String, SaveError>,
-) -> CmdResult<String> {
+) -> CmdResult<RelocatedItem> {
     let now = |id: &str| files.read_request(id).ok().flatten();
     let before: Vec<(String, Read, bool)> = std::mem::take(&mut known.requests)
         .into_iter()
@@ -694,32 +747,40 @@ fn relocated(
         }
         known.requests.insert(id, read);
     }
-    Ok(result?)
+    let id = result?;
+    let files = named
+        .into_iter()
+        .map(|NamedFileItem { from, file }| item.body_file_after(&file, &from.into(), &id))
+        .collect();
+    Ok(RelocatedItem { id, files })
 }
 
+/// `named` has the files of the open tabs.
 #[command]
 pub async fn rename_item(
     item: TreeItemItem,
     name: String,
+    named: Vec<NamedFileItem>,
     requests: State<'_, Requests>,
-) -> CmdResult<String> {
+) -> CmdResult<RelocatedItem> {
     on_files(&requests, move |files, known| {
         let item = item.into();
-        relocated(files, known, &item, || files.rename(&item, &name))
+        relocated(files, known, &item, named, || files.rename(&item, &name))
     })
     .await
 }
 
-/// With `inside` null, a folder becomes a collection.
+/// With `inside` null, a folder becomes a collection. `named` has the files of the open tabs.
 #[command]
 pub async fn move_item(
     item: TreeItemItem,
     inside: Option<String>,
+    named: Vec<NamedFileItem>,
     requests: State<'_, Requests>,
-) -> CmdResult<String> {
+) -> CmdResult<RelocatedItem> {
     on_files(&requests, move |files, known| {
         let item = item.into();
-        relocated(files, known, &item, || {
+        relocated(files, known, &item, named, || {
             files.move_to(&item, inside.as_deref())
         })
     })
@@ -907,6 +968,113 @@ mod tests {
         assert!(is_changed(person.save(&other, "PUT", false)));
     }
 
+    /// The file that the body of the request `id` names, as it is written and as it is read.
+    fn body_file(person: &Person, id: &str) -> (String, Vec<u8>) {
+        let says = person.files.read_request(id).unwrap().unwrap();
+        let Some(Body::File { file }) = says.body else {
+            panic!("it has no file");
+        };
+        let folder = id.rsplit_once('/').unwrap().0;
+        let path = person.dir.path().join("apis").join(folder).join(&file);
+        (file, std::fs::read(path).unwrap())
+    }
+
+    /// A tab of a new request with the file `file`.
+    fn with_file(file: &str) -> EditedItem {
+        EditedItem {
+            method: "PUT".into(),
+            url: "http://a".into(),
+            query: Vec::new(),
+            path: HashMap::new(),
+            headers: Vec::new(),
+            body: BodyItem::File { file: file.into() },
+        }
+    }
+
+    #[test]
+    fn a_tab_goes_on_with_its_files_when_its_request_moves() {
+        let mut person = Person::new();
+        for id in ["c/x/r", "c/y/s"] {
+            person.write(id, "GET");
+        }
+        std::fs::write(person.dir.path().join("apis/c/x/a.json"), "A").unwrap();
+        let tab = person.open("c/x/r");
+        let edited = EditedItem {
+            body: BodyItem::File {
+                file: "a.json".into(),
+            },
+            ..tab.edited.clone()
+        };
+        let shown = |tab: &OpenedItem| ShownItem {
+            id: tab.id.clone(),
+            version: tab.version,
+        };
+        let Person { files, known, .. } = &mut person;
+        let tab = save(files, known, shown(&tab), edited, false).ok().unwrap();
+        let named = |from: TreeItemItem, file: &str| NamedFileItem {
+            from,
+            file: file.into(),
+        };
+        let request = |id: &str| TreeItemItem::Request(id.into());
+        let item: TreeItem = request("c/x/r").into();
+        let open = vec![
+            named(request("c/x/r"), "a.json"),
+            // Chosen in the tab, and not saved.
+            named(request("c/x/r"), "../b.json"),
+            named(TreeItemItem::Folder("c/x".into()), "a.json"),
+        ];
+        let moved = relocated(files, known, &item, open, || {
+            files.move_to(&item, Some("c/y"))
+        });
+        let moved = moved.ok().unwrap();
+        assert_eq!(moved.id, "c/y/r");
+        assert_eq!(moved.files, ["../x/a.json", "../b.json", "a.json"]);
+        assert_eq!(
+            body_file(&person, "c/y/r"),
+            ("../x/a.json".to_owned(), b"A".to_vec())
+        );
+        // What the tab has then is what its file says, and is saved over it.
+        let Person { files, known, .. } = &mut person;
+        let tab = OpenedItem {
+            id: moved.id,
+            ..tab
+        };
+        let edited = with_file(&moved.files[0]);
+        assert!(save(files, known, shown(&tab), edited, false).is_ok());
+        assert_eq!(body_file(&person, "c/y/r").1, b"A");
+    }
+
+    #[test]
+    fn a_new_request_has_its_files_wherever_it_is_saved() {
+        let mut person = Person::new();
+        person.write("c/x/r", "GET");
+        std::fs::write(person.dir.path().join("apis/c/x/a.json"), "A").unwrap();
+        let there = |id: &str| WhereItem::Folder { id: id.into() };
+        let new = || WhereItem::NewCollection { name: "D".into() };
+        for (place, id, named) in [
+            (there("c"), "c/new", "x/a.json"),
+            (there("c/x"), "c/x/new", "a.json"),
+            (new(), "d/new", "../c/x/a.json"),
+        ] {
+            let Person { files, known, .. } = &mut person;
+            let others = vec!["a.json".to_owned(), "b.xml".to_owned(), "/c.bin".to_owned()];
+            let edited = with_file("a.json");
+            let saved = save_new(files, known, place, "new", edited, Some("c/x"), others);
+            let saved = saved.ok().unwrap();
+            assert_eq!(saved.opened.id, id);
+            let other = named.replace("a.json", "b.xml");
+            assert_eq!(saved.files, [named, &other, "/c.bin"]);
+            let file = (named.to_owned(), b"A".to_vec());
+            assert_eq!(body_file(&person, id), file);
+        }
+        // From no folder, a name is what the person wrote.
+        let Person { files, known, .. } = &mut person;
+        let edited = with_file("a.json");
+        let saved = save_new(files, known, there("c/x"), "n", edited, None, Vec::new());
+        assert!(saved.is_ok());
+        assert_eq!(body_file(&person, "c/x/n").0, "a.json");
+    }
+
     #[test]
     fn an_open_request_is_still_known_once_its_folder_has_another_name() {
         let mut person = Person::new();
@@ -919,8 +1087,10 @@ mod tests {
         person.write("c/r", "DELETE");
         let folder = TreeItem::Folder("c/d".into());
         let Person { files, known, .. } = &mut person;
-        let to = relocated(files, known, &folder, || files.rename(&folder, "e"));
-        assert_eq!(to.ok().as_deref(), Some("c/e"));
+        let to = relocated(files, known, &folder, Vec::new(), || {
+            files.rename(&folder, "e")
+        });
+        assert_eq!(to.ok().map(|to| to.id).as_deref(), Some("c/e"));
         let at = |tab: OpenedItem, id: &str| OpenedItem {
             id: id.into(),
             ..tab

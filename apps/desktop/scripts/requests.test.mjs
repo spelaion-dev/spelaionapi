@@ -7,10 +7,12 @@ import {
   draftItem,
   edited,
   editedItem,
+  filesOfTab,
   hasBody,
   isChanged,
   isCurl,
   named,
+  namedFiles,
   NO_TABS,
   noticeClosed,
   opened,
@@ -20,6 +22,7 @@ import {
   relocated,
   restored,
   saved,
+  savedAsNew,
   shown,
   shownItems,
   unsaved,
@@ -296,12 +299,51 @@ test("closing asks about a request whose file is gone, which is only in its tab"
 
 test("a tab follows its request to its new name and place", () => {
   const tabs = opened(open(), "shop/orders");
-  const [first, second] = relocated(tabs, { kind: "folder", id: "shop" }, "store").tabs;
+  const at = (id) => ({ id, files: [] });
+  const [first, second] = relocated(tabs, { kind: "folder", id: "shop" }, at("store"), []).tabs;
   assert.equal(first.place.request, "store/search");
   assert.equal(second.place.folder, "store/orders");
-  assert.equal(relocated(tabs, { kind: "request", id: "shop/search" }, "users/find").tabs[0].place.request, "users/find");
+  assert.equal(relocated(tabs, { kind: "request", id: "shop/search" }, at("users/find"), []).tabs[0].place.request, "users/find");
   assert.equal(named(tabs, () => undefined), tabs);
   assert.equal(named(tabs, () => "Find").tabs[0].place.name, "Find");
+});
+
+test("a tab goes on naming its files when its request moves", () => {
+  const part = (file) => ({ ...row("f", null), file, contentType: null });
+  // Its file has one, and the tab another that is not saved. A second tab is beside it.
+  let tabs = open({ body: { type: "multipart", parts: [part("a.png"), row("b", "1")].map((one) => ({ file: null, contentType: null, ...one })) } });
+  tabs = opened(tabs, "shop");
+  const withFile = (tab, file) => ({ ...tab, body: { ...tab.body, file } });
+  tabs = { ...tabs, tabs: tabs.tabs.map((tab, at) => withFile(tab, at === 0 ? "c.json" : "a.png")) };
+  tabs = opened(tabs);
+  tabs = { ...tabs, tabs: tabs.tabs.map((tab, at) => (at === 2 ? withFile(tab, "a.png") : tab)) };
+  const files = namedFiles(tabs);
+  const search = { kind: "request", id: "shop/search" };
+  assert.deepEqual(files, [
+    { from: search, file: "c.json" },
+    { from: search, file: "a.png" },
+    { from: { kind: "folder", id: "shop" }, file: "a.png" },
+  ]);
+  assert.equal(isChanged(tabs.tabs[0]), false, "what it has for another type of body is not to be saved");
+  const [first, second, third] = relocated(tabs, search, { id: "shop/old/search", files: ["../c.json", "../a.png", "a.png"] }, files).tabs;
+  assert.deepEqual([first.body.file, first.body.parts[0].file, first.body.parts[1].file], ["../c.json", "../a.png", ""]);
+  assert.equal(isChanged(first), false, "its file says the same");
+  assert.deepEqual([second.body.file, third.body.file], ["a.png", "a.png"], "they are where they were");
+});
+
+test("a new request goes on naming its files once it is saved in another folder", () => {
+  let tabs = opened(NO_TABS, "shop/orders");
+  tabs = type(tabs, (now) => ({ body: { ...now.body, kind: "file", file: "a.bin" } }));
+  tabs = type(tabs, (now) => withPart(now, now.nextRow, { name: "f", isFile: true, file: "b.png" }));
+  tabs = type(tabs, (now) => ({ body: { ...now.body, kind: "file" } }));
+  const [tab] = tabs.tabs;
+  const [sent, files] = [editedItem(tab), filesOfTab(tab)];
+  assert.deepEqual(files, ["a.bin", "b.png"]);
+  const now = { opened: item({ body: { type: "file", file: "orders/a.bin" } }), files: ["orders/a.bin", "orders/b.png"] };
+  const [after] = savedAsNew(tabs, tab.id, now, sent, files).tabs;
+  assert.deepEqual([after.body.file, after.body.parts[0].file], ["orders/a.bin", "orders/b.png"]);
+  assert.equal(after.place.request, "shop/search");
+  assert.equal(isChanged(after), false);
 });
 
 test("a new request is offered the end of its address as its name", () => {
