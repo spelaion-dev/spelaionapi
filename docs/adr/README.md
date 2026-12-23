@@ -15,3 +15,4 @@ accepts it.
 | [001](0001-shared-code.md) | What the three products share: `spelaion-common`, two crates taken by tag | Accepted |
 | [002](0002-requests-and-environments.md) | The schema of requests and environments: one TOML file each, in `.spelaion/apis/` and `.spelaion/environments/` | Accepted |
 | [003](0003-http-client.md) | The HTTP client: `hyper` by connection, with `rustls`; nothing is ever sent twice | Accepted |
+| [004](0004-client-certificate-variables.md) | `${…}` in an environment's client certificate and its key too, which changes where ADR-002 lets it be | Accepted |

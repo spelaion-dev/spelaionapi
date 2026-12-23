@@ -1,5 +1,5 @@
 //! The certificates that an environment names: which ones it can, and their files. A team's file
-//! never names one of the person's, and never turns the verification of a server off.
+//! never names one of the person's (ADR-004), and never turns the verification of a server off.
 
 use std::io;
 use std::path::{Path, PathBuf};
