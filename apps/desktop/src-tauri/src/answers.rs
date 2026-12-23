@@ -12,13 +12,13 @@ use specta_typescript::Number;
 use spelaionapi_core::body::{
     Body, Format, Look, NotFormatted, NotShown, SearchProblem, SearchText, Start,
 };
-use spelaionapi_core::send::{Answer, HttpVersion, Phase, Timings};
+use spelaionapi_core::send::{Answer, Hop, HttpVersion, Phase, Timings};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{CmdResult, CommandError};
-use crate::sends::{PhaseItem, Sends};
+use crate::sends::{NotFollowedItem, PhaseItem, Sends};
 
 /// What a body can be shown as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -81,9 +81,48 @@ pub struct TimingsItem {
     pub total: f64,
 }
 
+pub(crate) fn milliseconds(time: Duration) -> f64 {
+    time.as_secs_f64() * 1000.0
+}
+
+/// An answer that was followed: what it said, and what was asked for then.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HopItem {
+    pub status: u16,
+    pub method: String,
+    pub address: AddressItem,
+    /// Whether that is another server: the request went without its credentials.
+    pub elsewhere: bool,
+    /// Of the request that it answered.
+    #[specta(type = Number)]
+    pub took: f64,
+}
+
+/// An address can have a secret: `Debug` does not say it.
+#[derive(Clone, PartialEq, Eq, Serialize, Type)]
+pub struct AddressItem(String);
+
+impl std::fmt::Debug for AddressItem {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str("AddressItem")
+    }
+}
+
+impl From<&Hop> for HopItem {
+    fn from(hop: &Hop) -> Self {
+        Self {
+            status: hop.status,
+            method: hop.method.clone(),
+            address: AddressItem(hop.address.clone()),
+            elsewhere: hop.elsewhere,
+            took: milliseconds(hop.timings.total()),
+        }
+    }
+}
+
 impl From<Timings> for TimingsItem {
     fn from(timings: Timings) -> Self {
-        let milliseconds = |time: Duration| time.as_secs_f64() * 1000.0;
         let part = |(phase, time): (Phase, Duration)| PartItem {
             phase: phase.into(),
             milliseconds: milliseconds(time),
@@ -119,6 +158,13 @@ pub struct AnswerItem {
     /// One for each time a name came.
     pub headers: Vec<HeaderItem>,
     pub timings: TimingsItem,
+    /// The ones that pointed somewhere else and were followed until this one.
+    pub hops: Vec<HopItem>,
+    /// Why it was not followed, if it points somewhere else and would have been.
+    pub not_followed: Option<NotFollowedItem>,
+    /// With the hops, in milliseconds.
+    #[specta(type = Number)]
+    pub took: f64,
     /// The body's bytes, decoded.
     #[specta(type = Number)]
     pub length: u64,
@@ -143,6 +189,9 @@ impl From<&Answer> for AnswerItem {
             version: answer.head.version.into(),
             headers: answer.head.headers.iter().map(header).collect(),
             timings: answer.timings.into(),
+            hops: answer.hops.iter().map(HopItem::from).collect(),
+            not_followed: answer.not_followed.map(NotFollowedItem::from),
+            took: milliseconds(answer.timings.total_after(&answer.hops)),
             length: answer.body.len(),
             received: answer.received,
             rows: answer.body.rows(),

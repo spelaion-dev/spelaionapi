@@ -37,6 +37,7 @@ import { CodeEditor, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
+import { OptionsSection } from "./OptionsSection";
 import { PartsTable, PathTable, RowsTable } from "./RowsTable";
 import { Segmented } from "./Segmented";
 import type { SendAnswer } from "./SendDialogs";
@@ -73,7 +74,7 @@ export type TabHandle = {
   readonly answer: (answer: SendAnswer) => void;
 };
 
-type Section = "parameters" | "headers" | "auth" | "body" | "variables";
+type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables";
 
 /** The send whose answer has a body to save, if there is one. */
 function savable(view: SendView): number | null {
@@ -166,7 +167,7 @@ export const RequestTab = memo(function RequestTab({
   // Its answer goes with the tab.
   useEffect(() => () => sends.current?.forget(), []);
 
-  const { id, method, address, query, path, headers, auth, body, nextRow, place, past } = draft;
+  const { id, method, address, query, path, headers, auth, body, redirects, nextRow, place, past } = draft;
   const pastId = past?.id ?? null;
   useEffect(() => {
     if (pastId === null) return;
@@ -290,6 +291,7 @@ export const RequestTab = memo(function RequestTab({
     ["headers", counted(t("request.headers"), count(headers))],
     ["auth", auth.kind === "inherit" ? t("request.auth") : t("request.authWith", { kind: t(`auth.kinds.${auth.kind}`) })],
     ["body", hasBody(body) ? t("request.bodyWith", { kind }) : t("request.body")],
+    ["options", t("request.options")],
     ["variables", t("request.variables")],
   ];
   const sendKeys = shownKeys("send_request");
@@ -438,6 +440,7 @@ export const RequestTab = memo(function RequestTab({
         </div>
       )}
       {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
+      {section === "options" && <OptionsSection redirects={redirects} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} />}
       {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
       {section === "body" && notChosen !== null && (
         <p className="field-error request-refused" role="alert">

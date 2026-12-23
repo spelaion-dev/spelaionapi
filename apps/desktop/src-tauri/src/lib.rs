@@ -7,6 +7,7 @@
 //! `npm run check` fails on a command declared otherwise.
 
 mod answers;
+mod cookies;
 mod curl;
 mod environments;
 mod error;
@@ -42,6 +43,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::list_requests,
             requests::open_request,
             requests::inherited_auth,
+            requests::inherited_redirects,
             requests::save_request,
             requests::save_new_request,
             requests::credentials_to_save,
@@ -62,6 +64,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             environments::save_environment,
             environments::delete_environment,
             environments::variables_used,
+            cookies::list_cookies,
+            cookies::read_cookie,
+            cookies::delete_cookie,
+            cookies::clear_cookies,
             history::list_history,
             history::open_past,
             history::recall_past,

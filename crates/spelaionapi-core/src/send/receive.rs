@@ -3,6 +3,7 @@
 use std::fmt;
 use std::pin::Pin;
 use std::sync::{Arc, OnceLock};
+use std::time::Duration;
 
 use bytes::Bytes;
 use hyper::Response;
@@ -14,6 +15,7 @@ use tokio::sync::{mpsc, oneshot};
 use super::Deadline;
 use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, Phase, Timings};
+use super::redirects::{Hop, NotFollowed};
 use crate::body::{Body, Coding, Look, NotFormatted, StoreError, extension, store};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -54,6 +56,10 @@ pub struct Answer {
     /// Bytes of the body as they came.
     pub received: u64,
     pub timings: Timings,
+    /// The answers that pointed somewhere else and were followed until this one, in order.
+    pub hops: Vec<Hop>,
+    /// Why it was not followed, if it points somewhere else and would have been.
+    pub not_followed: Option<NotFollowed>,
     /// The body laid out to be read, once somebody has asked for it.
     formatted: OnceLock<Result<Body, NotFormatted>>,
 }
@@ -65,7 +71,18 @@ impl Answer {
             body,
             received,
             timings,
+            hops: Vec::new(),
+            not_followed: None,
             formatted: OnceLock::new(),
+        }
+    }
+
+    /// After the ones that were followed, and why this one was not.
+    pub(crate) fn after(self, hops: Vec<Hop>, not_followed: Option<NotFollowed>) -> Self {
+        Self {
+            hops,
+            not_followed,
+            ..self
         }
     }
 
@@ -137,6 +154,29 @@ async fn next(incoming: &mut Incoming) -> Option<Result<Bytes, hyper::Error>> {
             Err(error) => return Some(Err(error)),
         }
     }
+}
+
+/// The most that is read of a body that nobody will see, and for how long.
+const DROPPED: usize = 64 * 1024;
+const DROPPING: Duration = Duration::from_secs(1);
+
+/// Reads the body of an answer that is followed, so that its connection can be used again. Not a
+/// long one: another connection takes less.
+pub(super) async fn drop_body(mut incoming: Incoming) -> bool {
+    let read = async {
+        let mut read = 0;
+        loop {
+            match next(&mut incoming).await {
+                None => return true,
+                Some(Ok(piece)) => read += piece.len(),
+                Some(Err(_)) => return false,
+            }
+            if read > DROPPED {
+                return false;
+            }
+        }
+    };
+    tokio::time::timeout(DROPPING, read).await.unwrap_or(false)
 }
 
 /// How many pieces wait to be kept before no more are asked for.

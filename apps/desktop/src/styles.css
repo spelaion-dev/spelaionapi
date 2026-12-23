@@ -1428,6 +1428,9 @@ select.rows-field {
   overflow-wrap: anywhere;
   vertical-align: top;
 }
+.rows-fixed > .field-help {
+  font-family: var(--font-ui);
+}
 /* A text only for who hears the page. */
 .visually-hidden {
   position: absolute;

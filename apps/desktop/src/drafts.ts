@@ -29,7 +29,12 @@ export type Written = Address & {
   readonly headers: readonly Row[];
   readonly auth: DraftAuth;
   readonly body: DraftBody;
+  readonly redirects: Redirects;
 };
+
+/** Whether redirects are followed. `inherit`: what its folder says. */
+export type Redirects = "inherit" | "follow" | "stay";
+export const REDIRECTS = ["inherit", "follow", "stay"] as const satisfies readonly Redirects[];
 
 /** How a request says who sends it, with what is written for each kind: changing the kind loses
  *  nothing of the others. */
@@ -131,7 +136,7 @@ export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
 const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
 const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header" };
-const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, nextRow: 1 };
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", nextRow: 1 };
 
 /** A new draft, in front, at the end of the strip; for the folder `folder`, or for none. */
 export function opened(tabs: Tabs, folder: string | null = null): Tabs {
@@ -156,7 +161,7 @@ export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs 
   const address = withAddress(BLANK, item.address);
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), nextRow };
+  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), redirects: "inherit", nextRow };
   const { shell, leftOut, variables } = item;
   const report: PastedReport = { shell, leftOut, variables, files: filesOf(item.body) };
   const says = report.leftOut.length + report.variables.length + report.files.length > 0;
@@ -173,7 +178,7 @@ export function openedAgain(tabs: Tabs, item: PastItem, isThere: (folder: string
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
   const path = Object.fromEntries(Object.entries(item.path).map(([name, value]) => [name, value ?? ""]));
-  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), nextRow };
+  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), nextRow };
   const past: Past = { id, at, environment, withoutBody, kept, was: editedItem(written) };
   return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? { ...tab, ...written, missing, past } : tab)) };
 }
@@ -194,14 +199,21 @@ export function tabOf(tabs: Tabs, request: string): Draft | undefined {
   return tabs.tabs.find(({ place }) => place.kind === "saved" && place.request === request);
 }
 
-function writtenIn({ method, url, query, path, headers, auth, body }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
+function writtenIn({ method, url, query, path, headers, auth, body, followRedirects }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
   const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth) };
+  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth), redirects: writtenRedirects(followRedirects) };
   const all = others.reduce<DraftBody>((all, other) => ({ ...writtenBody(other, row, all), kind: all.kind }), writtenBody(body, row));
   return { ...written, body: all, nextRow };
 }
+
+function writtenRedirects(follow: boolean | null): Redirects {
+  if (follow === null) return "inherit";
+  return follow ? "follow" : "stay";
+}
+
+const redirectsItem = (redirects: Redirects): boolean | null => (redirects === "inherit" ? null : redirects === "follow");
 
 function writtenAuth(auth: AuthItem | null): DraftAuth {
   if (auth === null) return NO_AUTH;
@@ -554,7 +566,7 @@ export function folderOf(place: Place): string | null {
 
 /** What the core is asked to send, and in which environment. */
 export function draftItem(draft: Draft, environment: string | null = null): DraftItem {
-  const { method, address, headers, auth, body, place } = draft;
+  const { method, address, headers, auth, body, redirects, place } = draft;
   return {
     method,
     address,
@@ -562,6 +574,7 @@ export function draftItem(draft: Draft, environment: string | null = null): Draf
     headers: headers.map(({ name, value, enabled }) => ({ name, value, enabled })),
     auth: authItem(auth),
     body: bodyItem(body),
+    followRedirects: redirectsItem(redirects),
     folder: folderOf(place),
     saved: place.kind === "saved" ? place.request : null,
     environment,
@@ -577,6 +590,7 @@ export function editedItem(written: Written): EditedItem {
     headers: written.headers.filter(isWritten).map(rowItem),
     auth: authItem(written.auth),
     body: bodyItem(written.body),
+    followRedirects: redirectsItem(written.redirects),
   };
 }
 
@@ -621,7 +635,7 @@ export function isChanged(tab: Draft): boolean {
     const { text, file, fields, parts } = tab.body;
     const { username, password, token, keyName, keyValue } = tab.auth;
     if ([username, password, token, keyName, keyValue].some((one) => one !== "")) return true;
-    return tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
+    return tab.redirects !== "inherit" || tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }
   return !sameRequest(tab, tab.place.was);
 }
@@ -632,6 +646,7 @@ function sameRequest(tab: Draft, was: EditedItem): boolean {
   return (
     now.method === was.method &&
     now.url === was.url &&
+    now.followRedirects === was.followRedirects &&
     names.length === Object.keys(was.path).length &&
     names.every((name) => now.path[name] === was.path[name]) &&
     sameRows(now.query, was.query) &&

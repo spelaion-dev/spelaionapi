@@ -81,6 +81,7 @@ async fn client_that_blocks() -> (Client, Outgoing) {
     let shared = Shared {
         idle: Arc::default(),
         tls: Arc::new(TlsConfigs::verified_by(Arc::new(Blocking))),
+        ..Shared::default()
     };
     let client = Client {
         shared: Arc::new(shared),

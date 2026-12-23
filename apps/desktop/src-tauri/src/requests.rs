@@ -221,6 +221,8 @@ pub struct EditedItem {
     /// `null`: its folder's.
     pub auth: Option<AuthItem>,
     pub body: BodyItem,
+    /// Whether redirects are followed. `null`: what its folder says.
+    pub follow_redirects: Option<bool>,
 }
 
 /// How a request says who sends it. It may hold a secret: it has no `Debug`.
@@ -255,6 +257,15 @@ pub enum KeyPlaceItem {
 #[serde(rename_all = "camelCase")]
 pub struct InheritedAuthItem {
     pub auth: AuthItem,
+    /// The folder's file.
+    pub file: String,
+}
+
+/// Whether the redirects of a request that says nothing are followed, and who says it.
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedRedirectsItem {
+    pub follow: bool,
     /// The folder's file.
     pub file: String,
 }
@@ -596,6 +607,7 @@ impl From<Edited> for EditedItem {
             headers: edited.headers.iter().map(RowItem::from).collect(),
             auth: edited.auth.as_ref().map(AuthItem::from),
             body: edited.body.as_ref().map_or(BodyItem::None, BodyItem::from),
+            follow_redirects: edited.follow_redirects,
         }
     }
 }
@@ -610,6 +622,7 @@ impl From<EditedItem> for Edited {
             headers: edited.headers.into_iter().map(Row::from).collect(),
             auth: edited.auth.map(Auth::from),
             body: edited.body.into(),
+            follow_redirects: edited.follow_redirects,
         }
     }
 }
@@ -700,6 +713,23 @@ pub async fn inherited_auth(
         Some(InheritedAuthItem {
             auth: (&auth.value).into(),
             file: auth.origin.file()?.display().to_string(),
+        })
+    });
+    Ok(said)
+}
+
+/// Whether the folder `folder` says that redirects are followed, and which file does; `null` when
+/// none says it.
+#[command]
+pub async fn inherited_redirects(
+    folder: String,
+    requests: State<'_, Requests>,
+) -> CmdResult<Option<InheritedRedirectsItem>> {
+    let (_, given) = Requests::to_send(&requests, folder, None).await?;
+    let said = given.follow_redirects().and_then(|follow| {
+        Some(InheritedRedirectsItem {
+            follow: follow.value,
+            file: follow.origin.file()?.display().to_string(),
         })
     });
     Ok(said)
@@ -1089,6 +1119,7 @@ mod tests {
             auth: None,
             headers: Vec::new(),
             body: BodyItem::File { file: file.into() },
+            follow_redirects: None,
         }
     }
 

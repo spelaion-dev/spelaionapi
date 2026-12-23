@@ -111,7 +111,8 @@
     "credentials": "In the file of this request as text, for whoever reads it: {{names}}.",
     "variables": "Variables",
     "auth": "Authentication",
-    "authWith": "Authentication ({{kind}})"
+    "authWith": "Authentication ({{kind}})",
+    "options": "Options"
   },
   "rows": {
     "enabled": "Sent",
@@ -262,7 +263,21 @@
     },
     "save": "Save the body to a file",
     "saved": "Saved in {{file}}",
-    "notSaved": "Could not save the body: {{detail}}"
+    "notSaved": "Could not save the body: {{detail}}",
+    "redirects": "Redirects",
+    "hopStatus": "Status",
+    "hopTo": "Then asked for",
+    "hopTime": "Time",
+    "hopElsewhere": "Another server: it went without credentials, headers of yours or a body.",
+    "hopsTook": "{{time}} with the redirects. Below, the last request.",
+    "notFollowed": {
+      "notAddress": "This redirect was not followed: it gives no address that can be asked for.",
+      "tooMany": "This redirect was not followed: there were too many before it.",
+      "bodyElsewhere": "This redirect was not followed: the body would have gone to another server.",
+      "bodyUnfinished": "This redirect was not followed: it came before the whole body was sent.",
+      "secretElsewhere": "This redirect was not followed: its address would take a secret to another server.",
+      "asks": "This redirect was not followed: the environment asks before that request. Send it yourself if you want to."
+    }
   },
   "send": {
     "arrival": {
@@ -376,7 +391,8 @@
       "edit_environment": "Edit the environment that is chosen",
       "delete_environment": "Delete the environment that is chosen",
       "show_history": "Show the history",
-      "clear_history": "Delete the history"
+      "clear_history": "Delete the history",
+      "show_cookies": "Show the cookies of the environment"
     },
     "unselected": "Needs something selected in Requests",
     "noEnvironment": "Needs an environment that is chosen"
@@ -757,5 +773,37 @@
     "anotherKey": "the key is not the certificate's",
     "badKey": "its key is damaged, or of a kind that cannot be used",
     "badCertificate": "its certificate cannot be used"
+  },
+  "options": {
+    "redirects": "Redirects",
+    "redirectKinds": {
+      "inherit": "As its folder says",
+      "follow": "Followed",
+      "stay": "Not followed"
+    },
+    "redirectsHelp": "To another server goes no credential, no header of yours and no body: only the method and what says how the response is read.",
+    "nothingInherited": "No folder says it: they are followed.",
+    "inheritedFollow": "They are followed, as {{file}} says.",
+    "inheritedStay": "They are not followed, as {{file}} says."
+  },
+  "cookies": {
+    "open": "Cookies…",
+    "title": "Cookies of “{{name}}”",
+    "titleOfNone": "Cookies with no environment",
+    "helpOfNone": "They go only with what is sent in no environment, and last until SpelaionAPI closes.",
+    "help": "They go only with what is sent in this environment, and last until SpelaionAPI closes.",
+    "empty": "No server has set a cookie here.",
+    "caption": "Cookies",
+    "goesTo": "Goes to",
+    "until": "Until",
+    "untilClosed": "SpelaionAPI closes",
+    "andBelow": "And the hosts below it",
+    "secure": "Only over HTTPS",
+    "httpOnly": "Hidden from the scripts of a page",
+    "show": "Show",
+    "showOf": "Show the value of {{name}}",
+    "delete": "Delete",
+    "deleteOf": "Delete {{name}}",
+    "deleteAll": "Delete all"
   }
 }

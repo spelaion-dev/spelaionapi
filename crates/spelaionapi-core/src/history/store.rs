@@ -140,10 +140,20 @@ impl History {
         let Some((end, KeptBody { text, kept })) = trace.end(state, responses) else {
             return Ok(());
         };
-        let (outcome, status, took) = match &end {
-            End::Done { head, timings, .. } => ("answered", Some(head.status), timings.total()),
-            End::Failed { timings, .. } => ("failed", None, timings.total()),
-            End::Cancelled => ("cancelled", None, Duration::ZERO),
+        let (outcome, status) = match &end {
+            End::Done { head, .. } => ("answered", Some(head.status)),
+            End::Failed { .. } => ("failed", None),
+            End::Cancelled => ("cancelled", None),
+        };
+        // With the requests that were followed, though they are not kept.
+        let took = match state {
+            SendState::Done(answer) => answer.timings.total_after(&answer.hops),
+            SendState::Failed(failure) => failure.timings.total_after(&failure.hops),
+            SendState::Preparing
+            | SendState::Connecting { .. }
+            | SendState::Waiting
+            | SendState::Downloading { .. }
+            | SendState::Cancelled => Duration::ZERO,
         };
         let mut database = self.database();
         let change = database.transaction()?;

@@ -158,6 +158,7 @@ const file = {
   headers: [row("X-On", "1", { description: "Why" }), row("X-Off", null, { enabled: false })],
   auth: null,
   body: { type: "text", kind: "json", text: "{}", variables: false },
+  followRedirects: null,
 };
 const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, credentials: [], edited: { ...file, ...change } });
 const open = (change) => shown(NO_TABS, item(change));
@@ -250,6 +251,18 @@ test("a new request with a credential of any type is not closed without asking",
   }
 });
 
+test("whether redirects are followed is what the file says until it is edited", () => {
+  for (const [followRedirects, redirects] of [[null, "inherit"], [true, "follow"], [false, "stay"]]) {
+    const tabs = open({ followRedirects });
+    assert.equal(tabs.tabs[0].redirects, redirects);
+    assert.equal(editedItem(tabs.tabs[0]).followRedirects, followRedirects);
+    assert.equal(draftItem(tabs.tabs[0]).followRedirects, followRedirects);
+    assert.ok(!isChanged(tabs.tabs[0]));
+    assert.ok(isChanged(type(tabs, () => ({ redirects: redirects === "stay" ? "inherit" : "stay" })).tabs[0]));
+  }
+  assert.ok(isChanged(type(opened(NO_TABS), () => ({ redirects: "stay" })).tabs[0]));
+});
+
 const past = (change = {}) => ({
   id: 7,
   at: 1,
@@ -261,6 +274,7 @@ const past = (change = {}) => ({
   headers: [row("X-A", "1")],
   auth: AUTHS[2],
   body: { type: "text", kind: "json", text: "{}", variables: false },
+  followRedirects: false,
   missing: ["X-Token"],
   withoutBody: false,
   kept: "whole",
@@ -277,6 +291,7 @@ test("a send of the history opens in a tab of its own, which has nothing to save
   const { method, address, path, auth, body, headers } = draftItem(tab);
   assert.deepEqual({ method, address, path, auth, body }, { method: "POST", address: "https://a.test/{id}?q=1", path: { id: "7" }, auth: AUTHS[2], body: past().body });
   assert.equal(headers[0].name, "X-A");
+  assert.equal(draftItem(tab).followRedirects, false);
   assert.ok(!isChanged(tab));
   assert.ok(isChanged(edited(tabs, 2, () => ({ method: "PUT" })).tabs[1]));
   // The same one again is another tab: the first may have been written in.

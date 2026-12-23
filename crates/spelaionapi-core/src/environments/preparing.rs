@@ -15,10 +15,13 @@ use super::folder::OpenEnvironment;
 use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
 use super::send_guard::{self, Question};
 use super::tls_files::{TlsFileProblem, tls_settings};
+use super::types::Asks;
 use crate::collections::Inherited;
 use crate::history::Trace;
 use crate::problem::FileProblem;
-use crate::send::{Client, Draft, DraftProblem, Outgoing, Sending, Terms, TlsSettings};
+use crate::send::{
+    Client, Draft, DraftProblem, Following, Made, Outgoing, Redirects, Sending, Terms, TlsSettings,
+};
 
 /// Why a request is not sent. Nothing went out, and nothing here holds a secret.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -93,8 +96,9 @@ impl Ready {
     /// Sends it, once. The trace is what the history keeps of it, once it ends.
     pub fn send(self, client: &Client) -> (Sending, Trace) {
         let unverified = self.is_unverified();
-        let trace = self.trace.sent_now(unverified);
-        (client.send(self.outgoing, self.terms), trace)
+        let sending = client.send(self.outgoing, self.terms);
+        let trace = self.trace.sent_now(unverified, sending.cookies());
+        (sending, trace)
     }
 }
 
@@ -146,14 +150,15 @@ impl Unsent {
         let Some(environment) = self.environment.clone() else {
             let values = Values::default();
             let given = self.given.clone();
-            let (outgoing, limits) = self.draft.outgoing_with(given, &values)?;
+            let made = self.draft.outgoing_with(given, &values)?;
             let trace = Trace::of(&self, &values)?;
             let terms = Terms {
-                limits,
+                limits: made.limits,
+                redirects: redirects(made.follows, &trace, Asks::default()),
                 ..Terms::default()
             };
             return Ok(Step::Ready(Box::new(Ready {
-                outgoing,
+                outgoing: made.outgoing,
                 terms,
                 trace,
             })));
@@ -182,25 +187,40 @@ impl Unsent {
                 typed,
             })));
         }
-        let (outgoing, limits) = self.draft.outgoing_with(self.given.clone(), &values)?;
+        let Made {
+            outgoing,
+            limits,
+            follows,
+        } = self.draft.outgoing_with(self.given.clone(), &values)?;
         check_hosts(&environment, &values, &outgoing, sources)?;
         // In clear there is nobody to verify, nor anybody to show a certificate to.
         let tls = match &environment.says.tls {
             Some(tls) if outgoing.is_secure() => tls_settings(&environment, tls, sources)?,
             Some(_) | None => TlsSettings::default(),
         };
+        let trace = Trace::of(&self, &values)?;
+        let asks = environment.kind.as_ref().map(|kind| kind.asks);
         let terms = Terms {
             environment: Some(environment.key()),
             tls,
             limits,
+            redirects: redirects(follows, &trace, asks.unwrap_or_default()),
         };
-        let trace = Trace::of(&self, &values)?;
         let ready = Ready {
             outgoing,
             terms,
             trace,
         };
         Ok(send_guard::guard(ready, environment))
+    }
+}
+
+fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {
+    if follows {
+        let known = trace.known().clone();
+        Redirects::Follow(Following { known, asks })
+    } else {
+        Redirects::Stay
     }
 }
 

@@ -36,6 +36,12 @@ struct KeptAuth {
     own: Option<Whole<Auth>>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct KeptOptions {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    follow_redirects: Option<bool>,
+}
+
 /// What a tab has, as it is written.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Kept {
@@ -52,6 +58,9 @@ pub(super) struct Kept {
     auth: Option<KeptAuth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body: Option<Whole<Body>>,
+    /// `None`: as `auth`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    options: Option<KeptOptions>,
     #[serde(default)]
     others: Vec<Body>,
 }
@@ -112,6 +121,7 @@ impl Kept {
             headers,
             auth,
             body,
+            follow_redirects,
         } = edited;
         let mut missing = Vec::new();
         let kept = Self {
@@ -148,6 +158,9 @@ impl Kept {
             body: body.as_ref().map(|body| {
                 let own = file.and_then(|f| f.body.as_ref());
                 whole(body, own, &mut missing, |hiding, body| hiding.body(body))
+            }),
+            options: Some(KeptOptions {
+                follow_redirects: *follow_redirects,
             }),
             others: others
                 .iter()
@@ -210,6 +223,10 @@ impl Kept {
             body: self
                 .body
                 .map(|kept| whole(kept, file.and_then(|f| f.body.as_ref()), &mut missing)),
+            follow_redirects: match self.options {
+                Some(KeptOptions { follow_redirects }) => follow_redirects,
+                None => file.and_then(|f| f.options.follow_redirects),
+            },
         };
         let others = self.others;
         (Written { edited, others }, missing)

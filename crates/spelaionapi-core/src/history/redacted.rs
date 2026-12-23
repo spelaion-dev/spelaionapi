@@ -15,7 +15,9 @@ use crate::collections::{
 use crate::environments::{Unsent, Values};
 use crate::known_secrets::{HIDDEN, KnownSecrets};
 use crate::secrets::Hiding;
-use crate::send::{DraftProblem, Head, SendError, SendState, Timings, secrets_of};
+use crate::send::{
+    DraftProblem, Head, Hop, NotFollowed, SendError, SendState, SentCookies, Timings, secrets_of,
+};
 
 /// What is kept of a body, in bytes.
 pub(super) const MOST_BODY: usize = 256 * 1024;
@@ -35,6 +37,9 @@ pub struct KeptRequest {
     /// `None`: its folder's.
     pub auth: Option<Auth>,
     pub body: Option<Body>,
+    /// Whether it said that redirects are followed. `None`: what its folder says.
+    #[serde(default)]
+    pub follow_redirects: Option<bool>,
     /// What it had and is not here, by its name.
     pub missing: Vec<String>,
     /// Whether it had a body that is not here: it was too big, or gave its place to newer ones.
@@ -68,6 +73,7 @@ impl KeptRequest {
             headers,
             auth,
             body,
+            follow_redirects: _,
             missing: _,
             without_body: _,
         } = self;
@@ -142,6 +148,8 @@ pub struct Trace {
     pub(super) address: String,
     pub(super) request: KeptRequest,
     known: KnownSecrets,
+    /// The ones that went with it, which are known once they are sent.
+    cookies: SentCookies,
 }
 
 /// It has the secrets that were sent.
@@ -177,6 +185,7 @@ impl Trace {
             headers: draft.headers.clone(),
             auth: draft.auth.clone(),
             body: draft.body.clone(),
+            follow_redirects: draft.options.follow_redirects,
             missing: Vec::new(),
             without_body: false,
         };
@@ -242,12 +251,18 @@ impl Trace {
             address,
             request: kept,
             known,
+            cookies: SentCookies::default(),
         })
     }
 
+    pub(crate) fn known(&self) -> &KnownSecrets {
+        &self.known
+    }
+
     /// The person may have taken a while to say yes to it.
-    pub(crate) fn sent_now(self, unverified: bool) -> Self {
+    pub(crate) fn sent_now(self, unverified: bool, cookies: SentCookies) -> Self {
         Self {
+            cookies,
             at: now(),
             unverified,
             ..self
@@ -256,9 +271,25 @@ impl Trace {
 
     /// How it ended, without its secrets. `None` when it has not.
     pub(super) fn end(&self, state: &SendState, responses: bool) -> Option<(End, KeptBody)> {
-        let out = |text: &str| self.known.out_of(text);
+        let mut known = self.known.clone();
+        for cookies in self.cookies.all() {
+            known.add_written("", &cookies);
+        }
+        let out = |text: &str| known.out_of(text);
         // One that is too short to be looked for may be anywhere in what came back.
-        let can_tell = self.known.can_be_found();
+        let can_tell = known.can_be_found();
+        // An address is what a server said.
+        let hops_of = |hops: &[Hop]| -> Vec<Hop> {
+            if !(responses && can_tell) {
+                return Vec::new();
+            }
+            let without = |hop: &Hop| Hop {
+                address: out(&without_query(&hop.address)),
+                method: out(&hop.method),
+                ..hop.clone()
+            };
+            hops.iter().map(without).collect()
+        };
         Some(match state {
             SendState::Preparing
             | SendState::Connecting { .. }
@@ -270,8 +301,11 @@ impl Trace {
                 error.problem.each_text(&mut |text| {
                     *text = if can_tell { out(text) } else { String::new() };
                 });
-                let timings = failure.timings;
-                let end = End::Failed { error, timings };
+                let end = End::Failed {
+                    error,
+                    timings: failure.timings,
+                    hops: hops_of(&failure.hops),
+                };
                 (end, KeptBody::none(BodyKept::Whole))
             }
             SendState::Done(answer) => {
@@ -280,7 +314,7 @@ impl Trace {
                 } else if !can_tell {
                     KeptBody::none(BodyKept::MayHaveSecret)
                 } else {
-                    self.body(&answer.body)
+                    body_without(&known, &answer.body)
                 };
                 let mut head = (*answer.head).clone();
                 if !(responses && can_tell) {
@@ -298,49 +332,52 @@ impl Trace {
                     head,
                     received: answer.received,
                     timings: answer.timings,
+                    hops: hops_of(&answer.hops),
+                    not_followed: answer.not_followed,
                 };
                 (end, body)
             }
         })
     }
+}
 
-    fn body(&self, body: &AnswerBody) -> KeptBody {
-        let Ok(mut bytes) = body.bytes(0, MOST_BODY + PAST_IT) else {
-            return KeptBody::none(BodyKept::NotText);
-        };
-        let is_cut = body.len() > bytes.len() as u64;
-        // The end can be in the middle of a character.
-        if let Err(error) = std::str::from_utf8(&bytes)
-            && is_cut
-            && error.error_len().is_none()
-        {
-            bytes.truncate(error.valid_up_to());
-        }
-        let Ok(text) = String::from_utf8(bytes) else {
-            return KeptBody::none(BodyKept::NotText);
-        };
-        // Other encodings have them, and nothing would be found there.
-        if text.contains('\0') {
-            return KeptBody::none(BodyKept::NotText);
-        }
-        let mut told = Hiding::new(HIDDEN).text(&self.known.out_of(&text));
-        let mut most = MOST_BODY;
-        if is_cut {
-            most = most.min(told.len().saturating_sub(PAST_IT));
-        }
-        let is_all = !is_cut && told.len() <= most;
-        while !told.is_char_boundary(most.min(told.len())) {
-            most -= 1;
-        }
-        told.truncate(most);
-        KeptBody {
-            text: Some(told),
-            kept: if is_all {
-                BodyKept::Whole
-            } else {
-                BodyKept::Start
-            },
-        }
+/// What is kept of `body`, without what is `known`.
+fn body_without(known: &KnownSecrets, body: &AnswerBody) -> KeptBody {
+    let Ok(mut bytes) = body.bytes(0, MOST_BODY + PAST_IT) else {
+        return KeptBody::none(BodyKept::NotText);
+    };
+    let is_cut = body.len() > bytes.len() as u64;
+    // The end can be in the middle of a character.
+    if let Err(error) = std::str::from_utf8(&bytes)
+        && is_cut
+        && error.error_len().is_none()
+    {
+        bytes.truncate(error.valid_up_to());
+    }
+    let Ok(text) = String::from_utf8(bytes) else {
+        return KeptBody::none(BodyKept::NotText);
+    };
+    // Other encodings have them, and nothing would be found there.
+    if text.contains('\0') {
+        return KeptBody::none(BodyKept::NotText);
+    }
+    let mut told = Hiding::new(HIDDEN).text(&known.out_of(&text));
+    let mut most = MOST_BODY;
+    if is_cut {
+        most = most.min(told.len().saturating_sub(PAST_IT));
+    }
+    let is_all = !is_cut && told.len() <= most;
+    while !told.is_char_boundary(most.min(told.len())) {
+        most -= 1;
+    }
+    told.truncate(most);
+    KeptBody {
+        text: Some(told),
+        kept: if is_all {
+            BodyKept::Whole
+        } else {
+            BodyKept::Start
+        },
     }
 }
 
@@ -351,6 +388,18 @@ fn now() -> i64 {
     })
 }
 
+/// An address that a server said, without what is in its query: a code that gives a session has
+/// any name there.
+fn without_query(address: &str) -> String {
+    let (path, query) = address.split_once('?').unwrap_or((address, ""));
+    let path = Hiding::new(HIDDEN).address(path);
+    if query.is_empty() {
+        path
+    } else {
+        format!("{path}?{HIDDEN}")
+    }
+}
+
 /// How a send ended.
 #[derive(Serialize, Deserialize)]
 pub(super) enum End {
@@ -358,10 +407,16 @@ pub(super) enum End {
         head: Head,
         received: u64,
         timings: Timings,
+        #[serde(default)]
+        hops: Vec<Hop>,
+        #[serde(default)]
+        not_followed: Option<NotFollowed>,
     },
     Failed {
         error: SendError,
         timings: Timings,
+        #[serde(default)]
+        hops: Vec<Hop>,
     },
     Cancelled,
 }

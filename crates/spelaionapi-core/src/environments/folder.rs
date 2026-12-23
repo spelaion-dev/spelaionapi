@@ -97,7 +97,7 @@ impl OpenEnvironment {
     /// What tells it from any other, for the connections that are kept open: two folders can
     /// have one of the same name.
     pub(super) fn key(&self) -> String {
-        self.from.folder.join(&self.id).display().to_string()
+        self.from.key(&self.id)
     }
 
     /// Whether its files still say what they said when it was opened.
@@ -130,6 +130,12 @@ pub enum ChangeError {
 }
 
 impl EnvironmentsFolder {
+    /// What tells the environment `id` from any other, there or not: its cookies are asked for
+    /// by it.
+    pub fn key(&self, id: &str) -> String {
+        self.folder.join(id).display().to_string()
+    }
+
     /// The person's own, in their folder.
     pub fn personal(personal: &Path) -> Self {
         Self {
