@@ -127,6 +127,15 @@ export const commands = {
 	 *  worth where it would be sent. Reads no secret.
 	 */
 	variablesUsed: (draft: DraftItem_Deserialize) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_used", { draft })),
+	/**  The last sends, or the ones before `before`. */
+	listHistory: (before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { before })),
+	/**  The request of one of them, for a tab. `null` when it is not there any more. */
+	openPast: (id: PastId) => typedError<PastItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("open_past", { id })),
+	/**  How it ended, with what was kept of its answer, until `forget_send`. Nothing is sent. */
+	recallPast: (id: PastId) => typedError<RecalledItem | null, CommandError_Serialize>(__TAURI_INVOKE("recall_past", { id })),
+	deletePast: (id: PastId) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_past", { id })),
+	/**  Deletes the whole history. */
+	clearHistory: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_history")),
 	/**  Reads a cURL command. With no `shell`, its quotes say whose it is. */
 	readCurl: (text: string, shell: ShellItem | null) => typedError<PastedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_curl", { text, shell })),
 	/**
@@ -162,6 +171,7 @@ export const commands = {
 
 /** Events */
 export const events = {
+	historyChanged: makeEvent<HistoryChanged_Serialize, HistoryChanged_Deserialize>("history-changed"),
 	settingsChanged: makeEvent<SettingsChanged, SettingsChanged>("settings-changed"),
 	windowCloseRequested: makeEvent<WindowCloseRequested, WindowCloseRequested>("window-close-requested"),
 };
@@ -232,6 +242,9 @@ export type BodyItem_Serialize = { type: "none" } | { type: "text"; kind: TextKi
 variables: boolean } | 
 /**  The text is what the file has. */
 { type: "textFile"; kind: TextKindItem; file: string } | { type: "form"; fields: RowItem_Serialize[] } | { type: "multipart"; parts: BodyPartItem_Serialize[] } | { type: "file"; file: string };
+
+/**  How much is kept of an answer's body, or why there is none. */
+export type BodyKeptItem = "whole" | "start" | "notText" | "turnedOff" | "mayHaveSecret" | "madeRoom";
 
 /**  A part of a body in parts: a value, or a file. */
 export type BodyPartItem = BodyPartItem_Serialize | BodyPartItem_Deserialize;
@@ -350,6 +363,8 @@ command: string } |
 { kind: "secretsNotForgotten"; problem: SecretProblemItem_Deserialize } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
+/**  The history could not be read or written. */
+{ kind: "history"; problem: HistoryProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
@@ -410,6 +425,8 @@ command: string } |
 { kind: "secretsNotForgotten"; problem: SecretProblemItem_Serialize } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
+/**  The history could not be read or written. */
+{ kind: "history"; problem: HistoryProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
@@ -707,6 +724,42 @@ export type HeaderRowItem = {
 	enabled: boolean,
 };
 
+/**  A send ended: it is in the history, unless something went wrong. */
+export type HistoryChanged = HistoryChanged_Serialize | HistoryChanged_Deserialize;
+
+/**  A send ended: it is in the history, unless something went wrong. */
+export type HistoryChanged_Deserialize = {
+	/**  Why it was not kept. */
+	problem?: HistoryProblemItem | null,
+};
+
+/**  A send ended: it is in the history, unless something went wrong. */
+export type HistoryChanged_Serialize = {
+	/**  Why it was not kept. */
+	problem: HistoryProblemItem | null,
+};
+
+export type HistoryPageItem = HistoryPageItem_Serialize | HistoryPageItem_Deserialize;
+
+export type HistoryPageItem_Deserialize = {
+	/**  The last one first. */
+	sends: ListedItem_Deserialize[],
+	/**  Whether there are older ones. */
+	more: boolean,
+};
+
+export type HistoryPageItem_Serialize = {
+	/**  The last one first. */
+	sends: ListedItem_Serialize[],
+	/**  Whether there are older ones. */
+	more: boolean,
+};
+
+/**  Why the history could not be read or written. */
+export type HistoryProblemItem = 
+/**  A newer version of the app wrote it. */
+{ kind: "newer" } | { kind: "unreadable" } | { kind: "system"; detail: string };
+
 export type HttpVersionItem = "1.0" | "1.1" | "2";
 
 /**  Who says how a request that says nothing is sent. */
@@ -727,6 +780,36 @@ export type LeftOutItem = {
 };
 
 export type LimitItem = "connect" | "whole";
+
+export type ListedItem = ListedItem_Serialize | ListedItem_Deserialize;
+
+export type ListedItem_Deserialize = {
+	id: PastId,
+	/**  In milliseconds since 1970. */
+	at: number,
+	/**  The environment's name. */
+	environment?: string | null,
+	/**  Its server was not verified. */
+	unverified: boolean,
+	method: string,
+	address: string,
+	outcome: OutcomeItem,
+	milliseconds: number,
+};
+
+export type ListedItem_Serialize = {
+	id: PastId,
+	/**  In milliseconds since 1970. */
+	at: number,
+	/**  The environment's name. */
+	environment: string | null,
+	/**  Its server was not verified. */
+	unverified: boolean,
+	method: string,
+	address: string,
+	outcome: OutcomeItem,
+	milliseconds: number,
+};
 
 /**  What a body can be shown as. */
 export type LookItem = "text" | "json" | "xml" | "picture";
@@ -855,10 +938,63 @@ export type OpenedItem_Serialize = {
 	edited: EditedItem_Serialize,
 };
 
+/**  How a send ended, in a line. */
+export type OutcomeItem = { kind: "answered"; status: number } | { kind: "failed" } | { kind: "cancelled" };
+
 /**  How long a part of a send took. */
 export type PartItem = {
 	phase: PhaseItem,
 	milliseconds: number,
+};
+
+/**  What one of them is known by. */
+export type PastId = number;
+
+/**  A send of the history, for a tab to show its request. */
+export type PastItem = PastItem_Serialize | PastItem_Deserialize;
+
+/**  A send of the history, for a tab to show its request. */
+export type PastItem_Deserialize = {
+	id: PastId,
+	at: number,
+	environment?: string | null,
+	/**  The folder that the request was in: it may not be there any more. */
+	folder?: string | null,
+	method: string,
+	/**  With its query. */
+	address: string,
+	path: { [key in string]: string },
+	headers: RowItem_Deserialize[],
+	auth?: AuthItem | null,
+	body: BodyItem_Deserialize,
+	/**  What may be secret and was not kept, by its name. */
+	missing: string[],
+	/**  The request's body was too big to be kept. */
+	withoutBody: boolean,
+	/**  How much there is of the answer's. */
+	kept: BodyKeptItem,
+};
+
+/**  A send of the history, for a tab to show its request. */
+export type PastItem_Serialize = {
+	id: PastId,
+	at: number,
+	environment: string | null,
+	/**  The folder that the request was in: it may not be there any more. */
+	folder: string | null,
+	method: string,
+	/**  With its query. */
+	address: string,
+	path: { [key in string]: string },
+	headers: RowItem_Serialize[],
+	auth: AuthItem | null,
+	body: BodyItem_Serialize,
+	/**  What may be secret and was not kept, by its name. */
+	missing: string[],
+	/**  The request's body was too big to be kept. */
+	withoutBody: boolean,
+	/**  How much there is of the answer's. */
+	kept: BodyKeptItem,
 };
 
 /**  What a command asks for. It may hold a secret: it has no `Debug`. */
@@ -924,6 +1060,14 @@ export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string
 { kind: "environment"; field: string | null; problem: EnvironmentProblemItem } | 
 /**  Of a file that the products share, in the words of the crate that reads it. */
 { kind: "shared"; detail: string };
+
+/**  How one of the history ended, with the number that its answer is read by. */
+export type RecalledItem = {
+	send: number,
+	state: SendStateItem,
+	/**  Its server was not verified. */
+	unverified: boolean,
+};
 
 /**  Why a text does not say where a secret is. */
 export type ReferenceProblemItem = "notAReference" | "vault" | "reservedName" | "runsAProgram";
@@ -1114,7 +1258,7 @@ export type SettingChangeItem = SettingChangeItem_Serialize | SettingChangeItem_
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | 
+export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -1125,7 +1269,7 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | 
+export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -1150,6 +1294,8 @@ export type SettingsItem = {
 	editorFontSize: number,
 	editorLineNumbers: boolean,
 	editorWordWrap: boolean,
+	/**  Whether the history keeps what the servers answer. */
+	historyKeepResponses: boolean,
 	/**
 	 *  The person's own keys for the app's commands, by command id; `""` takes a command's
 	 *  keys away.

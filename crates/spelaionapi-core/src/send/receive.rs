@@ -8,6 +8,7 @@ use bytes::Bytes;
 use hyper::Response;
 use hyper::body::{Body as _, Incoming};
 use hyper::ext::ReasonPhrase;
+use serde::{Deserialize, Serialize};
 use tokio::sync::{mpsc, oneshot};
 
 use super::Deadline;
@@ -15,7 +16,7 @@ use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, Phase, Timings};
 use crate::body::{Body, Coding, Look, NotFormatted, StoreError, extension, store};
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HttpVersion {
     Http1_0,
     Http1_1,
@@ -23,7 +24,7 @@ pub enum HttpVersion {
 }
 
 /// An answer's status and headers.
-#[derive(Clone, PartialEq, Eq)]
+#[derive(Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Head {
     pub status: u16,
     /// As the server wrote it, or the usual one of that status: HTTP/2 sends none.
@@ -58,7 +59,7 @@ pub struct Answer {
 }
 
 impl Answer {
-    pub(super) fn new(head: Arc<Head>, body: Body, received: u64, timings: Timings) -> Self {
+    pub(crate) fn new(head: Arc<Head>, body: Body, received: u64, timings: Timings) -> Self {
         Self {
             head,
             body,

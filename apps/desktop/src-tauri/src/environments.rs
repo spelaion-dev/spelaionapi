@@ -446,6 +446,7 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
     blocking(move || {
         Ok(Unsent {
             environment: opened(draft.environment.as_deref())?,
+            request: draft.saved.clone(),
             draft: draft.with(saved),
             given,
         })

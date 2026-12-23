@@ -8,7 +8,7 @@ export type Settings = SettingsItem;
 export type SettingChange = SettingChangeItem;
 
 /** The categories of the Settings dialog, in its list's order. */
-export const SETTINGS_CATEGORIES = ["appearance", "editor", "shortcuts"] as const;
+export const SETTINGS_CATEGORIES = ["appearance", "editor", "history", "shortcuts"] as const;
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 
 /** The control of a setting the core refused, by its place in the file. */

@@ -102,6 +102,31 @@ pub(super) fn written(
     }
 }
 
+/// What is secret of `auth`, as it is sent, with the name that each is told by. Whoever wrote it
+/// there said that it is one, whatever it looks like. `replace` gives a value with its variables
+/// replaced.
+pub(crate) fn secrets_of(
+    auth: &Auth,
+    replace: impl Fn(&str) -> Result<String, DraftProblem>,
+) -> Result<Vec<(String, String)>, DraftProblem> {
+    let of_the_header = |secret: String| ("Authorization".to_owned(), secret);
+    Ok(match auth {
+        Auth::None => Vec::new(),
+        Auth::Basic { username, password } => {
+            let (user, password) = (replace(username)?, replace(password)?);
+            if user.is_empty() && password.is_empty() {
+                return Ok(Vec::new());
+            }
+            let both = STANDARD.encode(format!("{user}:{password}"));
+            // Some services have their key as the user.
+            let secret = if password.is_empty() { user } else { password };
+            vec![of_the_header(secret), of_the_header(both)]
+        }
+        Auth::Bearer { token } => vec![of_the_header(replace(token)?)],
+        Auth::ApiKey { name, value, .. } => vec![(name.trim().to_owned(), replace(value)?)],
+    })
+}
+
 /// `Basic …`, of a user and a password in UTF-8.
 pub(crate) fn basic(user: &str, password: &str) -> String {
     format!("Basic {}", STANDARD.encode(format!("{user}:{password}")))

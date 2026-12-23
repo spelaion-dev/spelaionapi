@@ -10,6 +10,7 @@ mod answers;
 mod curl;
 mod environments;
 mod error;
+mod history;
 #[cfg(target_os = "macos")]
 mod menu;
 mod open_tabs;
@@ -61,6 +62,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             environments::save_environment,
             environments::delete_environment,
             environments::variables_used,
+            history::list_history,
+            history::open_past,
+            history::recall_past,
+            history::delete_past,
+            history::clear_history,
             curl::read_curl,
             curl::copy_as_curl,
             settings::get_settings,
@@ -74,6 +80,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         ])
         .events(tauri_specta::collect_events![
             settings::SettingsChanged,
+            history::HistoryChanged,
             window::WindowCloseRequested,
         ])
         .typ::<CommandError>()
@@ -114,6 +121,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(sends::Sends::default())
         .manage(requests::Requests::default())
+        .manage(history::Histories::default())
         .manage(open_tabs::Keeping::default())
         .manage(window::WindowClosing::default())
         .on_window_event(window::on_window_event)

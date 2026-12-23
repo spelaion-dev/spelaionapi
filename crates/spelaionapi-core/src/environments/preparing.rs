@@ -16,6 +16,7 @@ use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, 
 use super::send_guard::{self, Question};
 use super::tls_files::{TlsFileProblem, tls_settings};
 use crate::collections::Inherited;
+use crate::history::Trace;
 use crate::problem::FileProblem;
 use crate::send::{Client, Draft, DraftProblem, Outgoing, Sending, Terms, TlsSettings};
 
@@ -71,6 +72,7 @@ pub enum NotSent {
 pub struct Ready {
     outgoing: Outgoing,
     terms: Terms,
+    trace: Trace,
 }
 
 impl Ready {
@@ -83,9 +85,16 @@ impl Ready {
         self.terms.is_unverified(&self.outgoing)
     }
 
-    /// Sends it, once.
-    pub fn send(self, client: &Client) -> Sending {
-        client.send(self.outgoing, self.terms)
+    #[cfg(test)]
+    pub(crate) fn into_trace(self) -> Trace {
+        self.trace
+    }
+
+    /// Sends it, once. The trace is what the history keeps of it, once it ends.
+    pub fn send(self, client: &Client) -> (Sending, Trace) {
+        let unverified = self.is_unverified();
+        let trace = self.trace.sent_now(unverified);
+        (client.send(self.outgoing, self.terms), trace)
     }
 }
 
@@ -107,6 +116,8 @@ pub struct Unsent {
     pub given: Option<Inherited>,
     /// `None`: in no environment, with no variables.
     pub environment: Option<OpenEnvironment>,
+    /// The saved request that it is, for the history.
+    pub request: Option<String>,
 }
 
 impl Unsent {
@@ -133,12 +144,19 @@ impl Unsent {
         sources: &SecretSources,
     ) -> Result<Step, NotSent> {
         let Some(environment) = self.environment.clone() else {
-            let (outgoing, limits) = self.draft.outgoing_with(self.given, &Values::default())?;
+            let values = Values::default();
+            let given = self.given.clone();
+            let (outgoing, limits) = self.draft.outgoing_with(given, &values)?;
+            let trace = Trace::of(&self, &values)?;
             let terms = Terms {
                 limits,
                 ..Terms::default()
             };
-            return Ok(Step::Ready(Box::new(Ready { outgoing, terms })));
+            return Ok(Step::Ready(Box::new(Ready {
+                outgoing,
+                terms,
+                trace,
+            })));
         };
         if environment.says.tunnel.is_some() {
             return Err(NotSent::TunnelNotYet);
@@ -164,7 +182,7 @@ impl Unsent {
                 typed,
             })));
         }
-        let (outgoing, limits) = self.draft.outgoing_with(self.given, &values)?;
+        let (outgoing, limits) = self.draft.outgoing_with(self.given.clone(), &values)?;
         check_hosts(&environment, &values, &outgoing, sources)?;
         // In clear there is nobody to verify, nor anybody to show a certificate to.
         let tls = match &environment.says.tls {
@@ -176,7 +194,12 @@ impl Unsent {
             tls,
             limits,
         };
-        let ready = Ready { outgoing, terms };
+        let trace = Trace::of(&self, &values)?;
+        let ready = Ready {
+            outgoing,
+            terms,
+            trace,
+        };
         Ok(send_guard::guard(ready, environment))
     }
 }

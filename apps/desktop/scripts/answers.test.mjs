@@ -50,6 +50,27 @@ test("a tab shows the core's state, even one that came before the send's number"
   assert.ok(!underWay(views.at(-1)));
 });
 
+test("one of the history is shown as any other, until something is sent", async () => {
+  const { asked, calls, views, tab } = core({ first: 9 });
+  await tab.recall(async () => ({ send: 4, state: DONE, unverified: true }));
+  assert.deepEqual(views, [{ kind: "sent", send: 4, state: DONE, unverified: true, past: true }]);
+  assert.equal(asked.length, 0, "nothing is sent");
+  void tab.send(DRAFT);
+  await settled();
+  assert.deepEqual([asked.length, calls], [1, ["forget 4"]]);
+});
+
+test("one of the history that comes late takes nobody's place", async () => {
+  const { asked, calls, views, tab } = core({ first: 9 });
+  let load;
+  const recalled = tab.recall(() => new Promise((resolve) => (load = resolve)));
+  void tab.send(DRAFT);
+  await settled();
+  load({ send: 4, state: DONE, unverified: false });
+  await recalled;
+  assert.deepEqual([asked.length, calls, views], [1, ["forget 4"], [{ kind: "asked" }]]);
+});
+
 test("pressing Send again while a send is on its way sends nothing", async () => {
   const { asked, calls, tab } = core();
   void tab.send(DRAFT);

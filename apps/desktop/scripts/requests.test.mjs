@@ -16,6 +16,7 @@ import {
   NO_TABS,
   noticeClosed,
   opened,
+  openedAgain,
   openTabItems,
   pasted,
   readAgain,
@@ -247,6 +248,46 @@ test("a new request with a credential of any type is not closed without asking",
   for (const name of ["username", "password", "token", "keyName", "keyValue"]) {
     assert.ok(isChanged({ ...blank, auth: { ...blank.auth, [name]: "a" } }), name);
   }
+});
+
+const past = (change = {}) => ({
+  id: 7,
+  at: 1,
+  environment: "Production",
+  folder: "shop",
+  method: "POST",
+  address: "https://a.test/{id}?q=1",
+  path: { id: "7" },
+  headers: [row("X-A", "1")],
+  auth: AUTHS[2],
+  body: { type: "text", kind: "json", text: "{}", variables: false },
+  missing: ["X-Token"],
+  withoutBody: false,
+  kept: "whole",
+  ...change,
+});
+
+test("a send of the history opens in a tab of its own, which has nothing to save", () => {
+  const before = open();
+  const tabs = openedAgain(before, past(), () => true);
+  assert.deepEqual([tabs.tabs.length, tabs.active, tabs.tabs[0]], [2, 2, before.tabs[0]]);
+  const tab = tabs.tabs[1];
+  assert.deepEqual(tab.place, { ...tab.place, kind: "new", folder: "shop" });
+  assert.deepEqual([tab.missing, tab.past.id, tab.past.environment], [["X-Token"], 7, "Production"]);
+  const { method, address, path, auth, body, headers } = draftItem(tab);
+  assert.deepEqual({ method, address, path, auth, body }, { method: "POST", address: "https://a.test/{id}?q=1", path: { id: "7" }, auth: AUTHS[2], body: past().body });
+  assert.equal(headers[0].name, "X-A");
+  assert.ok(!isChanged(tab));
+  assert.ok(isChanged(edited(tabs, 2, () => ({ method: "PUT" })).tabs[1]));
+  // The same one again is another tab: the first may have been written in.
+  assert.equal(openedAgain(tabs, past(), () => true).tabs.length, 3);
+});
+
+test("a send whose folder is gone opens in none, and gets nothing of another", () => {
+  const [tab] = openedAgain(NO_TABS, past(), () => false).tabs;
+  assert.equal(draftItem(tab).folder, null);
+  // What is pasted goes in another tab, or its answer would be taken for the pasted one's.
+  assert.equal(pasted(openedAgain(NO_TABS, past({ address: "", path: {}, headers: [], auth: null, body: { type: "none" } }), () => false), command(), 1).tabs.length, 2);
 });
 
 test("a new request with only a body of any kind is not closed without asking", () => {

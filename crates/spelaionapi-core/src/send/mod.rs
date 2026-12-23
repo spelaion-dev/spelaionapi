@@ -40,6 +40,7 @@ use payload::{Sent, Upload};
 use receive::{head_of, receive};
 use tls::TlsConfigs;
 
+pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{sent_parts, written_form};
 pub use draft::{Draft, DraftProblem};
 pub(crate) use draft::{Uses, as_it_reads};

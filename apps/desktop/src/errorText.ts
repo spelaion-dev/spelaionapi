@@ -7,6 +7,7 @@ import type {
   DraftProblemItem,
   EnvironmentProblemItem,
   FileProblemItem_Serialize as FileProblemItem,
+  HistoryProblemItem,
   NotFormattedItem,
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
   NotShownItem,
@@ -314,6 +315,22 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
   }
 }
 
+/** Why the history was not read or written. */
+export function historyProblemText(t: Say, problem: HistoryProblemItem): string {
+  switch (problem.kind) {
+    case "newer":
+      return t("history.problem.newer");
+    case "unreadable":
+      return t("history.problem.unreadable");
+    case "system":
+      return t("history.problem.system", { detail: problem.detail });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Why a request or a folder was not saved, moved… */
 function saveProblemText(t: Say, problem: SaveProblemItem): string {
   switch (problem.kind) {
@@ -455,6 +472,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("environment.secretsNotForgotten", { problem: secretProblemText(t, error.problem) });
     case "notAsked":
       return t("errors.notAsked");
+    case "history":
+      return historyProblemText(t, error.problem);
     case "notCurl":
       return t(`curl.not.${error.problem}`);
     case "noAnswer":

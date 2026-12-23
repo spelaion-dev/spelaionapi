@@ -17,6 +17,7 @@ hyper-util = { workspace = true }
 imagesize = { workspace = true }
 memchr = { workspace = true }
 regex = { workspace = true }
+rusqlite = { workspace = true }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
 ruzstd = { workspace = true }

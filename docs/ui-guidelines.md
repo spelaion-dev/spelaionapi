@@ -146,6 +146,17 @@ a time.
 - **Sending** is asked for once: a key that is held down does not ask again. What is wrong is said
   under the address, and nothing is sent.
 
+### The history
+The side panel's second view (`HistoryPanel`): what was sent, the last one first, each with its method,
+its address, how it ended, how long it took, when and in which environment.
+
+- **Opening one** shows its request and its response in a new tab, and sends nothing: only Send does.
+  Over the response, a line says when it was sent and how much was kept; over the request, what may
+  be secret and has to be written again.
+- **From the keyboard**, the arrows go through it, Enter opens one and Delete deletes it. Deleting all
+  of it asks first.
+- **A send that could not be kept** says so over the tabs, and why.
+
 ### The response
 Under the request that got it, in the lower half of its tab (`AnswerPanel`).
 

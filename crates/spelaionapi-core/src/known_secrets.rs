@@ -1,0 +1,490 @@
+//! The secrets that a send had, to take them out of what came back before it is kept: a server can
+//! answer with what it was sent. Kept apart so that a change here needs a person
+//! (`.github/CODEOWNERS`).
+
+use std::collections::BTreeSet;
+use std::ops::Range;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+
+use crate::collections::around_variables;
+use crate::secrets::{Found, in_order, is_scheme, replaced};
+
+/// Shorter than this it is anywhere by chance, and where it was would say it.
+const SHORTEST: usize = 4;
+
+/// What goes in the place of a secret. No longer than any that is taken out.
+pub(crate) const HIDDEN: &str = "***";
+
+/// What a server is told of a scheme's parameters, and is no secret: where it is asked and how.
+const TOLD: [&str; 7] = [
+    "uri",
+    "realm",
+    "qop",
+    "algorithm",
+    "nc",
+    "signedheaders",
+    "userhash",
+];
+
+/// How many times what came back may be written inside something else: a JSON that is a text of
+/// another one, with an address in it.
+const DEEPEST: usize = 3;
+
+/// Secrets, by the name that each one is told by, in the ways that are not undone to look for
+/// them. It has no `Debug`.
+type Forms = BTreeSet<(String, String)>;
+
+/// The secrets of a send. It has no `Debug`.
+#[derive(Default, Clone)]
+pub(crate) struct KnownSecrets {
+    whole: Forms,
+    /// What is in something that was written, and may be a word as any other: `dark`, of a cookie.
+    parts: Forms,
+    has_short: bool,
+}
+
+impl KnownSecrets {
+    /// One that is known to be a secret, called `name`.
+    pub fn add(&mut self, name: &str, secret: &str) {
+        for secret in [secret, secret.trim()] {
+            if !secret.is_empty() && secret.len() < SHORTEST {
+                self.has_short = true;
+            }
+            add_forms(&mut self.whole, name, secret);
+        }
+    }
+
+    /// One that was written in a request, with what is around it there: a scheme, its quotes, the
+    /// names of a cookie. What is found by a name can be a word that says nothing.
+    pub fn add_written(&mut self, name: &str, written: &str) {
+        let whole = written.trim_matches(is_around);
+        add_word(&mut self.whole, name, whole);
+        // What a variable is called is no secret.
+        let mut own = String::new();
+        around_variables(whole, |text| {
+            own.push_str(text);
+            own.push(' ');
+            String::new()
+        });
+        let first = own.trim_start().split_once(char::is_whitespace);
+        let after = first.filter(|(word, _)| !word.contains(['=', ';', ',', ':']));
+        if let Some(values) = after.and_then(|(_, rest)| values_of(rest, ',')) {
+            for value in values {
+                add_pieces(&mut self.parts, name, &value);
+            }
+        } else if let Some((scheme, rest)) = after.filter(|(word, _)| is_scheme(word)) {
+            add_word(&mut self.whole, name, rest.trim_matches(is_around));
+            add_pieces(&mut self.parts, name, rest);
+            // The `=` that it may end with are not in `whole`.
+            if scheme.eq_ignore_ascii_case("basic")
+                && let Ok(decoded) = STANDARD_NO_PAD.decode(rest.trim().trim_end_matches('='))
+                && let Ok(decoded) = String::from_utf8(decoded)
+                && let Some((user, password)) = decoded.split_once(':')
+            {
+                let secret = if password.is_empty() { user } else { password };
+                add_forms(&mut self.whole, name, secret);
+                add_forms(&mut self.whole, name, &STANDARD.encode(&decoded));
+            }
+        } else if let Some(values) = values_of(&own, ';') {
+            for value in values {
+                add_pieces(&mut self.parts, name, &value);
+            }
+        } else {
+            add_pieces(&mut self.parts, name, &own);
+        }
+    }
+
+    /// Whether every one can be found: one that is too short cannot, and then nothing that came
+    /// back is kept.
+    pub fn can_be_found(&self) -> bool {
+        !self.has_short
+    }
+
+    /// `text`, which came back, without them.
+    pub fn out_of(&self, text: &str) -> String {
+        let found = found_in(text, self.whole.iter().chain(&self.parts));
+        replaced(text, &found, HIDDEN)
+    }
+
+    /// `text`, which the person wrote, without the whole ones, and the names of the ones that it
+    /// had. The words that are only a part of one stay: without them it would ask for something
+    /// else.
+    pub fn out_of_written(&self, text: &str) -> (String, Vec<String>) {
+        let found = found_in(text, self.whole.iter());
+        let mut names: Vec<String> = Vec::new();
+        for Found { name, .. } in &found {
+            if !names.contains(name) {
+                names.push(name.clone());
+            }
+        }
+        (replaced(text, &found, HIDDEN), names)
+    }
+}
+
+fn is_around(c: char) -> bool {
+    c.is_whitespace() || "\"'`,;=:<>{}[]()".contains(c)
+}
+
+fn add_word(to: &mut Forms, name: &str, word: &str) {
+    if !matches!(word, "true" | "false" | "null") && !is_scheme(word) {
+        add_forms(to, name, word);
+    }
+}
+
+/// `text` and each of its words, also of what it says once undone: a secret can be only a part of a
+/// value, as in `ana:secret` or in a JSON.
+fn add_pieces(to: &mut Forms, name: &str, text: &str) {
+    each_undone(text, |written| {
+        // What is undone may be no text.
+        if let Ok(text) = std::str::from_utf8(&written.bytes) {
+            for piece in [text.trim_matches(is_around)]
+                .into_iter()
+                .chain(text.split(is_around))
+            {
+                add_word(to, name, piece);
+            }
+        }
+    });
+}
+
+fn add_forms(to: &mut Forms, name: &str, secret: &str) {
+    if secret.len() < SHORTEST {
+        return;
+    }
+    let bytes = secret.as_bytes();
+    for form in [
+        secret.to_owned(),
+        // In a form, once its other letters are as they were.
+        secret.replace(' ', "+"),
+        STANDARD.encode(bytes),
+        STANDARD_NO_PAD.encode(bytes),
+        URL_SAFE.encode(bytes),
+        URL_SAFE_NO_PAD.encode(bytes),
+    ] {
+        to.insert((name.to_owned(), form));
+    }
+}
+
+/// The values of `text`, when all of it is `name=value` with `between` after each one.
+fn values_of(text: &str, between: char) -> Option<Vec<String>> {
+    let mut values = Vec::new();
+    for pair in text.split(between).map(str::trim).filter(|p| !p.is_empty()) {
+        let (name, value) = pair.split_once('=')?;
+        let is_name = |c: char| c.is_ascii_alphanumeric() || "!#$%&'*+-.^_`|~".contains(c);
+        // A token in base64 ends so.
+        if name.is_empty() || !name.chars().all(is_name) || value.starts_with('=') {
+            return None;
+        }
+        if value.is_empty() && !text.contains(between) {
+            return None;
+        }
+        if TOLD.contains(&&*name.to_lowercase()) && between == ',' {
+            continue;
+        }
+        values.push(value.to_owned());
+    }
+    (!values.is_empty()).then_some(values)
+}
+
+/// Where `text` has one of `secrets`, however it is written there: what is written in another way
+/// is undone, whoever wrote it, and looked for in that.
+fn found_in<'a>(
+    text: &str,
+    secrets: impl Iterator<Item = &'a (String, String)> + Clone,
+) -> Vec<Found> {
+    let mut found = Vec::new();
+    each_undone(text, |written| {
+        for (name, form) in secrets.clone() {
+            written.find(form.as_bytes(), |at| {
+                let name = name.clone();
+                found.push(Found { name, at });
+            });
+        }
+    });
+    in_order(found)
+}
+
+/// Gives `text` to `look`, as it is and with what is written in another way undone.
+fn each_undone(text: &str, mut look: impl FnMut(&Written)) {
+    let mut left = vec![(Written::of(text), 0)];
+    while let Some((written, depth)) = left.pop() {
+        look(&written);
+        if depth < DEEPEST {
+            let all = [Undoing::Backslash, Undoing::Percent, Undoing::Html];
+            let undone = all.into_iter().filter_map(|how| written.undone(how));
+            left.extend(undone.map(|undone| (undone, depth + 1)));
+        }
+    }
+}
+
+/// A way to write a letter as others.
+#[derive(Clone, Copy)]
+enum Undoing {
+    /// Of a JSON or of JavaScript: `\"`, `\u0026`, `\x26`.
+    Backslash,
+    /// Of an address: `%26`.
+    Percent,
+    /// Of HTML or XML: `&amp;`, `&#38;`, `&#x26;`.
+    Html,
+}
+
+/// A text with some of its letters undone, and where each byte is in what it was.
+struct Written {
+    bytes: Vec<u8>,
+    at: Vec<Range<usize>>,
+}
+
+impl Written {
+    fn of(text: &str) -> Self {
+        Self {
+            bytes: text.as_bytes().to_vec(),
+            at: (0..text.len()).map(|at| at..at + 1).collect(),
+        }
+    }
+
+    fn find(&self, form: &[u8], mut found: impl FnMut(Range<usize>)) {
+        let Some(first) = form.first() else { return };
+        let mut from = 0;
+        while let Some(at) = self.bytes[from..].iter().position(|byte| byte == first) {
+            let at = from + at;
+            if self.bytes[at..].starts_with(form) {
+                found(self.at[at].start..self.at[at + form.len() - 1].end);
+            }
+            // One can start inside another.
+            from = at + 1;
+        }
+    }
+
+    /// `None` when it has nothing to undo.
+    fn undone(&self, how: Undoing) -> Option<Self> {
+        let mark = match how {
+            Undoing::Backslash => b'\\',
+            Undoing::Percent => b'%',
+            Undoing::Html => b'&',
+        };
+        let mut undone = Self {
+            bytes: Vec::with_capacity(self.bytes.len()),
+            at: Vec::with_capacity(self.bytes.len()),
+        };
+        let mut is_other = false;
+        let mut from = 0;
+        while let Some(byte) = self.bytes.get(from) {
+            let rest = &self.bytes[from..];
+            let read = (*byte == mark).then(|| match how {
+                Undoing::Backslash => after_backslash(rest),
+                Undoing::Percent => number(rest.get(1..3), 16)
+                    .and_then(|byte| Some((vec![u8::try_from(byte).ok()?], 3))),
+                Undoing::Html => entity(rest),
+            });
+            if let Some((letter, len)) = read.flatten() {
+                is_other = true;
+                let at = self.at[from].start..self.at[from + len - 1].end;
+                undone.at.extend(letter.iter().map(|_| at.clone()));
+                undone.bytes.extend(letter);
+                from += len;
+            } else {
+                undone.bytes.push(*byte);
+                undone.at.push(self.at[from].clone());
+                from += 1;
+            }
+        }
+        is_other.then_some(undone)
+    }
+}
+
+fn number(digits: Option<&[u8]>, base: u32) -> Option<u32> {
+    let digits = std::str::from_utf8(digits?).ok()?;
+    // `from_str_radix` takes a sign.
+    if !digits.chars().all(|digit| digit.is_digit(base)) {
+        return None;
+    }
+    u32::from_str_radix(digits, base).ok()
+}
+
+/// The letter that `text` starts with, after a `\`, and how many bytes it takes there.
+fn after_backslash(text: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let plain = |letter: u8| Some((vec![letter], 2));
+    let numbered = |code: u32, len| Some((char::from_u32(code)?.to_string().into_bytes(), len));
+    match text.get(1)? {
+        b'n' => plain(b'\n'),
+        b'r' => plain(b'\r'),
+        b't' => plain(b'\t'),
+        b'b' => plain(8),
+        b'f' => plain(12),
+        letter @ (b'"' | b'\'' | b'\\' | b'/') => plain(*letter),
+        b'x' => numbered(number(text.get(2..4), 16)?, 4),
+        b'u' => {
+            let unit = number(text.get(2..6), 16)?;
+            if !(0xD800..0xDC00).contains(&unit) {
+                return numbered(unit, 6);
+            }
+            let low = text.get(6..12).filter(|low| low.starts_with(b"\\u"))?;
+            let low = number(low.get(2..), 16)?.checked_sub(0xDC00)?;
+            numbered(0x10000 + ((unit - 0xD800) << 10) + low, 12)
+        }
+        _ => None,
+    }
+}
+
+/// The letter that `text` starts with, as HTML writes it, and how many bytes it takes there.
+fn entity(text: &[u8]) -> Option<(Vec<u8>, usize)> {
+    let end = text.iter().take(12).position(|byte| *byte == b';')?;
+    let name = &text[1..end];
+    let code = match name {
+        b"amp" => 38,
+        b"lt" => 60,
+        b"gt" => 62,
+        b"quot" => 34,
+        b"apos" => 39,
+        [b'#', b'x' | b'X', digits @ ..] => number(Some(digits), 16)?,
+        [b'#', digits @ ..] => number(Some(digits), 10)?,
+        _ => return None,
+    };
+    Some((char::from_u32(code)?.to_string().into_bytes(), end + 1))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_secret_is_found_however_it_is_written() {
+        let secret = "p&ss/ \"ñ'<1";
+        let mut known = KnownSecrets::default();
+        known.add("token", secret);
+        for form in [
+            secret,
+            "p%26ss%2F+%22%C3%B1%27%3C1",
+            "p%26ss%2f%20%22%c3%b1%27%3c1",
+            "p&ss/ \\\"ñ'<1",
+            "p&ss\\/ \\\"\\u00f1'<1",
+            "p&ss/ \\\\\\\"ñ'<1",
+            "p&amp;ss/ &quot;ñ&#39;&lt;1",
+            "cCZzcy8gIsOxJzwx",
+            // As Go, .NET and JavaScript write it.
+            r#"p\u0026ss/ \"ñ'\u003c1"#,
+            r"p\u0026ss/ \u0022\u00F1\u0027\u003C1",
+            r"p\x26ss\/ \x22ñ\'\x3c1",
+            "p%26ss%2F%20%22%C3%B1'%3C1",
+            "p&#38;ss&#x2F; &#34;&#xF1;&apos;&lt;1",
+            // An address in a JSON that is a text of another one.
+            r"p%26ss\\\/%20%22%C3%B1\\u0027%3C1",
+        ] {
+            let text = format!("a {form} b {form}");
+            assert_eq!(known.out_of(&text), "a *** b ***", "{form}");
+            assert_eq!(known.out_of_written(&text).1, ["token"]);
+        }
+        for text in ["nothing", "50%", "%zz &zz; \\", "\\ud83d", "\\u+123", "&#;"] {
+            assert_eq!(known.out_of(text), text);
+        }
+    }
+
+    #[test]
+    fn a_letter_that_takes_two_numbers_is_undone() {
+        let mut known = KnownSecrets::default();
+        known.add("a", "ab😀cd");
+        assert_eq!(known.out_of(r"-ab\ud83d\uDE00cd-"), "-***-");
+    }
+
+    #[test]
+    fn two_that_overlap_leave_nothing_of_either() {
+        let mut known = KnownSecrets::default();
+        known.add("a", "abcd12");
+        known.add("b", "12zzzz");
+        known.add("c", "xyxy");
+        assert_eq!(known.out_of("-abcd12zzzz-xyxyxy-"), "-***-***-");
+    }
+
+    #[test]
+    fn one_that_is_too_short_is_said_to_be_so() {
+        let mut known = KnownSecrets::default();
+        known.add_written("pin", "1");
+        assert!(known.can_be_found());
+        known.add("pin", "123");
+        assert!(!known.can_be_found());
+    }
+
+    #[test]
+    fn what_is_written_in_a_request_is_found_alone() {
+        for (written, secret) in [
+            ("Bearer hunter2", "hunter2"),
+            ("\"hunter2\"", "hunter2"),
+            ("a=hunter2; b=1", "hunter2"),
+            ("Basic YW5hOmh1bnRlcjI=", "hunter2"),
+            ("Basic YW5hOmh1bnRlcjI=", "YW5hOmh1bnRlcjI="),
+            ("ana:hunter2", "hunter2"),
+        ] {
+            let mut known = KnownSecrets::default();
+            known.add_written("x", written);
+            assert_eq!(known.out_of(secret), HIDDEN, "{written}");
+            assert_eq!(known.out_of("Bearer true"), "Bearer true");
+        }
+    }
+
+    #[test]
+    fn a_secret_that_is_only_a_part_of_a_value_is_found_alone() {
+        let secret = "sek-9f8e7d6c5b";
+        for written in [
+            "s=ana:sek-9f8e7d6c5b",
+            r#"p={"t":"sek-9f8e7d6c5b"}; a=1"#,
+            "id=1234, key=sek-9f8e7d6c5b",
+            // Encoded once, twice, and as a JSON that is a text.
+            "p=%7B%22t%22%3A%22sek-9f8e7d6c5b%22%7D; a=1",
+            "p=%257B%2522t%2522%253A%2522sek-9f8e7d6c5b%2522%257D",
+            r#"p="{\"t\":\"sek-9f8e7d6c5b\"}"; a=1"#,
+            "ana%3Asek-9f8e7d6c5b",
+            // Of a scheme, with parameters and without.
+            "ApiKey ana:sek-9f8e7d6c5b",
+            "Token ana%3Asek-9f8e7d6c5b",
+            r#"Custom id="ana:sek-9f8e7d6c5b", realm="x""#,
+            "Custom id=1; key=sek-9f8e7d6c5b",
+        ] {
+            let mut known = KnownSecrets::default();
+            known.add_written("x", written);
+            let answer = |secret: &str| format!("{{\"received\": \"{secret}\"}}");
+            assert_eq!(known.out_of(&answer(secret)), answer(HIDDEN), "{written}");
+            // It changes nothing of the request that is kept.
+            assert_eq!(known.out_of_written(secret).0, secret, "{written}");
+        }
+    }
+
+    #[test]
+    fn a_word_that_is_part_of_what_is_written_changes_nothing_of_the_request() {
+        for (written, secrets, words) in [
+            (
+                "session=9f8e7d6c5b; user=ana1; lang=es; theme=dark",
+                &["9f8e7d6c5b"][..],
+                &["session", "user", "theme", "lang"][..],
+            ),
+            (
+                "AWS4-HMAC-SHA256 Credential=AKIA1/20260101/s3, SignedHeaders=host;x-amz-date, \
+                 Signature=0a1b2c3d",
+                &["0a1b2c3d", "AKIA1/20260101/s3"],
+                &["host", "x-amz-date", "Signature"],
+            ),
+            (
+                "Digest username=\"mina\", uri=\"/v1/users\", response=\"6629fae4\"",
+                &["6629fae4"],
+                &["/v1/users", "username", "response"],
+            ),
+            ("s=a%2Fb%2Bc", &["a%2Fb%2Bc", "a/b+c"], &["s"]),
+            ("Bearer {{token}}", &[], &["token", "Bearer"]),
+        ] {
+            let mut known = KnownSecrets::default();
+            known.add_written("x", written);
+            for secret in secrets {
+                assert_eq!(known.out_of(secret), HIDDEN, "{written}");
+                assert_eq!(known.out_of_written(secret).0, *secret, "{written}");
+            }
+            for word in words {
+                assert_eq!(known.out_of(word), *word, "{written}");
+            }
+            assert_eq!(known.out_of_written("theme=dark").0, "theme=dark");
+        }
+        let mut known = KnownSecrets::default();
+        known.add_written("x", "Bearer aHVudGVyMg==");
+        assert_eq!(known.out_of_written("a aHVudGVyMg==").0, "a ***==");
+    }
+}

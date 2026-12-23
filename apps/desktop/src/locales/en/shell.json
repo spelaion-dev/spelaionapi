@@ -13,7 +13,8 @@
     "close": "Close"
   },
   "views": {
-    "requests": "Requests"
+    "requests": "Requests",
+    "history": "History"
   },
   "sidePanel": {
     "hide": "Hide the side panel",
@@ -373,7 +374,9 @@
       "choose_environment": "Choose the environment",
       "new_environment": "New environment",
       "edit_environment": "Edit the environment that is chosen",
-      "delete_environment": "Delete the environment that is chosen"
+      "delete_environment": "Delete the environment that is chosen",
+      "show_history": "Show the history",
+      "clear_history": "Delete the history"
     },
     "unselected": "Needs something selected in Requests",
     "noEnvironment": "Needs an environment that is chosen"
@@ -385,7 +388,8 @@
     "category": {
       "appearance": "Appearance",
       "editor": "Editor",
-      "shortcuts": "Shortcuts"
+      "shortcuts": "Shortcuts",
+      "history": "History"
     },
     "language": "Language",
     "languageSystem": "The system's",
@@ -404,7 +408,9 @@
     "editorLineNumbers": "Show line numbers",
     "editorWordWrap": "Wrap long lines",
     "numberRange": "A whole number from {{min}} to {{max}}.",
-    "fileProblem": "The settings file does not load, so the defaults apply and nothing is saved until it is fixed. {{detail}}"
+    "fileProblem": "The settings file does not load, so the defaults apply and nothing is saved until it is fixed. {{detail}}",
+    "historyKeepResponses": "Keep the responses",
+    "historyHelp": "Of each response, up to 256 KB, on this computer and without what is known or looks to be a secret. Without this, only its status and its times are kept. What is there already stays until the history is deleted."
   },
   "shortcuts": {
     "intro": "Change a command's keys by pressing the new ones.",
@@ -431,7 +437,10 @@
     "notRead": "The response could not be read: {{detail}}",
     "notChosen": "That file cannot be used: {{detail}}",
     "environments": "Something of the environments could not be done: {{detail}}",
-    "notAsked": "That send does not wait for an answer any more. Nothing was sent."
+    "notAsked": "That send does not wait for an answer any more. Nothing was sent.",
+    "history": "Something of the history could not be done: {{detail}}",
+    "historyNotKept": "What was sent is not in the history: {{detail}}",
+    "historyNotDeleted": "What was to be deleted of the history is still there: {{detail}}"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -676,25 +685,6 @@
     "notText": "what “{{program}}” printed is not text.",
     "printedNothing": "the program printed nothing."
   },
-  "unverified": {
-    "mark": "Not verified",
-    "with": "{{type}} · servers not verified",
-    "why": "Its server is not verified: anybody on the way could be it, and read or change what is sent."
-  },
-  "tlsFile": {
-    "noValue": "one of its variables has no value",
-    "notWhole": "in a team's environment it is named by its whole path",
-    "notThere": "the file is not there",
-    "notAFile": "it is not a file, or it is too large to be a certificate",
-    "outside": "it is outside the team's environments",
-    "unreadable": "it could not be read: {{detail}}",
-    "noCertificate": "there is no certificate in it, written as PEM",
-    "noKey": "there is no private key in it, written as PEM",
-    "keyWithPassword": "its private key has a password, and this version cannot ask for it",
-    "anotherKey": "the key is not the certificate's",
-    "badKey": "its key is damaged, or of a kind that cannot be used",
-    "badCertificate": "its certificate cannot be used"
-  },
   "auth": {
     "kind": "Type of authentication",
     "kinds": {
@@ -717,5 +707,55 @@
     "noFolder": "This request is in no folder: nothing says who sends it.",
     "nothingInherited": "No folder of this request says who sends it.",
     "inherited": "{{kind}}, from {{file}}. It is sent only to the server of that folder."
+  },
+  "history": {
+    "label": "What was sent",
+    "empty": "Nothing sent yet",
+    "emptyText": "What you send is kept here, on this computer and without its secrets.",
+    "failed": "Failed",
+    "cancelled": "Cancelled",
+    "older": "Show older ones",
+    "open": "Open in a tab",
+    "delete": "Delete",
+    "actions": "Actions of {{name}}",
+    "clear": "Delete the history",
+    "clearTitle": "Delete the history?",
+    "clearText": "Every request that was sent and its response are deleted from this computer. The saved requests stay. This cannot be undone.",
+    "clearConfirm": "Delete it",
+    "sentAt": "From the history: sent on {{when}}.",
+    "sentIn": "From the history: sent on {{when}} in “{{environment}}”.",
+    "kept": {
+      "start": "Only the start of the response was kept.",
+      "notText": "The body was not text, so it was not kept.",
+      "turnedOff": "The settings say that responses are not kept.",
+      "mayHaveSecret": "The response was not kept: a secret that was sent is too short to be found in it.",
+      "madeRoom": "The body made room for newer ones."
+    },
+    "missing": "What may be secret is not kept in the history. To be written again: {{names}}.",
+    "withoutBody": "The body of this request is not in the history: it was too big, or it made room for newer ones.",
+    "problem": {
+      "newer": "a newer version of SpelaionAPI wrote it",
+      "unreadable": "what it says cannot be read",
+      "system": "{{detail}}"
+    }
+  },
+  "unverified": {
+    "mark": "Not verified",
+    "with": "{{type}} · servers not verified",
+    "why": "Its server is not verified: anybody on the way could be it, and read or change what is sent."
+  },
+  "tlsFile": {
+    "noValue": "one of its variables has no value",
+    "notWhole": "in a team's environment it is named by its whole path",
+    "notThere": "the file is not there",
+    "notAFile": "it is not a file, or it is too large to be a certificate",
+    "outside": "it is outside the team's environments",
+    "unreadable": "it could not be read: {{detail}}",
+    "noCertificate": "there is no certificate in it, written as PEM",
+    "noKey": "there is no private key in it, written as PEM",
+    "keyWithPassword": "its private key has a password, and this version cannot ask for it",
+    "anotherKey": "the key is not the certificate's",
+    "badKey": "its key is damaged, or of a kind that cannot be used",
+    "badCertificate": "its certificate cannot be used"
   }
 }

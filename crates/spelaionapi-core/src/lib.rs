@@ -8,6 +8,8 @@ pub mod check;
 pub mod collections;
 pub mod curl;
 pub mod environments;
+pub mod history;
+mod known_secrets;
 pub mod open_tabs;
 mod personal;
 mod problem;
@@ -19,9 +21,10 @@ pub use personal::{USER_DIR_VARIABLE, personal_folder};
 pub use problem::{FileProblem, ProblemReason};
 pub use secrets::literal_credentials;
 pub use settings::{
-    Appearance, EDITOR_FONT_SIZES, EditorSettings, INTERFACE_SIZES, InvalidSetting, Language,
-    SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingChange, SettingProblem, Settings, SettingsError,
-    SidebarSide, Theme, change_setting, load_settings, settings_path,
+    Appearance, EDITOR_FONT_SIZES, EditorSettings, HistorySettings, INTERFACE_SIZES,
+    InvalidSetting, Language, SETTINGS_FILE, SETTINGS_SCHEMA_VERSION, SettingChange,
+    SettingProblem, Settings, SettingsError, SidebarSide, Theme, change_setting, load_settings,
+    settings_path,
 };
 
 /// The version of this build, the same for the app, the CLI and the MCP server.

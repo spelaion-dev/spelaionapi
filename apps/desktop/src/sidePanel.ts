@@ -1,17 +1,19 @@
 // What the side panel shows: a state of the page only, so a discriminated union (AGENTS.md).
 
-export type SidePanel = { readonly kind: "requests" } | { readonly kind: "hidden" };
+export type SidePanel = { readonly kind: "requests" } | { readonly kind: "history" } | { readonly kind: "hidden" };
 
 /** A view the activity bar has a button for. */
-export type View = "requests";
+export type View = "requests" | "history";
 
 export const REQUESTS: SidePanel = { kind: "requests" };
+export const HISTORY: SidePanel = { kind: "history" };
 export const HIDDEN: SidePanel = { kind: "hidden" };
 
 /** Ctrl+B: hides the panel, or brings back the requests. */
 export function toggled(panel: SidePanel): SidePanel {
   switch (panel.kind) {
     case "requests":
+    case "history":
       return HIDDEN;
     case "hidden":
       return REQUESTS;
@@ -28,6 +30,8 @@ export function pressed(panel: SidePanel, view: View): SidePanel {
   switch (view) {
     case "requests":
       return REQUESTS;
+    case "history":
+      return HISTORY;
     default: {
       const unknown: never = view;
       return unknown;

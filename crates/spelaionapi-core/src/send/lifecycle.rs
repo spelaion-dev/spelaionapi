@@ -4,6 +4,7 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
 use super::error::{SendError, SendProblem};
@@ -50,7 +51,7 @@ pub enum ConnectPhase {
 }
 
 /// A part of a send (ADR-003).
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
     /// Looking up the host's addresses.
     Dns,
@@ -76,7 +77,7 @@ impl From<ConnectPhase> for Phase {
 
 /// How long each part took. `None`: that part did not happen. An address in numbers has no DNS,
 /// and a connection already open has only the last three.
-#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Timings {
     pub dns: Option<Duration>,
     pub tcp: Option<Duration>,
