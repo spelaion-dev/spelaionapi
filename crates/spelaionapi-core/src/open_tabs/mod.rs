@@ -532,6 +532,44 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_that_is_the_name_of_something_is_not_written() {
+        const TOKEN: &str = "ghp_hunter0123456789abcd";
+        let person = Person::new();
+        let part = Part {
+            name: TOKEN.into(),
+            value: None,
+            file: Some("a".into()),
+            content_type: None,
+            enabled: true,
+            description: None,
+        };
+        let edited = Edited {
+            url: format!("https://a.test/{{{TOKEN}}}"),
+            query: vec![Row::new(TOKEN, "")],
+            path: [(TOKEN.to_owned(), "1".to_owned())].into(),
+            headers: vec![Row::new(TOKEN, "1")],
+            body: Some(Body::Json(text(&format!("{{\"{TOKEN}\": 1}}")))),
+            ..blank()
+        };
+        let others = vec![
+            Body::Form {
+                fields: vec![Row::new(TOKEN, "1")],
+            },
+            Body::Multipart { parts: vec![part] },
+        ];
+        let (back, lost) = person.again(&[new_tab(edited, others)]);
+        assert_eq!(lost, [["ghp_…"]]);
+        assert_eq!(back[0].missing, ["ghp_…"]);
+
+        // One that its file has too comes back whole.
+        person.write(&FILE_SAYS.replace("X-A", TOKEN));
+        let tab = person.tab(|edited| edited.method = "PUT".into());
+        let (back, lost) = person.again(std::slice::from_ref(&tab));
+        assert!(back[0].written == tab.written);
+        assert_eq!((lost, back[0].missing.len()), (vec![vec![]], 0));
+    }
+
+    #[test]
     fn a_tab_with_nothing_of_its_own_is_what_its_file_says_now() {
         let person = Person::new();
         let tab = OpenTab {
