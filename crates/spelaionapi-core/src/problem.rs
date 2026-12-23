@@ -8,6 +8,7 @@ use serde::Deserialize;
 use toml_edit::Document;
 
 use crate::collections::InvalidRequest;
+use crate::environments::InvalidEnvironment;
 use crate::settings::InvalidSetting;
 
 /// Why a file did not load. What the system said stays in its words (`detail`); the rest is a
@@ -41,6 +42,11 @@ pub enum ProblemReason {
     /// In a request or in a `_folder.toml`.
     #[error("{0}")]
     Request(InvalidRequest),
+    #[error("{0}")]
+    Environment(InvalidEnvironment),
+    /// What the shared crate says of one of the shared files, in its words. They repeat no value.
+    #[error("{detail}")]
+    Shared { detail: String },
 }
 
 /// A problem in one file. It never holds a line of the file nor a text written as a value: what
@@ -96,6 +102,41 @@ impl FileProblem {
             problem.column = Some(before.rsplit('\n').next().map_or(0, |l| l.chars().count()) + 1);
         }
         problem
+    }
+}
+
+/// Of a file that the products share.
+impl From<spelaion_files::FileProblem> for FileProblem {
+    fn from(problem: spelaion_files::FileProblem) -> Self {
+        use spelaion_files::ProblemReason as Theirs;
+        let in_its_words = || ProblemReason::Shared {
+            detail: problem.message.clone(),
+        };
+        let reason = match problem.reason.as_ref().clone() {
+            Theirs::CouldNotRead { detail } | Theirs::FolderCouldNotRead { detail } => {
+                ProblemReason::CouldNotRead { detail }
+            }
+            Theirs::UnknownField { field } => ProblemReason::UnknownField { field },
+            Theirs::MissingField { field } => ProblemReason::MissingField { field },
+            Theirs::MissingSchemaVersion { expected } => {
+                ProblemReason::MissingSchemaVersion { expected }
+            }
+            Theirs::NewerVersion { found, reads } => ProblemReason::NewerVersion { found, reads },
+            Theirs::WrongSchemaVersion {
+                expected,
+                found: Some(found),
+            } => ProblemReason::WrongSchemaVersion { expected, found },
+            Theirs::WrongSchemaVersion { found: None, .. }
+            | Theirs::NameNotText
+            | Theirs::Toml { .. }
+            | Theirs::Other { .. } => in_its_words(),
+        };
+        Self {
+            file: problem.file.clone(),
+            line: problem.line,
+            column: problem.column,
+            reason: Box::new(reason),
+        }
     }
 }
 

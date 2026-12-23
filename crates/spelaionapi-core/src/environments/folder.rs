@@ -1,0 +1,393 @@
+//! The environments of a folder, `environments/<name>.toml` in a `.spelaion/` or in the personal
+//! folder (ADR-002): read, saved and deleted. One that does not load is there beside the rest.
+
+use std::collections::BTreeMap;
+use std::io;
+use std::path::{Path, PathBuf};
+
+use spelaion_files::atomic::NewFileMode;
+use spelaion_files::keychain::{self, Keychain, KeychainError};
+use spelaion_files::{FileOf, Secret};
+
+use super::model::Environment;
+use super::reading::{EnvironmentProblem, check_new, invalid, parse_environment};
+use super::secret_values::{Renamed, is_own, keep_secrets, own_entry, references_in};
+use super::types::{EnvironmentType, Types};
+use crate::collections::{
+    SaveError, as_file_name, given, is_link, is_read, is_reserved, save, works_everywhere,
+    written_name,
+};
+use crate::problem::FileProblem;
+
+const EXTENSION: &str = ".toml";
+
+/// Where a folder keeps its environments.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct EnvironmentsFolder {
+    /// A `.spelaion/`, or the personal folder.
+    folder: PathBuf,
+    /// The person's: what an environment uses of theirs is there.
+    personal: PathBuf,
+    of: FileOf,
+}
+
+/// The environments of a folder, as their files were when they were read.
+#[derive(Debug, Clone, Default)]
+pub struct Environments {
+    /// In alphabetical order.
+    pub environments: Vec<EnvironmentEntry>,
+    /// What is of none of them: a file whose name is not text, the types that do not load…
+    pub problems: Vec<FileProblem>,
+    /// The types that one can have. None when they do not load.
+    pub types: Vec<EnvironmentType>,
+}
+
+#[derive(Debug, Clone)]
+pub struct EnvironmentEntry {
+    /// Its file's name with no extension.
+    pub id: String,
+    pub file: PathBuf,
+    pub content: Result<Environment, FileProblem>,
+    /// What its `env` names.
+    pub kind: Option<EnvironmentType>,
+}
+
+impl EnvironmentEntry {
+    /// What people see: its `name`, or its file's.
+    pub fn name(&self) -> &str {
+        let name = self.content.as_ref().ok().and_then(|e| e.name.as_deref());
+        name.unwrap_or(&self.id)
+    }
+}
+
+/// An environment that a request is sent in, as its files were when it was opened.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct OpenEnvironment {
+    from: EnvironmentsFolder,
+    pub id: String,
+    pub says: Environment,
+    /// What its `env` names. `None`: nothing, or only a label.
+    pub kind: Option<EnvironmentType>,
+}
+
+impl OpenEnvironment {
+    pub fn name(&self) -> &str {
+        self.says.name.as_deref().unwrap_or(&self.id)
+    }
+
+    pub(super) fn folder(&self) -> &Path {
+        &self.from.folder
+    }
+
+    pub(super) fn personal(&self) -> &Path {
+        &self.from.personal
+    }
+
+    pub(super) fn of(&self) -> FileOf {
+        self.from.of
+    }
+
+    /// What tells it from any other, for the connections that are kept open: two folders can
+    /// have one of the same name.
+    pub(super) fn key(&self) -> String {
+        self.from.folder.join(&self.id).display().to_string()
+    }
+
+    /// Whether its files still say what they said when it was opened.
+    pub(super) fn is_as_it_was(&self) -> bool {
+        self.from.open(&self.id).is_ok_and(|now| now == *self)
+    }
+}
+
+/// Why an environment is not there to send with.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum OpenError {
+    #[error("there is no environment `{id}`")]
+    NoEnvironment { id: String },
+    /// Its own file, or the types that say what it asks.
+    #[error("{0}")]
+    DoesNotLoad(FileProblem),
+}
+
+/// Why an environment is not as it was asked to be.
+#[derive(Debug, thiserror::Error)]
+pub enum ChangeError {
+    #[error("{0}")]
+    File(#[from] SaveError),
+    /// The file says it, and the keychain does not have its secrets as it says.
+    #[error("saved, but not its secrets: {0}")]
+    Secrets(KeychainError),
+}
+
+impl EnvironmentsFolder {
+    /// The person's own, in their folder.
+    pub fn personal(personal: &Path) -> Self {
+        Self {
+            folder: personal.to_path_buf(),
+            personal: personal.to_path_buf(),
+            of: FileOf::Person,
+        }
+    }
+
+    /// A team's, in its `.spelaion/`.
+    pub fn team(folder: &Path, personal: &Path) -> Self {
+        Self {
+            folder: folder.to_path_buf(),
+            personal: personal.to_path_buf(),
+            of: FileOf::Team,
+        }
+    }
+
+    fn all(&self) -> PathBuf {
+        self.folder.join("environments")
+    }
+
+    pub(super) fn is_of_a_team(&self) -> Option<&Path> {
+        match self.of {
+            FileOf::Person => None,
+            FileOf::Team => Some(&self.folder),
+        }
+    }
+
+    fn types(&self) -> Result<Types, FileProblem> {
+        Types::load(&self.personal, self.is_of_a_team())
+    }
+
+    /// The link that every one of them would be read through: a pull can bring a folder as a
+    /// link to anywhere.
+    fn link(&self) -> Option<PathBuf> {
+        let team = self.is_of_a_team()?;
+        [team.to_path_buf(), self.all()]
+            .into_iter()
+            .find(|path| is_link(path))
+    }
+
+    /// Reads every one. With no `environments` there are none.
+    pub fn load(&self) -> Environments {
+        let mut loaded = Environments::default();
+        let types = match self.types() {
+            Ok(types) => {
+                loaded.types = types.all();
+                types
+            }
+            Err(problem) => {
+                loaded.problems.push(problem);
+                Types::default()
+            }
+        };
+        if let Some(link) = self.link() {
+            let reason = invalid("", EnvironmentProblem::Link);
+            loaded.problems.push(FileProblem::new(&link, reason));
+            return loaded;
+        }
+        let all = self.all();
+        let entries = match std::fs::read_dir(&all) {
+            Ok(entries) => entries,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return loaded,
+            Err(error) => {
+                loaded.problems.push(FileProblem::unreadable(&all, &error));
+                return loaded;
+            }
+        };
+        for entry in entries {
+            let file = match entry {
+                Ok(entry) => entry.path(),
+                Err(error) => {
+                    loaded.problems.push(FileProblem::unreadable(&all, &error));
+                    continue;
+                }
+            };
+            let name = file.file_name().unwrap_or_default();
+            let Some(name) = name.to_str() else {
+                if name.to_string_lossy().ends_with(EXTENSION) {
+                    let reason = invalid("", EnvironmentProblem::NameNotText);
+                    loaded.problems.push(FileProblem::new(&file, reason));
+                }
+                continue;
+            };
+            let Some(id) = name.strip_suffix(EXTENSION).filter(|id| is_read(id)) else {
+                continue;
+            };
+            if file.is_dir() {
+                continue;
+            }
+            let content = self.read_file(&file, name);
+            let label = content.as_ref().ok().and_then(|says| says.env.as_deref());
+            loaded.environments.push(EnvironmentEntry {
+                id: id.to_owned(),
+                kind: label.and_then(|label| types.named(label)),
+                content,
+                file,
+            });
+        }
+        loaded
+            .environments
+            .sort_by_cached_key(|one| (one.name().to_lowercase(), one.id.clone()));
+        loaded
+    }
+
+    fn read_file(&self, file: &Path, name: &str) -> Result<Environment, FileProblem> {
+        if is_reserved(name) {
+            let reason = invalid("", EnvironmentProblem::ReservedFile);
+            return Err(FileProblem::new(file, reason));
+        }
+        if self.of == FileOf::Team && is_link(file) {
+            let reason = invalid("", EnvironmentProblem::Link);
+            return Err(FileProblem::new(file, reason));
+        }
+        let text =
+            std::fs::read_to_string(file).map_err(|error| FileProblem::unreadable(file, &error))?;
+        parse_environment(file, &text, self.of)
+    }
+
+    /// The environment `id`, to send in it. One whose type is not known, because a file of types
+    /// does not load, is not opened: it may be the one that asks first.
+    pub fn open(&self, id: &str) -> Result<OpenEnvironment, OpenError> {
+        let none = || OpenError::NoEnvironment { id: id.to_owned() };
+        if !is_read(id) || self.link().is_some() {
+            return Err(none());
+        }
+        let name = format!("{id}{EXTENSION}");
+        let file = self.all().join(&name);
+        if !file.exists() {
+            return Err(none());
+        }
+        let says = self
+            .read_file(&file, &name)
+            .map_err(OpenError::DoesNotLoad)?;
+        let label = says.env.as_deref().filter(|label| !label.trim().is_empty());
+        let kind = match label {
+            Some(label) => self.types().map_err(OpenError::DoesNotLoad)?.named(label),
+            None => None,
+        };
+        Ok(OpenEnvironment {
+            from: self.clone(),
+            id: id.to_owned(),
+            says,
+            kind,
+        })
+    }
+
+    /// The file of `id`, to write it.
+    fn file(&self, id: &str) -> Result<PathBuf, SaveError> {
+        if let Some(file) = self.link() {
+            return Err(SaveError::Link { file });
+        }
+        let name = format!("{id}{EXTENSION}");
+        let file = self.all().join(&name);
+        if !is_read(id) || !(file.exists() || works_everywhere(id)) {
+            return Err(SaveError::BadName {
+                name: id.to_owned(),
+            });
+        }
+        if is_reserved(&name) {
+            let reason = invalid("", EnvironmentProblem::ReservedFile);
+            return Err(SaveError::Invalid(FileProblem::new(&file, reason)));
+        }
+        if self.of == FileOf::Team && is_link(&file) {
+            return Err(SaveError::Link { file });
+        }
+        Ok(file)
+    }
+
+    /// Makes a new one called `name`, and says its id.
+    pub fn create(&self, name: &str) -> Result<String, SaveError> {
+        let name = given(name)?;
+        let base = as_file_name(name);
+        let taken = |id: &str| {
+            let file = self.all().join(format!("{id}{EXTENSION}"));
+            file.exists() || is_link(&file)
+        };
+        let can_be = |id: &String| {
+            works_everywhere(id) && !is_reserved(&format!("{id}{EXTENSION}")) && !taken(id)
+        };
+        let id = (1..)
+            .map(|n| match n {
+                1 => base.clone(),
+                n => format!("{base}-{n}"),
+            })
+            .take(10_000)
+            .find(can_be)
+            .ok_or_else(|| SaveError::BadName { name: base.clone() })?;
+        let says = Environment {
+            name: written_name(name, &id),
+            ..Environment::default()
+        };
+        self.write(&id, None, &says)?;
+        Ok(id)
+    }
+
+    fn write(
+        &self,
+        id: &str,
+        was: Option<&Environment>,
+        now: &Environment,
+    ) -> Result<(), SaveError> {
+        let file = self.file(id)?;
+        check_new(&file, now, self.of).map_err(SaveError::Invalid)?;
+        let new_file = match self.of {
+            FileOf::Person => NewFileMode::OwnerOnly,
+            FileOf::Team => NewFileMode::Default,
+        };
+        save(&file, was, now, new_file, |text| {
+            parse_environment(&file, text, self.of)
+        })
+    }
+
+    /// Makes the environment `id` say `now`, if its file still says `was`, and then leaves the
+    /// keychain as it says: `typed` has the new secrets, by their variable.
+    pub fn save(
+        &self,
+        id: &str,
+        was: &Environment,
+        now: &Environment,
+        typed: &BTreeMap<String, Secret>,
+        renamed: &[Renamed],
+        keychain: &dyn Keychain,
+    ) -> Result<(), ChangeError> {
+        self.write(id, Some(was), now)?;
+        let uses_it = |says: &Environment| says.variables.values().any(|v| is_own(Some(v)));
+        if !uses_it(was) && !uses_it(now) {
+            return Ok(());
+        }
+        let file = references_in(&self.folder, self.of).map_err(|source| SaveError::Io {
+            file: self.folder.clone(),
+            source,
+        })?;
+        let (was, now) = (&was.variables, &now.variables);
+        keep_secrets(keychain, &file, id, was, now, typed, renamed).map_err(ChangeError::Secrets)
+    }
+
+    /// Deletes the environment `id`, and the secrets that were its own.
+    pub fn delete(&self, id: &str, keychain: &dyn Keychain) -> Result<(), ChangeError> {
+        let file = self.file(id)?;
+        let name = format!("{id}{EXTENSION}");
+        // One that does not load does not say which are its own.
+        let says = self.read_file(&file, &name).ok();
+        match std::fs::remove_file(&file) {
+            Err(error) if error.kind() != io::ErrorKind::NotFound => {
+                return Err(SaveError::Io {
+                    file,
+                    source: error,
+                }
+                .into());
+            }
+            Ok(()) | Err(_) => {}
+        }
+        let variables = says.map(|says| says.variables).unwrap_or_default();
+        let own = variables.iter().filter(|(_, value)| is_own(Some(value)));
+        let own: Vec<&String> = own.map(|(name, _)| name).collect();
+        if own.is_empty() {
+            return Ok(());
+        }
+        let references = references_in(&self.folder, self.of)
+            .map_err(|source| SaveError::Io { file, source })?;
+        let mut result = Ok(());
+        for name in own {
+            let entry = own_entry(&references, id, name);
+            // Every one is tried.
+            result = result.and(keychain::forget(keychain, &entry, None));
+        }
+        result.map_err(ChangeError::Secrets)
+    }
+}

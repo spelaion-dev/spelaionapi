@@ -334,14 +334,14 @@ fn with_lf_body(mut request: Request) -> Request {
 
 /// Whether what has this name is read, and it is one name: no path, and nothing another system
 /// or program hides (`.git`, macOS's `._search.toml`).
-pub(super) fn is_read(name: &str) -> bool {
+pub(crate) fn is_read(name: &str) -> bool {
     let mut parts = Path::new(name).components();
     let one = matches!(parts.next(), Some(Component::Normal(part)) if part == name);
     one && parts.next().is_none() && !name.starts_with(['.', '_']) && !name.contains(['/', '\\'])
 }
 
 /// Whether Windows, macOS and Linux can all have a file or a folder of this name.
-pub(super) fn works_everywhere(name: &str) -> bool {
+pub(crate) fn works_everywhere(name: &str) -> bool {
     const LONGEST: usize = 200;
     let device = name.split('.').next().unwrap_or(name).trim_end();
     let device = device.to_ascii_uppercase();

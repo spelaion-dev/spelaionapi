@@ -191,7 +191,7 @@ pub(super) fn is_same_host(host: &str, base_url: Option<&str>) -> bool {
 }
 
 /// Whether `path` is a link, to a file or to a folder: what is written there lands elsewhere.
-pub(super) fn is_link(path: &Path) -> bool {
+pub(crate) fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
 }
 

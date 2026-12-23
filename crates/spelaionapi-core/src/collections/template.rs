@@ -74,21 +74,42 @@ pub(crate) fn around_variables(value: &str, write: impl Fn(&str) -> String) -> S
     pieces(value).into_iter().map(one).collect()
 }
 
-/// What a value still has that is never sent as text.
+/// Why a value is not sent: it is never sent with a `{{` that was not replaced.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unreplaced {
+    /// It is worth nothing.
     Variable(String),
     /// A `{{` that starts no variable.
     Mistyped,
 }
 
-/// The first of them, if there is any.
-pub(crate) fn unreplaced(value: &str) -> Option<Unreplaced> {
-    pieces(value).into_iter().find_map(|piece| match piece {
-        Piece::Text(_) => None,
-        Piece::Variable(name) => Some(Unreplaced::Variable(name.to_owned())),
-        Piece::Mistyped => Some(Unreplaced::Mistyped),
-    })
+/// `value` with what `worth` gives for each of its variables. Once: what a variable is worth is
+/// never read again.
+pub(crate) fn replaced(
+    value: &str,
+    worth: impl Fn(&str) -> Option<String>,
+) -> Result<String, Unreplaced> {
+    let mut whole = String::with_capacity(value.len());
+    for piece in pieces(value) {
+        match piece {
+            Piece::Text(text) => whole.push_str(text),
+            Piece::Variable(name) => {
+                let worth = worth(name).ok_or_else(|| Unreplaced::Variable(name.to_owned()))?;
+                whole.push_str(&worth);
+            }
+            Piece::Mistyped => return Err(Unreplaced::Mistyped),
+        }
+    }
+    Ok(whole)
+}
+
+/// The names of the variables of `value`, in order.
+pub(crate) fn variable_names(value: &str) -> Vec<&str> {
+    let name = |piece| match piece {
+        Piece::Variable(name) => Some(name),
+        Piece::Text(_) | Piece::Mistyped => None,
+    };
+    pieces(value).into_iter().filter_map(name).collect()
 }
 
 /// Letters, digits, `_`, `-` and `.`.

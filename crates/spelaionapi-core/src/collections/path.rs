@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use super::reading::split_address;
-use super::template::is_variable_name;
+use super::template::{Unreplaced, is_variable_name, replaced, variable_names};
 
 /// A stretch of a path that has no variables, or none any more.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -81,6 +81,64 @@ pub(crate) fn fill_path(
         }
     }
     Ok(filled)
+}
+
+/// `address`, which has no query, with each of its variables as `worth` says. Before the path a
+/// value is what it says: it may be the whole start of an address. In the path it is one segment,
+/// as a `{name}` is.
+pub(crate) fn replace_in_address(
+    address: &str,
+    worth: impl Fn(&str) -> Option<String>,
+) -> Result<String, NotReplaced> {
+    let path = split_address(address).map_or("", |(_, path)| path);
+    let start = &address[..address.len() - path.len()];
+    // Its braces are of no `{name}`.
+    let as_it_is = |name: &str| {
+        let value = worth(name)?;
+        Some(value.replace('{', "%7B").replace('}', "%7D"))
+    };
+    let mut whole = replaced(start, as_it_is)?;
+    // `https://host/` and `/orders`.
+    if path.starts_with('/') && start.ends_with("}}") {
+        whole.truncate(whole.trim_end_matches('/').len());
+    }
+    for segment in path.split_inclusive(['/', '\\']) {
+        // With nothing there, `/orders/{{id}}` would be every order.
+        let one = |name: &str| {
+            let value = worth(name).filter(|value| !value.is_empty())?;
+            Some(encoded_in_path(&value))
+        };
+        let written = replaced(segment, one)?;
+        if let Some(name) = variable_names(segment).last()
+            && is_dots(written.trim_end_matches(['/', '\\']))
+        {
+            return Err(PathProblem::Dots {
+                name: (*name).into(),
+            }
+            .into());
+        }
+        whole.push_str(&written);
+    }
+    Ok(whole)
+}
+
+/// Why the variables of an address were not replaced.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) enum NotReplaced {
+    Left(Unreplaced),
+    Path(PathProblem),
+}
+
+impl From<Unreplaced> for NotReplaced {
+    fn from(left: Unreplaced) -> Self {
+        Self::Left(left)
+    }
+}
+
+impl From<PathProblem> for NotReplaced {
+    fn from(problem: PathProblem) -> Self {
+        Self::Path(problem)
+    }
 }
 
 /// `.` and `..`, which say another place and are not sent. Encoding a dot does not help: they

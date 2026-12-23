@@ -8,7 +8,7 @@ use hyper::header::{
 };
 use hyper::http::uri::{Authority, PathAndQuery};
 use hyper::{Method, Uri};
-use url::{Host, Position, Url};
+use url::{Host, Position, Url, form_urlencoded};
 
 use super::payload::Payload;
 
@@ -130,8 +130,56 @@ impl Outgoing {
         })
     }
 
+    /// The host and the port that it is sent to.
+    pub(crate) fn sent_to(&self) -> (Host<String>, u16) {
+        (self.server.host.clone(), self.server.port)
+    }
+
+    /// The host and the port that its `Host` names: a server that has several answers as the one
+    /// that it is told. `None`: it is not one that can be read.
+    pub(crate) fn said_to(&self) -> Option<(Host<String>, u16)> {
+        let scheme = if self.server.secure { "https" } else { "http" };
+        let read = Url::parse(&format!("{scheme}://{}", self.authority)).ok()?;
+        Some((read.host()?.to_owned(), read.port_or_known_default()?))
+    }
+
+    /// `https://api.test:8443`: who it is sent to, with no path nor query.
+    pub fn to(&self) -> String {
+        let scheme = if self.server.secure { "https" } else { "http" };
+        let Server { host, port, .. } = &self.server;
+        let usual = if self.server.secure { 443 } else { 80 };
+        if *port == usual {
+            format!("{scheme}://{host}")
+        } else {
+            format!("{scheme}://{host}:{port}")
+        }
+    }
+
+    /// Without `Host`. A value that is not text has what is in its place.
+    pub(crate) fn sent_headers(&self) -> impl Iterator<Item = (String, String)> {
+        self.headers.iter().map(|(name, value)| {
+            let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
+            (name.as_str().to_owned(), value)
+        })
+    }
+
+    /// Its query, decoded.
+    pub(crate) fn sent_query(&self) -> impl Iterator<Item = (String, String)> {
+        let query = self.target.query().unwrap_or_default();
+        form_urlencoded::parse(query.as_bytes()).into_owned()
+    }
+
+    pub fn method(&self) -> &str {
+        self.method.as_str()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn body_text(&self) -> String {
+        String::from_utf8(self.body.read()).unwrap()
+    }
+
     /// The whole address, as HTTP/2 wants it.
-    pub(super) fn whole(&self) -> Result<Uri, hyper::http::Error> {
+    pub(crate) fn whole(&self) -> Result<Uri, hyper::http::Error> {
         let scheme = if self.server.secure { "https" } else { "http" };
         Uri::builder()
             .scheme(scheme)

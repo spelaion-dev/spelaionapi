@@ -6,6 +6,7 @@
 pub mod body;
 pub mod collections;
 pub mod curl;
+pub mod environments;
 pub mod open_tabs;
 mod personal;
 mod problem;
