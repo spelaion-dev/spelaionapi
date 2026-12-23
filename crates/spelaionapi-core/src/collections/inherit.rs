@@ -4,7 +4,7 @@
 use std::path::PathBuf;
 use std::sync::Arc;
 
-use super::guard::Beside;
+use super::guard::{Beside, is_same_host, is_same_server};
 use super::model::{Auth, FolderDefaults, Options, Request, Row};
 use super::tree::{Collections, Defaults};
 use crate::problem::FileProblem;
@@ -156,6 +156,20 @@ pub(crate) struct GivenCredential {
     pub name: String,
     /// By whom, and for which server.
     pub folder: Arc<FolderOrigin>,
+    /// Each `Host` that goes with it, but its own folder's: who gives it says where it goes.
+    hosts: Vec<String>,
+}
+
+impl GivenCredential {
+    /// Whether what is sent to `address` may have it (ADR-002).
+    pub fn is_for(&self, address: &str) -> bool {
+        is_same_server(address, self.folder.base_url.as_deref()) && self.is_for_its_host()
+    }
+
+    pub fn is_for_its_host(&self) -> bool {
+        let own = self.folder.base_url.as_deref();
+        self.hosts.iter().all(|host| is_same_host(host, own))
+    }
 }
 
 impl Inherited {
@@ -184,6 +198,17 @@ impl Inherited {
     ) -> Together {
         self.by_level(headers, auth, options, &Origin::Default);
         self.headers.retain(|header| header.value.enabled);
+        let hosts_but_of = |folder: &Arc<FolderOrigin>| {
+            let is_other = |header: &&Resolved<Row>| {
+                let is_own =
+                    matches!(&header.origin, Origin::Folder(own) if Arc::ptr_eq(own, folder));
+                header.value.name.eq_ignore_ascii_case("host") && !is_own
+            };
+            let others = self.headers.iter().filter(is_other);
+            others
+                .map(|header| header.value.value.clone().unwrap_or_default())
+                .collect()
+        };
         let credentials = self
             .headers
             .iter()
@@ -196,6 +221,7 @@ impl Inherited {
                 (is_one && !value.is_empty()).then(|| GivenCredential {
                     name: row.name.clone(),
                     folder: folder.clone(),
+                    hosts: hosts_but_of(folder),
                 })
             })
             .collect();

@@ -181,7 +181,7 @@
       "unreadable": "The file “{{file}}” of the body cannot be read: {{detail}}. Nothing was sent."
     },
     "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them.",
-    "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address is of another one. Nothing was sent."
+    "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",

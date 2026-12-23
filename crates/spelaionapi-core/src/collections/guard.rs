@@ -182,6 +182,14 @@ pub(crate) fn is_same_server(address: &str, base_url: Option<&str>) -> bool {
     given.is_some() && given == read(address)
 }
 
+/// Whether the `Host` that a header says is the one that `base_url` names: a server that has
+/// several answers as the one that it is told.
+pub(super) fn is_same_host(host: &str, base_url: Option<&str>) -> bool {
+    let scheme = base_url.and_then(|base| base.split_once("://"));
+    scheme
+        .is_some_and(|(scheme, _)| is_same_server(&format!("{scheme}://{}", host.trim()), base_url))
+}
+
 /// Whether `path` is a link, to a file or to a folder: what is written there lands elsewhere.
 pub(super) fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())

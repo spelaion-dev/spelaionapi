@@ -47,7 +47,7 @@ pub fn copy_as_curl(
             let own = credential.folder.base_url.as_deref();
             let goes_after_it =
                 draft.address.trim().starts_with('/') && own == given.base_url.as_deref();
-            if !goes_after_it && !is_same_server(&address, own) {
+            if !(goes_after_it || is_same_server(&address, own)) || !credential.is_for_its_host() {
                 return Err(DraftProblem::CredentialElsewhere {
                     name: credential.name.clone(),
                     file: credential.folder.file.clone(),
@@ -511,9 +511,12 @@ mod tests {
         let file = dir.path().join("apis").join("c").join("..").join("a.bin");
         assert!(said.contains(&format!("@{}", file.display())), "{said}");
 
+        let elsewhere = |refused| matches!(refused, Err(DraftProblem::CredentialElsewhere { .. }));
+        own.headers = vec![Row::new("Host", "other.test")];
+        assert!(elsewhere(copied(&own, Secrets::Shown)));
+        own.headers.clear();
         own.address = "https://other.test/".into();
-        let refused = copied(&own, Secrets::Shown).unwrap_err();
-        assert!(matches!(refused, DraftProblem::CredentialElsewhere { .. }));
+        assert!(elsewhere(copied(&own, Secrets::Shown)));
         let said = copied(&own, Secrets::Hidden).unwrap_or_default();
         assert!(said.contains("'X-Api-Key: HIDDEN'"));
     }
