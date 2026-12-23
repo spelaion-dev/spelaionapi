@@ -1109,6 +1109,55 @@ button {
   flex: none;
 }
 
+/* ---------------------------------------------------------------- the history */
+.history-list {
+  flex: 1;
+  min-height: 0;
+  margin: 0;
+  padding: var(--space-xs) 0;
+  overflow-y: auto;
+  list-style: none;
+}
+/* What was sent over how it went, inset as the rows of the tree. */
+.history-row {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  box-sizing: border-box;
+  width: calc(100% - 2 * var(--space-xs));
+  margin: 0 var(--space-xs);
+  padding: var(--space-sm) var(--space-md);
+  border: 0;
+  border-radius: var(--radius-md);
+  color: var(--fg);
+  background: transparent;
+  font: inherit;
+  text-align: start;
+}
+.history-row:hover {
+  background: var(--hover);
+}
+.history-row:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.history-request,
+.history-detail {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-sm);
+  min-width: 0;
+}
+.history-detail {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+  white-space: nowrap;
+}
+.history-older {
+  margin: var(--space-md) var(--space-lg);
+}
+
 /* ---------------------------------------------------------------- tabs */
 .tab-strip[role="tablist"] {
   overflow-x: auto;
@@ -1556,13 +1605,13 @@ select.rows-field {
   white-space: nowrap;
 }
 /* What the number says already, at a glance. */
-.answer-status[data-tone="good"] {
+:is(.answer-status, .history-outcome)[data-tone="good"] {
   color: var(--success-fg);
 }
-.answer-status[data-tone="warning"] {
+:is(.answer-status, .history-outcome)[data-tone="warning"] {
   color: var(--warning-fg);
 }
-.answer-status[data-tone="bad"] {
+:is(.answer-status, .history-outcome)[data-tone="bad"] {
   color: var(--danger-fg);
 }
 .answer-detail {

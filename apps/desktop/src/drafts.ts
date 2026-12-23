@@ -4,6 +4,7 @@
 import { type Address, addressOf, partsOf, pathNames, type Row, withAddress } from "./address.ts";
 import type {
   AuthItem,
+  BodyKeptItem,
   ChangedItem_Serialize as ChangedItem,
   DraftItem,
   EditedItem_Serialize as EditedItem,
@@ -11,6 +12,7 @@ import type {
   OpenedItem_Serialize as OpenedItem,
   OpenTabItem_Serialize as OpenTabItem,
   PastedItem_Serialize as PastedItem,
+  PastItem_Serialize as PastItem,
   RelocatedItem,
   RestoredItem_Serialize as RestoredItem,
   RowItem_Serialize as RowItem,
@@ -104,6 +106,15 @@ export type Draft = Written & {
   readonly pasted: PastedReport | null;
   /** What it had when the app ended and was not kept, by its name, until the person closes that. */
   readonly missing: readonly string[];
+  /** The send of the history that it was opened from. */
+  readonly past: Past | null;
+};
+
+/** What a tab says of a send of the history: its answer is asked for apart. */
+export type Past = Pick<PastItem, "id" | "at" | "environment" | "withoutBody"> & {
+  readonly kept: BodyKeptItem;
+  /** What the tab had when it was opened. */
+  readonly was: EditedItem;
 };
 
 /** The methods the page offers. */
@@ -128,7 +139,7 @@ export function opened(tabs: Tabs, folder: string | null = null): Tabs {
   let number = 1;
   while (taken.has(number)) number += 1;
   const id = tabs.nextId;
-  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0, pasted: null, missing: [] }], active: id, nextId: id + 1 };
+  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0, pasted: null, missing: [], past: null }], active: id, nextId: id + 1 };
 }
 
 /** The files that a body takes from this computer. */
@@ -140,7 +151,7 @@ function filesOf(body: EditedItem["body"]): readonly string[] {
 /** With what a cURL command asks for in the tab `into`, if that is a new one with nothing
  *  written, or else in a tab of its own. It is in front, and nothing is sent. */
 export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs {
-  const blank = tabs.tabs.find((tab) => tab.id === into && tab.place.kind === "new" && !isChanged(tab));
+  const blank = tabs.tabs.find((tab) => tab.id === into && tab.place.kind === "new" && tab.past === null && !isChanged(tab));
   const all = blank === undefined ? opened(tabs) : activated(tabs, blank.id);
   const address = withAddress(BLANK, item.address);
   let { nextRow } = address;
@@ -151,6 +162,20 @@ export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs 
   const says = report.leftOut.length + report.variables.length + report.files.length > 0;
   const fill = (tab: Draft): Draft => ({ ...tab, ...written, reading: tab.reading + 1, pasted: says ? report : null });
   return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? fill(tab) : tab)) };
+}
+
+/** With the request of a send of the history in a tab of its own, in front. It is a new one, in
+ *  the folder that it was in if that is still there: nothing is sent, and no file is changed. */
+export function openedAgain(tabs: Tabs, item: PastItem, isThere: (folder: string) => boolean): Tabs {
+  const { folder, id, at, environment, withoutBody, kept, missing } = item;
+  const all = opened(tabs, folder !== null && isThere(folder) ? folder : null);
+  const address = withAddress(BLANK, item.address);
+  let { nextRow } = address;
+  const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
+  const path = Object.fromEntries(Object.entries(item.path).map(([name, value]) => [name, value ?? ""]));
+  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), nextRow };
+  const past: Past = { id, at, environment, withoutBody, kept, was: editedItem(written) };
+  return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? { ...tab, ...written, missing, past } : tab)) };
 }
 
 /** Without what tab `id` says of the command it was made from, or of what was not kept. */
@@ -227,7 +252,7 @@ function placeOf({ id: request, name, version, credentials }: OpenedItem, says: 
 export function restored(items: readonly RestoredItem[]): Tabs {
   const tabs = items.map(({ place, written, missing }, at): Draft => {
     const own = written === null ? null : writtenIn(written.edited, written.others);
-    const tab = { id: at + 1, reading: 0, pasted: null, missing };
+    const tab = { id: at + 1, reading: 0, pasted: null, missing, past: null };
     switch (place.kind) {
       case "new":
         return { ...(own ?? BLANK), ...tab, place };
@@ -285,7 +310,7 @@ export function shown(tabs: Tabs, item: OpenedItem, over = false): Tabs {
   const written = writtenIn(says);
   const place = placeOf(item, written);
   const id = found?.id ?? tabs.nextId;
-  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1, pasted: null, missing: [] };
+  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1, pasted: null, missing: [], past: null };
   if (found === undefined) return { tabs: [...tabs.tabs, tab], active: id, nextId: id + 1 };
   return { ...tabs, tabs: tabs.tabs.map((one) => (one.id === id ? tab : one)), active: id };
 }
@@ -589,8 +614,9 @@ function sameBody(one: EditedItem["body"], other: EditedItem["body"]): boolean {
   return one.type === other.type && JSON.stringify(one) === JSON.stringify(other);
 }
 
-/** Whether a tab has something that no file has. */
+/** Whether a tab has something that no file has, nor the history. */
 export function isChanged(tab: Draft): boolean {
+  if (tab.past !== null && tab.place.kind === "new") return !sameRequest(tab, tab.past.was);
   if (tab.place.kind === "new") {
     const { text, file, fields, parts } = tab.body;
     const { username, password, token, keyName, keyValue } = tab.auth;

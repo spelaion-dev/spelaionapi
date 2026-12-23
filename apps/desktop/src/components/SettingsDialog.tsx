@@ -115,6 +115,18 @@ export function SettingsDialog({
             <Check id={`${id}-wrap`} label={t("settings.editorWordWrap")} checked={settings.editorWordWrap} onChange={(value) => set({ kind: "editorWordWrap", value })} />
           </div>
         );
+      case "history":
+        return (
+          <div className="form">
+            <Check
+              id={`${id}-responses`}
+              label={t("settings.historyKeepResponses")}
+              checked={settings.historyKeepResponses}
+              onChange={(value) => set({ kind: "historyKeepResponses", value })}
+            />
+            <p className="field-help">{t("settings.historyHelp")}</p>
+          </div>
+        );
       case "shortcuts":
         return <ShortcutsPage settings={settings} onSave={set} />;
       default: {

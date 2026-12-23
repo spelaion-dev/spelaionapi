@@ -27,6 +27,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 imagesize = { version = "0.15", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 memchr = "2"
 regex = "1"
+# The history of what was sent, in the personal folder.
+rusqlite = { version = "0.41", features = ["bundled"] }
 # TLS (ADR-003): `aws-lc-rs` does the cryptography, and the system says whom to trust.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }
 rustls-platform-verifier = "0.7"

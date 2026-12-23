@@ -39,6 +39,8 @@ pub struct Settings {
     pub appearance: Appearance,
     #[serde(default)]
     pub editor: EditorSettings,
+    #[serde(default)]
+    pub history: HistorySettings,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
     /// keys away. An id no command has is kept: a newer version may have written it.
     #[serde(default)]
@@ -51,6 +53,7 @@ impl Default for Settings {
             schema_version: SETTINGS_SCHEMA_VERSION,
             appearance: Appearance::default(),
             editor: EditorSettings::default(),
+            history: HistorySettings::default(),
             shortcuts: BTreeMap::new(),
         }
     }
@@ -119,6 +122,21 @@ impl Default for EditorSettings {
     }
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct HistorySettings {
+    /// Whether the history keeps what the servers answer, and not only how each send ended.
+    pub keep_responses: bool,
+}
+
+impl Default for HistorySettings {
+    fn default() -> Self {
+        Self {
+            keep_responses: true,
+        }
+    }
+}
+
 /// One setting changed, as the person changes them: one at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingChange {
@@ -129,6 +147,7 @@ pub enum SettingChange {
     EditorFontSize(u16),
     EditorLineNumbers(bool),
     EditorWordWrap(bool),
+    HistoryKeepResponses(bool),
     /// A command's keys: `""` takes them away, and `None` puts back its default.
     Shortcut {
         command: String,
@@ -146,6 +165,7 @@ impl SettingChange {
             Self::EditorFontSize(size) => settings.editor.font_size = size,
             Self::EditorLineNumbers(shown) => settings.editor.line_numbers = shown,
             Self::EditorWordWrap(wraps) => settings.editor.word_wrap = wraps,
+            Self::HistoryKeepResponses(keeps) => settings.history.keep_responses = keeps,
             Self::Shortcut {
                 command,
                 keys: Some(keys),

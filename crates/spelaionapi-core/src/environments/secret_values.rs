@@ -20,6 +20,7 @@ use spelaion_files::{FileOf, Secret};
 use super::folder::OpenEnvironment;
 use super::model::{SecretAt, Value};
 use crate::collections::variable_names;
+use crate::known_secrets::KnownSecrets;
 use crate::problem::FileProblem;
 use crate::secrets::{is_secret_name, may_be_secret};
 use crate::send::Uses;
@@ -28,6 +29,8 @@ use crate::send::Uses;
 #[derive(Default)]
 pub(crate) struct Values {
     by_name: BTreeMap<String, Worth>,
+    /// The texts that may be a secret too, by the variable's name.
+    may_be: Vec<(String, String)>,
 }
 
 enum Worth {
@@ -71,6 +74,20 @@ impl Values {
         variable_names(value)
             .iter()
             .any(|name| self.secret(name).is_some())
+    }
+
+    /// All that has to be taken out of what came back.
+    pub fn known(&self) -> KnownSecrets {
+        let mut known = KnownSecrets::default();
+        for (name, worth) in &self.by_name {
+            if let Worth::Secret(secret) = worth {
+                known.add(name, secret.expose());
+            }
+        }
+        for (name, text) in &self.may_be {
+            known.add_written(name, text);
+        }
+        known
     }
 
     /// The names of the secrets, in order.
@@ -174,7 +191,11 @@ pub(super) fn read_values(
         match environment.says.variables.get(name) {
             None => return Err(ValueError::None { name: name.clone() }),
             Some(Value::Text(text)) => {
-                let text = expanded(name, text, environment.personal(), sources)?;
+                let from = text;
+                let text = expanded(name, from, environment.personal(), sources)?;
+                if !may_be_told(name, from, &text) {
+                    values.may_be.push((name.clone(), text.clone()));
+                }
                 values.by_name.insert(name.clone(), Worth::Text(text));
             }
             Some(Value::Secret(at)) => secrets.push((name, &at.secret)),

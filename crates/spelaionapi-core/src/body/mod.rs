@@ -74,6 +74,13 @@ impl fmt::Debug for Body {
 }
 
 impl Body {
+    /// One that is made here, and is no answer's.
+    pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
+        let mut writer = Writer::new();
+        writer.write(bytes)?;
+        Ok(writer.finish())
+    }
+
     /// In bytes, decoded.
     pub fn len(&self) -> u64 {
         self.stored.length

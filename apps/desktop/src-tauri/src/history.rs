@@ -1,0 +1,309 @@
+//! The history of what was sent, which the core keeps without its secrets: its list, and one of
+//! them opened again in a tab. Opening one sends nothing.
+
+use std::collections::HashMap;
+use std::sync::{Arc, Mutex, PoisonError};
+
+use serde::{Deserialize, Serialize};
+use specta::Type;
+use specta_typescript::Number;
+use spelaionapi_core::history::{BodyKept, History, HistoryError, Listed, Outcome, Past, Trace};
+use spelaionapi_core::personal_folder;
+use spelaionapi_core::send::SendState;
+use spelaionapi_desktop_macros::command;
+use tauri::{AppHandle, Manager, State};
+use tauri_specta::Event;
+
+use crate::answers::blocking;
+use crate::error::{CmdResult, CommandError};
+use crate::requests::{AuthItem, BodyItem, RowItem};
+use crate::sends::{SendStateItem, Sends};
+use crate::settings;
+
+/// How many the page has at a time.
+const PAGE: usize = 100;
+
+/// The history, from the first time that something of it is asked for.
+#[derive(Clone, Default)]
+pub struct Histories {
+    open: Arc<Mutex<Option<Arc<History>>>>,
+}
+
+impl Histories {
+    /// Waits for the disk.
+    fn get(&self) -> CmdResult<Arc<History>> {
+        let mut open = self.open.lock().unwrap_or_else(PoisonError::into_inner);
+        if let Some(history) = open.as_ref() {
+            return Ok(history.clone());
+        }
+        let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
+        let history = Arc::new(History::open(&personal)?);
+        *open = Some(history.clone());
+        Ok(history)
+    }
+
+    /// Does `work` where waiting for the disk holds nothing else.
+    async fn on<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&History) -> Result<T, HistoryError> + Send + 'static,
+    ) -> CmdResult<T> {
+        let histories = self.clone();
+        blocking(move || Ok(work(&*histories.get()?)?)).await
+    }
+}
+
+/// Why the history could not be read or written.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HistoryProblemItem {
+    /// A newer version of the app wrote it.
+    Newer,
+    Unreadable,
+    System {
+        detail: String,
+    },
+}
+
+impl From<HistoryError> for HistoryProblemItem {
+    fn from(error: HistoryError) -> Self {
+        match error {
+            HistoryError::Newer => Self::Newer,
+            HistoryError::Unreadable => Self::Unreadable,
+            HistoryError::Database(error) => Self::System {
+                detail: error.to_string(),
+            },
+            HistoryError::Io(error) => Self::System {
+                detail: error.to_string(),
+            },
+        }
+    }
+}
+
+impl From<HistoryError> for CommandError {
+    fn from(error: HistoryError) -> Self {
+        Self::History {
+            problem: error.into(),
+        }
+    }
+}
+
+/// A send ended: it is in the history, unless something went wrong.
+#[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryChanged {
+    /// Why it was not kept.
+    pub problem: Option<HistoryProblemItem>,
+}
+
+/// How a send ended, in a line.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum OutcomeItem {
+    Answered { status: u16 },
+    Failed,
+    Cancelled,
+}
+
+/// What one of them is known by.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(transparent)]
+pub struct PastId(#[specta(type = Number)] i64);
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ListedItem {
+    pub id: PastId,
+    /// In milliseconds since 1970.
+    #[specta(type = Number)]
+    pub at: i64,
+    /// The environment's name.
+    pub environment: Option<String>,
+    /// Its server was not verified.
+    pub unverified: bool,
+    pub method: String,
+    pub address: String,
+    pub outcome: OutcomeItem,
+    #[specta(type = Number)]
+    pub milliseconds: f64,
+}
+
+impl From<Listed> for ListedItem {
+    fn from(listed: Listed) -> Self {
+        Self {
+            id: PastId(listed.id),
+            at: listed.at,
+            environment: listed.environment,
+            unverified: listed.unverified,
+            method: listed.method,
+            address: listed.address,
+            outcome: match listed.outcome {
+                Outcome::Answered { status } => OutcomeItem::Answered { status },
+                Outcome::Failed => OutcomeItem::Failed,
+                Outcome::Cancelled => OutcomeItem::Cancelled,
+            },
+            milliseconds: listed.took.as_secs_f64() * 1000.0,
+        }
+    }
+}
+
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HistoryPageItem {
+    /// The last one first.
+    pub sends: Vec<ListedItem>,
+    /// Whether there are older ones.
+    pub more: bool,
+}
+
+/// How much is kept of an answer's body, or why there is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum BodyKeptItem {
+    Whole,
+    Start,
+    NotText,
+    TurnedOff,
+    MayHaveSecret,
+    MadeRoom,
+}
+
+impl From<BodyKept> for BodyKeptItem {
+    fn from(kept: BodyKept) -> Self {
+        match kept {
+            BodyKept::Whole => Self::Whole,
+            BodyKept::Start => Self::Start,
+            BodyKept::NotText => Self::NotText,
+            BodyKept::TurnedOff => Self::TurnedOff,
+            BodyKept::MayHaveSecret => Self::MayHaveSecret,
+            BodyKept::MadeRoom => Self::MadeRoom,
+        }
+    }
+}
+
+/// A send of the history, for a tab to show its request.
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct PastItem {
+    pub id: PastId,
+    #[specta(type = Number)]
+    pub at: i64,
+    pub environment: Option<String>,
+    /// The folder that the request was in: it may not be there any more.
+    pub folder: Option<String>,
+    pub method: String,
+    /// With its query.
+    pub address: String,
+    pub path: HashMap<String, String>,
+    pub headers: Vec<RowItem>,
+    pub auth: Option<AuthItem>,
+    pub body: BodyItem,
+    /// What may be secret and was not kept, by its name.
+    pub missing: Vec<String>,
+    /// The request's body was too big to be kept.
+    pub without_body: bool,
+    /// How much there is of the answer's.
+    pub kept: BodyKeptItem,
+}
+
+fn item(id: PastId, past: Past) -> PastItem {
+    let request = past.request;
+    PastItem {
+        id,
+        at: past.at,
+        environment: past.environment,
+        folder: past.folder,
+        method: request.method,
+        address: request.address,
+        path: request.path.into_iter().collect(),
+        headers: request.headers.iter().map(RowItem::from).collect(),
+        auth: request.auth.as_ref().map(AuthItem::from),
+        body: request.body.as_ref().map_or(BodyItem::None, BodyItem::from),
+        missing: request.missing,
+        without_body: request.without_body,
+        kept: past.body.into(),
+    }
+}
+
+/// How one of the history ended, with the number that its answer is read by.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct RecalledItem {
+    pub send: u32,
+    pub state: SendStateItem,
+    /// Its server was not verified.
+    pub unverified: bool,
+}
+
+/// What keeps a send once it ends, and tells the page.
+pub(crate) fn keep(app: AppHandle) -> impl FnOnce(Trace, SendState) + Send + 'static {
+    move |trace, state| {
+        let histories = app.state::<Histories>().inner().clone();
+        tauri::async_runtime::spawn(async move {
+            let kept = histories
+                .on(move |history| {
+                    let responses = settings::current().history.keep_responses;
+                    history.keep(&trace, &state, responses)
+                })
+                .await;
+            let problem = match kept {
+                Ok(()) => None,
+                Err(CommandError::History { problem }) => Some(problem),
+                Err(error) => Some(HistoryProblemItem::System {
+                    detail: error.to_string(),
+                }),
+            };
+            // A page that misses it reads the list again when it shows it.
+            let _ = HistoryChanged { problem }.emit(&app);
+        });
+    }
+}
+
+/// The last sends, or the ones before `before`.
+#[command]
+pub async fn list_history(
+    before: Option<PastId>,
+    histories: State<'_, Histories>,
+) -> CmdResult<HistoryPageItem> {
+    let mut sends = histories
+        .on(move |history| history.list(before.map(|PastId(id)| id), PAGE + 1))
+        .await?;
+    let more = sends.len() > PAGE;
+    sends.truncate(PAGE);
+    Ok(HistoryPageItem {
+        sends: sends.into_iter().map(ListedItem::from).collect(),
+        more,
+    })
+}
+
+/// The request of one of them, for a tab. `null` when it is not there any more.
+#[command]
+pub async fn open_past(id: PastId, histories: State<'_, Histories>) -> CmdResult<Option<PastItem>> {
+    let past = histories.on(move |history| history.past(id.0)).await?;
+    Ok(past.map(|past| item(id, past)))
+}
+
+/// How it ended, with what was kept of its answer, until `forget_send`. Nothing is sent.
+#[command]
+pub async fn recall_past(
+    id: PastId,
+    histories: State<'_, Histories>,
+    sends: State<'_, Sends>,
+) -> CmdResult<Option<RecalledItem>> {
+    let past = histories.on(move |history| history.past(id.0)).await?;
+    Ok(past.map(|past| RecalledItem {
+        state: (&past.state).into(),
+        unverified: past.unverified,
+        send: sends.recall(past.state),
+    }))
+}
+
+#[command]
+pub async fn delete_past(id: PastId, histories: State<'_, Histories>) -> CmdResult<()> {
+    histories.on(move |history| history.delete(id.0)).await
+}
+
+/// Deletes the whole history.
+#[command]
+pub async fn clear_history(histories: State<'_, Histories>) -> CmdResult<()> {
+    histories.on(History::clear).await
+}

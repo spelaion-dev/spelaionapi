@@ -13,7 +13,7 @@ export type SendView =
   | { readonly kind: "refused"; readonly error: CommandError }
   /** The core waits for the person: nothing was sent. */
   | { readonly kind: "waiting"; readonly send: number; readonly ask: SendAsk }
-  | { readonly kind: "sent"; readonly send: number; readonly state: SendStateItem; readonly unverified: boolean };
+  | { readonly kind: "sent"; readonly send: number; readonly state: SendStateItem; readonly unverified: boolean; /** It is one of the history: this tab did not send it. */ readonly past?: true };
 
 export const NOTHING: SendView = { kind: "nothing" };
 
@@ -30,6 +30,15 @@ export type SendCommands = {
   readonly cancel: (send: number) => Promise<boolean>;
   readonly forget: (send: number) => void;
 };
+
+/** What a status is, by its first digit. Its number is always beside its color. */
+export type Tone = "good" | "plain" | "warning" | "bad";
+
+export function toneOf(status: number): Tone {
+  if (status >= 500) return "bad";
+  if (status >= 400) return "warning";
+  return status >= 200 && status < 300 ? "good" : "plain";
+}
 
 function ended(state: SendStateItem): boolean {
   switch (state.kind) {
@@ -106,6 +115,23 @@ export class TabSends {
     }
     this.number = number;
     this.goOn(turn, await this.core.send(number, draft, told));
+  }
+
+  /** Shows how a send of the history ended. Nothing is sent, and it gives way to what is. */
+  async recall(load: () => Promise<{ readonly send: number; readonly state: SendStateItem; readonly unverified: boolean } | null | { readonly error: CommandError }>): Promise<void> {
+    if (underWay(this.view)) return;
+    this.forget();
+    const turn: Turn = { state: { kind: "preparing" }, isSent: false, unverified: false };
+    this.turn = turn;
+    const past = await load();
+    if (past === null) return;
+    if ("error" in past) return this.goOn(turn, past);
+    if (turn !== this.turn) {
+      this.core.forget(past.send);
+      return;
+    }
+    this.number = past.send;
+    this.set({ kind: "sent", send: past.send, state: past.state, unverified: past.unverified, past: true });
   }
 
   /** What the person typed for the secrets that were asked for. */

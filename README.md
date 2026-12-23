@@ -17,10 +17,11 @@ command, and copies one as a command. It saves requests as text files, in collec
 your own, and what is not saved comes back when it starts again. It sends them in an environment of
 your own: what each variable is worth there, with its secrets in the system's keychain or asked for,
 where those may go, which certificates it trusts or shows, and a question before anything that may
-change data in production. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its
-CI: it refuses secrets, servers that are not verified and agent access. A request says who sends it,
-or its folder does: a user and a password, a token or an API key. The app does not open a
-repository's requests yet, nor send through a tunnel.
+change data in production. A request says who sends it, or its folder does: a user and a password, a
+token or an API key. What was sent stays in a history on that computer, without its secrets, and opens
+again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
+refuses secrets, servers that are not verified and agent access. The app does not open a repository's
+requests yet, nor send through a tunnel.
 The first release will be v0.1.
 
 ## Out of scope

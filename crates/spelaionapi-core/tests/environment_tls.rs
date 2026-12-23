@@ -18,6 +18,7 @@ use spelaionapi_core::environments::{
     EnvironmentProblem as Wrong, EnvironmentsFolder, NotSent, OpenError, Ready, Step,
     TlsFileProblem as Problem, Unsent,
 };
+use spelaionapi_core::history::History;
 use spelaionapi_core::send::{
     Client, Draft, IdentityProblem, SendProblem, SendState, Sending, TlsProblem,
 };
@@ -90,6 +91,7 @@ fn prepare_with(
         draft,
         given: None,
         environment,
+        request: None,
     };
     match unsent.prepare(&sources(client))? {
         Step::Ready(ready) => Ok(*ready),
@@ -157,16 +159,16 @@ async fn an_authority_is_trusted_in_its_environment_alone() {
     // One client: a connection that one of them opened is not the other's.
     let client = Client::new();
     for (folder, id) in [(&own, "own"), (&own, "whole"), (&team, "own")] {
-        let mut sending = prepare(folder, id, &address).unwrap().send(&client);
+        let mut sending = prepare(folder, id, &address).unwrap().send(&client).0;
         assert!(!sending.is_unverified());
         assert_eq!(answered(&mut sending).await, 200);
-        let mut other = prepare(&own, "other", &address).unwrap().send(&client);
+        let mut other = prepare(&own, "other", &address).unwrap().send(&client).0;
         assert_eq!(refused(&mut other).await, TlsProblem::Untrusted);
     }
     // It vouches for its servers by their name.
     let another = up(&authority, &["example.test"], VALID).await;
     let address = format!("https://localhost:{}/", another.port);
-    let mut sending = prepare(&own, "own", &address).unwrap().send(&client);
+    let mut sending = prepare(&own, "own", &address).unwrap().send(&client).0;
     assert_eq!(refused(&mut sending).await, TlsProblem::OtherName);
 }
 
@@ -184,22 +186,52 @@ async fn a_send_that_is_not_verified_says_so_and_no_other_is_like_it() {
     ] {
         let server = up(&authority, names, valid).await;
         let address = format!("https://localhost:{}/", server.port);
-        let mut sending = prepare(&folder, "open", &address).unwrap().send(&client);
+        let mut sending = prepare(&folder, "open", &address).unwrap().send(&client).0;
         assert!(sending.is_unverified());
         assert_eq!(answered(&mut sending).await, 200);
         // Its connection is open, and is not used by one that is verified.
-        let mut sending = prepare(&folder, "closed", &address).unwrap().send(&client);
+        let mut sending = prepare(&folder, "closed", &address)
+            .unwrap()
+            .send(&client)
+            .0;
         assert!(!sending.is_unverified());
         refused(&mut sending).await;
         assert_eq!(server.seen.times(""), 1);
     }
     // In clear there is nothing that was not verified: its address says it.
     let clear = prepare(&folder, "open", "http://127.0.0.1:1/").unwrap();
-    assert!(!clear.send(&client).is_unverified());
+    assert!(!clear.send(&client).0.is_unverified());
 }
 
 const VERSIONS: [&rustls::SupportedProtocolVersion; 2] =
     [&rustls::version::TLS12, &rustls::version::TLS13];
+
+/// It answered, or it did not: whoever sees it again later is told too.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_was_not_verified_says_so_in_the_history() {
+    let made = Made::new();
+    let folder = made.person("open", "[tls]\nverify = false");
+    made.person("closed", "");
+    let history = History::open(&made.at("personal")).unwrap();
+    let server = up(&Authority::new(), &["localhost"], VALID).await;
+    let address = format!("https://localhost:{}/", server.port);
+    for (id, address, expected) in [
+        ("open", address.as_str(), true),
+        ("closed", &address, false),
+        ("open", "https://127.0.0.1:1/", true),
+        ("open", "http://127.0.0.1:1/", false),
+    ] {
+        let ready = prepare(&folder, id, address).unwrap();
+        let (mut sending, trace) = ready.send(&Client::new());
+        history
+            .keep(&trace, &end(&mut sending).await, true)
+            .unwrap();
+        let last = history.list(None, 1).unwrap().remove(0);
+        assert_eq!(last.unverified, expected, "{id} {address}");
+        let past = history.past(last.id).unwrap().unwrap();
+        assert_eq!(past.unverified, expected, "{id} {address}");
+    }
+}
 
 #[tokio::test(flavor = "multi_thread")]
 async fn a_certificate_of_version_1_is_enough_when_nobody_looks_at_it() {
@@ -227,7 +259,11 @@ async fn a_certificate_of_version_1_is_enough_when_nobody_looks_at_it() {
         let address = format!("https://localhost:{}/", server.port);
         for id in ["open", "mine"] {
             let sent = prepare(&folder, id, &address).unwrap();
-            assert_eq!(answered(&mut sent.send(&Client::new())).await, 200, "{id}");
+            assert_eq!(
+                answered(&mut sent.send(&Client::new()).0).await,
+                200,
+                "{id}"
+            );
         }
         assert_eq!(
             problem(prepare(&folder, "another", &address)),
@@ -251,7 +287,7 @@ async fn a_server_that_is_not_verified_has_the_key_of_its_certificate() {
             let server = up(&authority, &["localhost"], VALID).await;
             let address = format!("https://localhost:{}/", server.port);
             let sent = prepare(&folder, "open", &address).unwrap();
-            let told = refused(&mut sent.send(&Client::new())).await;
+            let told = refused(&mut sent.send(&Client::new()).0).await;
             assert_eq!(told, TlsProblem::BadCertificate);
             assert_eq!(server.seen.times(""), 0);
         }
@@ -275,8 +311,18 @@ async fn a_client_certificate_that_is_not_accepted_is_told() {
         let server = up(&authority, &["localhost"], VALID).await;
         let address = format!("https://localhost:{}/", server.port);
         let sent = prepare(&folder, "e", &address).unwrap();
-        let told = refused(&mut sent.send(&Client::new())).await;
+        let (mut sending, trace) = sent.send(&Client::new());
+        let told = refused(&mut sending).await;
         assert_eq!(told, TlsProblem::ClientCertificateRefused, "{only:?}");
+        // And so does the history.
+        let history = History::open(&made.at("personal")).unwrap();
+        history.keep(&trace, &sending.state(), true).unwrap();
+        let last = history.list(None, 1).unwrap().remove(0);
+        let SendState::Failed(failure) = history.past(last.id).unwrap().unwrap().state else {
+            panic!("it failed");
+        };
+        let is_it = |problem: &SendProblem| matches!(problem, SendProblem::Tls { reason, .. } if *reason == told);
+        assert!(is_it(&failure.error.problem));
     }
 }
 
@@ -299,10 +345,10 @@ async fn a_client_certificate_is_shown_to_who_asks_for_it() {
         let [certificate, key] = files;
         let who = format!("client_certificate = \"{certificate}\"\nclient_key = \"{key}\"");
         made.person(id, &format!("{trusts}{who}"));
-        let mut sending = prepare(&folder, id, &address).unwrap().send(&client);
+        let mut sending = prepare(&folder, id, &address).unwrap().send(&client).0;
         assert_eq!(answered(&mut sending).await, 200, "{id}");
         // Not even by the connection that the other left open.
-        let mut without = prepare(&folder, "none", &address).unwrap().send(&client);
+        let mut without = prepare(&folder, "none", &address).unwrap().send(&client).0;
         assert_eq!(refused(&mut without).await, TlsProblem::ClientCertificate);
     }
 }

@@ -15,6 +15,7 @@
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
+import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
@@ -660,7 +661,7 @@ const steps = [
   [
     "a request says who sends it, and its folder says it for those that do not",
     async () => {
-      const { request, auth } = texts.en;
+      const { request, auth, dialog, history } = texts.en;
       mkdirSync(join(apis, "team"), { recursive: true });
       writeFileSync(join(apis, "team/_folder.toml"), `schema_version = 1\nname = "Team"\nbase_url = "${server.address}"\n[auth]\ntype = "bearer"\ntoken = "{{token}}"\n`);
       writeFileSync(join(apis, "team/mine.toml"), 'schema_version = 1\nname = "Mine"\nmethod = "GET"\nurl = "/key"\n');
@@ -682,8 +683,71 @@ const steps = [
       await page.waitForAnswer("200 OK");
       const { url, headers } = await echoed();
       expect(url === "/key" && headers[headers.indexOf("X-Team") + 1] === "hunter2" && !headers.includes("Authorization"), `the server was asked for ${url} with ${headers.join(", ")}`);
+
+      const rows = "document.querySelectorAll('.history-row')";
+      const inFirst = (text) => `document.querySelector('.history-row')?.textContent.includes(${JSON.stringify(text)})`;
+      await page.press("H", { ctrl: true, shift: true });
+      await page.waitFor("the last send first", `${inFirst("/key")} && ${inFirst("200")}`);
+      await page.waitFor("the focus in it", `document.activeElement === ${rows}[0]`);
+      await page.waitFor("the one that was not verified, marked", `document.querySelectorAll('.history-row .unverified-mark').length === 1 && !document.querySelector('.history-row .unverified-mark').closest('.history-row').textContent.includes('/key')`);
+      await page.waitFor("nothing of the list cut", `(() => { const list = document.querySelector('.history-list'); return list.scrollWidth <= list.clientWidth; })()`);
+      await page.accessible("the history");
+      await page.shot("41-history-light");
+      const database = () => ["", "-wal", "-journal"].map((end) => join(personal, `api/history.db${end}`)).filter(existsSync).map((file) => readFileSync(file, "latin1")).join("");
+      expect(database().includes("/key") && !database().includes("hunter"), "a secret is in the history's file");
+      await page.press("Enter");
+      await page.waitFor("the request again", `document.querySelector('.tab[data-active=true]').textContent.includes('New request') && document.querySelector('.tab-panel:not([hidden]) .request-address').value.endsWith('/key')`);
+      await page.waitForAnswer("200 OK");
+      await page.waitFor("when it was sent", `document.querySelector('.tab-panel:not([hidden]) .answer-note')?.textContent.startsWith('From the history')`);
+      await page.waitFor("what is missing", `document.querySelector('.tab-panel:not([hidden]) .request-notice')?.textContent.includes('X-Team')`);
+      const past = await echoed();
+      expect(past.url === "/key" && past.headers[past.headers.indexOf("X-Team") + 1] === "***", `the history has ${past.headers.join(", ")}`);
+      await page.accessible("a send of the history in a tab");
+      await page.shot("42-past-light");
+      expect(server.asked("/key") === 1, "opening it sent it again");
+      // Nothing was written in it: it closes without asking.
+      await page.press("W", { ctrl: true });
+      await page.waitFor("one tab", `document.querySelectorAll('[role=tab][id^=tab-]').length === 1`);
       await loseTab();
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
+
+      const count = await driver.evaluate(`${rows}.length`);
+      await driver.evaluate(`${rows}[0].focus()`);
+      await page.press("Delete");
+      await page.waitFor("one less", `${rows}.length === ${count - 1} && !${inFirst("/key")}`);
+      expect(!database().includes("/key"), "what was deleted is still in its file");
+      // Asked for without seeing it, while another program has it: that it is still there is said.
+      await page.press("E", { ctrl: true, shift: true });
+      await page.waitFor("the tree", `document.querySelector('.request-tree')`);
+      const clearByCommand = async () => {
+        await page.press("P", { ctrl: true, shift: true });
+        await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.en.palette.commands.clear_history);
+        await page.press("Enter");
+        await page.waitForDialog(history.clearTitle);
+        await page.clickButton(history.clearConfirm);
+        await page.waitForNoDialog();
+      };
+      const notDeleted = texts.en.errors.historyNotDeleted.split("{{")[0];
+      const isSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.startsWith(${JSON.stringify(notDeleted)}))`;
+      const other = new DatabaseSync(join(personal, "api/history.db"));
+      other.exec("begin exclusive");
+      await clearByCommand();
+      await page.waitFor("that it was not deleted", isSaid);
+      await page.accessible("a history that could not be deleted");
+      other.exec("rollback");
+      other.close();
+      await page.press("H", { ctrl: true, shift: true });
+      await page.waitFor("what is still there", `${rows}.length === ${count - 1} && ${isSaid}`);
+      await page.clickButton(history.clear, { label: true });
+      await page.waitForDialog(history.clearTitle);
+      await page.waitFor("the focus in what deletes nothing", `document.activeElement?.textContent === ${JSON.stringify(dialog.cancel)}`);
+      await page.accessible("the question before the history is deleted");
+      await page.clickButton(history.clearConfirm);
+      await page.waitForNoDialog();
+      await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)}) && !${isSaid}`);
+      await page.accessible("the history with nothing");
+      await page.press("E", { ctrl: true, shift: true });
+      await page.waitFor("the tree back", `document.querySelector('.request-tree')`);
       rmSync(join(apis, "team"), { recursive: true });
       await page.comeBack();
       await page.waitFor("the team's folder gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Team')`);
@@ -1009,7 +1073,13 @@ const steps = [
       await page.clickButton(dialog.cancel);
       await page.waitForNoDialog();
       // The badge of each type, in the menu's button and beside its name.
-      const { environment } = texts.es;
+      const { environment, views } = texts.es;
+      await page.press("H", { ctrl: true, shift: true });
+      await page.waitFor("what was sent", "document.querySelector('.history-row')");
+      await page.accessible("the history, in the dark theme");
+      await page.shot("43-history-dark-spanish");
+      await page.clickButton(views.requests, { label: true });
+      await page.waitFor("the tree back", "document.querySelector('.request-tree')");
       const environmentFile = join(personal, "environments/live.toml");
       mkdirSync(join(personal, "environments"), { recursive: true });
       for (const [type, name] of Object.entries(environment.types)) {

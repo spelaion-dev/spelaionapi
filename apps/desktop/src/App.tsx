@@ -9,6 +9,7 @@ import { ConfirmDialog } from "./components/ConfirmDialog";
 import { CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
 import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
+import { HistoryPanel } from "./components/HistoryPanel";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
 import { RequestTab, type TabHandle } from "./components/RequestTab";
@@ -18,19 +19,20 @@ import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, pasted, restored, unsaved, type Written } from "./drafts";
+import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, pasted, restored, unsaved, type Written } from "./drafts";
 import { savedOf } from "./environments";
-import { errorText } from "./errorText";
+import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
-import { pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
+import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
 import type { SendAsk } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
 import { folderSelected, keyOf } from "./tree";
 import { useEnvironments } from "./useEnvironments";
+import { useHistory } from "./useHistory";
 import { type Forgotten, useKeeping } from "./useKeeping";
 import { useRequests } from "./useRequests";
 import { useTabs } from "./useTabs";
@@ -53,6 +55,7 @@ type Open =
   /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
   | { readonly kind: "copyCurl"; readonly tab: Draft }
+  | { readonly kind: "clearHistory" }
   | { readonly kind: "newEnvironment" }
   /** `says`: what its file said when the dialog opened. */
   | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem }
@@ -72,6 +75,7 @@ const DEFAULTS: Settings = {
   editorFontSize: 13,
   editorLineNumbers: true,
   editorWordWrap: false,
+  historyKeepResponses: true,
   shortcuts: {},
 };
 
@@ -89,6 +93,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const requests = useRequests(tabsState);
   const changed = requests.tree?.changed ?? NO_CHANGES;
   const keepNow = useKeeping(tabsState, changed, open.status === "ok" && open.data !== null);
+  const history = useHistory(panel.kind === "history");
+  /** How many times its command was run: each one takes the focus to it. */
+  const [historyAsked, setHistoryAsked] = useState(0);
   const [dialog, setDialog] = useState<Open | null>(null);
   /** What the sends of the tabs ask, each after the one before. */
   const [asks, setAsks] = useState<readonly { readonly tab: number; readonly ask: SendAsk }[]>([]);
@@ -236,6 +243,17 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     remove: (item) => setDialog({ kind: "delete", item, name: nameOf(item) }),
   };
 
+  /** Shows a send of the history in a tab of its own. Nothing is sent. */
+  const openPast = async (id: number) => {
+    const result = await commands.openPast(id);
+    if (result.status === "error") setFailure(result.error);
+    else if (result.data !== null) {
+      const past = result.data;
+      focusNext.current = true;
+      setTabs((now) => openedAgain(now, past, (folder) => requests.tree?.folders.some((one) => one.id === folder) ?? false));
+    }
+  };
+
   /** Shows what a cURL command asks for in a tab. Says why it cannot, in words. */
   const pasteCurl = async (text: string, shell: ShellItem | null, into: number | null): Promise<string | null> => {
     const result = await commands.readCurl(text, shell);
@@ -312,6 +330,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "save_response":
       case "choose_environment":
         handleInFront()?.run(id);
+        return;
+      case "show_history":
+        flushSync(() => {
+          setPanel(HISTORY);
+          setHistoryAsked((times) => times + 1);
+        });
+        return;
+      case "clear_history":
+        setDialog({ kind: "clearHistory" });
         return;
       case "command_palette":
         setDialog({ kind: "palette" });
@@ -534,6 +561,20 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { tab } = dialog;
         return <CopyCurlDialog onWrite={(shell, secrets) => commands.copyAsCurl(draftItem(tab), shell, secrets)} onCancel={() => setDialog(null)} />;
       }
+      case "clearHistory":
+        return (
+          <ConfirmDialog
+            title={t("history.clearTitle")}
+            text={t("history.clearText")}
+            confirm={t("history.clearConfirm")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              history.clear();
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
       case "newEnvironment":
         return (
           <NameDialog
@@ -675,6 +716,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onHide={() => run("toggle_side_panel")}
           />
         )}
+        {panel.kind === "history" && (
+          <HistoryPanel history={history} asked={historyAsked} onAnswered={() => setHistoryAsked(0)} onOpen={(id) => void openPast(id)} onClear={() => run("clear_history")} onHide={() => run("toggle_side_panel")} />
+        )}
         <main className="main">
           <TabStrip
             tabs={tabs}
@@ -690,7 +734,17 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           )}
           {failure !== null && (
             <p className="notice" role="alert">
-              {t("errors.window", { detail: errorText(t, failure) })}
+              {t(failure.kind === "history" ? "errors.history" : "errors.window", { detail: errorText(t, failure) })}
+            </p>
+          )}
+          {history.notDeleted !== null && (
+            <p className="notice" role="alert">
+              {t("errors.historyNotDeleted", { detail: errorText(t, history.notDeleted) })}
+            </p>
+          )}
+          {history.notKept !== null && (
+            <p className="notice" role="alert">
+              {t("errors.historyNotKept", { detail: historyProblemText(t, history.notKept) })}
             </p>
           )}
           {(environmentsProblem !== null || notDone !== null) && (

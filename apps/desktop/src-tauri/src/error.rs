@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
+use crate::history::HistoryProblemItem;
 use crate::problems::{FileProblemItem, SettingProblemItem};
 use crate::requests::SaveProblemItem;
 use crate::sends::DraftProblemItem;
@@ -78,6 +79,9 @@ pub enum CommandError {
     /// Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent.
     #[error("nothing was asked")]
     NotAsked,
+    /// The history could not be read or written.
+    #[error("the history: {problem:?}")]
+    History { problem: HistoryProblemItem },
     /// What was pasted is no cURL command that a request can be made of.
     #[error("it is no cURL command: {problem:?}")]
     NotCurl { problem: NotCurlItem },

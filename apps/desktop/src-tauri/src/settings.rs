@@ -57,6 +57,8 @@ pub struct SettingsItem {
     pub editor_font_size: u16,
     pub editor_line_numbers: bool,
     pub editor_word_wrap: bool,
+    /// Whether the history keeps what the servers answer.
+    pub history_keep_responses: bool,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
     /// keys away.
     pub shortcuts: BTreeMap<String, String>,
@@ -72,6 +74,7 @@ impl From<&core::Settings> for SettingsItem {
             editor_font_size: s.editor.font_size,
             editor_line_numbers: s.editor.line_numbers,
             editor_word_wrap: s.editor.word_wrap,
+            history_keep_responses: s.history.keep_responses,
             shortcuts: s.shortcuts.clone(),
         }
     }
@@ -89,6 +92,7 @@ pub enum SettingChangeItem {
     EditorFontSize(u16),
     EditorLineNumbers(bool),
     EditorWordWrap(bool),
+    HistoryKeepResponses(bool),
     /// A command's keys: `""` takes them away, `null` puts back its default.
     Shortcut {
         command: String,
@@ -106,6 +110,7 @@ impl From<SettingChangeItem> for core::SettingChange {
             SettingChangeItem::EditorFontSize(size) => Self::EditorFontSize(size),
             SettingChangeItem::EditorLineNumbers(shown) => Self::EditorLineNumbers(shown),
             SettingChangeItem::EditorWordWrap(wraps) => Self::EditorWordWrap(wraps),
+            SettingChangeItem::HistoryKeepResponses(keeps) => Self::HistoryKeepResponses(keeps),
             SettingChangeItem::Shortcut { command, keys } => Self::Shortcut { command, keys },
         }
     }

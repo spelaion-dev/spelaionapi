@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
 import type { AnswerItem, CommandError_Serialize as CommandError, HeaderItem, SendStateItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
+import { type Tone, toneOf } from "../sends";
 import { BodyView } from "./BodyView";
 import { UnverifiedMark } from "./EnvironmentPicker";
 import { Icon } from "./Icons";
@@ -24,15 +25,6 @@ export type Saving =
   | { readonly kind: "saved"; readonly file: string }
   | { readonly kind: "failed"; readonly error: CommandError };
 
-/** What a status is, by its first digit. Its number is always beside its color. */
-type Tone = "good" | "plain" | "warning" | "bad";
-
-function toneOf(status: number): Tone {
-  if (status >= 500) return "bad";
-  if (status >= 400) return "warning";
-  return status >= 200 && status < 300 ? "good" : "plain";
-}
-
 type Said = {
   readonly status: string;
   readonly tone: Tone;
@@ -49,6 +41,7 @@ export function AnswerPanel({
   view,
   saving,
   fontSize,
+  note,
   onView,
   onCancel,
   onSave,
@@ -60,6 +53,8 @@ export function AnswerPanel({
   view: AnswerView;
   saving: Saving;
   fontSize: number;
+  /** What there is to say of where it comes from. */
+  note: string | null;
   onView: (change: Partial<AnswerView>) => void;
   onCancel: () => void;
   onSave: () => void;
@@ -129,6 +124,11 @@ export function AnswerPanel({
           </>
         )}
       </div>
+      {note !== null && (
+        <p className="answer-note" role="status">
+          {note}
+        </p>
+      )}
       <Saved saving={saving} />
       {state.kind === "failed" && <Failed state={state} />}
       {state.kind === "done" && <Shown key={send} send={send} answer={state.answer} view={view} fontSize={fontSize} onView={onView} />}

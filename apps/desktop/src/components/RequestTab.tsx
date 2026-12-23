@@ -26,6 +26,7 @@ import {
   withPart,
   type Written,
 } from "../drafts";
+import { whenText } from "../amounts";
 import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
 import { NOTHING, type SendAsk, type SendCommands, type SendView, TabSends, underWay } from "../sends";
@@ -151,7 +152,7 @@ export const RequestTab = memo(function RequestTab({
   onPasteCurl: (id: number, text: string) => void;
   onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
 }) {
-  const { t } = useTranslation("shell");
+  const { t, i18n } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
   const [section, setSection] = useState<Section>("parameters");
   const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", raw: false });
@@ -165,13 +166,28 @@ export const RequestTab = memo(function RequestTab({
   // Its answer goes with the tab.
   useEffect(() => () => sends.current?.forget(), []);
 
-  const { id, method, address, query, path, headers, auth, body, nextRow, place } = draft;
+  const { id, method, address, query, path, headers, auth, body, nextRow, place, past } = draft;
+  const pastId = past?.id ?? null;
+  useEffect(() => {
+    if (pastId === null) return;
+    void sends.current?.recall(async () => {
+      const result = await commands.recallPast(pastId);
+      return result.status === "ok" ? result.data : { error: result.error };
+    });
+  }, [pastId]);
   // A file can have a method that the page does not offer.
   const methods = METHODS.some((one) => one === method) ? METHODS : [method, ...METHODS];
   const hasEditor = isText(body.kind) && !body.fromFile;
   const write = (change: (now: Written) => Partial<Written>) => onWrite(id, change);
   const writeBody = (change: Partial<DraftBody>) => write((now) => ({ body: { ...now.body, ...change } }));
   const writeAuth = (change: Partial<DraftAuth>) => write((now) => ({ auth: { ...now.auth, ...change } }));
+  /** What there is to say of an answer of the history. */
+  const pastNote = (): string | null => {
+    if (past === null || view.kind !== "sent" || view.past !== true) return null;
+    const when = whenText(past.at, i18n.language);
+    const sentIn = past.environment === null ? t("history.sentAt", { when }) : t("history.sentIn", { when, environment: past.environment });
+    return past.kept === "whole" ? sentIn : `${sentIn} ${t(`history.kept.${past.kept}`)}`;
+  };
   /** Asks for a file, and gives `write` the name that this request has for it. */
   const chooseFile = async (named: (file: string) => void) => {
     setNotChosen(null);
@@ -298,11 +314,16 @@ export const RequestTab = memo(function RequestTab({
       )}
       {draft.missing.length > 0 && (
         <div className="request-notice" role="status">
-          <span>{t("request.missing", { names: draft.missing.join(", ") })}</span>
+          <span>{t(past === null ? "request.missing" : "history.missing", { names: draft.missing.join(", ") })}</span>
           <button type="button" className="button" onClick={() => onCloseNotice(id, "missing")}>
             {t("dialog.close")}
           </button>
         </div>
+      )}
+      {past?.withoutBody === true && (
+        <p className="request-notice" role="status">
+          {t("history.withoutBody")}
+        </p>
       )}
       {draft.pasted !== null && <PastedNotice report={draft.pasted} onClose={() => onCloseNotice(id, "pasted")} />}
       <form className="request-line" onSubmit={onSubmit} onKeyDown={onLineKey}>
@@ -479,6 +500,7 @@ export const RequestTab = memo(function RequestTab({
           view={answerView}
           saving={saving}
           fontSize={preferences.fontSize}
+          note={pastNote()}
           onView={(change) => setAnswerView((now) => ({ ...now, ...change }))}
           onCancel={cancel}
           onSave={() => void save()}

@@ -1,0 +1,52 @@
+//! What was sent, kept in this person's folder: each request, its environment, how it ended, how long
+//! it took and, unless they say no, some of what came back. Opening one again sends nothing.
+//!
+//! - `redacted`: what is kept of a send, without its secrets.
+//! - `store`: the database, `api/history.db`.
+
+mod redacted;
+mod store;
+#[cfg(test)]
+mod tests;
+
+use std::sync::Arc;
+
+use crate::body::Body;
+use crate::send::{Answer, Failure, SendState};
+use redacted::{End, KeptBody};
+
+pub use redacted::{BodyKept, KeptRequest, Trace};
+pub use store::{History, HistoryError, Listed, MOST_ENTRIES, Outcome};
+
+/// A send of the history, as it can be seen again.
+pub struct Past {
+    /// In milliseconds since 1970.
+    pub at: i64,
+    /// The environment's name.
+    pub environment: Option<String>,
+    /// Whether its server was not verified.
+    pub unverified: bool,
+    /// The folder that the request was in, if it was in one.
+    pub folder: Option<String>,
+    pub request: KeptRequest,
+    /// How it ended, with what was kept of its answer.
+    pub state: SendState,
+    /// How much of the body that is.
+    pub body: BodyKept,
+}
+
+fn state_of(end: End, body: KeptBody) -> std::io::Result<SendState> {
+    Ok(match end {
+        End::Done {
+            head,
+            received,
+            timings,
+        } => {
+            let body = Body::of(body.text.unwrap_or_default().as_bytes())?;
+            let answer = Answer::new(Arc::new(head), body, received, timings);
+            SendState::Done(Arc::new(answer))
+        }
+        End::Failed { error, timings } => SendState::Failed(Arc::new(Failure { error, timings })),
+        End::Cancelled => SendState::Cancelled,
+    })
+}

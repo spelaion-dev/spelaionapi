@@ -18,6 +18,7 @@ import {
   Folder,
   FolderOpen,
   FolderPlus,
+  History,
   type LucideIcon,
   Minus,
   PanelLeftClose,
@@ -27,6 +28,7 @@ import {
   Settings,
   ShieldCheck,
   Square,
+  Trash2,
   X,
 } from "lucide-react";
 
@@ -38,12 +40,14 @@ const ICONS = {
   chevronOpen: ChevronDown,
   chooseFile: FileUp,
   chosen: Check,
+  clear: Trash2,
   close: X,
   error: CircleAlert,
   folder: Folder,
   folderOpen: FolderOpen,
   /** An environment that asks before a send. */
   guarded: ShieldCheck,
+  history: History,
   hideSidePanel: PanelLeftClose,
   more: Ellipsis,
   next: ChevronDown,

@@ -65,7 +65,7 @@ pub(crate) fn variables_in(value: &str) -> (usize, String) {
 
 /// `value` with all but its variables as `write` leaves it: what each one is worth is written
 /// when it is known.
-pub(crate) fn around_variables(value: &str, write: impl Fn(&str) -> String) -> String {
+pub(crate) fn around_variables(value: &str, mut write: impl FnMut(&str) -> String) -> String {
     let one = |piece: Piece<'_>| match piece {
         Piece::Text(text) => write(text),
         Piece::Variable(name) => format!("{{{{{name}}}}}"),

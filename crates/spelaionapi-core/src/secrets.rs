@@ -650,6 +650,11 @@ fn in_text(text: &str) -> Vec<Found> {
     in_order(found)
 }
 
+/// Whether `word` is before a credential, and is none.
+pub(crate) fn is_scheme(word: &str) -> bool {
+    SCHEMES.contains(&word.to_lowercase().as_str())
+}
+
 /// Each place once: what is inside another one, or goes on from it, is with it.
 pub(crate) fn in_order(mut found: Vec<Found>) -> Vec<Found> {
     found.sort_by_key(|one| (one.at.start, std::cmp::Reverse(one.at.end)));
@@ -702,12 +707,24 @@ pub(crate) struct Hiding {
     instead: &'static str,
     /// What was taken out, by its name, once each. A secret that has none, by how it starts.
     pub hidden: Vec<String>,
+    /// The same, as it was written: what came back may have it too.
+    taken: Vec<String>,
 }
 
 impl Hiding {
     pub fn new(instead: &'static str) -> Self {
         let hidden = Vec::new();
-        Self { instead, hidden }
+        let taken = Vec::new();
+        Self {
+            instead,
+            hidden,
+            taken,
+        }
+    }
+
+    /// What was taken out of what it was given, as it was written there.
+    pub fn taken(&self) -> &[String] {
+        &self.taken
     }
 
     /// A name can be a secret too: it is told as one that has none.
@@ -723,6 +740,7 @@ impl Hiding {
 
     fn told_all(&mut self, text: &str, found: &[Found]) {
         for Found { name, at } in found {
+            self.taken.push(text[at.clone()].to_owned());
             if name.is_empty() {
                 self.told(&start_of_secret(&text[at.clone()]));
             } else {
@@ -749,6 +767,7 @@ impl Hiding {
             };
         }
         self.told(name);
+        self.taken.push(value.to_owned());
         if self.instead.is_empty() {
             return String::new();
         }
@@ -773,6 +792,7 @@ impl Hiding {
             return value.to_owned();
         }
         self.told(name);
+        self.taken.push(value.to_owned());
         self.instead.to_owned()
     }
 
@@ -781,8 +801,12 @@ impl Hiding {
         match auth {
             Auth::None => {}
             Auth::Basic { username, password } => {
-                // Some services have their key as the user.
-                *username = self.name(username, username);
+                *username = if password.is_empty() {
+                    // Some services have their key as the user.
+                    self.key("username", username)
+                } else {
+                    self.name(username, username)
+                };
                 *password = self.value("password", password);
             }
             Auth::Bearer { token } => *token = self.value("token", token),
@@ -810,6 +834,7 @@ impl Hiding {
             match (equals, decoded) {
                 (Some(equals), Some((name, value))) if may_be_secret(&name, &value) => {
                     self.told(&name);
+                    self.taken.push(value.clone().into_owned());
                     now.push_str(&self.name(&name, &part[..equals]));
                     now.push('=');
                     now.push_str(self.instead);
@@ -842,6 +867,7 @@ impl Hiding {
             return written.to_owned();
         }
         self.told(name);
+        self.taken.push(name.to_owned());
         self.instead.to_owned()
     }
 
@@ -1439,6 +1465,27 @@ mod tests {
         assert!(matches!(&body, Body::Multipart { parts } if parts[0].name == "HIDDEN"));
         // What is told of it is written too.
         assert_eq!(hiding.hidden, ["ghp_…", "a"]);
+    }
+
+    #[test]
+    fn a_user_with_no_password_is_the_secret() {
+        let kept = |user: &str, password: &str| {
+            let mut hiding = Hiding::new("");
+            let mut auth = Auth::Basic {
+                username: user.into(),
+                password: password.into(),
+            };
+            hiding.auth(&mut auth);
+            let Auth::Basic { username, .. } = auth else {
+                panic!("it is another type");
+            };
+            (username, hiding.hidden)
+        };
+        let named = |name: &str| vec![name.to_owned()];
+        assert_eq!(kept("8f2c9d1e7b6a4", ""), ("".into(), named("username")));
+        assert_eq!(kept("{{key}}", ""), ("{{key}}".into(), vec![]));
+        assert_eq!(kept("ana", "x"), ("ana".into(), named("password")));
+        assert_eq!(kept("", ""), ("".into(), vec![]));
     }
 
     #[test]

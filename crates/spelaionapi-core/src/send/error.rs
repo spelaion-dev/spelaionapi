@@ -4,11 +4,13 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use serde::{Deserialize, Serialize};
+
 use super::connect::{MOST_HEADER_BYTES, MOST_HEADERS};
 use super::lifecycle::Phase;
 
 /// A send that failed. It is never tried again: whoever asked for it decides, knowing `arrival`.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct SendError {
     pub phase: Phase,
     pub problem: SendProblem,
@@ -16,7 +18,7 @@ pub struct SendError {
 }
 
 /// Whether the request reached the server, as far as this side can know.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Arrival {
     /// Not a byte of it was written.
     No,
@@ -26,7 +28,7 @@ pub enum Arrival {
     Yes,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum SendProblem {
     #[error("no address was found for {host}: {detail}")]
     NameNotFound { host: String, detail: String },
@@ -67,7 +69,7 @@ pub enum SendProblem {
 }
 
 /// Why no address of the host could be connected to.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Unreached {
     /// The host is there, and nothing listens on that port.
     Refused,
@@ -78,7 +80,7 @@ pub enum Unreached {
 }
 
 /// Why there is no secure connection.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum TlsProblem {
     #[error("this system does not trust who issued its certificate")]
     Untrusted,
@@ -105,7 +107,7 @@ pub enum TlsProblem {
 }
 
 /// Which time limit ended a send.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Limit {
     Connect,
     Whole,
@@ -117,6 +119,39 @@ impl fmt::Display for Limit {
             Self::Connect => "to connect",
             Self::Whole => "of the whole send",
         })
+    }
+}
+
+impl SendProblem {
+    /// Everything in it that is not ours: a name, or what the system or a library said.
+    pub(crate) fn each_text(&mut self, change: &mut dyn FnMut(&mut String)) {
+        match self {
+            Self::NameNotFound { host, detail }
+            | Self::NotReached { host, detail, .. }
+            | Self::Tls { host, detail, .. } => {
+                change(host);
+                change(detail);
+            }
+            Self::FileCut { file } => {
+                let mut name = file.display().to_string();
+                change(&mut name);
+                *file = name.into();
+            }
+            Self::FileUnread { file, detail } => {
+                let mut name = file.display().to_string();
+                change(&mut name);
+                *file = name.into();
+                change(detail);
+            }
+            Self::Lost { detail } | Self::NotHttp { detail } | Self::NotKept { detail } => {
+                change(detail);
+            }
+            Self::NotDecoded { encoding, detail } => {
+                change(encoding);
+                change(detail);
+            }
+            Self::HeadersTooLarge | Self::TimedOut { .. } | Self::Internal => {}
+        }
     }
 }
 

@@ -18,6 +18,11 @@ export function sizeText(bytes: number, language: string): string {
   return written(value, SIZES[at] ?? SIZES[0], language, 1);
 }
 
+/** When something was, in milliseconds since 1970, in the time of this computer. */
+export function whenText(at: number, language: string): string {
+  return new Intl.DateTimeFormat(language, { dateStyle: "short", timeStyle: "medium" }).format(at);
+}
+
 export function timeText(milliseconds: number, language: string): string {
   if (milliseconds < 1000) return written(milliseconds, "ms", language, milliseconds < 10 ? 1 : 0);
   return written(milliseconds / 1000, "s", language, 1);
