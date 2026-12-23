@@ -989,6 +989,28 @@ const steps = [
     },
   ],
   [
+    "with reduced motion nothing on screen has a transition",
+    async () => {
+      if (!driver.motion) {
+        log("NOT TESTED here: this driver cannot ask the page for less motion");
+        return;
+      }
+      // Settings is open over a request, so every kind of control that has one is in the page.
+      const moving = () =>
+        driver.evaluate(`[...new Set([...document.querySelectorAll('*')].flatMap((e) => ['', '::before', '::after']
+          .filter((part) => getComputedStyle(e, part || null).transitionDuration.split(',').some((time) => parseFloat(time) > 0))
+          .map((part) => (e.classList[0] ?? e.localName) + part)))].sort()`);
+      await driver.motion("no-preference");
+      const before = await moving();
+      for (const kind of ["activity-button", "button", "icon-button", "segment", "tab"]) expect(before.includes(kind), `no .${kind} with a transition to turn off: ${before.join(", ")}`);
+      await driver.motion("reduce");
+      const left = await moving();
+      expect(left.length === 0, `these still have a transition: ${left.join(", ")}`);
+      await driver.motion(null);
+      log(`turned off in ${before.join(", ")}`);
+    },
+  ],
+  [
     "a change keeps what the person wrote in the file with the app open",
     async () => {
       const text = readFileSync(settingsFile, "utf8");

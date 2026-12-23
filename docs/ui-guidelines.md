@@ -62,8 +62,8 @@ icon without visible text has an accessible name and a tooltip with its name and
 
 ### Motion
 `--duration-fast` for hover and press, `--duration-overlay` for an overlay that appears. Never
-animate layout, or anything while the person types. Under `prefers-reduced-motion` only opacity
-changes remain.
+animate layout, or anything while the person types. Under `prefers-reduced-motion` nothing has a
+transition: every duration token is `0s` there, and a new one goes in that block too.
 
 ## The shell
 - **Title bar.** The window draws its own: the search in the middle, which opens the command
@@ -219,7 +219,7 @@ The build (`npm run build`) checks:
 |---|---|
 | `check-i18n.mjs` | a key missing in a language, or asked for and absent |
 | `check-ui-text.mjs` | a text written in a component |
-| `check-ui-tokens.mjs` | a literal outside the token blocks |
+| `check-ui-tokens.mjs` | a literal outside the token blocks, or a duration that reduced motion leaves on |
 | `check-commands.mjs` | a Tauri command that would not survive a panic |
 | `contrast.test.mjs` | a text or icon under its contrast in either theme |
 

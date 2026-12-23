@@ -3,6 +3,8 @@
 // docs/ui-guidelines.md asks. Adapted from SpelaionDB's check, stricter: SpelaionDB keeps a
 // baseline of old exceptions and lets lengths through; this app starts with none and allows no
 // literal length either (only 0, percentages, `fr` and the viewport's units, which are layout).
+// A token that is a duration must also be 0s with reduced motion: every transition takes its time
+// from one, so a new transition needs nothing more to be off for who asks for that.
 // It also reads the components: no color or length in a string, no number for an icon's size,
 // and no literal in an inline `style`.
 import { readdirSync, readFileSync } from "node:fs";
@@ -42,6 +44,7 @@ const duration = /(?<![\w-])[+-]?(?:\d+(?:\.\d+)?|\.\d+)m?s(?![\w-])/i;
 /** A number with no unit. */
 const number = /(?<![\w-])[+-]?(?:\d+(?:\.\d+)?|\.\d+)(?![\w-])/;
 const zero = /^[+-]?0(?:\.0+)?$/;
+const zeroTime = /^0m?s$/i;
 const cssWideKeywords = /^(?:inherit|initial|revert|revert-layer|unset|none|normal)$/i;
 const allowedWeight = /^(?:400|600)$/;
 
@@ -75,8 +78,24 @@ export function rulesFor(prop, rawValue) {
   }
   if (prop === "z-index" && number.test(value)) rules.push("z-index");
   if (/^(?:transition|animation)/.test(prop) && duration.test(value)) rules.push("duration");
+  // A property of one's own that holds a time would take it past the rule above.
+  if (prop.startsWith("--") && duration.test(value) && !zeroTime.test(value)) rules.push("duration");
   if (prop === "font-weight" && !allowedWeight.test(value)) rules.push("font weight");
   return rules;
+}
+
+/** The tokens that reduced motion turns off, in a `:root` that wins over theirs: one after it. */
+function stillTokens(css) {
+  const tokens = css.nodes.findIndex((node) => node.type === "rule" && node.selector === ":root");
+  const still = new Set();
+  for (const media of css.nodes.slice(tokens + 1)) {
+    if (media.type !== "atrule" || media.name !== "media" || !/^\(\s*prefers-reduced-motion\s*:\s*reduce\s*\)$/i.test(media.params)) continue;
+    for (const rule of media.nodes) {
+      if (rule.type !== "rule" || rule.selector !== ":root") continue;
+      for (const decl of rule.nodes) if (decl.type === "decl" && zeroTime.test(decl.value.trim())) still.add(decl.prop);
+    }
+  }
+  return still;
 }
 
 export function cssViolations(css) {
@@ -87,11 +106,17 @@ export function cssViolations(css) {
       return rule;
     }),
   );
+  const still = stillTokens(css);
   const found = [];
   css.walkDecls((decl) => {
     const prop = decl.prop.toLowerCase();
     // Inside a token block, a custom property is a token: that is where the values live.
-    const rules = tokenBlocks.has(decl.parent) && prop.startsWith("--") ? [] : rulesFor(prop, decl.value);
+    const token = tokenBlocks.has(decl.parent) && prop.startsWith("--");
+    const rules = token ? [] : rulesFor(prop, decl.value);
+    // The dark block is more specific than the one for reduced motion: a duration there would win.
+    if (token && duration.test(unquoted(decl.value)) && !(decl.parent.selector === ":root" && still.has(decl.prop))) {
+      rules.push("not 0s with reduced motion");
+    }
     // The one allowed !important: the hidden attribute hides an element whatever display its
     // classes give it, as the browser's own rule would without author styles.
     const hiddenReset = decl.parent.selector === "[hidden]" && prop === "display" && decl.value.trim() === "none";

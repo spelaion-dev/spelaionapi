@@ -101,6 +101,33 @@ test("a token block that is missing is an error", () => {
   assert.throws(() => cssViolations(postcss.parse(":root { --a: 1px; }")), /Missing token block/);
 });
 
+const still = (tokens) => `@media (prefers-reduced-motion: reduce) { :root { ${tokens} } }`;
+const inTokens = (tokens) => blocks.replace("--bg: #fff;", `--bg: #fff; ${tokens}`);
+const texts = (css) => cssViolations(postcss.parse(css)).map((v) => v.text);
+
+test("a duration token is 0s with reduced motion, so what uses it needs nothing more", () => {
+  const tokens = inTokens("--duration-fast: 120ms; --duration-slow: .3s;");
+  const uses = ".a { transition: color var(--duration-fast); } .b { animation: spin var(--duration-slow); }";
+  assert.deepEqual(texts(`${tokens} ${still("--duration-fast: 0s; --duration-slow: 0ms;")} ${uses}`), []);
+});
+
+test("a duration that reduced motion leaves on is found", () => {
+  const tokens = inTokens("--duration-fast: 120ms; --duration-slow: 300ms;");
+  const slow = [":root { --duration-slow: 300ms } (not 0s with reduced motion)"];
+  assert.deepEqual(texts(`${tokens} ${still("--duration-fast: 0s;")}`), slow, "a token that was forgotten");
+  assert.deepEqual(texts(`${tokens} ${still("--duration-fast: 0s; --duration-slow: 80ms;")}`), [...slow, ":root { --duration-slow: 80ms } (duration)"], "one that is only shorter");
+  assert.equal(texts(tokens).length, 2, "no block for reduced motion");
+  assert.equal(texts(`${still("--duration-fast: 0s; --duration-slow: 0s;")} ${tokens}`).length, 2, "a block that the tokens come after, and win");
+  assert.equal(texts(`${tokens} @media (prefers-reduced-motion: no-preference) { :root { --duration-fast: 0s; --duration-slow: 0s; } }`).length, 2, "the block of the others");
+});
+
+test("a duration cannot go around the tokens", () => {
+  assert.deepEqual(texts(`${blocks} .a { --mine: 200ms; transition: color var(--mine); }`), [".a { --mine: 200ms } (duration)"]);
+  // The dark block wins over the one for reduced motion.
+  const dark = inTokens("--duration-fast: 120ms;").replace("--bg: #000;", "--bg: #000; --duration-fast: 90ms;");
+  assert.deepEqual(texts(`${dark} ${still("--duration-fast: 0s;")}`), [':root[data-theme="dark"] { --duration-fast: 90ms } (not 0s with reduced motion)']);
+});
+
 test("colors, lengths and literal styles in code are found", () => {
   const code = `
     const c = "#ff0000";

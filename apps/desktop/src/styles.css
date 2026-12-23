@@ -1,7 +1,8 @@
 /* The tokens: every color, size, radius, shadow, z-index and duration of the app is defined in
    these two blocks and nowhere else (docs/ui-guidelines.md; scripts/check-ui-tokens.mjs fails
-   the build otherwise). Taken from SpelaionSSH's (`a854f14`), so the three products look
-   the same. `theme.ts` sets data-theme on <html> to light or dark, following the system. */
+   the build otherwise); the block after them turns the durations off with reduced motion. Taken
+   from SpelaionSSH's (`a854f14`), so the three products look the same. `theme.ts` sets
+   data-theme on <html> to light or dark, following the system. */
 :root {
   /* Surfaces */
   --bg: #f6f7f9;
@@ -200,6 +201,13 @@
   --shadow-segment: 0 1px 2px rgba(0, 0, 0, 0.4), 0 0 0 1px rgba(255, 255, 255, 0.06);
   --backdrop: rgba(0, 0, 0, 0.5);
   color-scheme: dark;
+}
+
+/* With reduced motion nothing has a transition: they all take their time from these tokens. */
+@media (prefers-reduced-motion: reduce) {
+  :root {
+    --duration-fast: 0s;
+  }
 }
 
 /* ---------------------------------------------------------------- base */
@@ -1906,14 +1914,6 @@ select.rows-field {
 .checkbox:focus-visible {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: var(--focus-ring);
-}
-
-@media (prefers-reduced-motion: reduce) {
-  .icon-button,
-  .activity-button,
-  .button {
-    transition: none;
-  }
 }
 
 /* The command palette: a field, and the commands with their keys. */
