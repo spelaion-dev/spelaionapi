@@ -9,7 +9,7 @@ use super::draft::DraftProblem;
 use super::outgoing::OutgoingProblem;
 use super::payload::{OpenedFile, Payload};
 use crate::collections::{
-    Beside, Body, Content, Part, Row, Unreplaced, is_as_trusted, open_body_file, replaced,
+    Beside, Body, Content, Part, Row, Unreplaced, open_body_file, replaced, to_be_sent,
 };
 
 /// What is sent, and what it says it is.
@@ -208,8 +208,8 @@ fn open(file: &str, beside: Option<&Beside>) -> Result<OpenedFile, DraftProblem>
         file: file.to_owned(),
         problem,
     };
-    let (path, mut opened) = open_body_file(file, beside).map_err(not_opened)?;
-    is_as_trusted(&path, &mut opened, beside)
+    let (path, opened) = open_body_file(file, beside).map_err(not_opened)?;
+    let opened = to_be_sent(file, opened, beside)
         .map_err(|error| not_opened((&error).into()))?
         .map_err(DraftProblem::FileNotTrusted)?;
     OpenedFile::new(path, opened).map_err(|error| not_opened((&error).into()))

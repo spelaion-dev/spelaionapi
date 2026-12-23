@@ -159,7 +159,7 @@ impl Person {
             draft,
             given: None,
             environment: Some(self.folder().open("e").unwrap()),
-            request: None,
+            request: RequestOf::New,
             trusted: None,
         }
     }
@@ -742,7 +742,7 @@ fn a_teams_environment_starts_no_program_and_has_its_own_entries() {
         draft: with_header("https://a.test", "X-A", "{{own}}{{named}}"),
         given: None,
         environment: Some(folder.open("e").unwrap()),
-        request: None,
+        request: RequestOf::New,
         trusted: Some(TrustedFolders::new(&person.personal())),
     };
     let Step::AskSecrets(asked) = unsent.prepare(&person.sources()).unwrap() else {
@@ -782,7 +782,7 @@ fn a_teams_request_never_uses_the_environment_of_another() {
             draft: get("https://a.test"),
             given,
             environment: Some(folder.open("e").unwrap()),
-            request: None,
+            request: RequestOf::New,
             trusted: Some(TrustedFolders::new(&person.personal())),
         };
         unsent.prepare(&person.sources()).map(ready).map(|_| ())

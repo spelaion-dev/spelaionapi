@@ -832,7 +832,7 @@ mod tests {
             },
             given: None,
             environment: None,
-            request: None,
+            request: spelaionapi_core::environments::RequestOf::New,
             trusted: None,
         };
         for state in [One::New, One::Working] {

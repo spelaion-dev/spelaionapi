@@ -138,10 +138,27 @@ pub struct Unsent {
     pub given: Option<Inherited>,
     /// `None`: in no environment, with no variables.
     pub environment: Option<OpenEnvironment>,
-    /// The saved request that it is, for the history.
-    pub request: Option<SavedRequest>,
+    pub request: RequestOf,
     /// What the person trusts. With `None`, nothing of a team is sent.
     pub trusted: Option<TrustedFolders>,
+}
+
+/// Which request a tab has. What a team's file says is reviewed, so one that comes from a file has
+/// to say so.
+#[derive(Clone)]
+pub enum RequestOf {
+    /// All of it was written by the person.
+    New,
+    Saved(Box<SavedRequest>),
+}
+
+impl RequestOf {
+    pub(crate) fn saved(&self) -> Option<&SavedRequest> {
+        match self {
+            Self::New => None,
+            Self::Saved(saved) => Some(saved),
+        }
+    }
 }
 
 /// The saved request that a tab shows.
@@ -168,7 +185,7 @@ impl Unsent {
             (None, None) => return Ok(None),
         };
         let trusted = self.trusted.as_ref().ok_or(DraftProblem::NotTrusted)?;
-        let request = self.request.as_ref();
+        let request = self.request.saved();
         let used = Used {
             given: self.given.as_ref().filter(|_| beside.is_some()),
             request: request.map(|one| (one.id.as_str(), &one.says)),

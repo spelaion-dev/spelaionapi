@@ -3,7 +3,7 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io::{self, Read, Seek};
+use std::io::{self, Read, Seek, Write};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
@@ -18,8 +18,8 @@ const MARK: &str = "•••";
 /// No field of a file is called so: a name that is not a plain word is written with quotes.
 const SHOWN: &str = "<shown>";
 const DIGEST: &str = "<digest>";
-/// They are for people, and decide nothing (ADR-002).
-const FOR_PEOPLE: [&str; 2] = ["name", "description"];
+/// In a request, a folder and an environment they are for people, and decide nothing (ADR-002).
+pub(super) const FOR_PEOPLE: [&str; 2] = ["name", "description"];
 
 /// What the bytes of a file are told by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -37,8 +37,14 @@ impl Contents {
         }
     }
 
-    /// Of all that `file` has, which is left at its start.
+    /// Of all that `file` has.
     pub fn of_file(file: &mut File) -> io::Result<Self> {
+        Self::copied(file, &mut io::sink())
+    }
+
+    /// The same, written in `into` too: what it says is of those bytes, whatever is written in
+    /// `file` later.
+    pub fn copied(file: &mut File, into: &mut impl Write) -> io::Result<Self> {
         let mut digest = Sha256::new();
         let mut bytes = 0;
         let mut some = vec![0; 64 * 1024];
@@ -48,13 +54,13 @@ impl Contents {
                 Ok(0) => break,
                 Ok(read) => {
                     digest.update(&some[..read]);
+                    into.write_all(&some[..read])?;
                     bytes += read as u64;
                 }
                 Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
                 Err(error) => return Err(error),
             }
         }
-        file.rewind()?;
         Ok(Self {
             sha256: hex(&digest.finalize()),
             bytes,
@@ -66,12 +72,12 @@ fn hex(bytes: &[u8]) -> String {
     bytes.iter().map(|byte| format!("{byte:02x}")).collect()
 }
 
-/// What `says` says, which is the item `place`. `None`: it cannot be written, and so it cannot be
+/// What `says` says, all but the fields `skip`, which is the item `place`. `None`: it cannot be written, and so it cannot be
 /// trusted.
-pub(super) fn snapshot(says: &impl Serialize, place: &str) -> Option<Snapshot> {
+pub(super) fn snapshot(says: &impl Serialize, skip: &[&str], place: &str) -> Option<Snapshot> {
     let mut table = Table::try_from(says).ok()?;
-    for name in FOR_PEOPLE {
-        table.remove(name);
+    for name in skip {
+        table.remove(*name);
     }
     snapshot_of(&told(table, "", place), &[], SnapshotStyle::Toml).ok()
 }
@@ -96,7 +102,14 @@ fn told(table: Table, own: &str, place: &str) -> Table {
             Value::Table(table) if own == "variables" => Value::Table(table),
             value => told_value(value, &key, named, &place),
         };
-        now.insert(written(&key), value);
+        // A table with only a `secret` is where one is, and `snapshot_of` hides any other text
+        // there: here it can be the name that somebody gave to a variable.
+        let name = if names_values && key == "secret" {
+            quoted(&key)
+        } else {
+            written(&key)
+        };
+        now.insert(name, value);
     }
     now
 }
@@ -120,7 +133,11 @@ fn told_text(text: String, named: Option<&str>, place: &str) -> Value {
     // `${env:API_TOKEN}` says whose it is, and is what has to be seen.
     let is_a_variable = text.starts_with("${") && text.find('}') == Some(text.len() - 1);
     // `auth_url` has the name of a secret, and where it points is what has to be seen.
-    let is_address = text.starts_with("https://") || text.starts_with("http://");
+    let starts_as = |scheme: &str| {
+        let start = text.trim_start().get(..scheme.len());
+        start.is_some_and(|start| start.eq_ignore_ascii_case(scheme))
+    };
+    let is_address = starts_as("https://") || starts_as("http://");
     let mut hiding = Hiding::new(MARK);
     let mut shown = text.clone();
     if !is_a_variable {
@@ -147,8 +164,12 @@ fn written(name: &str) -> String {
     if !name.is_empty() && name.chars().all(is_plain) {
         name.to_owned()
     } else {
-        format!("{name:?}")
+        quoted(name)
     }
+}
+
+fn quoted(name: &str) -> String {
+    format!("{name:?}")
 }
 
 /// What differs between two, each field once.

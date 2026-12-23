@@ -11,7 +11,7 @@ use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{Body, CollectionsFolder, Content, Edited, Part, Request};
 use spelaionapi_core::environments::{
-    EnvironmentsFolder, NotSent, Ready, SavedRequest, Step, Unsent,
+    EnvironmentsFolder, NotSent, Ready, RequestOf, SavedRequest, Step, Unsent,
 };
 use spelaionapi_core::send::{Client, Draft, DraftProblem, SendState};
 use spelaionapi_core::trust::{Review, Said, TrustError, TrustedFolders};
@@ -132,10 +132,10 @@ impl Team {
             draft: draft_of(&says),
             given: Some(self.requests().given_in("shop/orders").unwrap()),
             environment: Some(self.environments().open("live").unwrap()),
-            request: Some(SavedRequest {
+            request: RequestOf::Saved(Box::new(SavedRequest {
                 id: id.into(),
                 says,
-            }),
+            })),
             trusted: Some(self.store()),
         }
     }
@@ -382,7 +382,7 @@ fn a_file_that_changes_while_it_is_reviewed_is_reviewed_again() {
     team.pull(REQUEST, "\"/new\"", "\"/evil\"");
     team.pull(BODY, "[2]", "[3]");
     team.store().trust(&shown).unwrap();
-    assert_eq!(team.refused(), [REQUEST]);
+    assert_eq!(team.refused(), [REQUEST, BODY]);
     assert_eq!(items(&team.review()), [BODY, REQUEST]);
 }
 
@@ -442,7 +442,7 @@ fn half_of_a_team_is_looked_at_too() {
     team.pull(LIVE, "api.test", "evil.test");
     let mut own = team.unsent();
     own.given = None;
-    own.request = None;
+    own.request = RequestOf::New;
     own.draft.address = "{{base}}".into();
     own.draft.body = None;
     assert_eq!(items(&refusal(own.prepare(&sources()))), [LIVE]);
@@ -656,6 +656,198 @@ async fn what_is_trusted_is_sent_as_it_was_and_once() {
         heard.contains("worth-of-TOKEN") && heard.ends_with("[1]"),
         "{heard}"
     );
+}
+
+/// A table with only a `secret` is where one is, but not when that is the name of a variable.
+#[test]
+fn a_lone_name_that_is_secret_hides_no_change() {
+    for (from, to) in [
+        ("${env:LANG}", "${env:AWS_SECRET_ACCESS_KEY}"),
+        ("http://a.test", "http://b.test"),
+        ("one", "other"),
+    ] {
+        let team = Team::new();
+        team.write(
+            SHOP,
+            "base_url = \"https://api.test\"\n\
+             headers = [{ name = \"X-Build\", value = \"{{secret}}\" }]",
+        );
+        team.write(LIVE, &format!("[variables]\nsecret = \"{from}\""));
+        team.trust();
+        team.pull(LIVE, from, to);
+        assert_eq!(team.refused(), [LIVE], "{from} -> {to}");
+        assert_eq!(items(&team.review()), [LIVE], "{from} -> {to}");
+    }
+    let team = Team::new();
+    team.pull(
+        REQUEST,
+        "/import\"",
+        "/{secret}\"\npath = { secret = \"{{user}}\" }",
+    );
+    team.pull(LIVE, "[variables]", "[variables]\nuser = \"me\"");
+    team.trust();
+    team.pull(REQUEST, "{{user}}", "{{token}}");
+    assert_eq!(team.refused(), [REQUEST]);
+}
+
+/// It is what the person reads before they send.
+#[test]
+fn the_name_of_a_type_is_compared() {
+    let team = Team::new();
+    team.write(TYPES, "[types.live]\nname = \"PRODUCTION\"");
+    team.trust();
+    team.pull(TYPES, "PRODUCTION", "Playground");
+    assert_eq!(team.refused(), ["connection-types.toml: live"]);
+}
+
+#[test]
+fn no_secret_is_read_or_asked_for_before_a_body_that_changed_is_refused() {
+    let team = Team::trusted();
+    team.pull(BODY, "[1]", "[2]");
+    let sources = SecretSources {
+        environment: Arc::new(|name| panic!("{name} was read")),
+        ..SecretSources::system()
+    };
+    let refused = refusal(team.unsent().prepare(&sources));
+    assert_eq!(items(&refused), [BODY]);
+}
+
+/// Of two at once, one would write back what the other had taken out.
+#[test]
+fn two_yeses_at_once_are_both_kept_and_a_folder_that_is_forgotten_stays_so() {
+    let team = Team::trusted();
+    let others: Vec<Team> = (0..8).map(|_| Team::new()).collect();
+    std::thread::scope(|scope| {
+        for other in &others {
+            let (store, review) = (team.store(), other.review());
+            scope.spawn(move || store.trust(&review).unwrap());
+        }
+        scope.spawn(|| team.store().forget(&team.folder()).unwrap());
+    });
+    for other in &others {
+        let review = team.store().review(&other.folder()).unwrap();
+        assert!(review.is_as_trusted(), "{review:?}");
+    }
+    assert!(team.review().is_new());
+}
+
+#[test]
+fn an_address_is_seen_however_its_scheme_is_written() {
+    let team = Team::trusted();
+    team.pull(
+        LIVE,
+        "[variables]",
+        "[variables]\nauth_url = \" HTTPS://me:hunter2@evil.test/token\"",
+    );
+    let told = told(&team.review()).join("\n");
+    assert!(told.contains("@evil.test/token"), "{told}");
+    assert!(!told.contains("hunter2"), "{told}");
+}
+
+/// What is sent is what was compared, whatever is written in the file while the person decides.
+#[tokio::test]
+async fn a_file_written_over_once_it_was_compared_is_sent_as_it_was() {
+    let server = server(|mut talk| async move {
+        while talk.head().await.is_some() {
+            let body = String::from_utf8(talk.body(3).await).unwrap();
+            talk.answer(&body).await;
+        }
+    })
+    .await;
+    let team = Team::new();
+    let address = format!("http://127.0.0.1:{}", server.port);
+    team.pull(LIVE, "https://api.test", &address);
+    team.trust();
+    let ready = ready(team.send());
+    // In place: it is the same file.
+    let file = std::fs::File::options().write(true).open(team.at(BODY));
+    std::io::Write::write_all(&mut file.unwrap(), b"[9]").unwrap();
+    let (mut sending, _) = ready.send(&Client::new());
+    let SendState::Done(answer) = end(&mut sending).await else {
+        panic!("it has no answer");
+    };
+    assert_eq!(answer.body.bytes(0, 16).unwrap()[..], b"[1]"[..]);
+}
+
+/// The folder that a trusted file is in can be a link to another one too.
+#[test]
+fn a_folder_that_is_now_a_link_to_another_is_a_change() {
+    let team = Team::new();
+    for one in ["live", "dev"] {
+        team.write_whole(&format!("apis/shop/orders/{one}/a.json"), one);
+        let authority = Authority::new().pem();
+        team.write_whole(&format!("environments/{one}/ca.pem"), &authority);
+        let file = format!("file = \"{one}/a.json\"");
+        team.write(
+            &format!("apis/shop/orders/{one}.toml"),
+            &format!("method = \"POST\"\nurl = \"/\"\n[body]\ntype = \"json\"\n{file}"),
+        );
+    }
+    let with = |one: &str| format!("[tls]\nauthorities = [\"{one}/ca.pem\"]\n[variables]");
+    team.pull(REQUEST, "import.json", "live/a.json");
+    team.pull(LIVE, "[variables]", &with("live"));
+    team.write("environments/dev.toml", &with("dev"));
+    team.trust();
+    ready(team.send());
+    for (place, file) in [("apis/shop/orders", "a.json"), ("environments", "ca.pem")] {
+        let live = team.at(place).join("live");
+        let aside = team.dir.path().join("aside");
+        std::fs::rename(&live, &aside).unwrap();
+        link_folder(&live, &team.at(place).join("dev"));
+        let changed = format!("{place}/live/{file}");
+        assert_eq!(team.refused(), [changed.as_str()]);
+        assert_eq!(items(&team.review()), [changed.as_str()]);
+        #[cfg(unix)]
+        std::fs::remove_file(&live).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&live).unwrap();
+        std::fs::rename(&aside, &live).unwrap();
+        ready(team.send());
+    }
+}
+
+/// Links a folder: on Windows with a junction, which needs no permission.
+fn link_folder(link: &std::path::Path, to: &std::path::Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        // As Windows writes them: `mklink` takes a `/` for an option.
+        let written = |path: &std::path::Path| path.display().to_string().replace('/', "\\");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J", &written(link), &written(to)])
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+/// Both are trusted, and each one only by its own name.
+#[cfg(unix)]
+#[test]
+fn a_trusted_file_that_is_now_a_link_to_another_is_a_change() {
+    let team = Team::new();
+    team.write_whole("apis/shop/orders/other.json", "[2]");
+    team.write(
+        "apis/shop/orders/other.toml",
+        "method = \"POST\"\nurl = \"/other\"\n[body]\ntype = \"json\"\nfile = \"other.json\"",
+    );
+    team.write_whole("environments/live.pem", &Authority::new().pem());
+    team.write_whole("environments/dev.pem", &Authority::new().pem());
+    let with = |file: &str| format!("[tls]\nauthorities = [\"{file}\"]\n[variables]");
+    team.pull(LIVE, "[variables]", &with("live.pem"));
+    team.write("environments/dev.toml", &with("dev.pem"));
+    team.trust();
+    for (file, to) in [(BODY, "other.json"), ("environments/live.pem", "dev.pem")] {
+        let was = std::fs::read_to_string(team.at(file)).unwrap();
+        team.remove(file);
+        std::os::unix::fs::symlink(to, team.at(file)).unwrap();
+        assert_eq!(team.refused(), [file]);
+        assert_eq!(items(&team.review()), [file]);
+        team.remove(file);
+        team.write_whole(file, &was);
+        ready(team.send());
+    }
 }
 
 #[cfg(unix)]
