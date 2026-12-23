@@ -191,6 +191,7 @@ pub async fn keep_tabs(
     let (keeping, requests) = (keeping.tabs.clone(), requests.inner().clone());
     blocking(move || {
         let not_saved = |detail: String| CommandError::NotSaved { detail };
+        let files = folder()?;
         let keeping = keeping.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(keeping) = keeping.as_ref() else {
             return Err(not_saved("the open tabs were not restored".into()));
@@ -200,7 +201,7 @@ pub async fn keep_tabs(
             tabs.into_iter().map(|tab| to_keep(tab, &known)).collect()
         };
         keeping
-            .keep(&tabs)
+            .keep(&tabs, &files)
             .map_err(|error| not_saved(error.to_string()))
     })
     .await
@@ -250,9 +251,9 @@ mod tests {
             missing: Vec::new(),
         };
         let tabs = OpenTabs::claim(dir).unwrap().unwrap();
-        tabs.keep(&[to_keep(tab, known)]).unwrap();
-        let mut known = Known::default();
         let files = CollectionsFolder::new(dir, FileOf::Person);
+        tabs.keep(&[to_keep(tab, known)], &files).unwrap();
+        let mut known = Known::default();
         let mut back = restore(&tabs, &files, &mut known).unwrap();
         (back.remove(0), known)
     }
