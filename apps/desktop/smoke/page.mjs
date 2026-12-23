@@ -6,6 +6,8 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { A11Y_PROBLEMS } from "./a11y.mjs";
 
 const WAIT_MS = 30_000;
+/** How long a screen may take to be right: what is still wrong then is wrong. */
+const STEADY_MS = 3_000;
 const js = (value) => JSON.stringify(value);
 
 export class Page {
@@ -44,23 +46,34 @@ export class Page {
   }
 
   /** Fails when a control on the screen in front has no name or a text lacks contrast
-   *  (`a11y.mjs`); `screen` says which in the failure. */
-  async accessible(screen) {
-    await this.settled();
-    const problems = await this.driver.evaluate(A11Y_PROBLEMS);
-    if (problems.length > 0) throw new Error(`${screen}: ${problems.length} accessibility problems:\n  ${problems.join("\n  ")}`);
+   *  (`a11y.mjs`); `screen` says which in the failure. It looks again before it fails: the page
+   *  may draw a change after the wait for its transitions, and start another one. A problem of
+   *  the screen itself is still there at the end. */
+  async accessible(screen, ms = STEADY_MS) {
+    const deadline = Date.now() + ms;
+    for (;;) {
+      await this.settled();
+      const problems = await this.driver.evaluate(A11Y_PROBLEMS);
+      if (problems.length === 0) break;
+      if (Date.now() >= deadline) throw new Error(`${screen}: ${problems.length} accessibility problems:\n  ${problems.join("\n  ")}`);
+      await sleep(100);
+    }
     this.log(`${screen}: every control has a name, every text its contrast`);
   }
 
-  /** Waits for the transitions under way: half way through one, a color is neither the old one
-   *  nor the new, and its contrast says nothing. Other animations are not waited for: the
-   *  editor's cursor blinks once without the focus and for ever with it, so a wait that starts
-   *  before the focus comes back would never end. */
+  /** Waits for the transitions under way, and for the ones that take their place: half way
+   *  through one, a color is neither the old one nor the new, and its contrast says nothing.
+   *  Other animations are not waited for: the editor's cursor blinks once without the focus and
+   *  for ever with it, so a wait that starts before the focus comes back would never end. */
   async settled() {
     await this.driver.evaluate(
-      `Promise.all(document.getAnimations()
-         .filter((a) => a instanceof CSSTransition)
-         .map((a) => a.finished.catch(() => {}))).then(() => true)`,
+      `(async () => {
+         const running = () => document.getAnimations().filter((a) => a instanceof CSSTransition);
+         for (let found = running(); found.length > 0; found = running()) {
+           await Promise.all(found.map((a) => a.finished.catch(() => {})));
+         }
+         return true;
+       })()`,
     );
   }
 
