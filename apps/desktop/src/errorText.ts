@@ -295,8 +295,12 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.noBaseUrl");
     case "twoCredentials":
       return t("draft.twoCredentials");
-    case "authNotYet":
-      return t("draft.authNotYet");
+    case "colonInUser":
+      return t("draft.colonInUser");
+    case "noKeyName":
+      return t("draft.noKeyName");
+    case "keyInHeader":
+      return t("draft.keyInHeader", { name: problem.name });
     case "bodyFile":
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":

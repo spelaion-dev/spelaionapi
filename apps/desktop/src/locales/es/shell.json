@@ -108,7 +108,9 @@
     "fileWhole": "Se nombra con su ruta completa. Se lee tal cual al enviar la petición.",
     "fileType": "Solo dice qué es si lo dice una cabecera «Content-Type».",
     "credentials": "Está en el fichero de esta petición como texto, para quien lo lea: {{names}}.",
-    "variables": "Variables"
+    "variables": "Variables",
+    "auth": "Autenticación",
+    "authWith": "Autenticación ({{kind}})"
   },
   "rows": {
     "enabled": "Se envía",
@@ -170,7 +172,6 @@
     "mistyped": "Hay dos llaves de apertura que no forman una variable. No se ha enviado nada.",
     "noBaseUrl": "La dirección empieza por «/», y ninguna carpeta de esta petición tiene un «base_url» que poner delante.",
     "twoCredentials": "Una cabecera y la autenticación dicen las dos quién envía: deja solo una.",
-    "authNotYet": "Esta versión no puede enviar con la autenticación que tiene esta petición. No se ha enviado nada.",
     "folderDoesNotLoad": "No se sabe qué da una carpeta a esta petición, así que no se ha enviado nada. {{detail}}",
     "noFolder": "La carpeta «{{folder}}» de esta petición ya no está. No se ha enviado nada.",
     "bodyFile": {
@@ -183,7 +184,10 @@
     },
     "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas.",
     "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada.",
-    "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada."
+    "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada.",
+    "colonInUser": "El usuario lleva «:», que es lo que lo separa de la contraseña. No se ha enviado nada.",
+    "noKeyName": "La clave de API no tiene nombre: escríbelo en Autenticación. No se ha enviado nada.",
+    "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
@@ -690,5 +694,28 @@
     "anotherKey": "la clave no es la del certificado",
     "badKey": "su clave está dañada, o es de un tipo que no se puede usar",
     "badCertificate": "su certificado no se puede usar"
+  },
+  "auth": {
+    "kind": "Tipo de autenticación",
+    "kinds": {
+      "inherit": "Lo que diga su carpeta",
+      "none": "Ninguna",
+      "basic": "Basic",
+      "bearer": "Bearer",
+      "apiKey": "Clave de API"
+    },
+    "username": "Usuario",
+    "password": "Contraseña",
+    "token": "Token",
+    "keyName": "Nombre",
+    "keyValue": "Clave",
+    "place": "Dónde se envía",
+    "inHeader": "En una cabecera",
+    "inQuery": "En la consulta",
+    "secretHelp": "Una petición solo se guarda con una variable aquí, como {{example}}: el secreto va en un entorno. Lo que se escribe se envía, y no se conserva.",
+    "noneHelp": "Nada dice quién la envía, digan lo que digan sus carpetas.",
+    "noFolder": "Esta petición no está en ninguna carpeta: nada dice quién la envía.",
+    "nothingInherited": "Ninguna carpeta de esta petición dice quién la envía.",
+    "inherited": "{{kind}}, de {{file}}. Solo se envía al servidor de esa carpeta."
   }
 }

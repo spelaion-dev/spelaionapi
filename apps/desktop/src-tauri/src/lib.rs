@@ -40,6 +40,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             answers::save_body,
             requests::list_requests,
             requests::open_request,
+            requests::inherited_auth,
             requests::save_request,
             requests::save_new_request,
             requests::credentials_to_save,

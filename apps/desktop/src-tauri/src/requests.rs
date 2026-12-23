@@ -12,8 +12,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
-    Body, CollectionsFolder, Content, Defaults, Edited, Folder, Inherited, Part, Request,
-    ResolveError, Row, SaveError, TreeItem, body_file_from,
+    ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Defaults, Edited, Folder, Inherited, Part,
+    Request, ResolveError, Row, SaveError, TreeItem, body_file_from,
 };
 use spelaionapi_core::{literal_credentials, personal_folder};
 use spelaionapi_desktop_macros::command;
@@ -218,7 +218,45 @@ pub struct EditedItem {
     pub query: Vec<RowItem>,
     pub path: HashMap<String, String>,
     pub headers: Vec<RowItem>,
+    /// `null`: its folder's.
+    pub auth: Option<AuthItem>,
     pub body: BodyItem,
+}
+
+/// How a request says who sends it. It may hold a secret: it has no `Debug`.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(tag = "type", rename_all = "camelCase")]
+pub enum AuthItem {
+    /// It says nothing, whatever its folders say.
+    None,
+    Basic {
+        username: String,
+        password: String,
+    },
+    Bearer {
+        token: String,
+    },
+    ApiKey {
+        name: String,
+        value: String,
+        place: KeyPlaceItem,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum KeyPlaceItem {
+    Header,
+    Query,
+}
+
+/// Who says how a request that says nothing is sent.
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedAuthItem {
+    pub auth: AuthItem,
+    /// The folder's file.
+    pub file: String,
 }
 
 /// A body, of any of its types. A file is named from the request's folder, or by its whole path.
@@ -512,6 +550,42 @@ impl From<BodyPartItem> for Part {
     }
 }
 
+impl From<&Auth> for AuthItem {
+    fn from(auth: &Auth) -> Self {
+        match auth.clone() {
+            Auth::None => Self::None,
+            Auth::Basic { username, password } => Self::Basic { username, password },
+            Auth::Bearer { token } => Self::Bearer { token },
+            Auth::ApiKey { name, value, place } => Self::ApiKey {
+                name,
+                value,
+                place: match place {
+                    ApiKeyPlace::Header => KeyPlaceItem::Header,
+                    ApiKeyPlace::Query => KeyPlaceItem::Query,
+                },
+            },
+        }
+    }
+}
+
+impl From<AuthItem> for Auth {
+    fn from(auth: AuthItem) -> Self {
+        match auth {
+            AuthItem::None => Self::None,
+            AuthItem::Basic { username, password } => Self::Basic { username, password },
+            AuthItem::Bearer { token } => Self::Bearer { token },
+            AuthItem::ApiKey { name, value, place } => Self::ApiKey {
+                name,
+                value,
+                place: match place {
+                    KeyPlaceItem::Header => ApiKeyPlace::Header,
+                    KeyPlaceItem::Query => ApiKeyPlace::Query,
+                },
+            },
+        }
+    }
+}
+
 impl From<Edited> for EditedItem {
     fn from(edited: Edited) -> Self {
         Self {
@@ -520,6 +594,7 @@ impl From<Edited> for EditedItem {
             query: edited.query.iter().map(RowItem::from).collect(),
             path: edited.path.into_iter().collect(),
             headers: edited.headers.iter().map(RowItem::from).collect(),
+            auth: edited.auth.as_ref().map(AuthItem::from),
             body: edited.body.as_ref().map_or(BodyItem::None, BodyItem::from),
         }
     }
@@ -533,6 +608,7 @@ impl From<EditedItem> for Edited {
             query: edited.query.into_iter().map(Row::from).collect(),
             path: edited.path.into_iter().collect(),
             headers: edited.headers.into_iter().map(Row::from).collect(),
+            auth: edited.auth.map(Auth::from),
             body: edited.body.into(),
         }
     }
@@ -610,6 +686,23 @@ pub async fn open_request(
         Ok(request.map(|request| known.opened(id, request)))
     })
     .await
+}
+
+/// How the folder `folder` says who sends its requests, and which file does; `null` when none
+/// says it.
+#[command]
+pub async fn inherited_auth(
+    folder: String,
+    requests: State<'_, Requests>,
+) -> CmdResult<Option<InheritedAuthItem>> {
+    let (_, given) = Requests::to_send(&requests, folder, None).await?;
+    let said = given.auth().and_then(|auth| {
+        Some(InheritedAuthItem {
+            auth: (&auth.value).into(),
+            file: auth.origin.file()?.display().to_string(),
+        })
+    });
+    Ok(said)
 }
 
 /// Saves what a tab has over the request it shows. When its file does not say what the tab was
@@ -993,6 +1086,7 @@ mod tests {
             url: "http://a".into(),
             query: Vec::new(),
             path: HashMap::new(),
+            auth: None,
             headers: Vec::new(),
             body: BodyItem::File { file: file.into() },
         }

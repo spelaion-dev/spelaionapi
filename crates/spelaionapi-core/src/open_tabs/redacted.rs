@@ -29,6 +29,13 @@ struct KeptRow {
     hidden: Vec<String>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct KeptAuth {
+    /// `None`: its folder's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    own: Option<Whole<Auth>>,
+}
+
 /// What a tab has, as it is written.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Kept {
@@ -40,6 +47,9 @@ pub(super) struct Kept {
     path: BTreeMap<String, Whole<String>>,
     #[serde(default)]
     headers: Vec<KeptRow>,
+    /// `None`: it was kept by a version that did not show it, and is the file's.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    auth: Option<KeptAuth>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     body: Option<Whole<Body>>,
     #[serde(default)]
@@ -100,6 +110,7 @@ impl Kept {
             query,
             path,
             headers,
+            auth,
             body,
         } = edited;
         let mut missing = Vec::new();
@@ -128,6 +139,12 @@ impl Kept {
                 })
                 .collect(),
             headers: rows(headers, file.map_or(&[], |f| &f.headers), &mut missing),
+            auth: Some(KeptAuth {
+                own: auth.as_ref().map(|auth| {
+                    let own = file.and_then(|f| f.auth.as_ref());
+                    whole(auth, own, &mut missing, |hiding, auth| hiding.auth(auth))
+                }),
+            }),
             body: body.as_ref().map(|body| {
                 let own = file.and_then(|f| f.body.as_ref());
                 whole(body, own, &mut missing, |hiding, body| hiding.body(body))
@@ -184,6 +201,12 @@ impl Kept {
                 })
                 .collect(),
             headers: rows(self.headers, file.map(|f| &*f.headers), &mut missing),
+            auth: match self.auth {
+                Some(KeptAuth { own }) => {
+                    own.map(|kept| whole(kept, file.and_then(|f| f.auth.as_ref()), &mut missing))
+                }
+                None => file.and_then(|f| f.auth.clone()),
+            },
             body: self
                 .body
                 .map(|kept| whole(kept, file.and_then(|f| f.body.as_ref()), &mut missing)),
@@ -205,17 +228,8 @@ pub(super) fn seen(request: &Request) -> Option<String> {
     request.path = path
         .map(|(name, value)| (hiding.name(&name, &name), hiding.value(&name, &value)))
         .collect();
-    match &mut request.auth {
-        Some(Auth::Basic { username, password }) => {
-            *username = hiding.name(username, username);
-            *password = hiding.value("password", password);
-        }
-        Some(Auth::Bearer { token }) => *token = hiding.value("token", token),
-        Some(Auth::ApiKey { name, value, .. }) => {
-            *name = hiding.name(name, name);
-            *value = hiding.value("api_key", value);
-        }
-        Some(Auth::None) | None => {}
+    if let Some(auth) = &mut request.auth {
+        hiding.auth(auth);
     }
     if let Some(body) = &mut request.body {
         hiding.body(body);

@@ -658,6 +658,38 @@ const steps = [
     },
   ],
   [
+    "a request says who sends it, and its folder says it for those that do not",
+    async () => {
+      const { request, auth } = texts.en;
+      mkdirSync(join(apis, "team"), { recursive: true });
+      writeFileSync(join(apis, "team/_folder.toml"), `schema_version = 1\nname = "Team"\nbase_url = "${server.address}"\n[auth]\ntype = "bearer"\ntoken = "{{token}}"\n`);
+      writeFileSync(join(apis, "team/mine.toml"), 'schema_version = 1\nname = "Mine"\nmethod = "GET"\nurl = "/key"\n');
+      await page.comeBack();
+      await page.waitFor("the request of the team", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Team')`);
+      await driver.evaluate(`(() => { const row = (name) => [...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === name);
+        if (row('Mine')) row('Mine').click(); else { row('Team').click(); setTimeout(() => row('Mine')?.click(), 300); } })()`);
+      await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/key'`);
+      await page.choose(request.sections, "auth");
+      await page.waitFor("who its folder says", `document.querySelector('.request-auth')?.textContent.startsWith('Bearer, from ')`);
+      await page.accessible("the authentication that a folder gives");
+      await chooseIn(`[aria-label="${auth.kind}"]`, "apiKey");
+      await page.replaceIn(".request-auth .field:nth-child(1) input", "X-Team");
+      await page.replaceIn(".request-auth .field:nth-child(2) input", "hunter2");
+      await page.waitFor("the key hidden", `document.querySelector('.request-auth .field:nth-child(2) input').type === 'password'`);
+      await page.accessible("an API key");
+      await page.shot("40-authentication-light");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { url, headers } = await echoed();
+      expect(url === "/key" && headers[headers.indexOf("X-Team") + 1] === "hunter2" && !headers.includes("Authorization"), `the server was asked for ${url} with ${headers.join(", ")}`);
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "team"), { recursive: true });
+      await page.comeBack();
+      await page.waitFor("the team's folder gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Team')`);
+    },
+  ],
+  [
     "a request is written in a tab, and a second one opens beside it",
     async () => {
       await page.press("T", { ctrl: true });

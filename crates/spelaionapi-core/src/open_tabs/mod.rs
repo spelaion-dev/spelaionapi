@@ -301,7 +301,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{Content, Part, Row};
+    use crate::collections::{ApiKeyPlace, Auth, Content, Part, Row};
 
     struct Person {
         dir: tempfile::TempDir,
@@ -392,6 +392,7 @@ mod tests {
             query: Vec::new(),
             path: BTreeMap::new(),
             headers: Vec::new(),
+            auth: None,
             body: None,
         }
     }
@@ -488,6 +489,52 @@ mod tests {
         let (back, lost) = person.again(&[again]);
         assert_eq!(lost, [[""; 0]]);
         assert_eq!(back[0].missing, names);
+    }
+
+    /// `again` fails when the file that is written has `hunter2`.
+    #[test]
+    fn the_credential_of_a_tab_is_not_written_and_its_variables_are() {
+        let person = Person::new();
+        let key = |value: &str, place| Auth::ApiKey {
+            name: "X-Team".into(),
+            value: value.into(),
+            place,
+        };
+        let basic = |password: &str| Auth::Basic {
+            username: "ana".into(),
+            password: password.into(),
+        };
+        let bearer = |token: &str| Auth::Bearer {
+            token: token.into(),
+        };
+        for (auth, kept, named) in [
+            (basic("hunter2"), basic(""), true),
+            (basic("{{password}}"), basic("{{password}}"), false),
+            (bearer("hunter2"), bearer(""), true),
+            (bearer("{{token}}"), bearer("{{token}}"), false),
+            (
+                key("hunter2", ApiKeyPlace::Header),
+                key("", ApiKeyPlace::Header),
+                true,
+            ),
+            (
+                key("hunter2", ApiKeyPlace::Query),
+                key("", ApiKeyPlace::Query),
+                true,
+            ),
+        ] {
+            let edited = Edited {
+                auth: Some(auth),
+                ..blank()
+            };
+            let (back, lost) = person.again(&[new_tab(edited, Vec::new())]);
+            let Some(Written { edited, .. }) = &back[0].written else {
+                panic!("nothing came back");
+            };
+            assert!(edited.auth == Some(kept), "{lost:?}");
+            assert_eq!(lost[0].len(), usize::from(named), "{lost:?}");
+            assert_eq!(back[0].missing, lost[0]);
+        }
     }
 
     /// `again` fails when the file that is written has `hunter2`.

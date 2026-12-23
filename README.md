@@ -18,8 +18,9 @@ your own, and what is not saved comes back when it starts again. It sends them i
 your own: what each variable is worth there, with its secrets in the system's keychain or asked for,
 where those may go, which certificates it trusts or shows, and a question before anything that may
 change data in production. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its
-CI: it refuses secrets, servers that are not verified and agent access. The app does not open a
-repository's requests yet, nor send through a tunnel or with an authentication of its own.
+CI: it refuses secrets, servers that are not verified and agent access. A request says who sends it,
+or its folder does: a user and a password, a token or an API key. The app does not open a
+repository's requests yet, nor send through a tunnel.
 The first release will be v0.1.
 
 ## Out of scope

@@ -10,7 +10,7 @@ use specta::Type;
 use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::collections::{BodyFileProblem, PathProblem, Request, Row};
+use spelaionapi_core::collections::{Auth, BodyFileProblem, PathProblem, Request, Row};
 use spelaionapi_core::environments::{Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::send::{
     Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, OutgoingProblem, Phase,
@@ -23,7 +23,7 @@ use tauri::ipc::Channel;
 use crate::answers::{AnswerItem, TimingsItem, blocking};
 use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
-use crate::requests::{BodyItem, Requests};
+use crate::requests::{AuthItem, BodyItem, Requests};
 
 /// The client, and the sends that a tab still has.
 #[derive(Default)]
@@ -96,10 +96,12 @@ pub struct DraftItem {
     /// The value of each `{name}` in the address's path.
     pub path: HashMap<String, String>,
     pub headers: Vec<HeaderRowItem>,
+    /// `null`: its folder's.
+    pub auth: Option<AuthItem>,
     pub body: BodyItem,
     /// The folder it is in or will be in, whose values it takes.
     pub folder: Option<String>,
-    /// The saved request it is, whose file has the rest: its authentication and its options.
+    /// The saved request it is, whose file has the rest: its options.
     pub saved: Option<String>,
     /// The environment that it is sent in; `null` for none.
     pub environment: Option<String>,
@@ -129,16 +131,14 @@ impl DraftItem {
             enabled: row.enabled,
             ..Row::new(row.name, row.value)
         });
-        let (auth, options) =
-            saved.map_or_else(Default::default, |saved| (saved.auth, saved.options));
         Draft {
             method: self.method,
             address: self.address,
             path: self.path.into_iter().collect(),
             headers: headers.collect(),
             body: self.body.into(),
-            auth,
-            options,
+            auth: self.auth.map(Auth::from),
+            options: saved.map(|saved| saved.options).unwrap_or_default(),
         }
     }
 }
@@ -226,7 +226,11 @@ pub enum DraftProblemItem {
     Mistyped,
     NoBaseUrl,
     TwoCredentials,
-    AuthNotYet,
+    ColonInUser,
+    NoKeyName,
+    KeyInHeader {
+        name: String,
+    },
     /// A file of the body, as the request names it.
     BodyFile {
         file: String,
@@ -286,7 +290,9 @@ impl From<DraftProblem> for DraftProblemItem {
             DraftProblem::Mistyped => Self::Mistyped,
             DraftProblem::NoBaseUrl => Self::NoBaseUrl,
             DraftProblem::TwoCredentials => Self::TwoCredentials,
-            DraftProblem::AuthNotYet => Self::AuthNotYet,
+            DraftProblem::ColonInUser => Self::ColonInUser,
+            DraftProblem::NoKeyName => Self::NoKeyName,
+            DraftProblem::KeyInHeader { name } => Self::KeyInHeader { name },
             DraftProblem::BodyFile { file, problem } => Self::BodyFile {
                 file,
                 problem: problem.into(),

@@ -15,7 +15,7 @@ use regex::Regex;
 
 use url::form_urlencoded;
 
-use crate::collections::{Body, Content, Row, variables_in};
+use crate::collections::{Auth, Body, Content, Row, variables_in};
 
 /// What a secret of a known issuer looks like, whatever it is called.
 static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
@@ -764,6 +764,32 @@ impl Hiding {
         match scheme.filter(|scheme| SCHEMES.contains(&&*scheme.to_lowercase())) {
             Some(scheme) => format!("{scheme} {}", self.instead),
             None => self.instead.to_owned(),
+        }
+    }
+
+    /// The value of an API key called `name`: a secret, whatever its name says.
+    pub fn key(&mut self, name: &str, value: &str) -> String {
+        if is_left_to_variables(value) {
+            return value.to_owned();
+        }
+        self.told(name);
+        self.instead.to_owned()
+    }
+
+    /// Who sends a request.
+    pub fn auth(&mut self, auth: &mut Auth) {
+        match auth {
+            Auth::None => {}
+            Auth::Basic { username, password } => {
+                // Some services have their key as the user.
+                *username = self.name(username, username);
+                *password = self.value("password", password);
+            }
+            Auth::Bearer { token } => *token = self.value("token", token),
+            Auth::ApiKey { name, value, .. } => {
+                *value = self.key(name, value);
+                *name = self.name(name, name);
+            }
         }
     }
 

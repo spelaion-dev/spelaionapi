@@ -129,7 +129,10 @@ a time.
   credential would be in the file as text.
 - **A file that changed outside** is shown at once by a tab with nothing of its own. One with
   changes says so over the request, and asks before it writes over the file.
-- **What the page cannot edit** in a file, such as its authentication, is kept.
+- **What the page cannot edit** in a file, such as its options, is kept.
+- **Who sends it** (`AuthSection`) is one of its parts, whose name says the type. Changing the type keeps
+  what was written for the others. One that says nothing shows what its folder says, and which file
+  does. A secret that is typed is not seen, and a variable is.
 - **The environment** (`EnvironmentPicker`) stands between the address and Send: its name, and its
   type as a badge with its text, its color and a shield if it asks before a send. It is the same one
   for every tab. One that is gone or does not load stays there and says so, and nothing is sent.

@@ -88,9 +88,9 @@ pub enum ResolveError {
     Folder(FileProblem),
     #[error("{}: `url` starts with `/`, and no folder has a `base_url`", file.display())]
     NoBaseUrl { file: PathBuf },
-    /// Two credentials in one header.
+    /// Two that say who sends it.
     #[error(
-        "`Authorization` is in {} and `[auth]` in {}: only one of them can say who sends it",
+        "a header of {} says who sends it, and so does `[auth]` of {}: only one of them can",
         header.display(), auth.display()
     )]
     TwoCredentials { header: PathBuf, auth: PathBuf },
@@ -142,9 +142,9 @@ pub(crate) struct Together {
     /// The ones that are sent.
     pub headers: Vec<Row>,
     pub auth: Auth,
-    /// What a folder gives among those headers that may be secret.
+    /// What a folder gives that may be secret, among those headers and as the authentication.
     pub credentials: Vec<GivenCredential>,
-    /// The `base_url` of each folder that gives one of those headers.
+    /// The `base_url` of each folder that gives one of those headers, or the authentication.
     pub own_servers: Vec<String>,
     pub beside: Option<Beside>,
     /// In seconds.
@@ -153,8 +153,9 @@ pub(crate) struct Together {
     pub timeout: Option<u32>,
 }
 
-/// A header that may be secret, given by a folder.
+/// What may be secret, given by a folder: a header, or the authentication.
 pub(crate) struct GivenCredential {
+    /// The header's or the parameter's.
     pub name: String,
     /// By whom, and for which server.
     pub folder: Arc<FolderOrigin>,
@@ -182,6 +183,11 @@ impl Inherited {
     /// Where the request is.
     pub(crate) fn beside(&self) -> Option<&Beside> {
         self.beside.as_ref()
+    }
+
+    /// How the folders say who sends, and which one does; `None` when none says it.
+    pub fn auth(&self) -> Option<&Resolved<Auth>> {
+        self.auth.as_ref()
     }
 
     pub(super) fn in_folder(beside: Beside) -> Self {
@@ -222,6 +228,17 @@ impl Inherited {
                 .map(|header| header.value.value.clone().unwrap_or_default())
                 .collect()
         };
+        let of_the_auth = self.auth.as_ref().and_then(|auth| {
+            let (Origin::Folder(folder), name) = (&auth.origin, auth.value.credential_name()?)
+            else {
+                return None;
+            };
+            Some(GivenCredential {
+                name: name.to_owned(),
+                folder: folder.clone(),
+                hosts: hosts_but_of(folder),
+            })
+        });
         let credentials = self
             .headers
             .iter()
@@ -239,13 +256,16 @@ impl Inherited {
                     hosts: hosts_but_of(folder),
                 })
             })
+            .chain(of_the_auth)
             .collect();
-        let own_server = |header: &Resolved<Row>| match &header.origin {
+        let own_server = |origin: &Origin| match origin {
             Origin::Folder(folder) => folder.base_url.clone(),
             Origin::Request { .. } | Origin::Default => None,
         };
+        let origins = self.headers.iter().map(|header| &header.origin);
+        let origins = origins.chain(self.auth.iter().map(|auth| &auth.origin));
         Together {
-            own_servers: self.headers.iter().filter_map(own_server).collect(),
+            own_servers: origins.filter_map(own_server).collect(),
             base_url: self.base_url.map(|base| base.value),
             headers: self
                 .headers
@@ -323,9 +343,8 @@ impl Inherited {
         });
         let written = headers
             .iter()
-            .find(|header| header.value.name.eq_ignore_ascii_case("authorization"));
+            .find(|header| auth.value.is_said_by(&header.value.name));
         if let Some(header) = written
-            && auth.value != Auth::None
             && let (Some(header), Some(auth)) = (header.origin.file(), auth.origin.file())
         {
             return Err(ResolveError::TwoCredentials { header, auth });
