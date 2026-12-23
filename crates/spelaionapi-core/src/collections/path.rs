@@ -91,6 +91,13 @@ fn is_dots(segment: &str) -> bool {
     read == "." || read == ".."
 }
 
+/// `value` as one segment of a path has it.
+pub(crate) fn encoded_in_path(value: &str) -> String {
+    let mut encoded = String::new();
+    push_encoded(&mut encoded, value);
+    encoded
+}
+
 /// `value` with everything that means something in an address encoded.
 fn push_encoded(to: &mut String, value: &str) {
     for byte in value.bytes() {

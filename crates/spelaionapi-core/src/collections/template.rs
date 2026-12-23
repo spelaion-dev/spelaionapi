@@ -63,6 +63,17 @@ pub(crate) fn variables_in(value: &str) -> (usize, String) {
     (variables, rest)
 }
 
+/// `value` with all but its variables as `write` leaves it: what each one is worth is written
+/// when it is known.
+pub(crate) fn around_variables(value: &str, write: impl Fn(&str) -> String) -> String {
+    let one = |piece: Piece<'_>| match piece {
+        Piece::Text(text) => write(text),
+        Piece::Variable(name) => format!("{{{{{name}}}}}"),
+        Piece::Mistyped => write("{{"),
+    };
+    pieces(value).into_iter().map(one).collect()
+}
+
 /// What a value still has that is never sent as text.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(crate) enum Unreplaced {
