@@ -4,9 +4,12 @@ import { useTranslation } from "react-i18next";
 import { pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
 import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem } from "../bindings";
 import {
+  AUTH_KINDS,
+  type AuthKind,
   BODY_KINDS,
   type BodyKind,
   type Draft,
+  type DraftAuth,
   type DraftBody,
   draftItem,
   folderOf,
@@ -28,6 +31,7 @@ import { type RequestCommand, shownKeys } from "../keymap";
 import { NOTHING, type SendAsk, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import type { Environments } from "../useEnvironments";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
+import { AuthSection } from "./AuthSection";
 import { CodeEditor, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
@@ -68,7 +72,7 @@ export type TabHandle = {
   readonly answer: (answer: SendAnswer) => void;
 };
 
-type Section = "parameters" | "headers" | "body" | "variables";
+type Section = "parameters" | "headers" | "auth" | "body" | "variables";
 
 /** The send whose answer has a body to save, if there is one. */
 function savable(view: SendView): number | null {
@@ -95,7 +99,9 @@ function isOfAddress(error: CommandError): boolean {
     case "variableInName":
     case "mistyped":
     case "twoCredentials":
-    case "authNotYet":
+    case "colonInUser":
+    case "noKeyName":
+    case "keyInHeader":
     case "bodyFile":
     case "typeOfParts":
     case "credentialElsewhere":
@@ -159,12 +165,13 @@ export const RequestTab = memo(function RequestTab({
   // Its answer goes with the tab.
   useEffect(() => () => sends.current?.forget(), []);
 
-  const { id, method, address, query, path, headers, body, nextRow, place } = draft;
+  const { id, method, address, query, path, headers, auth, body, nextRow, place } = draft;
   // A file can have a method that the page does not offer.
   const methods = METHODS.some((one) => one === method) ? METHODS : [method, ...METHODS];
   const hasEditor = isText(body.kind) && !body.fromFile;
   const write = (change: (now: Written) => Partial<Written>) => onWrite(id, change);
   const writeBody = (change: Partial<DraftBody>) => write((now) => ({ body: { ...now.body, ...change } }));
+  const writeAuth = (change: Partial<DraftAuth>) => write((now) => ({ auth: { ...now.auth, ...change } }));
   /** Asks for a file, and gives `write` the name that this request has for it. */
   const chooseFile = async (named: (file: string) => void) => {
     setNotChosen(null);
@@ -265,6 +272,7 @@ export const RequestTab = memo(function RequestTab({
   const sections: readonly (readonly [Section, string])[] = [
     ["parameters", counted(t("request.parameters"), names.length + count(query))],
     ["headers", counted(t("request.headers"), count(headers))],
+    ["auth", auth.kind === "inherit" ? t("request.auth") : t("request.authWith", { kind: t(`auth.kinds.${auth.kind}`) })],
     ["body", hasBody(body) ? t("request.bodyWith", { kind }) : t("request.body")],
     ["variables", t("request.variables")],
   ];
@@ -352,6 +360,15 @@ export const RequestTab = memo(function RequestTab({
       )}
       <div className="request-bar">
         <Segmented label={t("request.sections")} value={section} options={sections} onChange={setSection} />
+        {section === "auth" && (
+          <select className="input request-kind" aria-label={t("auth.kind")} value={auth.kind} onChange={(event) => writeAuth({ kind: event.target.value as AuthKind })}>
+            {AUTH_KINDS.map((one) => (
+              <option key={one} value={one}>
+                {t(`auth.kinds.${one}`)}
+              </option>
+            ))}
+          </select>
+        )}
         {section === "body" && (
           <div className="request-body-kind">
             {isText(body.kind) && (
@@ -399,6 +416,7 @@ export const RequestTab = memo(function RequestTab({
           />
         </div>
       )}
+      {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
       {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
       {section === "body" && notChosen !== null && (
         <p className="field-error request-refused" role="alert">

@@ -1270,6 +1270,11 @@ button {
   gap: 0;
   padding-inline-end: var(--space-xs);
 }
+/* Who sends a request. */
+.request-auth {
+  max-width: var(--settings-field-w);
+  padding: var(--space-lg);
+}
 .request-section {
   flex: 1;
   min-height: 0;

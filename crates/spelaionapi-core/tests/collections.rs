@@ -1607,6 +1607,7 @@ fn in_a_tab(request: &Request) -> Edited {
         query: request.query.clone(),
         path: request.path.clone(),
         headers: headers.collect(),
+        auth: request.auth.clone(),
         body,
     }
 }
@@ -1677,6 +1678,42 @@ fn a_tab_changes_one_line_and_keeps_what_it_does_not_show() {
         edited.body = Some(nothing);
         assert_eq!(edited.clone().over(None).body, None);
     }
+}
+
+#[test]
+fn the_authentication_of_a_tab_is_saved_and_a_secret_typed_in_it_is_not() {
+    let team = Team::example();
+    let id = "shop/orders/search";
+    let was = team.request(id);
+    let before = team.read("shop/orders/search.toml");
+    let save = |auth| {
+        let mut edited = in_a_tab(&was);
+        edited.auth = auth;
+        let now = edited.over(Some(&was));
+        team.folder().save_request(id, Some(&was), &now)
+    };
+    let key = |value: &str| Auth::ApiKey {
+        name: "k".into(),
+        value: value.into(),
+        place: ApiKeyPlace::Query,
+    };
+    for typed in [
+        Auth::Bearer {
+            token: "hunter2".into(),
+        },
+        Auth::Basic {
+            username: "ana".into(),
+            password: "hunter2".into(),
+        },
+        key("hunter2"),
+    ] {
+        let told = save(Some(typed)).unwrap_err();
+        assert!(matches!(told, SaveError::Invalid(_)), "{told}");
+        assert!(!told.to_string().contains("hunter2"), "{told}");
+        assert_eq!(team.read("shop/orders/search.toml"), before);
+    }
+    save(Some(key("{{key}}"))).unwrap();
+    assert_eq!(team.request(id).auth, Some(key("{{key}}")));
 }
 
 /// Links a folder: on Windows with a junction, which needs no permission.

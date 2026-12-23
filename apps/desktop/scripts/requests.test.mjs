@@ -155,6 +155,7 @@ const file = {
   query: [row("q", "a b&c", { description: "What to look for" }), row("flag", null), row("page", "1", { enabled: false }), row("empty", "")],
   path: { id: "7" },
   headers: [row("X-On", "1", { description: "Why" }), row("X-Off", null, { enabled: false })],
+  auth: null,
   body: { type: "text", kind: "json", text: "{}", variables: false },
 };
 const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, credentials: [], edited: { ...file, ...change } });
@@ -211,6 +212,41 @@ test("changing the kind of body keeps what was written for the others", () => {
   tabs = type(kind(tabs, "multipart"), (now) => withoutPart(now, before));
   assert.equal(isChanged(tabs.tabs[0]), true, "its file has a form");
   assert.equal(isChanged(kind(open({ body: bodies[0] }), "file").tabs[0]), false, "one with no file is none");
+});
+
+const AUTHS = [
+  { type: "none" },
+  { type: "basic", username: "ana", password: "{{password}}" },
+  { type: "bearer", token: "{{token}}" },
+  { type: "apiKey", name: "X-Key", value: "{{key}}", place: "query" },
+];
+
+test("an authentication of any type is what its file says until it is edited", () => {
+  for (const auth of [null, ...AUTHS]) {
+    const tabs = open({ auth });
+    assert.deepEqual(editedItem(tabs.tabs[0]).auth, auth);
+    assert.deepEqual(draftItem(tabs.tabs[0]).auth, auth);
+    assert.ok(!isChanged(tabs.tabs[0]));
+  }
+  // The core may write its fields in another order.
+  const { type: kind, ...rest } = AUTHS[3];
+  assert.ok(!isChanged(open({ auth: { ...rest, type: kind } }).tabs[0]));
+});
+
+test("changing the type of authentication keeps what was written for the others", () => {
+  let tabs = open({ auth: AUTHS[1] });
+  tabs = type(tabs, ({ auth }) => ({ auth: { ...auth, kind: "bearer", token: "t" } }));
+  assert.deepEqual(editedItem(tabs.tabs[0]).auth, { type: "bearer", token: "t" }, "and only its own is sent");
+  assert.ok(isChanged(tabs.tabs[0]));
+  tabs = type(tabs, ({ auth }) => ({ auth: { ...auth, kind: "basic" } }));
+  assert.ok(!isChanged(tabs.tabs[0]));
+});
+
+test("a new request with a credential of any type is not closed without asking", () => {
+  const [blank] = opened(NO_TABS).tabs;
+  for (const name of ["username", "password", "token", "keyName", "keyValue"]) {
+    assert.ok(isChanged({ ...blank, auth: { ...blank.auth, [name]: "a" } }), name);
+  }
 });
 
 test("a new request with only a body of any kind is not closed without asking", () => {

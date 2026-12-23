@@ -56,6 +56,11 @@ export const commands = {
 	/**  What the request `id` says, for a tab to show it. `null` when it is not there any more. */
 	openRequest: (id: string) => typedError<OpenedItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("open_request", { id })),
 	/**
+	 *  How the folder `folder` says who sends its requests, and which file does; `null` when none
+	 *  says it.
+	 */
+	inheritedAuth: (folder: string) => typedError<InheritedAuthItem | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_auth", { folder })),
+	/**
 	 *  Saves what a tab has over the request it shows. When its file does not say what the tab was
 	 *  given, it is only written with `over`: the person was asked. What the tab does not show is
 	 *  then the file's.
@@ -202,6 +207,11 @@ export type AskedSendItem_Serialize = {
 	send: number,
 	next: NextItem_Serialize,
 };
+
+/**  How a request says who sends it. It may hold a secret: it has no `Debug`. */
+export type AuthItem = 
+/**  It says nothing, whatever its folders say. */
+{ type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem };
 
 /**  Why the file of a body is not sent. */
 export type BodyFileProblemItem = { kind: "noName" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "notWhole" } | { kind: "unreadable"; detail: string };
@@ -433,10 +443,12 @@ export type DraftItem_Deserialize = {
 	/**  The value of each `{name}` in the address's path. */
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
+	/**  `null`: its folder's. */
+	auth?: AuthItem | null,
 	body: BodyItem_Deserialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder?: string | null,
-	/**  The saved request it is, whose file has the rest: its authentication and its options. */
+	/**  The saved request it is, whose file has the rest: its options. */
 	saved?: string | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment?: string | null,
@@ -450,17 +462,19 @@ export type DraftItem_Serialize = {
 	/**  The value of each `{name}` in the address's path. */
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
+	/**  `null`: its folder's. */
+	auth: AuthItem | null,
 	body: BodyItem_Serialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder: string | null,
-	/**  The saved request it is, whose file has the rest: its authentication and its options. */
+	/**  The saved request it is, whose file has the rest: its options. */
 	saved: string | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment: string | null,
 };
 
 /**  Why a draft is not sent. */
-export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "authNotYet" } | 
+export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  A folder's credential, that `file` gives for another server. */
@@ -477,6 +491,8 @@ export type EditedItem_Deserialize = {
 	query: RowItem_Deserialize[],
 	path: { [key in string]: string },
 	headers: RowItem_Deserialize[],
+	/**  `null`: its folder's. */
+	auth?: AuthItem | null,
 	body: BodyItem_Deserialize,
 };
 
@@ -488,6 +504,8 @@ export type EditedItem_Serialize = {
 	query: RowItem_Serialize[],
 	path: { [key in string]: string },
 	headers: RowItem_Serialize[],
+	/**  `null`: its folder's. */
+	auth: AuthItem | null,
 	body: BodyItem_Serialize,
 };
 
@@ -690,6 +708,15 @@ export type HeaderRowItem = {
 };
 
 export type HttpVersionItem = "1.0" | "1.1" | "2";
+
+/**  Who says how a request that says nothing is sent. */
+export type InheritedAuthItem = {
+	auth: AuthItem,
+	/**  The folder's file. */
+	file: string,
+};
+
+export type KeyPlaceItem = "header" | "query";
 
 export type LanguageItem = "system" | "en" | "es";
 

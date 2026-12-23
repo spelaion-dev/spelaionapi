@@ -3,6 +3,7 @@
 
 import { type Address, addressOf, partsOf, pathNames, type Row, withAddress } from "./address.ts";
 import type {
+  AuthItem,
   ChangedItem_Serialize as ChangedItem,
   DraftItem,
   EditedItem_Serialize as EditedItem,
@@ -24,8 +25,25 @@ import { idAfter, keyOf } from "./tree.ts";
 export type Written = Address & {
   readonly method: string;
   readonly headers: readonly Row[];
+  readonly auth: DraftAuth;
   readonly body: DraftBody;
 };
+
+/** How a request says who sends it, with what is written for each kind: changing the kind loses
+ *  nothing of the others. */
+export type DraftAuth = {
+  readonly kind: AuthKind;
+  readonly username: string;
+  readonly password: string;
+  readonly token: string;
+  readonly keyName: string;
+  readonly keyValue: string;
+  readonly place: KeyPlace;
+};
+/** `inherit`: what its folder says. */
+export type AuthKind = "inherit" | AuthItem["type"];
+export type KeyPlace = Extract<AuthItem, { type: "apiKey" }>["place"];
+export const AUTH_KINDS = ["inherit", "none", "basic", "bearer", "apiKey"] as const satisfies readonly AuthKind[];
 
 /** What is written for each kind of body: changing the kind loses nothing of the others. */
 export type DraftBody = {
@@ -101,7 +119,8 @@ export type Tabs = {
 export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
 const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
-const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], body: NO_BODY, nextRow: 1 };
+const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header" };
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, nextRow: 1 };
 
 /** A new draft, in front, at the end of the strip; for the folder `folder`, or for none. */
 export function opened(tabs: Tabs, folder: string | null = null): Tabs {
@@ -126,7 +145,7 @@ export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs 
   const address = withAddress(BLANK, item.address);
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), body: writtenBody(item.body, row), nextRow };
+  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), nextRow };
   const { shell, leftOut, variables } = item;
   const report: PastedReport = { shell, leftOut, variables, files: filesOf(item.body) };
   const says = report.leftOut.length + report.variables.length + report.files.length > 0;
@@ -150,13 +169,31 @@ export function tabOf(tabs: Tabs, request: string): Draft | undefined {
   return tabs.tabs.find(({ place }) => place.kind === "saved" && place.request === request);
 }
 
-function writtenIn({ method, url, query, path, headers, body }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
+function writtenIn({ method, url, query, path, headers, auth, body }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
   const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written = { ...address, method, headers: headers.map(row) };
+  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth) };
   const all = others.reduce<DraftBody>((all, other) => ({ ...writtenBody(other, row, all), kind: all.kind }), writtenBody(body, row));
   return { ...written, body: all, nextRow };
+}
+
+function writtenAuth(auth: AuthItem | null): DraftAuth {
+  if (auth === null) return NO_AUTH;
+  switch (auth.type) {
+    case "none":
+      return { ...NO_AUTH, kind: "none" };
+    case "basic":
+      return { ...NO_AUTH, kind: "basic", username: auth.username, password: auth.password };
+    case "bearer":
+      return { ...NO_AUTH, kind: "bearer", token: auth.token };
+    case "apiKey":
+      return { ...NO_AUTH, kind: "apiKey", keyName: auth.name, keyValue: auth.value, place: auth.place };
+    default: {
+      const unknown: never = auth;
+      return unknown;
+    }
+  }
 }
 
 /** A body in a tab, with what `rest` has for the other kinds. */
@@ -466,6 +503,25 @@ function bodyItem({ kind, text, variables, fromFile, file, fields, parts }: Draf
   }
 }
 
+function authItem({ kind, username, password, token, keyName, keyValue, place }: DraftAuth): AuthItem | null {
+  switch (kind) {
+    case "inherit":
+      return null;
+    case "none":
+      return { type: "none" };
+    case "basic":
+      return { type: "basic", username, password };
+    case "bearer":
+      return { type: "bearer", token };
+    case "apiKey":
+      return { type: "apiKey", name: keyName, value: keyValue, place };
+    default: {
+      const unknown: never = kind;
+      return unknown;
+    }
+  }
+}
+
 /** The folder a tab's request is in, or was opened in. */
 export function folderOf(place: Place): string | null {
   return place.kind === "new" ? place.folder : place.request.slice(0, place.request.lastIndexOf("/"));
@@ -473,12 +529,13 @@ export function folderOf(place: Place): string | null {
 
 /** What the core is asked to send, and in which environment. */
 export function draftItem(draft: Draft, environment: string | null = null): DraftItem {
-  const { method, address, headers, body, place } = draft;
+  const { method, address, headers, auth, body, place } = draft;
   return {
     method,
     address,
     path: pathItem(draft),
     headers: headers.map(({ name, value, enabled }) => ({ name, value, enabled })),
+    auth: authItem(auth),
     body: bodyItem(body),
     folder: folderOf(place),
     saved: place.kind === "saved" ? place.request : null,
@@ -493,6 +550,7 @@ export function editedItem(written: Written): EditedItem {
     ...partsOf(written),
     path: pathItem(written),
     headers: written.headers.filter(isWritten).map(rowItem),
+    auth: authItem(written.auth),
     body: bodyItem(written.body),
   };
 }
@@ -535,18 +593,25 @@ function sameBody(one: EditedItem["body"], other: EditedItem["body"]): boolean {
 export function isChanged(tab: Draft): boolean {
   if (tab.place.kind === "new") {
     const { text, file, fields, parts } = tab.body;
+    const { username, password, token, keyName, keyValue } = tab.auth;
+    if ([username, password, token, keyName, keyValue].some((one) => one !== "")) return true;
     return tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }
-  const { was } = tab.place;
+  return !sameRequest(tab, tab.place.was);
+}
+
+function sameRequest(tab: Draft, was: EditedItem): boolean {
   const now = editedItem(tab);
   const names = Object.keys(now.path);
-  return !(
+  return (
     now.method === was.method &&
     now.url === was.url &&
     names.length === Object.keys(was.path).length &&
     names.every((name) => now.path[name] === was.path[name]) &&
     sameRows(now.query, was.query) &&
     sameRows(now.headers, was.headers) &&
+    // Both as `authItem` makes them, with their fields in the same order.
+    JSON.stringify(now.auth) === JSON.stringify(authItem(writtenAuth(was.auth))) &&
     sameBody(now.body, was.body)
   );
 }

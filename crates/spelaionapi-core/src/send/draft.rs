@@ -6,6 +6,7 @@ use std::path::PathBuf;
 use std::time::Duration;
 
 use super::Limits;
+use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
@@ -56,10 +57,15 @@ pub enum DraftProblem {
     VariableInName { name: String },
     #[error("the address starts with `/`, and no folder has a `base_url`")]
     NoBaseUrl,
-    #[error("`Authorization` is in a header and in the authentication: only one can say who sends")]
+    #[error("a header and the authentication both say who sends: only one can")]
     TwoCredentials,
-    #[error("this version cannot send with that authentication")]
-    AuthNotYet,
+    #[error("a user name has no `:`: it is what separates it from the password")]
+    ColonInUser,
+    #[error("the API key has no name")]
+    NoKeyName,
+    /// It would say which server the request is for, and not who sends it.
+    #[error("an API key cannot be in the header `{name}`")]
+    KeyInHeader { name: String },
     #[error("the file {file} is not sent: {problem}")]
     BodyFile {
         /// As the request names it.
@@ -214,10 +220,7 @@ impl Draft {
         if goes_after && in_a_folder && given.base_url.is_none() {
             return Err(DraftProblem::NoBaseUrl);
         }
-        let is_authorization = |row: &Row| row.name.eq_ignore_ascii_case("authorization");
-        if given.auth != Auth::None && given.headers.iter().any(is_authorization) {
-            return Err(DraftProblem::TwoCredentials);
-        }
+        check_auth(&given)?;
         Ok(Whole { written, given })
     }
 
@@ -262,16 +265,19 @@ impl Draft {
             }
         }
 
-        // Its variables have a value, and this version does not write it yet.
-        if given.auth != Auth::None {
-            return Err(DraftProblem::AuthNotYet);
+        let mut in_query = String::new();
+        match auth::written(&given.auth, |value| Ok(replaced(value, worth)?))? {
+            None => {}
+            Some(auth::Written::Header { name, value }) => headers.push((name, value)),
+            Some(auth::Written::Parameter { pair }) => in_query = pair,
         }
 
         let mut in_path = BTreeMap::new();
         for (name, value) in &self.path {
             in_path.insert(name.clone(), replaced(value, worth)?);
         }
-        let address = fill_path(&path, &in_path)? + &as_it_reads(&query);
+        let address =
+            fill_path(&path, &in_path)? + &with_parameter(&as_it_reads(&query), &in_query);
 
         let is_type = |name: &str| name.eq_ignore_ascii_case("content-type");
         let given_type = headers.iter().find(|(name, _)| is_type(name));
@@ -341,6 +347,20 @@ fn up_to_path(address: &str) -> String {
     read[..start + end.unwrap_or(server.len())].to_owned()
 }
 
+/// `query`, which starts with `?` when it has something, with one more parameter at its end.
+fn with_parameter(query: &str, pair: &str) -> String {
+    // What is after `#` is not sent.
+    let (query, after) = query.split_at(query.find('#').unwrap_or(query.len()));
+    let sign = match query {
+        _ if pair.is_empty() => "",
+        "" => "?",
+        "?" => "",
+        _ if query.ends_with('&') => "",
+        _ => "&",
+    };
+    format!("{query}{sign}{pair}{after}")
+}
+
 /// `query` with what would not arrive as it reads encoded: a `%` that encodes nothing, which a
 /// server may refuse, and the characters that whoever reads an address takes out of it.
 pub(crate) fn as_it_reads(query: &str) -> String {
@@ -366,7 +386,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{CollectionsFolder, Content, Part};
+    use crate::collections::{ApiKeyPlace, CollectionsFolder, Content, Part};
 
     fn draft(address: &str) -> Draft {
         Draft {
@@ -539,9 +559,154 @@ mod tests {
         assert_eq!(sent.headers["authorization"], "x");
         own.headers.clear();
         own.auth = Some(Auth::Bearer {
-            token: "literal".into(),
+            token: "typed".into(),
         });
-        assert_eq!(refused(&own, ""), DraftProblem::AuthNotYet);
+        let (sent, _) = own.outgoing_in(given(auth, "")).unwrap();
+        assert_eq!(sent.headers["authorization"], "Bearer typed");
+    }
+
+    fn key(name: &str, value: &str, place: ApiKeyPlace) -> Auth {
+        Auth::ApiKey {
+            name: name.into(),
+            value: value.into(),
+            place,
+        }
+    }
+
+    fn basic(username: &str, password: &str) -> Auth {
+        Auth::Basic {
+            username: username.into(),
+            password: password.into(),
+        }
+    }
+
+    fn with_auth(address: &str, auth: Auth) -> Draft {
+        Draft {
+            auth: Some(auth),
+            ..draft(address)
+        }
+    }
+
+    #[test]
+    fn each_authentication_is_written_where_it_goes() {
+        // The one of RFC 7617, and what is not ASCII in UTF-8.
+        for (user, password, said) in [
+            (
+                "Aladdin",
+                "open sesame",
+                "Basic QWxhZGRpbjpvcGVuIHNlc2FtZQ==",
+            ),
+            ("test", "123£", "Basic dGVzdDoxMjPCow=="),
+            ("", "a:b", "Basic OmE6Yg=="),
+        ] {
+            let sent = with_auth("http://a", basic(user, password));
+            let sent = sent.outgoing().unwrap();
+            assert_eq!(sent.headers["authorization"], said);
+        }
+        let sent = with_auth("http://a?q=1", key(" X-Team ", "a b", ApiKeyPlace::Header));
+        let sent = sent.outgoing().unwrap();
+        assert_eq!(sent.headers["x-team"], "a b");
+        assert_eq!(sent.target, "/?q=1");
+        for (address, target) in [
+            ("http://a", "/?k%26=%26a+%3D%23"),
+            ("http://a/b?", "/b?k%26=%26a+%3D%23"),
+            ("http://a?q=1#top", "/?q=1&k%26=%26a+%3D%23"),
+            ("http://a?q=1&", "/?q=1&k%26=%26a+%3D%23"),
+        ] {
+            let sent = with_auth(address, key("k&", "&a =#", ApiKeyPlace::Query));
+            let sent = sent.outgoing().unwrap();
+            assert_eq!(sent.target, target, "{address}");
+            assert!(!sent.headers.contains_key("authorization"));
+        }
+    }
+
+    #[test]
+    fn an_authentication_says_who_sends_and_nothing_else() {
+        assert_eq!(
+            refused(&with_auth("http://a", basic("ana:x", "hunter2"))),
+            DraftProblem::ColonInUser
+        );
+        for name in ["", " "] {
+            let nameless = with_auth("http://a", key(name, "hunter2", ApiKeyPlace::Query));
+            assert_eq!(refused(&nameless), DraftProblem::NoKeyName);
+        }
+        for name in ["Host", " host", "content-type", "Connection", "TE"] {
+            let told = refused(&with_auth("http://a", key(name, "x", ApiKeyPlace::Header)));
+            assert!(matches!(told, DraftProblem::KeyInHeader { .. }), "{name}");
+        }
+        // It ends the header and starts another, and no error repeats it.
+        for auth in [
+            Auth::Bearer {
+                token: "hunter2\r\nX-Evil: 1".into(),
+            },
+            key("X-Key", "hunter2\n", ApiKeyPlace::Header),
+            key("X-Key: 1\r\nX", "hunter2", ApiKeyPlace::Header),
+            key("{{name}}", "hunter2", ApiKeyPlace::Header),
+        ] {
+            let told = refused(&with_auth("http://a", auth));
+            assert!(!format!("{told} {told:?}").contains("hunter2"), "{told:?}");
+        }
+        // One header is not two credentials, whoever it is that gives it.
+        let mut both = with_auth("http://a", key("X-Key", "x", ApiKeyPlace::Header));
+        for name in ["x-KEY", "Authorization"] {
+            both.headers = vec![Row::new(name, "y")];
+            assert_eq!(refused(&both), DraftProblem::TwoCredentials);
+            both.headers = vec![off(name, "y")];
+            assert!(both.outgoing().is_ok(), "it is not sent");
+        }
+    }
+
+    #[test]
+    fn the_authentication_of_a_folder_goes_only_to_its_server() {
+        let base = "base_url = \"https://api.test/v1\"";
+        for auth in [
+            r#"{ type = "basic", username = "a", password = "{{p}}" }"#,
+            r#"{ type = "bearer", token = "{{p}}" }"#,
+            r#"{ type = "api_key", name = "X-Team", value = "{{p}}", in = "header" }"#,
+            r#"{ type = "api_key", name = "team", value = "{{p}}", in = "query" }"#,
+        ] {
+            let outer = format!("{base}\nauth = {auth}");
+            let values = Values::of_a_secret("p", "hunter2");
+            let to = |draft: &Draft, outer: &str, inner: &str| {
+                let sent = draft.outgoing_with(Some(given(outer, inner)), &values);
+                sent.map(|_| ())
+            };
+            let is_elsewhere = |told: &Result<(), DraftProblem>| {
+                matches!(told, Err(DraftProblem::CredentialElsewhere { .. }))
+            };
+            for address in ["/x", "https://API.test:443/other"] {
+                assert_eq!(to(&draft(address), &outer, ""), Ok(()), "{auth}");
+            }
+            for address in [
+                "http://api.test/v1/x",
+                "https://api.test:8443/v1/x",
+                "https://api.test.evil.example/v1/x",
+                "https://other.test/?https://api.test/v1",
+            ] {
+                let told = to(&draft(address), &outer, "");
+                assert!(is_elsewhere(&told), "{auth}, {address}: {told:?}");
+            }
+            let inner = "base_url = \"https://other.test\"";
+            assert!(is_elsewhere(&to(&draft("/x"), &outer, inner)), "{auth}");
+            let mut hosted = draft("/x");
+            hosted.headers = vec![Row::new("Host", "other.test")];
+            assert!(is_elsewhere(&to(&hosted, &outer, "")), "{auth}");
+            let nowhere = format!("auth = {auth}");
+            let told = to(&draft("https://api.test/x"), &nowhere, "");
+            assert!(is_elsewhere(&told), "{auth}: {told:?}");
+
+            // With its own, or with none, nothing of the folder's goes.
+            for own in [Auth::None, basic("me", "mine")] {
+                let own = with_auth("https://other.test/", own);
+                let (sent, _) = own.outgoing_in(given(&outer, "")).unwrap();
+                assert!(!sent.headers.contains_key("x-team"));
+                assert_eq!(sent.target, "/");
+            }
+            let (sent, _) = draft("https://other.test/")
+                .outgoing_in(given(&outer, "auth = { type = \"none\" }"))
+                .unwrap();
+            assert!(!sent.headers.contains_key("authorization"));
+        }
     }
 
     #[test]

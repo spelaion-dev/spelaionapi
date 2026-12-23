@@ -4,6 +4,7 @@
 //! It takes a request with nothing left to replace: variables, credentials and trust are decided
 //! before. An answer that points somewhere else is an answer: it is not followed here.
 
+mod auth_secret;
 mod connect;
 mod content;
 mod draft;

@@ -108,7 +108,9 @@
     "fileWhole": "Named by its whole path. It is read as it is when the request is sent.",
     "fileType": "It says what it is only if a “Content-Type” header does.",
     "credentials": "In the file of this request as text, for whoever reads it: {{names}}.",
-    "variables": "Variables"
+    "variables": "Variables",
+    "auth": "Authentication",
+    "authWith": "Authentication ({{kind}})"
   },
   "rows": {
     "enabled": "Sent",
@@ -170,7 +172,6 @@
     "mistyped": "There are two opening braces that do not make a variable. Nothing was sent.",
     "noBaseUrl": "The address starts with “/”, and no folder of this request has a “base_url” to put before it.",
     "twoCredentials": "A header and the authentication both say who sends: leave only one.",
-    "authNotYet": "This version cannot send with the authentication that this request has. Nothing was sent.",
     "folderDoesNotLoad": "What a folder gives to this request is not known, so nothing was sent. {{detail}}",
     "noFolder": "The folder “{{folder}}” of this request is not there any more. Nothing was sent.",
     "bodyFile": {
@@ -183,7 +184,10 @@
     },
     "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them.",
     "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent.",
-    "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent."
+    "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
+    "colonInUser": "The user has a “:”, which is what separates it from the password. Nothing was sent.",
+    "noKeyName": "The API key has no name: write it in Authentication. Nothing was sent.",
+    "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",
@@ -690,5 +694,28 @@
     "anotherKey": "the key is not the certificate's",
     "badKey": "its key is damaged, or of a kind that cannot be used",
     "badCertificate": "its certificate cannot be used"
+  },
+  "auth": {
+    "kind": "Type of authentication",
+    "kinds": {
+      "inherit": "As its folder says",
+      "none": "None",
+      "basic": "Basic",
+      "bearer": "Bearer",
+      "apiKey": "API key"
+    },
+    "username": "User",
+    "password": "Password",
+    "token": "Token",
+    "keyName": "Name",
+    "keyValue": "Key",
+    "place": "Where it is sent",
+    "inHeader": "In a header",
+    "inQuery": "In the query",
+    "secretHelp": "A request is saved only with a variable here, such as {{example}}: the secret goes in an environment. What is typed is sent, and is not kept.",
+    "noneHelp": "Nothing says who sends it, whatever its folders say.",
+    "noFolder": "This request is in no folder: nothing says who sends it.",
+    "nothingInherited": "No folder of this request says who sends it.",
+    "inherited": "{{kind}}, from {{file}}. It is sent only to the server of that folder."
   }
 }

@@ -36,6 +36,14 @@ enum Worth {
 }
 
 impl Values {
+    #[cfg(test)]
+    pub fn of_a_secret(name: &str, secret: &str) -> Self {
+        let mut values = Self::default();
+        let secret = Worth::Secret(Secret::new(secret));
+        values.by_name.insert(name.to_owned(), secret);
+        values
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         Some(match self.by_name.get(name)? {
             Worth::Text(text) => text.clone(),

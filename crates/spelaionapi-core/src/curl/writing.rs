@@ -76,13 +76,20 @@ pub fn copy_as_curl(
         Auth::Bearer { token } => {
             headers.push(Row::new("Authorization", format!("Bearer {token}")))
         }
-        Auth::ApiKey { name, value, place } => match place {
-            ApiKeyPlace::Header => headers.push(Row::new(name, value)),
-            ApiKeyPlace::Query => {
-                let sign = if address.contains('?') { '&' } else { '?' };
-                address = format!("{address}{sign}{}={}", encoded(&name), encoded(&value));
+        Auth::ApiKey { name, value, place } => {
+            // Whatever it is called, it is a secret.
+            let value = match secrets {
+                Secrets::Hidden => hiding.key(&name, &value),
+                Secrets::Shown => value,
+            };
+            match place {
+                ApiKeyPlace::Header => headers.push(Row::new(name, value)),
+                ApiKeyPlace::Query => {
+                    let sign = if address.contains('?') { '&' } else { '?' };
+                    address = format!("{address}{sign}{}={}", encoded(&name), encoded(&value));
+                }
             }
-        },
+        }
     }
     let mut body = draft.body.clone();
     if secrets == Secrets::Hidden {
@@ -433,6 +440,17 @@ mod tests {
                 password: String::new(),
             });
         });
+        // An API key, whatever the name that its server gives it.
+        for place in [ApiKeyPlace::Header, ApiKeyPlace::Query] {
+            let copied = with(&|draft| {
+                draft.auth = Some(Auth::ApiKey {
+                    name: "X-Team".into(),
+                    value: "hunter2".into(),
+                    place,
+                });
+            });
+            assert_eq!(copied.hidden, ["X-Team"]);
+        }
         // Its variables are what a person has to fill, and stay.
         let mut draft = draft("GET", "https://a.test/{token}");
         draft.path = [("token".to_owned(), "{{token}}".to_owned())].into();

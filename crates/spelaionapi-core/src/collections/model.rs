@@ -161,7 +161,7 @@ const VARIABLE: &str = r"\{\{[A-Za-z0-9_.-]+\}\}";
 
 /// How a request says who sends it. A `token`, a `password` and an API key's `value` hold a
 /// variable: the secret itself is written only in an environment.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Auth {
     /// With nothing, even if a folder says how.
@@ -186,6 +186,42 @@ pub enum Auth {
         #[serde(rename = "in")]
         place: ApiKeyPlace,
     },
+}
+
+impl Auth {
+    /// The header that it is sent in; `None` when it is in none.
+    pub fn header(&self) -> Option<&str> {
+        match self {
+            Self::Basic { .. } | Self::Bearer { .. } => Some("Authorization"),
+            Self::ApiKey {
+                name,
+                place: ApiKeyPlace::Header,
+                ..
+            } => Some(name.trim()),
+            Self::None
+            | Self::ApiKey {
+                place: ApiKeyPlace::Query,
+                ..
+            } => None,
+        }
+    }
+
+    /// What its secret is called where it is sent; `None` when it sends none.
+    pub(crate) fn credential_name(&self) -> Option<&str> {
+        match self {
+            Self::None => None,
+            Self::Basic { .. } | Self::Bearer { .. } => self.header(),
+            Self::ApiKey { name, .. } => Some(name),
+        }
+    }
+
+    /// Whether `header` says who sends the request too: only one of the two can.
+    pub fn is_said_by(&self, header: &str) -> bool {
+        let own = self.header();
+        *self != Self::None
+            && (header.eq_ignore_ascii_case("authorization")
+                || own.is_some_and(|own| own.eq_ignore_ascii_case(header)))
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]

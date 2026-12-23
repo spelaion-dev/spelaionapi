@@ -116,6 +116,7 @@ test("the core is asked to send what is in sight, and nothing that is no longer 
     address: "http://a/{id}/{new}?b=1",
     path: { id: "7", new: "" },
     headers: [{ name: "A", value: "1", enabled: false }],
+    auth: null,
     body: { type: "text", kind: "xml", text: "<a/>", variables: true },
     folder: null,
     saved: null,

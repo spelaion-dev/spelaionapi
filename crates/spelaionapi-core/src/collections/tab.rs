@@ -1,9 +1,9 @@
 //! A request as it is edited in a tab: what the person can change there. The rest of its file (its
-//! name, its authentication, its options) stays as it is.
+//! name, its options) stays as it is.
 
 use std::collections::BTreeMap;
 
-use super::model::{Body, Content, Part, Request, Row};
+use super::model::{Auth, Body, Content, Part, Request, Row};
 
 /// What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -15,6 +15,8 @@ pub struct Edited {
     /// The value of each `{name}` in `url`.
     pub path: BTreeMap<String, String>,
     pub headers: Vec<Row>,
+    /// `None`: its folder's.
+    pub auth: Option<Auth>,
     /// One with nothing in it is none.
     pub body: Option<Body>,
 }
@@ -28,6 +30,7 @@ impl Edited {
             query: request.query.clone(),
             path: request.path.clone(),
             headers: request.headers.clone(),
+            auth: request.auth.clone(),
             body: request.body.clone(),
         }
     }
@@ -40,6 +43,7 @@ impl Edited {
             query,
             path,
             mut headers,
+            auth,
             mut body,
         } = self;
         let mut request = was.cloned().unwrap_or_else(|| Request::new("", ""));
@@ -73,6 +77,7 @@ impl Edited {
             query,
             path,
             headers,
+            auth,
             ..request
         }
     }
