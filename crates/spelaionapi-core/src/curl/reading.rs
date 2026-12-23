@@ -10,7 +10,9 @@ use url::form_urlencoded;
 use super::options::{Known, by_letter, by_name, is_not_of_the_request};
 use super::words::{shell_of, split};
 use super::{Shell, words::Words};
-use crate::collections::{Body, Content, Part, Row, has_mistyped, variables_in};
+use crate::collections::{
+    Body, Content, Part, Row, around_variables, encoded_in_path, has_mistyped, variables_in,
+};
 
 /// A command as a request, for a tab to show it. It may hold a secret: it has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -114,6 +116,8 @@ struct Asked {
     get: bool,
     head: bool,
     user: Option<String>,
+    /// The options that ask for another way than `Basic` to say who it is.
+    other_ways: Vec<String>,
     /// `Content-Type:`, so that cURL does not say one of its own.
     says_no_type: bool,
     left_out: Vec<LeftOut>,
@@ -221,6 +225,12 @@ impl Asked {
     }
 
     fn turned_on(&mut self, name: &str, on: bool, written: Written<'_>) {
+        if ["anyauth", "digest", "negotiate", "ntlm", "ntlm-wb"].contains(&name) {
+            self.other_ways.retain(|way| way != name);
+            if on {
+                self.other_ways.push(name.to_owned());
+            }
+        }
         match name {
             "get" => self.get = on,
             "head" => self.head = on,
@@ -243,6 +253,10 @@ impl Asked {
             "range" => self.own_header("Range", format!("bytes={value}")),
             "oauth2-bearer" => self.own_header("Authorization", format!("Bearer {value}")),
             "user" => self.user = Some(value),
+            "aws-sigv4" => {
+                self.other_ways.push(name.to_owned());
+                self.leave_out(written.0, Why::NotHere);
+            }
             "cookie" if value.contains('=') => self.cookies.push(value),
             "data" | "data-ascii" | "data-binary" => match value.strip_prefix('@') {
                 Some("-") => self.leave_out(written.0, Why::Terminal),
@@ -405,6 +419,9 @@ impl Asked {
         if let Some(user) = self.user.take() {
             self.basic(&user);
         }
+        if let Some(file) = &self.upload {
+            address = with_file_name(&address, file);
+        }
         if !self.cookies.is_empty() {
             let cookies = std::mem::take(&mut self.cookies).join("; ");
             self.own_header("Cookie", cookies);
@@ -454,8 +471,10 @@ impl Asked {
         if self.has_header("authorization") {
             return;
         }
-        // cURL would ask for the password, and what a variable is worth is not known.
-        if !user.contains(':') || variables_in(user).0 > 0 {
+        // `Basic` sends the password itself: it does not take the place of what signs with it or
+        // proves it. cURL would ask for one that is not there, and what a variable is worth is
+        // not known.
+        if !self.other_ways.is_empty() || !user.contains(':') || variables_in(user).0 > 0 {
             return self.leave_out("--user", Why::NotHere);
         }
         let value = format!("Basic {}", STANDARD.encode(user));
@@ -654,14 +673,9 @@ fn encoded(text: &str) -> Option<String> {
         Some(at) => (&text[..at], &text[at + 1..]),
         None => ("", text),
     };
-    let mut written = String::new();
-    // A variable is encoded once it is replaced.
-    let (count, _) = variables_in(value);
-    if count > 0 {
-        written.push_str(value);
-    } else {
-        written.extend(form_urlencoded::byte_serialize(value.as_bytes()));
-    }
+    let written = around_variables(value, |text| {
+        form_urlencoded::byte_serialize(text.as_bytes()).collect()
+    });
     Some(if name.is_empty() {
         written
     } else {
@@ -669,23 +683,41 @@ fn encoded(text: &str) -> Option<String> {
     })
 }
 
+/// `address` with the name of the `file` that is sent to it, as cURL adds it when the path does
+/// not end in one. With a query it adds nothing.
+fn with_file_name(address: &str, file: &str) -> String {
+    let (whole, after) = address.split_at(address.find('#').unwrap_or(address.len()));
+    let (path, query) = whole.split_once('?').unwrap_or((whole, ""));
+    let name = file.rsplit(['/', '\\']).next().unwrap_or_default();
+    let host = path.find("://").map(|at| at + 3);
+    let sign = match path[host.unwrap_or_default()..].find('/') {
+        Some(_) if path.ends_with('/') => "",
+        // `{{url}}` may have a path or not.
+        None if host.is_some() => "/",
+        Some(_) | None => return address.to_owned(),
+    };
+    if !query.is_empty() || name.is_empty() {
+        return address.to_owned();
+    }
+    let name = around_variables(name, encoded_in_path);
+    format!("{path}{sign}{name}{after}")
+}
+
 /// The `user:password` of an address, decoded, and the address without it.
 fn user_of(address: &str) -> Option<(String, String)> {
     let (scheme, after) = address.split_once("://")?;
     let len = after.find(['/', '?', '#']).unwrap_or(after.len());
     let (user, host) = after[..len].rsplit_once('@')?;
-    // A `+` is a letter here.
-    let decoded = form_urlencoded::parse(user.replace('+', "%2B").as_bytes())
-        .next()
-        .map(|(name, value)| {
-            // An `=` is one more letter too.
-            if value.is_empty() && !user.contains('=') {
-                name.into_owned()
-            } else {
-                format!("{name}={value}")
-            }
-        })?;
-    Some((decoded, format!("{scheme}://{host}{}", &after[len..])))
+    // What means something in a form is one more letter here.
+    let letters = [('+', "%2B"), ('&', "%26"), ('=', "%3D")];
+    let user = letters
+        .iter()
+        .fold(user.to_owned(), |user, (sign, is)| user.replace(*sign, is));
+    let (decoded, _) = form_urlencoded::parse(user.as_bytes()).next()?;
+    Some((
+        decoded.into_owned(),
+        format!("{scheme}://{host}{}", &after[len..]),
+    ))
 }
 
 /// The rows that `text` is made of, if it is a form.
@@ -891,12 +923,95 @@ mod tests {
                 (address, &[][..])
             );
         }
+        for (address, header) in [
+            ("ana:p&ss=1+2%25@a", "YW5hOnAmc3M9MSsyJQ=="),
+            ("ana:=&=@a", "YW5hOj0mPQ=="),
+            ("ana:&@a", "YW5hOiY="),
+        ] {
+            let pasted = read(&format!("curl 'https://{address}/x'"));
+            assert_eq!(
+                headers(&pasted),
+                [format!("Authorization: Basic {header}")],
+                "{address}"
+            );
+            assert_eq!(pasted.address, "https://a/x");
+        }
         // Without its password, or with one that is not known.
         for text in ["curl -u ana a", "curl -u \"ana:$PASSWORD\" a"] {
             let pasted = read(text);
             assert_eq!(headers(&pasted), [""; 0]);
             assert_eq!(left_out(&pasted), [("--user", Why::NotHere)]);
         }
+    }
+
+    /// `Basic` sends the password, or the key that signs, to whoever answers there.
+    #[test]
+    fn a_user_for_another_way_to_say_who_it_is_is_not_sent() {
+        for way in [
+            "--digest",
+            "--ntlm",
+            "--ntlm-wb",
+            "--negotiate",
+            "--anyauth",
+            "--aws-sigv4 aws:amz:eu-west-1:s3",
+            "--digest --basic",
+        ] {
+            let option = way.split(' ').next().unwrap();
+            for text in [
+                format!("curl {way} -u ana:hunter2 https://a.test/"),
+                format!("curl -u ana:hunter2 https://a.test/ {way}"),
+                format!("curl {way} https://ana:hunter2@a.test/"),
+            ] {
+                let pasted = read(&text);
+                assert_eq!(headers(&pasted), [""; 0], "{text}");
+                assert_eq!(pasted.address, "https://a.test/");
+                let said = [(option, Why::NotHere), ("--user", Why::NotHere)];
+                assert_eq!(left_out(&pasted), said, "{text}");
+            }
+        }
+        for way in ["--basic", "--digest --no-digest", "--proxy-digest"] {
+            let pasted = read(&format!("curl {way} -u ana:x https://a.test/"));
+            assert_eq!(headers(&pasted), ["Authorization: Basic YW5hOng="], "{way}");
+        }
+    }
+
+    /// Each one is what cURL 8.21 sends.
+    #[test]
+    fn a_file_that_is_uploaded_to_a_folder_goes_to_its_name() {
+        for (address, sent) in [
+            ("https://a.test", "https://a.test/a%20b%26%7Bc%7D.txt"),
+            ("https://a.test/", "https://a.test/a%20b%26%7Bc%7D.txt"),
+            ("https://a.test/dir", "https://a.test/dir"),
+            (
+                "https://a.test/dir/",
+                "https://a.test/dir/a%20b%26%7Bc%7D.txt",
+            ),
+            (
+                "https://a.test/dir/?",
+                "https://a.test/dir/a%20b%26%7Bc%7D.txt",
+            ),
+            ("https://a.test/dir/?q=1", "https://a.test/dir/?q=1"),
+            ("https://a.test?q=1", "https://a.test?q=1"),
+            ("{{base}}/dir/", "{{base}}/dir/a%20b%26%7Bc%7D.txt"),
+            ("{{url}}", "{{url}}"),
+        ] {
+            for file in ["a b&{c}.txt", "../x/a b&{c}.txt", "C:\\x\\a b&{c}.txt"] {
+                let pasted = read(&format!("curl -T '{file}' '{address}'"));
+                assert_eq!(pasted.address, sent, "{file}");
+                assert!(pasted.body == Some(Body::File { file: file.into() }));
+            }
+        }
+        let pasted = read("curl -T \"x/$NAME (1).txt\" https://a.test/ --url-query q=1");
+        assert_eq!(pasted.address, "https://a.test/{{NAME}}%20%281%29.txt?q=1");
+    }
+
+    #[test]
+    fn a_value_with_a_variable_is_encoded_around_it() {
+        let pasted = read("curl a --data-urlencode \"note=R&D 100% $X\" -d b=1");
+        let fields = [("note", "R&D 100% {{X}}"), ("b", "1")];
+        assert!(pasted.body == form(&fields));
+        let pasted = read("curl a -G --data-urlencode \"q=a&b $X\"");
+        assert_eq!(pasted.address, "http://a?q=a%26b+{{X}}");
     }
 
     #[test]

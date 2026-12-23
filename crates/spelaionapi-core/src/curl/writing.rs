@@ -7,8 +7,8 @@ use url::{Url, form_urlencoded};
 use super::Shell;
 use super::words::write;
 use crate::collections::{
-    ApiKeyPlace, Auth, Beside, Body, Content, Inherited, Part, Row, fill_path, is_same_server,
-    variables_in,
+    ApiKeyPlace, Auth, Beside, Body, Content, Inherited, Part, Row, around_variables, fill_path,
+    is_same_server, variables_in,
 };
 use crate::secrets::Hiding;
 use crate::send::{Draft, DraftProblem, Whole, as_it_reads, sent_parts, written_form};
@@ -149,10 +149,9 @@ pub fn copy_as_curl(
 
 /// A value as a query or a form has it. A variable is encoded once it is replaced.
 fn encoded(value: &str) -> String {
-    if variables_in(value).0 > 0 {
-        return value.to_owned();
-    }
-    form_urlencoded::byte_serialize(value.as_bytes()).collect()
+    around_variables(value, |text| {
+        form_urlencoded::byte_serialize(text.as_bytes()).collect()
+    })
 }
 
 /// `address` as it is sent, with the values that its path has. One that is not there yet stays
@@ -435,6 +434,20 @@ mod tests {
         let copied = copied(&draft, Shell::Bash, Secrets::Hidden);
         assert_eq!(again(&copied).address, "https://a.test/{{token}}");
         assert_eq!(copied.hidden, [""; 0]);
+    }
+
+    #[test]
+    fn a_field_with_a_variable_is_encoded_around_it() {
+        let mut draft = draft("POST", "https://a.test/");
+        let fields = vec![
+            Row::new("note", "R&D {{year}} 100%=x"),
+            Row::new("b", "{{ no"),
+        ];
+        draft.body = Some(Body::Form { fields });
+        let copied = copied(&draft, Shell::Bash, Secrets::Shown);
+        let written = "'note=R%26D+{{year}}+100%25%3Dx&b=%7B%7B+no'";
+        assert!(copied.text.contains(written), "{}", copied.text);
+        assert!(again(&copied).body == draft.body);
     }
 
     #[test]
