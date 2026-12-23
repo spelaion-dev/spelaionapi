@@ -475,7 +475,12 @@
       "reservedName": "ese nombre del llavero es de otra cosa: escribe keychain, u otro nombre",
       "runsAProgram": "op:// y cmd: ejecutan un programa, y el archivo de un equipo no elige ninguno: escribe keychain, prompt o env:NOMBRE"
     },
-    "sameButCase": "otra variable se llama igual, salvo por las mayúsculas"
+    "sameButCase": "otra variable se llama igual, salvo por las mayúsculas",
+    "noFile": "el archivo de un certificado o de una clave necesita un nombre",
+    "fileNotBeside": "las autoridades de un equipo están junto al archivo del entorno, o por debajo",
+    "notEachPersons": "cada persona tiene lo suyo: el archivo de un equipo tiene un ${user.nombre} o un ${env:NOMBRE}, y nada más",
+    "halfIdentity": "un certificado de cliente necesita su clave, y una clave su certificado",
+    "unverified": "la carpeta de un equipo no puede desactivar la verificación de un servidor"
   },
   "crash": {
     "title": "SpelaionAPI ha dejado de funcionar",
@@ -601,7 +606,17 @@
     "delete": "Eliminar…",
     "deleteText": "Se elimina su archivo, y también los secretos del llavero que son solo suyos. No se puede deshacer.",
     "secretsNotKept": "El entorno no se ha guardado, porque sus secretos no se han podido guardar en el llavero: {{problem}}",
-    "secretsNotForgotten": "El entorno no se ha eliminado, porque sus secretos no se han podido eliminar del llavero: {{problem}}"
+    "secretsNotForgotten": "El entorno no se ha eliminado, porque sus secretos no se han podido eliminar del llavero: {{problem}}",
+    "tls": "Conexión segura",
+    "authorities": "Autoridades en las que confía además de las del sistema",
+    "authoritiesHelp": "Archivos PEM, uno en cada línea. Solo se confía en ellas en este entorno.",
+    "chooseAuthority": "Elegir el archivo de una autoridad",
+    "clientCertificate": "Certificado de cliente",
+    "clientKey": "Su clave privada",
+    "chooseClientCertificate": "Elegir el archivo del certificado de cliente",
+    "chooseClientKey": "Elegir el archivo de la clave privada",
+    "clientHelp": "Archivos PEM, para un servidor que pregunta quién eres. Aquí solo se guardan sus rutas, y todavía no se puede usar una clave con contraseña.",
+    "doNotVerify": "No verificar sus servidores"
   },
   "variables": {
     "caption": "Variables de la petición",
@@ -640,7 +655,9 @@
     "notHost": "«{{host}}», entre los servidores a los que pueden ir los secretos de este entorno, no es un servidor. No se ha enviado nada.",
     "changed": "El entorno ha cambiado después de preguntar. No se ha enviado nada: envíala otra vez para verlo como está ahora.",
     "gone": "El entorno «{{name}}» ya no está: elige otro. No se ha enviado nada.",
-    "doesNotLoad": "El entorno no carga, así que no se ha enviado nada. {{detail}}"
+    "doesNotLoad": "El entorno no carga, así que no se ha enviado nada. {{detail}}",
+    "certificateElsewhere": "{{to}} no es uno de los servidores a los que puede ir el certificado de cliente de este entorno. No se ha enviado nada.",
+    "tlsFile": "{{file}}: {{problem}}. No se ha enviado nada."
   },
   "secret": {
     "noKeychain": "este sistema no tiene ningún llavero en marcha.",
@@ -653,5 +670,24 @@
     "timedOut": "«{{program}}» no terminó en {{seconds}} s.",
     "notText": "lo que escribió «{{program}}» no es texto.",
     "printedNothing": "el programa no escribió nada."
+  },
+  "unverified": {
+    "mark": "Sin verificar",
+    "with": "{{type}} · servidores sin verificar",
+    "why": "Su servidor no se verifica: cualquiera que esté en el camino podría ser él, y leer o cambiar lo que se envía."
+  },
+  "tlsFile": {
+    "noValue": "una de sus variables no tiene valor",
+    "notWhole": "en el entorno de un equipo se nombra con su ruta completa",
+    "notThere": "el archivo no está",
+    "notAFile": "no es un archivo, o es demasiado grande para ser un certificado",
+    "outside": "está fuera de los entornos del equipo",
+    "unreadable": "no se ha podido leer: {{detail}}",
+    "noCertificate": "no tiene ningún certificado escrito como PEM",
+    "noKey": "no tiene ninguna clave privada escrita como PEM",
+    "keyWithPassword": "su clave privada tiene contraseña, y esta versión todavía no puede pedirla",
+    "anotherKey": "la clave no es la del certificado",
+    "badKey": "su clave está dañada, o es de un tipo que no se puede usar",
+    "badCertificate": "su certificado no se puede usar"
   }
 }

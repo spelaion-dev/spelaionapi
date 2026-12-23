@@ -1,14 +1,23 @@
-//! TLS: whom to trust, and why a server is not. The system decides (ADR-003), and nothing here
-//! turns that off: there is no such setting.
+//! TLS: whom to trust, who this side says it is, and why a server is not trusted. The system
+//! decides (ADR-003), unless the terms of a send say that its server is not verified: that is
+//! asked for send by send, and never for all of them.
 
 use std::collections::HashMap;
+use std::fmt;
+use std::hash::{Hash, Hasher};
 use std::io;
 use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 
-use rustls::pki_types::{CertificateDer, ServerName};
-use rustls::{AlertDescription, CertificateError, ClientConfig, Error as TlsError};
+use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
+use rustls::crypto::{CryptoProvider, verify_tls12_signature, verify_tls13_signature};
+use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
+use rustls::sign::CertifiedKey;
+use rustls::{
+    AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError,
+    InconsistentKeys, SignatureScheme,
+};
 use rustls_platform_verifier::Verifier;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio_rustls::TlsConnector;
@@ -21,6 +30,74 @@ use super::error::{SendProblem, TlsProblem, chain};
 pub struct TlsSettings {
     /// Authorities trusted besides the system's, for these sends alone.
     pub authorities: Vec<CertificateDer<'static>>,
+    /// Who this side is, for a server that asks.
+    pub identity: Option<ClientIdentity>,
+    /// Whether anybody can be the server: its certificate is not looked at.
+    pub unverified: bool,
+}
+
+/// A client certificate and its private key, which are of each other.
+#[derive(Clone)]
+pub struct ClientIdentity(Arc<Identity>);
+
+struct Identity {
+    /// Its own first, and then the ones of who signed it.
+    chain: Vec<CertificateDer<'static>>,
+    key: PrivateKeyDer<'static>,
+}
+
+/// Why a certificate and a key are no identity. It says nothing of the key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum IdentityProblem {
+    #[error("the key is not the certificate's")]
+    AnotherKey,
+    #[error("the key is of a kind that cannot be used, or is damaged")]
+    BadKey,
+    #[error("the certificate cannot be used")]
+    BadCertificate,
+}
+
+impl ClientIdentity {
+    pub fn new(
+        chain: Vec<CertificateDer<'static>>,
+        key: PrivateKeyDer<'static>,
+    ) -> Result<Self, IdentityProblem> {
+        let provider = rustls::crypto::aws_lc_rs::default_provider();
+        let signs = provider
+            .key_provider
+            .load_private_key(key.clone_key())
+            .map_err(|_| IdentityProblem::BadKey)?;
+        match CertifiedKey::new(chain.clone(), signs).keys_match() {
+            Ok(()) | Err(TlsError::InconsistentKeys(InconsistentKeys::Unknown)) => {
+                Ok(Self(Arc::new(Identity { chain, key })))
+            }
+            Err(TlsError::InconsistentKeys(InconsistentKeys::KeyMismatch)) => {
+                Err(IdentityProblem::AnotherKey)
+            }
+            Err(_) => Err(IdentityProblem::BadCertificate),
+        }
+    }
+}
+
+impl PartialEq for ClientIdentity {
+    fn eq(&self, other: &Self) -> bool {
+        self.0.chain == other.0.chain && self.0.key == other.0.key
+    }
+}
+
+impl Eq for ClientIdentity {}
+
+impl Hash for ClientIdentity {
+    fn hash<H: Hasher>(&self, state: &mut H) {
+        self.0.chain.hash(state);
+    }
+}
+
+/// Its key is never written.
+impl fmt::Debug for ClientIdentity {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.write_str("ClientIdentity(…)")
+    }
 }
 
 /// The configuration of each settings in use: making one reads the system's authorities.
@@ -58,20 +135,79 @@ impl TlsConfigs {
 }
 
 fn configure(settings: &TlsSettings) -> Result<ClientConfig, TlsError> {
+    let TlsSettings {
+        authorities,
+        identity,
+        unverified,
+    } = settings;
     let provider = Arc::new(rustls::crypto::aws_lc_rs::default_provider());
-    let verifier = if settings.authorities.is_empty() {
-        Verifier::new(provider.clone())?
+    let verifier: Arc<dyn ServerCertVerifier> = if *unverified {
+        Arc::new(Anybody(provider.clone()))
+    } else if authorities.is_empty() {
+        Arc::new(Verifier::new(provider.clone())?)
     } else {
-        Verifier::new_with_extra_roots(settings.authorities.iter().cloned(), provider.clone())?
+        let authorities = authorities.iter().cloned();
+        Arc::new(Verifier::new_with_extra_roots(
+            authorities,
+            provider.clone(),
+        )?)
     };
-    let mut config = ClientConfig::builder_with_provider(provider)
+    let config = ClientConfig::builder_with_provider(provider)
         .with_safe_default_protocol_versions()?
-        // `dangerous` is how rustls takes a verifier that is not its own: this is the system's.
+        // `dangerous` is how rustls takes a verifier that is not its own: this is the system's,
+        // but for a send that is not verified.
         .dangerous()
-        .with_custom_certificate_verifier(Arc::new(verifier))
-        .with_no_client_auth();
+        .with_custom_certificate_verifier(verifier);
+    let mut config = match identity {
+        Some(ClientIdentity(identity)) => {
+            config.with_client_auth_cert(identity.chain.clone(), identity.key.clone_key())?
+        }
+        None => config.with_no_client_auth(),
+    };
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+
+/// Takes any certificate. The server still has to prove that it has the key of the one that it
+/// shows, as TLS says: only who it is goes unknown.
+#[derive(Debug)]
+struct Anybody(Arc<CryptoProvider>);
+
+impl ServerCertVerifier for Anybody {
+    fn verify_server_cert(
+        &self,
+        _: &CertificateDer<'_>,
+        _: &[CertificateDer<'_>],
+        _: &ServerName<'_>,
+        _: &[u8],
+        _: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        Ok(ServerCertVerified::assertion())
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        let algorithms = &self.0.signature_verification_algorithms;
+        verify_tls12_signature(message, cert, dss, algorithms)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        let algorithms = &self.0.signature_verification_algorithms;
+        verify_tls13_signature(message, cert, dss, algorithms)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.signature_verification_algorithms.supported_schemes()
+    }
 }
 
 /// A server that wants a client certificate says so after the handshake (TLS 1.3), when the

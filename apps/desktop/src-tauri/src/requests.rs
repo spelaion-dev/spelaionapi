@@ -5,6 +5,7 @@
 //! Only the person's own: a team's folder is opened once it can be trusted (API-29).
 
 use std::collections::HashMap;
+use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
@@ -805,6 +806,21 @@ pub async fn delete_item(item: TreeItemItem, requests: State<'_, Requests>) -> C
     on_files(&requests, move |files, _| Ok(files.delete(&item.into())?)).await
 }
 
+/// The file that the person chooses in the system's own dialog; `None` when they closed it.
+pub(crate) async fn chosen_file(window: WebviewWindow) -> CmdResult<Option<PathBuf>> {
+    let dialog = window.dialog().file().set_parent(&window);
+    blocking(move || {
+        let Some(chosen) = dialog.blocking_pick_file() else {
+            return Ok(None);
+        };
+        let path = chosen.into_path();
+        path.map(Some).map_err(|error| CommandError::NotChosen {
+            detail: error.to_string(),
+        })
+    })
+    .await
+}
+
 /// Asks the person for the file of a body, in the system's own dialog, and says how a request
 /// in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
 #[command]
@@ -812,22 +828,13 @@ pub async fn choose_body_file(
     inside: Option<String>,
     window: WebviewWindow,
 ) -> CmdResult<Option<String>> {
-    let dialog = window.dialog().file().set_parent(&window);
-    blocking(move || {
-        let Some(chosen) = dialog.blocking_pick_file() else {
-            return Ok(None);
-        };
-        let path = chosen
-            .into_path()
-            .map_err(|error| CommandError::NotChosen {
-                detail: error.to_string(),
-            })?;
-        Ok(Some(match inside {
-            Some(id) => folder()?.name_of_body_file(&id, &path),
-            None => path.display().to_string(),
-        }))
-    })
-    .await
+    let Some(path) = chosen_file(window).await? else {
+        return Ok(None);
+    };
+    Ok(Some(match inside {
+        Some(id) => folder()?.name_of_body_file(&id, &path),
+        None => path.display().to_string(),
+    }))
 }
 
 #[cfg(test)]

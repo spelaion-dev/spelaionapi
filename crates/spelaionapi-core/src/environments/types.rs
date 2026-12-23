@@ -56,6 +56,14 @@ impl Types {
         })
     }
 
+    /// The ones of the team in `folder` alone, as nobody in particular sees them.
+    pub fn of_the_team(folder: &Path) -> Result<Self, FileProblem> {
+        Ok(Self {
+            team: read(folder, FileOf::Team)?,
+            person: TypesFile::default(),
+        })
+    }
+
     /// `None`: `label` names no type, and is only a label.
     pub fn named(&self, label: &str) -> Option<EnvironmentType> {
         let id = type_id(label);

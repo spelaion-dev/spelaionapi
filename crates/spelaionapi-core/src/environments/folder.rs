@@ -13,6 +13,7 @@ use spelaion_files::{FileOf, Secret};
 use super::model::Environment;
 use super::reading::{EnvironmentProblem, check_new, invalid, parse_environment};
 use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secrets, references_in};
+use super::tls_files::check_authorities;
 use super::types::{EnvironmentType, Types};
 use crate::collections::{
     SaveError, as_file_name, given, is_link, is_read, is_reserved, is_variable_name, save,
@@ -86,6 +87,11 @@ impl OpenEnvironment {
 
     pub(super) fn of(&self) -> FileOf {
         self.from.of
+    }
+
+    /// Where its own file is, and what it names from there.
+    pub(super) fn beside(&self) -> PathBuf {
+        self.from.all()
     }
 
     /// What tells it from any other, for the connections that are kept open: two folders can
@@ -168,8 +174,30 @@ impl EnvironmentsFolder {
 
     /// Reads every one. With no `environments` there are none.
     pub fn load(&self) -> Environments {
+        self.load_with(self.types())
+    }
+
+    /// The environments of the team in `folder`, and what is wrong with the files that they
+    /// name there. It reads nothing of the person's.
+    pub(crate) fn check_team(folder: &Path) -> (Environments, Vec<(PathBuf, String)>) {
+        let team = Self::team(folder, folder);
+        let loaded = team.load_with(Types::of_the_team(folder));
+        let mut wrong = Vec::new();
+        for entry in &loaded.environments {
+            let tls = entry.content.as_ref().ok().and_then(|e| e.tls.as_ref());
+            for (file, problem) in check_authorities(folder, &team.all(), tls) {
+                wrong.push((
+                    entry.file.clone(),
+                    format!("`tls.authorities`: {file}: {problem}"),
+                ));
+            }
+        }
+        (loaded, wrong)
+    }
+
+    fn load_with(&self, types: Result<Types, FileProblem>) -> Environments {
         let mut loaded = Environments::default();
-        let types = match self.types() {
+        let types = match types {
             Ok(types) => {
                 loaded.types = types.all();
                 types

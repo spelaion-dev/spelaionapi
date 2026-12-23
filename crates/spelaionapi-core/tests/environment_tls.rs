@@ -1,0 +1,393 @@
+//! An environment's own authorities, its client certificate, and a server that it does not
+//! verify: from its file to a real server. And what tries to get around it: a team's folder that
+//! turns the verification off or names a file of the person's, and a certificate shown to
+//! another server than the environment's.
+
+mod servers;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use hyper::Response;
+use servers::*;
+use spelaion_files::keychain::SystemKeychain;
+use spelaion_files::secret_programs::SystemPrograms;
+use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::ProblemReason;
+use spelaionapi_core::environments::{
+    EnvironmentProblem as Wrong, EnvironmentsFolder, NotSent, OpenError, Ready, Step,
+    TlsFileProblem as Problem, Unsent,
+};
+use spelaionapi_core::send::{
+    Client, Draft, IdentityProblem, SendProblem, SendState, Sending, TlsProblem,
+};
+
+const BOTH: &[&str] = &["h2", "http/1.1"];
+
+struct Made {
+    dir: tempfile::TempDir,
+}
+
+impl Made {
+    fn new() -> Self {
+        let dir = tempfile::tempdir().unwrap();
+        for folder in ["personal/environments", "repo/.spelaion/environments"] {
+            std::fs::create_dir_all(dir.path().join(folder)).unwrap();
+        }
+        Self { dir }
+    }
+
+    fn at(&self, file: &str) -> PathBuf {
+        self.dir.path().join(file)
+    }
+
+    fn write(&self, file: &str, text: &str) {
+        let file = self.at(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    fn person(&self, id: &str, says: &str) -> EnvironmentsFolder {
+        let text = format!("schema_version = 1\n{says}");
+        self.write(&format!("personal/environments/{id}.toml"), &text);
+        EnvironmentsFolder::personal(&self.at("personal"))
+    }
+
+    fn team(&self, id: &str, says: &str) -> EnvironmentsFolder {
+        let text = format!("schema_version = 1\n{says}");
+        self.write(&format!("repo/.spelaion/environments/{id}.toml"), &text);
+        EnvironmentsFolder::team(&self.at("repo/.spelaion"), &self.at("personal"))
+    }
+}
+
+/// `CLIENT` is in the system's environment, and nothing else is.
+fn sources(client: &Path) -> SecretSources {
+    let client = client.display().to_string();
+    SecretSources {
+        keychain: Arc::new(SystemKeychain),
+        programs: Arc::new(SystemPrograms::default()),
+        environment: Arc::new(move |name| (name == "CLIENT").then(|| client.clone())),
+    }
+}
+
+fn prepare(folder: &EnvironmentsFolder, id: &str, address: &str) -> Result<Ready, NotSent> {
+    prepare_with(folder, id, address, Path::new("/nowhere"))
+}
+
+fn prepare_with(
+    folder: &EnvironmentsFolder,
+    id: &str,
+    address: &str,
+    client: &Path,
+) -> Result<Ready, NotSent> {
+    let draft = Draft {
+        method: "GET".into(),
+        address: address.into(),
+        ..Draft::default()
+    };
+    let environment = Some(folder.open(id).unwrap());
+    let unsent = Unsent {
+        draft,
+        given: None,
+        environment,
+    };
+    match unsent.prepare(&sources(client))? {
+        Step::Ready(ready) => Ok(*ready),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn wrong(folder: &EnvironmentsFolder, id: &str) -> (String, Wrong) {
+    let OpenError::DoesNotLoad(problem) = folder.open(id).unwrap_err() else {
+        panic!("it is there");
+    };
+    match *problem.reason {
+        ProblemReason::Environment(wrong) => (wrong.field, wrong.problem),
+        other => panic!("{other:?}"),
+    }
+}
+
+fn problem(result: Result<Ready, NotSent>) -> Problem {
+    match result {
+        Err(NotSent::TlsFile { problem, .. }) => problem,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn answered(sending: &mut Sending) -> u16 {
+    match end(sending).await {
+        SendState::Done(answer) => answer.head.status,
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn refused(sending: &mut Sending) -> TlsProblem {
+    match end(sending).await {
+        SendState::Failed(failure) => match failure.error.problem.clone() {
+            SendProblem::Tls { reason, .. } => reason,
+            other => panic!("{other:?}"),
+        },
+        other => panic!("{other:?}"),
+    }
+}
+
+async fn up(authority: &Authority, names: &[&str], valid: (i64, i64)) -> Server {
+    secure(authority, names, valid, BOTH, |_| async {
+        Ok(Response::new(Pieces::whole("")))
+    })
+    .await
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn an_authority_is_trusted_in_its_environment_alone() {
+    let made = Made::new();
+    let authority = Authority::new();
+    made.write("personal/environments/certs/ca.pem", &authority.pem());
+    made.write("repo/.spelaion/environments/ca.pem", &authority.pem());
+    let own = made.person("own", "[tls]\nauthorities = [\"certs/ca.pem\"]");
+    let whole = made.at("personal/environments/certs/ca.pem");
+    made.person(
+        "whole",
+        &format!("[tls]\nauthorities = ['{}']", whole.display()),
+    );
+    made.person("other", "");
+    let team = made.team("own", "[tls]\nauthorities = [\"ca.pem\"]");
+    let server = up(&authority, &["localhost"], VALID).await;
+    let address = format!("https://localhost:{}/", server.port);
+    // One client: a connection that one of them opened is not the other's.
+    let client = Client::new();
+    for (folder, id) in [(&own, "own"), (&own, "whole"), (&team, "own")] {
+        let mut sending = prepare(folder, id, &address).unwrap().send(&client);
+        assert!(!sending.is_unverified());
+        assert_eq!(answered(&mut sending).await, 200);
+        let mut other = prepare(&own, "other", &address).unwrap().send(&client);
+        assert_eq!(refused(&mut other).await, TlsProblem::Untrusted);
+    }
+    // It vouches for its servers by their name.
+    let another = up(&authority, &["example.test"], VALID).await;
+    let address = format!("https://localhost:{}/", another.port);
+    let mut sending = prepare(&own, "own", &address).unwrap().send(&client);
+    assert_eq!(refused(&mut sending).await, TlsProblem::OtherName);
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_send_that_is_not_verified_says_so_and_no_other_is_like_it() {
+    let made = Made::new();
+    let authority = Authority::new();
+    let folder = made.person("open", "[tls]\nverify = false");
+    made.person("closed", "[tls]\nverify = true");
+    let client = Client::new();
+    for (names, valid) in [
+        (&["localhost"][..], VALID),
+        (&["example.test"], VALID),
+        (&["localhost"], (-60, -30)),
+    ] {
+        let server = up(&authority, names, valid).await;
+        let address = format!("https://localhost:{}/", server.port);
+        let mut sending = prepare(&folder, "open", &address).unwrap().send(&client);
+        assert!(sending.is_unverified());
+        assert_eq!(answered(&mut sending).await, 200);
+        // Its connection is open, and is not used by one that is verified.
+        let mut sending = prepare(&folder, "closed", &address).unwrap().send(&client);
+        assert!(!sending.is_unverified());
+        refused(&mut sending).await;
+        assert_eq!(server.seen.times(""), 1);
+    }
+    // In clear there is nothing that was not verified: its address says it.
+    let clear = prepare(&folder, "open", "http://127.0.0.1:1/").unwrap();
+    assert!(!clear.send(&client).is_unverified());
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_certificate_is_shown_to_who_asks_for_it() {
+    let made = Made::new();
+    let mut authority = Authority::new();
+    authority.asks_who = true;
+    let (certificate, key) = authority.client();
+    made.write("personal/environments/ca.pem", &authority.pem());
+    made.write("personal/environments/c.pem", &certificate);
+    made.write("personal/environments/k.pem", &key);
+    made.write("personal/environments/both.pem", &(key + &certificate));
+    let server = up(&authority, &["localhost"], VALID).await;
+    let address = format!("https://localhost:{}/", server.port);
+    let trusts = "[tls]\nauthorities = [\"ca.pem\"]\n";
+    let folder = made.person("none", trusts);
+    let client = Client::new();
+    for (id, files) in [("two", ["c.pem", "k.pem"]), ("one", ["both.pem"; 2])] {
+        let [certificate, key] = files;
+        let who = format!("client_certificate = \"{certificate}\"\nclient_key = \"{key}\"");
+        made.person(id, &format!("{trusts}{who}"));
+        let mut sending = prepare(&folder, id, &address).unwrap().send(&client);
+        assert_eq!(answered(&mut sending).await, 200, "{id}");
+        // Not even by the connection that the other left open.
+        let mut without = prepare(&folder, "none", &address).unwrap().send(&client);
+        assert_eq!(refused(&mut without).await, TlsProblem::ClientCertificate);
+    }
+}
+
+#[tokio::test(flavor = "multi_thread")]
+async fn a_client_certificate_goes_to_the_hosts_of_its_environment_alone() {
+    let made = Made::new();
+    let (certificate, key) = Authority::new().client();
+    made.write("personal/environments/both.pem", &(key + &certificate));
+    let folder = made.person(
+        "e",
+        "hosts = [\"api.test\"]\n[tls]\nclient_certificate = \"both.pem\"\nclient_key = \"both.pem\"",
+    );
+    assert!(prepare(&folder, "e", "https://api.test/").is_ok());
+    for address in ["https://evil.test/", "https://api.test.evil.test/"] {
+        let error = prepare(&folder, "e", address).unwrap_err();
+        assert!(
+            matches!(error, NotSent::CertificateElsewhere { .. }),
+            "{error:?}"
+        );
+    }
+    // In clear it is shown to nobody.
+    assert!(prepare(&folder, "e", "http://evil.test/").is_ok());
+}
+
+#[test]
+fn a_teams_folder_never_turns_the_verification_off() {
+    let made = Made::new();
+    for says in [
+        "[tls]\nverify = false",
+        "tls = { verify = false }",
+        "tls.verify = false",
+        "[tls]\n\"verify\" = false",
+    ] {
+        let folder = made.team("e", says);
+        let told = wrong(&folder, "e");
+        assert_eq!(told, ("tls.verify".into(), Wrong::Unverified), "{says}");
+    }
+    assert!(made.team("e", "[tls]\nverify = true").open("e").is_ok());
+}
+
+#[test]
+fn a_teams_file_names_no_file_of_the_person() {
+    let made = Made::new();
+    made.write("home/ca.pem", &Authority::new().pem());
+    let whole = made.at("home/ca.pem").display().to_string();
+    let slashes = whole.replace('\\', "/");
+    for file in [
+        "../ca.pem",
+        "a/../../ca.pem",
+        "..\\ca.pem",
+        "/etc/ca.pem",
+        &whole,
+        &slashes,
+    ] {
+        let folder = made.team("e", &format!("[tls]\nauthorities = ['{file}']"));
+        let told = wrong(&folder, "e");
+        assert_eq!(
+            told,
+            ("tls.authorities[1]".into(), Wrong::FileOutside),
+            "{file}"
+        );
+    }
+    for file in [
+        "k.pem",
+        &whole,
+        "${user.a}/k.pem",
+        "x${user.a}",
+        "${user.a}${user.b}",
+        "$${user.a}",
+    ] {
+        let says = format!("[tls]\nclient_certificate = '${{user.a}}'\nclient_key = '{file}'");
+        let told = wrong(&made.team("e", &says), "e");
+        assert_eq!(told.1, Wrong::NotEachPersons, "{file}");
+        assert_eq!(told.0, "tls.client_key");
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_teams_authority_is_not_read_through_a_link() {
+    let made = Made::new();
+    made.write("home/ca.pem", &Authority::new().pem());
+    let link = made.at("repo/.spelaion/environments/ca.pem");
+    std::os::unix::fs::symlink(made.at("home/ca.pem"), link).unwrap();
+    let folder = made.team("e", "[tls]\nauthorities = [\"ca.pem\"]");
+    let told = problem(prepare(&folder, "e", "https://api.test/"));
+    assert_eq!(told, Problem::Outside);
+}
+
+/// A junction, which needs no permission: it is a folder that is a link.
+#[cfg(windows)]
+#[test]
+fn a_teams_authority_is_not_read_through_a_link() {
+    let made = Made::new();
+    made.write("home/ca.pem", &Authority::new().pem());
+    let link = made.at("repo/.spelaion/environments/linked");
+    let done = std::process::Command::new("cmd")
+        .args(["/C", "mklink", "/J"])
+        .args([link, made.at("home")].map(|path| path.display().to_string().replace('/', "\\")))
+        .output()
+        .unwrap();
+    assert!(done.status.success(), "{done:?}");
+    let folder = made.team("e", "[tls]\nauthorities = [\"linked/ca.pem\"]");
+    let told = problem(prepare(&folder, "e", "https://api.test/"));
+    assert_eq!(told, Problem::Outside);
+}
+
+#[test]
+fn a_team_shares_an_environment_and_each_person_their_certificate() {
+    let made = Made::new();
+    let (certificate, key) = Authority::new().client();
+    made.write("home/me.pem", &(key + &certificate));
+    let says = "[tls]\nclient_certificate = \"${env:CLIENT}\"\nclient_key = \"${env:CLIENT}\"";
+    let folder = made.team("e", says);
+    let send = |client: &Path| prepare_with(&folder, "e", "https://api.test/", client);
+    assert!(send(&made.at("home/me.pem")).is_ok());
+    // It would be one that the team chose.
+    assert_eq!(problem(send(Path::new("me.pem"))), Problem::NotWhole);
+    let says = "[tls]\nclient_certificate = \"${user.me}\"\nclient_key = \"${user.me}\"";
+    let folder = made.team("e", says);
+    let told = problem(prepare(&folder, "e", "https://api.test/"));
+    assert_eq!(told, Problem::NoValue);
+}
+
+#[test]
+fn a_file_that_cannot_be_used_says_why_and_nothing_of_itself() {
+    let made = Made::new();
+    let (certificate, key) = Authority::new().client();
+    let (_, another) = Authority::new().client();
+    let hidden = key.lines().nth(1).unwrap().to_owned();
+    let broken = key.replace(&hidden, &hidden[..hidden.len() - 8]);
+    let locked = key.replace("PRIVATE KEY", "ENCRYPTED PRIVATE KEY");
+    for (file, text) in [
+        ("c.pem", &certificate),
+        ("k.pem", &key),
+        ("another.pem", &another),
+        ("broken.pem", &broken),
+        ("locked.pem", &locked),
+    ] {
+        made.write(&format!("personal/environments/{file}"), text);
+    }
+    for (certificate, key, expected) in [
+        ("gone.pem", "k.pem", Problem::NotThere),
+        ("../environments", "k.pem", Problem::NotAFile),
+        ("k.pem", "k.pem", Problem::NoCertificate),
+        ("c.pem", "c.pem", Problem::NoKey),
+        ("c.pem", "locked.pem", Problem::KeyWithPassword),
+        (
+            "c.pem",
+            "another.pem",
+            Problem::Identity(IdentityProblem::AnotherKey),
+        ),
+    ] {
+        let says = format!("[tls]\nclient_certificate = \"{certificate}\"\nclient_key = \"{key}\"");
+        let result = prepare(&made.person("e", &says), "e", "https://api.test/");
+        assert!(!format!("{result:?}").contains(&hidden));
+        assert_eq!(problem(result), expected, "{certificate} {key}");
+    }
+    let says = "[tls]\nclient_certificate = \"c.pem\"\nclient_key = \"broken.pem\"";
+    let result = prepare(&made.person("e", says), "e", "https://api.test/");
+    assert!(result.is_err() && !format!("{result:?}").contains(&hidden[..20]));
+    let folder = made.person("e", "[tls]\nauthorities = [\"k.pem\"]");
+    let told = problem(prepare(&folder, "e", "https://api.test/"));
+    assert_eq!(told, Problem::NoCertificate);
+    // What is ready to be sent holds the key, and does not say it.
+    let says = "[tls]\nclient_certificate = \"c.pem\"\nclient_key = \"k.pem\"";
+    let ready = prepare(&made.person("e", says), "e", "https://api.test/").unwrap();
+    assert!(!format!("{ready:?}").contains("PrivateKey"), "{ready:?}");
+}

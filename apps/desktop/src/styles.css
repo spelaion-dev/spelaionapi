@@ -868,6 +868,22 @@ button {
   grid-template-columns: 2fr 1fr;
   gap: var(--space-lg);
 }
+/* Fields that few environments need, under their name. */
+.field-group > summary {
+  width: fit-content;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+.field-group > * + * {
+  margin-top: var(--space-md);
+}
+.field-actions {
+  display: flex;
+}
+.field-row-even {
+  grid-template-columns: 1fr 1fr;
+}
 .form .dialog-actions {
   margin-top: var(--space-md);
 }
@@ -1443,6 +1459,10 @@ select.rows-field {
 .environment-type > .icon {
   width: var(--text-sm);
   height: var(--text-sm);
+}
+.unverified-mark {
+  flex: none;
+  white-space: nowrap;
 }
 /* What is said of a variable's value, and not the value. */
 .variable-note {

@@ -457,6 +457,7 @@ export const RequestTab = memo(function RequestTab({
         <AnswerPanel
           send={view.send}
           state={view.state}
+          unverified={view.unverified}
           view={answerView}
           saving={saving}
           fontSize={preferences.fontSize}

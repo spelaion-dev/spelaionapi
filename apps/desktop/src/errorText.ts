@@ -16,6 +16,7 @@ import type {
   SecretProblemItem_Serialize as SecretProblemItem,
   SendErrorItem,
   SettingProblemItem,
+  TlsFileProblemItem,
 } from "./bindings";
 
 type Say = TFunction<"shell">;
@@ -95,6 +96,11 @@ function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string
     case "notValue":
     case "notReplaced":
     case "notHost":
+    case "noFile":
+    case "fileNotBeside":
+    case "notEachPersons":
+    case "halfIdentity":
+    case "unverified":
     case "reservedFile":
     case "nameNotText":
     case "link":
@@ -134,6 +140,30 @@ function secretProblemText(t: Say, problem: SecretProblemItem): string {
   }
 }
 
+/** Why a certificate or a key is not used. */
+function tlsFileProblemText(t: Say, problem: TlsFileProblemItem): string {
+  switch (problem.kind) {
+    case "unreadable":
+      return t("tlsFile.unreadable", { detail: problem.detail });
+    case "noValue":
+    case "notWhole":
+    case "notThere":
+    case "notAFile":
+    case "outside":
+    case "noCertificate":
+    case "noKey":
+    case "keyWithPassword":
+    case "anotherKey":
+    case "badKey":
+    case "badCertificate":
+      return t(`tlsFile.${problem.kind}`);
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Why a request is not sent in its environment. */
 function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
   switch (problem.kind) {
@@ -153,6 +183,10 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t(`inEnvironment.${problem.kind}`, { name: problem.name });
     case "secretElsewhere":
       return t("inEnvironment.secretElsewhere", { names: problem.names.join(", "), to: problem.to });
+    case "certificateElsewhere":
+      return t("inEnvironment.certificateElsewhere", { to: problem.to });
+    case "tlsFile":
+      return t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
     case "notHost":
       return t("inEnvironment.notHost", { host: problem.host });
     case "anotherTeams":

@@ -558,6 +558,12 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             id={id}
             says={says}
             types={environments?.state.types ?? []}
+            onChooseFile={async () => {
+              const result = await commands.chooseCertificateFile();
+              if (result.status === "ok") return result.data;
+              setNotDone(errorText(t, result.error));
+              return null;
+            }}
             onSave={async (form) => {
               const { now, typed, renamed } = savedOf(form, says);
               const result = await commands.saveEnvironment(id, says, now, typed, renamed);

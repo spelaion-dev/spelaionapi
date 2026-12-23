@@ -46,8 +46,8 @@ pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
 pub use payload::Payload;
 pub use receive::{Answer, Head, HttpVersion};
-pub use rustls::pki_types::CertificateDer;
-pub use tls::TlsSettings;
+pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
 
 /// How a request is sent: what its environment and its own options decide.
 #[derive(Debug, Clone, Default)]
@@ -95,6 +95,7 @@ pub struct Sending {
     states: watch::Receiver<SendState>,
     /// The send ends when this is dropped.
     cancel: Option<oneshot::Sender<()>>,
+    unverified: bool,
 }
 
 impl Client {
@@ -106,6 +107,7 @@ impl Client {
     pub fn send(&self, outgoing: Outgoing, terms: Terms) -> Sending {
         let (lifecycle, states) = Lifecycle::new();
         let (cancel, cancelled) = oneshot::channel::<()>();
+        let unverified = terms.is_unverified(&outgoing);
         let shared = self.shared.clone();
         tokio::spawn(async move {
             let lifecycle = Arc::new(lifecycle);
@@ -116,11 +118,28 @@ impl Client {
             }
         });
         let cancel = Some(cancel);
-        Sending { states, cancel }
+        Sending {
+            states,
+            cancel,
+            unverified,
+        }
+    }
+}
+
+impl Terms {
+    /// Whether `outgoing` goes by TLS to a server that is not verified: anybody on the way could
+    /// be it. In clear there is nothing to verify, and its address says so.
+    pub(crate) fn is_unverified(&self, outgoing: &Outgoing) -> bool {
+        self.tls.unverified && outgoing.server.secure
     }
 }
 
 impl Sending {
+    /// Whether its server is not verified. Whoever shows the send shows this too.
+    pub fn is_unverified(&self) -> bool {
+        self.unverified
+    }
+
     pub fn state(&self) -> SendState {
         self.states.borrow().clone()
     }

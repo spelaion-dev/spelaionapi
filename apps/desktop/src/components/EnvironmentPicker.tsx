@@ -29,6 +29,17 @@ export function TypeBadge({ environment: { type, label } }: { environment: Envir
   );
 }
 
+/** That anybody can be the server, wherever a send or its environment is shown. */
+export function UnverifiedMark() {
+  const { t } = useTranslation("shell");
+  return (
+    <span className="environment-type unverified-mark" data-tone="red" title={t("unverified.why")}>
+      <Icon name="error" />
+      {t("unverified.mark")}
+    </span>
+  );
+}
+
 /** Beside Send, always in sight: where the request goes, and the menu to go elsewhere. */
 export function EnvironmentPicker({ environments, button, actions }: { environments: Environments | null; button: RefObject<HTMLButtonElement | null>; actions: EnvironmentActions }) {
   const { t } = useTranslation("shell");
@@ -38,7 +49,12 @@ export function EnvironmentPicker({ environments, button, actions }: { environme
   const one = chosen.kind === "one" ? chosen.environment : null;
   const name = chosen.kind === "none" ? t("environment.none") : chosen.kind === "gone" ? t("environment.gone", { name: chosen.id }) : chosen.environment.name;
 
-  const describe = ({ type, label, problem }: EnvironmentItem): string | undefined => {
+  const describe = (environment: EnvironmentItem): string | undefined => {
+    const kind = describeType(environment);
+    if (!environment.unverified) return kind;
+    return kind === undefined ? t("unverified.mark") : t("unverified.with", { type: kind });
+  };
+  const describeType = ({ type, label, problem }: EnvironmentItem): string | undefined => {
     if (problem !== null) return fileProblemText(t, problem);
     if (type === null) return label ?? undefined;
     const kind = typeName(t, type);
@@ -83,6 +99,7 @@ export function EnvironmentPicker({ environments, button, actions }: { environme
         {(chosen.kind === "gone" || (one !== null && one.problem !== null)) && <Icon name="error" />}
         <span className="environment-name">{name}</span>
         {one !== null && <TypeBadge environment={one} />}
+        {one !== null && one.unverified && <UnverifiedMark />}
         <Icon name="chevronOpen" />
       </button>
       {at !== null && <Menu x={at.x} y={at.y} label={t("environment.choose")} items={items} onClose={() => setAt(null)} />}

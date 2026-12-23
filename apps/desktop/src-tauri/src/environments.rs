@@ -18,17 +18,18 @@ use spelaion_files::types::Tone;
 use spelaionapi_core::collections::SaveError;
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
-    EnvironmentsFolder, NotSent, OpenEnvironment, OpenError, Renamed, SecretAt, Shown, Unsent,
-    Value, ValueError, active_environment, set_active_environment,
+    EnvironmentsFolder, NotSent, OpenEnvironment, OpenError, Renamed, SecretAt, Shown, Tls,
+    TlsFileProblem, Unsent, Value, ValueError, active_environment, set_active_environment,
 };
 use spelaionapi_core::personal_folder;
+use spelaionapi_core::send::IdentityProblem;
 use spelaionapi_desktop_macros::command;
-use tauri::State;
+use tauri::{State, WebviewWindow};
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
 use crate::problems::FileProblemItem;
-use crate::requests::Requests;
+use crate::requests::{Requests, chosen_file};
 use crate::sends::DraftItem;
 
 fn personal() -> CmdResult<PathBuf> {
@@ -101,6 +102,8 @@ pub struct EnvironmentItem {
     pub kind: Option<EnvironmentTypeItem>,
     /// Its file does not load: nothing is sent in it.
     pub problem: Option<FileProblemItem>,
+    /// Anybody can be the servers that it sends to: it is always marked.
+    pub unverified: bool,
 }
 
 impl From<&EnvironmentEntry> for EnvironmentItem {
@@ -111,6 +114,7 @@ impl From<&EnvironmentEntry> for EnvironmentItem {
             name: entry.name().to_owned(),
             label: says.ok().and_then(|says| says.env.clone()),
             kind: entry.kind.as_ref().map(EnvironmentTypeItem::from),
+            unverified: says.is_ok_and(Environment::is_unverified),
             problem: says.err().map(FileProblemItem::from),
         }
     }
@@ -124,6 +128,7 @@ impl From<&OpenEnvironment> for EnvironmentItem {
             label: environment.says.env.clone(),
             kind: environment.kind.as_ref().map(EnvironmentTypeItem::from),
             problem: None,
+            unverified: environment.says.is_unverified(),
         }
     }
 }
@@ -182,6 +187,39 @@ pub enum ValueItem {
     Secret(String),
 }
 
+/// The certificates that an environment names, by their files.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TlsItem {
+    pub authorities: Vec<String>,
+    pub client_certificate: Option<String>,
+    pub client_key: Option<String>,
+    /// `false`: its servers are not verified. `null`: its file does not say, and they are.
+    pub verify: Option<bool>,
+}
+
+impl From<Tls> for TlsItem {
+    fn from(tls: Tls) -> Self {
+        Self {
+            authorities: tls.authorities,
+            client_certificate: tls.client_certificate,
+            client_key: tls.client_key,
+            verify: tls.verify,
+        }
+    }
+}
+
+impl From<TlsItem> for Tls {
+    fn from(tls: TlsItem) -> Self {
+        Self {
+            authorities: tls.authorities,
+            client_certificate: tls.client_certificate,
+            client_key: tls.client_key,
+            verify: tls.verify,
+        }
+    }
+}
+
 /// What an environment's file says. A text of it may be a secret that the person wrote there: it
 /// has no `Debug`.
 #[derive(Clone, Serialize, Deserialize, Type)]
@@ -193,6 +231,7 @@ pub struct EnvironmentSaysItem {
     pub tunnel: Option<String>,
     /// Where its secrets may go; `null` for anywhere.
     pub hosts: Option<Vec<String>>,
+    pub tls: Option<TlsItem>,
     pub variables: BTreeMap<String, ValueItem>,
 }
 
@@ -209,6 +248,7 @@ impl From<Environment> for EnvironmentSaysItem {
             label: says.env,
             tunnel: says.tunnel,
             hosts: says.hosts,
+            tls: says.tls.map(Into::into),
             variables: variables.map(|(name, one)| (name, value(one))).collect(),
         }
     }
@@ -228,6 +268,7 @@ impl From<EnvironmentSaysItem> for Environment {
             env: says.label,
             tunnel: says.tunnel,
             hosts: says.hosts,
+            tls: says.tls.map(Into::into),
             variables: variables.map(|(name, one)| (name, value(one))).collect(),
         }
     }
@@ -302,6 +343,14 @@ pub async fn save_environment(
             .map_err(CommandError::from)
     })
     .await
+}
+
+/// Asks the person for the file of a certificate or of a key, in the system's own dialog, and says
+/// where it is. `null` when they closed the dialog. Nothing of it is read.
+#[command]
+pub async fn choose_certificate_file(window: WebviewWindow) -> CmdResult<Option<String>> {
+    let chosen = chosen_file(window).await?;
+    Ok(chosen.map(|path| path.display().to_string()))
 }
 
 /// Deletes an environment, and the secrets that are only its own.
@@ -492,6 +541,43 @@ impl From<SecretError> for SecretProblemItem {
     }
 }
 
+/// Why a certificate or a key is not used.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TlsFileProblemItem {
+    NoValue,
+    NotWhole,
+    NotThere,
+    NotAFile,
+    Outside,
+    Unreadable { detail: String },
+    NoCertificate,
+    NoKey,
+    KeyWithPassword,
+    AnotherKey,
+    BadKey,
+    BadCertificate,
+}
+
+impl From<TlsFileProblem> for TlsFileProblemItem {
+    fn from(problem: TlsFileProblem) -> Self {
+        match problem {
+            TlsFileProblem::NoValue => Self::NoValue,
+            TlsFileProblem::NotWhole => Self::NotWhole,
+            TlsFileProblem::NotThere => Self::NotThere,
+            TlsFileProblem::NotAFile => Self::NotAFile,
+            TlsFileProblem::Outside => Self::Outside,
+            TlsFileProblem::Unreadable { detail } => Self::Unreadable { detail },
+            TlsFileProblem::NoCertificate => Self::NoCertificate,
+            TlsFileProblem::NoKey => Self::NoKey,
+            TlsFileProblem::KeyWithPassword => Self::KeyWithPassword,
+            TlsFileProblem::Identity(IdentityProblem::AnotherKey) => Self::AnotherKey,
+            TlsFileProblem::Identity(IdentityProblem::BadKey) => Self::BadKey,
+            TlsFileProblem::Identity(IdentityProblem::BadCertificate) => Self::BadCertificate,
+        }
+    }
+}
+
 /// Why a request is not sent in its environment, when it is not for how it is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -530,6 +616,13 @@ pub enum NotInEnvironmentItem {
     SecretElsewhere {
         names: Vec<String>,
         to: String,
+    },
+    CertificateElsewhere {
+        to: String,
+    },
+    TlsFile {
+        file: String,
+        problem: TlsFileProblemItem,
     },
     NotHost {
         host: String,
@@ -582,6 +675,13 @@ impl From<NotSent> for CommandError {
             NotSent::SecretElsewhere { names, to } => {
                 NotInEnvironmentItem::SecretElsewhere { names, to }
             }
+            NotSent::CertificateElsewhere { to } => {
+                NotInEnvironmentItem::CertificateElsewhere { to }
+            }
+            NotSent::TlsFile { file, problem } => NotInEnvironmentItem::TlsFile {
+                file,
+                problem: problem.into(),
+            },
             NotSent::NotHost { host } => NotInEnvironmentItem::NotHost { host },
             NotSent::EnvironmentChanged => NotInEnvironmentItem::Changed,
         };

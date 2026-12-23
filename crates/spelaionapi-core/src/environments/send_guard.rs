@@ -43,6 +43,11 @@ impl Question {
         &self.environment
     }
 
+    /// Whether its server is not verified: whoever answers has to see it.
+    pub fn is_unverified(&self) -> bool {
+        self.ready.is_unverified()
+    }
+
     pub fn method(&self) -> &str {
         self.ready.outgoing().method()
     }
@@ -159,7 +164,8 @@ pub(super) fn check_places(draft: &Draft, uses: &Uses, values: &Values) -> Resul
     }
 }
 
-/// Whether the secrets of `values` may go where `outgoing` does.
+/// Whether the secrets of `values`, and the client certificate of the environment, may go where
+/// `outgoing` does.
 pub(super) fn check_hosts(
     environment: &OpenEnvironment,
     values: &Values,
@@ -167,7 +173,9 @@ pub(super) fn check_hosts(
     variables: &dyn Fn(&str) -> Result<String, VariableError>,
 ) -> Result<(), NotSent> {
     let secrets = values.secrets();
-    if secrets.is_empty() {
+    let tls = environment.says.tls.as_ref();
+    let shows_who = outgoing.is_secure() && tls.is_some_and(|tls| tls.client_certificate.is_some());
+    if secrets.is_empty() && !shows_who {
         return Ok(());
     }
     let (host, port) = outgoing.sent_to();
@@ -185,6 +193,8 @@ pub(super) fn check_hosts(
     let is_said_allowed = said.is_some_and(|(host, port)| allowed(&host, port));
     if allowed(&host, port) && is_said_allowed {
         Ok(())
+    } else if secrets.is_empty() {
+        Err(NotSent::CertificateElsewhere { to: outgoing.to() })
     } else {
         Err(NotSent::SecretElsewhere {
             names: secrets,
