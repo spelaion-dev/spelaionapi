@@ -48,15 +48,20 @@ export const commands = {
 	 *  then the file's.
 	 */
 	saveRequest: (shown: ShownItem, edited: EditedItem_Deserialize, over: boolean) => typedError<OpenedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_request", { shown, edited, over })),
-	/**  Saves what a tab has as a new request called `name`. */
-	saveNewRequest: (place: WhereItem, name: string, edited: EditedItem_Deserialize) => typedError<OpenedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_new_request", { place, name, edited })),
+	/**
+	 *  Saves what a tab has as a new request called `name`. Its files are named from the folder
+	 *  `from` until now: they go on being the same ones. `named` has them all, for the types of body
+	 *  that it does not have now too.
+	 */
+	saveNewRequest: (place: WhereItem, name: string, edited: EditedItem_Deserialize, from: string | null, named: string[]) => typedError<SavedNewItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_new_request", { place, name, edited, from, named })),
 	/**  The headers and parameters of a tab whose credential would go to its file as text. */
 	credentialsToSave: (edited: EditedItem_Deserialize) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("credentials_to_save", { edited })),
 	/**  Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below. */
 	createFolder: (inside: string | null, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_folder", { inside, name })),
-	renameItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("rename_item", { item, name })),
-	/**  With `inside` null, a folder becomes a collection. */
-	moveItem: (item: TreeItemItem, inside: string | null) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("move_item", { item, inside })),
+	/**  `named` has the files of the open tabs. */
+	renameItem: (item: TreeItemItem, name: string, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("rename_item", { item, name, named })),
+	/**  With `inside` null, a folder becomes a collection. `named` has the files of the open tabs. */
+	moveItem: (item: TreeItemItem, inside: string | null, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("move_item", { item, inside, named })),
 	duplicateItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("duplicate_item", { item, name })),
 	/**  Deletes a request, or a folder with all that is in it. The page asks first. */
 	deleteItem: (item: TreeItemItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
@@ -490,6 +495,13 @@ export type LimitItem = "connect" | "whole";
 /**  What a body can be shown as. */
 export type LookItem = "text" | "json" | "xml" | "picture";
 
+/**  A file that the body of a tab names, saved or not. */
+export type NamedFileItem = {
+	/**  What it is named from: the tab's request, or the folder that it was opened in. */
+	from: TreeItemItem,
+	file: string,
+};
+
 /**  Why a text is no command to paste. */
 export type NotCurlItem = "anotherCommand" | "noAddress";
 
@@ -617,6 +629,13 @@ export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string
 /**  `field` is `null` when it is about the file itself. */
 { kind: "request"; field: string | null; problem: RequestProblemItem };
 
+/**  A request or a folder that has another id. */
+export type RelocatedItem = {
+	id: string,
+	/**  How each of the files of the tabs is named now, in the order that they were given. */
+	files: string[],
+};
+
 export type RequestItem = RequestItem_Serialize | RequestItem_Deserialize;
 
 export type RequestItem_Deserialize = {
@@ -714,6 +733,23 @@ export type SaveProblemItem_Serialize =
 { kind: "invalid"; problem: FileProblemItem_Serialize } | { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | 
 /**  Somebody else changed it, or deleted it. */
 { kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+
+/**  A tab that is a new request now. */
+export type SavedNewItem = SavedNewItem_Serialize | SavedNewItem_Deserialize;
+
+/**  A tab that is a new request now. */
+export type SavedNewItem_Deserialize = {
+	opened: OpenedItem_Deserialize,
+	/**  How each of its files is named now, in the order that they were given. */
+	files: string[],
+};
+
+/**  A tab that is a new request now. */
+export type SavedNewItem_Serialize = {
+	opened: OpenedItem_Serialize,
+	/**  How each of its files is named now, in the order that they were given. */
+	files: string[],
+};
 
 export type SaysItem = SaysItem_Serialize | SaysItem_Deserialize;
 

@@ -27,7 +27,7 @@ mod tab;
 mod template;
 mod tree;
 
-pub use editing::TreeItem;
+pub use editing::{TreeItem, body_file_from};
 pub(crate) use guard::{Beside, is_same_server, open_body_file};
 pub use guard::{BodyFileProblem, body_file_stays_inside};
 pub(crate) use inherit::Together;

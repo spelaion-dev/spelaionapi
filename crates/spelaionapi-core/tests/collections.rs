@@ -1380,7 +1380,10 @@ fn what_is_made_has_the_name_it_was_given_and_a_file_of_its_own() {
         ("CON", "tienda/con-2"),
         ("../../x", "tienda/x"),
     ] {
-        assert_eq!(folder.create_request("tienda", name, &get).unwrap(), id);
+        assert_eq!(
+            folder.create_request("tienda", name, &get, None).unwrap(),
+            id
+        );
     }
     let names: Vec<(String, String)> = whole(&team);
     let named = |id: &str| names.iter().find(|(one, _)| one == id).unwrap().1.clone();
@@ -1388,7 +1391,9 @@ fn what_is_made_has_the_name_it_was_given_and_a_file_of_its_own() {
     assert_eq!(named("tienda/pedidos-2026/"), "Pedidos: 2026");
     assert_eq!(named("tienda/buscar-2"), "buscar");
     // A name the file already says is not written.
-    folder.create_request("tienda", "plain", &get).unwrap();
+    folder
+        .create_request("tienda", "plain", &get, None)
+        .unwrap();
     assert!(!team.read("tienda/plain.toml").contains("name"));
     for name in ["", "  "] {
         let error = folder.create_folder(None, name);
@@ -1415,7 +1420,7 @@ fn a_new_name_is_the_files_too_unless_somebody_gave_it_another() {
         )
     );
     let get = Request::new("GET", "https://a.example");
-    folder.create_request("shop", "First", &get).unwrap();
+    folder.create_request("shop", "First", &get, None).unwrap();
     let id = folder
         .rename(&a_request("shop/first"), "Second one")
         .unwrap();

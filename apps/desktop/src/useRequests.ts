@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, type CommandError_Serialize as CommandError, type TreeItemItem, type WhereItem } from "./bindings";
-import { activated, closed, editedItem, isChanged, named, readAgain, relocated, saved, shown, shownItems, tabOf } from "./drafts";
+import { commands, type CommandError_Serialize as CommandError, type NamedFileItem, type RelocatedItem, type TreeItemItem, type WhereItem } from "./bindings";
+import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
 import { errorText } from "./errorText";
 import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, type Tree, type TreeView, viewAfter } from "./tree";
 import type { TabsState } from "./useTabs";
@@ -140,11 +140,12 @@ export function useRequests({ now, change }: TabsState) {
     const tab = now().tabs.find((one) => one.id === id);
     if (tab === undefined) return null;
     const sent = editedItem(tab);
-    const result = await commands.saveNewRequest(place, name, sent);
+    const files = [...filesOfTab(tab)];
+    const result = await commands.saveNewRequest(place, name, sent, folderOf(tab.place), files);
     if (result.status === "error") return done(result);
-    change((tabs) => saved(tabs, id, result.data, sent));
+    change((tabs) => savedAsNew(tabs, id, result.data, sent, files));
     setNotSaved(null);
-    return done({ status: "ok", data: { kind: "request", id: result.data.id } });
+    return done({ status: "ok", data: { kind: "request", id: result.data.opened.id } });
   };
 
   const createFolder = async (inside: string | null, name: string): Promise<string | null> => {
@@ -152,23 +153,25 @@ export function useRequests({ now, change }: TabsState) {
     return done(result.status === "error" ? result : { status: "ok", data: { kind: "folder", id: result.data } });
   };
 
-  const follow = (item: TreeItemItem, to: string) => {
-    change((tabs) => relocated(tabs, item, to));
-    setView((view) => viewAfter(view, item, to));
+  const follow = (item: TreeItemItem, now: RelocatedItem, files: readonly NamedFileItem[]) => {
+    change((tabs) => relocated(tabs, item, now, files));
+    setView((view) => viewAfter(view, item, now.id));
   };
 
   const rename = async (item: TreeItemItem, name: string): Promise<string | null> => {
-    const result = await commands.renameItem(item, name);
+    const files = namedFiles(now());
+    const result = await commands.renameItem(item, name, files);
     if (result.status === "error") return done(result);
-    follow(item, result.data);
-    return done({ status: "ok", data: { ...item, id: result.data } });
+    follow(item, result.data, files);
+    return done({ status: "ok", data: { ...item, id: result.data.id } });
   };
 
   const move = async (item: TreeItemItem, inside: string | null): Promise<string | null> => {
-    const result = await commands.moveItem(item, inside);
+    const files = namedFiles(now());
+    const result = await commands.moveItem(item, inside, files);
     if (result.status === "error") return done(result);
-    follow(item, result.data);
-    return done({ status: "ok", data: { ...item, id: result.data } });
+    follow(item, result.data, files);
+    return done({ status: "ok", data: { ...item, id: result.data.id } });
   };
 
   const duplicate = async (item: TreeItemItem, name: string) => {

@@ -323,6 +323,39 @@ const steps = [
     },
   ],
   [
+    "a request that is moved while it is open still sends its file",
+    async () => {
+      const { tree, dialog, palette } = texts.en;
+      writeFileSync(join(apis, "shop/upload.json"), '{"in":"shop"}');
+      writeFileSync(join(apis, "shop/upload.toml"), `schema_version = 1\nname = "Upload"\nmethod = "POST"\nurl = "${server.address}/base/echo"\n[body]\ntype = "json"\nfile = "upload.json"\n`);
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "  Upload"]);
+      await driver.evaluate(`[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === "Upload").click()`);
+      await page.waitForTabs(["Upload*"]);
+      await page.replace(".request-address", `${server.address}/base/echo?mine=1`);
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.move_item);
+      await page.press("Enter");
+      await page.waitForDialog(tree.moveTitle.replace("{{name}}", "Upload"));
+      await page.select(dialog.folder, "shop/orders");
+      await page.clickButton(tree.moveConfirm);
+      await page.waitForNoDialog();
+      await waitForFile("shop/orders/upload.toml", 'file = "../upload.json"');
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { url, body } = await echoed();
+      expect(url === "/base/echo?mine=1" && body === '{"in":"shop"}', `the server was sent ${body} at ${url}`);
+      await page.press("S", { ctrl: true });
+      const saved = await waitForFile("shop/orders/upload.toml", "mine");
+      expect(saved.includes('file = "../upload.json"'), `it was saved with another file: ${saved}`);
+      await page.clickButton("Close Upload", { label: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "shop/orders/upload.toml"));
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
+    },
+  ],
+  [
     "2,000 requests are filtered within one frame",
     async () => {
       for (let folder = 0; folder < 40; folder += 1) {

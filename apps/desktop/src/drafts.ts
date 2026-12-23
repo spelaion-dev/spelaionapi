@@ -6,16 +6,19 @@ import type {
   ChangedItem_Serialize as ChangedItem,
   DraftItem,
   EditedItem_Serialize as EditedItem,
+  NamedFileItem,
   OpenedItem_Serialize as OpenedItem,
   OpenTabItem_Serialize as OpenTabItem,
   PastedItem_Serialize as PastedItem,
+  RelocatedItem,
   RestoredItem_Serialize as RestoredItem,
   RowItem_Serialize as RowItem,
+  SavedNewItem_Serialize as SavedNewItem,
   ShownItem,
   TextKindItem,
   TreeItemItem,
 } from "./bindings";
-import { idAfter } from "./tree.ts";
+import { idAfter, keyOf } from "./tree.ts";
 
 /** What is written in a request's tab, as typed. */
 export type Written = Address & {
@@ -260,6 +263,46 @@ export function saved(tabs: Tabs, id: number, { id: request, name, version, cred
   return withPlace(tabs, (tab) => (tab.id === id ? { kind: "saved", request, name, version, credentials, was: sent } : tab.place));
 }
 
+/** Once tab `id` was saved as a new request, which names its files, `files`, from another folder. */
+export function savedAsNew(tabs: Tabs, id: number, { opened: item, files: now }: SavedNewItem, sent: EditedItem, files: readonly string[]): Tabs {
+  const names = new Map(files.map((file, at) => [file, now[at] ?? file]));
+  const nameOf = (file: string) => names.get(file) ?? file;
+  const all = { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? withFiles(tab, nameOf) : tab)) };
+  return saved(all, id, item, { ...sent, body: withItemFiles(sent.body, nameOf) });
+}
+
+/** Every file that a tab names, for the types of body that it does not have now too. */
+export function filesOfTab({ body, place }: Draft): readonly string[] {
+  const files = [body.file, ...body.parts.map(({ file }) => file), ...(place.kind === "saved" ? filesOf(place.was.body) : [])];
+  return [...new Set(files.filter((file) => file !== ""))];
+}
+
+/** A tab that calls each of its files what `nameOf` says. */
+function withFiles(tab: Draft, nameOf: (file: string) => string): Draft {
+  const { body, place } = tab;
+  const parts = body.parts.map((part) => ({ ...part, file: nameOf(part.file) }));
+  const was = place.kind === "saved" ? { ...place, was: { ...place.was, body: withItemFiles(place.was.body, nameOf) } } : place;
+  return { ...tab, body: { ...body, file: nameOf(body.file), parts }, place: was };
+}
+
+function withItemFiles(body: EditedItem["body"], nameOf: (file: string) => string): EditedItem["body"] {
+  switch (body.type) {
+    case "file":
+    case "textFile":
+      return { ...body, file: nameOf(body.file) };
+    case "multipart":
+      return { ...body, parts: body.parts.map((part) => ({ ...part, file: part.file === null ? null : nameOf(part.file) })) };
+    case "none":
+    case "text":
+    case "form":
+      return body;
+    default: {
+      const unknown: never = body;
+      return unknown;
+    }
+  }
+}
+
 function withPlace(tabs: Tabs, place: (tab: Draft) => Place): Tabs {
   return { ...tabs, tabs: tabs.tabs.map((tab) => ({ ...tab, place: place(tab) })) };
 }
@@ -271,9 +314,29 @@ export function named(tabs: Tabs, nameOf: (request: string) => string | undefine
   return withPlace(tabs, ({ place }) => (place.kind === "new" ? place : { ...place, name: nameOf(place.request) ?? place.name }));
 }
 
-/** Once `item` has another id, `to`. */
-export function relocated(tabs: Tabs, item: TreeItemItem, to: string): Tabs {
-  return withPlace(tabs, ({ place }) => {
+/** What a tab's files are named from; `null` when it is in no folder, where a name says it all. */
+function namedFrom(place: Place): TreeItemItem | null {
+  if (place.kind === "saved") return { kind: "request", id: place.request };
+  return place.folder === null ? null : { kind: "folder", id: place.folder };
+}
+
+/** The files that the tabs name: the core is asked what they are called once something moves. */
+export function namedFiles(tabs: Tabs): NamedFileItem[] {
+  return tabs.tabs.flatMap((tab) => {
+    const from = namedFrom(tab.place);
+    return from === null ? [] : filesOfTab(tab).map((file) => ({ from, file }));
+  });
+}
+
+/** Once `item` has another id, `to`, and the tabs' files `named` are called `files`. */
+export function relocated(tabs: Tabs, item: TreeItemItem, { id: to, files }: RelocatedItem, named: readonly NamedFileItem[]): Tabs {
+  const keyOfFile = (from: TreeItemItem, file: string) => `${keyOf(from)}\u0000${file}`;
+  const names = new Map(named.map(({ from, file }, at) => [keyOfFile(from, file), files[at] ?? file]));
+  const all = tabs.tabs.map((tab) => {
+    const from = namedFrom(tab.place);
+    return from === null ? tab : withFiles(tab, (file) => names.get(keyOfFile(from, file)) ?? file);
+  });
+  return withPlace({ ...tabs, tabs: all }, ({ place }) => {
     if (place.kind === "saved") return { ...place, request: idAfter(item, "request", place.request, to) };
     return { ...place, folder: place.folder === null ? null : idAfter(item, "folder", place.folder, to) };
   });

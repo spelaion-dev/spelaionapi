@@ -39,6 +39,29 @@ impl TreeItem {
             Self::Folder(id) => moved(one, id, to),
         }
     }
+
+    /// How a body names `file` once this is `to`: as `move_to` and `rename` write it in the
+    /// saved ones. It is named from `from`: a request, or the folder that one will be in.
+    pub fn body_file_after(&self, file: &str, from: &Self, to: &str) -> String {
+        let id = match from {
+            Self::Request(id) => id.clone(),
+            Self::Folder(id) => one_in(id),
+        };
+        let new_id = self.id_after(&id, to);
+        path_after(file, &id, &new_id, self, to).unwrap_or_else(|| file.to_owned())
+    }
+}
+
+/// The id of a request that is not in the folder `folder` yet. No saved one has this name.
+fn one_in(folder: &str) -> String {
+    format!("{folder}/_")
+}
+
+/// How a request in the folder `to` names the file that is `file` for one in the folder `from`.
+pub fn body_file_from(file: &str, from: &str, to: &str) -> String {
+    let (from, to) = (one_in(from), one_in(to));
+    let item = TreeItem::Request(from.clone());
+    path_after(file, &from, &to, &item, &to).unwrap_or_else(|| file.to_owned())
 }
 
 /// The folder that `id` is in; `None` for a collection.
@@ -116,20 +139,27 @@ impl CollectionsFolder {
         Ok(id)
     }
 
-    /// Saves `request` as a new one called `name`, in the folder `inside`.
+    /// Saves `request` as a new one called `name`, in the folder `inside`. The files of its body
+    /// are named from the folder `from`, when there is one, and go on being the same.
     pub fn create_request(
         &self,
         inside: &str,
         name: &str,
         request: &Request,
+        from: Option<&str>,
     ) -> Result<String, SaveError> {
         let name = given(name)?;
         let own = self.free_name(Some(inside), &as_file_name(name), None)?;
         let id = joined(Some(inside), &own);
-        let request = Request {
+        let mut request = Request {
             name: written_name(name, &own),
             ..request.clone()
         };
+        if let Some(from) = from {
+            for file in body_files(&mut request) {
+                *file = body_file_from(file, from, inside);
+            }
+        }
         self.save_request(&id, None, &request)?;
         Ok(id)
     }
@@ -545,6 +575,33 @@ mod tests {
             let new_id = item.id_after(id, to);
             let read = path_after(file, id, &new_id, &item, to);
             assert_eq!(read.as_deref(), after, "{file} of {id}, {item:?} to {to}");
+            // A tab that shows it, and one that will be a request beside it.
+            let after = after.unwrap_or(file);
+            assert_eq!(item.body_file_after(file, &request(id), to), after);
+            if let TreeItem::Folder(_) = &item {
+                let beside = folder(parent(id).unwrap());
+                assert_eq!(item.body_file_after(file, &beside, to), after);
+            }
+        }
+        let beside = request("c/x/r").body_file_after("a.json", &folder("c/x"), "c/y/r");
+        assert_eq!(beside, "a.json", "the one that moves is another");
+    }
+
+    #[test]
+    fn a_body_file_is_the_same_from_another_folder() {
+        for (file, from, to, named) in [
+            ("a.json", "c/x", "c/x", "a.json"),
+            ("a.json", "c/x", "c", "x/a.json"),
+            ("../a.json", "c/x", "c/y/z", "../../a.json"),
+            ("a.json", "c/x", "d", "../c/x/a.json"),
+            ("C:/a.json", "c/x", "c", "C:/a.json"),
+            ("{{dir}}/a.json", "c/x", "c", "{{dir}}/a.json"),
+        ] {
+            assert_eq!(
+                body_file_from(file, from, to),
+                named,
+                "{file}, {from}, {to}"
+            );
         }
     }
 }
