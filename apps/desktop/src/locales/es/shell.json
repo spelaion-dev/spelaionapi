@@ -111,7 +111,8 @@
     "credentials": "Está en el fichero de esta petición como texto, para quien lo lea: {{names}}.",
     "variables": "Variables",
     "auth": "Autenticación",
-    "authWith": "Autenticación ({{kind}})"
+    "authWith": "Autenticación ({{kind}})",
+    "options": "Opciones"
   },
   "rows": {
     "enabled": "Se envía",
@@ -262,7 +263,21 @@
     },
     "save": "Guardar el cuerpo en un archivo",
     "saved": "Guardado en {{file}}",
-    "notSaved": "No se ha podido guardar el cuerpo: {{detail}}"
+    "notSaved": "No se ha podido guardar el cuerpo: {{detail}}",
+    "redirects": "Redirecciones",
+    "hopStatus": "Estado",
+    "hopTo": "Después se pidió",
+    "hopTime": "Tiempo",
+    "hopElsewhere": "Otro servidor: fue sin credenciales, sin cabeceras tuyas y sin cuerpo.",
+    "hopsTook": "{{time}} con las redirecciones. Debajo, la última petición.",
+    "notFollowed": {
+      "notAddress": "Esta redirección no se ha seguido: no da ninguna dirección que se pueda pedir.",
+      "tooMany": "Esta redirección no se ha seguido: ya hubo demasiadas antes.",
+      "bodyElsewhere": "Esta redirección no se ha seguido: el cuerpo habría ido a otro servidor.",
+      "bodyUnfinished": "Esta redirección no se ha seguido: llegó antes de enviar todo el cuerpo.",
+      "secretElsewhere": "Esta redirección no se ha seguido: su dirección llevaría un secreto a otro servidor.",
+      "asks": "Esta redirección no se ha seguido: el entorno pregunta antes de esa petición. Envíala tú si quieres."
+    }
   },
   "send": {
     "arrival": {
@@ -376,7 +391,8 @@
       "edit_environment": "Editar el entorno elegido",
       "delete_environment": "Eliminar el entorno elegido",
       "show_history": "Mostrar el historial",
-      "clear_history": "Eliminar el historial"
+      "clear_history": "Eliminar el historial",
+      "show_cookies": "Mostrar las cookies del entorno"
     },
     "unselected": "Necesita algo seleccionado en Peticiones",
     "noEnvironment": "Necesita un entorno elegido"
@@ -757,5 +773,37 @@
     "anotherKey": "la clave no es la del certificado",
     "badKey": "su clave está dañada, o es de un tipo que no se puede usar",
     "badCertificate": "su certificado no se puede usar"
+  },
+  "options": {
+    "redirects": "Redirecciones",
+    "redirectKinds": {
+      "inherit": "Lo que diga su carpeta",
+      "follow": "Se siguen",
+      "stay": "No se siguen"
+    },
+    "redirectsHelp": "A otro servidor no va ninguna credencial, ninguna cabecera tuya ni el cuerpo: solo el método y lo que dice cómo se lee la respuesta.",
+    "nothingInherited": "Ninguna carpeta lo dice: se siguen.",
+    "inheritedFollow": "Se siguen, como dice {{file}}.",
+    "inheritedStay": "No se siguen, como dice {{file}}."
+  },
+  "cookies": {
+    "open": "Cookies…",
+    "title": "Cookies de «{{name}}»",
+    "titleOfNone": "Cookies sin entorno",
+    "helpOfNone": "Solo van con lo que se envía sin entorno, y duran hasta que se cierra SpelaionAPI.",
+    "help": "Solo van con lo que se envía en este entorno, y duran hasta que se cierra SpelaionAPI.",
+    "empty": "Ningún servidor ha puesto una cookie aquí.",
+    "caption": "Cookies",
+    "goesTo": "Va a",
+    "until": "Hasta",
+    "untilClosed": "Que se cierre SpelaionAPI",
+    "andBelow": "Y los servidores que cuelgan de él",
+    "secure": "Solo por HTTPS",
+    "httpOnly": "Oculta a los scripts de una página",
+    "show": "Mostrar",
+    "showOf": "Mostrar el valor de {{name}}",
+    "delete": "Eliminar",
+    "deleteOf": "Eliminar {{name}}",
+    "deleteAll": "Eliminar todas"
   }
 }

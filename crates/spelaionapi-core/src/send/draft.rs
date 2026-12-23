@@ -122,13 +122,14 @@ impl Draft {
     /// In no folder and in no environment. Opens the files of its body, which can take a while.
     pub fn outgoing(&self) -> Result<Outgoing, DraftProblem> {
         self.outgoing_with(None, &Values::default())
-            .map(|(outgoing, _)| outgoing)
+            .map(|made| made.outgoing)
     }
 
     /// With what its folders give, and how long it may take, in no environment. Opens the files
     /// of its body too.
     pub fn outgoing_in(&self, given: Inherited) -> Result<(Outgoing, Limits), DraftProblem> {
         self.outgoing_with(Some(given), &Values::default())
+            .map(|made| (made.outgoing, made.limits))
     }
 
     /// The variables that it uses with what its folders give.
@@ -230,7 +231,7 @@ impl Draft {
         &self,
         given: Option<Inherited>,
         values: &Values,
-    ) -> Result<(Outgoing, Limits), DraftProblem> {
+    ) -> Result<Made, DraftProblem> {
         let worth = |name: &str| values.get(name);
         let whole = self.whole(given, |value| values.has_secret_in(value))?;
         let address = whole.address();
@@ -312,8 +313,20 @@ impl Draft {
             connect: seconds(given.connect_timeout).unwrap_or(usual.connect),
             whole: seconds(given.timeout).or(usual.whole),
         };
-        Ok((outgoing, limits))
+        Ok(Made {
+            outgoing,
+            limits,
+            follows: given.follows,
+        })
     }
+}
+
+/// What a draft is sent as.
+pub(crate) struct Made {
+    pub outgoing: Outgoing,
+    pub limits: Limits,
+    /// Whether an answer that points somewhere else is followed.
+    pub follows: bool,
 }
 
 /// A tab with what its folders give.

@@ -1609,6 +1609,7 @@ fn in_a_tab(request: &Request) -> Edited {
         headers: headers.collect(),
         auth: request.auth.clone(),
         body,
+        follow_redirects: request.options.follow_redirects,
     }
 }
 

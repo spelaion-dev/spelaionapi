@@ -10,18 +10,18 @@ use specta::Type;
 use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::collections::{Auth, BodyFileProblem, PathProblem, Request, Row};
+use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Request, Row};
 use spelaionapi_core::environments::{Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, OutgoingProblem, Phase,
-    SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
+    Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
+    OutgoingProblem, Phase, SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
 };
 use spelaionapi_desktop_macros::command;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
-use crate::answers::{AnswerItem, TimingsItem, blocking};
+use crate::answers::{AnswerItem, HopItem, TimingsItem, blocking, milliseconds};
 use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
 use crate::history::keep;
@@ -64,6 +64,10 @@ impl One {
 }
 
 impl Sends {
+    pub fn client(&self) -> &Client {
+        &self.client
+    }
+
     fn open(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
     }
@@ -99,9 +103,11 @@ pub struct DraftItem {
     /// `null`: its folder's.
     pub auth: Option<AuthItem>,
     pub body: BodyItem,
+    /// `null`: what its folder says.
+    pub follow_redirects: Option<bool>,
     /// The folder it is in or will be in, whose values it takes.
     pub folder: Option<String>,
-    /// The saved request it is, whose file has the rest: its options.
+    /// The saved request it is, whose file has the rest: its other options.
     pub saved: Option<String>,
     /// The environment that it is sent in; `null` for none.
     pub environment: Option<String>,
@@ -138,7 +144,10 @@ impl DraftItem {
             headers: headers.collect(),
             body: self.body.into(),
             auth: self.auth.map(Auth::from),
-            options: saved.map(|saved| saved.options).unwrap_or_default(),
+            options: Options {
+                follow_redirects: self.follow_redirects,
+                ..saved.map(|saved| saved.options).unwrap_or_default()
+            },
         }
     }
 }
@@ -169,6 +178,16 @@ mirror!(
     }
 );
 mirror!(ArrivalItem = Arrival { No, Maybe, Yes });
+mirror!(
+    NotFollowedItem = NotFollowed {
+        NotAddress,
+        TooMany,
+        BodyElsewhere,
+        BodyUnfinished,
+        SecretElsewhere,
+        Asks
+    }
+);
 mirror!(LimitItem = Limit { Connect, Whole });
 mirror!(
     UnreachedItem = Unreached {
@@ -441,6 +460,11 @@ pub enum SendStateItem {
         error: SendErrorItem,
         /// Of the part that failed too.
         timings: TimingsItem,
+        /// What was followed before.
+        hops: Vec<HopItem>,
+        /// With the hops, in milliseconds.
+        #[specta(type = Number)]
+        took: f64,
     },
     Cancelled,
 }
@@ -464,6 +488,8 @@ impl From<&SendState> for SendStateItem {
             SendState::Failed(failure) => Self::Failed {
                 error: (&failure.error).into(),
                 timings: failure.timings.into(),
+                hops: failure.hops.iter().map(HopItem::from).collect(),
+                took: milliseconds(failure.timings.total_after(&failure.hops)),
             },
             SendState::Cancelled => Self::Cancelled,
         }

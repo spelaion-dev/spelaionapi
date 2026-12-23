@@ -659,6 +659,64 @@ const steps = [
     },
   ],
   [
+    "redirects are followed and shown, with no credential for another server, and cookies are seen and deleted",
+    async () => {
+      const { request, answer, cookies, palette, dialog, rows } = texts.en;
+      const headerOf = (sent, name) => sent.headers.find((_, at) => sent.headers[at - 1]?.toLowerCase() === name && at % 2 === 1);
+      const detail = (text) => page.waitFor(`the detail ${text}`, `document.querySelector('.tab-panel:not([hidden]) .answer-detail')?.textContent.startsWith(${JSON.stringify(text)})`);
+      const inAnswer = (text) => page.waitFor(text, `document.querySelector('.tab-panel:not([hidden]) .answer-page')?.textContent.includes(${JSON.stringify(text)})`);
+      await page.press("T", { ctrl: true });
+      await page.sendTo(`${server.address}/login`);
+      await page.waitForAnswer("200 OK");
+      const home = await echoed();
+      expect(home.url === "/home?code=1" && headerOf(home, "cookie") === "sid=minted", `the server was sent ${JSON.stringify(home)}`);
+      await detail(`${answer.redirects} (1)`);
+      await page.choose(answer.sections, "timings");
+      await inAnswer(`${server.address}/home?code=1`);
+      await page.accessible("what was followed");
+      await page.shot("44-redirects-light");
+      await page.choose(answer.sections, "body");
+
+      await page.choose(request.sections, "headers");
+      await page.replaceIn(rowField(rows.header.nameOf, 1), "X-Own");
+      await page.replaceIn(rowField(rows.header.valueOf, 1), "only-for-the-first");
+      await page.sendTo(`${server.address}/away`);
+      await page.waitFor("the other server's answer", `document.querySelector('.tab-panel:not([hidden]) .answer')?.textContent.includes('/there')`);
+      const there = await echoed();
+      expect(there.url === "/there" && !JSON.stringify(there).includes("only-for-the-first") && !JSON.stringify(there).includes("minted"), `the other server was sent ${JSON.stringify(there)}`);
+      await page.choose(answer.sections, "timings");
+      await inAnswer(answer.hopElsewhere);
+      await page.choose(answer.sections, "body");
+
+      await page.choose(request.sections, "options");
+      await chooseIn(".request-auth select", "stay");
+      await page.accessible("the options of a request");
+      await page.shot("45-options-light");
+      await page.sendByCommand();
+      await page.waitForAnswer("302 Found");
+      expect(server.asked("/there") === 1, "a redirect was followed after it was turned off");
+
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.show_cookies);
+      await page.press("Enter");
+      await page.waitForDialog(cookies.titleOfNone);
+      const listed = "document.querySelector('dialog[open] .rows')?.textContent ?? ''";
+      await page.waitFor("the cookie", `${listed}.includes('sid')`);
+      expect(!(await driver.evaluate(listed)).includes("minted"), "the value of a cookie is seen before it is asked for");
+      await page.clickButton(cookies.showOf.replace("{{name}}", "sid"), { label: true });
+      await page.waitFor("its value", `${listed}.includes('minted')`);
+      await page.accessible("the cookies of an environment");
+      await page.shot("46-cookies-light");
+      await page.clickButton(cookies.deleteOf.replace("{{name}}", "sid"), { label: true });
+      await page.waitFor("no cookies", `document.querySelector('dialog[open] .dialog-text')?.textContent === ${JSON.stringify(cookies.empty)}`);
+      await page.waitFor("the focus still in the dialog", `document.activeElement?.closest('dialog[open]') !== null`);
+      await page.clickButton(dialog.close);
+      await page.waitForNoDialog();
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "a request says who sends it, and its folder says it for those that do not",
     async () => {
       const { request, auth, dialog, history } = texts.en;
@@ -694,7 +752,7 @@ const steps = [
       await page.accessible("the history");
       await page.shot("41-history-light");
       const database = () => ["", "-wal", "-journal"].map((end) => join(personal, `api/history.db${end}`)).filter(existsSync).map((file) => readFileSync(file, "latin1")).join("");
-      expect(database().includes("/key") && !database().includes("hunter"), "a secret is in the history's file");
+      expect(database().includes("/key") && !database().includes("hunter") && !database().includes("minted"), "a secret is in the history's file");
       await page.press("Enter");
       await page.waitFor("the request again", `document.querySelector('.tab[data-active=true]').textContent.includes('New request') && document.querySelector('.tab-panel:not([hidden]) .request-address').value.endsWith('/key')`);
       await page.waitForAnswer("200 OK");

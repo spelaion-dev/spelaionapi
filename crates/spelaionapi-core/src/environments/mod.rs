@@ -37,6 +37,7 @@ pub use preparing::{NotSent, Ready, SecretsAsked, Step, TypedSecret, Unsent};
 pub use reading::{EnvironmentProblem, InvalidEnvironment};
 pub(crate) use secret_values::Values;
 pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
+pub(crate) use send_guard::covers;
 pub use send_guard::{Question, Why};
 pub use tls_files::TlsFileProblem;
 pub use types::{Asks, EnvironmentType};

@@ -1,5 +1,5 @@
 //! A request as it is edited in a tab: what the person can change there. The rest of its file (its
-//! name, its options) stays as it is.
+//! name, its other options) stays as it is.
 
 use std::collections::BTreeMap;
 
@@ -19,6 +19,8 @@ pub struct Edited {
     pub auth: Option<Auth>,
     /// One with nothing in it is none.
     pub body: Option<Body>,
+    /// Whether an answer that points somewhere else is followed. `None`: what its folder says.
+    pub follow_redirects: Option<bool>,
 }
 
 impl Edited {
@@ -32,6 +34,7 @@ impl Edited {
             headers: request.headers.clone(),
             auth: request.auth.clone(),
             body: request.body.clone(),
+            follow_redirects: request.options.follow_redirects,
         }
     }
 
@@ -45,6 +48,7 @@ impl Edited {
             mut headers,
             auth,
             mut body,
+            follow_redirects,
         } = self;
         let mut request = was.cloned().unwrap_or_else(|| Request::new("", ""));
         // A header that is turned off needs no value, and a tab does not tell none from an empty
@@ -70,6 +74,7 @@ impl Edited {
                 }
             }
         }
+        request.options.follow_redirects = follow_redirects;
         request.body = body.filter(|body| !is_blank(body) || request.body.as_ref() == Some(body));
         Request {
             method,

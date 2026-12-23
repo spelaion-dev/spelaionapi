@@ -30,7 +30,7 @@ use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
 use crate::problems::FileProblemItem;
 use crate::requests::{Requests, chosen_file};
-use crate::sends::DraftItem;
+use crate::sends::{DraftItem, Sends};
 
 fn personal() -> CmdResult<PathBuf> {
     personal_folder().ok_or(CommandError::NoPersonalFolder)
@@ -38,6 +38,11 @@ fn personal() -> CmdResult<PathBuf> {
 
 fn folder() -> CmdResult<EnvironmentsFolder> {
     Ok(EnvironmentsFolder::personal(&personal()?))
+}
+
+/// What the client knows an environment by.
+pub(crate) fn key(id: Option<&str>) -> CmdResult<Option<String>> {
+    id.map(|id| Ok(folder()?.key(id))).transpose()
 }
 
 /// The environment that a request is sent in, as its files are now.
@@ -353,16 +358,19 @@ pub async fn choose_certificate_file(window: WebviewWindow) -> CmdResult<Option<
     Ok(chosen.map(|path| path.display().to_string()))
 }
 
-/// Deletes an environment, and the secrets that are only its own.
+/// Deletes an environment, and the secrets that are only its own. Its cookies go with it.
 #[command]
-pub async fn delete_environment(id: String) -> CmdResult<()> {
+pub async fn delete_environment(id: String, sends: State<'_, Sends>) -> CmdResult<()> {
+    let key = key(Some(&id))?;
     blocking(move || {
         let keychain = SecretSources::system().keychain;
         folder()?
             .delete(&id, keychain.as_ref())
             .map_err(CommandError::from)
     })
-    .await
+    .await?;
+    sends.client().clear_cookies(key);
+    Ok(())
 }
 
 /// What a variable is worth, as it can be shown.

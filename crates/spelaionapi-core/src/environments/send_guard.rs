@@ -97,6 +97,21 @@ fn why_to_ask(asks: Asks, outgoing: &Outgoing) -> Option<Why> {
     }
 }
 
+/// Whether whoever said yes to `from`, or was not asked, needs no question for `to`, which an
+/// answer to `from` points to. A yes was for a method on a server.
+pub(crate) fn covers(asks: Asks, from: &Outgoing, to: &Outgoing) -> bool {
+    if why_to_ask(asks, to).is_none() {
+        return true;
+    }
+    if why_to_ask(asks, from).is_none() || from.to() != to.to() {
+        return false;
+    }
+    let is_plain_read = is_read(to.method()) && !says_another_method(to);
+    let is_as_it_was =
+        from.method() == to.method() && (says_another_method(from) || !says_another_method(to));
+    is_plain_read || is_as_it_was
+}
+
 /// A method that changes nothing. `get` is not `GET`: what a server does with it is not known.
 fn is_read(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS")

@@ -171,6 +171,7 @@ fn what_the_system_says_of_a_failure_has_no_secret() {
             arrival: Arrival::Maybe,
         },
         timings: timings(),
+        hops: Vec::new(),
     }));
     history.keep(&trace("http://a"), &state, true).unwrap();
     let SendState::Failed(failure) = history.past(1).unwrap().unwrap().state else {

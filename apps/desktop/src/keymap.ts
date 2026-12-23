@@ -16,6 +16,7 @@ export type CommandId =
   | "new_environment"
   | "edit_environment"
   | "delete_environment"
+  | "show_cookies"
   | "filter_requests"
   | "new_collection"
   | "new_folder"
@@ -51,6 +52,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "new_environment", keys: "" },
   { id: "edit_environment", keys: "" },
   { id: "delete_environment", keys: "" },
+  { id: "show_cookies", keys: "" },
   { id: "filter_requests", keys: "Ctrl+Shift+E" },
   { id: "new_collection", keys: "" },
   { id: "new_folder", keys: "" },
@@ -219,6 +221,7 @@ export function needsTab(id: CommandId): boolean {
     case "new_environment":
     case "edit_environment":
     case "delete_environment":
+    case "show_cookies":
     case "filter_requests":
     case "new_collection":
     case "new_folder":

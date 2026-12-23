@@ -1,7 +1,7 @@
 import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
-import type { AnswerItem, CommandError_Serialize as CommandError, HeaderItem, SendStateItem, TimingsItem } from "../bindings";
+import type { AnswerItem, CommandError_Serialize as CommandError, HeaderItem, HopItem, SendStateItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type Tone, toneOf } from "../sends";
 import { BodyView } from "./BodyView";
@@ -75,11 +75,12 @@ export function AnswerPanel({
       case "downloading":
         return going(t("answer.phases.download"), size(state.received));
       case "done": {
-        const { status, reason, timings, length } = state.answer;
-        return { status: `${status} ${reason}`.trim(), tone: toneOf(status), detail: `${time(timings.total)} · ${size(length)}`, underWay: false };
+        const { status, reason, hops, took, length } = state.answer;
+        const followed = hops.length === 0 ? [] : [t("counted", { label: t("answer.redirects"), amount: hops.length })];
+        return { status: `${status} ${reason}`.trim(), tone: toneOf(status), detail: [...followed, time(took), size(length)].join(" · "), underWay: false };
       }
       case "failed":
-        return { status: t(`answer.failedIn.${state.error.phase}`), tone: "bad", detail: time(state.timings.total), underWay: false };
+        return { status: t(`answer.failedIn.${state.error.phase}`), tone: "bad", detail: time(state.took), underWay: false };
       case "cancelled":
         return { status: t("answer.cancelled"), tone: "plain", detail: "", underWay: false };
       default: {
@@ -129,6 +130,11 @@ export function AnswerPanel({
           {note}
         </p>
       )}
+      {state.kind === "done" && state.answer.notFollowed !== null && (
+        <p className="answer-note" role="status">
+          {t(`answer.notFollowed.${state.answer.notFollowed}`)}
+        </p>
+      )}
       <Saved saving={saving} />
       {state.kind === "failed" && <Failed state={state} />}
       {state.kind === "done" && <Shown key={send} send={send} answer={state.answer} view={view} fontSize={fontSize} onView={onView} />}
@@ -161,7 +167,7 @@ function Saved({ saving }: { saving: Saving }) {
   }
 }
 
-function Failed({ state: { error, timings } }: { state: Extract<SendStateItem, { kind: "failed" }> }) {
+function Failed({ state: { error, timings, hops, took } }: { state: Extract<SendStateItem, { kind: "failed" }> }) {
   const { t } = useTranslation("shell");
   const { text, detail } = sendErrorText(t, error);
   return (
@@ -170,6 +176,7 @@ function Failed({ state: { error, timings } }: { state: Extract<SendStateItem, {
         <p>{text}</p>
         {detail !== null && <p className="answer-cause">{detail}</p>}
       </div>
+      <Hops hops={hops} took={took} />
       {timings.parts.length > 0 && <Times timings={timings} />}
     </Page>
   );
@@ -253,6 +260,45 @@ function Facts({ facts }: { facts: readonly Fact[] }) {
   );
 }
 
+/** What was followed until the last request, which the parts below are of. */
+function Hops({ hops, took }: { hops: readonly HopItem[]; took: number }) {
+  const { t, i18n } = useTranslation("shell");
+  if (hops.length === 0) return null;
+  const total = timeText(took, i18n.language);
+  return (
+    <>
+      <table className="rows">
+        <caption className="rows-caption">{t("answer.redirects")}</caption>
+        <thead>
+          <tr>
+            <th scope="col" className="rows-kind">
+              {t("answer.hopStatus")}
+            </th>
+            <th scope="col">{t("answer.hopTo")}</th>
+            <th scope="col" className="rows-kind">
+              {t("answer.hopTime")}
+            </th>
+          </tr>
+        </thead>
+        <tbody>
+          {hops.map(({ status, method, address, elsewhere, took }, at) => (
+            // They never change places.
+            <tr key={at}>
+              <td className="rows-fixed">{status}</td>
+              <td className="rows-fixed">
+                {method} {address}
+                {elsewhere && <p className="field-help">{t("answer.hopElsewhere")}</p>}
+              </td>
+              <td className="rows-fixed">{timeText(took, i18n.language)}</td>
+            </tr>
+          ))}
+        </tbody>
+      </table>
+      <p className="answer-note">{t("answer.hopsTook", { time: total })}</p>
+    </>
+  );
+}
+
 /** How long each part took, the ones that happened. */
 function Times({ timings: { parts, total } }: { timings: TimingsItem }) {
   const { t, i18n } = useTranslation("shell");
@@ -260,11 +306,12 @@ function Times({ timings: { parts, total } }: { timings: TimingsItem }) {
   return <Facts facts={[...parts.map(({ phase, milliseconds }): Fact => [t(`answer.phases.${phase}`), time(milliseconds)]), [t("answer.total"), time(total)]]} />;
 }
 
-function Timings({ answer: { timings, version, received, length } }: { answer: AnswerItem }) {
+function Timings({ answer: { timings, hops, took, version, received, length } }: { answer: AnswerItem }) {
   const { t, i18n } = useTranslation("shell");
   const reused = !timings.parts.some(({ phase }) => phase === "tcp");
   return (
     <>
+      <Hops hops={hops} took={took} />
       <Times timings={timings} />
       {reused && <p className="answer-note">{t("answer.reused")}</p>}
       <Facts

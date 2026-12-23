@@ -108,6 +108,11 @@ impl KnownSecrets {
         replaced(text, &found, HIDDEN)
     }
 
+    /// Whether `text` has a whole one.
+    pub fn is_in(&self, text: &str) -> bool {
+        !found_in(text, self.whole.iter()).is_empty()
+    }
+
     /// `text`, which the person wrote, without the whole ones, and the names of the ones that it
     /// had. The words that are only a part of one stay: without them it would ask for something
     /// else.

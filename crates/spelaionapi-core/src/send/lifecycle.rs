@@ -7,8 +7,9 @@ use std::time::{Duration, Instant};
 use serde::{Deserialize, Serialize};
 use tokio::sync::watch;
 
-use super::error::{SendError, SendProblem};
+use super::error::{Arrival, SendError, SendProblem};
 use super::receive::{Answer, Head};
+use super::redirects::Hop;
 
 /// How often a download says how much has arrived.
 const PROGRESS: Duration = Duration::from_millis(100);
@@ -40,6 +41,8 @@ pub struct Failure {
     pub error: SendError,
     /// The part that failed has its time too.
     pub timings: Timings,
+    /// The answers that were followed before: it is what the last one pointed to that failed.
+    pub hops: Vec<Hop>,
 }
 
 /// A part of opening a connection.
@@ -125,6 +128,11 @@ impl Timings {
     pub fn total(&self) -> Duration {
         self.parts().into_iter().map(|(_, time)| time).sum()
     }
+
+    /// With the requests that were followed before.
+    pub fn total_after(&self, hops: &[Hop]) -> Duration {
+        self.total() + hops.iter().map(|hop| hop.timings.total()).sum::<Duration>()
+    }
 }
 
 impl SendState {
@@ -170,9 +178,20 @@ struct Clock {
     timings: Timings,
     /// When the download last said how much had arrived.
     told: Option<Instant>,
+    /// The requests before this one, each with its own times.
+    hops: Vec<Hop>,
 }
 
 impl Clock {
+    /// Starts to count again, for another connection or another request.
+    fn restart(&mut self) {
+        let hops = std::mem::take(&mut self.hops);
+        *self = Self {
+            hops,
+            ..Self::default()
+        };
+    }
+
     /// Ends the part under way at `at`.
     fn stop(&mut self, at: Instant) {
         if let Some((phase, since)) = self.now.take() {
@@ -225,7 +244,7 @@ impl Lifecycle {
             let mut clock = self.clock();
             // A request given back unwritten starts again: what it took is not a part of it.
             if matches!(clock.now, Some((Phase::Upload | Phase::Wait, _))) {
-                *clock = Clock::default();
+                clock.restart();
             }
             clock.start(phase.into(), Instant::now());
         }
@@ -262,21 +281,40 @@ impl Lifecycle {
         });
     }
 
-    fn stopped(&self) -> Timings {
+    fn stopped(&self) -> (Timings, Vec<Hop>) {
         let mut clock = self.clock();
         clock.stop(Instant::now());
-        clock.timings
+        (clock.timings, clock.hops.clone())
     }
 
-    /// The whole answer is here: `answer` is made with the times of every part.
-    pub fn done(&self, answer: impl FnOnce(Timings) -> Answer) {
-        let timings = self.stopped();
-        self.go(SendState::Done(Arc::new(answer(timings))));
+    /// The answer points somewhere else, and another request goes there: `hop` is made with the
+    /// times of the one that it answers. From outside, the send still waits.
+    pub fn followed(&self, hop: impl FnOnce(Timings) -> Hop) {
+        let mut clock = self.clock();
+        clock.stop(Instant::now());
+        let hop = hop(clock.timings);
+        clock.hops.push(hop);
+        clock.restart();
     }
 
-    pub fn failed(&self, error: SendError) {
-        let timings = self.stopped();
-        self.go(SendState::Failed(Arc::new(Failure { error, timings })));
+    /// The whole answer is here: `answer` is made with the times of every part, and with what
+    /// was followed until it.
+    pub fn done(&self, answer: impl FnOnce(Timings, Vec<Hop>) -> Answer) {
+        let (timings, hops) = self.stopped();
+        self.go(SendState::Done(Arc::new(answer(timings, hops))));
+    }
+
+    pub fn failed(&self, mut error: SendError) {
+        let (timings, hops) = self.stopped();
+        // The first server had answered, though this one was not reached.
+        if !hops.is_empty() && error.arrival == Arrival::No {
+            error.arrival = Arrival::Yes;
+        }
+        self.go(SendState::Failed(Arc::new(Failure {
+            error,
+            timings,
+            hops,
+        })));
     }
 
     pub fn cancelled(&self) {

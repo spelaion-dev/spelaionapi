@@ -107,14 +107,7 @@ impl Outgoing {
                 sent.append(read, value);
             }
         }
-        for (name, value) in [
-            (USER_AGENT, OUR_NAME),
-            (ACCEPT, "*/*"),
-            (ACCEPT_ENCODING, DECODED),
-        ] {
-            sent.entry(name)
-                .or_insert_with(|| HeaderValue::from_static(value));
-        }
+        usual_headers(&mut sent);
         // hyper says the length of a body that has something. Some servers refuse a POST that
         // does not say it has nothing.
         if body.len() == 0 && [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
@@ -160,6 +153,11 @@ impl Outgoing {
         }
     }
 
+    /// The whole address that it is sent to, whatever its `Host` says.
+    pub(crate) fn address(&self) -> String {
+        format!("{}{}", self.to(), self.target)
+    }
+
     /// Without `Host`. A value that is not text has what is in its place.
     pub(crate) fn sent_headers(&self) -> impl Iterator<Item = (String, String)> {
         self.headers.iter().map(|(name, value)| {
@@ -194,7 +192,22 @@ impl Outgoing {
     }
 }
 
-fn read_address(address: &str) -> Result<(Server, Authority, PathAndQuery), OutgoingProblem> {
+/// Adds the ones that every request has, when they are not there.
+pub(super) fn usual_headers(headers: &mut HeaderMap) {
+    for (name, value) in [
+        (USER_AGENT, OUR_NAME),
+        (ACCEPT, "*/*"),
+        (ACCEPT_ENCODING, DECODED),
+    ] {
+        headers
+            .entry(name)
+            .or_insert_with(|| HeaderValue::from_static(value));
+    }
+}
+
+pub(super) fn read_address(
+    address: &str,
+) -> Result<(Server, Authority, PathAndQuery), OutgoingProblem> {
     let not_address = || OutgoingProblem::NotAddress;
     let address = address.trim();
     // `localhost:3000` would be read as the scheme `localhost`, and `http:/a` corrected.

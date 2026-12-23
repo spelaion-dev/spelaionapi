@@ -6,6 +6,7 @@ import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
+import { CookiesDialog } from "./components/CookiesDialog";
 import { CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
 import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
@@ -57,6 +58,8 @@ type Open =
   | { readonly kind: "copyCurl"; readonly tab: Draft }
   | { readonly kind: "clearHistory" }
   | { readonly kind: "newEnvironment" }
+  /** Of the environment `id`, or of what is sent in none. */
+  | { readonly kind: "cookies"; readonly id: string | null; readonly name: string | null }
   /** `says`: what its file said when the dialog opened. */
   | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem }
   | { readonly kind: "deleteEnvironment"; readonly id: string; readonly name: string }
@@ -172,11 +175,17 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   };
   const edit = useRef(editEnvironment);
   edit.current = editEnvironment;
+  const showCookies = () => {
+    if (environments !== null && environments.chosen.kind !== "gone") setDialog({ kind: "cookies", id: chosenEnvironment?.id ?? null, name: chosenEnvironment?.name ?? null });
+  };
+  const cookies = useRef(showCookies);
+  cookies.current = showCookies;
   const environmentActions = useMemo<EnvironmentActions>(
     () => ({
       choose: (id) => void chooseEnvironment(id),
       create: () => setDialog({ kind: "newEnvironment" }),
       edit: (id) => void edit.current(id),
+      cookies: () => cookies.current(),
     }),
     [chooseEnvironment],
   );
@@ -184,6 +193,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const unavailable = (id: CommandId): string | null => {
     if (id === "edit_environment" && (chosenEnvironment === null || chosenEnvironment.problem !== null)) return t("palette.noEnvironment");
     if (id === "delete_environment" && chosenEnvironment === null) return t("palette.noEnvironment");
+    if (id === "show_cookies" && (environments === null || environments.chosen.kind === "gone")) return t("palette.noEnvironment");
     if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
     if (id === "filter_requests" && (requests.tree?.count ?? 0) === 0) return t("palette.notNow");
@@ -309,6 +319,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         return;
       case "delete_environment":
         if (chosenEnvironment !== null) setDialog({ kind: "deleteEnvironment", id: chosenEnvironment.id, name: chosenEnvironment.name });
+        return;
+      case "show_cookies":
+        environmentActions.cookies();
         return;
       case "filter_requests":
         // The panel is there before this ends: what is typed next goes to the filter.
@@ -620,6 +633,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           />
         );
       }
+      case "cookies":
+        return <CookiesDialog environment={dialog.id} name={dialog.name} onClose={() => setDialog(null)} />;
       case "deleteEnvironment": {
         const { id, name } = dialog;
         return (

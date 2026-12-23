@@ -394,6 +394,7 @@ mod tests {
             headers: Vec::new(),
             auth: None,
             body: None,
+            follow_redirects: None,
         }
     }
 
@@ -436,6 +437,7 @@ mod tests {
                 path: [("id".to_owned(), String::new())].into(),
                 headers: vec![Row::new("", "x")],
                 body,
+                follow_redirects: Some(false),
                 ..blank()
             };
             let tab = new_tab(edited, bodies.clone());

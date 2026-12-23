@@ -151,6 +151,8 @@ pub(crate) struct Together {
     pub connect_timeout: Option<u32>,
     /// In seconds.
     pub timeout: Option<u32>,
+    /// Whether an answer that points somewhere else is followed.
+    pub follows: bool,
 }
 
 /// What may be secret, given by a folder: a header, or the authentication.
@@ -188,6 +190,12 @@ impl Inherited {
     /// How the folders say who sends, and which one does; `None` when none says it.
     pub fn auth(&self) -> Option<&Resolved<Auth>> {
         self.auth.as_ref()
+    }
+
+    /// Whether the folders say that redirects are followed, and which one does; `None` when none
+    /// says it.
+    pub fn follow_redirects(&self) -> Option<&Resolved<bool>> {
+        self.follow_redirects.as_ref()
     }
 
     pub(super) fn in_folder(beside: Beside) -> Self {
@@ -277,6 +285,7 @@ impl Inherited {
             auth: self.auth.map_or(Auth::None, |auth| auth.value),
             connect_timeout: self.connect_timeout.map(|given| given.value),
             timeout: self.timeout.map(|given| given.value),
+            follows: self.follow_redirects.is_none_or(|given| given.value),
         }
     }
 

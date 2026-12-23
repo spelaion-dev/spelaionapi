@@ -2,11 +2,13 @@
 //! and its error. Nothing here sends anything again on its own.
 //!
 //! It takes a request with nothing left to replace: variables, credentials and trust are decided
-//! before. An answer that points somewhere else is an answer: it is not followed here.
+//! before. An answer that points somewhere else is followed only as `redirects` says: that is
+//! another request, which goes once too.
 
 mod auth_secret;
 mod connect;
 mod content;
+mod cookies;
 mod draft;
 mod error;
 mod idle;
@@ -15,17 +17,18 @@ mod outgoing;
 mod payload;
 mod pulse;
 mod receive;
+mod redirects;
 #[cfg(test)]
 mod tests;
 mod tls;
 mod tls_certificate;
 
 use std::sync::Arc;
-use std::time::Duration;
+use std::time::{Duration, SystemTime};
 
 use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
-use hyper::header::{HOST, HeaderValue};
+use hyper::header::{COOKIE, HOST, HeaderValue, SET_COOKIE};
 use hyper::{Request, Response, Uri};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -33,33 +36,39 @@ use tokio::time::Instant;
 
 use crate::body::Body;
 use connect::{Connection, Sender, has_too_many, open};
+use cookies::Cookies;
 use error::chain;
 use idle::{Idle, Key};
 use lifecycle::Lifecycle;
 use payload::{Sent, Upload};
-use receive::{head_of, receive};
+use receive::{drop_body, head_of, receive};
+use redirects::{Next, after, tls_elsewhere};
 use tls::TlsConfigs;
 
 pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{sent_parts, written_form};
+pub use cookies::CookieShown;
+pub(crate) use cookies::SentCookies;
 pub use draft::{Draft, DraftProblem};
-pub(crate) use draft::{Uses, as_it_reads};
+pub(crate) use draft::{Made, Uses, as_it_reads};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
 pub use payload::Payload;
 pub use receive::{Answer, Head, HttpVersion};
+pub use redirects::{Following, Hop, NotFollowed, Redirects};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
 
 /// How a request is sent: what its environment and its own options decide.
 #[derive(Debug, Clone, Default)]
 pub struct Terms {
-    /// The environment it is sent in, by its id. A connection opened in one is never used in
-    /// another.
+    /// The environment it is sent in, by its key. A connection opened in one is never used in
+    /// another, nor is a cookie.
     pub environment: Option<String>,
     pub tls: TlsSettings,
     pub limits: Limits,
+    pub redirects: Redirects,
 }
 
 /// How long a send may take.
@@ -80,7 +89,8 @@ impl Default for Limits {
     }
 }
 
-/// Sends requests, and keeps connections open between them. Clones share those connections.
+/// Sends requests, and keeps connections open between them, and the cookies that the servers
+/// set. Clones share both.
 #[derive(Clone, Default)]
 pub struct Client {
     shared: Arc<Shared>,
@@ -90,6 +100,7 @@ pub struct Client {
 struct Shared {
     idle: Arc<Idle>,
     tls: Arc<TlsConfigs>,
+    cookies: Cookies,
 }
 
 /// A send under way. Dropping it cancels it.
@@ -99,6 +110,7 @@ pub struct Sending {
     /// The send ends when this is dropped.
     cancel: Option<oneshot::Sender<()>>,
     unverified: bool,
+    cookies: SentCookies,
 }
 
 impl Client {
@@ -112,12 +124,14 @@ impl Client {
         let (cancel, cancelled) = oneshot::channel::<()>();
         let unverified = terms.is_unverified(&outgoing);
         let shared = self.shared.clone();
+        let cookies = SentCookies::default();
+        let noted = cookies.clone();
         tokio::spawn(async move {
             let lifecycle = Arc::new(lifecycle);
             tokio::select! {
                 biased;
                 _ = cancelled => lifecycle.cancelled(),
-                () = run(&shared, outgoing, terms, &lifecycle) => {}
+                () = run(&shared, outgoing, terms, &noted, &lifecycle) => {}
             }
         });
         let cancel = Some(cancel);
@@ -125,7 +139,27 @@ impl Client {
             states,
             cancel,
             unverified,
+            cookies,
         }
+    }
+
+    /// The cookies of an environment, by its key; with `None`, the ones of what is sent in none.
+    pub fn cookies(&self, environment: Option<String>) -> Vec<CookieShown> {
+        self.shared.cookies.shown(&environment, SystemTime::now())
+    }
+
+    /// What one of them is worth. `None` when it is not there any more.
+    pub fn cookie_value(&self, environment: Option<String>, id: u32) -> Option<String> {
+        self.shared.cookies.value(&environment, id)
+    }
+
+    pub fn delete_cookie(&self, environment: Option<String>, id: u32) {
+        self.shared.cookies.delete(&environment, id);
+    }
+
+    /// Deletes the ones of that environment, and no other's.
+    pub fn clear_cookies(&self, environment: Option<String>) {
+        self.shared.cookies.clear(&environment);
     }
 }
 
@@ -138,6 +172,11 @@ impl Terms {
 }
 
 impl Sending {
+    /// The cookies that go with it, for the history: it has them as they are sent.
+    pub(crate) fn cookies(&self) -> SentCookies {
+        self.cookies.clone()
+    }
+
     /// Whether its server is not verified. Whoever shows the send shows this too.
     pub fn is_unverified(&self) -> bool {
         self.unverified
@@ -201,41 +240,169 @@ impl Passed {
     }
 }
 
-async fn run(shared: &Shared, outgoing: Outgoing, terms: Terms, lifecycle: &Arc<Lifecycle>) {
+async fn run(
+    shared: &Shared,
+    outgoing: Outgoing,
+    terms: Terms,
+    cookies: &SentCookies,
+    lifecycle: &Arc<Lifecycle>,
+) {
     let whole = terms
         .limits
         .whole
         .and_then(|after| Deadline::new(Limit::Whole, after));
-    match exchange(shared, &outgoing, &terms, whole, lifecycle).await {
-        Ok((head, body, received)) => {
-            lifecycle.done(|timings| Answer::new(head, body, received, timings));
-        }
+    match exchange(shared, outgoing, terms, whole, cookies, lifecycle).await {
+        Ok(Ended {
+            head,
+            body,
+            received,
+            not_followed,
+        }) => lifecycle.done(|timings, hops| {
+            Answer::new(head, body, received, timings).after(hops, not_followed)
+        }),
         Err(error) => lifecycle.failed(error),
     }
 }
 
+/// The last answer of a send.
+struct Ended {
+    head: Arc<Head>,
+    body: Body,
+    received: u64,
+    not_followed: Option<NotFollowed>,
+}
+
+/// Sends `outgoing`, and then what each answer points to, if it is followed.
 async fn exchange(
+    shared: &Shared,
+    mut outgoing: Outgoing,
+    mut terms: Terms,
+    whole: Option<Deadline>,
+    cookies: &SentCookies,
+    lifecycle: &Arc<Lifecycle>,
+) -> Result<Ended, SendError> {
+    let mut followed = 0;
+    loop {
+        let Answered {
+            key,
+            response,
+            sent,
+            connection,
+        } = answer_to(shared, &outgoing, &terms, whole, cookies, lifecycle).await?;
+        let headers = response.headers();
+        shared.cookies.take(
+            &terms.environment,
+            &outgoing,
+            headers
+                .get_all(SET_COOKIE)
+                .iter()
+                .map(HeaderValue::as_bytes),
+            SystemTime::now(),
+        );
+        let status = response.status().as_u16();
+        let has_gone = sent.at().is_some();
+        let not_followed = match after(
+            &terms.redirects,
+            &outgoing,
+            status,
+            headers,
+            has_gone,
+            followed,
+        ) {
+            Next::End(why) => why,
+            Next::Ask(asked) => {
+                lifecycle.followed(|timings| Hop {
+                    status: asked.status,
+                    timings,
+                    method: asked.outgoing.method().to_owned(),
+                    address: asked.outgoing.address(),
+                    elsewhere: asked.elsewhere,
+                });
+                if drop_body(response.into_body()).await && has_gone {
+                    shared.idle.keep(key, connection).await;
+                }
+                if asked.elsewhere {
+                    terms.tls = tls_elsewhere(&terms.tls);
+                }
+                outgoing = asked.outgoing;
+                followed += 1;
+                continue;
+            }
+        };
+        let head = Arc::new(head_of(&response));
+        lifecycle.answered(head.clone());
+        let received = receive(response.into_body(), &head, lifecycle, whole).await;
+        // The server had started to answer, and the rest of the body could not be read.
+        let (body, received) = received.map_err(|error| match sent.problem() {
+            Some(problem) => SendError { problem, ..error },
+            None => error,
+        })?;
+        shared.idle.keep(key, connection).await;
+        return Ok(Ended {
+            head,
+            body,
+            received,
+            not_followed,
+        });
+    }
+}
+
+/// The start of an answer, and the connection that it comes by.
+struct Answered {
+    key: Key,
+    response: Response<Incoming>,
+    sent: Sent,
+    connection: Connection,
+}
+
+/// Sends one request, once, and waits for the start of its answer.
+async fn answer_to(
     shared: &Shared,
     outgoing: &Outgoing,
     terms: &Terms,
     whole: Option<Deadline>,
+    cookies: &SentCookies,
     lifecycle: &Arc<Lifecycle>,
-) -> Result<(Arc<Head>, Body, u64), SendError> {
+) -> Result<Answered, SendError> {
     let key = Key {
         environment: terms.environment.clone(),
         server: outgoing.server.clone(),
         tls: terms.tls.clone(),
     };
+    // Whoever writes a `Cookie` says all that goes in it.
+    let own = outgoing.headers.contains_key(COOKIE);
+    let now = SystemTime::now();
+    let cookie = (!own)
+        .then(|| shared.cookies.header_for(&key.environment, outgoing, now))
+        .flatten();
+    if let Some(cookie) = &cookie {
+        cookies.note(cookie);
+    }
     let mut kept = shared.idle.take(&key);
-    let (response, sent, connection) = loop {
+    loop {
         let used_again = kept.is_some();
         let mut connection = match kept.take() {
             Some(connection) => connection,
             None => connect(shared, &key, terms.limits.connect, whole, lifecycle).await?,
         };
         lifecycle.sending();
-        match ask(&mut connection, outgoing, whole, lifecycle).await {
-            Ok((response, sent)) => break (response, sent, connection),
+        match ask(
+            &mut connection,
+            outgoing,
+            cookie.as_deref(),
+            whole,
+            lifecycle,
+        )
+        .await
+        {
+            Ok((response, sent)) => {
+                return Ok(Answered {
+                    key,
+                    response,
+                    sent,
+                    connection,
+                });
+            }
             // The only way round this loop, and only once: a connection that was open had
             // closed, and hyper gave the request back with not a byte of it written. What goes
             // by the new one is the first send.
@@ -243,17 +410,7 @@ async fn exchange(
             Err(NotAnswered::GivenBack(error)) => return Err(error.unsent()),
             Err(NotAnswered::Failed(error)) => return Err(error),
         }
-    };
-    let head = Arc::new(head_of(&response));
-    lifecycle.answered(head.clone());
-    let received = receive(response.into_body(), &head, lifecycle, whole).await;
-    // The server had started to answer, and the rest of the body could not be read.
-    let (body, received) = received.map_err(|error| match sent.problem() {
-        Some(problem) => SendError { problem, ..error },
-        None => error,
-    })?;
-    shared.idle.keep(key, connection).await;
-    Ok((head, body, received))
+    }
 }
 
 /// A task that ends when nobody waits for it.
@@ -303,6 +460,7 @@ enum NotAnswered {
 async fn ask(
     connection: &mut Connection,
     outgoing: &Outgoing,
+    cookie: Option<&str>,
     whole: Option<Deadline>,
     lifecycle: &Lifecycle,
 ) -> Result<(Response<Incoming>, Sent), NotAnswered> {
@@ -311,7 +469,7 @@ async fn ask(
         let error = SendError::new(Phase::Upload, SendProblem::Internal);
         NotAnswered::Failed(error.unsent())
     };
-    let request = write(outgoing, &connection.sender, upload).map_err(internal)?;
+    let request = write(outgoing, cookie, &connection.sender, upload).map_err(internal)?;
     let answered = match &mut connection.sender {
         Sender::Http1(sender) => Deadline::hold(whole, sender.try_send_request(request)).await,
         Sender::Http2(sender, pulse) => {
@@ -343,6 +501,7 @@ async fn ask(
 /// both from the whole address.
 fn write(
     outgoing: &Outgoing,
+    cookie: Option<&str>,
     sender: &Sender,
     upload: Upload,
 ) -> Result<Request<Upload>, hyper::http::Error> {
@@ -356,6 +515,12 @@ fn write(
     if let Some(headers) = request.headers_mut() {
         for (name, value) in &outgoing.headers {
             headers.append(name, value.clone());
+        }
+        if let Some(cookie) = cookie {
+            let mut cookie = HeaderValue::from_bytes(cookie.as_bytes())?;
+            // By HTTP/2 it is not kept in what both sides remember of the headers.
+            cookie.set_sensitive(true);
+            headers.insert(COOKIE, cookie);
         }
     }
     request.body(upload)

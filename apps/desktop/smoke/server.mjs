@@ -80,6 +80,15 @@ export async function serve() {
         response.setHeader("content-type", "text/html");
         response.end("<!doctype html><script>document.title = 'run'</script><h1 class='run'>Hello</h1>");
         return;
+      case "/login":
+        response.writeHead(302, { location: "/home?code=1", "set-cookie": "sid=minted; Path=/; HttpOnly" });
+        response.end();
+        return;
+      case "/away":
+        // The same one by another name, which is another server for who asks.
+        response.writeHead(302, { location: `http://localhost:${server.address().port}/there` });
+        response.end();
+        return;
       case "/broken":
         response.setHeader("content-type", "application/json");
         response.end('{"a": ');

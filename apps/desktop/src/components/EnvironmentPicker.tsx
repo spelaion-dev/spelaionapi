@@ -13,6 +13,8 @@ export type EnvironmentActions = {
   readonly choose: (id: string | null) => void;
   readonly create: () => void;
   readonly edit: (id: string) => void;
+  /** Shows the cookies of the one that is chosen. */
+  readonly cookies: () => void;
 };
 
 const asks = (type: EnvironmentTypeItem) => type.asksBeforeEverySend || type.asksBeforeChanges;
@@ -77,6 +79,7 @@ export function EnvironmentPicker({ environments, button, actions }: { environme
     ...state.problems.map((problem, at): MenuItem => ({ id: `problem-${at}`, label: t("environment.doesNotLoad"), detail: fileProblemText(t, problem), disabled: true, onSelect: () => undefined })),
     ...(one !== null && one.problem === null ? [{ id: "edit", label: t("environment.edit", { name: one.name }), separatorBefore: true, onSelect: () => actions.edit(one.id) }] : []),
     { id: "new", label: t("environment.new"), separatorBefore: one === null || one.problem !== null, onSelect: actions.create },
+    ...(chosen.kind === "gone" ? [] : [{ id: "cookies", label: t("cookies.open"), separatorBefore: true, onSelect: actions.cookies }]),
   ];
   const summary = one === null ? undefined : describe(one);
   const label = t("environment.label", { name: summary === undefined ? name : t("environment.withType", { name, type: summary }) });

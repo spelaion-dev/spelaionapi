@@ -17,7 +17,7 @@ export const commands = {
 	 *  of `new_send`. Its states go by `on_state` as they change, up to the last. It is kept until
 	 *  `forget_send`.
 	 */
-	sendRequest: (send: number, draft: DraftItem_Deserialize, onState: Channel<SendStateItem>) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("send_request", { send, draft, onState })),
+	sendRequest: (send: number, draft: DraftItem_Deserialize, onState: Channel<SendStateItem_Deserialize>) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("send_request", { send, draft, onState })),
 	/**  Goes on with a send that asked for some secrets. */
 	answerSecrets: (send: number, typed: TypedSecretItem[]) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("answer_secrets", { send, typed })),
 	/**  The person said yes to the send that asked, which is what is sent. */
@@ -60,6 +60,11 @@ export const commands = {
 	 *  says it.
 	 */
 	inheritedAuth: (folder: string) => typedError<InheritedAuthItem | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_auth", { folder })),
+	/**
+	 *  Whether the folder `folder` says that redirects are followed, and which file does; `null` when
+	 *  none says it.
+	 */
+	inheritedRedirects: (folder: string) => typedError<InheritedRedirectsItem | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_redirects", { folder })),
 	/**
 	 *  Saves what a tab has over the request it shows. When its file does not say what the tab was
 	 *  given, it is only written with `over`: the person was asked. What the tab does not show is
@@ -120,19 +125,26 @@ export const commands = {
 	 *  go to the keychain, and the one of a variable that has another name goes on with it.
 	 */
 	saveEnvironment: (id: string, was: EnvironmentSaysItem_Deserialize, now: EnvironmentSaysItem_Deserialize, typed: NewSecretItem[], renamed: RenamedVariableItem[]) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("save_environment", { id, was, now, typed, renamed })),
-	/**  Deletes an environment, and the secrets that are only its own. */
+	/**  Deletes an environment, and the secrets that are only its own. Its cookies go with it. */
 	deleteEnvironment: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_environment", { id })),
 	/**
 	 *  The variables that a tab's request uses, with what its folders give, and what each one is
 	 *  worth where it would be sent. Reads no secret.
 	 */
 	variablesUsed: (draft: DraftItem_Deserialize) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_used", { draft })),
+	/**  The cookies of an environment; with `null`, the ones of what is sent in none. */
+	listCookies: (environment: string | null) => typedError<CookieItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_cookies", { environment })),
+	/**  What one of them is worth; `null` when it is not there any more. */
+	readCookie: (environment: string | null, id: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("read_cookie", { environment, id })),
+	deleteCookie: (environment: string | null, id: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_cookie", { environment, id })),
+	/**  Deletes the ones of that environment, and no other's. */
+	clearCookies: (environment: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_cookies", { environment })),
 	/**  The last sends, or the ones before `before`. */
 	listHistory: (before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { before })),
 	/**  The request of one of them, for a tab. `null` when it is not there any more. */
 	openPast: (id: PastId) => typedError<PastItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("open_past", { id })),
 	/**  How it ended, with what was kept of its answer, until `forget_send`. Nothing is sent. */
-	recallPast: (id: PastId) => typedError<RecalledItem | null, CommandError_Serialize>(__TAURI_INVOKE("recall_past", { id })),
+	recallPast: (id: PastId) => typedError<RecalledItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("recall_past", { id })),
 	deletePast: (id: PastId) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_past", { id })),
 	/**  Deletes the whole history. */
 	clearHistory: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_history")),
@@ -177,14 +189,49 @@ export const events = {
 };
 
 /* Types */
+/**  An address can have a secret: `Debug` does not say it. */
+export type AddressItem = string;
+
 /**  A whole answer without its body, which is read by `read_body`. */
-export type AnswerItem = {
+export type AnswerItem = AnswerItem_Serialize | AnswerItem_Deserialize;
+
+/**  A whole answer without its body, which is read by `read_body`. */
+export type AnswerItem_Deserialize = {
 	status: number,
 	reason: string,
 	version: HttpVersionItem,
 	/**  One for each time a name came. */
 	headers: HeaderItem[],
 	timings: TimingsItem,
+	/**  The ones that pointed somewhere else and were followed until this one. */
+	hops: HopItem[],
+	/**  Why it was not followed, if it points somewhere else and would have been. */
+	notFollowed?: NotFollowedItem | null,
+	/**  With the hops, in milliseconds. */
+	took: number,
+	/**  The body's bytes, decoded. */
+	length: number,
+	/**  The same as they came. */
+	received: number,
+	/**  The body's rows as it came, as `read_body` counts them. */
+	rows: number,
+	look: LookItem,
+};
+
+/**  A whole answer without its body, which is read by `read_body`. */
+export type AnswerItem_Serialize = {
+	status: number,
+	reason: string,
+	version: HttpVersionItem,
+	/**  One for each time a name came. */
+	headers: HeaderItem[],
+	timings: TimingsItem,
+	/**  The ones that pointed somewhere else and were followed until this one. */
+	hops: HopItem[],
+	/**  Why it was not followed, if it points somewhere else and would have been. */
+	notFollowed: NotFollowedItem | null,
+	/**  With the hops, in milliseconds. */
+	took: number,
 	/**  The body's bytes, decoded. */
 	length: number,
 	/**  The same as they came. */
@@ -442,6 +489,39 @@ command: string } |
 
 export type ConnectPhaseItem = "dns" | "tcp" | "tls";
 
+/**  A cookie, without its value. */
+export type CookieItem = CookieItem_Serialize | CookieItem_Deserialize;
+
+/**  A cookie, without its value. */
+export type CookieItem_Deserialize = {
+	id: number,
+	name: string,
+	domain: string,
+	/**  Whether the hosts below `domain` have it too. */
+	andBelow: boolean,
+	path: string,
+	/**  Whether it goes only by HTTPS, or to this machine. */
+	secure: boolean,
+	httpOnly: boolean,
+	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	expires?: number | null,
+};
+
+/**  A cookie, without its value. */
+export type CookieItem_Serialize = {
+	id: number,
+	name: string,
+	domain: string,
+	/**  Whether the hosts below `domain` have it too. */
+	andBelow: boolean,
+	path: string,
+	/**  Whether it goes only by HTTPS, or to this machine. */
+	secure: boolean,
+	httpOnly: boolean,
+	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	expires: number | null,
+};
+
 /**  A tab as a command. It has its secrets if they were asked for: it has no `Debug`. */
 export type CopiedItem = {
 	text: string,
@@ -463,9 +543,11 @@ export type DraftItem_Deserialize = {
 	/**  `null`: its folder's. */
 	auth?: AuthItem | null,
 	body: BodyItem_Deserialize,
+	/**  `null`: what its folder says. */
+	followRedirects?: boolean | null,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder?: string | null,
-	/**  The saved request it is, whose file has the rest: its options. */
+	/**  The saved request it is, whose file has the rest: its other options. */
 	saved?: string | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment?: string | null,
@@ -482,9 +564,11 @@ export type DraftItem_Serialize = {
 	/**  `null`: its folder's. */
 	auth: AuthItem | null,
 	body: BodyItem_Serialize,
+	/**  `null`: what its folder says. */
+	followRedirects: boolean | null,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder: string | null,
-	/**  The saved request it is, whose file has the rest: its options. */
+	/**  The saved request it is, whose file has the rest: its other options. */
 	saved: string | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment: string | null,
@@ -511,6 +595,8 @@ export type EditedItem_Deserialize = {
 	/**  `null`: its folder's. */
 	auth?: AuthItem | null,
 	body: BodyItem_Deserialize,
+	/**  Whether redirects are followed. `null`: what its folder says. */
+	followRedirects?: boolean | null,
 };
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
@@ -524,6 +610,8 @@ export type EditedItem_Serialize = {
 	/**  `null`: its folder's. */
 	auth: AuthItem | null,
 	body: BodyItem_Serialize,
+	/**  Whether redirects are followed. `null`: what its folder says. */
+	followRedirects: boolean | null,
 };
 
 /**  An environment as it is named where it is chosen, and where it asks. */
@@ -760,11 +848,29 @@ export type HistoryProblemItem =
 /**  A newer version of the app wrote it. */
 { kind: "newer" } | { kind: "unreadable" } | { kind: "system"; detail: string };
 
+/**  An answer that was followed: what it said, and what was asked for then. */
+export type HopItem = {
+	status: number,
+	method: string,
+	address: AddressItem,
+	/**  Whether that is another server: the request went without its credentials. */
+	elsewhere: boolean,
+	/**  Of the request that it answered. */
+	took: number,
+};
+
 export type HttpVersionItem = "1.0" | "1.1" | "2";
 
 /**  Who says how a request that says nothing is sent. */
 export type InheritedAuthItem = {
 	auth: AuthItem,
+	/**  The folder's file. */
+	file: string,
+};
+
+/**  Whether the redirects of a request that says nothing are followed, and who says it. */
+export type InheritedRedirectsItem = {
+	follow: boolean,
 	/**  The folder's file. */
 	file: string,
 };
@@ -862,6 +968,8 @@ unverified: boolean };
 
 /**  Why a text is no command to paste. */
 export type NotCurlItem = "anotherCommand" | "noAddress";
+
+export type NotFollowedItem = "notAddress" | "tooMany" | "bodyElsewhere" | "bodyUnfinished" | "secretElsewhere" | "asks";
 
 /**  Why an answer is not laid out to be read. */
 export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "notKept"; detail: string };
@@ -967,6 +1075,8 @@ export type PastItem_Deserialize = {
 	headers: RowItem_Deserialize[],
 	auth?: AuthItem | null,
 	body: BodyItem_Deserialize,
+	/**  `null`: what its folder says. */
+	followRedirects?: boolean | null,
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */
@@ -989,6 +1099,8 @@ export type PastItem_Serialize = {
 	headers: RowItem_Serialize[],
 	auth: AuthItem | null,
 	body: BodyItem_Serialize,
+	/**  `null`: what its folder says. */
+	followRedirects: boolean | null,
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */
@@ -1062,9 +1174,20 @@ export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string
 { kind: "shared"; detail: string };
 
 /**  How one of the history ended, with the number that its answer is read by. */
-export type RecalledItem = {
+export type RecalledItem = RecalledItem_Serialize | RecalledItem_Deserialize;
+
+/**  How one of the history ended, with the number that its answer is read by. */
+export type RecalledItem_Deserialize = {
 	send: number,
-	state: SendStateItem,
+	state: SendStateItem_Deserialize,
+	/**  Its server was not verified. */
+	unverified: boolean,
+};
+
+/**  How one of the history ended, with the number that its answer is read by. */
+export type RecalledItem_Serialize = {
+	send: number,
+	state: SendStateItem_Serialize,
 	/**  Its server was not verified. */
 	unverified: boolean,
 };
@@ -1244,9 +1367,25 @@ export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: stri
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
 /**  Where a send is: the core's own state, whole each time. */
-export type SendStateItem = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem } | { kind: "failed"; error: SendErrorItem; 
+export type SendStateItem = SendStateItem_Serialize | SendStateItem_Deserialize;
+
+/**  Where a send is: the core's own state, whole each time. */
+export type SendStateItem_Deserialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Deserialize } | { kind: "failed"; error: SendErrorItem; 
 /**  Of the part that failed too. */
-timings: TimingsItem } | { kind: "cancelled" };
+timings: TimingsItem; 
+/**  What was followed before. */
+hops: HopItem[]; 
+/**  With the hops, in milliseconds. */
+took: number } | { kind: "cancelled" };
+
+/**  Where a send is: the core's own state, whole each time. */
+export type SendStateItem_Serialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Serialize } | { kind: "failed"; error: SendErrorItem; 
+/**  Of the part that failed too. */
+timings: TimingsItem; 
+/**  What was followed before. */
+hops: HopItem[]; 
+/**  With the hops, in milliseconds. */
+took: number } | { kind: "cancelled" };
 
 /**
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
