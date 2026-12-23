@@ -2,6 +2,7 @@
 //! folder has none: `spelaionapi check` refuses its `api`.
 
 use std::collections::BTreeMap;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -56,6 +57,33 @@ pub(super) struct KeptFolder {
     pub files: BTreeMap<String, Contents>,
 }
 
+impl Kept {
+    fn trust(&mut self, root: &str, items: &[Reviewed]) {
+        let at = self.folders.iter().position(|one| one.root == root);
+        let at = at.unwrap_or_else(|| {
+            self.folders.push(KeptFolder {
+                root: root.to_owned(),
+                ..KeptFolder::default()
+            });
+            self.folders.len() - 1
+        });
+        let folder = &mut self.folders[at];
+        for Reviewed { item, now, .. } in items {
+            match now {
+                Now::Says(snapshot) => {
+                    folder.items.insert(item.clone(), snapshot.clone());
+                }
+                Now::Has(contents) => {
+                    folder.files.insert(item.clone(), contents.clone());
+                }
+                Now::Gone => {
+                    folder.items.remove(item);
+                }
+            }
+        }
+    }
+}
+
 impl TrustedFolders {
     /// Of the person whose folder is `personal`.
     pub fn new(personal: &Path) -> Self {
@@ -87,9 +115,7 @@ impl TrustedFolders {
     fn save(&self, mut kept: Kept) -> Result<(), TrustError> {
         kept.schema_version = VERSION;
         let text = toml::to_string(&kept).map_err(|error| self.failed(&io::Error::other(error)))?;
-        let folder = self.file.parent().unwrap_or(&self.file);
-        std::fs::create_dir_all(folder)
-            .and_then(|()| atomic::replace(&self.file, text.as_bytes(), NewFileMode::OwnerOnly))
+        atomic::replace(&self.file, text.as_bytes(), NewFileMode::OwnerOnly)
             .map_err(|error| self.failed(&error))
     }
 
@@ -99,6 +125,26 @@ impl TrustedFolders {
         Ok(folders.into_iter().find(|one| one.root == root.as_str()))
     }
 
+    /// Does `work` on what is trusted, with nobody else doing it: of two at once, one would write
+    /// back what the other had taken out.
+    fn change(&self, work: impl FnOnce(&mut Kept)) -> Result<(), TrustError> {
+        let lock = || {
+            std::fs::create_dir_all(self.file.parent().unwrap_or(&self.file))?;
+            let lock = File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(self.file.with_extension("lock"))?;
+            lock.lock()?;
+            Ok(lock)
+        };
+        // Until this ends, or the program does.
+        let _lock = lock().map_err(|error| self.failed(&error))?;
+        let mut kept = self.load()?;
+        work(&mut kept);
+        self.save(kept)
+    }
+
     /// The person said yes to all of `review`: to what it shows, whatever the files say by now.
     /// What they had trusted and is not in it stays so.
     pub fn trust(&self, review: &Review) -> Result<(), TrustError> {
@@ -106,38 +152,13 @@ impl TrustedFolders {
             folder: review.root.clone(),
             detail: "its path is not text".to_owned(),
         })?;
-        let mut kept = self.load()?;
-        let at = kept.folders.iter().position(|one| one.root == root);
-        let at = at.unwrap_or_else(|| {
-            kept.folders.push(KeptFolder {
-                root: root.to_owned(),
-                ..KeptFolder::default()
-            });
-            kept.folders.len() - 1
-        });
-        let folder = &mut kept.folders[at];
-        for Reviewed { item, now, .. } in &review.items {
-            match now {
-                Now::Says(snapshot) => {
-                    folder.items.insert(item.clone(), snapshot.clone());
-                }
-                Now::Has(contents) => {
-                    folder.files.insert(item.clone(), contents.clone());
-                }
-                Now::Gone => {
-                    folder.items.remove(item);
-                }
-            }
-        }
-        self.save(kept)
+        self.change(|kept| kept.trust(root, &review.items))
     }
 
     /// Trusts nothing of the team's `folder` from now on.
     pub fn forget(&self, folder: &Path) -> Result<(), TrustError> {
         let root = root_of(folder)?;
-        let mut kept = self.load()?;
-        kept.folders.retain(|one| one.root != root.as_str());
-        self.save(kept)
+        self.change(|kept| kept.folders.retain(|one| one.root != root.as_str()))
     }
 }
 

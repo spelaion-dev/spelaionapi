@@ -85,8 +85,9 @@ impl OpenEnvironment {
         Some((id, self.teams_type.as_ref()))
     }
 
-    /// Where the authorities that it names are. One that it cannot name is not here.
-    pub(crate) fn authority_files(&self) -> Vec<PathBuf> {
+    /// The authorities that it names, from its folder, and where each one is. One that it cannot
+    /// name is not here.
+    pub(crate) fn authority_files(&self) -> Vec<(String, PathBuf)> {
         authority_files(self)
     }
 

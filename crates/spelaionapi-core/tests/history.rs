@@ -14,7 +14,7 @@ use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Part, Request, Row,
 };
-use spelaionapi_core::environments::{EnvironmentsFolder, SavedRequest, Step, Unsent};
+use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, SavedRequest, Step, Unsent};
 use spelaionapi_core::history::{BodyKept, History, Outcome, Past};
 use spelaionapi_core::send::{Client, Draft, SendProblem, SendState};
 
@@ -80,10 +80,10 @@ impl Person {
                     .open("e")
                     .unwrap(),
             ),
-            request: Some(SavedRequest {
+            request: RequestOf::Saved(Box::new(SavedRequest {
                 id: "c/r".into(),
                 says: Request::new("GET", "/"),
-            }),
+            })),
             trusted: None,
         };
         let sources = SecretSources {

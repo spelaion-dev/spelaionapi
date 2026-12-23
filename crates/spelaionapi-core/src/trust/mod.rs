@@ -18,9 +18,9 @@ use std::path::{Path, PathBuf};
 use spelaion_files::trust::Snapshot;
 
 pub use comparing::FileNow;
-pub(crate) use comparing::{Used, Vetted, contents_of};
+pub(crate) use comparing::{Used, Vetted, body_item, file_item};
 pub use kept::{TrustError, TrustedFolders};
-use snapshots::Contents;
+pub(crate) use snapshots::Contents;
 
 /// What of a team's folder is not as the person trusted it, for them to say yes to it.
 #[derive(Debug, Clone, PartialEq, Eq)]

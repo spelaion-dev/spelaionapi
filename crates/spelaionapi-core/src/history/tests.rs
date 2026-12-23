@@ -8,7 +8,7 @@ use spelaion_files::secret_reading::SecretSources;
 use super::redacted::MOST_BODY;
 use super::*;
 use crate::collections::{self, Content, Row};
-use crate::environments::{Step, Unsent};
+use crate::environments::{RequestOf, Step, Unsent};
 use crate::send::{Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, Timings};
 
 fn trace(address: &str) -> Trace {
@@ -26,7 +26,7 @@ fn trace_with(address: &str, body: Option<collections::Body>) -> Trace {
         },
         given: None,
         environment: None,
-        request: None,
+        request: RequestOf::New,
         trusted: None,
     };
     match unsent.prepare(&SecretSources::system()).unwrap() {

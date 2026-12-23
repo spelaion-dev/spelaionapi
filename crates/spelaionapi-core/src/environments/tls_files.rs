@@ -17,7 +17,7 @@ use crate::collections::{body_file_stays_inside, is_link};
 use crate::send::{
     CertificateDer, ClientIdentity, DraftProblem, IdentityProblem, PrivateKeyDer, TlsSettings,
 };
-use crate::trust::Vetted;
+use crate::trust::{Vetted, file_item};
 
 /// Far more than the certificates of one side take.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
@@ -106,11 +106,19 @@ fn failed(file: &str) -> impl FnOnce(TlsFileProblem) -> NotSent + use<> {
     move |problem| NotSent::TlsFile { file, problem }
 }
 
-/// Where the authorities of `environment` are, without the ones that it cannot name.
-pub(super) fn authority_files(environment: &OpenEnvironment) -> Vec<PathBuf> {
+/// How a team's authority is told from the other files of its folder.
+fn authority_item(file: &str) -> String {
+    file_item("environments", file)
+}
+
+/// The authorities of `environment` and where they are, without the ones that it cannot name.
+pub(super) fn authority_files(environment: &OpenEnvironment) -> Vec<(String, PathBuf)> {
     let files = environment.says.tls.iter().flat_map(|tls| &tls.authorities);
     let (folder, beside) = (environment.folder(), environment.beside());
-    let at = |file: &String| authority(folder, &beside, environment.of(), file).ok();
+    let at = |file: &String| {
+        let path = authority(folder, &beside, environment.of(), file).ok()?;
+        Some((authority_item(file), path))
+    };
     files.filter_map(at).collect()
 }
 
@@ -122,19 +130,18 @@ fn authorities(
 ) -> Result<Vec<CertificateDer<'static>>, NotSent> {
     let mut authorities = Vec::new();
     for file in &tls.authorities {
-        let found = authority(
+        let text = authority(
             environment.folder(),
             &environment.beside(),
             environment.of(),
             file,
         )
-        .and_then(|path| Ok((read(&path)?, path)))
+        .and_then(|path| read(&path))
         .map_err(failed(file))?;
-        let (text, path) = found;
         if environment.of() == FileOf::Team {
             let vetted = vetted.ok_or(DraftProblem::NotTrusted)?;
             vetted
-                .check_bytes(&path, &text)
+                .check_bytes(authority_item(file), &text)
                 .map_err(DraftProblem::FileNotTrusted)?;
         }
         authorities.extend(certificates_in(&text).map_err(failed(file))?);

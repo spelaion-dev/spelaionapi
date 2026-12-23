@@ -242,7 +242,7 @@ impl Trace {
         let beside = given.as_ref().and_then(|given| given.beside());
         Ok(Self {
             at: now(),
-            request_id: request.as_ref().map(|request| request.id.clone()),
+            request_id: request.saved().map(|request| request.id.clone()),
             folder: beside.map(|beside| beside.folder.clone()),
             environment: environment.as_ref().map(|own| {
                 let name = own.says.name.clone();

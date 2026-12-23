@@ -18,8 +18,8 @@ use spelaion_files::types::Tone;
 use spelaionapi_core::collections::SaveError;
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
-    EnvironmentsFolder, NotSent, OpenEnvironment, OpenError, Renamed, SavedRequest, SecretAt,
-    Shown, Tls, TlsFileProblem, Unsent, Value, ValueError, active_environment,
+    EnvironmentsFolder, NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest,
+    SecretAt, Shown, Tls, TlsFileProblem, Unsent, Value, ValueError, active_environment,
     set_active_environment,
 };
 use spelaionapi_core::personal_folder;
@@ -457,11 +457,11 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
         Ok(Unsent {
             environment: opened(draft.environment.as_deref())?,
             // What the tab was given of its file, for the core to look at.
-            request: draft
-                .saved
-                .clone()
-                .zip(saved.clone())
-                .map(|(id, says)| SavedRequest { id, says }),
+            request: match (draft.saved.clone(), saved.clone()) {
+                (None, _) => RequestOf::New,
+                (Some(id), Some(says)) => RequestOf::Saved(Box::new(SavedRequest { id, says })),
+                (Some(id), None) => return Err(SaveError::Changed { file: id.into() }.into()),
+            },
             trusted: Some(TrustedFolders::new(&personal()?)),
             draft: draft.with(saved),
             given,

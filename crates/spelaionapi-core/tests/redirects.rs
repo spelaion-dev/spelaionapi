@@ -16,7 +16,7 @@ use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Options, Row,
 };
-use spelaionapi_core::environments::{EnvironmentsFolder, Step, Unsent};
+use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, Step, Unsent};
 use spelaionapi_core::history::{History, Past};
 use spelaionapi_core::send::{
     Answer, Arrival, Client, Draft, NotFollowed, Phase, SendProblem, SendState, TlsProblem,
@@ -126,7 +126,7 @@ impl Person {
             draft,
             given,
             environment: environment.map(|id| folder.open(id).unwrap()),
-            request: None,
+            request: RequestOf::New,
             trusted: None,
         };
         let sources = SecretSources {

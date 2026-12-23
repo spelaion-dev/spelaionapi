@@ -2,7 +2,6 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
-use std::io;
 use std::path::{Path, PathBuf};
 
 use serde::Serialize;
@@ -12,18 +11,13 @@ use spelaion_files::trust::Snapshot;
 use spelaion_files::types::{CONNECTION_TYPES_FILE, TypeConfig};
 
 use super::kept::{KeptFolder, TrustError, TrustedFolders, root_of};
-use super::snapshots::{Contents, differences, snapshot};
+use super::snapshots::{Contents, FOR_PEOPLE, differences, snapshot};
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
     Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, Inherited, Request,
     open_body_file,
 };
 use crate::environments::{EnvironmentsFolder, OpenEnvironment};
-
-/// What a file has.
-pub(crate) fn contents_of(file: &mut File) -> io::Result<Contents> {
-    Contents::of_file(file)
-}
 
 /// A file of a team that is not as it was trusted, with what it has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -52,9 +46,8 @@ pub(crate) struct Vetted {
 }
 
 impl Vetted {
-    /// Whether the file that is really in `path` can be sent, having `contents`.
-    pub fn check(&self, path: &Path, contents: Contents) -> Result<(), Box<FileNow>> {
-        let item = item_of(&self.root, path);
+    /// Whether the file `item` can be sent, having `contents`.
+    pub fn check(&self, item: String, contents: Contents) -> Result<(), Box<FileNow>> {
         let before = self.files.get(&item);
         match changed_file(item, before, contents) {
             None => Ok(()),
@@ -66,16 +59,31 @@ impl Vetted {
         }
     }
 
-    pub fn check_bytes(&self, path: &Path, bytes: &[u8]) -> Result<(), Box<FileNow>> {
-        self.check(path, Contents::of(bytes))
+    pub fn check_bytes(&self, item: String, bytes: &[u8]) -> Result<(), Box<FileNow>> {
+        self.check(item, Contents::of(bytes))
     }
 }
 
-/// `path` from the folder, with `/`.
-fn item_of(root: &FolderRoot, path: &Path) -> String {
-    let inside = path.strip_prefix(root.as_path()).unwrap_or(path);
-    let parts: Vec<_> = inside.iter().map(|part| part.to_string_lossy()).collect();
+/// The file `file`, as it is written in something of `folder`, from the team's folder. It is told
+/// by the name that is used, and not by where its links end: one that is now a link to another
+/// that is trusted has something else.
+pub(crate) fn file_item(folder: &str, file: &str) -> String {
+    let mut parts: Vec<&str> = folder.split('/').collect();
+    for part in file.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop();
+            }
+            part => parts.push(part),
+        }
+    }
     parts.join("/")
+}
+
+/// The same, of a file that a body names.
+pub(crate) fn body_item(beside: &Beside, file: &str) -> String {
+    file_item(&format!("apis/{}", beside.folder), file)
 }
 
 fn request_item(id: &str) -> String {
@@ -130,13 +138,24 @@ impl Comparing {
     }
 
     fn says<T: Serialize>(&mut self, item: String, says: Option<&T>) -> Result<(), TrustError> {
+        self.says_all_but(&FOR_PEOPLE, item, says)
+    }
+
+    fn says_all_but<T: Serialize>(
+        &mut self,
+        skip: &[&str],
+        item: String,
+        says: Option<&T>,
+    ) -> Result<(), TrustError> {
         let place = format!("{}\n{item}", self.root);
         let now = match says {
             None => None,
-            Some(says) => Some(snapshot(says, &place).ok_or_else(|| TrustError::File {
-                file: self.root.as_path().join(&item),
-                detail: "what it says cannot be compared".to_owned(),
-            })?),
+            Some(says) => Some(
+                snapshot(says, skip, &place).ok_or_else(|| TrustError::File {
+                    file: self.root.as_path().join(&item),
+                    detail: "what it says cannot be compared".to_owned(),
+                })?,
+            ),
         };
         self.says_now(item, now);
         Ok(())
@@ -154,10 +173,9 @@ impl Comparing {
         }
     }
 
-    /// What the file that is really in `path` has. One that cannot be read is not sent, which is
+    /// What the file `item` has. One that cannot be read is not sent, which is
     /// told when it is opened for that.
-    fn has(&mut self, path: &Path, opened: &mut File) {
-        let item = item_of(&self.root, path);
+    fn has(&mut self, item: String, opened: &mut File) {
         if !self.seen.insert(item.clone()) {
             return;
         }
@@ -168,30 +186,30 @@ impl Comparing {
         self.items.extend(changed_file(item, before, contents));
     }
 
-    /// The same, when its size does not say already that it changed or may not have: it is read
-    /// again when it is opened to be sent.
-    fn has_another_size(&mut self, path: &Path, opened: &mut File) {
-        let item = item_of(&self.root, path);
-        let before = self.kept.as_ref().and_then(|kept| kept.files.get(&item));
-        let bytes = opened.metadata().map(|meta| meta.len()).ok();
-        if before.map(|before| before.bytes) != bytes {
-            self.has(path, opened);
+    /// The files of `body`, of a request that is in `beside`. They are read again as they are
+    /// opened to be sent: here it is known before a secret is read or asked for.
+    fn body(&mut self, body: Option<&Body>, beside: &Beside) {
+        for file in files_of(body) {
+            if let Ok((_, mut opened)) = open_body_file(file, Some(beside)) {
+                self.has(body_item(beside, file), &mut opened);
+            }
         }
     }
 
     fn environment(&mut self, environment: &OpenEnvironment) -> Result<(), TrustError> {
         self.says(environment_item(&environment.id), Some(&environment.says))?;
-        for path in environment.authority_files() {
+        for (item, path) in environment.authority_files() {
             if let Ok(mut opened) = File::open(&path) {
-                self.has(&path, &mut opened);
+                self.has(item, &mut opened);
             }
         }
         Ok(())
     }
 
-    /// A type that says nothing still counts: with it the person's own waives nothing.
+    /// A type that says nothing still counts: with it the person's own waives nothing. Its name
+    /// does too: it is what the person is shown before they send.
     fn kind(&mut self, id: &str, says: Option<&TypeConfig>) -> Result<(), TrustError> {
-        self.says(type_item(id), says)
+        self.says_all_but(&[], type_item(id), says)
     }
 
     fn review(self) -> Review {
@@ -278,10 +296,8 @@ impl TrustedFolders {
             if let Some((id, says)) = used.request {
                 comparing.says(request_item(id), Some(says))?;
             }
-            for file in files_of(used.body) {
-                if let Ok((path, mut opened)) = open_body_file(file, given.beside()) {
-                    comparing.has_another_size(&path, &mut opened);
-                }
+            if let Some(beside) = given.beside() {
+                comparing.body(used.body, beside);
             }
         }
         // Without having been trusted there is no yes to go on with, even if there is nothing to
@@ -312,11 +328,7 @@ fn of_folder(
         let Ok(says) = &request.content else { continue };
         comparing.says(request_item(&request.id), Some(says))?;
         let beside: Beside = requests.beside(&folder.id);
-        for file in files_of(says.body.as_ref()) {
-            if let Ok((path, mut opened)) = open_body_file(file, Some(&beside)) {
-                comparing.has(&path, &mut opened);
-            }
-        }
+        comparing.body(says.body.as_ref(), &beside);
     }
     for inner in &folder.folders {
         of_folder(comparing, requests, inner)?;

@@ -12,7 +12,7 @@ use url::Url;
 
 use super::reading::is_reserved;
 use super::template::has_variable;
-use crate::trust::{FileNow, Vetted, contents_of};
+use crate::trust::{Contents, FileNow, Vetted, body_item};
 
 /// Whether the path `file` of the request `id` (`<collection>/…/<request>`), as it is written,
 /// stays inside its collection. A team's request can name no other file: a pull could send
@@ -53,25 +53,26 @@ pub(crate) struct Beside {
     pub vetted: Option<Arc<Vetted>>,
 }
 
-/// Whether the file that is really in `path`, and is open, can be sent by a request that is in
-/// `beside`: a team's, only as the person trusted it.
-pub(crate) fn is_as_trusted(
-    path: &Path,
-    opened: &mut File,
+/// What is sent of the file that a request of `beside` names `file`, and is open: a team's, only
+/// as the person trusted it. That one is a copy of the bytes that were compared, which nobody can
+/// write in later; the system deletes it once it is closed.
+pub(crate) fn to_be_sent(
+    file: &str,
+    mut opened: File,
     beside: Option<&Beside>,
-) -> io::Result<Result<(), Box<FileNow>>> {
-    let Some(Beside {
-        of: FileOf::Team,
-        vetted,
-        ..
-    }) = beside
-    else {
-        return Ok(Ok(()));
+) -> io::Result<Result<File, Box<FileNow>>> {
+    let Some(beside) = beside.filter(|beside| beside.of == FileOf::Team) else {
+        return Ok(Ok(opened));
     };
-    let vetted = vetted
+    let vetted = beside
+        .vetted
         .as_ref()
         .ok_or_else(|| io::Error::other("the team's folder is not trusted"))?;
-    Ok(vetted.check(path, contents_of(opened)?))
+    let mut copy = tempfile::tempfile()?;
+    let contents = Contents::copied(&mut opened, &mut copy)?;
+    Ok(vetted
+        .check(body_item(beside, file), contents)
+        .map(|()| copy))
 }
 
 impl Beside {

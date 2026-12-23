@@ -15,7 +15,7 @@ use spelaion_files::secret_programs::SystemPrograms;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::ProblemReason;
 use spelaionapi_core::environments::{
-    EnvironmentProblem as Wrong, EnvironmentsFolder, NotSent, OpenError, Ready, Step,
+    EnvironmentProblem as Wrong, EnvironmentsFolder, NotSent, OpenError, Ready, RequestOf, Step,
     TlsFileProblem as Problem, Unsent,
 };
 use spelaionapi_core::history::History;
@@ -105,7 +105,7 @@ fn prepare_with(
         draft,
         given: None,
         environment,
-        request: None,
+        request: RequestOf::New,
         trusted: Some(trusted(folder)),
     };
     match unsent.prepare(&sources(client))? {

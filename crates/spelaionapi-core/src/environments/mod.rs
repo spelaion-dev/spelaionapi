@@ -33,7 +33,9 @@ pub use folder::{
     ChangeError, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
 };
 pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
-pub use preparing::{NotSent, Ready, SavedRequest, SecretsAsked, Step, TypedSecret, Unsent};
+pub use preparing::{
+    NotSent, Ready, RequestOf, SavedRequest, SecretsAsked, Step, TypedSecret, Unsent,
+};
 pub use reading::{EnvironmentProblem, InvalidEnvironment};
 pub(crate) use secret_values::Values;
 pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
