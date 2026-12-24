@@ -937,6 +937,7 @@
       "file": "Files: put each one beside its request, or choose it again",
       "row": "Headers, parameters or fields whose name cannot be sent as it is",
       "variableOff": "Variables that were turned off",
+      "folderVariable": "Variables of a folder or of a request alone: write them in an environment",
       "renamed": "Variables with another name now",
       "dynamic": "Values that Postman made up: they are variables now, with no value",
       "nested": "Variables made of others that have no value",

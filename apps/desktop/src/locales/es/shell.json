@@ -937,6 +937,7 @@
       "file": "Ficheros: pon cada uno junto a su petición, o vuelve a elegirlo",
       "row": "Cabeceras, parámetros o campos cuyo nombre no se puede enviar como está",
       "variableOff": "Variables desactivadas",
+      "folderVariable": "Variables de una sola carpeta o petición: escríbelas en un entorno",
       "renamed": "Variables que ahora se llaman de otra forma",
       "dynamic": "Valores que Postman inventaba: ahora son variables, sin valor",
       "nested": "Variables hechas con otras que no tienen valor",

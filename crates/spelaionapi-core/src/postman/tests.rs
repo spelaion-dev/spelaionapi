@@ -1100,3 +1100,69 @@ fn a_secret_is_one_under_each_name_and_in_each_environment() {
         .collect();
     assert_eq!(secrets, [vec!["base".to_owned()], vec![]]);
 }
+
+/// Somebody writes there who to log in as.
+#[test]
+fn a_password_named_in_a_description_is_in_no_file() {
+    for text in [
+        format!("Log in with password: {SECRET}"),
+        format!("Log in as ana.\n\n**Password**: {SECRET}\nThen, go on."),
+        format!("- **password:** `{SECRET}`"),
+        format!("`api_key` = {SECRET}"),
+        format!("<p>As ana. <b>Password</b>: <code>{SECRET}</code></p>"),
+        format!("As ana, <b>password</b>: {SECRET}"),
+        format!("```json\n{{\"password\": \"{SECRET}\"}}\n```"),
+        format!("{{\"password\": \"{SECRET}\"}}"),
+        format!("https://ana:{SECRET}@a.example/"),
+        format!("client_secret={SECRET}&a=1"),
+    ] {
+        let person = Person::new();
+        let import = read(&[collection(json!({
+            "info": { "name": "Shop", "description": text },
+            "item": [{
+                "name": "In",
+                "description": { "content": text },
+                "item": [{ "name": "One", "request": {
+                    "description": text, "url": "http://a.example",
+                    "header": [{ "key": "X-A", "value": "1", "description": text }],
+                } }],
+            }],
+        }))]);
+        person.write(&import, SecretsGo::ToTheKeychain);
+        for (file, says) in person.files() {
+            assert!(!says.contains(SECRET), "{text}: {}: {says}", file.display());
+        }
+    }
+    for text in [
+        "Asks for a token, and gives another.",
+        "Log in with password: {{password}}",
+        "**Password**: `{{password}}`",
+        "Status: *open*, or `closed`",
+    ] {
+        let (request, _) = one(json!({ "url": "http://a.example", "description": text }));
+        assert_eq!(request.description.as_deref(), Some(text));
+    }
+}
+
+#[test]
+fn the_variables_of_a_folder_alone_are_told() {
+    let import = read(&[collection(json!({
+        "variable": [{ "key": "base", "value": "http://a.example" }],
+        "item": [{
+            "name": "In",
+            "variable": [{ "key": "tenant", "value": SECRET }, { "key": "" }],
+            "item": [{
+                "name": "One", "variable": [{ "id": "page", "value": "1" }],
+                "request": "{{base}}/{{tenant}}",
+            }],
+        }],
+    }))]);
+    let told: Vec<_> = import
+        .left_out
+        .iter()
+        .map(|one| (one.place.join("/"), one.what.clone()))
+        .collect();
+    let of = |place: &str, name: &str| (place.to_owned(), What::FolderVariable(name.into()));
+    assert_eq!(told, [of("Shop/In", "tenant"), of("Shop/In/One", "page")]);
+    assert_eq!(import.no_value, ["tenant"]);
+}
