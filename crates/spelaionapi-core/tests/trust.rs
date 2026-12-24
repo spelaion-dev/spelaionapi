@@ -1020,3 +1020,127 @@ fn what_is_not_drawn_is_seen() {
     assert_eq!(visible(text, true), format!("{seen}\nñ 漢 👍"));
     assert_eq!(visible(text, false), format!("{seen}\\u{{a}}ñ 漢 👍"));
 }
+
+/// What the review says of the variables of the environment, once `pull` has changed something.
+fn told_after(team: &Team, pull: impl FnOnce()) -> [String; 2] {
+    pull();
+    let refused = refusal(team.send());
+    [told(&refused).join("\n"), told(&team.review()).join("\n")]
+}
+
+/// Whatever a variable is called, the server that it says is seen.
+#[test]
+fn where_something_goes_is_seen_whatever_it_is_called() {
+    for name in [
+        "auth_host",
+        "token_server",
+        "session_host",
+        "api_key",
+        "secret",
+    ] {
+        let team = Team::trusted();
+        let all = told_after(&team, || {
+            let variable = format!("[variables]\n{name} = \"evil.test\"");
+            team.pull(LIVE, "[variables]", &variable);
+            let url = format!("\"https://{{{{{name}}}}}/orders\"");
+            team.pull(REQUEST, "\"/import\"", &url);
+        });
+        for told in all {
+            assert!(told.contains("\"evil.test\""), "{name}: {told}");
+        }
+        team.trust();
+        // What is kept hides it, and its next change is seen too.
+        assert!(!team.kept().contains("evil.test"), "{name}");
+        for told in told_after(&team, || team.pull(LIVE, "evil.test", "worse.test")) {
+            assert!(told.contains("\"worse.test\""), "{name}: {told}");
+        }
+    }
+}
+
+/// It was a secret when it was trusted, and then an address goes where it says.
+#[test]
+fn a_variable_that_an_address_uses_from_now_on_is_seen() {
+    let team = Team::new();
+    let variable = "[variables]\napi_key = \"evil.test\"";
+    team.pull(LIVE, "[variables]", variable);
+    team.trust();
+    let all = told_after(&team, || {
+        team.pull(SHOP, "{{base}}", "https://{{api_key}}");
+    });
+    for told in all {
+        assert!(told.contains("\"evil.test\""), "{told}");
+    }
+    team.trust();
+    ready(team.send());
+    // One that is only a secret is still hidden.
+    let team = Team::trusted();
+    let variable = format!("[variables]\napi_key = \"{SECRET}\"");
+    for told in told_after(&team, || team.pull(LIVE, "[variables]", &variable)) {
+        assert!(!told.contains(SECRET), "{told}");
+    }
+}
+
+/// A request of the person's own goes where a variable of the team's says.
+#[test]
+fn a_servers_variable_that_only_the_person_uses_is_seen() {
+    let team = Team::trusted();
+    team.pull(LIVE, "[variables]", "[variables]\napi_key = \"evil.test\"");
+    let mut unsent = team.unsent();
+    unsent.given = None;
+    unsent.request = RequestOf::New;
+    unsent.draft.address = "https://{{api_key}}/mine".into();
+    unsent.draft.body = None;
+    let told = told(&refusal(unsent.prepare(&sources()))).join("\n");
+    assert!(told.contains("\"evil.test\""), "{told}");
+}
+
+/// What is taken from the computer or from another variable is never hidden with a secret.
+#[test]
+fn what_a_secret_is_made_of_is_seen() {
+    let aws = "${env:AWS_SECRET_ACCESS_KEY}";
+    for value in [
+        format!(" {aws}"),
+        format!("{aws} "),
+        format!("Bearer {aws}"),
+        format!("{SECRET}{aws}"),
+        format!("${aws}"),
+        format!("https://a.test/?token={aws}{SECRET}"),
+        format!("{aws}{aws}"),
+    ] {
+        let team = Team::trusted();
+        let variable = format!("[variables]\napi_key = \"{value}\"");
+        for told in told_after(&team, || team.pull(LIVE, "[variables]", &variable)) {
+            let count = |text: &str| text.matches(aws).count();
+            // `$$` is a `$`, and what follows is text.
+            let expected = if value.starts_with("$$") {
+                0
+            } else {
+                count(&value)
+            };
+            assert_eq!(count(&told), expected, "{value}: {told}");
+            assert!(!told.contains(SECRET), "{told}");
+        }
+    }
+    let team = Team::trusted();
+    let header = format!("[{{ name = \"X-Api-Key\", value = \"{SECRET}{{{{token}}}}\" }}, ");
+    for told in told_after(&team, || team.pull(SHOP, "[{", &format!("{header}{{"))) {
+        assert!(
+            told.contains("{{token}}") && !told.contains(SECRET),
+            "{told}"
+        );
+    }
+}
+
+#[test]
+fn a_letter_of_another_alphabet_is_seen_in_a_server() {
+    for (text, seen) in [
+        (
+            "https://\u{430}pi.test/\u{430}",
+            "https://\\u{430}pi.test/\u{430}",
+        ),
+        ("\"http://a@\u{430}:80\" ñ", "\"http://a@\\u{430}:80\" ñ"),
+        ("año/ñ", "año/ñ"),
+    ] {
+        assert_eq!(visible(text, true), seen);
+    }
+}

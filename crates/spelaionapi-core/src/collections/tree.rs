@@ -199,6 +199,19 @@ impl CollectionsFolder {
         was: Option<&Request>,
         now: &Request,
     ) -> Result<(), SaveError> {
+        self.save_request_shown(id, was, was, now)
+    }
+
+    /// The same for what was written over `shown`, which may not be what the file says: `None`
+    /// when that is not known. It is only trusted when `shown` was too: what the person did not
+    /// write is from there.
+    pub fn save_request_shown(
+        &self,
+        id: &str,
+        was: Option<&Request>,
+        shown: Option<&Request>,
+        now: &Request,
+    ) -> Result<(), SaveError> {
         let file = self.request_file(id)?;
         self.could_save(id, now)?;
         let now = with_lf_body(now.clone());
@@ -206,8 +219,8 @@ impl CollectionsFolder {
             parse_request(&file, text, Whose { of: self.of, id })
         })?;
         // Where there was none, only who made it knows that all of it is the person's.
-        if was.is_some() {
-            self.tell(|trusted, folder| trusted.wrote_request(folder, id, was, &now));
+        if let (Some(was), Some(shown)) = (was, shown) {
+            self.tell(|trusted, folder| trusted.wrote_over(folder, id, [was, shown], &now));
         }
         Ok(())
     }

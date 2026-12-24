@@ -189,6 +189,7 @@ impl Unsent {
         let used = Used {
             given: self.given.as_ref().filter(|_| beside.is_some()),
             request: request.map(|one| (one.id.as_str(), &one.says)),
+            address: &self.draft.address,
             body: self.draft.body.as_ref(),
             environment,
         };

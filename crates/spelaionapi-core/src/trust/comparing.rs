@@ -11,13 +11,15 @@ use spelaion_files::trust::Snapshot;
 use spelaion_files::types::{CONNECTION_TYPES_FILE, TypeConfig};
 
 use super::kept::{KeptFolder, TrustError, TrustedFolders, root_of};
-use super::snapshots::{Contents, FOR_PEOPLE, differences, snapshot};
+use super::snapshots::{
+    Contents, FOR_PEOPLE, differences, said_of_server, snapshot, variable_field,
+};
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
-    Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, Inherited, Request,
-    open_body_file,
+    Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, FolderDefaults, Inherited,
+    Request, open_body_file, split_address, variable_names,
 };
-use crate::environments::{EnvironmentsFolder, OpenEnvironment};
+use crate::environments::{Environment, EnvironmentsFolder, OpenEnvironment, Value};
 
 /// A file of a team that is not as it was trusted, with what it has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,7 +126,25 @@ struct Comparing {
     kept: Option<KeptFolder>,
     items: Vec<Reviewed>,
     seen: BTreeSet<String>,
+    /// The variables that have a part in the server of an address, and the items that say so.
+    servers: BTreeMap<String, BTreeSet<String>>,
+    environments: Vec<(String, Environment)>,
 }
+
+/// Whether what is called `name` says a server: a person's own request may use it, and is not
+/// looked at here.
+fn is_called_as_a_server(name: &str) -> bool {
+    let name = name.to_ascii_lowercase();
+    [
+        "host", "hostname", "server", "domain", "url", "uri", "endpoint", "address", "origin",
+        "base", "gateway", "site",
+    ]
+    .iter()
+    .any(|end| name.ends_with(end))
+}
+
+/// What of the item that a send names is its address.
+const ADDRESSES: [&str; 2] = ["url", "base_url"];
 
 impl Comparing {
     fn new(trusted: &TrustedFolders, folder: &Path) -> Result<Self, TrustError> {
@@ -134,6 +154,8 @@ impl Comparing {
             root,
             items: Vec::new(),
             seen: BTreeSet::new(),
+            servers: BTreeMap::new(),
+            environments: Vec::new(),
         })
     }
 
@@ -196,8 +218,96 @@ impl Comparing {
         }
     }
 
+    /// `item` sends to `address`.
+    fn sends_to(&mut self, item: &str, address: &str) {
+        let Some((_, path)) = split_address(address) else {
+            return;
+        };
+        for name in variable_names(&address[..address.len() - path.len()]) {
+            let items = self.servers.entry(name.to_owned()).or_default();
+            items.insert(item.to_owned());
+        }
+    }
+
+    fn request(&mut self, id: &str, says: &Request) -> Result<(), TrustError> {
+        let item = request_item(id);
+        self.sends_to(&item, &says.url);
+        self.says(item, Some(says))
+    }
+
+    fn folder(&mut self, id: &str, says: Option<&FolderDefaults>) -> Result<(), TrustError> {
+        let item = folder_item(id);
+        if let Some(address) = says.and_then(|says| says.base_url.as_ref()) {
+            self.sends_to(&item, address);
+        }
+        self.says(item, says)
+    }
+
+    /// Shows whole each variable that says where something goes, whatever it is called: when it
+    /// changed, and when an address that changed uses it now. What is kept of it hides it still.
+    fn show_servers(&mut self) {
+        let has_another_address = |item: &String| {
+            let mut items = self.items.iter().filter(|one| one.item == *item);
+            items.any(|one| {
+                let mut changes = one.changes.iter();
+                changes.any(|change| ADDRESSES.contains(&change.field.as_str()))
+            })
+        };
+        let new_servers: BTreeSet<String> = self
+            .servers
+            .iter()
+            .filter(|(_, items)| items.iter().any(has_another_address))
+            .map(|(name, _)| name.clone())
+            .collect();
+        for (item, says) in std::mem::take(&mut self.environments) {
+            let place = format!("{}\n{item}", self.root);
+            let Some(now) = snapshot(&says, &FOR_PEOPLE, &place) else {
+                continue;
+            };
+            for (name, value) in &says.variables {
+                let Value::Text(text) = value else { continue };
+                if !self.servers.contains_key(name) && !is_called_as_a_server(name) {
+                    continue;
+                }
+                let field = variable_field(name);
+                let hidden = differences(None, Some(&now));
+                let hidden = hidden.into_iter().find(|change| change.field == field);
+                let Some(Said::WithSecrets(hidden)) = hidden.and_then(|change| change.after) else {
+                    continue;
+                };
+                let at = self.items.iter().position(|one| one.item == item);
+                let of_it = at.and_then(|at| {
+                    let mut changes = self.items[at].changes.iter_mut();
+                    changes.find(|change| change.field == field)
+                });
+                if let Some(change) = of_it {
+                    change.after = Some(said_of_server(text));
+                    continue;
+                }
+                if !new_servers.contains(name) {
+                    continue;
+                }
+                let change = Change {
+                    field,
+                    before: Some(Said::WithSecrets(hidden)),
+                    after: Some(said_of_server(text)),
+                };
+                match at {
+                    Some(at) => self.items[at].changes.push(change),
+                    None => self.items.push(Reviewed {
+                        item: item.clone(),
+                        changes: vec![change],
+                        now: Now::Says(now.clone()),
+                    }),
+                }
+            }
+        }
+    }
+
     fn environment(&mut self, environment: &OpenEnvironment) -> Result<(), TrustError> {
-        self.says(environment_item(&environment.id), Some(&environment.says))?;
+        let item = environment_item(&environment.id);
+        self.says(item.clone(), Some(&environment.says))?;
+        self.environments.push((item, environment.says.clone()));
         for (item, path) in environment.authority_files() {
             if let Ok(mut opened) = File::open(&path) {
                 self.has(item, &mut opened);
@@ -212,7 +322,8 @@ impl Comparing {
         self.says_all_but(&[], type_item(id), says)
     }
 
-    fn review(self) -> Review {
+    fn review(mut self) -> Review {
+        self.show_servers();
         Review {
             root: self.root.as_path().to_path_buf(),
             is_new: self.kept.is_none(),
@@ -234,6 +345,8 @@ pub(crate) struct Used<'a> {
     pub given: Option<&'a Inherited>,
     /// The saved request that it was, as its file said.
     pub request: Option<(&'a str, &'a Request)>,
+    /// Where the person sends it: a request of their own can go where a team's variable says.
+    pub address: &'a str,
     pub body: Option<&'a Body>,
     /// When it is the team's.
     pub environment: Option<&'a OpenEnvironment>,
@@ -257,8 +370,6 @@ impl TrustedFolders {
         for collection in &requests.load().collections {
             of_folder(&mut comparing, &requests, collection)?;
         }
-        comparing.items.sort_by(|a, b| a.item.cmp(&b.item));
-
         // What is gone gives nothing any more, and that can change what is sent too.
         let items = comparing.kept.iter().flat_map(|kept| kept.items.keys());
         let is_gone = |item: &&String| match item.strip_prefix(&type_item("")) {
@@ -272,7 +383,9 @@ impl TrustedFolders {
         for item in gone {
             comparing.says_now(item, None);
         }
-        Ok(comparing.review())
+        let mut review = comparing.review();
+        review.items.sort_by(|a, b| a.item.cmp(&b.item));
+        Ok(review)
     }
 
     /// Whether what a send uses is as it was trusted: what it needs to go on, or what has to be
@@ -283,6 +396,7 @@ impl TrustedFolders {
         used: &Used<'_>,
     ) -> Result<Result<Vetted, Review>, TrustError> {
         let mut comparing = Comparing::new(self, folder)?;
+        comparing.sends_to("", used.address);
         if let Some(environment) = used.environment {
             comparing.environment(environment)?;
             if let Some((id, says)) = environment.teams_type() {
@@ -291,10 +405,10 @@ impl TrustedFolders {
         }
         if let Some(given) = used.given {
             for (id, says) in given.levels() {
-                comparing.says(folder_item(id), says.as_ref())?;
+                comparing.folder(id, says.as_ref())?;
             }
             if let Some((id, says)) = used.request {
-                comparing.says(request_item(id), Some(says))?;
+                comparing.request(id, says)?;
             }
             if let Some(beside) = given.beside() {
                 comparing.body(used.body, beside);
@@ -320,13 +434,13 @@ fn of_folder(
 ) -> Result<(), TrustError> {
     match &folder.defaults {
         Defaults::Loaded { says, .. } => {
-            comparing.says(folder_item(&folder.id), Some(says))?;
+            comparing.folder(&folder.id, Some(says))?;
         }
         Defaults::None | Defaults::Broken(_) => {}
     }
     for request in &folder.requests {
         let Ok(says) = &request.content else { continue };
-        comparing.says(request_item(&request.id), Some(says))?;
+        comparing.request(&request.id, says)?;
         let beside: Beside = requests.beside(&folder.id);
         comparing.body(says.body.as_ref(), &beside);
     }

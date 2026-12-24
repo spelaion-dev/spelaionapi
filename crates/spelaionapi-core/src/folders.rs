@@ -8,6 +8,7 @@
 
 use std::collections::BTreeMap;
 use std::fmt;
+use std::fs::File;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -235,13 +236,27 @@ impl Folders {
     }
 
     fn change(&self, work: impl FnOnce(&mut Vec<String>)) -> Result<(), FoldersError> {
+        let file = self.personal.join(FILE);
+        let lock = || {
+            std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
+            let lock = File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(file.with_extension("lock"))?;
+            lock.lock()?;
+            Ok(lock)
+        };
+        // Until this ends, or the program does: of two at once, one would undo the other.
+        let _lock = lock().map_err(|source| FoldersError::Io {
+            file: file.clone(),
+            source,
+        })?;
         let mut kept = self.kept().map_err(FoldersError::DoesNotLoad)?;
         work(&mut kept.folders);
         kept.schema_version = VERSION;
-        let file = self.personal.join(FILE);
         let write = || {
             let text = toml::to_string(&kept).map_err(io::Error::other)?;
-            std::fs::create_dir_all(file.parent().unwrap_or(&file))?;
             atomic::replace(&file, text.as_bytes(), NewFileMode::OwnerOnly)
         };
         write().map_err(|source| FoldersError::Io {
@@ -370,14 +385,16 @@ impl Folders {
         requests.read_request(&placed.id)
     }
 
+    /// As `CollectionsFolder::save_request_shown`.
     pub fn save_request(
         &self,
         id: &str,
         was: Option<&Request>,
+        shown: Option<&Request>,
         now: &Request,
     ) -> Result<(), SaveError> {
         let (requests, placed) = self.at(id)?;
-        requests.save_request(&placed.id, was, now)
+        requests.save_request_shown(&placed.id, was, shown, now)
     }
 
     /// What the folders give to whatever is in the folder `id`.

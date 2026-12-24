@@ -50,14 +50,25 @@ impl TrustedFolders {
         });
     }
 
-    pub(crate) fn wrote_request(
-        &self,
-        folder: &Path,
-        id: &str,
-        was: Option<&Request>,
-        now: &Request,
-    ) {
-        self.wrote(folder, &request_item(id), was, now);
+    /// The request `id` says `now`, which the person wrote over all of `were`: what its file said,
+    /// and what they were shown of it.
+    pub(crate) fn wrote_over(&self, folder: &Path, id: &str, were: [&Request; 2], now: &Request) {
+        self.follow(folder, |root, kept| {
+            let item = request_item(id);
+            let place = format!("{root}\n{item}");
+            let says = |says: &Request| snapshot(says, &FOR_PEOPLE, &place);
+            let trusted = kept.items.get(&item);
+            let is_trusted = |was: &Request| trusted.is_some() && says(was).as_ref() == trusted;
+            let are_trusted = were.into_iter().all(is_trusted);
+            if let Some(now) = says(now).filter(|_| are_trusted) {
+                kept.items.insert(item, now);
+            }
+        });
+    }
+
+    /// The person made the request `id`, which says `now`.
+    pub(crate) fn wrote_request(&self, folder: &Path, id: &str, now: &Request) {
+        self.wrote(folder, &request_item(id), None, now);
     }
 
     pub(crate) fn wrote_folder(

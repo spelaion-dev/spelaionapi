@@ -97,7 +97,7 @@ pub struct Change {
 }
 
 /// `text`, which somebody else wrote, for a person to see all that it has: what is not drawn, or
-/// changes the order of what is, by its number. With `lines`, its line breaks and tabs are.
+/// changes the order of what is, by its number, and what is not ASCII in a server. With `lines`, its line breaks and tabs are.
 pub fn visible(text: &str, lines: bool) -> String {
     let is_drawn = |c: char| match c {
         '\n' | '\t' => lines,
@@ -122,8 +122,17 @@ pub fn visible(text: &str, lines: bool) -> String {
         c => !is_hidden_char(c),
     };
     let mut seen = String::with_capacity(text.len());
+    // In the server of an address, a letter of another alphabet can look the same as another.
+    let mut in_server = false;
+    let mut before = ['\0'; 2];
     for c in text.chars() {
-        if is_drawn(c) {
+        if c == '/' && before == [':', '/'] {
+            in_server = true;
+        } else if matches!(c, '/' | '?' | '#' | '"' | '\\') || c.is_whitespace() {
+            in_server = false;
+        }
+        before = [before[1], c];
+        if is_drawn(c) && (c.is_ascii() || !in_server) {
             seen.push(c);
         } else {
             seen.extend(c.escape_unicode());

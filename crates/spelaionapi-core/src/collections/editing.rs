@@ -161,7 +161,7 @@ impl CollectionsFolder {
             }
         }
         self.save_request(&id, None, &request)?;
-        self.tell(|trusted, folder| trusted.wrote_request(folder, &id, None, &request));
+        self.tell(|trusted, folder| trusted.wrote_request(folder, &id, &request));
         Ok(id)
     }
 

@@ -114,7 +114,7 @@ fn an_open_folder_is_still_open_the_next_time_until_it_is_closed() {
     let folders = person.folders();
     assert!(matches!(folders.read_request(&id), Err(SaveError::NotOpen)));
     let now = Request::new("GET", "https://a.test");
-    let error = folders.save_request(&id, None, &now).unwrap_err();
+    let error = folders.save_request(&id, None, None, &now).unwrap_err();
     assert!(matches!(error, SaveError::NotOpen));
     assert!(folders.given_in(&one.id_of("c")).is_err());
     let live = one.id_of("live");
@@ -222,4 +222,19 @@ fn a_body_goes_on_being_the_same_file_in_another_folder() {
     };
     let error = folders.create_request(&from, "New", &request, Some("c"));
     assert!(matches!(error, Err(SaveError::Invalid(_))));
+}
+
+/// Of two at once, one would write back what the other had changed.
+#[test]
+fn folders_that_are_opened_at_once_are_all_open() {
+    let person = Person::new();
+    std::thread::scope(|scope| {
+        for n in 0..8 {
+            let person = &person;
+            let repository = person.at(&format!("many/{n}"));
+            std::fs::create_dir_all(repository.join(".spelaion")).unwrap();
+            scope.spawn(move || person.folders().open(&repository).unwrap());
+        }
+    });
+    assert_eq!(person.folders().teams().unwrap().len(), 8);
 }
