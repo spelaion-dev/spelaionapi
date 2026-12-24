@@ -245,6 +245,8 @@
     "intoItself": "Una carpeta no puede ir dentro de sí misma.",
     "anotherFolder": "No puede ir a otra carpeta: nada sale de la carpeta de un equipo ni entra en ella.",
     "notOpen": "La carpeta del equipo ya no está abierta. No se ha guardado nada.",
+    "bodyFile": "El fichero «{{file}}» del cuerpo no se puede leer en la carpeta del equipo, así que no se ha podido copiar. No se ha guardado nada.",
+    "bodyFileNotTrusted": "El fichero «{{file}}» del cuerpo se copia de la carpeta del equipo, y no está como cuando confiaste en él. Envía antes la petición o revisa la carpeta. No se ha guardado nada.",
     "exists": "Ya hay un archivo en {{file}}.",
     "link": "{{file}} es un enlace a otro sitio: ahí no se escribe nada.",
     "badName": "«{{name}}» no puede ser el nombre de un archivo.",

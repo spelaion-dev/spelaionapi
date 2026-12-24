@@ -6,17 +6,34 @@
 //! else that changed.
 
 use std::collections::BTreeMap;
+use std::fs::File;
+use std::io;
 use std::path::Path;
 
 use serde::Serialize;
 
 use super::comparing::{environment_item, folder_item, request_item};
 use super::kept::{KeptFolder, TrustedFolders, root_of};
-use super::snapshots::{FOR_PEOPLE, For, snapshot};
+use super::snapshots::{Contents, FOR_PEOPLE, For, snapshot};
 use crate::collections::{FolderDefaults, Request, TreeItem};
 use crate::environments::Environment;
 
 impl TrustedFolders {
+    /// Copies in `to` all that `opened` has, which is the file `item` of the team's `folder`, and
+    /// says whether that is what the person trusts of it. What was copied is what was compared.
+    pub(crate) fn copy_as_trusted(
+        &self,
+        folder: &Path,
+        item: &str,
+        opened: &mut File,
+        to: &mut File,
+    ) -> io::Result<bool> {
+        let kept = root_of(folder).and_then(|root| self.folder(&root));
+        let kept = kept.map_err(io::Error::other)?;
+        let contents = Contents::copied(opened, to)?;
+        Ok(kept.is_some_and(|kept| kept.files.get(item) == Some(&contents)))
+    }
+
     /// Does `work` on what is trusted of the team's `folder`, when something is.
     fn follow(&self, folder: &Path, work: impl FnOnce(&str, &mut KeptFolder)) {
         let Ok(root) = root_of(folder) else { return };

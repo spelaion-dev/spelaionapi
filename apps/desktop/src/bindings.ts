@@ -1597,14 +1597,22 @@ export type SaveProblemItem_Deserialize =
 /**  It says something that no request can. */
 { kind: "invalid"; problem: FileProblemItem_Deserialize } | { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | 
 /**  Somebody else changed it, or deleted it. */
-{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "anotherFolder" } | { kind: "notOpen" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "anotherFolder" } | { kind: "notOpen" } | 
+/**  A file of its body, in the team's folder, cannot be read to copy it. */
+{ kind: "bodyFile"; file: string } | 
+/**  It is not as the person trusted it. */
+{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
 
 /**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
 export type SaveProblemItem_Serialize = 
 /**  It says something that no request can. */
 { kind: "invalid"; problem: FileProblemItem_Serialize } | { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | 
 /**  Somebody else changed it, or deleted it. */
-{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "anotherFolder" } | { kind: "notOpen" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "anotherFolder" } | { kind: "notOpen" } | 
+/**  A file of its body, in the team's folder, cannot be read to copy it. */
+{ kind: "bodyFile"; file: string } | 
+/**  It is not as the person trusted it. */
+{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
 
 /**  A tab that is a new request now. */
 export type SavedNewItem = SavedNewItem_Serialize | SavedNewItem_Deserialize;

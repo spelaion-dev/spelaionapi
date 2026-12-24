@@ -331,7 +331,7 @@ impl CollectionsFolder {
 
     /// The path of the folder `id`, which may not be there yet; with `None`, where the
     /// collections are. Never through a link: what is there is not read either.
-    pub(super) fn folder_to_save_in(&self, id: Option<&str>) -> Result<PathBuf, SaveError> {
+    pub(crate) fn folder_to_save_in(&self, id: Option<&str>) -> Result<PathBuf, SaveError> {
         if let Some(file) = link_to_all(&self.apis, self.of) {
             return Err(SaveError::Link { file });
         }
