@@ -4,7 +4,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
+use std::ops::Range;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spelaion_files::is_hidden_char;
@@ -13,7 +16,7 @@ use spelaion_files::trust::{Snapshot, SnapshotStyle, changes, snapshot_of};
 use toml::{Table, Value};
 
 use super::{Change, Said};
-use crate::collections::variable_names;
+use crate::collections::{split_address, variable_names};
 use crate::secrets::Hiding;
 
 /// What goes in place of a secret.
@@ -21,8 +24,52 @@ const MARK: &str = "•••";
 /// No field of a file is called so: a name that is not a plain word is written with quotes.
 const SHOWN: &str = "<shown>";
 const DIGEST: &str = "<digest>";
+/// What is hidden where it is kept, and not from who reads it: nothing that is kept has this.
+const WHOLE: &str = "<whole>";
 /// In a request, a folder and an environment they are for people, and decide nothing (ADR-002).
 pub(super) const FOR_PEOPLE: [&str; 2] = ["name", "description"];
+
+/// Who a snapshot is for.
+#[derive(Clone, Copy)]
+pub(super) enum For {
+    /// It is compared and kept: a server that looks like a secret is hidden too.
+    Keeping,
+    /// The person reads it before they say yes: of a server, only who sends is hidden. One that
+    /// looks like a secret would hide where something goes.
+    Reading,
+}
+
+/// What a text is, by the field that it is in.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    /// It can be a whole address, and it says so itself.
+    Any,
+    /// Of a request or of a folder: a variable can start it.
+    Address,
+    /// A host, with its port or not, or what a variable gives to one.
+    Server,
+}
+
+impl Kind {
+    fn of(key: &str) -> Self {
+        match key {
+            "url" | "base_url" => Self::Address,
+            "host" | "hosts" => Self::Server,
+            _ => Self::Any,
+        }
+    }
+}
+
+/// What is before the server of an address, however whoever reads it finds it: `https:\\a.test`
+/// says one too, and an end of line is taken out wherever it is.
+static BEFORE_SERVER: LazyLock<Regex> = LazyLock::new(|| {
+    // `~` is any end of line, or a tab.
+    let written = concat!(
+        r"^\s*(?:(?i:h~t~t~p~(?:s~)?:)[/\\\t\r\n]*",
+        r"|(?:[A-Za-z][\w+.-]*|\{\{[\w.-]+\}\}):[/\\]{2,})",
+    );
+    Regex::new(&written.replace('~', r"[\t\r\n]*")).expect("a regular expression")
+});
 
 /// What the bytes of a file are told by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -77,12 +124,17 @@ fn hex(bytes: &[u8]) -> String {
 
 /// What `says` says, all but the fields `skip`, which is the item `place`. `None`: it cannot be written, and so it cannot be
 /// trusted.
-pub(super) fn snapshot(says: &impl Serialize, skip: &[&str], place: &str) -> Option<Snapshot> {
+pub(super) fn snapshot(
+    says: &impl Serialize,
+    skip: &[&str],
+    place: &str,
+    whose: For,
+) -> Option<Snapshot> {
     let mut table = Table::try_from(says).ok()?;
     for name in skip {
         table.remove(*name);
     }
-    snapshot_of(&told(table, "", place), &[], SnapshotStyle::Toml).ok()
+    snapshot_of(&told(table, "", place, whose), &[], SnapshotStyle::Toml).ok()
 }
 
 /// The entries of a `known_hosts`, each by its servers and the kind of its key: another key for
@@ -113,7 +165,7 @@ pub(super) fn known_hosts(text: &str) -> Snapshot {
 
 /// `table`, which is called `own`, with each name written so that two never read the same, and
 /// with no secret.
-fn told(table: Table, own: &str, place: &str) -> Table {
+fn told(table: Table, own: &str, place: &str, whose: For) -> Table {
     // In these the names are of whoever wrote the file.
     let names_values = matches!(own, "variables" | "path");
     let of_the_row = table.get("name").and_then(Value::as_str).map(str::to_owned);
@@ -129,7 +181,14 @@ fn told(table: Table, own: &str, place: &str) -> Table {
         let value = match value {
             // Where a secret is, and not the secret.
             Value::Table(table) if own == "variables" => Value::Table(table),
-            value => told_value(value, &key, named, &place),
+            value => {
+                let kind = if names_values {
+                    Kind::Any
+                } else {
+                    Kind::of(&key)
+                };
+                told_value(value, &key, named, &place, (kind, whose))
+            }
         };
         // A table with only a `secret` is where one is, and `snapshot_of` hides any other text
         // there: here it can be the name that somebody gave to a variable.
@@ -143,13 +202,20 @@ fn told(table: Table, own: &str, place: &str) -> Table {
     now
 }
 
-fn told_value(value: Value, own: &str, named: Option<&str>, place: &str) -> Value {
+fn told_value(
+    value: Value,
+    own: &str,
+    named: Option<&str>,
+    place: &str,
+    (kind, whose): (Kind, For),
+) -> Value {
     match value {
-        Value::String(text) => told_text(text, named, place),
-        Value::Table(table) => Value::Table(told(table, own, place)),
+        Value::String(text) => told_text(text, named, place, (kind, whose)),
+        Value::Table(table) => Value::Table(told(table, own, place, whose)),
         Value::Array(all) => {
             let each = all.into_iter().enumerate();
-            let each = each.map(|(n, one)| told_value(one, "", None, &format!("{place}\n{n}")));
+            let each = each
+                .map(|(n, one)| told_value(one, "", None, &format!("{place}\n{n}"), (kind, whose)));
             Value::Array(each.collect())
         }
         other @ (Value::Integer(_) | Value::Float(_) | Value::Boolean(_) | Value::Datetime(_)) => {
@@ -204,9 +270,7 @@ fn with_references(mut shown: String, text: &str) -> String {
 /// The variable `name` of an environment, which has a part in the server of an address: whole,
 /// whatever it is called, but for who sends it.
 pub(super) fn said_of_server(text: &str) -> Said {
-    let mut hiding = Hiding::new(MARK);
-    let shown = hiding.address(text);
-    let shown = with_references(hiding.text(&shown), text);
+    let shown = with_references(with_its_server(text, Kind::Server), text);
     let written = Value::String(shown.clone()).to_string();
     if shown == text {
         Said::Text(written)
@@ -225,7 +289,37 @@ pub(super) fn variable_field(name: &str) -> String {
     format!("variables.{name}")
 }
 
-fn told_text(text: String, named: Option<&str>, place: &str) -> Value {
+/// Where the server of `text` is, with who sends to it, when it has one.
+fn server_in(text: &str, kind: Kind) -> Option<Range<usize>> {
+    let start = match (BEFORE_SERVER.find(text), kind) {
+        (Some(before), _) => before.end(),
+        (None, Kind::Any) => return None,
+        (None, Kind::Address) => split_address(text).map(|_| 0)?,
+        (None, Kind::Server) => 0,
+    };
+    let len = text[start..].find(['/', '\\', '?', '#', ' ']);
+    Some(start..len.map_or(text.len(), |len| start + len))
+}
+
+/// `text` without its secrets, and with its server whole but for who sends to it.
+fn with_its_server(text: &str, kind: Kind) -> String {
+    let mut hiding = Hiding::new(MARK);
+    let mut hidden = |text: &str| {
+        let shown = hiding.address(text);
+        hiding.text(&shown)
+    };
+    let Some(at) = server_in(text, kind) else {
+        return hidden(text);
+    };
+    let server = &text[at.clone()];
+    let (user, host) = server.split_at(server.rfind('@').map_or(0, |at| at + 1));
+    let user = hidden(&format!("//{user}"));
+    let user = user.strip_prefix("//").unwrap_or(&user);
+    let after = hidden(&text[at.end..]);
+    format!("{}{user}{host}{after}", &text[..at.start])
+}
+
+fn told_text(text: String, named: Option<&str>, place: &str, (kind, whose): (Kind, For)) -> Value {
     // `${env:API_TOKEN}` says whose it is, and is what has to be seen.
     let is_a_variable = text.starts_with("${") && text.find('}') == Some(text.len() - 1);
     // `auth_url` has the name of a secret, and where it points is what has to be seen.
@@ -234,22 +328,32 @@ fn told_text(text: String, named: Option<&str>, place: &str) -> Value {
         start.is_some_and(|start| start.eq_ignore_ascii_case(scheme))
     };
     let is_address = starts_as("https://") || starts_as("http://");
-    let mut hiding = Hiding::new(MARK);
-    let mut shown = text.clone();
-    if !is_a_variable {
-        if let Some(name) = named.filter(|_| !is_address) {
-            shown = hiding.value(name, &shown);
-        }
-        shown = hiding.address(&shown);
-        shown = hiding.text(&shown);
-        shown = with_references(shown, &text);
-    }
-    if shown == text {
+    if is_a_variable {
         return Value::String(text);
+    }
+    let mut hiding = Hiding::new(MARK);
+    let by_name = match named.filter(|_| !is_address) {
+        Some(name) => hiding.value(name, &text),
+        None => text.clone(),
+    };
+    let shown = hiding.address(&by_name);
+    let kept = with_references(hiding.text(&shown), &text);
+    if kept == text {
+        return Value::String(text);
+    }
+    let shown = match whose {
+        // A name that hid the whole of it left no server to see.
+        For::Reading if by_name == text => with_references(with_its_server(&text, kind), &text),
+        For::Reading | For::Keeping => kept,
+    };
+    let mut apart = Table::new();
+    if shown == text {
+        // In a table all the same: it is the same field as in what is kept.
+        apart.insert(WHOLE.to_owned(), Value::String(text));
+        return Value::Table(apart);
     }
     // With its place, which starts at the folder: the same secret elsewhere has another.
     let digest = Contents::of(format!("{place}\n\n{text}").as_bytes()).sha256;
-    let mut apart = Table::new();
     apart.insert(SHOWN.to_owned(), Value::String(shown));
     apart.insert(DIGEST.to_owned(), Value::String(digest));
     Value::Table(apart)
@@ -300,9 +404,9 @@ pub(super) fn differences(before: Option<&Snapshot>, after: Option<&Snapshot>) -
     fields.into_iter().map(change).collect()
 }
 
-/// The field that `name`, of a snapshot, is of, and which of its two it is.
+/// The field that `name`, of a snapshot, is of, and which of its parts it is.
 fn field_of(name: &str) -> (&str, Option<&str>) {
-    for own in [SHOWN, DIGEST] {
+    for own in [SHOWN, DIGEST, WHOLE] {
         if let Some(field) = name.strip_suffix(own).and_then(|f| f.strip_suffix('.')) {
             return (field, Some(own));
         }
@@ -310,12 +414,23 @@ fn field_of(name: &str) -> (&str, Option<&str>) {
     (name, None)
 }
 
+/// What a person reads of `change`, of an item that says `now`.
+pub(super) fn read_whole(changes: &mut [Change], now: &Snapshot) {
+    let now = said_by(Some(now));
+    for change in changes {
+        let is_hidden = matches!(change.after, Some(Said::WithSecrets(_)));
+        if let Some(said) = now.get(change.field.as_str()).filter(|_| is_hidden) {
+            change.after = Some(said.clone());
+        }
+    }
+}
+
 fn said_by(snapshot: Option<&Snapshot>) -> BTreeMap<&str, Said> {
     let mut said = BTreeMap::new();
     for (name, value) in snapshot.into_iter().flatten() {
         let (field, apart) = field_of(name);
         match apart {
-            None => said.insert(field, Said::Text(value.clone())),
+            None | Some(WHOLE) => said.insert(field, Said::Text(value.clone())),
             Some(SHOWN) => said.insert(field, Said::WithSecrets(value.clone())),
             Some(_) => None,
         };

@@ -1144,3 +1144,98 @@ fn a_letter_of_another_alphabet_is_seen_in_a_server() {
         assert_eq!(visible(text, true), seen);
     }
 }
+
+/// A server that looks like a secret would hide where something goes.
+#[test]
+fn a_server_is_seen_whole_whatever_it_looks_like() {
+    let jwt = "eyJhbGciOiJIUzI1.evil.test";
+    let key = "sk-0123456789abcdef0123.evil.test";
+    for server in [jwt, key, "token=evil.test", "password:80"] {
+        for (address, shown) in [
+            (format!("https://{server}/orders"), None),
+            (format!("HTTPS:\\\\\\\\{server}/orders"), None),
+            (
+                format!("https://ana:{SECRET}@{server}/orders?token={SECRET}"),
+                Some(format!("https://•••@{server}/orders?token=•••")),
+            ),
+        ] {
+            let team = Team::trusted();
+            let shown = shown.unwrap_or_else(|| address.clone());
+            let variable = format!("[variables]\napi_key = \"{address}\"");
+            for told in told_after(&team, || {
+                team.pull(LIVE, "[variables]", &variable);
+                team.pull(REQUEST, "\"/import\"", "\"{{api_key}}\"");
+            }) {
+                assert!(
+                    told.contains(&shown.replace("\\\\", "\\")) || told.contains(&shown),
+                    "{shown}: {told}"
+                );
+                assert!(!told.contains(SECRET), "{told}");
+            }
+            // What is kept hides it still.
+            team.trust();
+            assert!(!team.kept().contains(SECRET));
+        }
+        let team = Team::trusted();
+        for told in told_after(&team, || {
+            team.pull(SHOP, "{{base}}", &format!("https://{server}/a"));
+            team.pull(REQUEST, "\"/import\"", &format!("\"https://{server}/b\""));
+        }) {
+            for address in [format!("https://{server}/a"), format!("https://{server}/b")] {
+                assert!(
+                    told.contains(&format!("\"{address}\"")),
+                    "{address}: {told}"
+                );
+            }
+        }
+        team.trust();
+        if server != "password:80" {
+            assert!(
+                !team.kept().contains(&format!("//{server}")),
+                "{}",
+                team.kept()
+            );
+        }
+        ready(team.send());
+    }
+}
+
+/// So are the ones on the way, and those that a secret may go to.
+#[test]
+fn a_host_is_seen_whole_whatever_it_looks_like() {
+    let host = "sk-0123456789abcdef0123.evil.test";
+    let team = Team::trusted();
+    team.pull(
+        LIVE,
+        "[variables]",
+        &format!("hosts = [\"{host}\"]\n[variables]"),
+    );
+    team.write(
+        "tunnels/office.toml",
+        &format!("[[hops]]\nhost = \"{host}\"\nuser = \"ana\""),
+    );
+    let told = told(&team.review()).join("\n");
+    assert_eq!(told.matches(host).count(), 2, "{told}");
+}
+
+/// A token that is not the server is hidden, wherever it is.
+#[test]
+fn what_is_not_a_server_is_hidden_as_before() {
+    let jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
+    for address in [
+        format!("https://a.test/{jwt}"),
+        format!("https://a.test?{jwt}"),
+        format!("https://a.test\\\\{jwt}"),
+        format!("https://{jwt}@a.test/"),
+        format!("https://a.test {jwt}"),
+        format!("/{jwt}"),
+        jwt.to_owned(),
+    ] {
+        let team = Team::trusted();
+        let header = format!("[{{ name = \"X-From\", value = \"{address}\" }}, {{");
+        for told in told_after(&team, || team.pull(SHOP, "[{", &header)) {
+            assert!(!told.contains(jwt), "{address}: {told}");
+            assert!(address.len() < 60 || !address.contains("a.test") || told.contains("a.test"));
+        }
+    }
+}
