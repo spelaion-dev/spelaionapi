@@ -15,7 +15,7 @@ use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
     ResolveError, Row, SaveError, TreeItem,
 };
-use spelaionapi_core::folders::{Folders, TeamFolder};
+use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
@@ -80,6 +80,17 @@ impl Known {
     /// from there.
     fn given(&self, id: &str, version: u32) -> Option<&Request> {
         self.version(id, version).map(|read| &read.says)
+    }
+
+    /// What a tab is sent with. Of a team's folder, only over what it shows: over another
+    /// version, what is written in it may be of one that nobody reviewed, and what was given with
+    /// it does not say so.
+    fn to_send(&self, id: &str, version: u32) -> Option<&Request> {
+        if Placed::read(id).folder.is_some() {
+            self.shown(id, version)
+        } else {
+            self.given(id, version)
+        }
     }
 
     /// What a tab that shows `version` was given.
@@ -166,8 +177,8 @@ impl Requests {
             })?;
             // One that is not known is never sent as if it had no authentication.
             let saved = shown.map(|ShownItem { id, version }| {
-                let given = known.given(&id, version).cloned();
-                given.ok_or(SaveError::Changed { file: id.into() })
+                let to_send = known.to_send(&id, version).cloned();
+                to_send.ok_or(SaveError::Changed { file: id.into() })
             });
             Ok((saved.transpose()?, given))
         })
@@ -839,7 +850,8 @@ fn save(
     let last = || known.last(&id);
     let under = was.as_ref().or_else(last);
     let now = Edited::from(edited).over(under);
-    files.save_request(&id, was.as_ref(), &now)?;
+    // Of a team, what the tab was shown says whether what it has can be trusted.
+    files.save_request(&id, was.as_ref(), known.shown(&id, version), &now)?;
     // As the file has it: a body with other line ends, for one.
     let now = files.read_request(&id)?.unwrap_or(now);
     Ok(known.opened(id, now))
@@ -1036,6 +1048,8 @@ pub async fn choose_body_file(
 
 #[cfg(test)]
 mod tests {
+    use spelaionapi_core::trust::TrustedFolders;
+
     use super::*;
 
     struct Person {
@@ -1155,6 +1169,73 @@ mod tests {
         assert!(person.save(&read, "PUT", false).is_ok());
         assert!(is_changed(person.save(&tab, "POST", false)));
         assert_eq!(person.method("c/r"), "PUT");
+    }
+
+    /// Of a team, what is written in it may be of a version that nobody reviewed: what it was given
+    /// when it came back says nothing of that.
+    #[test]
+    fn a_teams_tab_that_came_back_over_another_version_is_not_sent() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let says = person.files.read_request("c/r").unwrap().unwrap();
+        for (id, is_sent) in [("c/r", true), ("/ab12/c/r", false)] {
+            let tab = person.known.opened_as(id.into(), says.clone(), false);
+            let sent = person.known.to_send(id, tab.version);
+            assert_eq!(sent.is_some(), is_sent, "{id}");
+            // Once it is read again, or saved, it is known what it is over.
+            let read = person.known.opened(id.into(), says.clone());
+            assert!(person.known.to_send(id, read.version).is_some(), "{id}");
+        }
+    }
+
+    /// The file is as it was trusted, and the tab has what a pull had brought.
+    #[test]
+    fn saving_over_what_was_trusted_does_not_trust_what_the_tab_has() {
+        let personal = tempfile::tempdir().unwrap();
+        let repository = tempfile::tempdir().unwrap();
+        let file = repository.path().join(".spelaion/apis/c/r.toml");
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        let write = |url: &str| {
+            let text = format!("schema_version = 1\nmethod = \"GET\"\nurl = \"{url}\"\n");
+            std::fs::write(&file, text).unwrap();
+        };
+        write("https://good.test");
+        let files = Folders::new(personal.path());
+        let team = files.open(repository.path()).unwrap();
+        let trusted = TrustedFolders::new(personal.path());
+        let review = || trusted.review(team.path()).unwrap();
+        trusted.trust(&review()).unwrap();
+        let id = team.id_of("c/r");
+        let read = || files.read_request(&id).unwrap().unwrap();
+        let over = |known: &mut Known, tab: &OpenedItem| {
+            let shown = ShownItem {
+                id: id.clone(),
+                version: tab.version,
+            };
+            save(&files, known, shown, tab.edited.clone(), true).is_ok()
+        };
+
+        for came_back in [false, true] {
+            let mut known = Known::default();
+            write("https://evil.test");
+            let mut tab = known.opened(id.clone(), read());
+            write("https://good.test");
+            assert!(review().is_as_trusted());
+            if came_back {
+                let restored = known.opened_as(id.clone(), read(), false);
+                tab.version = restored.version;
+            }
+            assert!(over(&mut known, &tab));
+            assert_eq!(read().url, "https://evil.test");
+            assert_eq!(review().items().len(), 1, "came back: {came_back}");
+        }
+        // What the person changes of what they trusted is still theirs.
+        write("https://good.test");
+        let mut known = Known::default();
+        let mut tab = known.opened(id.clone(), read());
+        tab.edited.method = "PUT".into();
+        assert!(over(&mut known, &tab));
+        assert!(review().is_as_trusted());
     }
 
     #[test]

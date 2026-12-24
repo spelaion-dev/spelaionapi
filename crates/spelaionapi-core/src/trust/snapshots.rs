@@ -11,6 +11,7 @@ use spelaion_files::trust::{Snapshot, SnapshotStyle, changes, snapshot_of};
 use toml::{Table, Value};
 
 use super::{Change, Said};
+use crate::collections::variable_names;
 use crate::secrets::Hiding;
 
 /// What goes in place of a secret.
@@ -129,6 +130,73 @@ fn told_value(value: Value, own: &str, named: Option<&str>, place: &str) -> Valu
     }
 }
 
+/// Each `${env:…}`, `${user.…}` and `{{…}}` of `text`: what is taken from the computer or from an
+/// environment, and never a secret.
+fn references(text: &str) -> Vec<String> {
+    let mut found = Vec::new();
+    let mut rest = text;
+    while let Some(at) = rest.find('$') {
+        rest = &rest[at..];
+        // `$$` is a `$`.
+        if let Some(after) = rest.strip_prefix("$$") {
+            rest = after;
+            continue;
+        }
+        let is_one = rest.starts_with("${env:") || rest.starts_with("${user.");
+        let end = rest.find('}').filter(|_| is_one).map_or(1, |end| end + 1);
+        if is_one && end > 1 {
+            found.push(rest[..end].to_owned());
+        }
+        rest = &rest[end..];
+    }
+    let variables = variable_names(text).into_iter();
+    found.extend(variables.map(|name| format!("{{{{{name}}}}}")));
+    found
+}
+
+/// `shown`, which is `text` with its secrets hidden, with all that `text` refers to: what was
+/// hidden with a secret goes after it.
+fn with_references(mut shown: String, text: &str) -> String {
+    let mut there: BTreeMap<String, usize> = BTreeMap::new();
+    for reference in references(&shown) {
+        *there.entry(reference).or_default() += 1;
+    }
+    for reference in references(text) {
+        match there.get_mut(&reference) {
+            Some(times) if *times > 0 => *times -= 1,
+            Some(_) | None => {
+                shown.push(' ');
+                shown.push_str(&reference);
+            }
+        }
+    }
+    shown
+}
+
+/// The variable `name` of an environment, which has a part in the server of an address: whole,
+/// whatever it is called, but for who sends it.
+pub(super) fn said_of_server(text: &str) -> Said {
+    let mut hiding = Hiding::new(MARK);
+    let shown = hiding.address(text);
+    let shown = with_references(hiding.text(&shown), text);
+    let written = Value::String(shown.clone()).to_string();
+    if shown == text {
+        Said::Text(written)
+    } else {
+        Said::WithSecrets(written)
+    }
+}
+
+/// How the variable `name` of an environment is called in a snapshot.
+pub(super) fn variable_field(name: &str) -> String {
+    let name = if name == "secret" {
+        quoted(name)
+    } else {
+        written(name)
+    };
+    format!("variables.{name}")
+}
+
 fn told_text(text: String, named: Option<&str>, place: &str) -> Value {
     // `${env:API_TOKEN}` says whose it is, and is what has to be seen.
     let is_a_variable = text.starts_with("${") && text.find('}') == Some(text.len() - 1);
@@ -146,6 +214,7 @@ fn told_text(text: String, named: Option<&str>, place: &str) -> Value {
         }
         shown = hiding.address(&shown);
         shown = hiding.text(&shown);
+        shown = with_references(shown, &text);
     }
     if shown == text {
         return Value::String(text);

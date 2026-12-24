@@ -582,7 +582,7 @@ fn check_no_query(at: &Place, url: &str) -> Checked<()> {
 
 /// The scheme and the authority of a whole address, and what comes after them. `None` for the
 /// first when a variable starts it.
-pub(super) fn split_address(url: &str) -> Option<(&str, &str)> {
+pub(crate) fn split_address(url: &str) -> Option<(&str, &str)> {
     let lower = url.to_ascii_lowercase();
     let scheme = ["http://", "https://"]
         .into_iter()
