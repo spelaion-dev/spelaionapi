@@ -13,7 +13,8 @@ use spelaion_files::types::{CONNECTION_TYPES_FILE, TypeConfig};
 
 use super::kept::{KeptFolder, TrustError, TrustedFolders, root_of};
 use super::snapshots::{
-    Contents, FOR_PEOPLE, differences, known_hosts, said_of_server, snapshot, variable_field,
+    Contents, FOR_PEOPLE, For, differences, known_hosts, read_whole, said_of_server, snapshot,
+    variable_field,
 };
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
@@ -180,14 +181,21 @@ impl Comparing {
         let place = format!("{}\n{item}", self.root);
         let now = match says {
             None => None,
-            Some(says) => Some(
-                snapshot(says, skip, &place).ok_or_else(|| TrustError::File {
+            Some(says) => Some(snapshot(says, skip, &place, For::Keeping).ok_or_else(|| {
+                TrustError::File {
                     file: self.root.as_path().join(&item),
                     detail: "what it says cannot be compared".to_owned(),
-                })?,
-            ),
+                }
+            })?),
         };
+        let before = self.items.len();
         self.says_now(item, now);
+        let seen = || snapshot(says?, skip, &place, For::Reading);
+        if let Some(changed) = self.items.get_mut(before)
+            && let Some(seen) = seen()
+        {
+            read_whole(&mut changed.changes, &seen);
+        }
         Ok(())
     }
 
@@ -269,7 +277,7 @@ impl Comparing {
             .collect();
         for (item, says) in std::mem::take(&mut self.environments) {
             let place = format!("{}\n{item}", self.root);
-            let Some(now) = snapshot(&says, &FOR_PEOPLE, &place) else {
+            let Some(now) = snapshot(&says, &FOR_PEOPLE, &place, For::Keeping) else {
                 continue;
             };
             for (name, value) in &says.variables {

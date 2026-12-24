@@ -12,7 +12,7 @@ use serde::Serialize;
 
 use super::comparing::{environment_item, folder_item, request_item};
 use super::kept::{KeptFolder, TrustedFolders, root_of};
-use super::snapshots::{FOR_PEOPLE, snapshot};
+use super::snapshots::{FOR_PEOPLE, For, snapshot};
 use crate::collections::{FolderDefaults, Request, TreeItem};
 use crate::environments::Environment;
 
@@ -36,7 +36,7 @@ impl TrustedFolders {
     fn wrote<T: Serialize>(&self, folder: &Path, item: &str, was: Option<&T>, now: &T) {
         self.follow(folder, |root, kept| {
             let place = format!("{root}\n{item}");
-            let says = |says: &T| snapshot(says, &FOR_PEOPLE, &place);
+            let says = |says: &T| snapshot(says, &FOR_PEOPLE, &place, For::Keeping);
             let is_theirs = match was {
                 None => !kept.items.contains_key(item),
                 Some(was) => {
@@ -56,7 +56,7 @@ impl TrustedFolders {
         self.follow(folder, |root, kept| {
             let item = request_item(id);
             let place = format!("{root}\n{item}");
-            let says = |says: &Request| snapshot(says, &FOR_PEOPLE, &place);
+            let says = |says: &Request| snapshot(says, &FOR_PEOPLE, &place, For::Keeping);
             let trusted = kept.items.get(&item);
             let is_trusted = |was: &Request| trusted.is_some() && says(was).as_ref() == trusted;
             let are_trusted = were.into_iter().all(is_trusted);
