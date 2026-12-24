@@ -12,7 +12,8 @@ use std::time::Duration;
 use spelaion_files::keychain_names::KeychainScope;
 use spelaion_files::known_hosts::{known_hosts_entries, trusted_text};
 use spelaion_files::profiles::{
-    AuthMethod, PasswordRef, ProfileFile, ProfileHop, ProfileProxyKind, TUNNELS_DIR, find_profiles,
+    AuthMethod, PasswordRef, ProfileFile, ProfileHop, ProfileProxyKind, ProfileWay, TUNNELS_DIR,
+    find_profiles,
 };
 use spelaion_files::reference::{ReferenceProblem, SecretSource, secret_source};
 use spelaion_files::secret_reading::{ReadSecret, SecretError, SecretSources, read_secret};
@@ -47,6 +48,13 @@ pub enum TunnelProblem {
     Ssm,
     #[error("it goes through Kubernetes, which SpelaionAPI does not speak")]
     Kubernetes,
+    /// Its `[before]`. Going through it as if it said nothing could send in the clear, or
+    /// elsewhere, what was to go through a VPN.
+    #[error(
+        "the program `{program}` has to run before it opens ([before]), and SpelaionAPI does not \
+         run it yet"
+    )]
+    Before { program: String },
     #[error("`{field}` chooses a program to run, and a team's file cannot")]
     RunsAProgram { field: String },
     #[error("`{field}` needs {}", missing.join(", "))]
@@ -210,29 +218,35 @@ fn missing(field: &str, error: &VariableError) -> TunnelProblem {
 /// A profile that can be gone through, with nothing left to replace.
 pub(super) struct Usable {
     named: Named,
+    way: ProfileWay,
     identity_files: Vec<Option<PathBuf>>,
 }
 
 /// Whether all of it can be done, before any secret is read for it.
 pub(super) fn usable(
-    mut named: Named,
+    named: Named,
     environment: &OpenEnvironment,
     sources: &SecretSources,
 ) -> Result<Usable, NotSent> {
     let name = named.name.clone();
     let refused = not_sent(&name);
-    if named.says.ssm.is_some() {
-        return Err(refused(TunnelProblem::Ssm));
-    }
-    if named.says.kubernetes.is_some() {
-        return Err(refused(TunnelProblem::Kubernetes));
-    }
     if named.of == FileOf::Team
         && let Some(field) = named.says.programs().into_iter().next()
     {
         return Err(refused(TunnelProblem::RunsAProgram { field }));
     }
-    let mut texts = texts_mut(&mut named.says);
+    let mut way = named.says.way_to_open().map_err(|before| {
+        refused(TunnelProblem::Before {
+            program: before.program,
+        })
+    })?;
+    if way.ssm.is_some() {
+        return Err(refused(TunnelProblem::Ssm));
+    }
+    if way.kubernetes.is_some() {
+        return Err(refused(TunnelProblem::Kubernetes));
+    }
+    let mut texts = texts_mut(&mut way);
     let user = persons_variables(environment, texts.iter().map(|(_, text)| &**text))?;
     for (field, text) in &mut texts {
         let worth = vars::expand(text, &user, sources.environment.as_ref())
@@ -243,7 +257,7 @@ pub(super) fn usable(
             return Err(refused(TunnelProblem::Empty { field }));
         }
     }
-    let files = named.says.hops.iter().enumerate().map(|(n, hop)| {
+    let files = way.hops.iter().enumerate().map(|(n, hop)| {
         let file = hop.identity_file.as_deref()?;
         let field = || format!("hops.{}.identity_file", n + 1);
         Some(whole(file).ok_or_else(|| TunnelProblem::NotWhole { field: field() }))
@@ -254,19 +268,20 @@ pub(super) fn usable(
         .map_err(refused)?;
     Ok(Usable {
         named,
+        way,
         identity_files,
     })
 }
 
 /// The texts that can have variables: not a password, which says where one is, nor a program.
-fn texts_mut(says: &mut ProfileFile) -> Vec<(String, &mut String)> {
+fn texts_mut(way: &mut ProfileWay) -> Vec<(String, &mut String)> {
     let mut texts = Vec::new();
-    if let Some(proxy) = &mut says.proxy {
+    if let Some(proxy) = &mut way.proxy {
         texts.push(("proxy.host".to_owned(), &mut proxy.host));
         let user = proxy.user.as_mut();
         texts.extend(user.map(|user| ("proxy.user".to_owned(), user)));
     }
-    for (n, hop) in says.hops.iter_mut().enumerate() {
+    for (n, hop) in way.hops.iter_mut().enumerate() {
         let field = |own: &str| format!("hops.{}.{own}", n + 1);
         texts.push((field("host"), &mut hop.host));
         texts.push((field("user"), &mut hop.user));
@@ -326,7 +341,7 @@ impl Usable {
                     problem,
                 }
             })?;
-            match read_secret(&source, None, sources) {
+            match read_secret(&source, &[], sources) {
                 Ok(ReadSecret::Found(secret)) => {
                     // One that is refused is asked for, and the new one goes in its place.
                     let entry = match source {
@@ -343,7 +358,7 @@ impl Usable {
             }
         };
 
-        let (proxy, proxy_entry) = match &says.proxy {
+        let (proxy, proxy_entry) = match &self.way.proxy {
             None => (None, None),
             Some(proxy) => {
                 let own = scope.proxy_password(&name);
@@ -365,7 +380,7 @@ impl Usable {
         };
         let mut hops = Vec::new();
         let mut hop_entries = Vec::new();
-        for (n, (hop, identity_file)) in says.hops.iter().zip(self.identity_files).enumerate() {
+        for (n, (hop, identity_file)) in self.way.hops.iter().zip(self.identity_files).enumerate() {
             let own = scope.hop_password(&name, n);
             let field = format!("hops.{}.password", n + 1);
             let (password, entry) = read(field, hop.password.as_ref(), own)?;

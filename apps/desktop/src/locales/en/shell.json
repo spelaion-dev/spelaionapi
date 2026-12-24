@@ -968,6 +968,7 @@
     "notThere": "there is none with that name",
     "ssm": "it goes through AWS SSM, which this app does not speak",
     "kubernetes": "it goes through Kubernetes, which this app does not speak",
+    "before": "the program “{{program}}” has to run before it opens ([before]), and this app does not run it yet",
     "doesNotLoad": "it does not load: {{detail}}",
     "link": "{{file}} is a link, and what is there may be outside the team's folder",
     "runsAProgram": "“{{field}}” chooses a program to run, and a team's file cannot",

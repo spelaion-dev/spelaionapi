@@ -838,6 +838,79 @@ fn a_profile_is_used_whole_or_not_at_all() {
     assert!(matches!(person.refused(to), TunnelProblem::DoesNotLoad(_)));
 }
 
+/// It could be what brings a VPN up: without it, the way would be another.
+#[tokio::test]
+async fn a_profile_that_needs_a_program_first_is_not_opened_without_it() {
+    let server = parrot().await;
+    let proxy = Proxy::to(&server, false).await;
+    let person = Person::new();
+    person.environment("e");
+    let before = "[before]\nprogram = \"vpn\"\nargs = [\"up\"]\n";
+    let profile = proxy.profile("");
+    // Before its proxy, alone, or before a way that is not spoken here either.
+    for says in [
+        format!("{profile}\n{before}"),
+        before.to_owned(),
+        format!("{before}[kubernetes]\nresource = \"svc/api\""),
+    ] {
+        person.profile(&says);
+        let program = "vpn".into();
+        let problem = person.refused("http://inside.test/");
+        assert_eq!(problem, TunnelProblem::Before { program }, "{says}");
+        assert!(problem.to_string().contains("`vpn` has to run"));
+    }
+    assert!(proxy.asked().is_empty());
+    // It goes through it with no such table.
+    person.profile(&profile);
+    done(&person.send("e", "http://inside.test/")).await;
+    assert_eq!(proxy.asked().len(), 1);
+}
+
+#[test]
+fn the_program_of_a_teams_profile_is_reviewed_and_never_run() {
+    let person = Person::new();
+    let team = person.team();
+    let hop = "[[hops]]\nhost = \"bastion\"\nuser = \"x\"\n";
+    let write = |before: &str| {
+        let says = format!("{hop}[before]\n{before}");
+        person.write(&team, "tunnels/way.toml", &says);
+    };
+    let seen = || {
+        let review = person.trusted().review(&team).unwrap();
+        let items = review.items().iter();
+        let way = items.filter(|item| item.item() == "tunnels/way.toml");
+        let changes = way.flat_map(|item| item.changes().to_vec());
+        let after = changes.map(|change| (change.field, format!("{:?}", change.after)));
+        after.collect::<BTreeMap<_, _>>()
+    };
+    person.write(&team, "environments/e.toml", "tunnel = \"way\"");
+    write("program = \"vpn\"\nargs = [\"up\"]");
+    let first = seen();
+    assert!(first["before.program"].contains("vpn"), "{first:?}");
+    assert!(first["before.args"].contains("up"), "{first:?}");
+    person.trust();
+    for (now, field) in [
+        ("program = \"calc\"\nargs = [\"up\"]", "before.program"),
+        ("program = \"calc\"\nargs = [\"down\"]", "before.args"),
+        (
+            "program = \"calc\"\nargs = [\"down\"]\ntimeout = 600",
+            "before.timeout",
+        ),
+    ] {
+        write(now);
+        assert_eq!(person.untrusted(), ["tunnels/way.toml"], "{now}");
+        assert_eq!(seen().into_keys().collect::<Vec<_>>(), [field]);
+        person.trust();
+    }
+    // Trusted, and it is not opened all the same.
+    let refused = person.step(&person.teams(), "e", "https://inside.test/");
+    let Err(NotSent::Tunnel { problem, .. }) = refused else {
+        panic!("{refused:?}");
+    };
+    let field = "before.program".into();
+    assert_eq!(*problem, TunnelProblem::RunsAProgram { field });
+}
+
 #[tokio::test]
 async fn nothing_goes_by_what_a_team_says_until_it_is_trusted() {
     let server = parrot().await;

@@ -4493,8 +4493,8 @@ dependencies = [
 
 [[package]]
 name = "spelaion-files"
-version = "0.1.0"
-source = "git+https://github.com/spelaion-dev/spelaion-common?tag=v0.1.0#7a27398ab8d3ff8567c09b5bdfa49dd3fbf3fd29"
+version = "0.3.0"
+source = "git+https://github.com/spelaion-dev/spelaion-common?tag=v0.3.0#b46e6d3b382e695cf7f4282e8cf78a42816d8e77"
 dependencies = [
  "apple-native-keyring-store",
  "dbus-secret-service-keyring-store",
@@ -4502,6 +4502,7 @@ dependencies = [
  "rustix",
  "schemars 1.2.3",
  "serde",
+ "spelaion-secret",
  "thiserror 2.0.21",
  "toml",
  "toml_edit",
@@ -4511,9 +4512,17 @@ dependencies = [
 ]
 
 [[package]]
+name = "spelaion-secret"
+version = "0.3.0"
+source = "git+https://github.com/spelaion-dev/spelaion-common?tag=v0.3.0#b46e6d3b382e695cf7f4282e8cf78a42816d8e77"
+dependencies = [
+ "zeroize",
+]
+
+[[package]]
 name = "spelaion-transport"
-version = "0.1.0"
-source = "git+https://github.com/spelaion-dev/spelaion-common?tag=v0.1.0#7a27398ab8d3ff8567c09b5bdfa49dd3fbf3fd29"
+version = "0.3.0"
+source = "git+https://github.com/spelaion-dev/spelaion-common?tag=v0.3.0#b46e6d3b382e695cf7f4282e8cf78a42816d8e77"
 dependencies = [
  "argon2",
  "async-trait",
@@ -4523,6 +4532,7 @@ dependencies = [
  "ring",
  "russh",
  "rustix",
+ "spelaion-secret",
  "thiserror 2.0.21",
  "tokio",
  "win32job",
@@ -5208,7 +5218,7 @@ source = "registry+https://github.com/rust-lang/crates.io-index"
 checksum = "32497e9a4c7b38532efcdebeef879707aa9f794296a4f0244f6f69e9bc8574bd"
 dependencies = [
  "fastrand",
- "getrandom 0.4.4",
+ "getrandom 0.3.4",
  "once_cell",
  "rustix",
  "windows-sys 0.61.2",

@@ -230,7 +230,7 @@ pub(super) fn read_values(
                             problem,
                         }
                     })?;
-                read_secret(&source, None, sources).map_err(|error| ValueError::Secret {
+                read_secret(&source, &[], sources).map_err(|error| ValueError::Secret {
                     name: name.clone(),
                     error,
                 })?
@@ -373,7 +373,7 @@ impl Changed {
             return Ok(());
         };
         self.before.push((entry.clone(), Some(had)));
-        keychain::forget(keychain, &entry, None)
+        keychain::forget(keychain, &entry, &[])
     }
 
     /// Puts everything back, as far as the keychain lets it: the last one first, since two
@@ -382,7 +382,7 @@ impl Changed {
         for (entry, had) in self.before.into_iter().rev() {
             let _ = match had {
                 Some(secret) => keychain::remember(keychain, &entry, &secret),
-                None => keychain::forget(keychain, &entry, None),
+                None => keychain::forget(keychain, &entry, &[]),
             };
         }
     }

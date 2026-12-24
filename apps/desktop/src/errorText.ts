@@ -180,6 +180,8 @@ function tunnelProblemText(t: Say, problem: TunnelProblemItem): string {
       return t("tunnel.doesNotLoad", { detail: fileProblemText(t, problem.problem) });
     case "link":
       return t("tunnel.link", { file: problem.file });
+    case "before":
+      return t("tunnel.before", { program: problem.program });
     case "runsAProgram":
     case "empty":
     case "notWhole":
