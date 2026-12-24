@@ -1,7 +1,7 @@
 import { type FormEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TreeItemItem, WhereItem } from "../bindings";
-import { canGoIn, namesTo, parentOf, type Tree } from "../tree";
+import { canGoIn, isTeam, namesTo, parentOf, type Tree } from "../tree";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
 
@@ -152,7 +152,7 @@ export function SaveDialog({
   const { t } = useTranslation("shell");
   const id = useId();
   const [name, setName] = useState(suggested);
-  const [inside, setInside] = useState(folder ?? tree.folders[0]?.id ?? NONE);
+  const [inside, setInside] = useState(folder ?? tree.folders.find(({ id }) => !isTeam(id))?.id ?? NONE);
   const [collection, setCollection] = useState("");
   const [credentials, setCredentials] = useState<readonly string[]>([]);
   // The tab does not change behind the dialog.
@@ -173,7 +173,7 @@ export function SaveDialog({
         <div className="field">
           <label htmlFor={id}>{t("dialog.folder")}</label>
           <select id={id} className="input" value={inside} onChange={(event) => setInside(event.target.value)}>
-            <FolderOptions tree={tree} />
+            <FolderOptions tree={tree} able={(one) => !isTeam(one)} />
             <option value={NONE}>{t("save.newCollection")}</option>
           </select>
         </div>

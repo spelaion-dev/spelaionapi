@@ -5,6 +5,7 @@ import type {
   BodyFileProblemItem,
   CommandError_Serialize as CommandError,
   DraftProblemItem,
+  FolderProblemItem_Serialize as FolderProblemItem,
   EnvironmentProblemItem,
   FileProblemItem_Serialize as FileProblemItem,
   HistoryProblemItem,
@@ -321,6 +322,26 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
   }
 }
 
+/** Why a team's folder was not opened, closed or reviewed. */
+function folderProblemText(t: Say, problem: FolderProblemItem): string {
+  switch (problem.kind) {
+    case "noTeamFolder":
+    case "link":
+      return t(`folders.not.${problem.kind}`, { folder: problem.folder });
+    case "doesNotLoad":
+      return fileProblemText(t, problem.problem);
+    case "system":
+      return t("folders.not.system", { file: problem.file, detail: problem.detail });
+    case "notOpen":
+    case "noReview":
+      return t(`folders.not.${problem.kind}`);
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Why the history was not read or written. */
 export function historyProblemText(t: Say, problem: HistoryProblemItem): string {
   switch (problem.kind) {
@@ -348,6 +369,8 @@ function saveProblemText(t: Say, problem: SaveProblemItem): string {
     case "noName":
     case "notInCollection":
     case "intoItself":
+    case "anotherFolder":
+    case "notOpen":
       return t(`notSaved.${problem.kind}`);
     case "exists":
     case "link":
@@ -476,6 +499,12 @@ export function errorText(t: Say, error: CommandError): string {
       return t("environment.secretsNotKept", { problem: secretProblemText(t, error.problem) });
     case "secretsNotForgotten":
       return t("environment.secretsNotForgotten", { problem: secretProblemText(t, error.problem) });
+    case "notTrusted":
+      return t("inEnvironment.notTrusted", { folder: error.folder });
+    case "trust":
+      return t("folders.trustFailed", { detail: error.detail });
+    case "folder":
+      return folderProblemText(t, error.problem);
     case "notAsked":
       return t("errors.notAsked");
     case "history":

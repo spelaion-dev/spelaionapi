@@ -52,7 +52,52 @@
       "open": "No se pudo abrir «{{name}}»: {{detail}}",
       "duplicate": "No se pudo duplicar «{{name}}»: {{detail}}",
       "move": "No se pudo mover «{{name}}»: {{detail}}",
-      "delete": "No se pudo eliminar «{{name}}»: {{detail}}"
+      "delete": "No se pudo eliminar «{{name}}»: {{detail}}",
+      "close": "No se pudo cerrar «{{name}}»: {{detail}}"
+    }
+  },
+  "folders": {
+    "openTitle": "Abrir la carpeta de un equipo",
+    "openText": "La de un repositorio que tiene una carpeta .spelaion. No se confía en nada de ella hasta que lo revises.",
+    "repository": "Carpeta del repositorio",
+    "choose": "Elegir la carpeta del repositorio",
+    "chooseFolder": "Elegir una carpeta…",
+    "open": "Abrir",
+    "review": "Revisar",
+    "reviewIt": "Revisar lo que ha cambiado…",
+    "stopTrusting": "Dejar de confiar",
+    "close": "Cerrar la carpeta",
+    "reviewTitle": "Revisar la carpeta del equipo",
+    "newText": "Todavía no confías en nada de esta carpeta. Mira a qué servidores van las peticiones y qué toman de este ordenador. Confías en todo lo que se muestra aquí, y en nada más.",
+    "changedText": "Esto no está como cuando confiaste en ello. Confías en todo lo que se muestra aquí, y en nada más.",
+    "asTrusted": "Todo está como cuando confiaste en ello.",
+    "kinds": {
+      "new": "Nuevo",
+      "gone": "Ya no está",
+      "changed": "Cambiado"
+    },
+    "field": "Campo",
+    "before": "Antes",
+    "after": "Ahora",
+    "whole": "El archivo entero",
+    "notThere": "No está",
+    "nothing": "Nada",
+    "bytes": "Un archivo de {{size}}",
+    "hides": "Lo que puede ser secreto se oculta aquí: dos valores que se ven iguales pueden ser distintos.",
+    "notNow": "Ahora no",
+    "trust": "Confiar en lo que se muestra",
+    "trustFailed": "No se ha podido leer o escribir en qué confías: {{detail}}",
+    "stopTitle": "¿Dejar de confiar en «{{name}}»?",
+    "stopText": "No se envía nada de ella hasta que la revises otra vez. Sus archivos se quedan como están.",
+    "closeTitle": "¿Cerrar «{{name}}»?",
+    "closeText": "Sus peticiones y entornos dejan de verse en la aplicación. Sus archivos se quedan como están, y también aquello en lo que confías.",
+    "collectionTitle": "Colección nueva en «{{name}}»",
+    "not": {
+      "noTeamFolder": "{{folder}} no tiene una carpeta .spelaion.",
+      "link": "{{folder}} es un enlace, y lo que hay detrás puede no ser del repositorio. No se ha abierto.",
+      "system": "{{file}}: {{detail}}",
+      "notOpen": "Esa carpeta ya no está abierta.",
+      "noReview": "Esa revisión ya no está. Envía otra vez la petición, o revisa la carpeta entera."
     }
   },
   "welcome": {
@@ -97,6 +142,7 @@
     "file": {
       "another": "El archivo de esta petición ha cambiado desde que esta pestaña lo leyó.",
       "gone": "El archivo de esta petición ya no está. Al guardar se escribe de nuevo.",
+      "notOpen": "La carpeta del equipo de esta petición no está abierta.",
       "broken": "El archivo de esta petición ya no carga. {{detail}}",
       "reload": "Perder esto y mostrar el archivo"
     },
@@ -197,6 +243,8 @@
     "noName": "Escribe un nombre.",
     "notInCollection": "Una petición va en una colección.",
     "intoItself": "Una carpeta no puede ir dentro de sí misma.",
+    "anotherFolder": "No puede ir a otra carpeta: nada sale de la carpeta de un equipo ni entra en ella.",
+    "notOpen": "La carpeta del equipo ya no está abierta. No se ha guardado nada.",
     "exists": "Ya hay un archivo en {{file}}.",
     "link": "{{file}} es un enlace a otro sitio: ahí no se escribe nada.",
     "badName": "«{{name}}» no puede ser el nombre de un archivo.",
@@ -385,6 +433,10 @@
       "duplicate_item": "Duplicar lo seleccionado en Peticiones",
       "move_item": "Mover lo seleccionado en Peticiones",
       "delete_item": "Eliminar lo seleccionado en Peticiones",
+      "open_folder": "Abrir la carpeta de un equipo",
+      "review_folder": "Revisar lo que ha cambiado en la carpeta del equipo",
+      "stop_trusting": "Dejar de confiar en la carpeta del equipo",
+      "close_folder": "Cerrar la carpeta del equipo",
       "paste_curl": "Pegar un comando de cURL",
       "copy_as_curl": "Copiar como comando de cURL",
       "choose_environment": "Elegir el entorno",
@@ -396,6 +448,7 @@
       "show_cookies": "Mostrar las cookies del entorno"
     },
     "unselected": "Necesita algo seleccionado en Peticiones",
+    "noTeam": "Necesita algo de un equipo seleccionado en Peticiones",
     "noEnvironment": "Necesita un entorno elegido"
   },
   "settings": {
@@ -594,6 +647,8 @@
     "gone": "{{name}} (ya no está)",
     "label": "Entorno: {{name}}",
     "withType": "{{name}} ({{type}})",
+    "ofTeam": "De {{team}}",
+    "ofTeamWith": "{{type}} · de {{team}}",
     "choose": "Elegir un entorno",
     "asksEverySend": "{{type}} · pregunta antes de cada envío",
     "asksChanges": "{{type}} · pregunta antes de un cambio",
@@ -601,6 +656,7 @@
     "edit": "Editar «{{name}}»…",
     "new": "Entorno nuevo…",
     "newTitle": "Entorno nuevo",
+    "newTitleIn": "Entorno nuevo en «{{name}}»",
     "editTitle": "Entorno «{{name}}»",
     "type": "Tipo",
     "noType": "Ninguno",

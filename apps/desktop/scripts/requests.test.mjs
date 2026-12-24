@@ -34,7 +34,7 @@ import {
   withPart,
 } from "../src/drafts.ts";
 import { suggestedName } from "../src/tabNames.ts";
-import { buildTree, canGoIn, folderSelected, inSight, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, requestCount, revealed, rowsOf, viewAfter, wordsOf } from "../src/tree.ts";
+import { buildTree, canGoIn, folderSelected, inSight, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, revealed, rowsOf, teamOf, viewAfter, wordsOf } from "../src/tree.ts";
 
 const folder = (id, name = id.split("/").at(-1)) => ({ id, name, problem: null });
 const request = (id, name, url = "/x", method = "GET") => ({ id, name, says: { kind: "loaded", method, url } });
@@ -131,6 +131,13 @@ test("a request goes in a folder, and a folder never inside itself", () => {
   assert.ok(!canGoIn(orders, "shop") && !canGoIn(orders, "shop/orders") && !canGoIn(orders, "shop/orders/deep"));
   assert.ok(canGoIn({ kind: "folder", id: "shop/o" }, "shop/orders"), "a name that starts the same is another folder");
   assert.ok(!canGoIn({ kind: "folder", id: "shop" }, null));
+  // What a team shares stays in its folder, and what is the person's out of it.
+  const theirs = { kind: "request", id: "/ab/shop/r" };
+  const inner = { kind: "folder", id: "/ab/shop/orders" };
+  assert.ok(canGoIn(theirs, "/ab/users") && canGoIn(inner, "/ab"));
+  assert.ok(!canGoIn(theirs, "/ab") && !canGoIn(theirs, "users") && !canGoIn(theirs, "/cd/users"));
+  assert.ok(!canGoIn(inner, null) && !canGoIn(orders, "/ab") && !canGoIn(ping, "/ab/shop"));
+  assert.ok(!canGoIn({ kind: "folder", id: "/ab" }, null) && !canGoIn({ kind: "folder", id: "/ab" }, "/cd"));
 });
 
 test("what is renamed or moved goes on being selected, and open", () => {
@@ -164,6 +171,17 @@ const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search",
 const open = (change) => shown(NO_TABS, item(change));
 const type = (tabs, write) => edited(tabs, tabs.tabs[0].id, write);
 
+test("a team's folder is above its collections, and in none", () => {
+  const folder = (id, name, team = null) => ({ id, name, team, problem: null });
+  const request = { id: "/ab/shop/r", name: "R", says: { kind: "loaded", method: "GET", url: "/r" } };
+  const all = buildTree({ folders: [folder("shop", "Shop"), folder("/ab", "Repository", "/work/r"), folder("/ab/shop", "Theirs")], requests: [request], problems: [], changed: [] });
+  assert.deepEqual(all.collections.map(({ id }) => id), ["shop", "/ab"]);
+  assert.deepEqual(namesTo(all, "/ab/shop"), ["Repository", "Theirs"]);
+  assert.deepEqual(["shop", "/ab", "/ab/shop"].map(parentOf), [null, null, "/ab"]);
+  assert.deepEqual(["shop/a", "/ab", "/ab/shop/r"].map(teamOf), [null, "/ab", "/ab"]);
+  assert.deepEqual(["shop", "", "/ab", "/ab/shop"].map(isTeam), [false, false, true, false]);
+});
+
 test("a saved request is shown as its file says it, and nothing changes until it is edited", () => {
   const tabs = open();
   const [tab] = tabs.tabs;
@@ -172,7 +190,7 @@ test("a saved request is shown as its file says it, and nothing changes until it
   assert.deepEqual(editedItem(tab), { ...file, headers: [file.headers[0], { ...file.headers[1], value: "" }] });
   assert.equal(tabs.active, tab.id);
   const { folder: where, saved: which, body } = draftItem(tab);
-  assert.deepEqual([where, which, body], ["shop", "shop/search", file.body]);
+  assert.deepEqual([where, which, body], ["shop", { id: "shop/search", version: 1 }, file.body]);
 });
 
 const part = (name, change) => ({ name, value: null, file: null, contentType: null, enabled: true, description: null, ...change });

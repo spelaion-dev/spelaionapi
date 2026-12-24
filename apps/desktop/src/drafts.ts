@@ -576,7 +576,7 @@ export function draftItem(draft: Draft, environment: string | null = null): Draf
     body: bodyItem(body),
     followRedirects: redirectsItem(redirects),
     folder: folderOf(place),
-    saved: place.kind === "saved" ? place.request : null,
+    saved: place.kind === "saved" ? { id: place.request, version: place.version } : null,
     environment,
   };
 }

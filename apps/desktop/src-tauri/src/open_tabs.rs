@@ -5,7 +5,8 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use spelaionapi_core::collections::{Body, CollectionsFolder};
+use spelaionapi_core::collections::Body;
+use spelaionapi_core::folders::Folders;
 use spelaionapi_core::open_tabs::{OpenTab, OpenTabs, Place, RestoredPlace, RestoredTab, Written};
 use spelaionapi_core::personal_folder;
 use spelaionapi_desktop_macros::command;
@@ -13,7 +14,8 @@ use tauri::State;
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
-use crate::requests::{BodyItem, EditedItem, Known, OpenedItem, Requests, ShownItem, folder};
+use crate::folders::folders;
+use crate::requests::{BodyItem, EditedItem, Known, OpenedItem, Requests, ShownItem};
 
 /// The file they are in, from the time that they are restored until the app ends.
 #[derive(Clone, Default)]
@@ -127,10 +129,7 @@ fn to_show(tab: RestoredTab, known: &mut Known) -> RestoredItem {
                 now: Some(now),
                 is_same,
             } => {
-                let mut opened = known.opened(request, *now);
-                if !is_same {
-                    opened.version = Known::NOT_SHOWN;
-                }
+                let opened = known.opened_as(request, *now, is_same);
                 RestoredPlaceItem::Saved {
                     opened: Box::new(opened),
                 }
@@ -144,10 +143,10 @@ fn to_show(tab: RestoredTab, known: &mut Known) -> RestoredItem {
 
 fn restore(
     tabs: &OpenTabs,
-    files: &CollectionsFolder,
+    files: &Folders,
     known: &mut Known,
 ) -> std::io::Result<Vec<RestoredItem>> {
-    let tabs = tabs.restore(files)?;
+    let tabs = tabs.restore(&|id| files.read_request(id).ok().flatten())?;
     Ok(tabs.into_iter().map(|tab| to_show(tab, known)).collect())
 }
 
@@ -172,7 +171,7 @@ pub async fn restore_tabs(
                 None => return Ok(None),
             },
         };
-        let restored = restore(&tabs, &folder()?, &mut requests.known()).map_err(not_read)?;
+        let restored = restore(&tabs, &folders()?, &mut requests.known()).map_err(not_read)?;
         // Only now: what could not be read is not to be written over.
         *keeping = Some(tabs);
         Ok(Some(restored))
@@ -191,7 +190,7 @@ pub async fn keep_tabs(
     let (keeping, requests) = (keeping.tabs.clone(), requests.inner().clone());
     blocking(move || {
         let not_saved = |detail: String| CommandError::NotSaved { detail };
-        let files = folder()?;
+        let files = folders()?;
         let keeping = keeping.lock().unwrap_or_else(PoisonError::into_inner);
         let Some(keeping) = keeping.as_ref() else {
             return Err(not_saved("the open tabs were not restored".into()));
@@ -201,7 +200,7 @@ pub async fn keep_tabs(
             tabs.into_iter().map(|tab| to_keep(tab, &known)).collect()
         };
         keeping
-            .keep(&tabs, &files)
+            .keep(&tabs, &|id| files.read_request(id).ok().flatten())
             .map_err(|error| not_saved(error.to_string()))
     })
     .await
@@ -224,8 +223,6 @@ pub async fn set_tabs_aside(keeping: State<'_, Keeping>) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use spelaion_files::FileOf;
-
     use super::*;
 
     const SAYS: &str = "schema_version = 1\nmethod = \"GET\"\nurl = \"http://a\"\n";
@@ -251,8 +248,9 @@ mod tests {
             missing: Vec::new(),
         };
         let tabs = OpenTabs::claim(dir).unwrap().unwrap();
-        let files = CollectionsFolder::new(dir, FileOf::Person);
-        tabs.keep(&[to_keep(tab, known)], &files).unwrap();
+        let files = Folders::new(dir);
+        let read = |id: &str| files.read_request(id).ok().flatten();
+        tabs.keep(&[to_keep(tab, known)], &read).unwrap();
         let mut known = Known::default();
         let mut back = restore(&tabs, &files, &mut known).unwrap();
         (back.remove(0), known)
@@ -264,7 +262,7 @@ mod tests {
         let file = dir.path().join("apis/c/r.toml");
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
         std::fs::write(&file, SAYS).unwrap();
-        let files = CollectionsFolder::new(dir.path(), FileOf::Person);
+        let files = Folders::new(dir.path());
         let mut known = Known::default();
         let says = files.read_request("c/r").unwrap().unwrap();
         let opened = known.opened("c/r".into(), says);

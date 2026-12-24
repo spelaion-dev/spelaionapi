@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette } from "./components/CommandPalette";
@@ -10,6 +10,7 @@ import { CookiesDialog } from "./components/CookiesDialog";
 import { CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
 import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
+import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
@@ -21,17 +22,17 @@ import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, pasted, restored, unsaved, type Written } from "./drafts";
-import { savedOf } from "./environments";
+import { savedOf, typesOf } from "./environments";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
-import { bindings, type CommandId, commandFor, isRequestCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TreeCommand } from "./keymap";
+import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TeamCommand, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
 import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
 import type { SendAsk } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
-import { folderSelected, keyOf } from "./tree";
+import { folderSelected, isTeam, keyOf, teamOf } from "./tree";
 import { useEnvironments } from "./useEnvironments";
 import { useHistory } from "./useHistory";
 import { type Forgotten, useKeeping } from "./useKeeping";
@@ -57,7 +58,12 @@ type Open =
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
   | { readonly kind: "copyCurl"; readonly tab: Draft }
   | { readonly kind: "clearHistory" }
-  | { readonly kind: "newEnvironment" }
+  /** In the team's folder `inside`, or with `null` one of the person's. */
+  | { readonly kind: "newEnvironment"; readonly inside: string | null }
+  | { readonly kind: "openFolder" }
+  /** Of a team's folder; `tab` is the one whose send was refused for it. */
+  | { readonly kind: "review"; readonly review: ReviewItem; readonly tab: number | null }
+  | { readonly kind: "stopTrusting" | "closeFolder"; readonly team: string; readonly name: string }
   /** Of the environment `id`, or of what is sent in none. */
   | { readonly kind: "cookies"; readonly id: string | null; readonly name: string | null }
   /** `says`: what its file said when the dialog opened. */
@@ -183,7 +189,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const environmentActions = useMemo<EnvironmentActions>(
     () => ({
       choose: (id) => void chooseEnvironment(id),
-      create: () => setDialog({ kind: "newEnvironment" }),
+      create: () => setDialog({ kind: "newEnvironment", inside: null }),
       edit: (id) => void edit.current(id),
       cookies: () => cookies.current(),
     }),
@@ -196,6 +202,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (id === "show_cookies" && (environments === null || environments.chosen.kind === "gone")) return t("palette.noEnvironment");
     if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
+    if (isTreeCommand(id) && id !== "new_folder" && selected !== null && isTeam(selected.id)) return t("palette.notNow");
+    if (isTeamCommand(id) && teamSelected === null) return t("palette.noTeam");
     if (id === "filter_requests" && (requests.tree?.count ?? 0) === 0) return t("palette.notNow");
     return isRequestCommand(id) && handleInFront()?.can(id) !== true ? t("palette.notNow") : null;
   };
@@ -236,6 +244,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   // What the commands of the tree act on: what is selected there, while it is there.
   const { selected: chosen } = requests.view;
   const selected = chosen === null ? null : (requests.tree?.nodes.get(keyOf(chosen)) ?? null);
+  const teamSelected = selected === null ? null : teamOf(selected.id);
   const nameOf = (item: TreeItemItem) => requests.tree?.nodes.get(keyOf(item))?.name ?? item.id;
   const actions: TreeActions = {
     open: (request, focus) =>
@@ -251,6 +260,29 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     move: (item) => setDialog({ kind: "move", item, name: nameOf(item) }),
     moveTo: (item, inside) => void requests.drop(item, nameOf(item), inside),
     remove: (item) => setDialog({ kind: "delete", item, name: nameOf(item) }),
+    openFolder: () => setDialog({ kind: "openFolder" }),
+    review: (team) => void reviewFolder(team),
+    stopTrusting: (team) => setDialog({ kind: "stopTrusting", team, name: nameOf({ kind: "folder", id: team }) }),
+    closeFolder: (team) => setDialog({ kind: "closeFolder", team, name: nameOf({ kind: "folder", id: team }) }),
+    newEnvironment: (inside) => setDialog({ kind: "newEnvironment", inside }),
+  };
+
+  /** Shows what is not as it was trusted in the team's folder `team`. */
+  const reviewFolder = async (team: string) => {
+    const result = await commands.reviewFolder(team);
+    if (result.status === "error") setFailure(result.error);
+    else setDialog({ kind: "review", review: result.data, tab: null });
+  };
+  /** Opens the team's folder of a repository, and shows its review unless it is all trusted. */
+  const openFolder = async (path: string): Promise<string | null> => {
+    const result = await commands.openFolder(path);
+    if (result.status === "error") return errorText(t, result.error);
+    setDialog(null);
+    await Promise.all([requests.showFolder(result.data), refreshEnvironments()]);
+    const review = await commands.reviewFolder(result.data);
+    if (review.status === "error") setFailure(review.error);
+    else if (!review.data.isAsTrusted) setDialog({ kind: "review", review: review.data, tab: null });
+    return null;
   };
 
   /** Shows a send of the history in a tab of its own. Nothing is sent. */
@@ -276,6 +308,20 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (tab !== undefined) setDialog({ kind: "copyCurl", tab });
   };
 
+  const runInTeam = (id: TeamCommand, team: string) => {
+    switch (id) {
+      case "review_folder":
+        return actions.review(team);
+      case "stop_trusting":
+        return actions.stopTrusting(team);
+      case "close_folder":
+        return actions.closeFolder(team);
+      default: {
+        const unknown: never = id;
+        return unknown;
+      }
+    }
+  };
   const runInTree = (id: TreeCommand, item: TreeItemItem) => {
     switch (id) {
       case "new_folder":
@@ -336,7 +382,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "duplicate_item":
       case "move_item":
       case "delete_item":
-        if (selected !== null) runInTree(id, { kind: selected.kind, id: selected.id });
+        if (selected !== null && (id === "new_folder" || !isTeam(selected.id))) runInTree(id, { kind: selected.kind, id: selected.id });
+        return;
+      case "open_folder":
+        actions.openFolder();
+        return;
+      case "review_folder":
+      case "stop_trusting":
+      case "close_folder":
+        if (teamSelected !== null) runInTeam(id, teamSelected);
         return;
       case "send_request":
       case "cancel_request":
@@ -442,6 +496,16 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       if (problem !== null) setDialog({ kind: "pasteCurl", text, into });
     });
   }, []);
+  /** A send was refused until this is reviewed. Nothing is sent once it is: the person asks again. */
+  const onReview = useCallback((tab: number, number: number) => {
+    void commands.readReview(number).then((result) => {
+      if (result.status === "error") return setFailure(result.error);
+      const review = result.data;
+      // Let go: sending again makes another one.
+      if (review === null) return setFailure({ kind: "folder", problem: { kind: "noReview" } });
+      setDialog((now) => now ?? { kind: "review", review, tab });
+    });
+  }, []);
   const onCloseNotice = useCallback((id: number, notice: "pasted" | "missing") => setTabs((now) => noticeClosed(now, id, notice)), [setTabs]);
 
   /** Closes the dialog once what it asked for is done. */
@@ -526,7 +590,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { tree } = requests;
         if (tree === null) return null;
         const wanted = (tab.place.kind === "new" ? tab.place.folder : null) ?? folderSelected(requests.view);
-        const there = wanted !== null && tree.folders.some(({ id }) => id === wanted);
+        const there = wanted !== null && !isTeam(wanted) && tree.folders.some(({ id }) => id === wanted);
         return (
           <SaveDialog
             tree={tree}
@@ -588,14 +652,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onCancel={() => setDialog(null)}
           />
         );
-      case "newEnvironment":
+      case "newEnvironment": {
+        const { inside } = dialog;
         return (
           <NameDialog
-            title={t("environment.newTitle")}
+            title={inside === null ? t("environment.newTitle") : t("environment.newTitleIn", { name: nameOf({ kind: "folder", id: inside }) })}
             initial=""
             confirm={t("tree.create")}
             onName={async (name) => {
-              const result = await commands.createEnvironment(name);
+              const result = await commands.createEnvironment(name, inside);
               if (result.status === "error") return errorText(t, result.error);
               await chooseEnvironment(result.data);
               setDialog(null);
@@ -605,13 +670,82 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onCancel={() => setDialog(null)}
           />
         );
+      }
+      case "openFolder":
+        return (
+          <OpenFolderDialog
+            onChoose={async () => {
+              const result = await commands.chooseFolder();
+              if (result.status === "ok") return result.data;
+              setFailure(result.error);
+              return null;
+            }}
+            onOpen={openFolder}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      case "review": {
+        const { review, tab } = dialog;
+        return (
+          <ReviewDialog
+            key={review.number}
+            review={review}
+            onTrust={async () => {
+              const result = await commands.trustReview(review.number);
+              if (result.status === "error") return errorText(t, result.error);
+              if (tab !== null) handles.current.get(tab)?.reviewed();
+              setDialog(null);
+              return null;
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "stopTrusting": {
+        const { team, name } = dialog;
+        return (
+          <ConfirmDialog
+            title={t("folders.stopTitle", { name })}
+            text={t("folders.stopText")}
+            confirm={t("folders.stopTrusting")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              void commands.stopTrusting(team).then((result) => {
+                if (result.status === "error") setFailure(result.error);
+              });
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "closeFolder": {
+        const { team, name } = dialog;
+        return (
+          <ConfirmDialog
+            title={t("folders.closeTitle", { name })}
+            text={t("folders.closeText")}
+            confirm={t("folders.close")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              void requests.closeFolder(team, name).then(async (isClosed) => {
+                const chosen = environments?.state.active ?? null;
+                if (isClosed && chosen !== null && teamOf(chosen) === team) await chooseEnvironment(null);
+                await refreshEnvironments();
+              });
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
       case "environment": {
         const { id, says } = dialog;
         return (
           <EnvironmentDialog
             id={id}
             says={says}
-            types={environments?.state.types ?? []}
+            types={typesOf(environments?.state ?? null, id)}
             onChooseFile={async () => {
               const result = await commands.chooseCertificateFile();
               if (result.status === "ok") return result.data;
@@ -660,7 +794,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { inside } = dialog;
         return (
           <NameDialog
-            title={inside === null ? t("tree.collectionTitle") : t("tree.folderTitle", { name: nameOf({ kind: "folder", id: inside }) })}
+            title={inside === null ? t("tree.collectionTitle") : t(isTeam(inside) ? "folders.collectionTitle" : "tree.folderTitle", { name: nameOf({ kind: "folder", id: inside }) })}
             initial=""
             confirm={t("tree.create")}
             onName={(name) => andClose(requests.createFolder(inside, name))}
@@ -783,6 +917,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
                 onWrite={onWrite}
                 onHandle={onHandle}
                 onAsk={onAsk}
+                onReview={onReview}
                 onPasteCurl={onPasteCurl}
                 onCloseNotice={onCloseNotice}
               />

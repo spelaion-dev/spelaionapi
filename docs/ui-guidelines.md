@@ -106,6 +106,22 @@ request after its method.
   tree.
 - **Moving** is a dialog with the folders where it can go; dragging is a shortcut to it.
 
+### A team's folder
+It is a row of the tree with its repository's name and its own icon, and its collections inside.
+
+- **Opening one** (`OpenFolderDialog`) takes the repository's folder, written or chosen in the
+  system's own dialog, and shows its review. A header button, the tree's menu and the palette do it.
+- **Its menu** makes a collection or an environment in it, shows its review, stops trusting it and
+  closes it. It is not renamed, moved nor deleted, and nothing is dragged into it or out of it.
+- **The review** (`ReviewDialog`) shows every item and field that is not as it was trusted, with
+  nothing folded: what is new with what it says, what changed with what it said before beside it. A
+  yes is to all that is shown, so it never says "and 12 more". What is not drawn in a text is
+  written by its number, and where a secret is hidden it says that two that look the same can
+  differ. The focus starts on "Not now".
+- **A send that is refused** opens the review of what it uses, and goes on saying why under the
+  address, with a button that opens it again. A yes sends nothing: Send is pressed again.
+- **Its environments** are in the picker after the person's, each with the name of its repository.
+
 ### The request
 The upper half of its tab (`RequestTab`): the method, the address and Send, then its parts one at
 a time.

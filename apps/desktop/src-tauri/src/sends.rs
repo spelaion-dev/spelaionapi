@@ -11,7 +11,7 @@ use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Request, Row};
-use spelaionapi_core::environments::{Question, SecretsAsked, Step, TypedSecret, Why};
+use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::send::{
     Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
@@ -24,8 +24,9 @@ use tauri::{AppHandle, State};
 use crate::answers::{AnswerItem, HopItem, TimingsItem, blocking, milliseconds};
 use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
+use crate::folders::Reviews;
 use crate::history::keep;
-use crate::requests::{AuthItem, BodyItem, Requests};
+use crate::requests::{AuthItem, BodyItem, Requests, ShownItem};
 
 /// The client, and the sends that a tab still has.
 #[derive(Default)]
@@ -107,8 +108,8 @@ pub struct DraftItem {
     pub follow_redirects: Option<bool>,
     /// The folder it is in or will be in, whose values it takes.
     pub folder: Option<String>,
-    /// The saved request it is, whose file has the rest: its other options.
-    pub saved: Option<String>,
+    /// The saved request it is, as the tab was given it: its file had the rest, its other options.
+    pub saved: Option<ShownItem>,
     /// The environment that it is sent in; `null` for none.
     pub environment: Option<String>,
 }
@@ -701,6 +702,15 @@ pub async fn new_send(sends: State<'_, Sends>) -> CmdResult<u32> {
     Ok(sends.number())
 }
 
+/// The next step of a send, or why there is none: with the review of what it uses, if it is that.
+async fn next(
+    reviews: &Reviews,
+    work: impl FnOnce() -> Result<Step, NotSent> + Send + 'static,
+) -> CmdResult<Step> {
+    let reviews = reviews.clone();
+    blocking(move || work().map_err(|error| reviews.refused(error))).await
+}
+
 /// Sends what a tab has, once, or answers with what has to be asked first. `send` is its number,
 /// of `new_send`. Its states go by `on_state` as they change, up to the last. It is kept until
 /// `forget_send`.
@@ -712,6 +722,7 @@ pub async fn send_request(
     app: AppHandle,
     sends: State<'_, Sends>,
     requests: State<'_, Requests>,
+    reviews: State<'_, Reviews>,
 ) -> CmdResult<AskedSendItem> {
     sends.take(send, |one| match one {
         One::New => Ok(()),
@@ -723,7 +734,7 @@ pub async fn send_request(
     })?;
     let step = match unsent(draft, &requests).await {
         // Its secrets are read, and the files of its body are opened.
-        Ok(unsent) => blocking(move || Ok(unsent.prepare(&SecretSources::system())?)).await,
+        Ok(unsent) => next(&reviews, move || unsent.prepare(&SecretSources::system())).await,
         Err(error) => Err(error),
     };
     sends.go_on(send, step, on_state, keep(app))
@@ -736,6 +747,7 @@ pub async fn answer_secrets(
     typed: Vec<TypedSecretItem>,
     app: AppHandle,
     sends: State<'_, Sends>,
+    reviews: State<'_, Reviews>,
 ) -> CmdResult<AskedSendItem> {
     let (secrets, on_state) = sends.take(send, |one| match one {
         One::Secrets(secrets, on_state) => Ok((secrets, on_state)),
@@ -749,7 +761,10 @@ pub async fn answer_secrets(
         keep: one.keep,
     });
     let typed = typed.collect();
-    let step = blocking(move || Ok(secrets.typed(typed, &SecretSources::system())?)).await;
+    let step = next(&reviews, move || {
+        secrets.typed(typed, &SecretSources::system())
+    })
+    .await;
     sends.go_on(send, step, on_state, keep(app))
 }
 
@@ -759,6 +774,7 @@ pub async fn confirm_send(
     send: u32,
     app: AppHandle,
     sends: State<'_, Sends>,
+    reviews: State<'_, Reviews>,
 ) -> CmdResult<AskedSendItem> {
     let (question, on_state) = sends.take(send, |one| match one {
         One::Question(question, on_state) => Ok((question, on_state)),
@@ -766,7 +782,7 @@ pub async fn confirm_send(
             Err(other)
         }
     })?;
-    let step = blocking(move || Ok(Step::Ready(Box::new(question.yes()?)))).await;
+    let step = next(&reviews, move || Ok(Step::Ready(Box::new(question.yes()?)))).await;
     sends.go_on(send, step, on_state, keep(app))
 }
 

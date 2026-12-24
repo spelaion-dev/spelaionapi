@@ -1,7 +1,7 @@
 // What the page asks the core to save of an environment (src/environments.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asWritten, chosenOf, formOf, isKept, problemOf, savedOf, withFile, withoutVariable, withVariable } from "../src/environments.ts";
+import { asWritten, chosenOf, formOf, isKept, problemOf, savedOf, typesOf, withFile, withoutVariable, withVariable } from "../src/environments.ts";
 
 const SAYS = {
   name: "Shop",
@@ -56,10 +56,17 @@ test("a row with nothing is none, and two of a name are not saved as one", () =>
 });
 
 test("an environment that is gone is still the one that was chosen", () => {
-  const state = { environments: [{ id: "dev", name: "Dev" }], types: [], problems: [], active: "prod" };
+  const state = { environments: [{ id: "dev", name: "Dev" }], types: [], teams: [], problems: [], active: "prod" };
   assert.deepEqual(chosenOf(state), { kind: "gone", id: "prod" });
   assert.deepEqual(chosenOf({ ...state, active: null }), { kind: "none" });
   assert.equal(chosenOf({ ...state, active: "dev" }).environment.name, "Dev");
+});
+
+test("an environment has the types of the folder that it is in", () => {
+  const state = { environments: [], types: ["mine"], teams: [{ id: "/ab", types: ["theirs"] }], problems: [], active: null };
+  assert.deepEqual(typesOf(state, "live"), ["mine"]);
+  assert.deepEqual(typesOf(state, "/ab/live"), ["theirs"]);
+  assert.deepEqual(typesOf(state, "/cd/live"), []);
 });
 
 test("what a file says of its certificates goes on as it says it", () => {

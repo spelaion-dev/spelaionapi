@@ -130,6 +130,26 @@ async function chooseIn(selector, value) {
     e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
 }
 
+/** The repository of a team, with a request and an environment. */
+const team = join(top, "orders-team");
+const ofTeam = (file) => join(team, ".spelaion", file);
+
+/** Writes in the dialog in front where the team's repository is, and opens its folder. */
+async function openTeam(words) {
+  await page.clickButton(words.palette.commands.open_folder, { label: true });
+  await page.waitForDialog(words.folders.openTitle);
+  await page.replaceIn("dialog[open] .file-field-name", team);
+  await page.clickButton(words.folders.open);
+  await page.waitForDialog(words.folders.reviewTitle);
+}
+
+/** Chooses `item` in the menu of the row `name` of the tree. */
+async function inMenuOf(name, item) {
+  const row = await page.mark(`the row ${name}`, `[...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === ${JSON.stringify(name)})?.querySelector('.row-action')`);
+  await driver.evaluate(`document.querySelector(${JSON.stringify(row)}).click()`);
+  await page.clickButton(item);
+}
+
 /** A field of the request in front, by the name of its row. */
 const rowField = (text, row) => `[aria-label=${JSON.stringify(text.replace("{{row}}", row))}]`;
 
@@ -967,6 +987,98 @@ const steps = [
     },
   ],
   [
+    "a team's folder is opened and reviewed, and nothing of it is sent before that nor after it changes",
+    async () => {
+      const { folders, palette, dialog } = texts.en;
+      const says = (path, of) => `schema_version = 1\nname = "Team orders"\nmethod = "GET"\nurl = "{{base}}${path}"\nquery = [{ name = "of", value = "${of}" }]\n`;
+      for (const one of ["apis/shop", "environments"]) mkdirSync(ofTeam(one), { recursive: true });
+      const request = ofTeam("apis/shop/orders.toml");
+      writeFileSync(request, says("/echo", "team"));
+      writeFileSync(ofTeam("environments/shared.toml"), `schema_version = 1\nname = "Shared"\n[variables]\nbase = "${server.address}"\n`);
+      const asked = () => server.asked("/echo") + server.asked("/theirs");
+      const before = asked();
+      const front = await driver.evaluate("document.querySelector('[role=tab][id^=tab-][aria-selected=true]').id");
+
+      await page.clickButton(palette.commands.open_folder, { label: true });
+      await page.waitForDialog(folders.openTitle);
+      await page.replaceIn("dialog[open] .file-field-name", personal);
+      await page.press("Enter");
+      await page.waitForDialog(folders.not.noTeamFolder.replace("{{folder}}", personal));
+      await page.accessible("the dialog that opens a team's folder");
+      await page.shot("50-open-folder-light");
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+      await openTeam(texts.en);
+      for (const item of ["apis/shop/orders.toml", "environments/shared.toml", "{{base}}/echo", folders.kinds.new]) await page.waitForDialog(item);
+      expect((await driver.evaluate("document.activeElement?.textContent")) === folders.notNow, "the focus is not on what trusts nothing");
+      await page.accessible("the review of a folder");
+      await page.shot("51-review-new-light");
+      await page.clickButton(folders.notNow);
+      await page.waitForNoDialog();
+
+      // Its request, in its environment: refused, with the review of what it uses.
+      const press = async (name) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.mark(`the row ${name}`, `[...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === ${JSON.stringify(name)})`))}).click()`);
+      await press("shop");
+      await press("Team orders");
+      await page.waitFor("the team's request in front", `document.querySelector('.tab-panel:not([hidden]) .request-address').value === '{{base}}/echo?of=team'`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      const shared = await page.mark("the team's environment", `[...document.querySelectorAll('[role=menuitemradio]')].find((one) => one.textContent.includes('Shared') && one.textContent.includes('orders-team'))`);
+      await page.accessible("the environments, with a team's");
+      await driver.evaluate(`document.querySelector(${JSON.stringify(shared)}).click()`);
+      await page.waitFor("the environment chosen", `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === 'Shared'`);
+      await page.sendByCommand();
+      await page.waitForDialog(folders.newText);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.accessible("a request that was refused until it is reviewed");
+      await page.shot("52-refused-light");
+      await page.clickButton(folders.review);
+      await page.waitForDialog("apis/shop/orders.toml");
+      await page.clickButton(folders.trust);
+      await page.waitForNoDialog();
+      await page.waitFor("nothing to review", `!document.querySelector('.tab-panel:not([hidden]) .request-refused')`);
+      await sleep(300);
+      expect(asked() === before, "it was sent before it was trusted, or by trusting it");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+
+      // What the person saves is trusted as they saved it.
+      await page.replace(".request-address", "{{base}}/echo?of=me");
+      await page.press("S", { ctrl: true });
+      await page.waitFor("nothing to save", `!document.querySelector('.tab-changed')`);
+      expect(readFileSync(request, "utf8").includes('"me"'), "the team's file was not saved");
+      await page.sendByCommand();
+      for (const deadline = Date.now() + 10_000; asked() < before + 2; await sleep(50)) expect(Date.now() < deadline, "what the person saved was not sent");
+      await page.waitForAnswer("200 OK");
+
+      // A pull changes it, with a character that nobody sees.
+      writeFileSync(request, says("/theirs", "\u202eme"));
+      await page.comeBack();
+      await page.waitFor("the tab with what the pull brought", `document.querySelector('.tab-panel:not([hidden]) .request-address').value.includes('/theirs')`);
+      await page.sendByCommand();
+      await page.waitForDialog(folders.changedText);
+      for (const said of [folders.kinds.changed, "{{base}}/echo", "{{base}}/theirs", "\\u{202e}me"]) await page.waitForDialog(said);
+      await page.accessible("the review of a change");
+      await page.shot("53-review-changed-light");
+      await page.clickButton(folders.notNow);
+      await page.waitForNoDialog();
+      expect(server.asked("/theirs") === 0 && asked() === before + 2, "what the pull changed was sent");
+
+      await inMenuOf("orders-team", folders.stopTrusting);
+      await page.waitForDialog(folders.stopText);
+      await page.clickButton(folders.stopTrusting);
+      await page.waitForNoDialog();
+      await inMenuOf("orders-team", folders.close);
+      await page.waitForDialog(folders.closeText);
+      await page.clickButton(folders.close);
+      await page.waitForNoDialog();
+      await page.waitFor("the folder closed", `![...document.querySelectorAll('.tree-name, [role=tab]')].some((one) => /orders-team|Team orders/.test(one.textContent))`);
+      await driver.evaluate(`document.getElementById(${JSON.stringify(front)}).click()`);
+      await page.waitFor("no environment", `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === ${JSON.stringify(texts.en.environment.none)}`);
+      expect(existsSync(request), "closing the folder deleted a file");
+    },
+  ],
+  [
     "Settings changes the theme and the editor at once, and says what it cannot take",
     async () => {
       await page.clickButton("Settings", { label: true });
@@ -1299,6 +1411,28 @@ const steps = [
       await page.waitFor("the welcome screen in Spanish", `document.querySelector('.welcome-text')?.textContent.startsWith('Un cliente HTTP')`);
       await page.accessible("the welcome screen in the dark theme");
       await page.shot("07-welcome-dark-spanish");
+    },
+  ],
+  [
+    "the review of a team's folder, in the dark theme",
+    async () => {
+      const { folders } = texts.es;
+      await openTeam(texts.es);
+      await page.accessible("the review of a folder, in the dark theme");
+      await page.shot("54-review-dark-spanish");
+      await page.clickButton(folders.trust);
+      await page.waitForNoDialog();
+      writeFileSync(ofTeam("environments/shared.toml"), 'schema_version = 1\nname = "Shared"\n[variables]\nbase = "https://elsewhere.test"\n');
+      await inMenuOf("orders-team", folders.reviewIt);
+      await page.waitForDialog("https://elsewhere.test");
+      await page.accessible("the review of a change, in the dark theme");
+      await page.shot("55-review-changed-dark-spanish");
+      await page.clickButton(folders.notNow);
+      await page.waitForNoDialog();
+      await inMenuOf("orders-team", folders.close);
+      await page.waitForDialog(folders.closeText);
+      await page.clickButton(folders.close);
+      await page.waitForNoDialog();
     },
   ],
   [

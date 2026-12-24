@@ -62,8 +62,19 @@ export function RequestsPanel({
 
   const menuItems = (row: Row | null): readonly MenuItem[] => {
     const collection: MenuItem = { id: "newCollection", label: t("palette.commands.new_collection"), onSelect: () => actions.newFolder(null) };
-    if (row === null) return [collection];
+    const openFolder: MenuItem = { id: "openFolder", label: t("palette.commands.open_folder"), onSelect: actions.openFolder };
+    if (row === null) return [collection, openFolder];
     const { kind, id, problem } = row.node;
+    if (row.node.kind === "folder" && row.node.team !== null) {
+      const away = problem !== null;
+      return [
+        { id: "newCollection", label: t("palette.commands.new_collection"), disabled: away, onSelect: () => actions.newFolder(id) },
+        { id: "newEnvironment", label: t("environment.new"), disabled: away, onSelect: () => actions.newEnvironment(id) },
+        { id: "review", label: t("folders.reviewIt"), separatorBefore: true, disabled: away, onSelect: () => actions.review(id) },
+        { id: "stopTrusting", label: t("folders.stopTrusting"), disabled: away, onSelect: () => actions.stopTrusting(id) },
+        { id: "closeFolder", label: t("folders.close"), separatorBefore: true, onSelect: () => actions.closeFolder(id) },
+      ];
+    }
     const item = { kind, id };
     // What a file that does not load says is not known, so it is not written again.
     const broken = problem !== null;
@@ -103,6 +114,7 @@ export function RequestsPanel({
         </h2>
         {button("new_request", "add", t("palette.commands.new_request"), onNew)}
         {button("new_collection", "addFolder", t("palette.commands.new_collection"), () => actions.newFolder(null))}
+        {button("open_folder", "team", t("palette.commands.open_folder"), actions.openFolder)}
         {button("toggle_side_panel", "hideSidePanel", t("sidePanel.hide"), onHide)}
       </header>
       {tree !== null && tree.collections.length === 0 && (

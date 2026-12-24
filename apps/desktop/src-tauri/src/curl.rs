@@ -155,8 +155,8 @@ pub async fn copy_as_curl(
 ) -> CmdResult<CopiedItem> {
     let (saved, given) = match draft.folder.clone() {
         Some(folder) => {
-            let id = draft.saved.clone();
-            let (saved, given) = Requests::to_send(&requests, folder, id).await?;
+            let shown = draft.saved.clone();
+            let (saved, given) = Requests::to_send(&requests, folder, shown).await?;
             (saved, Some(given))
         }
         None => (None, None),

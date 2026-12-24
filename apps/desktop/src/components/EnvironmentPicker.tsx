@@ -53,8 +53,9 @@ export function EnvironmentPicker({ environments, button, actions }: { environme
 
   const describe = (environment: EnvironmentItem): string | undefined => {
     const kind = describeType(environment);
-    if (!environment.unverified) return kind;
-    return kind === undefined ? t("unverified.mark") : t("unverified.with", { type: kind });
+    const what = !environment.unverified ? kind : kind === undefined ? t("unverified.mark") : t("unverified.with", { type: kind });
+    if (environment.team === null) return what;
+    return what === undefined ? t("environment.ofTeam", { team: environment.team }) : t("environment.ofTeamWith", { team: environment.team, type: what });
   };
   const describeType = ({ type, label, problem }: EnvironmentItem): string | undefined => {
     if (problem !== null) return fileProblemText(t, problem);
@@ -101,6 +102,7 @@ export function EnvironmentPicker({ environments, button, actions }: { environme
       >
         {(chosen.kind === "gone" || (one !== null && one.problem !== null)) && <Icon name="error" />}
         <span className="environment-name">{name}</span>
+        {one !== null && one.team !== null && <span className="environment-name environment-team">{one.team}</span>}
         {one !== null && <TypeBadge environment={one} />}
         {one !== null && one.unverified && <UnverifiedMark />}
         <Icon name="chevronOpen" />

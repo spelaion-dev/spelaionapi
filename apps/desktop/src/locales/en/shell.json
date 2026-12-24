@@ -52,7 +52,52 @@
       "open": "“{{name}}” could not be opened: {{detail}}",
       "duplicate": "“{{name}}” could not be duplicated: {{detail}}",
       "move": "“{{name}}” could not be moved: {{detail}}",
-      "delete": "“{{name}}” could not be deleted: {{detail}}"
+      "delete": "“{{name}}” could not be deleted: {{detail}}",
+      "close": "“{{name}}” could not be closed: {{detail}}"
+    }
+  },
+  "folders": {
+    "openTitle": "Open a team's folder",
+    "openText": "The one of a repository that has a .spelaion folder. Nothing of it is trusted until you review it.",
+    "repository": "Folder of the repository",
+    "choose": "Choose the folder of the repository",
+    "chooseFolder": "Choose a folder…",
+    "open": "Open",
+    "review": "Review",
+    "reviewIt": "Review what changed…",
+    "stopTrusting": "Stop trusting",
+    "close": "Close the folder",
+    "reviewTitle": "Review the team's folder",
+    "newText": "Nothing of this folder is trusted yet. Look at which servers the requests go to and at what they take from this computer. What you trust is all that is shown here, and nothing else.",
+    "changedText": "This is not as you trusted it. What you trust is all that is shown here, and nothing else.",
+    "asTrusted": "Everything is as you trusted it.",
+    "kinds": {
+      "new": "New",
+      "gone": "Not there any more",
+      "changed": "Changed"
+    },
+    "field": "Field",
+    "before": "Before",
+    "after": "Now",
+    "whole": "The whole file",
+    "notThere": "Not there",
+    "nothing": "Nothing",
+    "bytes": "A file of {{size}}",
+    "hides": "What may be secret is hidden here: two values that look the same can be different.",
+    "notNow": "Not now",
+    "trust": "Trust what is shown",
+    "trustFailed": "What you trust could not be read or written: {{detail}}",
+    "stopTitle": "Stop trusting “{{name}}”?",
+    "stopText": "Nothing of it is sent until you review it again. Its files stay as they are.",
+    "closeTitle": "Close “{{name}}”?",
+    "closeText": "Its requests and environments leave the app. Its files stay as they are, and so does what you trust of it.",
+    "collectionTitle": "New collection in “{{name}}”",
+    "not": {
+      "noTeamFolder": "{{folder}} has no .spelaion folder.",
+      "link": "{{folder}} is a link, and what is behind it may not be the repository's. It was not opened.",
+      "system": "{{file}}: {{detail}}",
+      "notOpen": "That folder is not open any more.",
+      "noReview": "That review is not there any more. Send the request again, or review the whole folder."
     }
   },
   "welcome": {
@@ -97,6 +142,7 @@
     "file": {
       "another": "The file of this request has changed since this tab read it.",
       "gone": "The file of this request is not there any more. Saving writes it again.",
+      "notOpen": "The team's folder of this request is not open.",
       "broken": "The file of this request does not load any more. {{detail}}",
       "reload": "Lose this and show the file"
     },
@@ -197,6 +243,8 @@
     "noName": "Write a name.",
     "notInCollection": "A request goes in a collection.",
     "intoItself": "A folder cannot go inside itself.",
+    "anotherFolder": "It cannot go to another folder: nothing leaves a team's folder, nor comes into it.",
+    "notOpen": "The team's folder is not open any more. Nothing was saved.",
     "exists": "There is already a file in {{file}}.",
     "link": "{{file}} is a link to somewhere else: nothing is written there.",
     "badName": "“{{name}}” cannot be the name of a file.",
@@ -385,6 +433,10 @@
       "duplicate_item": "Duplicate what is selected in Requests",
       "move_item": "Move what is selected in Requests",
       "delete_item": "Delete what is selected in Requests",
+      "open_folder": "Open a team's folder",
+      "review_folder": "Review what changed in the team's folder",
+      "stop_trusting": "Stop trusting the team's folder",
+      "close_folder": "Close the team's folder",
       "paste_curl": "Paste a cURL command",
       "copy_as_curl": "Copy as a cURL command",
       "choose_environment": "Choose the environment",
@@ -396,6 +448,7 @@
       "show_cookies": "Show the cookies of the environment"
     },
     "unselected": "Needs something selected in Requests",
+    "noTeam": "Needs something of a team selected in Requests",
     "noEnvironment": "Needs an environment that is chosen"
   },
   "settings": {
@@ -594,6 +647,8 @@
     "gone": "{{name}} (not there any more)",
     "label": "Environment: {{name}}",
     "withType": "{{name}} ({{type}})",
+    "ofTeam": "From {{team}}",
+    "ofTeamWith": "{{type}} · from {{team}}",
     "choose": "Choose an environment",
     "asksEverySend": "{{type}} · asks before every send",
     "asksChanges": "{{type}} · asks before a change",
@@ -601,6 +656,7 @@
     "edit": "Edit “{{name}}”…",
     "new": "New environment…",
     "newTitle": "New environment",
+    "newTitleIn": "New environment in “{{name}}”",
     "editTitle": "Environment “{{name}}”",
     "type": "Type",
     "noType": "None",

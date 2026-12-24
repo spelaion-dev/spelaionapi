@@ -21,9 +21,9 @@ change data in production. A request says who sends it, or its folder does: a us
 token or an API key. Redirects are followed, unless they are turned off, and take no credential to
 another server; each environment has its own cookies, until the app closes. What was sent stays in a history on that computer, without its secrets, and opens
 again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
-refuses secrets, servers that are not verified and agent access. The core sends
-nothing of a repository until it is reviewed and trusted, but the app does not open one yet, nor send
-through a tunnel.
+refuses secrets, servers that are not verified and agent access. The app opens a repository's
+`.spelaion/` beside what is yours, and sends nothing of it until you have seen what it says and
+trusted it, nor after it changes. It does not send through a tunnel yet.
 The first release will be v0.1.
 
 ## Out of scope

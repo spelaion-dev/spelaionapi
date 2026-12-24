@@ -1,0 +1,141 @@
+//! What the person changes from the app in a team's folder is trusted as they left it, and nothing
+//! else is: only what was as they had trusted it goes on being so. In a folder that they never
+//! trusted, nothing is.
+//!
+//! What cannot be kept is not a problem of the change that was made: it is reviewed, as anything
+//! else that changed.
+
+use std::collections::BTreeMap;
+use std::path::Path;
+
+use serde::Serialize;
+
+use super::comparing::{environment_item, folder_item, request_item};
+use super::kept::{KeptFolder, TrustedFolders, root_of};
+use super::snapshots::{FOR_PEOPLE, snapshot};
+use crate::collections::{FolderDefaults, Request, TreeItem};
+use crate::environments::Environment;
+
+impl TrustedFolders {
+    /// Does `work` on what is trusted of the team's `folder`, when something is.
+    fn follow(&self, folder: &Path, work: impl FnOnce(&str, &mut KeptFolder)) {
+        let Ok(root) = root_of(folder) else { return };
+        if !matches!(self.folder(&root), Ok(Some(_))) {
+            return;
+        }
+        // It can only leave less trusted than there could be.
+        let _ = self.change(|kept| {
+            if let Some(kept) = kept.of(root.as_str()) {
+                work(root.as_str(), kept);
+            }
+        });
+    }
+
+    /// `item` said `was` and says `now`, which the person wrote. With `None` it was not there, and
+    /// all of it is theirs; unless they trusted one there, and it is gone.
+    fn wrote<T: Serialize>(&self, folder: &Path, item: &str, was: Option<&T>, now: &T) {
+        self.follow(folder, |root, kept| {
+            let place = format!("{root}\n{item}");
+            let says = |says: &T| snapshot(says, &FOR_PEOPLE, &place);
+            let is_theirs = match was {
+                None => !kept.items.contains_key(item),
+                Some(was) => {
+                    let was = says(was);
+                    was.is_some() && was.as_ref() == kept.items.get(item)
+                }
+            };
+            if let Some(now) = says(now).filter(|_| is_theirs) {
+                kept.items.insert(item.to_owned(), now);
+            }
+        });
+    }
+
+    pub(crate) fn wrote_request(
+        &self,
+        folder: &Path,
+        id: &str,
+        was: Option<&Request>,
+        now: &Request,
+    ) {
+        self.wrote(folder, &request_item(id), was, now);
+    }
+
+    pub(crate) fn wrote_folder(
+        &self,
+        folder: &Path,
+        id: &str,
+        was: Option<&FolderDefaults>,
+        now: &FolderDefaults,
+    ) {
+        self.wrote(folder, &folder_item(id), was, now);
+    }
+
+    pub(crate) fn wrote_environment(
+        &self,
+        folder: &Path,
+        id: &str,
+        was: Option<&Environment>,
+        now: &Environment,
+    ) {
+        self.wrote(folder, &environment_item(id), was, now);
+    }
+
+    /// `item` is `to` now, or with `is_copy` there is another one there: what was trusted of the
+    /// one is of the other, whatever its files say, so that what had changed still has. One with a
+    /// secret written in it is reviewed again: where it is, is part of how it is told.
+    pub(crate) fn relocated(&self, folder: &Path, item: &TreeItem, to: &str, is_copy: bool) {
+        self.follow(folder, |_, kept| {
+            let new = |name: &str| new_name(name, item, to);
+            move_names(&mut kept.items, new, is_copy);
+            move_names(&mut kept.files, new, is_copy);
+        });
+    }
+
+    /// The person deleted it: that it is gone is no news.
+    pub(crate) fn deleted(&self, folder: &Path, item: &TreeItem) {
+        self.follow(folder, |_, kept| {
+            kept.items
+                .retain(|name, _| new_name(name, item, "").is_none());
+            kept.files
+                .retain(|name, _| new_name(name, item, "").is_none());
+        });
+    }
+
+    pub(crate) fn deleted_environment(&self, folder: &Path, id: &str) {
+        self.follow(folder, |_, kept| {
+            kept.items.remove(&environment_item(id));
+        });
+    }
+}
+
+/// What `name` is once `item` is `to`, when it is `item` or in it.
+fn new_name(name: &str, item: &TreeItem, to: &str) -> Option<String> {
+    match item {
+        TreeItem::Request(id) => (name == request_item(id)).then(|| request_item(to)),
+        TreeItem::Folder(id) => {
+            let inside = name.strip_prefix(&format!("apis/{id}/"))?;
+            Some(format!("apis/{to}/{inside}"))
+        }
+    }
+}
+
+fn move_names<T: Clone>(
+    all: &mut BTreeMap<String, T>,
+    new: impl Fn(&str) -> Option<String>,
+    is_copy: bool,
+) {
+    let moved: Vec<(String, String)> = all
+        .keys()
+        .filter_map(|name| Some((name.clone(), new(name)?)))
+        .collect();
+    let mut arrived = Vec::new();
+    for (name, new) in moved {
+        let one = if is_copy {
+            all.get(&name).cloned()
+        } else {
+            all.remove(&name)
+        };
+        arrived.extend(one.map(|one| (new, one)));
+    }
+    all.extend(arrived);
+}

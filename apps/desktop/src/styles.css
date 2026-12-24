@@ -129,6 +129,8 @@
   /* The command palette: how tall its list grows before it scrolls. */
   --palette-list-max-h: 360px;
   --empty-max-w: 360px;
+  /* An item of a review that was not drawn yet, more or less. */
+  --review-item-h: 160px;
   /* The search in an answer's body, and its rows: `BodyViewer` sets these two from the editor's
      letters. */
   --body-search-w: 280px;
@@ -1115,6 +1117,70 @@ button {
 .sidebar-problem > .icon,
 .dialog-error > .icon {
   flex: none;
+}
+
+/* ---------------------------------------------------------------- the review of a team's folder */
+.review-item {
+  margin-top: var(--space-xl);
+  /* A folder can have thousands: those out of sight are not drawn. */
+  content-visibility: auto;
+  contain-intrinsic-block-size: auto var(--review-item-h);
+}
+.review-name {
+  display: flex;
+  align-items: baseline;
+  gap: var(--space-md);
+  margin: 0 0 var(--space-xs);
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.review-kind,
+.review-none {
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 400;
+}
+.review-kind {
+  flex: none;
+}
+.review-changes {
+  width: 100%;
+  border: var(--hairline) solid var(--line);
+  border-collapse: collapse;
+  table-layout: fixed;
+}
+.review-changes :is(th, td) {
+  padding: var(--space-xs) var(--space-md);
+  border-bottom: var(--hairline) solid var(--line);
+  font-weight: 400;
+  text-align: start;
+  vertical-align: top;
+  overflow-wrap: anywhere;
+}
+.review-field {
+  width: 25%;
+}
+.review-changes tbody th {
+  color: var(--muted);
+  font-family: var(--font-code);
+  font-size: var(--text-sm);
+}
+/* What somebody else wrote: every space and line of it. */
+.review-text {
+  font-family: var(--font-code);
+  font-size: var(--text-sm);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+/* On the soft fills, --muted text would fall under 4.5:1. */
+.review-changes td + td {
+  background: var(--accent-soft);
+}
+.review-changes td + td > .review-none {
+  color: var(--fg);
+}
+.environment-team {
+  color: var(--muted);
 }
 
 /* ---------------------------------------------------------------- the history */

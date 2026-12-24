@@ -20,7 +20,9 @@ use crate::collections::{
     SaveError, as_file_name, given, is_link, is_read, is_reserved, is_variable_name, save,
     works_everywhere, written_name,
 };
+use crate::folders::{id_in_team, name_of_team};
 use crate::problem::FileProblem;
+use crate::trust::TrustedFolders;
 
 const EXTENSION: &str = ".toml";
 
@@ -93,6 +95,19 @@ impl OpenEnvironment {
 
     pub fn name(&self) -> &str {
         self.says.name.as_deref().unwrap_or(&self.id)
+    }
+
+    /// Its id among those of all the open folders.
+    pub fn id_among_all(&self) -> String {
+        match self.from.is_of_a_team() {
+            Some(folder) => id_in_team(folder, &self.id),
+            None => self.id.clone(),
+        }
+    }
+
+    /// The name of the team's folder that it is in; `None` for one of the person's.
+    pub fn team(&self) -> Option<String> {
+        self.from.is_of_a_team().map(name_of_team)
     }
 
     pub(crate) fn folder(&self) -> &Path {
@@ -180,6 +195,13 @@ impl EnvironmentsFolder {
         match self.of {
             FileOf::Person => None,
             FileOf::Team => Some(&self.folder),
+        }
+    }
+
+    /// Tells what is trusted of a team's of a change that was made.
+    fn tell(&self, change: impl FnOnce(&TrustedFolders, &Path)) {
+        if let Some(folder) = self.is_of_a_team() {
+            change(&TrustedFolders::new(&self.personal), folder);
         }
     }
 
@@ -412,7 +434,9 @@ impl EnvironmentsFolder {
         };
         save(&file, was, now, new_file, |text| {
             parse_environment(&file, text, self.of)
-        })
+        })?;
+        self.tell(|trusted, folder| trusted.wrote_environment(folder, id, was, now));
+        Ok(())
     }
 
     /// Makes the environment `id` say `now`, if its file still says `was`, and leaves the
@@ -473,7 +497,10 @@ impl EnvironmentsFolder {
                 changed.undo(keychain);
                 Err(failed(error).into())
             }
-            Ok(()) | Err(_) => Ok(()),
+            Ok(()) | Err(_) => {
+                self.tell(|trusted, folder| trusted.deleted_environment(folder, id));
+                Ok(())
+            }
         }
     }
 

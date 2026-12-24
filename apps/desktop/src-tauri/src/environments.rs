@@ -1,8 +1,9 @@
-//! The person's environments: the one that is chosen, what each one says, and what the variables
+//! The environments: the one that is chosen, what each one says, and what the variables
 //! of a request are worth in it. The core reads and writes their files, keeps their secrets, and
 //! decides what is asked before a send (`sends`). A value that is shown never has a secret.
 //!
-//! Only the person's own: a team's folder is opened once the app can show its review (`trust`).
+//! They are the person's own and those of the teams' folders that are open: an id says of which one
+//! (`spelaionapi_core::folders`).
 
 use std::collections::BTreeMap;
 use std::path::PathBuf;
@@ -18,18 +19,18 @@ use spelaion_files::types::Tone;
 use spelaionapi_core::collections::SaveError;
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
-    EnvironmentsFolder, NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest,
-    SecretAt, Shown, Tls, TlsFileProblem, Unsent, Value, ValueError, active_environment,
-    set_active_environment,
+    NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt, Shown, Tls,
+    TlsFileProblem, Unsent, Value, ValueError, active_environment, set_active_environment,
 };
+use spelaionapi_core::folders::{Placed, TeamFolder};
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::IdentityProblem;
-use spelaionapi_core::trust::TrustedFolders;
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
+use crate::folders::{folders, trusted};
 use crate::problems::FileProblemItem;
 use crate::requests::{Requests, chosen_file};
 use crate::sends::{DraftItem, Sends};
@@ -38,19 +39,15 @@ fn personal() -> CmdResult<PathBuf> {
     personal_folder().ok_or(CommandError::NoPersonalFolder)
 }
 
-fn folder() -> CmdResult<EnvironmentsFolder> {
-    Ok(EnvironmentsFolder::personal(&personal()?))
-}
-
 /// What the client knows an environment by.
 pub(crate) fn key(id: Option<&str>) -> CmdResult<Option<String>> {
-    id.map(|id| Ok(folder()?.key(id))).transpose()
+    id.map(|id| Ok(folders()?.environment_key(id)?)).transpose()
 }
 
 /// The environment that a request is sent in, as its files are now.
 pub(crate) fn opened(id: Option<&str>) -> CmdResult<Option<OpenEnvironment>> {
     match id {
-        Some(id) => Ok(Some(folder()?.open(id)?)),
+        Some(id) => Ok(Some(folders()?.open_environment(id)?)),
         None => Ok(None),
     }
 }
@@ -100,8 +97,11 @@ impl From<&EnvironmentType> for EnvironmentTypeItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentItem {
+    /// What is in a team's folder starts with the folder's id, which starts with `/`.
     pub id: String,
     pub name: String,
+    /// The name of the team's folder that it is in; `null` for one of the person's.
+    pub team: Option<String>,
     /// What its file has as its type, even if there is no such one.
     pub label: Option<String>,
     /// The type that `label` names.
@@ -113,12 +113,14 @@ pub struct EnvironmentItem {
     pub unverified: bool,
 }
 
-impl From<&EnvironmentEntry> for EnvironmentItem {
-    fn from(entry: &EnvironmentEntry) -> Self {
+impl EnvironmentItem {
+    /// `team` is the folder that it is in, when it is a team's.
+    fn of(entry: &EnvironmentEntry, team: Option<&TeamFolder>) -> Self {
         let says = entry.content.as_ref();
         Self {
-            id: entry.id.clone(),
+            id: team.map_or_else(|| entry.id.clone(), |team| team.id_of(&entry.id)),
             name: entry.name().to_owned(),
+            team: team.map(TeamFolder::name),
             label: says.ok().and_then(|says| says.env.clone()),
             kind: entry.kind.as_ref().map(EnvironmentTypeItem::from),
             unverified: says.is_ok_and(Environment::is_unverified),
@@ -130,8 +132,9 @@ impl From<&EnvironmentEntry> for EnvironmentItem {
 impl From<&OpenEnvironment> for EnvironmentItem {
     fn from(environment: &OpenEnvironment) -> Self {
         Self {
-            id: environment.id.clone(),
+            id: environment.id_among_all(),
             name: environment.name().to_owned(),
+            team: environment.team(),
             label: environment.says.env.clone(),
             kind: environment.kind.as_ref().map(EnvironmentTypeItem::from),
             problem: None,
@@ -140,13 +143,24 @@ impl From<&OpenEnvironment> for EnvironmentItem {
     }
 }
 
+/// The types that an environment of a team's folder can have.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TeamTypesItem {
+    /// The folder's id.
+    pub id: String,
+    pub types: Vec<EnvironmentTypeItem>,
+}
+
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct EnvironmentsState {
-    /// In alphabetical order.
+    /// In alphabetical order: the person's, and then each team's.
     pub environments: Vec<EnvironmentItem>,
-    /// The ones that an environment can have.
+    /// The ones that an environment of the person's can have.
     pub types: Vec<EnvironmentTypeItem>,
+    /// The same of each team's folder.
+    pub teams: Vec<TeamTypesItem>,
     /// What is of none of them.
     pub problems: Vec<FileProblemItem>,
     /// The one that was chosen last. It may not be there any more: nothing is sent in it then,
@@ -157,17 +171,33 @@ pub struct EnvironmentsState {
 #[command]
 pub async fn list_environments() -> CmdResult<EnvironmentsState> {
     blocking(|| {
-        let loaded = folder()?.load();
-        Ok(EnvironmentsState {
-            environments: loaded
-                .environments
-                .iter()
-                .map(EnvironmentItem::from)
-                .collect(),
-            types: loaded.types.iter().map(EnvironmentTypeItem::from).collect(),
-            problems: loaded.problems.iter().map(FileProblemItem::from).collect(),
+        let all = folders()?.load_environments();
+        let types = |types: &[EnvironmentType]| types.iter().map(Into::into).collect();
+        let own = all.own.environments.iter();
+        let mut state = EnvironmentsState {
+            environments: own.map(|one| EnvironmentItem::of(one, None)).collect(),
+            types: types(&all.own.types),
+            teams: Vec::new(),
+            problems: all.own.problems.iter().map(FileProblemItem::from).collect(),
             active: active_environment(&personal()?),
-        })
+        };
+        for (team, loaded) in &all.teams {
+            let theirs = loaded.environments.iter();
+            let theirs = theirs.map(|one| EnvironmentItem::of(one, Some(team)));
+            state.environments.extend(theirs);
+            // What is wrong with the person's own types is said once.
+            let problems = loaded.problems.iter().map(FileProblemItem::from);
+            for problem in problems {
+                if !state.problems.contains(&problem) {
+                    state.problems.push(problem);
+                }
+            }
+            state.teams.push(TeamTypesItem {
+                id: team.id(),
+                types: types(&loaded.types),
+            });
+        }
+        Ok(state)
     })
     .await
 }
@@ -285,22 +315,17 @@ impl From<EnvironmentSaysItem> for Environment {
 #[command]
 pub async fn open_environment(id: String) -> CmdResult<EnvironmentSaysItem> {
     blocking(move || {
-        let loaded = folder()?.load().environments;
-        match loaded.into_iter().find(|one| one.id == id) {
-            Some(entry) => {
-                let says = entry.content.map_err(OpenError::DoesNotLoad)?;
-                Ok(says.into())
-            }
-            None => Err(OpenError::NoEnvironment { id }.into()),
-        }
+        let says = folders()?.read_environment(&id)?;
+        Ok(says.into())
     })
     .await
 }
 
-/// Makes a new one with nothing in it, and answers with its id.
+/// Makes a new one with nothing in it, and answers with its id: in the team's folder `inside`, or
+/// with `null` one of the person's.
 #[command]
-pub async fn create_environment(name: String) -> CmdResult<String> {
-    blocking(move || Ok(folder()?.create(&name)?)).await
+pub async fn create_environment(name: String, inside: Option<String>) -> CmdResult<String> {
+    blocking(move || Ok(folders()?.create_environment(inside.as_deref(), &name)?)).await
 }
 
 /// The secret that the person typed for a variable. It has no `Debug`.
@@ -338,8 +363,8 @@ pub async fn save_environment(
         .collect();
     blocking(move || {
         let keychain = SecretSources::system().keychain;
-        folder()?
-            .save(
+        folders()?
+            .save_environment(
                 &id,
                 &was.into(),
                 &now.into(),
@@ -366,8 +391,8 @@ pub async fn delete_environment(id: String, sends: State<'_, Sends>) -> CmdResul
     let key = key(Some(&id))?;
     blocking(move || {
         let keychain = SecretSources::system().keychain;
-        folder()?
-            .delete(&id, keychain.as_ref())
+        folders()?
+            .delete_environment(&id, keychain.as_ref())
             .map_err(CommandError::from)
     })
     .await?;
@@ -446,10 +471,10 @@ pub async fn variables_used(
 
 /// What a tab has, with what its file and its folders say, and the environment that it names.
 pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> CmdResult<Unsent> {
-    let (saved, given) = match draft.folder.clone() {
+    let (says, given) = match draft.folder.clone() {
         Some(folder) => {
-            let (saved, given) = Requests::to_send(requests, folder, draft.saved.clone()).await?;
-            (saved, Some(given))
+            let (says, given) = Requests::to_send(requests, folder, draft.saved.clone()).await?;
+            (says, Some(given))
         }
         None => (None, None),
     };
@@ -457,13 +482,20 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
         Ok(Unsent {
             environment: opened(draft.environment.as_deref())?,
             // What the tab was given of its file, for the core to look at.
-            request: match (draft.saved.clone(), saved.clone()) {
+            request: match (&draft.saved, says.clone()) {
                 (None, _) => RequestOf::New,
-                (Some(id), Some(says)) => RequestOf::Saved(Box::new(SavedRequest { id, says })),
-                (Some(id), None) => return Err(SaveError::Changed { file: id.into() }.into()),
+                (Some(shown), Some(says)) => RequestOf::Saved(Box::new(SavedRequest {
+                    // Its folder says of which team it is.
+                    id: Placed::read(&shown.id).id,
+                    says,
+                })),
+                (Some(shown), None) => {
+                    let file = shown.id.clone().into();
+                    return Err(SaveError::Changed { file }.into());
+                }
             },
-            trusted: Some(TrustedFolders::new(&personal()?)),
-            draft: draft.with(saved),
+            trusted: Some(trusted()?),
+            draft: draft.with(says),
             given,
         })
     })
