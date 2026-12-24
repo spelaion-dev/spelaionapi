@@ -15,6 +15,7 @@ use super::model::Environment;
 use super::reading::{EnvironmentProblem, check_new, invalid, parse_environment};
 use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secrets, references_in};
 use super::tls_files::{authority_files, check_authorities};
+use super::tunnel;
 use super::types::{EnvironmentType, Types};
 use crate::collections::{
     SaveError, as_file_name, given, is_link, is_read, is_reserved, is_variable_name, save,
@@ -216,6 +217,13 @@ impl EnvironmentsFolder {
         [team.to_path_buf(), self.all()]
             .into_iter()
             .find(|path| is_link(path))
+    }
+
+    /// The network profiles that one of these can name, in alphabetical order.
+    pub fn tunnels(&self) -> Vec<String> {
+        tunnel::names(&self.folder, &self.personal)
+            .into_iter()
+            .collect()
     }
 
     /// Reads every one. With no `environments` there are none.

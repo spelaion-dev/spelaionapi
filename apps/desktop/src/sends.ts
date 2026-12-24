@@ -1,9 +1,21 @@
 // What a tab sends, and what it shows of it: the core's state, whole, as the core tells it. The
 // answer's body stays in the core, and is let go with the tab or when the tab sends again.
-import type { AskedSendItem_Serialize as AskedSendItem, CommandError_Serialize as CommandError, DraftItem, NextItem_Serialize as NextItem, SendStateItem, TypedSecretItem } from "./bindings";
+import type { AskedSendItem_Serialize as AskedSendItem, CommandError_Serialize as CommandError, DraftItem, NextItem_Serialize as NextItem, RouteAnswerItem, SendStateItem, TypedSecretItem } from "./bindings";
 
 /** What the core asks before it sends: some secrets, or whether to send at all. */
 export type SendAsk = Exclude<NextItem, { kind: "sent" }>;
+
+/** What the core asks while it opens the way to the server. */
+export type RouteAsk = Extract<SendStateItem, { kind: "asking" }>;
+
+/** All that a send can ask the person. */
+export type Ask = SendAsk | RouteAsk;
+
+/** What the send of `view` waits for the person to say. */
+export function askOf(view: SendView): Ask | null {
+  if (view.kind === "waiting") return view.ask;
+  return view.kind === "sent" && view.state.kind === "asking" ? view.state : null;
+}
 
 export type SendView =
   | { readonly kind: "nothing" }
@@ -26,6 +38,8 @@ export type SendCommands = {
   readonly send: (send: number, draft: DraftItem, told: (state: SendStateItem) => void) => Promise<Answer>;
   readonly answerSecrets: (send: number, typed: TypedSecretItem[]) => Promise<Answer>;
   readonly confirm: (send: number) => Promise<Answer>;
+  /** Answers a question of its way, by its number. */
+  readonly answerRoute: (send: number, number: number, answer: RouteAnswerItem) => void;
   /** Whether it had not been sent, and will not be. */
   readonly cancel: (send: number) => Promise<boolean>;
   readonly forget: (send: number) => void;
@@ -48,6 +62,7 @@ function ended(state: SendStateItem): boolean {
       return true;
     case "preparing":
     case "connecting":
+    case "asking":
     case "waiting":
     case "downloading":
       return false;
@@ -142,6 +157,12 @@ export class TabSends {
   /** The person said yes to the send that is asked about. */
   confirm(): Promise<void> {
     return this.answer("confirm", (send) => this.core.confirm(send));
+  }
+
+  /** What the person says to the question `number` of the way, which is the one that they saw. With
+   *  a no, nothing is sent. */
+  answerRoute(number: number, answer: RouteAnswerItem): void {
+    if (this.view.kind === "sent" && this.view.state.kind === "asking" && this.view.state.number === number) this.core.answerRoute(this.view.send, number, answer);
   }
 
   /** What it was refused for was reviewed: it does not say it any more. Nothing is sent. */

@@ -319,6 +319,7 @@ impl Trace {
         Some(match state {
             SendState::Preparing
             | SendState::Connecting { .. }
+            | SendState::Asking(_)
             | SendState::Waiting
             | SendState::Downloading { .. } => return None,
             SendState::Cancelled => (End::Cancelled, KeptBody::none(BodyKept::Whole)),

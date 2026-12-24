@@ -12,6 +12,8 @@ publish = false
 [workspace.dependencies]
 spelaionapi-core = { path = "crates/spelaionapi-core" }
 
+# What `spelaion-transport` asks of whoever answers its questions.
+async-trait = "0.1"
 base64 = "0.23"
 # A response's `Content-Encoding`: brotli, gzip and zstd, each in Rust alone, since what they
 # read comes from any server.

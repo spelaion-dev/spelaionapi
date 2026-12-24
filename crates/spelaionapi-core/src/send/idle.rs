@@ -5,6 +5,7 @@ use std::time::{Duration, Instant};
 
 use super::connect::{Connection, Sender};
 use super::outgoing::Server;
+use super::route::Route;
 use super::tls::TlsSettings;
 
 /// How long one waits for another send. Longer, and what is between here and the server may
@@ -18,6 +19,8 @@ const TIDY: Duration = Duration::from_millis(50);
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) struct Key {
     pub environment: Option<String>,
+    /// The way there; `None`, directly.
+    pub route: Option<Route>,
     pub server: Server,
     pub tls: TlsSettings,
 }

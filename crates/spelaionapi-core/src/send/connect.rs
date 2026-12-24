@@ -17,10 +17,12 @@ use tokio::task::{JoinSet, block_in_place};
 use url::Host;
 
 use super::error::{SendError, SendProblem, Unreached, chain};
+use super::idle::Key;
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
 use super::payload::Upload;
 use super::pulse::{ASKED_AFTER, Heard, Pulse};
+use super::route::{Route, Routes};
 use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
 
 /// Between the start of one address and the next (RFC 8305).
@@ -76,15 +78,55 @@ impl Connection {
     }
 }
 
+/// Opens a connection to `server`, by `route` if there is one.
 pub(super) async fn open(
-    server: Server,
-    tls: TlsSettings,
+    key: Key,
+    routes: Arc<Routes>,
     configs: Arc<TlsConfigs>,
     lifecycle: Arc<Lifecycle>,
 ) -> Result<Connection, SendError> {
-    let addresses = find(&server, &lifecycle).await?;
+    let Key {
+        environment,
+        route,
+        server,
+        tls,
+    } = key;
+    match route {
+        Some(route) => {
+            let stream = by_route(&environment, &route, &server, &routes, &lifecycle).await?;
+            speak(stream, &server, &tls, &configs, &lifecycle).await
+        }
+        None => {
+            let stream = directly(&server, &lifecycle).await?;
+            speak(stream, &server, &tls, &configs, &lifecycle).await
+        }
+    }
+}
+
+/// Its name is looked up at the far end, and never here: what is asked of this network would say
+/// where the person goes, and another server could have that name in it.
+async fn by_route(
+    environment: &Option<String>,
+    route: &Route,
+    server: &Server,
+    routes: &Arc<Routes>,
+    lifecycle: &Arc<Lifecycle>,
+) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + 'static, SendError> {
+    let opened = match routes.take(environment, route) {
+        Some(opened) => opened,
+        None => {
+            lifecycle.connecting(ConnectPhase::Route);
+            routes.open(environment, route, lifecycle).await?
+        }
+    };
     lifecycle.connecting(ConnectPhase::Tcp);
-    let stream = connect(addresses).await.map_err(|error| {
+    routes.stream(&opened, server).await
+}
+
+async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, SendError> {
+    let addresses = find(server, lifecycle).await?;
+    lifecycle.connecting(ConnectPhase::Tcp);
+    connect(addresses).await.map_err(|error| {
         let problem = SendProblem::NotReached {
             host: server.name(),
             port: server.port,
@@ -92,12 +134,25 @@ pub(super) async fn open(
             detail: chain(&error),
         };
         SendError::new(Phase::Tcp, problem)
-    })?;
+    })
+}
+
+/// HTTP over `stream`, which goes to `server`, inside TLS if it is so.
+async fn speak<S>(
+    stream: S,
+    server: &Server,
+    tls: &TlsSettings,
+    configs: &TlsConfigs,
+    lifecycle: &Lifecycle,
+) -> Result<Connection, SendError>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
     if !server.secure {
         return http1(stream, Refusal::default(), Phase::Tcp).await;
     }
     lifecycle.connecting(ConnectPhase::Tls);
-    let stream = aside(secure(&configs, &tls, &server.name(), stream))
+    let stream = aside(secure(configs, tls, &server.name(), stream))
         .await
         .map_err(|problem| SendError::new(Phase::Tls, problem))?;
     let refusal = stream.refusal.clone();

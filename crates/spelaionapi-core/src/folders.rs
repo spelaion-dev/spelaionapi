@@ -518,6 +518,13 @@ impl Folders {
         })
     }
 
+    /// The network profiles that an environment `inside` a team's folder can name, or with nothing
+    /// one of the person's. None for one that is not open.
+    pub fn tunnels(&self, inside: &str) -> Vec<String> {
+        let found = self.environments(inside);
+        found.map_or_else(|_| Vec::new(), |(environments, _)| environments.tunnels())
+    }
+
     pub fn open_environment(&self, id: &str) -> Result<OpenEnvironment, OpenError> {
         let (environments, placed) = self.environments(id)?;
         environments.open(&placed.id).map_err(|error| match error {

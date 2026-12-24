@@ -17,13 +17,14 @@ command, and copies one as a command. It saves requests as text files, in collec
 your own, and what is not saved comes back when it starts again. It sends them in an environment of
 your own: what each variable is worth there, with its secrets in the system's keychain or asked for,
 where those may go, which certificates it trusts or shows, and a question before anything that may
-change data in production. A request says who sends it, or its folder does: a user and a password, a
+change data in production. An environment can go through a network profile of yours, its proxy and its
+SSH servers. A request says who sends it, or its folder does: a user and a password, a
 token or an API key. Redirects are followed, unless they are turned off, and take no credential to
 another server; each environment has its own cookies, until the app closes. What was sent stays in a history on that computer, without its secrets, and opens
 again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
 refuses secrets, servers that are not verified and agent access. The app opens a repository's
 `.spelaion/` beside what is yours, and sends nothing of it until you have seen what it says and
-trusted it, nor after it changes. It does not send through a tunnel yet.
+trusted it, nor after it changes.
 The first release will be v0.1.
 
 ## Out of scope

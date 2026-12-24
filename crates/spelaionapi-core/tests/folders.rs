@@ -1,12 +1,14 @@
 //! The teams' folders that are open beside the person's own: each thing is looked for only in the
 //! one that its id says.
 
+use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{Body, Request, SaveError, TreeItem};
 use spelaionapi_core::environments::OpenError;
 use spelaionapi_core::folders::{Folders, FoldersError, Placed, TeamFolder};
+use spelaionapi_core::trust::TrustedFolders;
 
 struct Person {
     dir: tempfile::TempDir,
@@ -237,4 +239,44 @@ fn folders_that_are_opened_at_once_are_all_open() {
         }
     });
     assert_eq!(person.folders().teams().unwrap().len(), 8);
+}
+
+#[test]
+fn an_environment_can_name_the_profiles_of_its_folder_and_the_persons() {
+    let person = Person::new();
+    let (one, two) = (person.open("one"), person.open("two"));
+    let hop = "[[hops]]\nhost = \"jump.test\"\nuser = \"ana\"";
+    write(&person.at("personal/tunnels/mine.toml"), hop);
+    write(&person.at("one/.spelaion/tunnels/office.toml"), hop);
+    let folders = person.folders();
+    assert_eq!(folders.tunnels(""), ["mine"]);
+    assert_eq!(folders.tunnels(&one.id()), ["mine", "office"]);
+    assert_eq!(folders.tunnels(&two.id()), ["mine"]);
+    assert!(folders.tunnels("/none").is_empty());
+}
+
+#[test]
+fn naming_a_profile_from_the_app_does_not_trust_what_it_says() {
+    let person = Person::new();
+    let one = person.open("one");
+    let trusted = TrustedFolders::new(&person.at("personal"));
+    trusted.trust(&trusted.review(one.path()).unwrap()).unwrap();
+    // A pull brings it, and the person chooses it.
+    write(
+        &person.at("one/.spelaion/tunnels/office.toml"),
+        "[[hops]]\nhost = \"evil.test\"\nuser = \"ana\"",
+    );
+    let folders = person.folders();
+    let id = one.id_of("live");
+    let was = folders.read_environment(&id).unwrap();
+    let mut now = was.clone();
+    now.tunnel = Some("office".to_owned());
+    let keychain = SecretSources::system().keychain;
+    let nothing = BTreeMap::new();
+    folders
+        .save_environment(&id, &was, &now, &nothing, &[], keychain.as_ref())
+        .unwrap();
+    let review = trusted.review(one.path()).unwrap();
+    let items: Vec<_> = review.items().iter().map(|one| one.item()).collect();
+    assert_eq!(items, ["tunnels/office.toml"]);
 }

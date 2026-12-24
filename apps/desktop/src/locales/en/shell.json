@@ -255,6 +255,7 @@
     "label": "Response",
     "preparing": "Preparing",
     "phases": {
+      "route": "Going through the network profile",
       "dns": "Looking up the server",
       "tcp": "Connecting",
       "tls": "Securing the connection",
@@ -263,6 +264,7 @@
       "download": "Downloading the response"
     },
     "failedIn": {
+      "route": "Failed while going through the network profile",
       "dns": "Failed while looking up the server",
       "tcp": "Failed while connecting",
       "tls": "Failed while securing the connection",
@@ -326,7 +328,8 @@
       "bodyUnfinished": "This redirect was not followed: it came before the whole body was sent.",
       "secretElsewhere": "This redirect was not followed: its address would take a secret to another server.",
       "asks": "This redirect was not followed: the environment asks before that request. Send it yourself if you want to."
-    }
+    },
+    "asking": "Waiting for you"
   },
   "send": {
     "arrival": {
@@ -365,7 +368,19 @@
     },
     "internal": "Internal error while sending.",
     "fileCut": "The file {{file}} got shorter while it was sent.",
-    "fileUnread": "The rest of the file {{file}} could not be read."
+    "fileUnread": "The rest of the file {{file}} could not be read.",
+    "notReachedFromRoute": "The network profile was opened, and from its last step “{{host}}”, port {{port}}, cannot be reached.",
+    "route": {
+      "proxy": "The proxy “{{host}}”",
+      "hop": "Hop {{hop}} (“{{host}}”)",
+      "keyChanged": "{{step}} shows another key than the one it had: somebody may be in its place. If its administrator says that it changed, take the old one out of {{place}}.",
+      "keyRevoked": "{{step}} shows a key that {{place}} says is revoked.",
+      "hybridKeyMissing": "{{step}} does not show the post-quantum key that it had: somebody may be in its place. It is in {{place}}.",
+      "notConfirmed": "{{step}} is not a server that you know.",
+      "notLetIn": "{{step}} did not let “{{user}}” in. Tried: {{tried}}.",
+      "noAnswer": "{{step}} did not answer in {{seconds}} s.",
+      "other": "{{step}} failed."
+    }
   },
   "discard": {
     "title": "Close without saving?",
@@ -703,7 +718,10 @@
     "chooseClientCertificate": "Choose the file of the client certificate",
     "chooseClientKey": "Choose the file of the private key",
     "clientHelp": "PEM files, for a server that asks who you are. Only their paths are kept here, and a key with a password cannot be used yet.",
-    "doNotVerify": "Do not verify its servers"
+    "doNotVerify": "Do not verify its servers",
+    "tunnel": "Network profile",
+    "directly": "None: directly",
+    "tunnelHelp": "The proxy and the SSH servers that its requests go through. Each one is a file in the “tunnels” folder of your own folder, shared with SpelaionSSH and SpelaionDB."
   },
   "variables": {
     "caption": "Variables of the request",
@@ -725,7 +743,23 @@
       "everySend": "This environment asks before every request. This one is {{method}}, to {{to}}.",
       "changes": "{{method}} to {{to}} may change what is there.",
       "anotherMethod": "It goes to {{to}} as {{method}}, but it tells the server to take it as another method: it may change what is there."
-    }
+    },
+    "goOn": "Continue",
+    "again": "That was not the passphrase.",
+    "hostTitle": "Is “{{host}}” the server you mean?",
+    "hostText": "It is hop {{hop}} of the network profile, on port {{port}}, and this is the first time it is seen. Compare its key with what its administrator says. If it is right, it is kept in your “known_hosts”.",
+    "hostConfirm": "It is right",
+    "passphraseTitle": "The key needs its passphrase",
+    "passphraseText": "Hop {{hop}} of the network profile uses {{file}}. Nothing has been sent yet.",
+    "passphrase": "Passphrase",
+    "passwordTitle": "A password is needed",
+    "passwordText": "“{{host}}”, hop {{hop}} of the network profile, asks for the password of “{{user}}”. Nothing has been sent yet.",
+    "password": "Password",
+    "proxyText": "The proxy “{{host}}” asks for the password of “{{user}}”. Nothing has been sent yet.",
+    "challengeTitle": "The server asks for something else",
+    "challengeText": "It is “{{host}}”, hop {{hop}} of the network profile. Nothing has been sent yet.",
+    "itSays": "It says: “{{said}}”",
+    "answer": "Answer"
   },
   "inEnvironment": {
     "missing": "The variable “{{name}}” needs {{missing}}, which has no value. Nothing was sent.",
@@ -737,7 +771,6 @@
     "anotherTeams": "The environment is another team's, and this request cannot use it. Nothing was sent.",
     "notTrusted": "Something of the team's folder {{folder}} is new or has changed since you trusted it, and has to be reviewed first. Nothing was sent.",
     "trust": "What you trust could not be read: {{detail}}. Nothing was sent.",
-    "tunnelNotYet": "The environment goes through a tunnel, and this version cannot use one yet. Nothing was sent.",
     "secretInFileName": "“{{name}}” is a secret, and it cannot be in the name of a file. Nothing was sent.",
     "secretInHost": "“{{name}}” is a secret, and it cannot be in the name of the server. Nothing was sent.",
     "secretElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and the request has: {{names}}. Nothing was sent.",
@@ -746,7 +779,8 @@
     "gone": "The environment “{{name}}” is not there any more: choose another one. Nothing was sent.",
     "doesNotLoad": "The environment does not load, so nothing was sent. {{detail}}",
     "certificateElsewhere": "{{to}} is not one of the servers that the client certificate of this environment can go to. Nothing was sent.",
-    "tlsFile": "{{file}}: {{problem}}. Nothing was sent."
+    "tlsFile": "{{file}}: {{problem}}. Nothing was sent.",
+    "tunnel": "The network profile “{{name}}”: {{problem}}. Nothing was sent."
   },
   "secret": {
     "noKeychain": "this system has no keychain running.",
@@ -864,5 +898,19 @@
     "delete": "Delete",
     "deleteOf": "Delete {{name}}",
     "deleteAll": "Delete all"
+  },
+  "tunnel": {
+    "notThere": "there is none with that name",
+    "ssm": "it goes through AWS SSM, which this app does not speak",
+    "kubernetes": "it goes through Kubernetes, which this app does not speak",
+    "doesNotLoad": "it does not load: {{detail}}",
+    "link": "{{file}} is a link, and what is there may be outside the team's folder",
+    "runsAProgram": "“{{field}}” chooses a program to run, and a team's file cannot",
+    "empty": "“{{field}}” is empty",
+    "notWhole": "“{{field}}” has to be a whole path, or start with “~/”",
+    "missing": "“{{field}}” needs {{missing}}, which has no value",
+    "reference": "“{{field}}”: {{problem}}",
+    "secret": "“{{field}}” could not be read: {{problem}}",
+    "folder": "its folder could not be found: {{detail}}"
   }
 }

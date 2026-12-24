@@ -29,7 +29,7 @@ import {
 import { whenText } from "../amounts";
 import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
-import { NOTHING, type SendAsk, type SendCommands, type SendView, TabSends, underWay } from "../sends";
+import { type Ask, askOf, NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import type { Environments } from "../useEnvironments";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { AuthSection } from "./AuthSection";
@@ -58,6 +58,7 @@ const CORE: SendCommands = {
   },
   answerSecrets: async (send, typed) => answered(await commands.answerSecrets(send, typed)),
   confirm: async (send) => answered(await commands.confirmSend(send)),
+  answerRoute: (send, number, answer) => void commands.answerRoute(send, number, answer),
   cancel: async (send) => {
     const result = await commands.cancelSend(send);
     return result.status === "ok" && result.data;
@@ -152,7 +153,7 @@ export const RequestTab = memo(function RequestTab({
   onWrite: (id: number, write: (now: Written) => Partial<Written>) => void;
   onHandle: (id: number, handle: TabHandle | null) => void;
   /** Its send asks something, or with `null` nothing any more. */
-  onAsk: (id: number, ask: SendAsk | null) => void;
+  onAsk: (id: number, ask: Ask | null) => void;
   /** Its send was refused until the review `review` is said yes to. */
   onReview: (id: number, review: number) => void;
   /** A whole cURL command was pasted in the address. */
@@ -203,7 +204,7 @@ export const RequestTab = memo(function RequestTab({
     else if (result.data !== null) named(result.data);
   };
 
-  const asking = view.kind === "waiting" ? view.ask : null;
+  const asking = askOf(view);
   useEffect(() => {
     if (asking === null) return;
     onAsk(id, asking);
@@ -223,6 +224,8 @@ export const RequestTab = memo(function RequestTab({
     switch (given.kind) {
       case "secrets":
         return void sends.current?.answerSecrets(given.typed);
+      case "route":
+        return sends.current?.answerRoute(given.number, given.answer);
       case "yes":
         return void sends.current?.confirm();
       case "no":

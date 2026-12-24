@@ -7,7 +7,7 @@ import { FileField } from "./FileField";
 import { Icon } from "./Icons";
 import { FormDialog } from "./RequestDialogs";
 
-/** No type has an empty id. */
+/** No type has an empty id, and no network profile an empty name. */
 const NONE = "";
 
 /** The value of a variable, or what stands for it: a secret is never shown, and only what was
@@ -190,6 +190,7 @@ export function EnvironmentDialog({
   id: environment,
   says,
   types,
+  tunnels,
   onChooseFile,
   onSave,
   onDelete,
@@ -199,6 +200,8 @@ export function EnvironmentDialog({
   /** What its file said when the dialog opened: it is saved over that, and over nothing else. */
   says: EnvironmentSaysItem;
   types: readonly EnvironmentTypeItem[];
+  /** The network profiles that there are, by name. */
+  tunnels: readonly string[];
   /** The whole path of a file; `null` when none was chosen. */
   onChooseFile: () => Promise<string | null>;
   /** Says why it could not be saved, in words; `null` when it was. */
@@ -277,6 +280,22 @@ export function EnvironmentDialog({
             </p>
           </>
         )}
+      </div>
+      <div className="field">
+        <label htmlFor={`${id}-tunnel`}>{t("environment.tunnel")}</label>
+        <select id={`${id}-tunnel`} className="input" aria-describedby={`${id}-tunnel-help`} value={form.tunnel} onChange={(event) => change({ tunnel: event.target.value })}>
+          <option value={NONE}>{t("environment.directly")}</option>
+          {tunnels.map((tunnel) => (
+            <option key={tunnel} value={tunnel}>
+              {tunnel}
+            </option>
+          ))}
+          {/* As its file has it: with a variable, or one that is not there. */}
+          {form.tunnel !== NONE && !tunnels.includes(form.tunnel) && <option value={form.tunnel}>{form.tunnel}</option>}
+        </select>
+        <p id={`${id}-tunnel-help`} className="field-help">
+          {t("environment.tunnelHelp")}
+        </p>
       </div>
       <TlsFields form={form} onChange={change} onChoose={onChooseFile} />
       <div className="field">

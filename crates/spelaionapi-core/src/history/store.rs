@@ -151,6 +151,7 @@ impl History {
             SendState::Failed(failure) => failure.timings.total_after(&failure.hops),
             SendState::Preparing
             | SendState::Connecting { .. }
+            | SendState::Asking(_)
             | SendState::Waiting
             | SendState::Downloading { .. }
             | SendState::Cancelled => Duration::ZERO,

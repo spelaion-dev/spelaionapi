@@ -34,6 +34,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             sends::send_request,
             sends::answer_secrets,
             sends::confirm_send,
+            sends::answer_route,
             sends::cancel_send,
             sends::forget_send,
             answers::format_body,

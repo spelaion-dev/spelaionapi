@@ -23,6 +23,11 @@ export const commands = {
 	/**  The person said yes to the send that asked, which is what is sent. */
 	confirmSend: (send: number) => typedError<AskedSendItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("confirm_send", { send })),
 	/**
+	 *  Answers what a send asks on its way, by the number of the question. `false`: it does not ask
+	 *  that any more.
+	 */
+	answerRoute: (send: number, number: number, answer: RouteAnswerItem) => typedError<boolean, CommandError_Serialize>(__TAURI_INVOKE("answer_route", { send, number, answer })),
+	/**
 	 *  Stops a send. `true`: it had not been sent, and it will not be. `false`: it had, and its last
 	 *  state says that it was stopped, or that it had ended just before.
 	 */
@@ -550,7 +555,7 @@ review: number } |
 /**  The system refused something of the window: what it said. */
 { kind: "window"; detail: string };
 
-export type ConnectPhaseItem = "dns" | "tcp" | "tls";
+export type ConnectPhaseItem = "route" | "dns" | "tcp" | "tls";
 
 /**  A cookie, without its value. */
 export type CookieItem = CookieItem_Serialize | CookieItem_Deserialize;
@@ -784,6 +789,8 @@ export type EnvironmentsState_Deserialize = {
 	environments: EnvironmentItem_Deserialize[],
 	/**  The ones that an environment of the person's can have. */
 	types: EnvironmentTypeItem_Deserialize[],
+	/**  The network profiles that an environment of the person's can go through, by name. */
+	tunnels: string[],
 	/**  The same of each team's folder. */
 	teams: TeamTypesItem_Deserialize[],
 	/**  What is of none of them. */
@@ -800,6 +807,8 @@ export type EnvironmentsState_Serialize = {
 	environments: EnvironmentItem_Serialize[],
 	/**  The ones that an environment of the person's can have. */
 	types: EnvironmentTypeItem_Serialize[],
+	/**  The network profiles that an environment of the person's can go through, by name. */
+	tunnels: string[],
 	/**  The same of each team's folder. */
 	teams: TeamTypesItem_Serialize[],
 	/**  What is of none of them. */
@@ -1098,7 +1107,9 @@ export type NotInEnvironmentItem_Deserialize =
 /**  Something of the team in `folder` has to be reviewed first. */
 { kind: "notTrusted"; folder: string } | 
 /**  What the person trusts could not be read. */
-{ kind: "trust"; detail: string } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "trust"; detail: string } | 
+/**  The network profile that it goes through cannot be used. */
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Deserialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
@@ -1107,7 +1118,9 @@ export type NotInEnvironmentItem_Serialize =
 /**  Something of the team in `folder` has to be reviewed first. */
 { kind: "notTrusted"; folder: string } | 
 /**  What the person trusts could not be read. */
-{ kind: "trust"; detail: string } | { kind: "tunnelNotYet" } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "trust"; detail: string } | 
+/**  The network profile that it goes through cannot be used. */
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
@@ -1262,7 +1275,7 @@ export type PastedItem_Serialize = {
 	variables: string[],
 };
 
-export type PhaseItem = "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
+export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
 
 /**  Why a file did not load. */
 export type ProblemReasonItem = ProblemReasonItem_Serialize | ProblemReasonItem_Deserialize;
@@ -1432,6 +1445,31 @@ export type ReviewedItem_Serialize = {
 	changes: ChangeItem_Serialize[],
 };
 
+/**  What the person says to it. It has no `Debug`. */
+export type RouteAnswerItem = 
+/**  It is that server. */
+{ kind: "yes" } | 
+/**  Nothing is sent. */
+{ kind: "no" } | { kind: "text"; secret: string; 
+/**  Whether it goes to the keychain, once it is known to be right. */
+keep: boolean };
+
+/**  Why a step of a network profile failed. */
+export type RouteProblemItem = 
+/**  Nothing accepts it: the line is there until somebody takes it out. */
+{ kind: "keyChanged"; file: string; line: number } | { kind: "keyRevoked"; file: string; line: number } | { kind: "hybridKeyMissing"; file: string; line: number } | { kind: "notConfirmed" } | { kind: "notLetIn"; user: string; tried: string } | { kind: "noAnswer"; seconds: number } | { kind: "other"; detail: string };
+
+/**  What is asked while the way to the server is opened, each `hop` from 1. */
+export type RouteQuestionItem = 
+/**  Whether an SSH server that nobody knows is the one that is meant. */
+{ kind: "unknownHost"; hop: number; host: string; port: number; algorithm: string; fingerprint: string } | { kind: "passphrase"; hop: number; file: string; 
+/**  The one before was not right. */
+again: boolean; canBeKept: boolean } | { kind: "password"; hop: number; user: string; host: string; canBeKept: boolean } | { kind: "proxyPassword"; user: string; host: string; canBeKept: boolean } | 
+/**  In the words of the server. */
+{ kind: "challenge"; hop: number; host: string; instructions: string; prompt: string; 
+/**  Whether what is typed can be seen. */
+echo: boolean };
+
 /**  A request's row, as its file has it. */
 export type RowItem = RowItem_Serialize | RowItem_Deserialize;
 
@@ -1528,15 +1566,44 @@ export type SecretProblemItem_Serialize = { kind: "noKeychain" } | { kind: "keyc
 /**  The start of what it said, for the person only. */
 said: string | null } | { kind: "timedOut"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
 
-export type SendErrorItem = {
+export type SendErrorItem = SendErrorItem_Serialize | SendErrorItem_Deserialize;
+
+export type SendErrorItem_Deserialize = {
 	phase: PhaseItem,
-	problem: SendProblemItem,
+	problem: SendProblemItem_Deserialize,
+	/**  Whether the server received the request, as far as can be known. */
+	arrival: ArrivalItem,
+};
+
+export type SendErrorItem_Serialize = {
+	phase: PhaseItem,
+	problem: SendProblemItem_Serialize,
 	/**  Whether the server received the request, as far as can be known. */
 	arrival: ArrivalItem,
 };
 
 /**  What failed. `detail` is what the system or a library said. */
-export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
+export type SendProblemItem = SendProblemItem_Serialize | SendProblemItem_Deserialize;
+
+/**  What failed. `detail` is what the system or a library said. */
+export type SendProblemItem_Deserialize = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | 
+/**  On the way to the server, by a network profile. */
+{ kind: "route"; 
+/**  The SSH server that it is about, from 1; `null` for the proxy. */
+hop?: number | null; host: string; problem: RouteProblemItem } | 
+/**  The last step of a network profile did not get to the server. */
+{ kind: "notReachedFromRoute"; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
+/**  A file of the body got shorter while it was sent. */
+{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
+
+/**  What failed. `detail` is what the system or a library said. */
+export type SendProblemItem_Serialize = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | 
+/**  On the way to the server, by a network profile. */
+{ kind: "route"; 
+/**  The SSH server that it is about, from 1; `null` for the proxy. */
+hop: number | null; host: string; problem: RouteProblemItem } | 
+/**  The last step of a network profile did not get to the server. */
+{ kind: "notReachedFromRoute"; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
@@ -1544,7 +1611,11 @@ export type SendProblemItem = { kind: "nameNotFound"; host: string; detail: stri
 export type SendStateItem = SendStateItem_Serialize | SendStateItem_Deserialize;
 
 /**  Where a send is: the core's own state, whole each time. */
-export type SendStateItem_Deserialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Deserialize } | { kind: "failed"; error: SendErrorItem; 
+export type SendStateItem_Deserialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | 
+/**  It waits for `answer_route`. */
+{ kind: "asking"; 
+/**  Of the question: its answer has it. */
+number: number; question: RouteQuestionItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Deserialize } | { kind: "failed"; error: SendErrorItem_Deserialize; 
 /**  Of the part that failed too. */
 timings: TimingsItem; 
 /**  What was followed before. */
@@ -1553,7 +1624,11 @@ hops: HopItem[];
 took: number } | { kind: "cancelled" };
 
 /**  Where a send is: the core's own state, whole each time. */
-export type SendStateItem_Serialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Serialize } | { kind: "failed"; error: SendErrorItem; 
+export type SendStateItem_Serialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | 
+/**  It waits for `answer_route`. */
+{ kind: "asking"; 
+/**  Of the question: its answer has it. */
+number: number; question: RouteQuestionItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Serialize } | { kind: "failed"; error: SendErrorItem_Serialize; 
 /**  Of the part that failed too. */
 timings: TimingsItem; 
 /**  What was followed before. */
@@ -1658,6 +1733,8 @@ export type TeamTypesItem_Deserialize = {
 	/**  The folder's id. */
 	id: string,
 	types: EnvironmentTypeItem_Deserialize[],
+	/**  The network profiles that one of its environments can go through, by name. */
+	tunnels: string[],
 };
 
 /**  The types that an environment of a team's folder can have. */
@@ -1665,6 +1742,8 @@ export type TeamTypesItem_Serialize = {
 	/**  The folder's id. */
 	id: string,
 	types: EnvironmentTypeItem_Serialize[],
+	/**  The network profiles that one of its environments can go through, by name. */
+	tunnels: string[],
 };
 
 export type TextKindItem = "json" | "xml" | "text";
@@ -1734,6 +1813,19 @@ export type TreeState_Serialize = {
 	/**  The open requests whose file no longer says what their tab was given. */
 	changed: ChangedItem_Serialize[],
 };
+
+/**  Why the network profile of an environment is not gone through. */
+export type TunnelProblemItem = TunnelProblemItem_Serialize | TunnelProblemItem_Deserialize;
+
+/**  Why the network profile of an environment is not gone through. */
+export type TunnelProblemItem_Deserialize = { kind: "notThere" } | { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "link"; file: string } | { kind: "ssm" } | { kind: "kubernetes" } | 
+/**  A team's file, in this field. */
+{ kind: "runsAProgram"; field: string } | { kind: "missing"; field: string; missing: string[] } | { kind: "empty"; field: string } | { kind: "notWhole"; field: string } | { kind: "reference"; field: string; problem: ReferenceProblemItem } | { kind: "secret"; field: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string };
+
+/**  Why the network profile of an environment is not gone through. */
+export type TunnelProblemItem_Serialize = { kind: "notThere" } | { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "link"; file: string } | { kind: "ssm" } | { kind: "kubernetes" } | 
+/**  A team's file, in this field. */
+{ kind: "runsAProgram"; field: string } | { kind: "missing"; field: string; missing: string[] } | { kind: "empty"; field: string } | { kind: "notWhole"; field: string } | { kind: "reference"; field: string; problem: ReferenceProblemItem } | { kind: "secret"; field: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string };
 
 /**  What the person typed for a secret that was asked for. It has no `Debug`. */
 export type TypedSecretItem = {

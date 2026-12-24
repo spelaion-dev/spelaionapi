@@ -20,7 +20,8 @@ use spelaionapi_core::collections::SaveError;
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
     NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt, Shown, Tls,
-    TlsFileProblem, Unsent, Value, ValueError, active_environment, set_active_environment,
+    TlsFileProblem, TunnelProblem, Unsent, Value, ValueError, active_environment,
+    set_active_environment,
 };
 use spelaionapi_core::folders::{Placed, TeamFolder};
 use spelaionapi_core::personal_folder;
@@ -150,6 +151,8 @@ pub struct TeamTypesItem {
     /// The folder's id.
     pub id: String,
     pub types: Vec<EnvironmentTypeItem>,
+    /// The network profiles that one of its environments can go through, by name.
+    pub tunnels: Vec<String>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -159,6 +162,8 @@ pub struct EnvironmentsState {
     pub environments: Vec<EnvironmentItem>,
     /// The ones that an environment of the person's can have.
     pub types: Vec<EnvironmentTypeItem>,
+    /// The network profiles that an environment of the person's can go through, by name.
+    pub tunnels: Vec<String>,
     /// The same of each team's folder.
     pub teams: Vec<TeamTypesItem>,
     /// What is of none of them.
@@ -171,12 +176,14 @@ pub struct EnvironmentsState {
 #[command]
 pub async fn list_environments() -> CmdResult<EnvironmentsState> {
     blocking(|| {
-        let all = folders()?.load_environments();
+        let folders = folders()?;
+        let all = folders.load_environments();
         let types = |types: &[EnvironmentType]| types.iter().map(Into::into).collect();
         let own = all.own.environments.iter();
         let mut state = EnvironmentsState {
             environments: own.map(|one| EnvironmentItem::of(one, None)).collect(),
             types: types(&all.own.types),
+            tunnels: folders.tunnels(""),
             teams: Vec::new(),
             problems: all.own.problems.iter().map(FileProblemItem::from).collect(),
             active: active_environment(&personal()?),
@@ -195,6 +202,7 @@ pub async fn list_environments() -> CmdResult<EnvironmentsState> {
             state.teams.push(TeamTypesItem {
                 id: team.id(),
                 types: types(&loaded.types),
+                tunnels: folders.tunnels(&team.id()),
             });
         }
         Ok(state)
@@ -627,6 +635,75 @@ impl From<TlsFileProblem> for TlsFileProblemItem {
     }
 }
 
+/// Why the network profile of an environment is not gone through.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TunnelProblemItem {
+    NotThere,
+    DoesNotLoad {
+        problem: FileProblemItem,
+    },
+    Link {
+        file: String,
+    },
+    Ssm,
+    Kubernetes,
+    /// A team's file, in this field.
+    RunsAProgram {
+        field: String,
+    },
+    Missing {
+        field: String,
+        missing: Vec<String>,
+    },
+    Empty {
+        field: String,
+    },
+    NotWhole {
+        field: String,
+    },
+    Reference {
+        field: String,
+        problem: ReferenceProblemItem,
+    },
+    Secret {
+        field: String,
+        problem: SecretProblemItem,
+    },
+    Folder {
+        detail: String,
+    },
+}
+
+impl From<TunnelProblem> for TunnelProblemItem {
+    fn from(problem: TunnelProblem) -> Self {
+        match problem {
+            TunnelProblem::NotThere => Self::NotThere,
+            TunnelProblem::DoesNotLoad(problem) => Self::DoesNotLoad {
+                problem: (&problem).into(),
+            },
+            TunnelProblem::Link(file) => Self::Link {
+                file: file.display().to_string(),
+            },
+            TunnelProblem::Ssm => Self::Ssm,
+            TunnelProblem::Kubernetes => Self::Kubernetes,
+            TunnelProblem::RunsAProgram { field } => Self::RunsAProgram { field },
+            TunnelProblem::Missing { field, missing } => Self::Missing { field, missing },
+            TunnelProblem::Empty { field } => Self::Empty { field },
+            TunnelProblem::NotWhole { field } => Self::NotWhole { field },
+            TunnelProblem::Reference { field, problem } => Self::Reference {
+                field,
+                problem: problem.into(),
+            },
+            TunnelProblem::Secret { field, error } => Self::Secret {
+                field,
+                problem: error.into(),
+            },
+            TunnelProblem::Folder { detail } => Self::Folder { detail },
+        }
+    }
+}
+
 /// Why a request is not sent in its environment, when it is not for how it is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -663,7 +740,11 @@ pub enum NotInEnvironmentItem {
     Trust {
         detail: String,
     },
-    TunnelNotYet,
+    /// The network profile that it goes through cannot be used.
+    Tunnel {
+        name: String,
+        problem: TunnelProblemItem,
+    },
     SecretInFileName {
         name: String,
     },
@@ -732,7 +813,10 @@ impl From<NotSent> for CommandError {
             NotSent::Trust(error) => NotInEnvironmentItem::Trust {
                 detail: error.to_string(),
             },
-            NotSent::TunnelNotYet => NotInEnvironmentItem::TunnelNotYet,
+            NotSent::Tunnel { name, problem } => NotInEnvironmentItem::Tunnel {
+                name,
+                problem: (*problem).into(),
+            },
             NotSent::SecretInFileName { name } => NotInEnvironmentItem::SecretInFileName { name },
             NotSent::SecretInHost { name } => NotInEnvironmentItem::SecretInHost { name },
             NotSent::SecretElsewhere { names, to } => {

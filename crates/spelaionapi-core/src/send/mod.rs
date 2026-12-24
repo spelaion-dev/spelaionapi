@@ -18,6 +18,9 @@ mod payload;
 mod pulse;
 mod receive;
 mod redirects;
+mod route;
+mod route_error;
+mod route_questions;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -43,6 +46,8 @@ use lifecycle::Lifecycle;
 use payload::{Sent, Upload};
 use receive::{drop_body, head_of, receive};
 use redirects::{Next, after, tls_elsewhere};
+use route::Routes;
+use route_questions::Waiting;
 use tls::TlsConfigs;
 
 pub(crate) use auth_secret::secrets_of;
@@ -57,6 +62,10 @@ pub use outgoing::{Outgoing, OutgoingProblem};
 pub use payload::Payload;
 pub use receive::{Answer, Head, HttpVersion};
 pub use redirects::{Following, Hop, NotFollowed, Redirects};
+pub use route::Route;
+pub(crate) use route::RouteParts;
+pub use route_error::{RouteError, RouteProblem, RouteStep};
+pub use route_questions::{Asked, RouteAnswer, RouteQuestion};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
 
@@ -66,12 +75,14 @@ pub struct Terms {
     /// The environment it is sent in, by its key. A connection opened in one is never used in
     /// another, nor is a cookie.
     pub environment: Option<String>,
+    /// The way to its servers, the ones that an answer points to included. `None`: directly.
+    pub route: Option<Route>,
     pub tls: TlsSettings,
     pub limits: Limits,
     pub redirects: Redirects,
 }
 
-/// How long a send may take.
+/// How long a send may take, without what the person takes to answer.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct Limits {
     /// To open the connection, TLS included.
@@ -99,6 +110,7 @@ pub struct Client {
 #[derive(Default)]
 struct Shared {
     idle: Arc<Idle>,
+    routes: Arc<Routes>,
     tls: Arc<TlsConfigs>,
     cookies: Cookies,
 }
@@ -111,6 +123,7 @@ pub struct Sending {
     cancel: Option<oneshot::Sender<()>>,
     unverified: bool,
     cookies: SentCookies,
+    waiting: Arc<Waiting>,
 }
 
 impl Client {
@@ -122,6 +135,7 @@ impl Client {
     pub fn send(&self, outgoing: Outgoing, terms: Terms) -> Sending {
         let (lifecycle, states) = Lifecycle::new();
         let (cancel, cancelled) = oneshot::channel::<()>();
+        let waiting = lifecycle.waiting();
         let unverified = terms.is_unverified(&outgoing);
         let shared = self.shared.clone();
         let cookies = SentCookies::default();
@@ -140,6 +154,7 @@ impl Client {
             cancel,
             unverified,
             cookies,
+            waiting,
         }
     }
 
@@ -191,6 +206,12 @@ impl Sending {
         self.states.clone()
     }
 
+    /// Answers what it asks, by the number of the question. `false`: it does not ask that, or not
+    /// any more.
+    pub fn answer(&self, question: u32, answer: RouteAnswer) -> bool {
+        self.waiting.answer(question, answer)
+    }
+
     /// Stops it. Its state says when it has, and it may have ended just before.
     pub fn cancel(&mut self) {
         self.cancel = None;
@@ -211,6 +232,8 @@ struct Deadline {
     limit: Limit,
     after: Duration,
     at: Instant,
+    /// How long the person had taken to answer when it was set, which is not of its time.
+    answering: Duration,
 }
 
 /// A time limit that passed.
@@ -218,17 +241,34 @@ struct Passed(Deadline);
 
 impl Deadline {
     /// `None` when it is further than time can be counted.
-    fn new(limit: Limit, after: Duration) -> Option<Self> {
+    fn new(limit: Limit, after: Duration, lifecycle: &Lifecycle) -> Option<Self> {
         let at = Instant::now().checked_add(after)?;
-        Some(Self { limit, after, at })
+        Some(Self {
+            limit,
+            after,
+            at,
+            answering: lifecycle.answering(),
+        })
     }
 
-    async fn hold<T>(deadline: Option<Self>, work: impl Future<Output = T>) -> Result<T, Passed> {
-        match deadline {
-            None => Ok(work.await),
-            Some(deadline) => tokio::time::timeout_at(deadline.at, work)
-                .await
-                .map_err(|_| Passed(deadline)),
+    /// When it passes if nothing more is asked. `None`: further than time can be counted.
+    fn due(&self, lifecycle: &Lifecycle) -> Option<Instant> {
+        let took = lifecycle.answering().saturating_sub(self.answering);
+        self.at.checked_add(took)
+    }
+
+    async fn hold<T>(
+        deadline: Option<Self>,
+        lifecycle: &Lifecycle,
+        work: impl Future<Output = T>,
+    ) -> Result<T, Passed> {
+        let Some(deadline) = deadline else {
+            return Ok(work.await);
+        };
+        tokio::select! {
+            biased;
+            done = work => Ok(done),
+            () = lifecycle.passes(deadline.at, deadline.answering) => Err(Passed(deadline)),
         }
     }
 }
@@ -250,7 +290,7 @@ async fn run(
     let whole = terms
         .limits
         .whole
-        .and_then(|after| Deadline::new(Limit::Whole, after));
+        .and_then(|after| Deadline::new(Limit::Whole, after, lifecycle));
     match exchange(shared, outgoing, terms, whole, cookies, lifecycle).await {
         Ok(Ended {
             head,
@@ -367,6 +407,7 @@ async fn answer_to(
 ) -> Result<Answered, SendError> {
     let key = Key {
         environment: terms.environment.clone(),
+        route: terms.route.clone(),
         server: outgoing.server.clone(),
         tls: terms.tls.clone(),
     };
@@ -432,21 +473,34 @@ async fn connect(
     whole: Option<Deadline>,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Connection, SendError> {
-    let deadline = [Deadline::new(Limit::Connect, limit), whole]
+    let deadline = [Deadline::new(Limit::Connect, limit, lifecycle), whole]
         .into_iter()
         .flatten()
-        .min_by_key(|deadline| deadline.at);
+        .min_by_key(|deadline| {
+            let due = deadline.due(lifecycle);
+            (due.is_none(), due)
+        });
+    let started = std::time::Instant::now();
     let mut task = Task(tokio::spawn(open(
-        key.server.clone(),
-        key.tls.clone(),
+        key.clone(),
+        shared.routes.clone(),
         shared.tls.clone(),
         lifecycle.clone(),
     )));
-    match Deadline::hold(deadline, &mut task.0).await {
+    match Deadline::hold(deadline, lifecycle, &mut task.0).await {
         Ok(Ok(opened)) => opened,
         // It panicked.
         Ok(Err(_)) => Err(SendError::new(lifecycle.phase(), SendProblem::Internal)),
-        Err(passed) => Err(passed.error(lifecycle.phase())),
+        Err(passed) => {
+            let phase = lifecycle.phase();
+            // Nothing came back by the way: it may be of a network that is not there any more.
+            if phase == Phase::Tcp
+                && let Some(route) = &key.route
+            {
+                shared.routes.silent(&key.environment, route, started);
+            }
+            Err(passed.error(phase))
+        }
     }
 }
 
@@ -472,10 +526,12 @@ async fn ask(
     };
     let request = write(outgoing, cookie, &connection.sender, upload).map_err(internal)?;
     let answered = match &mut connection.sender {
-        Sender::Http1(sender) => Deadline::hold(whole, sender.try_send_request(request)).await,
+        Sender::Http1(sender) => {
+            Deadline::hold(whole, lifecycle, sender.try_send_request(request)).await
+        }
         Sender::Http2(sender, pulse) => {
             pulse.asks();
-            Deadline::hold(whole, sender.try_send_request(request)).await
+            Deadline::hold(whole, lifecycle, sender.try_send_request(request)).await
         }
     };
     let phase = match sent.at() {

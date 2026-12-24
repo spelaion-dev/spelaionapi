@@ -28,6 +28,14 @@ export function typesOf(state: EnvironmentsState | null, id: string): Environmen
   return team === null ? state.types : (state.teams.find((one) => one.id === team)?.types ?? []);
 }
 
+/** The network profiles that the environment `id` can go through: the person's, and those of the
+ *  folder that it is in. */
+export function tunnelsOf(state: EnvironmentsState | null, id: string): EnvironmentsState["tunnels"] {
+  if (state === null) return [];
+  const team = teamOf(id);
+  return team === null ? state.tunnels : (state.teams.find((one) => one.id === team)?.tunnels ?? []);
+}
+
 /** Where a variable's value is: in the file, in the keychain, with the person each time, or
  *  where a reference says. */
 export type ValuePlace = "text" | "keychain" | "prompt" | "reference";
@@ -51,6 +59,8 @@ export type EnvironmentForm = {
   readonly name: string;
   readonly description: string;
   readonly label: string;
+  /** The network profile that it goes through; empty for none. */
+  readonly tunnel: string;
   /** Whether its secrets go only to `hosts`. With none there, they go nowhere. */
   readonly limited: boolean;
   /** One in each line. */
@@ -83,6 +93,7 @@ export function formOf(says: EnvironmentSaysItem): EnvironmentForm {
     name: says.name ?? "",
     description: says.description ?? "",
     label: says.label ?? "",
+    tunnel: says.tunnel ?? "",
     limited: says.hosts !== null,
     hosts: (says.hosts ?? []).join("\n"),
     authorities: (says.tls?.authorities ?? []).join("\n"),
@@ -177,8 +188,7 @@ export function savedOf(form: EnvironmentForm, was: EnvironmentSaysItem): { read
       name: orNull(form.name),
       description: orNull(form.description),
       label: orNull(form.label),
-      // The page does not edit it.
-      tunnel: was.tunnel,
+      tunnel: orNull(form.tunnel),
       hosts: form.limited ? linesOf(form.hosts) : null,
       tls: tlsOf(form, was.tls),
       variables: Object.fromEntries(rows.map((row) => [row.name, valueOf(row)])),

@@ -16,9 +16,11 @@ import type {
   SaveProblemItem_Serialize as SaveProblemItem,
   SearchProblemItem,
   SecretProblemItem_Serialize as SecretProblemItem,
+  RouteProblemItem,
   SendErrorItem,
   SettingProblemItem,
   TlsFileProblemItem,
+  TunnelProblemItem_Serialize as TunnelProblemItem,
 } from "./bindings";
 
 type Say = TFunction<"shell">;
@@ -166,6 +168,36 @@ function tlsFileProblemText(t: Say, problem: TlsFileProblemItem): string {
   }
 }
 
+/** Why a network profile is not gone through. */
+function tunnelProblemText(t: Say, problem: TunnelProblemItem): string {
+  switch (problem.kind) {
+    case "notThere":
+    case "ssm":
+    case "kubernetes":
+      return t(`tunnel.${problem.kind}`);
+    case "doesNotLoad":
+      return t("tunnel.doesNotLoad", { detail: fileProblemText(t, problem.problem) });
+    case "link":
+      return t("tunnel.link", { file: problem.file });
+    case "runsAProgram":
+    case "empty":
+    case "notWhole":
+      return t(`tunnel.${problem.kind}`, { field: problem.field });
+    case "missing":
+      return t("tunnel.missing", { field: problem.field, missing: problem.missing.join(", ") });
+    case "reference":
+      return t("tunnel.reference", { field: problem.field, problem: t(`problems.reference.${problem.problem}`) });
+    case "secret":
+      return t("tunnel.secret", { field: problem.field, problem: secretProblemText(t, problem.problem) });
+    case "folder":
+      return t("tunnel.folder", { detail: problem.detail });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Why a request is not sent in its environment. */
 function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
   switch (problem.kind) {
@@ -189,6 +221,8 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t("inEnvironment.certificateElsewhere", { to: problem.to });
     case "tlsFile":
       return t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
+    case "tunnel":
+      return t("inEnvironment.tunnel", { name: problem.name, problem: tunnelProblemText(t, problem.problem) });
     case "notHost":
       return t("inEnvironment.notHost", { host: problem.host });
     case "notTrusted":
@@ -196,7 +230,6 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
     case "trust":
       return t("inEnvironment.trust", { detail: problem.detail });
     case "anotherTeams":
-    case "tunnelNotYet":
     case "changed":
       return t(`inEnvironment.${problem.kind}`);
     default: {
@@ -430,12 +463,40 @@ function searchProblemText(t: Say, problem: SearchProblemItem): string {
   }
 }
 
+/** Why a step of a network profile failed, by the step. */
+function routeProblemText(t: Say, step: string, problem: RouteProblemItem): { readonly text: string; readonly detail: string | null } {
+  switch (problem.kind) {
+    case "keyChanged":
+    case "keyRevoked":
+    case "hybridKeyMissing":
+      return { text: t(`send.route.${problem.kind}`, { step, place: `${problem.file}:${problem.line}` }), detail: null };
+    case "notConfirmed":
+      return { text: t("send.route.notConfirmed", { step }), detail: null };
+    case "notLetIn":
+      return { text: t("send.route.notLetIn", { step, user: problem.user, tried: problem.tried }), detail: null };
+    case "noAnswer":
+      return { text: t("send.route.noAnswer", { step, seconds: problem.seconds }), detail: null };
+    case "other":
+      return { text: t("send.route.other", { step }), detail: problem.detail };
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly text: string; readonly detail: string | null } {
   switch (problem.kind) {
     case "nameNotFound":
       return { text: t("send.nameNotFound", { host: problem.host }), detail: problem.detail };
     case "notReached":
       return { text: t(`send.notReached.${problem.reason}`, { host: problem.host, port: problem.port }), detail: problem.detail };
+    case "route": {
+      const { hop, host } = problem;
+      return routeProblemText(t, typeof hop === "number" ? t("send.route.hop", { hop, host }) : t("send.route.proxy", { host }), problem.problem);
+    }
+    case "notReachedFromRoute":
+      return { text: t("send.notReachedFromRoute", { host: problem.host, port: problem.port }), detail: problem.detail };
     case "tls":
       return { text: t(`send.tls.${problem.reason}`, { host: problem.host }), detail: problem.detail };
     case "fileCut":

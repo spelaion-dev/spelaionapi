@@ -16,6 +16,7 @@ use super::folder::OpenEnvironment;
 use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
 use super::send_guard::{self, Question};
 use super::tls_files::{TlsFileProblem, tls_after_clear, tls_settings};
+use super::tunnel::{self, Named, TunnelProblem};
 use super::types::Asks;
 use crate::collections::{Beside, Inherited, Request};
 use crate::history::Trace;
@@ -41,9 +42,13 @@ pub enum NotSent {
     Value(ValueError),
     #[error("a team's request does not use the environment of another team")]
     AnotherTeams,
-    /// It would go directly, which is not what the environment says.
-    #[error("this version cannot send through a tunnel, and the environment has one")]
-    TunnelNotYet,
+    /// It never goes directly instead, which is not what the environment says.
+    #[error("the network profile `{name}`: {problem}")]
+    Tunnel {
+        /// As the environment's file has it, if one of its variables has no value.
+        name: String,
+        problem: Box<TunnelProblem>,
+    },
     #[error("the secret of `{name}` cannot be in the name of a file")]
     SecretInFileName { name: String },
     #[error("the secret of `{name}` cannot be the name of a host")]
@@ -172,7 +177,7 @@ pub struct SavedRequest {
 
 impl Unsent {
     /// Whether what it uses of a team is as the person trusted it. `None`: it uses nothing of one.
-    fn vet(&self) -> Result<Option<Arc<Vetted>>, NotSent> {
+    fn vet(&self, tunnel: Option<&Named>) -> Result<Option<Arc<Vetted>>, NotSent> {
         let is_teams = |beside: &&Beside| beside.of == FileOf::Team;
         let beside = self.given.as_ref().and_then(Inherited::beside);
         let beside = beside.filter(is_teams);
@@ -192,6 +197,7 @@ impl Unsent {
             address: &self.draft.address,
             body: self.draft.body.as_ref(),
             environment,
+            tunnel: environment.and(tunnel).map(Named::of_the_team),
         };
         match trusted.vet(folder, &used)? {
             Ok(vetted) => Ok(Some(Arc::new(vetted))),
@@ -228,7 +234,13 @@ impl Unsent {
         {
             return Err(NotSent::AnotherTeams);
         }
-        let vetted = self.vet()?;
+        let environment = self.environment.as_ref();
+        let tunnel = environment.map(|environment| tunnel::named(environment, sources));
+        // What is wrong with it is told after: what the environment says of it may not be trusted.
+        let vetted = self.vet(match &tunnel {
+            Some(Ok(tunnel)) => tunnel.as_ref(),
+            Some(Err(_)) | None => None,
+        })?;
         if let (Some(given), Some(vetted)) = (&mut self.given, &vetted) {
             given.vetted(vetted.clone());
         }
@@ -248,9 +260,10 @@ impl Unsent {
                 trace,
             })));
         };
-        if environment.says.tunnel.is_some() {
-            return Err(NotSent::TunnelNotYet);
-        }
+        let tunnel = match tunnel.transpose()?.flatten() {
+            Some(tunnel) => Some(tunnel::usable(tunnel, &environment, sources)?),
+            None => None,
+        };
         let uses = self.draft.uses(self.given.clone())?;
         if uses.has_mistyped {
             return Err(DraftProblem::Mistyped.into());
@@ -282,10 +295,15 @@ impl Unsent {
             Some(tls) if follows => tls_after_clear(&environment, tls, vetted.as_deref())?,
             Some(_) | None => TlsSettings::default(),
         };
+        let route = match tunnel {
+            Some(tunnel) => Some(tunnel.route(&environment, sources)?),
+            None => None,
+        };
         let trace = Trace::of(&self, &values)?;
         let asks = environment.kind.as_ref().map(|kind| kind.asks);
         let terms = Terms {
             environment: Some(environment.key()),
+            route,
             tls,
             limits,
             redirects: redirects(follows, &trace, asks.unwrap_or_default()),
