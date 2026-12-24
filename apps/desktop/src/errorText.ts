@@ -425,6 +425,8 @@ function saveProblemText(t: Say, problem: SaveProblemItem): string {
       return t(`notSaved.${problem.kind}`);
     case "exists":
     case "link":
+    case "bodyFile":
+    case "bodyFileNotTrusted":
       return t(`notSaved.${problem.kind}`, { file: problem.file });
     case "badName":
       return t("notSaved.badName", { name: problem.name });

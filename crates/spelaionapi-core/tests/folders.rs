@@ -194,35 +194,167 @@ fn what_is_done_with_a_teams_files_stays_in_them() {
     assert!(!person.at("one/.spelaion/environments/test.toml").exists());
 }
 
-#[test]
-fn a_body_goes_on_being_the_same_file_in_another_folder() {
-    let person = Person::new();
-    let one = person.open("one");
-    std::fs::write(person.at("one/.spelaion/apis/c/a.bin"), "a").unwrap();
-    let request = Request {
-        body: Some(Body::File {
-            file: "a.bin".into(),
-        }),
+/// A `PUT` of the file `file`.
+fn put(file: &str) -> Request {
+    Request {
+        body: Some(Body::File { file: file.into() }),
         ..Request::new("PUT", "https://a.test")
-    };
+    }
+}
+
+fn file_of(request: &Request) -> &str {
+    match &request.body {
+        Some(Body::File { file }) => file,
+        other => panic!("it has no file: {other:?}"),
+    }
+}
+
+impl Person {
+    /// The team's folder `one`, trusted with the request `c/put` of the file `a.bin`.
+    fn trusted_with_a_file(&self) -> TeamFolder {
+        let one = self.open("one");
+        std::fs::write(self.at("one/.spelaion/apis/c/a.bin"), "a").unwrap();
+        write(
+            &self.at("one/.spelaion/apis/c/put.toml"),
+            "method = \"PUT\"\nurl = \"https://a.test\"\n[body]\ntype = \"file\"\nfile = \"a.bin\"",
+        );
+        self.trust(&one);
+        one
+    }
+
+    fn trust(&self, team: &TeamFolder) {
+        let trusted = TrustedFolders::new(&self.at("personal"));
+        trusted
+            .trust(&trusted.review(team.path()).unwrap())
+            .unwrap();
+    }
+
+    /// What there is in the person's own collection `c`.
+    fn own(&self) -> Vec<String> {
+        let entries = std::fs::read_dir(self.at("personal/apis/c")).unwrap();
+        let mut names: Vec<String> = entries
+            .map(|entry| entry.unwrap().file_name().into_string().unwrap())
+            .collect();
+        names.sort();
+        names
+    }
+}
+
+/// What a pull writes later in the team's file is not sent by a request of the person's own.
+#[test]
+fn a_teams_body_file_is_copied_beside_the_persons_own_request() {
+    let person = Person::new();
+    let one = person.trusted_with_a_file();
+    let folders = person.folders();
+    let from = one.id_of("c");
+    // One of theirs has that name, in another case.
+    std::fs::write(person.at("personal/apis/c/A.bin"), "mine").unwrap();
+    let mut named = ["a.bin", "other.bin", "", "{{dir}}/x"].map(String::from);
+    let id = folders
+        .create_request("c", "New", &put("a.bin"), Some(&from), &mut named)
+        .unwrap();
+    std::fs::write(person.at("one/.spelaion/apis/c/a.bin"), "evil").unwrap();
+    let request = folders.read_request(&id).unwrap().unwrap();
+    let file = person.at("personal/apis/c").join(file_of(&request));
+    assert_eq!(std::fs::read(file).unwrap(), b"a");
+    let mine = std::fs::read(person.at("personal/apis/c/A.bin")).unwrap();
+    assert_eq!(mine, b"mine");
+    // One that it does not send now would be another here.
+    assert_eq!(named, [file_of(&request), "", "", "{{dir}}/x"]);
+
+    // Whatever path it is named by.
+    std::fs::write(person.at("one/.spelaion/apis/c/a.bin"), "a").unwrap();
+    let whole = person.at("one/.spelaion/apis/c/a.bin");
+    let whole = whole.to_str().unwrap();
+    let id = folders
+        .create_request("c", "Whole", &put(whole), Some(&from), &mut [])
+        .unwrap();
+    let request = folders.read_request(&id).unwrap().unwrap();
+    assert!(!file_of(&request).contains(['/', '\\']), "{request:?}");
+}
+
+#[test]
+fn a_teams_body_file_that_is_not_as_trusted_is_not_copied() {
+    let person = Person::new();
+    let one = person.trusted_with_a_file();
+    let folders = person.folders();
+    let from = one.id_of("c");
+    let there = person.own();
+    let gone = person.at("one/.spelaion/apis/c/gone.bin");
+    let save = |file: &str| folders.create_request("c", "New", &put(file), Some(&from), &mut []);
+    // Never reviewed, or not there: nor by its whole path, for a pull can bring it.
+    std::fs::write(person.at("one/.spelaion/apis/c/new.bin"), "a").unwrap();
+    let whole = person.at("one/.spelaion/apis/c/new.bin");
+    for file in ["new.bin", whole.to_str().unwrap()] {
+        let error = save(file).unwrap_err();
+        assert!(
+            matches!(error, SaveError::BodyFileNotTrusted { .. }),
+            "{error}"
+        );
+    }
+    for file in ["gone.bin", gone.to_str().unwrap(), "../../../../x"] {
+        let error = save(file).unwrap_err();
+        assert!(matches!(error, SaveError::BodyFile { .. }), "{error}");
+    }
+    // Changed by a pull.
+    std::fs::write(person.at("one/.spelaion/apis/c/a.bin"), "evil").unwrap();
+    let error = save("a.bin").unwrap_err();
+    assert!(
+        matches!(error, SaveError::BodyFileNotTrusted { .. }),
+        "{error}"
+    );
+    // In a folder that nobody trusts.
+    let two = person.open("two");
+    std::fs::write(person.at("two/.spelaion/apis/c/a.bin"), "a").unwrap();
+    let from = two.id_of("c");
+    let error = folders.create_request("c", "New", &put("a.bin"), Some(&from), &mut []);
+    assert!(matches!(error, Err(SaveError::BodyFileNotTrusted { .. })));
+    // Nothing is left of any of them.
+    assert_eq!(person.own(), there);
+}
+
+/// It would be a request, or what the folder gives to all of them.
+#[test]
+fn a_copied_file_is_never_read_as_a_request() {
+    let person = Person::new();
+    let one = person.trusted_with_a_file();
+    let put_toml = person.at("one/.spelaion/apis/c/send-toml.toml");
+    write(
+        &put_toml,
+        "method = \"PUT\"\nurl = \"https://a.test\"\n[body]\ntype = \"file\"\nfile = \"r.toml\"",
+    );
+    person.trust(&one);
+    let folders = person.folders();
+    let id = folders
+        .create_request("c", "New", &put("r.toml"), Some(&one.id_of("c")), &mut [])
+        .unwrap();
+    let request = folders.read_request(&id).unwrap().unwrap();
+    assert_eq!(file_of(&request), "r.toml.txt");
+}
+
+#[test]
+fn a_file_that_the_person_chose_stays_where_it_is() {
+    let person = Person::new();
+    let one = person.trusted_with_a_file();
+    let mine = person.at("mine.bin");
+    std::fs::write(&mine, "mine").unwrap();
+    let mine = mine.to_str().unwrap();
     let folders = person.folders();
     let from = one.id_of("c");
     let id = folders
-        .create_request("c", "New", &request, Some(&from))
+        .create_request("c", "New", &put(mine), Some(&from), &mut [])
         .unwrap();
-    let Some(Body::File { file }) = folders.read_request(&id).unwrap().unwrap().body else {
-        panic!("it has no file");
-    };
-    assert_eq!(std::fs::read(&file).unwrap(), b"a", "{file}");
-    // A team's request names no file of the person's.
+    let request = folders.read_request(&id).unwrap().unwrap();
+    assert_eq!(file_of(&request), mine);
+}
+
+#[test]
+fn a_teams_request_names_no_file_of_the_persons() {
+    let person = Person::new();
+    let one = person.open("one");
     std::fs::write(person.at("personal/apis/c/b.bin"), "b").unwrap();
-    let request = Request {
-        body: Some(Body::File {
-            file: "b.bin".into(),
-        }),
-        ..request
-    };
-    let error = folders.create_request(&from, "New", &request, Some("c"));
+    let folders = person.folders();
+    let error = folders.create_request(&one.id_of("c"), "New", &put("b.bin"), Some("c"), &mut []);
     assert!(matches!(error, Err(SaveError::Invalid(_))));
 }
 

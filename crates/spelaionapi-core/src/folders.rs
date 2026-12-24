@@ -20,13 +20,14 @@ use spelaion_files::keychain_names::FolderRoot;
 use spelaion_files::{FileOf, Secret};
 
 use crate::collections::{
-    Collections, CollectionsFolder, Inherited, Request, RequestEntry, ResolveError, SaveError,
-    TreeItem, body_file_from, body_files, is_link,
+    Beside, BodyFileProblem, Collections, CollectionsFolder, Inherited, Request, RequestEntry,
+    ResolveError, SaveError, TreeItem, body_file_from, body_files, is_link, open_body_file,
 };
 use crate::environments::{
     ChangeError, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError, Renamed,
 };
 use crate::problem::{FileProblem, ProblemReason};
+use crate::trust::{TrustedFolders, body_item};
 
 /// In the personal folder.
 const FILE: &str = "api/open-folders.toml";
@@ -336,6 +337,112 @@ impl Folders {
     }
 }
 
+/// The files that a request takes with it from a team's folder to one of the person's.
+struct Brought<'a> {
+    team: &'a TeamFolder,
+    /// Where the request was.
+    theirs: Beside,
+    trusted: TrustedFolders,
+    to: PathBuf,
+    /// How each one is named now, by how it was.
+    names: BTreeMap<String, String>,
+    copies: Vec<PathBuf>,
+}
+
+impl Brought<'_> {
+    /// Whether `file` is one of the team's folder. One with a variable is known when it is sent:
+    /// it is looked for beside the request, and no more in the team's folder.
+    fn is_theirs(&self, file: &str) -> bool {
+        if file.trim().is_empty() || file.contains("{{") {
+            return false;
+        }
+        // The person may have chosen one of theirs, by its whole path.
+        !Path::new(file).is_absolute() || self.item_of_whole(Path::new(file)).is_some()
+    }
+
+    /// The item of the team's that the whole path `file` is, also when it is not there.
+    fn item_of_whole(&self, file: &Path) -> Option<String> {
+        let real = file.canonicalize().or_else(|error| {
+            let (Some(folder), Some(own)) = (file.parent(), file.file_name()) else {
+                return Err(error);
+            };
+            Ok(folder.canonicalize()?.join(own))
+        });
+        let real = real.unwrap_or_else(|_| file.to_path_buf());
+        let inside = real.strip_prefix(&self.team.root).ok()?;
+        let parts = inside.iter().map(|part| part.to_string_lossy());
+        Some(parts.collect::<Vec<_>>().join("/"))
+    }
+
+    /// Copies `file` beside the new request, as it is trusted, and gives its name there.
+    fn bring(&mut self, file: &str) -> Result<String, SaveError> {
+        if !self.is_theirs(file) {
+            return Ok(file.to_owned());
+        }
+        if let Some(name) = self.names.get(file) {
+            return Ok(name.clone());
+        }
+        let not_read = |problem| SaveError::BodyFile {
+            file: file.to_owned(),
+            problem,
+        };
+        let (item, beside) = match self.item_of_whole(Path::new(file)) {
+            Some(item) if Path::new(file).is_absolute() => (item, None),
+            Some(_) | None => (body_item(&self.theirs, file), Some(&self.theirs)),
+        };
+        let (_, mut opened) = open_body_file(file, beside).map_err(not_read)?;
+        let own = file.rsplit(['/', '\\']).next().unwrap_or(file);
+        let (name, path, mut copy) = new_beside(&self.to, own)?;
+        self.copies.push(path);
+        let is_trusted = self
+            .trusted
+            .copy_as_trusted(&self.team.root, &item, &mut opened, &mut copy)
+            .map_err(|error| not_read(BodyFileProblem::from(&error)))?;
+        if !is_trusted {
+            return Err(SaveError::BodyFileNotTrusted {
+                file: file.to_owned(),
+            });
+        }
+        self.names.insert(file.to_owned(), name.clone());
+        Ok(name)
+    }
+}
+
+/// A new file in `folder`, called `name` or, when there is one, `name-2`… before its extension.
+fn new_beside(folder: &Path, name: &str) -> Result<(String, PathBuf, File), SaveError> {
+    // A `.toml` there is a request, or what its folder gives.
+    let name = match Path::new(&name.to_lowercase()).extension() {
+        Some(extension) if extension == "toml" => format!("{name}.txt"),
+        Some(_) | None => name.to_owned(),
+    };
+    let (start, end) = match name.rfind('.').filter(|at| *at > 0) {
+        Some(at) => name.split_at(at),
+        None => (name.as_str(), ""),
+    };
+    let mut n = 1;
+    loop {
+        let own = match n {
+            1 => name.clone(),
+            n => format!("{start}-{n}{end}"),
+        };
+        n += 1;
+        let path = folder.join(&own);
+        if std::fs::symlink_metadata(&path).is_ok() {
+            continue;
+        }
+        let mut new = File::options();
+        new.write(true).create_new(true);
+        #[cfg(unix)]
+        std::os::unix::fs::OpenOptionsExt::mode(&mut new, 0o600);
+        return match new.open(&path) {
+            Ok(file) => Ok((own, path, file)),
+            // Somebody else made it a moment ago.
+            Err(error) if error.kind() == io::ErrorKind::AlreadyExists => continue,
+            Err(source) => Err(SaveError::Io { file: path, source }),
+        };
+    }
+}
+
 /// The requests of all the open folders, by their ids among all.
 impl Folders {
     fn own_requests(&self) -> CollectionsFolder {
@@ -415,31 +522,69 @@ impl Folders {
         Ok(placed.beside(requests.create_folder(inside, name)?))
     }
 
-    /// The files of its body are named from the folder `from`, of any of them.
+    /// The files of its body are named from the folder `from`, of any of them. So are the ones of
+    /// `named`, which it does not send now: this writes there how each one is named from it.
+    ///
+    /// One that goes from a team's folder to the person's own takes a copy of its files with it:
+    /// what a pull writes later in the team's would be sent with nobody having reviewed it.
     pub fn create_request(
         &self,
         inside: &str,
         name: &str,
         request: &Request,
         from: Option<&str>,
+        named: &mut [String],
     ) -> Result<String, SaveError> {
         let (requests, placed) = self.at(inside)?;
         if placed.id.is_empty() {
             return Err(SaveError::NotInCollection);
         }
         let mut request = request.clone();
-        if let Some(from) = from {
-            for file in body_files(&mut request) {
+        let Some(from) = from else {
+            let id = requests.create_request(&placed.id, name, &request, None)?;
+            return Ok(placed.beside(id));
+        };
+        let team = self.team(from).filter(|_| placed.folder.is_none());
+        let Some(team) = team else {
+            for file in body_files(&mut request).into_iter().chain(named) {
                 *file = self.body_file_from(file, from, inside);
             }
+            let id = requests.create_request(&placed.id, name, &request, None)?;
+            return Ok(placed.beside(id));
+        };
+        let mut brought = Brought {
+            team: &team,
+            theirs: self.requests_of(&team).beside(&Placed::read(from).id),
+            trusted: TrustedFolders::new(&self.personal),
+            to: requests.folder_to_save_in(Some(&placed.id))?,
+            names: BTreeMap::new(),
+            copies: Vec::new(),
+        };
+        let made = (|| {
+            for file in body_files(&mut request) {
+                *file = brought.bring(file)?;
+            }
+            requests.create_request(&placed.id, name, &request, None)
+        })();
+        let id = made.inspect_err(|_| {
+            for copy in &brought.copies {
+                drop(std::fs::remove_file(copy));
+            }
+        })?;
+        for file in named {
+            *file = match brought.names.get(file) {
+                Some(copy) => copy.clone(),
+                // It was not copied, and here it would be another one.
+                None if brought.is_theirs(file) => String::new(),
+                None => file.clone(),
+            };
         }
-        let id = requests.create_request(&placed.id, name, &request, None)?;
         Ok(placed.beside(id))
     }
 
     /// How a request in the folder `to` names the file that is `file` for one in the folder
     /// `from`. From one of the open folders to another, by its whole path.
-    pub fn body_file_from(&self, file: &str, from: &str, to: &str) -> String {
+    fn body_file_from(&self, file: &str, from: &str, to: &str) -> String {
         let (was, now) = (Placed::read(from), Placed::read(to));
         if was.folder == now.folder {
             return body_file_from(file, &was.id, &now.id);

@@ -11,6 +11,7 @@ use spelaion_files::atomic::{self, NewFileMode};
 use spelaion_files::edit::{inline_below, merge_tables};
 use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
 
+use super::guard::BodyFileProblem;
 use super::reading::with_lf;
 use super::rows::{lay_out, merge_rows};
 use crate::problem::FileProblem;
@@ -52,6 +53,17 @@ pub enum SaveError {
 
     #[error("the team's folder that it is in is not open")]
     NotOpen,
+
+    /// A file of the team's that its body names is copied beside it, and this one cannot be read.
+    #[error("the file {file:?} of its body cannot be copied: {problem}")]
+    BodyFile {
+        file: String,
+        problem: BodyFileProblem,
+    },
+
+    /// The same, of one that is not as the person trusted it.
+    #[error("the file {file:?} of its body is not as it was trusted in the team's folder")]
+    BodyFileNotTrusted { file: String },
 
     /// What is behind it may be outside the team's folder.
     #[error("{}: not saved, it is a link", file.display())]

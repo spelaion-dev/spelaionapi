@@ -245,6 +245,8 @@
     "intoItself": "A folder cannot go inside itself.",
     "anotherFolder": "It cannot go to another folder: nothing leaves a team's folder, nor comes into it.",
     "notOpen": "The team's folder is not open any more. Nothing was saved.",
+    "bodyFile": "The file “{{file}}” of the body cannot be read in the team's folder, so it could not be copied. Nothing was saved.",
+    "bodyFileNotTrusted": "The file “{{file}}” of the body is copied from the team's folder, and it is not as you trusted it. Send the request or review the folder first. Nothing was saved.",
     "exists": "There is already a file in {{file}}.",
     "link": "{{file}} is a link to somewhere else: nothing is written there.",
     "badName": "“{{name}}” cannot be the name of a file.",

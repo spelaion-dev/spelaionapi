@@ -459,6 +459,14 @@ pub enum SaveProblemItem {
     IntoItself,
     AnotherFolder,
     NotOpen,
+    /// A file of its body, in the team's folder, cannot be read to copy it.
+    BodyFile {
+        file: String,
+    },
+    /// It is not as the person trusted it.
+    BodyFileNotTrusted {
+        file: String,
+    },
     Link {
         file: String,
     },
@@ -490,6 +498,8 @@ impl From<SaveError> for CommandError {
             SaveError::IntoItself => SaveProblemItem::IntoItself,
             SaveError::AnotherFolder => SaveProblemItem::AnotherFolder,
             SaveError::NotOpen => SaveProblemItem::NotOpen,
+            SaveError::BodyFile { file, .. } => SaveProblemItem::BodyFile { file },
+            SaveError::BodyFileNotTrusted { file } => SaveProblemItem::BodyFileNotTrusted { file },
             SaveError::Link { file } => SaveProblemItem::Link { file: shown(file) },
             SaveError::Io { file, source } => SaveProblemItem::System {
                 file: shown(file),
@@ -890,18 +900,13 @@ fn save_new(
         WhereItem::NewCollection { name } => (files.create_folder(None, &name)?, true),
     };
     let id = files
-        .create_request(&folder, name, &request, from)
+        .create_request(&folder, name, &request, from, &mut named)
         .inspect_err(|_| {
             if new {
                 // Made for it a moment ago: there is nothing else in it.
                 let _ = files.delete(&TreeItem::Folder(folder.clone()));
             }
         })?;
-    if let Some(from) = from {
-        for file in &mut named {
-            *file = files.body_file_from(file, from, &folder);
-        }
-    }
     let now = files.read_request(&id)?.unwrap_or(request);
     Ok(SavedNewItem {
         opened: known.opened(id, now),
