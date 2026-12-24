@@ -6,7 +6,7 @@ use serde_json::Value;
 
 use super::address::{self, Address, parameters};
 use super::reading::{is_true, list, name_of, text_of, used_in};
-use super::secret_places::{TakenOut, for_people};
+use super::secret_places::{TakenOut, description, for_people};
 use super::variables::{Names, server_of};
 use super::{LeftOut, NewFolder, NewRequest, What};
 use crate::collections::{
@@ -66,6 +66,10 @@ impl Reader {
         let name = name_of(name);
         place.push(name.clone());
         self.scripts(says, place);
+        // The collection's own go to each environment.
+        if place.len() > 1 {
+            self.variables_of(says, place);
+        }
         let options = self.follows(says, place);
         let mut folder = NewFolder {
             says: FolderDefaults {
@@ -89,6 +93,17 @@ impl Reader {
         }
         place.pop();
         folder
+    }
+
+    /// A folder, or a request, has variables of its own in the format, and none here.
+    fn variables_of(&mut self, says: &Value, place: &[String]) {
+        for row in list(says, "variable") {
+            let key = row.get("key").or_else(|| row.get("id"));
+            let key = for_people(key.map(text_of).unwrap_or_default().trim());
+            if !key.is_empty() {
+                self.leave_out(place, What::FolderVariable(key));
+            }
+        }
     }
 
     fn scripts(&mut self, says: &Value, place: &[String]) {
@@ -128,6 +143,7 @@ impl Reader {
     fn request(&mut self, item: &Value, place: &mut Vec<String>) -> Option<NewRequest> {
         let name = name_of(item.get("name"));
         place.push(name.clone());
+        self.variables_of(item, place);
         let request = self.request_in(item, place);
         let request = match could_be_a_teams(&request) {
             Ok(()) => Some(NewRequest {
@@ -629,7 +645,7 @@ fn texts_of_auth(auth: Option<&Auth>) -> Vec<&str> {
 fn described(says: Option<&Value>) -> Option<String> {
     let says = says?;
     let text = text_of(says.get("content").unwrap_or(says));
-    let text = for_people(with_lf(&text).trim());
+    let text = description(with_lf(&text).trim());
     (!text.is_empty()).then_some(text)
 }
 

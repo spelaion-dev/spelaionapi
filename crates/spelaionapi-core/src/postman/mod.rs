@@ -156,6 +156,8 @@ pub enum What {
     Row(String),
     /// A variable that was turned off.
     VariableOff(String),
+    /// A variable of a folder or of a request alone: here all are of an environment.
+    FolderVariable(String),
     /// Two variables, or a name that cannot be one here.
     Renamed {
         from: String,

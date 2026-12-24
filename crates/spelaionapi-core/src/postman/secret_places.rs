@@ -4,7 +4,9 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use spelaion_files::Secret;
 
 use super::variables::{Names, named_in};
@@ -204,7 +206,29 @@ fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>) -> BTreeSet<String> {
     left
 }
 
-/// A name or a description, for people: with no secret that somebody pasted there.
+/// What a description is laid out with, in Markdown or in HTML.
+static LAYOUT: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"[*`]+|</?[A-Za-z][^<>\n]*>").expect("a regular expression"));
+
+/// A description, for people. Somebody writes there who to log in as: what has the name of a
+/// secret is taken out too, and not only what looks like one.
+pub(super) fn description(text: &str) -> String {
+    let mut found = places_in_text(text);
+    // `**Password**: x` names it as `Password: x` does. A `\` can be between a name and its `:`,
+    // and each place is where it was.
+    let plain = LAYOUT.replace_all(text, |marks: &regex::Captures<'_>| {
+        "\\".repeat(marks[0].len())
+    });
+    found.extend(places_in_text(&plain));
+    // What is left to a variable, or is nothing but marks, is no secret.
+    found.retain(|one| {
+        let place = plain[one.at.clone()].replace('\\', "");
+        !variables_in(&place).1.trim().is_empty()
+    });
+    replaced(text, &in_order(found), "…")
+}
+
+/// A name, for people: with no secret that somebody pasted there.
 pub(super) fn for_people(text: &str) -> String {
     let found: Vec<Found> = in_order(by_shape(text).collect());
     replaced(text, &found, "…")

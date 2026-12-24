@@ -32,6 +32,7 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "file":
     case "row":
     case "variableOff":
+    case "folderVariable":
     case "nested":
     case "userOfServer":
     case "tooLong":

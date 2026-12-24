@@ -126,6 +126,9 @@ pub enum PostmanWhatItem {
     VariableOff {
         name: String,
     },
+    FolderVariable {
+        name: String,
+    },
     Renamed {
         from: String,
         to: String,
@@ -170,6 +173,7 @@ impl From<&What> for PostmanWhatItem {
             What::File(name) => Self::File { name: own(name) },
             What::Row(name) => Self::Row { name: own(name) },
             What::VariableOff(name) => Self::VariableOff { name: own(name) },
+            What::FolderVariable(name) => Self::FolderVariable { name: own(name) },
             What::Renamed { from, to } => Self::Renamed {
                 from: own(from),
                 to: own(to),
