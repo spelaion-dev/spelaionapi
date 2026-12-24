@@ -46,6 +46,8 @@ export function RequestsPanel({
       return { ...now, open: next };
     });
   const onFilterKey = (event: KeyboardEvent) => {
+    // With one of these it is a key of the app: Ctrl+Enter sends.
+    if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Escape" && filter !== "") {
       event.preventDefault();
       onView((now) => ({ ...now, filter: "" }));

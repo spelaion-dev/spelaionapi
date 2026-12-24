@@ -979,6 +979,9 @@ const steps = [
       await page.replaceIn(".tree-filter-field", "create");
       await page.press("Enter");
       await page.waitFor("the request in a tab", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/echo'`);
+      // The keys of a send are the app's in the filter too, where Enter alone opens a request.
+      await page.waitFor("the focus in the address", `document.activeElement?.matches('.request-address')`);
+      await driver.evaluate("document.querySelector('.tree-filter-field').focus()");
       await page.sendByCommand();
       await page.waitForDialog(ask.secretsTitle);
       await page.fill("token", "hunter2");
