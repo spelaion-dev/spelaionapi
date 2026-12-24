@@ -1,0 +1,423 @@
+//! The variables of what is imported: the name that each one has here, and what it is worth.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::ops::Range;
+
+use spelaion_files::Secret;
+
+use super::secret_places::{TakenOut, for_people, is_secret, left_to_variables};
+use super::{LeftOut, What, Worth};
+use crate::collections::{is_variable_name, variable_names};
+
+/// The name of each variable here. Two of them never differ only in their case: a keychain may
+/// ignore it.
+#[derive(Default)]
+pub(super) struct Names {
+    /// By the name that it has in Postman, and by the collection when each has its own.
+    ours: BTreeMap<(Option<usize>, String), String>,
+    /// The names, in Postman, of what is not the same in two collections.
+    pub apart: BTreeSet<String>,
+    /// The collection that is being read, with its name.
+    collection: Option<(usize, String)>,
+    /// In lowercase.
+    taken: BTreeSet<String>,
+    /// What changed, once each.
+    pub changed: Vec<LeftOut>,
+}
+
+impl Names {
+    /// What is read from now on is of the collection `number`.
+    pub fn are_of(&mut self, number: usize, name: &str) {
+        self.collection = Some((number, name.to_owned()));
+    }
+
+    /// The first of `base`, `base_2`… that no other has.
+    fn free(&mut self, base: &str) -> String {
+        let mut name = base.to_owned();
+        let mut n = 2;
+        while !self.taken.insert(name.to_lowercase()) {
+            name = format!("{base}_{n}");
+            n += 1;
+        }
+        name
+    }
+
+    /// One that Postman does not have, after what it is.
+    pub fn new_one(&mut self, called: &str) -> String {
+        self.free(&as_variable(called))
+    }
+
+    /// What the variable `name` of Postman's is called here.
+    pub fn of(&mut self, name: &str) -> String {
+        let name = name.trim();
+        let own = self.collection.as_ref();
+        let own = own.filter(|_| self.apart.contains(name)).cloned();
+        let key = (own.as_ref().map(|(number, _)| *number), name.to_owned());
+        if let Some(ours) = self.ours.get(&key) {
+            return ours.clone();
+        }
+        let dynamic = name.strip_prefix('$');
+        let to = match dynamic {
+            Some(dynamic) => self.free(&format!("dynamic.{}", as_variable(dynamic))),
+            None if is_variable_name(name) => self.free(name),
+            None => self.free(&as_variable(name)),
+        };
+        if to != name {
+            let from = for_people(name);
+            let what = match dynamic {
+                Some(_) => What::Dynamic {
+                    from,
+                    to: to.clone(),
+                },
+                None => What::Renamed {
+                    from,
+                    to: to.clone(),
+                },
+            };
+            self.changed.push(LeftOut {
+                place: own.map(|(_, name)| name).into_iter().collect(),
+                what,
+            });
+        }
+        self.ours.insert(key, to.clone());
+        to
+    }
+
+    /// `text` with its variables as they are called here.
+    pub fn written(&mut self, text: &str) -> String {
+        let mut now = String::with_capacity(text.len());
+        let mut from = 0;
+        for (at, name) in named_in(text) {
+            now.push_str(&text[from..at.start]);
+            now.push_str(&format!("{{{{{}}}}}", self.of(name)));
+            from = at.end;
+        }
+        now.push_str(&text[from..]);
+        now
+    }
+}
+
+/// The variables of `text`, by the name that each has in Postman, and where they are.
+pub(super) fn named_in(text: &str) -> Vec<(Range<usize>, &str)> {
+    let mut found = Vec::new();
+    let mut from = 0;
+    while let Some(len) = text[from..].find("{{") {
+        let at = from + len;
+        let after = &text[at + 2..];
+        match after.split_once("}}").filter(|(name, _)| is_one(name)) {
+            Some((name, _)) => {
+                from = at + name.len() + 4;
+                found.push((at..from, name.trim()));
+            }
+            // `{{{a}}}` has its variable after the first `{`.
+            None => from = at + 1,
+        }
+    }
+    found
+}
+
+/// Whether what is between `{{` and `}}` is a variable for Postman, and not a mark of a template
+/// that is sent as it is (`{{#if}}`).
+fn is_one(name: &str) -> bool {
+    let name = name.trim();
+    !name.is_empty()
+        && !name.contains(['{', '}', '\n', '"'])
+        && !name.starts_with(['#', '/', '^', '!', '>', '&'])
+}
+
+/// `X-Api-Key` stays, and `my token` is `my_token`.
+fn as_variable(name: &str) -> String {
+    let mut written = String::new();
+    for letter in name.trim().chars().take(60) {
+        if letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-' | '.') {
+            written.push(letter);
+        } else if !written.ends_with('_') {
+            written.push('_');
+        }
+    }
+    let written = written.trim_matches('_');
+    if written.is_empty() {
+        "variable".to_owned()
+    } else {
+        written.to_owned()
+    }
+}
+
+/// A variable as a file of Postman's has it, with its name as it is here.
+#[derive(Clone)]
+pub(super) struct Given {
+    pub name: String,
+    /// The variable of an environment that it is, by its name in Postman: each collection can
+    /// have a copy of it, with a name of its own.
+    pub of_environment: Option<String>,
+    pub value: String,
+    pub is_secret: bool,
+}
+
+/// What is known of the variables besides their file.
+#[derive(Default, Clone)]
+pub(super) struct Uses {
+    /// Those of a credential.
+    pub credentials: BTreeSet<String>,
+    /// Those of a place whose name says that it is secret.
+    pub named: BTreeSet<String>,
+    /// Those that say which server a request goes to.
+    pub servers: BTreeSet<String>,
+}
+
+impl Uses {
+    pub fn new(taken_out: &TakenOut, servers: BTreeSet<String>) -> Self {
+        Self {
+            credentials: taken_out.credentials.clone(),
+            named: taken_out.named.clone(),
+            servers,
+        }
+    }
+
+    /// The same, with what each value has of others: what makes a variable secret, or a server,
+    /// makes so those that it is made of.
+    fn through(&self, all: &BTreeMap<&str, &Given>) -> Self {
+        let reach = |from: &BTreeSet<String>, next: &dyn Fn(&Given) -> BTreeSet<String>| {
+            let mut found = from.clone();
+            let mut left: Vec<String> = from.iter().cloned().collect();
+            while let Some(name) = left.pop() {
+                let others = all.get(name.as_str()).map(|one| next(one));
+                for other in others.into_iter().flatten() {
+                    if found.insert(other.clone()) {
+                        left.push(other);
+                    }
+                }
+            }
+            found
+        };
+        let every = |one: &Given| names_in(&one.value);
+        let mut named = self.named.clone();
+        for one in all.values() {
+            // An address is no secret because of its name, and what it has may be.
+            let is_address = one.value.contains("://");
+            let name = if is_address { "" } else { &one.name };
+            named.extend(left_to_variables(name, &one.value));
+            if one.is_secret {
+                named.extend(every(one));
+            }
+        }
+        Self {
+            credentials: reach(&self.credentials, &every),
+            named: reach(&named, &every),
+            servers: reach(&self.servers, &|one| names_in(server_of(&one.value))),
+        }
+    }
+
+    /// Whether `one`, which is worth `value`, is a secret by itself.
+    fn is_secret(&self, one: &Given, value: &str) -> bool {
+        if one.is_secret {
+            return true;
+        }
+        let by_name = is_secret(&one.name, &one.value);
+        let is_credential = self.credentials.contains(&one.name);
+        if !by_name && !is_credential && !self.named.contains(&one.name) {
+            return false;
+        }
+        // The server is no secret, whatever it is called: with one, nothing would be sent. What
+        // it is worth has to look like one.
+        let is_server = self.servers.contains(&one.name)
+            && is_server(value)
+            && !is_secret("", value)
+            && match (is_credential, by_name) {
+                (true, _) => value.contains("://"),
+                (false, true) => value.contains("://") || value.contains(['.', ':']),
+                (false, false) => true,
+            };
+        !is_server
+    }
+}
+
+/// What each variable is worth, and the ones that have another with no value.
+pub(super) type Worths = (Vec<(String, Worth)>, Vec<String>);
+
+/// What each of `environments` is worth, as `worth` says of one. A variable that is secret in one
+/// is so in all of them, and so is each copy of it: it would be in clear under another name.
+pub(super) fn worth_of_all(environments: &[(String, Vec<Given>)], uses: &Uses) -> Vec<Worths> {
+    let mut copies: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
+    for one in environments.iter().flat_map(|(_, rows)| rows) {
+        if let Some(own) = &one.of_environment {
+            copies.entry(own).or_default().insert(&one.name);
+        }
+    }
+    let mut each: Vec<Uses> = environments.iter().map(|_| uses.clone()).collect();
+    loop {
+        let found: Vec<_> = environments
+            .iter()
+            .zip(&each)
+            .map(|((_, rows), uses)| worth(rows, uses))
+            .collect();
+        let is_text = |worth: &Worth| match worth {
+            Worth::Text(_) => true,
+            Worth::Secret(_) | Worth::Asked => false,
+        };
+        let all = found.iter().flat_map(|(found, _)| found);
+        let secrets = all.filter(|(_, worth)| !is_text(worth));
+        let mut secrets: BTreeSet<String> = secrets.map(|(name, _)| name.clone()).collect();
+        for names in copies.values() {
+            if names.iter().any(|name| secrets.contains(*name)) {
+                secrets.extend(names.iter().map(|name| (*name).to_owned()));
+            }
+        }
+        // Where it is a secret already, what it is made of has been looked at.
+        let mut is_new = false;
+        for ((found, _), uses) in found.iter().zip(&mut each) {
+            for (name, worth) in found {
+                if is_text(worth) && secrets.contains(name) {
+                    is_new |= uses.named.insert(name.clone());
+                }
+            }
+        }
+        if !is_new {
+            return found;
+        }
+    }
+}
+
+fn names_in(text: &str) -> BTreeSet<String> {
+    let names = variable_names(text).into_iter();
+    names.map(str::to_owned).collect()
+}
+
+/// What `address` has before its path and its query.
+pub(super) fn server_of(address: &str) -> &str {
+    let ends = ['/', '?', '#'];
+    let start = match address.split_once("://") {
+        Some((scheme, _)) if !scheme.contains(ends) => scheme.len() + 3,
+        Some(_) | None => 0,
+    };
+    let len = address[start..].find(ends);
+    &address[..len.map_or(address.len(), |len| start + len)]
+}
+
+/// Whether `value` can be a server, with its path: no query, nobody who sends it, and nothing as
+/// long and as mixed as a key is.
+fn is_server(value: &str) -> bool {
+    let value = value.trim();
+    let has_only = |c: char| c.is_ascii_alphanumeric() || "-._~:/%[]".contains(c);
+    let is_a_key = |word: &str| {
+        let has_digits = word.contains(|c: char| c.is_ascii_digit());
+        let has_both = word.contains(|c: char| c.is_ascii_uppercase())
+            && word.contains(|c: char| c.is_ascii_lowercase());
+        word.len() >= 20 && (has_digits || has_both)
+    };
+    !value.is_empty()
+        && value.chars().all(has_only)
+        && !value
+            .split(|c: char| !c.is_ascii_alphanumeric())
+            .any(is_a_key)
+}
+
+/// Takes who sends it out of the addresses that say which server is asked: here a request says
+/// it, and never its address. Gives the names of those that had it.
+pub(super) fn without_users(given: &mut [Given], servers: &BTreeSet<String>) -> Vec<String> {
+    let uses = Uses {
+        servers: servers.clone(),
+        ..Uses::default()
+    };
+    let by_name = given.iter().map(|one| (one.name.as_str(), one)).collect();
+    let servers = uses.through(&by_name).servers;
+    let mut had = Vec::new();
+    for one in given.iter_mut().filter(|one| servers.contains(&one.name)) {
+        let server = server_of(&one.value);
+        let start = server.find("://").map_or(0, |at| at + 3);
+        if let Some(at) = server.rfind('@').filter(|at| *at >= start) {
+            one.value.replace_range(start..=at, "");
+            had.push(one.name.clone());
+        }
+    }
+    had
+}
+
+/// What each of `given` is worth: Postman reads the variables that a value has, and here a value
+/// is never read again. One that has another with no value is not in it, but in the second.
+pub(super) fn worth(given: &[Given], uses: &Uses) -> (Vec<(String, Worth)>, Vec<String>) {
+    let by_name: BTreeMap<&str, &Given> =
+        given.iter().map(|one| (one.name.as_str(), one)).collect();
+    let uses = uses.through(&by_name);
+    let mut found = Vec::new();
+    let mut without = Vec::new();
+    let mut known = Known::new();
+    for one in given {
+        read(one, &by_name, &uses, &mut Vec::new(), &mut known);
+        match known.get(one.name.as_str()).cloned().flatten() {
+            Some((value, is_secret)) => {
+                let worth = if is_secret {
+                    if value.is_empty() {
+                        Worth::Asked
+                    } else {
+                        Worth::Secret(Secret::new(value))
+                    }
+                } else {
+                    Worth::Text(value)
+                };
+                found.push((one.name.clone(), worth));
+            }
+            None => without.push(one.name.clone()),
+        }
+    }
+    (found, without)
+}
+
+/// The longest that a value is once its variables are read: a few can name each other until
+/// nothing is long enough for them.
+const LONGEST: usize = 1024 * 1024;
+
+/// What each one is worth, once it is known, and whether that is a secret.
+type Known<'a> = BTreeMap<&'a str, Option<(String, bool)>>;
+
+/// Leaves in `known` what `one` is worth. `inside` are those that wait for it.
+fn read<'a>(
+    one: &'a Given,
+    all: &BTreeMap<&'a str, &'a Given>,
+    uses: &Uses,
+    inside: &mut Vec<&'a str>,
+    known: &mut Known<'a>,
+) {
+    if known.contains_key(one.name.as_str()) {
+        return;
+    }
+    // One that waits for itself, or for too many, is worth nothing: nor are those that wait.
+    if inside.contains(&one.name.as_str()) || inside.len() > 64 {
+        return;
+    }
+    inside.push(&one.name);
+    let used: BTreeSet<&str> = variable_names(&one.value).into_iter().collect();
+    for name in &used {
+        if let Some(other) = all.get(name) {
+            read(other, all, uses, inside, known);
+        }
+    }
+    inside.pop();
+    let worth = put_in(one, &used, uses, known);
+    known.insert(&one.name, worth);
+}
+
+fn put_in(
+    one: &Given,
+    used: &BTreeSet<&str>,
+    uses: &Uses,
+    known: &Known<'_>,
+) -> Option<(String, bool)> {
+    if used.is_empty() {
+        return Some((one.value.clone(), uses.is_secret(one, &one.value)));
+    }
+    let mut is_a_secret = false;
+    let mut length = one.value.len();
+    for name in variable_names(&one.value) {
+        let (text, secret) = known.get(name)?.as_ref()?;
+        is_a_secret |= secret;
+        length += text.len();
+        if length > LONGEST {
+            return None;
+        }
+    }
+    let worth = |name: &str| Some(known.get(name)?.as_ref()?.0.clone());
+    let value = crate::collections::replaced(&one.value, worth).ok()?;
+    is_a_secret |= uses.is_secret(one, &value);
+    Some((value, is_a_secret))
+}

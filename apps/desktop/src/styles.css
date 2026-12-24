@@ -884,6 +884,42 @@ button {
   grid-template-columns: 2fr 1fr;
   gap: var(--space-lg);
 }
+/* What an import has, and what it leaves out, a group for each kind. */
+.import-part {
+  display: flex;
+  flex-direction: column;
+  align-items: flex-start;
+  gap: var(--space-sm);
+}
+.import-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.import-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  margin: 0;
+  padding: 0;
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.import-list > li {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  column-gap: var(--space-md);
+}
+.import-group > summary {
+  cursor: pointer;
+}
+.import-group > .import-list {
+  margin-top: var(--space-xs);
+  padding-left: var(--space-xl);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
 /* Fields that few environments need, under their name. */
 .field-group > summary {
   width: fit-content;

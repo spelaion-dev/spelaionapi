@@ -252,6 +252,16 @@ pub(super) fn check_new_request(
     check_request(request, whose).map_err(|wrong| FileProblem::new(file, wrong.reason))
 }
 
+/// The same for one that is in no folder yet: whether it could be a team's, which can do less
+/// than the person's own.
+pub(crate) fn could_be_a_teams(request: &Request) -> Result<(), FileProblem> {
+    let whose = Whose {
+        of: FileOf::Team,
+        id: "_/_",
+    };
+    check_new_request(Path::new(""), request, whose)
+}
+
 pub(super) fn check_new_defaults(
     file: &Path,
     defaults: &FolderDefaults,

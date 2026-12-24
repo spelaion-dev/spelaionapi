@@ -12,6 +12,7 @@ import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
 import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
 import { HistoryPanel } from "./components/HistoryPanel";
+import { PostmanDialog } from "./components/PostmanDialog";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
 import { RequestTab, type TabHandle } from "./components/RequestTab";
@@ -57,6 +58,7 @@ type Open =
   /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
   | { readonly kind: "copyCurl"; readonly tab: Draft }
+  | { readonly kind: "importPostman" }
   | { readonly kind: "clearHistory" }
   /** In the team's folder `inside`, or with `null` one of the person's. */
   | { readonly kind: "newEnvironment"; readonly inside: string | null }
@@ -357,6 +359,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "copy_as_curl":
         if (tabs.active !== null) copyCurl(tabs.active);
         return;
+      case "import_postman":
+        setDialog({ kind: "importPostman" });
+        return;
       case "new_environment":
         environmentActions.create();
         return;
@@ -638,6 +643,20 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { tab } = dialog;
         return <CopyCurlDialog onWrite={(shell, secrets) => commands.copyAsCurl(draftItem(tab), shell, secrets)} onCancel={() => setDialog(null)} />;
       }
+      case "importPostman":
+        return (
+          <PostmanDialog
+            onImported={async (made) => {
+              setDialog(null);
+              flushSync(() => setPanel(REQUESTS));
+              await Promise.all([requests.showNew(made.collections), refreshEnvironments()]);
+              // The only one that came is the one they need, unless they are in another.
+              const [only, ...others] = made.environments;
+              if (only !== undefined && others.length === 0 && environments?.chosen.kind === "none") await chooseEnvironment(only);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
       case "clearHistory":
         return (
           <ConfirmDialog
@@ -863,6 +882,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             actions={actions}
             onView={requests.setView}
             onNew={() => run("new_request")}
+            onImport={() => run("import_postman")}
             onHide={() => run("toggle_side_panel")}
           />
         )}

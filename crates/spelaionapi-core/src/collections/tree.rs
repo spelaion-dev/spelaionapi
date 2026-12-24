@@ -242,7 +242,7 @@ impl CollectionsFolder {
     }
 
     /// The same for the `_folder.toml` of the folder `id`.
-    pub(super) fn read_folder(&self, id: &str) -> Result<Option<FolderDefaults>, SaveError> {
+    pub(crate) fn read_folder(&self, id: &str) -> Result<Option<FolderDefaults>, SaveError> {
         let file = self.folder_to_save_in(Some(id))?.join(DEFAULTS_FILE);
         self.check_file(&file, DEFAULTS_FILE)?;
         let text = read_if_there(&file).map_err(SaveError::DoesNotLoad)?;

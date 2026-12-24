@@ -81,6 +81,8 @@ pub(crate) const USER: &str = "user:password";
 pub(crate) struct Found {
     pub name: String,
     pub at: Range<usize>,
+    /// It is no secret itself, but a text that has one: a JSON in a string of another one.
+    pub is_around: bool,
 }
 
 /// `userAccess-token` is `user`, `access` and `token`.
@@ -183,6 +185,7 @@ pub(crate) fn by_shape(text: &str) -> impl Iterator<Item = Found> {
     let shapes = SHAPES.find_iter(text).map(|found| Found {
         name: String::new(),
         at: found.range(),
+        is_around: false,
     });
     let users = USERS.captures_iter(text).filter_map(|found| {
         let user = found.get(1)?;
@@ -190,6 +193,7 @@ pub(crate) fn by_shape(text: &str) -> impl Iterator<Item = Found> {
         is_one.then(|| Found {
             name: USER.to_owned(),
             at: user.range(),
+            is_around: false,
         })
     });
     shapes.chain(users)
@@ -204,6 +208,7 @@ pub(crate) fn in_address(address: &str) -> Vec<Found> {
         .map(|user| Found {
             name: USER.to_owned(),
             at: user.range(),
+            is_around: false,
         });
     in_order(user.into_iter().chain(by_shape(address)).collect())
 }
@@ -379,7 +384,11 @@ fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
                 if next == Some(&b':') && (has_value || secret_key.is_none()) {
                     if SHAPES.is_match(&says) {
                         let name = String::new();
-                        found.push(Found { name, at: place });
+                        found.push(Found {
+                            name,
+                            at: place,
+                            is_around: false,
+                        });
                     }
                     key = Some(says.into_owned());
                     has_value = false;
@@ -410,8 +419,14 @@ fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
                     is_one.then(|| key.clone().unwrap_or_default())
                 };
                 let inside = || is_quoted.then(|| secret_inside(&says)).flatten();
-                if let Some(name) = by_name.or_else(by_shape).or_else(inside) {
-                    found.push(Found { name, at: place });
+                let whole = by_name.or_else(by_shape);
+                let is_around = whole.is_none();
+                if let Some(name) = whole.or_else(inside) {
+                    found.push(Found {
+                        name,
+                        at: place,
+                        is_around,
+                    });
                 }
             }
         }
@@ -596,6 +611,7 @@ fn said_in(text: &str, at: Range<usize>, secret: Option<&str>) -> Option<Found> 
     name.map(|name| Found {
         name,
         at: start..start + written.len(),
+        is_around: false,
     })
 }
 
@@ -643,6 +659,7 @@ fn in_text(text: &str) -> Vec<Found> {
             found.push(Found {
                 name: name.into_owned(),
                 at: start..at,
+                is_around: false,
             });
         }
     }
@@ -661,7 +678,11 @@ pub(crate) fn in_order(mut found: Vec<Found>) -> Vec<Found> {
     let mut apart: Vec<Found> = Vec::new();
     for one in found {
         match apart.last_mut() {
-            Some(last) if one.at.start < last.at.end => last.at.end = last.at.end.max(one.at.end),
+            Some(last) if one.at.start < last.at.end => {
+                // More than one says it, or it goes on: it is taken as a whole.
+                last.is_around &= one.is_around && one.at.end <= last.at.end;
+                last.at.end = last.at.end.max(one.at.end);
+            }
             Some(_) | None => apart.push(one),
         }
     }
@@ -679,6 +700,48 @@ pub(crate) fn replaced(text: &str, found: &[Found], instead: &str) -> String {
     }
     now.push_str(&text[from..]);
     now
+}
+
+/// What may be secret in `text`, whatever it is. A place that is a string has its quotes.
+pub(crate) fn places_in_text(text: &str) -> Vec<Found> {
+    found_in(text).0
+}
+
+/// What may be secret in `value`, which is called `name`: each place without what is before a
+/// credential and is none (`Bearer `), and with its quotes when it is a string of a JSON.
+pub(crate) fn places_in_value(name: &str, value: &str) -> Vec<Found> {
+    if !may_be_secret(name, value) {
+        return if is_document(value) {
+            places_in_text(value)
+        } else {
+            by_shape(value).collect()
+        };
+    }
+    if name.eq_ignore_ascii_case("cookie") {
+        let mut found = Vec::new();
+        let mut from = 0;
+        for pair in value.split_inclusive(';') {
+            let written = pair.strip_suffix(';').unwrap_or(pair);
+            let start = written.find('=').map_or(0, |at| at + 1);
+            if !is_left_to_variables(&written[start..]) {
+                found.push(Found {
+                    name: written[..start.saturating_sub(1)].trim().to_owned(),
+                    at: from + start..from + written.len(),
+                    is_around: false,
+                });
+            }
+            from += pair.len();
+        }
+        return found;
+    }
+    let start = value.len() - value.trim_start().len();
+    let scheme = value[start..].split_once(' ').map(|(scheme, _)| scheme);
+    let scheme = scheme.filter(|scheme| is_scheme(scheme));
+    vec![Found {
+        name: name.to_owned(),
+        at: start + scheme.map_or(0, |scheme| scheme.len() + 1)..value.len(),
+        is_around: false,
+    }]
 }
 
 /// The names of the headers and parameters of `rows` that have a credential written in them, and
@@ -739,7 +802,7 @@ impl Hiding {
     }
 
     fn told_all(&mut self, text: &str, found: &[Found]) {
-        for Found { name, at } in found {
+        for Found { name, at, .. } in found {
             self.taken.push(text[at.clone()].to_owned());
             if name.is_empty() {
                 self.told(&start_of_secret(&text[at.clone()]));

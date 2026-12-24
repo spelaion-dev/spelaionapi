@@ -184,6 +184,17 @@ export const commands = {
 	 */
 	copyAsCurl: (draft: DraftItem_Deserialize, shell: ShellItem, secrets: boolean) => typedError<CopiedItem, CommandError_Serialize>(__TAURI_INVOKE("copy_as_curl", { draft, shell, secrets })),
 	/**
+	 *  Asks the person for some files, in the system's own dialog, and says where they are: none when
+	 *  they closed it. Nothing of them is read.
+	 */
+	choosePostmanFiles: () => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("choose_postman_files")),
+	/**  Reads some files of Postman's, and says what they have. Nothing is written. */
+	readPostman: (files: string[]) => typedError<PostmanItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_postman", { files })),
+	/**  Writes what was read, in new collections and environments: all of it, or nothing. */
+	importPostman: (turn: number, secrets: SecretsGoItem) => typedError<ImportedItem, CommandError_Serialize>(__TAURI_INVOKE("import_postman", { turn, secrets })),
+	/**  Lets go what was read, with its secrets. */
+	forgetPostman: (turn: number) => __TAURI_INVOKE<void>("forget_postman", { turn }),
+	/**
 	 *  The settings as the file is now, which the page applies: the person may have changed it by
 	 *  hand. The interface size is applied here.
 	 */
@@ -472,6 +483,10 @@ review: number } |
 { kind: "history"; problem: HistoryProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
+/**  A file is not one of Postman's that can be read. Nothing was written. */
+{ kind: "notPostman"; file: string; problem: NotPostmanItem } | 
+/**  What the page showed is no longer here: another was read, or it was written. */
+{ kind: "nothingRead" } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
@@ -544,6 +559,10 @@ review: number } |
 { kind: "history"; problem: HistoryProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
+/**  A file is not one of Postman's that can be read. Nothing was written. */
+{ kind: "notPostman"; file: string; problem: NotPostmanItem } | 
+/**  What the page showed is no longer here: another was read, or it was written. */
+{ kind: "nothingRead" } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
@@ -984,6 +1003,12 @@ export type HopItem = {
 
 export type HttpVersionItem = "1.0" | "1.1" | "2";
 
+/**  What an import made, by its ids. */
+export type ImportedItem = {
+	collections: string[],
+	environments: string[],
+};
+
 /**  Who says how a request that says nothing is sent. */
 export type InheritedAuthItem = {
 	auth: AuthItem,
@@ -1121,6 +1146,9 @@ export type NotInEnvironmentItem_Serialize =
 { kind: "trust"; detail: string } | 
 /**  The network profile that it goes through cannot be used. */
 { kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+
+/**  Why a file is not one of Postman's that can be read. */
+export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "unreadable"; detail: string };
 
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
@@ -1276,6 +1304,67 @@ export type PastedItem_Serialize = {
 };
 
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
+
+export type PostmanCollectionItem = {
+	name: string,
+	folders: number,
+	requests: number,
+};
+
+export type PostmanEnvironmentItem = {
+	name: string,
+	variables: number,
+	/**  The names of the ones that are secret. */
+	secrets: string[],
+};
+
+/**  What some files of Postman's have, before anything is written. */
+export type PostmanItem = PostmanItem_Serialize | PostmanItem_Deserialize;
+
+/**  What some files of Postman's have, before anything is written. */
+export type PostmanItem_Deserialize = {
+	/**  What it is written by. */
+	turn: number,
+	collections: PostmanCollectionItem[],
+	environments: PostmanEnvironmentItem[],
+	leftOut: PostmanLeftOutItem_Deserialize[],
+	/**  The variables that the requests use and that no environment has. */
+	noValue: string[],
+};
+
+/**  What some files of Postman's have, before anything is written. */
+export type PostmanItem_Serialize = {
+	/**  What it is written by. */
+	turn: number,
+	collections: PostmanCollectionItem[],
+	environments: PostmanEnvironmentItem[],
+	leftOut: PostmanLeftOutItem_Serialize[],
+	/**  The variables that the requests use and that no environment has. */
+	noValue: string[],
+};
+
+export type PostmanLeftOutItem = PostmanLeftOutItem_Serialize | PostmanLeftOutItem_Deserialize;
+
+export type PostmanLeftOutItem_Deserialize = {
+	/**  The names of what it is in, from the collection in. */
+	place: string[],
+	what: PostmanWhatItem_Deserialize,
+};
+
+export type PostmanLeftOutItem_Serialize = {
+	/**  The names of what it is in, from the collection in. */
+	place: string[],
+	what: PostmanWhatItem_Serialize,
+};
+
+/**  What is not here as it was in Postman. */
+export type PostmanWhatItem = PostmanWhatItem_Serialize | PostmanWhatItem_Deserialize;
+
+/**  What is not here as it was in Postman. */
+export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Deserialize };
+
+/**  What is not here as it was in Postman. */
+export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize };
 
 /**  Why a file did not load. */
 export type ProblemReasonItem = ProblemReasonItem_Serialize | ProblemReasonItem_Deserialize;
@@ -1565,6 +1654,8 @@ export type SecretProblemItem_Serialize = { kind: "noKeychain" } | { kind: "keyc
 { kind: "noVariable"; variable: string } | { kind: "notRun"; program: string; detail: string } | { kind: "exited"; program: string; status: string; 
 /**  The start of what it said, for the person only. */
 said: string | null } | { kind: "timedOut"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
+
+export type SecretsGoItem = "keychain" | "nowhere";
 
 export type SendErrorItem = SendErrorItem_Serialize | SendErrorItem_Deserialize;
 

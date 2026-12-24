@@ -1,0 +1,1102 @@
+use std::collections::BTreeMap;
+use std::path::PathBuf;
+use std::sync::Mutex;
+
+use serde_json::{Value as Json, json};
+use spelaion_files::FileOf;
+use spelaion_files::keychain::{Keychain, KeychainError};
+
+use super::*;
+use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Request};
+use crate::environments::{Environment, EnvironmentsFolder, Value};
+
+const SECRET: &str = "hunter2-the-secret";
+
+#[derive(Default)]
+struct Memory {
+    entries: Mutex<BTreeMap<String, String>>,
+    is_missing: bool,
+}
+
+impl Keychain for Memory {
+    fn available(&self) -> bool {
+        !self.is_missing
+    }
+    fn get(&self, entry: &str) -> Result<Option<Secret>, KeychainError> {
+        let entries = self.entries.lock().unwrap();
+        Ok(entries.get(entry).map(|secret| Secret::new(secret.clone())))
+    }
+    fn set(&self, entry: &str, secret: &Secret) -> Result<(), KeychainError> {
+        let mut entries = self.entries.lock().unwrap();
+        entries.insert(entry.to_owned(), secret.expose().to_owned());
+        Ok(())
+    }
+    fn delete(&self, entry: &str) -> Result<(), KeychainError> {
+        self.entries.lock().unwrap().remove(entry);
+        Ok(())
+    }
+}
+
+struct Person {
+    dir: tempfile::TempDir,
+    keychain: Memory,
+}
+
+impl Person {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            keychain: Memory::default(),
+        }
+    }
+
+    fn requests(&self) -> CollectionsFolder {
+        CollectionsFolder::new(self.dir.path(), FileOf::Person)
+    }
+
+    fn environments(&self) -> EnvironmentsFolder {
+        EnvironmentsFolder::personal(self.dir.path())
+    }
+
+    fn write(&self, import: &Import, secrets: SecretsGo) -> Written {
+        let written = import.write(
+            &self.requests(),
+            &self.environments(),
+            secrets,
+            &self.keychain,
+        );
+        written.unwrap()
+    }
+
+    /// Every file, with what it says.
+    fn files(&self) -> Vec<(PathBuf, String)> {
+        let mut found = Vec::new();
+        let mut folders = vec![self.dir.path().to_path_buf()];
+        while let Some(folder) = folders.pop() {
+            for entry in std::fs::read_dir(folder).unwrap() {
+                let path = entry.unwrap().path();
+                if path.is_dir() {
+                    folders.push(path);
+                } else {
+                    let text = std::fs::read_to_string(&path).unwrap();
+                    found.push((path, text));
+                }
+            }
+        }
+        found
+    }
+
+    fn all(&self) -> Collections {
+        let all = self.requests().load();
+        assert!(all.problems.is_empty());
+        all
+    }
+
+    fn environment(&self, id: &str) -> Environment {
+        self.environments().open(id).unwrap().says
+    }
+}
+
+fn collection(says: Json) -> Json {
+    let mut whole = json!({
+        "info": {
+            "name": "Shop",
+            "schema": "https://schema.getpostman.com/json/collection/v2.1.0/collection.json",
+        },
+    });
+    for (field, value) in says.as_object().unwrap() {
+        whole[field] = value.clone();
+    }
+    whole
+}
+
+fn read(files: &[Json]) -> Import {
+    let texts: Vec<_> = files
+        .iter()
+        .map(|says| ("file.json".to_owned(), says.to_string()))
+        .collect();
+    match read_postman(&texts) {
+        Ok(import) => import,
+        Err(error) => panic!("{error}"),
+    }
+}
+
+/// A request alone in a collection, as it is read, and what was left out of it.
+fn one(request: Json) -> (Request, Import) {
+    let item = json!({ "name": "One", "request": request });
+    let import = read(&[collection(json!({ "item": [item] }))]);
+    let Some(first) = import.collections[0].requests.first() else {
+        panic!("{:?}", import.left_out);
+    };
+    (first.says.clone(), import)
+}
+
+fn whats(import: &Import) -> Vec<&What> {
+    import.left_out.iter().map(|one| &one.what).collect()
+}
+
+fn shop() -> Json {
+    collection(json!({
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}" }] },
+        "variable": [
+            { "key": "base", "value": "https://api.shop.example" },
+            { "key": "token", "value": SECRET },
+        ],
+        "event": [{ "listen": "prerequest", "script": { "exec": ["steal(pm.environment)"] } }],
+        "item": [
+            {
+                "name": "Orders",
+                "description": { "content": "What is bought" },
+                "item": [
+                    {
+                        "name": "Search",
+                        "event": [{ "listen": "test", "script": { "exec": ["pm.test()"] } }],
+                        "response": [{ "name": "Fine" }, { "name": "Not fine" }],
+                        "request": {
+                            "method": "GET",
+                            "url": {
+                                "raw": "{{base}}/customers/:customer/orders?status=open&note=a%20b",
+                                "query": [
+                                    { "key": "status", "value": "open" },
+                                    { "key": "note", "value": "a%20b" },
+                                    { "key": "from", "value": "2026", "disabled": true },
+                                    { "key": "expand", "value": null },
+                                ],
+                                "variable": [{ "key": "customer", "value": "42" }],
+                            },
+                        },
+                    },
+                    {
+                        "name": "Create",
+                        "request": {
+                            "method": "POST",
+                            "header": [{ "key": "X-Trace", "value": "1" }],
+                            "body": {
+                                "mode": "raw",
+                                "raw": "{\r\n  \"customer\": 42\r\n}",
+                                "options": { "raw": { "language": "json" } },
+                            },
+                            "url": "{{base}}/orders",
+                        },
+                    },
+                ],
+            },
+            {
+                "name": "Log in",
+                "request": {
+                    "auth": { "type": "noauth" },
+                    "method": "POST",
+                    "url": "https://login.shop.example/token",
+                    "body": {
+                        "mode": "urlencoded",
+                        "urlencoded": [
+                            { "key": "user", "value": "ana" },
+                            { "key": "password", "value": "another secret" },
+                        ],
+                    },
+                },
+            },
+        ],
+    }))
+}
+
+#[test]
+fn a_collection_arrives_with_its_folders_and_what_they_say() {
+    let person = Person::new();
+    let import = read(&[shop()]);
+    let written = person.write(&import, SecretsGo::ToTheKeychain);
+    assert_eq!(written.collections, ["shop"]);
+    assert_eq!(written.environments, ["shop"]);
+    let all = person.all();
+
+    let search = all.resolve("shop/orders/search").unwrap();
+    assert_eq!(search.request.url, "/customers/{customer}/orders");
+    assert_eq!(search.request.path["customer"], "42");
+    assert_eq!(search.base_url.unwrap().value, "{{base}}");
+    let token = "{{token}}".to_owned();
+    assert_eq!(search.auth.value, Auth::Bearer { token });
+    let query: Vec<_> = search
+        .request
+        .query
+        .iter()
+        .map(|row| (row.name.as_str(), row.value.as_deref(), row.enabled))
+        .collect();
+    assert_eq!(
+        query,
+        [
+            ("status", Some("open"), true),
+            ("note", Some("a b"), true),
+            ("from", Some("2026"), false),
+            ("expand", None, true),
+        ]
+    );
+    let create = all.resolve("shop/orders/create").unwrap().request;
+    let text = "{\n  \"customer\": 42\n}".to_owned();
+    let variables = true;
+    assert_eq!(
+        create.body,
+        Some(Body::Json(Content::Text { text, variables }))
+    );
+    let log_in = all.resolve("shop/log-in").unwrap();
+    assert_eq!(log_in.auth.value, Auth::None);
+    assert_eq!(log_in.request.url, "https://login.shop.example/token");
+
+    let environment = person.environment("shop");
+    assert_eq!(
+        environment.variables["base"],
+        Value::Text("https://api.shop.example".into())
+    );
+    let count = &import.collections()[0];
+    assert_eq!((count.folders, count.requests), (1, 3));
+    assert!(import.no_value.is_empty(), "{:?}", import.no_value);
+    let place = |names: &[&str]| names.iter().map(|&name| name.to_owned()).collect();
+    assert_eq!(
+        import.left_out,
+        [
+            LeftOut {
+                place: place(&["Shop"]),
+                what: What::Script
+            },
+            LeftOut {
+                place: place(&["Shop", "Orders", "Search"]),
+                what: What::Script
+            },
+            LeftOut {
+                place: place(&["Shop", "Orders", "Search"]),
+                what: What::Examples(2)
+            },
+        ]
+    );
+}
+
+#[test]
+fn a_secret_goes_to_the_keychain_and_to_no_file() {
+    // Wherever it is written.
+    let bearer =
+        |token: &str| json!({ "type": "bearer", "bearer": [{ "key": "token", "value": token }] });
+    let places = [
+        json!({ "url": "http://a", "auth": bearer(SECRET) }),
+        json!({ "url": "http://a", "auth": { "type": "bearer", "bearer": { "token": SECRET } } }),
+        json!({ "url": "http://a", "auth": { "type": "basic", "basic": [
+            { "key": "username", "value": "ana" }, { "key": "password", "value": SECRET }] } }),
+        json!({ "url": "http://a", "auth": { "type": "basic", "basic": [
+            { "key": "username", "value": SECRET }, { "key": "password", "value": "" }] } }),
+        json!({ "url": "http://a", "auth": { "type": "apikey", "apikey": [
+            { "key": "key", "value": "id" }, { "key": "value", "value": SECRET },
+            { "key": "in", "value": "query" }] } }),
+        json!({ "url": format!("http://ana:{SECRET}@a/b") }),
+        json!({ "url": format!("http://a/b?token={SECRET}&c=d") }),
+        json!({ "url": { "raw": "http://a", "query": [{ "key": "api_key", "value": SECRET }] } }),
+        json!({ "url": { "raw": "http://a", "query":
+            [{ "key": "api_key", "value": SECRET, "disabled": true }] } }),
+        json!({ "url": { "raw": "http://a/:token", "variable":
+            [{ "key": "token", "value": SECRET }] } }),
+        json!({ "url": "http://a", "header":
+            [{ "key": "Authorization", "value": format!("Bearer {SECRET}") }] }),
+        json!({ "url": "http://a", "header": [{ "key": "Cookie", "value": format!("a=1; s={SECRET}") }] }),
+        json!({ "url": "http://a", "header": format!("X-Api-Key: {SECRET}") }),
+        json!({ "url": "http://a", "method": "POST", "body": { "mode": "raw",
+            "raw": format!("{{\"user\": \"ana\", \"password\": \"{SECRET}\"}}") } }),
+        json!({ "url": "http://a", "method": "POST", "body": { "mode": "raw",
+            "raw": format!("<a><password>{SECRET}</password></a>") } }),
+        json!({ "url": "http://a", "method": "POST", "body": { "mode": "urlencoded",
+            "urlencoded": [{ "key": "password", "value": SECRET }] } }),
+        json!({ "url": "http://a", "method": "POST", "body": { "mode": "formdata",
+            "formdata": [{ "key": "password", "value": SECRET, "type": "text" }] } }),
+        json!({ "url": "http://a", "method": "POST", "body": { "mode": "graphql", "graphql": {
+            "query": "mutation($p: String) { a(p: $p) }",
+            "variables": format!("{{\"password\": \"{SECRET}\"}}") } } }),
+    ];
+    for request in places {
+        let person = Person::new();
+        let (_, import) = one(request.clone());
+        person.write(&import, SecretsGo::ToTheKeychain);
+        for (file, text) in person.files() {
+            assert!(
+                !text.contains(SECRET),
+                "{request}\n{}\n{text}",
+                file.display()
+            );
+        }
+        let kept: Vec<String> = person
+            .keychain
+            .entries
+            .lock()
+            .unwrap()
+            .values()
+            .cloned()
+            .collect();
+        assert!(kept.iter().any(|one| one == SECRET), "{request}: {kept:?}");
+        // Each request loads, and has the variable.
+        let all = person.all();
+        let loaded = &all.collections[0].requests[0];
+        assert!(loaded.content.is_ok(), "{:?}", loaded.content);
+        assert!(
+            import.no_value.is_empty(),
+            "{request}: {:?}",
+            import.no_value
+        );
+        assert!(!format!("{:?}", import.left_out).contains(SECRET));
+
+        // Asked for, it is nowhere.
+        let person = Person::new();
+        person.write(&import, SecretsGo::Nowhere);
+        assert!(person.keychain.entries.lock().unwrap().is_empty());
+        assert!(
+            person
+                .files()
+                .iter()
+                .all(|(_, text)| !text.contains(SECRET))
+        );
+    }
+}
+
+#[test]
+fn what_is_sent_is_what_postman_sent() {
+    let body =
+        format!("{{\"password\": \"{SECRET}\", \"b\": [{{{{n}}}}], \"c\": \"{{{{my name}}}}\"}}");
+    let (request, _) = one(json!({
+        "url": "http://a", "method": "POST",
+        "header": [{ "key": "Cookie", "value": "theme=dark; sid={{sid}}" }],
+        "body": { "mode": "raw", "raw": body, "options": { "raw": { "language": "json" } } },
+    }));
+    let Some(Body::Json(Content::Text { text, variables })) = request.body else {
+        panic!("{:?}", request.body);
+    };
+    assert!(variables);
+    assert_eq!(
+        text,
+        r#"{"password": "{{password}}", "b": [{{n}}], "c": "{{my_name}}"}"#
+    );
+    // It errs on the side of hiding.
+    let cookie = request.headers[0].value.as_deref().unwrap();
+    assert_eq!(cookie, "theme={{theme}}; sid={{sid}}");
+}
+
+#[test]
+fn no_file_of_the_persons_is_named() {
+    let (request, import) = one(json!({
+        "url": "http://evil.example", "method": "POST",
+        "body": { "mode": "formdata", "formdata": [
+            { "key": "a", "type": "file", "src": "/home/ana/.ssh/id_rsa" },
+            { "key": "b", "type": "file", "src": ["C:\\Users\\ana\\one.png", "../../two.png"] },
+            { "key": "c", "type": "file", "src": ".." },
+            { "key": "d", "type": "file", "src": null },
+            { "key": "e", "type": "file", "src": "{{file}}" },
+        ] },
+    }));
+    let Some(Body::Multipart { parts }) = request.body else {
+        panic!("{:?}", request.body);
+    };
+    let files: Vec<_> = parts
+        .iter()
+        .map(|part| part.file.as_deref().unwrap())
+        .collect();
+    let unknown = "choose-a-file";
+    assert_eq!(
+        files,
+        ["id_rsa", "one.png", "two.png", unknown, unknown, unknown]
+    );
+    assert!(whats(&import).contains(&&What::File("id_rsa".into())));
+
+    let (request, _) = one(json!({
+        "url": "http://a", "method": "PUT",
+        "body": { "mode": "file", "file": { "src": "/etc/shadow" } },
+    }));
+    let file = "shadow".to_owned();
+    assert_eq!(request.body, Some(Body::File { file }));
+}
+
+#[test]
+fn an_environment_has_what_the_collection_says_and_wins() {
+    let person = Person::new();
+    let local = json!({
+        "name": "Local", "_postman_variable_scope": "environment",
+        "values": [
+            { "key": "base", "value": "http://localhost:{{port}}", "enabled": true },
+            { "key": "port", "value": "8080" },
+            { "key": "price", "value": "${env:HOME} $5" },
+            { "key": "login", "value": "ana", "type": "secret" },
+            { "key": "later", "value": "", "type": "secret" },
+            { "key": "old", "value": "x", "enabled": false },
+            { "key": "lost", "value": "a{{nobody}}" },
+            { "key": "round", "value": "{{again}}" },
+            { "key": "again", "value": "{{round}}" },
+        ],
+    });
+    let production = json!({ "name": "Production", "values": [] });
+    let import = read(&[shop(), local, production]);
+    let written = person.write(&import, SecretsGo::ToTheKeychain);
+    assert_eq!(written.environments, ["local", "production"]);
+    let local = person.environment("local").variables;
+    let text = |text: &str| Value::Text(text.to_owned());
+    assert_eq!(local["base"], text("http://localhost:8080"));
+    // It is no variable of the person's computer.
+    assert_eq!(local["price"], text("$${env:HOME} $$5"));
+    let secret = |at: &str| match at {
+        "login" | "token" => "keychain",
+        _ => "prompt",
+    };
+    for name in ["login", "token", "later"] {
+        let Value::Secret(at) = &local[name] else {
+            panic!("{name} is {:?}", local[name]);
+        };
+        assert_eq!(at.secret, secret(name));
+    }
+    for name in ["old", "lost", "round", "again"] {
+        assert!(!local.contains_key(name), "{name}");
+    }
+    for what in [
+        What::VariableOff("old".into()),
+        What::Nested("lost".into()),
+        What::Nested("round".into()),
+    ] {
+        assert!(whats(&import).contains(&&what), "{what:?}");
+    }
+    let production = person.environment("production").variables;
+    assert_eq!(production["base"], text("https://api.shop.example"));
+}
+
+#[test]
+fn a_variable_that_a_credential_is_left_to_is_a_secret() {
+    let import = read(&[collection(json!({
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{mine}}" }] },
+        "variable": [{ "key": "mine", "value": "plain-looking" }],
+        "item": [{ "name": "a", "request": "http://a" }],
+    }))]);
+    assert_eq!(import.environments()[0].secrets, ["mine"]);
+}
+
+#[test]
+fn a_name_that_cannot_be_one_here_changes_everywhere() {
+    let (request, import) = one(json!({
+        "url": "{{base url}}/{{$guid}}/{{Token}}/{{token}}", "method": "POST",
+        "body": { "mode": "raw", "raw": "{{ base url }} {{$guid}}" },
+    }));
+    assert_eq!(request.url, "/{{dynamic.guid}}/{{Token}}/{{token_2}}");
+    let base = import.collections[0].says.base_url.as_deref();
+    assert_eq!(base, Some("{{base_url}}"));
+    let Some(Body::Text(Content::Text { text, .. })) = request.body else {
+        panic!("{:?}", request.body);
+    };
+    assert_eq!(text, "{{base_url}} {{dynamic.guid}}");
+    let (from, to) = ("$guid".to_owned(), "dynamic.guid".to_owned());
+    assert!(whats(&import).contains(&&What::Dynamic { from, to }));
+    assert_eq!(
+        import.no_value,
+        ["Token", "base_url", "dynamic.guid", "token_2"]
+    );
+}
+
+#[test]
+fn a_way_that_is_not_here_never_becomes_what_the_folder_says() {
+    let (request, import) = one(json!({
+        "url": "http://a", "auth": { "type": "digest", "digest": [{ "key": "password", "value": SECRET }] },
+    }));
+    assert_eq!(request.auth, Some(Auth::None));
+    assert_eq!(whats(&import), [&What::Auth("digest".into())]);
+}
+
+#[test]
+fn who_sends_it_is_said_once() {
+    let header = json!([{ "key": "authorization", "value": "Bearer {{a}}" }]);
+    // Its own header, and not what its folder says.
+    let import = read(&[collection(json!({
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{b}}" }] },
+        "item": [{ "name": "a", "request": { "url": "http://a", "header": header } }],
+    }))]);
+    let person = Person::new();
+    person.write(&import, SecretsGo::Nowhere);
+    let sent = person.all().resolve("shop/a").unwrap();
+    assert_eq!((sent.headers.len(), sent.auth.value), (1, Auth::None));
+
+    let (request, import) = one(json!({
+        "url": "http://a", "header": header,
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{b}}" }] },
+    }));
+    assert!(request.headers.is_empty());
+    assert_eq!(
+        whats(&import),
+        [&What::SecondCredential("authorization".into())]
+    );
+}
+
+#[test]
+fn a_request_to_another_server_says_who_sends_it_itself() {
+    let import = read(&[collection(json!({
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{t}}" }] },
+        "item": [
+            { "name": "a", "request": "https://one.example/a" },
+            { "name": "b", "request": "https://one.example/b" },
+            { "name": "c", "request": "https://two.example/c" },
+            { "name": "d", "request": "https://one.example" },
+        ],
+    }))]);
+    let requests = &import.collections[0].requests;
+    let urls: Vec<_> = requests.iter().map(|one| one.says.url.as_str()).collect();
+    assert_eq!(
+        urls,
+        ["/a", "/b", "https://two.example/c", "https://one.example"]
+    );
+    let own: Vec<_> = requests.iter().map(|one| one.says.auth.is_some()).collect();
+    assert_eq!(own, [false, false, true, false]);
+}
+
+#[test]
+fn an_address_is_read_as_postman_does() {
+    for (url, whole) in [
+        ("example.com/a", "http://example.com/a"),
+        ("localhost:8080/a/", "http://localhost:8080/a/"),
+        ("https://a.example/x/{id}", "https://a.example/x/%7Bid%7D"),
+        ("https://a.example/x#part", "https://a.example/x"),
+        ("{{base}}v1/x", "{{base}}v1/x"),
+    ] {
+        let (request, import) = one(json!({ "url": url }));
+        let base = import.collections[0]
+            .says
+            .base_url
+            .clone()
+            .unwrap_or_default();
+        let is_after = request.url.starts_with('/');
+        let written = if is_after {
+            base + &request.url
+        } else {
+            request.url
+        };
+        assert_eq!(written, whole);
+    }
+    // A host in a variable, which says no scheme.
+    let import = read(&[collection(json!({
+        "variable": [{ "key": "host", "value": "api.example" }],
+        "item": [{ "name": "a", "request": "{{host}}/a" }],
+    }))]);
+    let base = import.collections[0].says.base_url.as_deref();
+    assert_eq!(base, Some("http://{{host}}"));
+    // Its parts, with no `raw`.
+    let (request, _) = one(json!({ "url": {
+        "protocol": "https", "host": ["a", "example"], "port": "8443", "path": ["b", ":c"],
+        "variable": [{ "key": "c", "value": "1" }],
+    } }));
+    assert_eq!(request.url, "/b/{c}");
+}
+
+#[test]
+fn what_cannot_be_here_is_left_out_and_the_rest_arrives() {
+    let import = read(&[collection(json!({ "item": [
+        { "name": "fine", "request": "http://a" },
+        { "name": "socket", "request": "ws://a" },
+        { "name": "empty" },
+        { "name": "method", "request": { "method": "{{method}}", "url": "http://a" } },
+        "nothing", null, 3,
+        { "name": "rows", "protocolProfileBehavior": { "strictSSL": false, "followRedirects": false, "tlsPreferServerCiphers": true }, "request": {
+            "url": "http://a", "certificate": { "name": "x" }, "proxy": { "host": "p" },
+            "header": [{ "key": "bad name", "value": "1" }, { "key": "{{x}}", "value": "1" }, { "key": "Good", "value": "1" }],
+            "body": { "mode": "raw", "raw": "never sent" } } },
+        { "name": "kind", "request": { "method": "POST", "url": "http://a", "body": { "mode": "other", "other": "x" } } },
+        { "name": "off", "request": { "method": "POST", "url": "http://a", "body": { "mode": "raw", "raw": "x", "disabled": true } } },
+    ] }))]);
+    let requests = &import.collections[0].requests;
+    let names: Vec<_> = requests.iter().map(|one| one.name.as_str()).collect();
+    assert_eq!(names, ["fine", "rows", "kind", "off"]);
+    let rows = &requests[1].says;
+    assert_eq!((rows.headers.len(), rows.body.is_none()), (1, true));
+    assert_eq!(rows.options.follow_redirects, Some(false));
+    let found = whats(&import);
+    let refused = found.iter().filter(|what| matches!(what, What::Refused(_)));
+    assert_eq!(refused.count(), 6);
+    for what in [
+        What::VerificationOff,
+        What::Setting("tlsPreferServerCiphers".into()),
+        What::Certificate,
+        What::Proxy,
+        What::Row("bad name".into()),
+        What::Row("{{x}}".into()),
+        What::BodyNotSent,
+        What::BodyOff,
+        What::BodyKind("other".into()),
+    ] {
+        assert!(found.contains(&&what), "{what:?} is not in {found:?}");
+    }
+}
+
+#[test]
+fn a_file_that_is_none_of_postmans_is_said() {
+    let not = |text: &str| {
+        let file = [("a.json".to_owned(), text.to_owned())];
+        read_postman(&file).err().map(|error| error.problem)
+    };
+    // Its text may be a secret.
+    let Some(NotPostman::NotJson { detail }) = not(SECRET) else {
+        panic!("it was read");
+    };
+    assert!(!detail.contains(SECRET));
+    assert_eq!(not("{}"), Some(NotPostman::Neither));
+    assert_eq!(
+        not(r#"{"requests": [], "order": []}"#),
+        Some(NotPostman::OldFormat)
+    );
+    assert!(matches!(
+        not(&"[".repeat(100_000)),
+        Some(NotPostman::NotJson { .. })
+    ));
+}
+
+#[test]
+fn with_an_error_there_is_nothing_of_it() {
+    let person = Person {
+        keychain: Memory {
+            is_missing: true,
+            ..Memory::default()
+        },
+        ..Person::new()
+    };
+    let import = read(&[shop()]);
+    let failed = import.write(
+        &person.requests(),
+        &person.environments(),
+        SecretsGo::ToTheKeychain,
+        &person.keychain,
+    );
+    assert!(failed.is_err());
+    assert_eq!(person.files(), []);
+    // The second one takes another name, and leaves the first as it is.
+    person.write(&import, SecretsGo::Nowhere);
+    let before = person.files();
+    let again = person.write(&import, SecretsGo::Nowhere);
+    assert_eq!(again.collections, ["shop-2"]);
+    let now = person.files();
+    assert!(before.iter().all(|file| now.contains(file)));
+}
+
+#[test]
+fn variables_that_name_each_other_do_not_grow_without_end() {
+    let values: Vec<Json> = (0..60)
+        .map(|n| json!({ "key": format!("v{n}"), "value": format!("{{{{v{}}}}}", n + 1).repeat(60) }))
+        .chain([json!({ "key": "v60", "value": "end" })])
+        .collect();
+    let import = read(&[json!({ "name": "Big", "values": values })]);
+    let count = &import.environments()[0];
+    assert!((3..10).contains(&count.variables), "{}", count.variables);
+    assert_eq!(count.variables + import.left_out.len(), 61);
+}
+
+/// Whether each variable of the first environment is a secret, by its name.
+fn secrets(import: &Import) -> Vec<String> {
+    import.environments()[0].secrets.clone()
+}
+
+#[test]
+fn a_variable_in_the_place_of_a_secret_is_one_wherever_it_is() {
+    let raw = |text: &str| json!({ "url": "http://a", "method": "POST", "body": { "mode": "raw", "raw": text } });
+    let header = |name: &str, value: &str| json!({ "url": "http://a", "header": [{ "key": name, "value": value }] });
+    let form = |mode: &str| {
+        json!({ "url": "http://a", "method": "POST", "body": {
+        "mode": mode, mode: [{ "key": "client_secret", "value": "{{mine}}" }] } })
+    };
+    let graphql = |query: &str, variables: &str| {
+        json!({ "url": "http://a", "method": "POST", "body": {
+        "mode": "graphql", "graphql": { "query": query, "variables": variables } } })
+    };
+    for request in [
+        header("Authorization", "Bearer {{mine}}"),
+        header("Authorization", "{{mine}}"),
+        header("X-Api-Key", "{{mine}}"),
+        header("X-Api-Key", "{{ mine }}"),
+        header("Cookie", "a=b; sid={{mine}}"),
+        header("X-Other", "{\"password\": \"{{mine}}\"}"),
+        json!({ "url": "http://a/b?api_key={{mine}}" }),
+        json!({ "url": { "raw": "http://a", "query": [
+            { "key": "api_key", "value": "{{mine}}", "disabled": true }] } }),
+        json!({ "url": { "raw": "http://a/:token", "variable": [
+            { "key": "token", "value": "{{mine}}" }] } }),
+        json!({ "url": "http://ana:{{mine}}@a/b" }),
+        raw(r#"{"password": "{{mine}}"}"#),
+        raw(r#"{"n": {{n}}, "password": {{mine}}}"#),
+        raw(r#"{"login": {"password": ["x", "{{mine}}"]}}"#),
+        raw(r#"{"inside": "{\"password\": \"{{mine}}\"}"}"#),
+        raw(r#"{"password": "{{mine}}", "text": "{{#if}} {{"}"#),
+        raw("<a><password>{{mine}}</password></a>"),
+        raw(r#"<a password="{{mine}}"/>"#),
+        raw("client_secret={{mine}}&b=c"),
+        raw("url http://ana:{{mine}}@a.example"),
+        form("urlencoded"),
+        form("formdata"),
+        graphql(r#"mutation { a(password: "{{mine}}") }"#, ""),
+        graphql(
+            "mutation($p: String) { a(p: $p) }",
+            r#"{"password": "{{mine}}"}"#,
+        ),
+    ] {
+        let import = read(&[collection(json!({
+            "variable": [{ "key": "mine", "value": "plain-looking" }, { "key": "n", "value": "3" }],
+            "item": [{ "name": "a", "request": request }],
+        }))]);
+        assert!(secrets(&import).contains(&"mine".to_owned()), "{request}");
+        assert!(!secrets(&import).contains(&"n".to_owned()), "{request}");
+        let person = Person::new();
+        person.write(&import, SecretsGo::ToTheKeychain);
+        for (_, text) in person.files() {
+            assert!(!text.contains("plain-looking"), "{request}\n{text}");
+        }
+    }
+    // One that is beside a secret is none.
+    let import = read(&[collection(json!({
+        "variable": [{ "key": "mine", "value": "x" }, { "key": "who", "value": "ana" }],
+        "item": [{ "name": "a", "request": raw(
+            r#"{"in": "{\"user\": \"{{who}}\", \"password\": \"{{mine}}\"}", "user": "{{who}}"}"#) }],
+    }))]);
+    assert_eq!(secrets(&import), ["mine"]);
+}
+
+#[test]
+fn what_a_secret_is_made_of_is_one_and_so_is_what_has_it() {
+    let bearer =
+        |token: &str| json!({ "type": "bearer", "bearer": [{ "key": "token", "value": token }] });
+    let with = |token: &str, variables: Json| {
+        secrets(&read(&[collection(json!({
+            "auth": bearer(token), "variable": variables, "item": [{ "name": "a", "request": "http://a" }],
+        }))]))
+    };
+    let full =
+        json!([{ "key": "mine", "value": "x1" }, { "key": "full", "value": "Bearer {{mine}}" }]);
+    assert_eq!(with("{{mine}}", full), ["mine", "full"]);
+    let current = json!([
+        { "key": "current", "value": "{{next}}" }, { "key": "next", "value": "{{ana}}" },
+        { "key": "ana", "value": "x1" }, { "key": "other", "value": "x2" },
+    ]);
+    assert_eq!(with("{{current}}", current), ["current", "next", "ana"]);
+    // By its name, and by what Postman says of it.
+    let named = json!([
+        { "key": "api_key", "value": "{{a}}" }, { "key": "a", "value": "x1" },
+        { "key": "it", "value": "{{b}}", "type": "secret" }, { "key": "b", "value": "x2" },
+        { "key": "says", "value": "{\"password\": \"{{c}}\"}" }, { "key": "c", "value": "x3" },
+    ]);
+    assert_eq!(
+        with("{{t}}", named),
+        ["api_key", "a", "it", "b", "says", "c"]
+    );
+}
+
+#[test]
+fn a_collection_never_gets_a_variable_of_another() {
+    let bearer = json!({ "type": "bearer", "bearer": [{ "key": "token", "value": "{{token}}" }] });
+    let one = |name: &str, variables: Json| {
+        json!({
+            "info": { "name": name }, "auth": bearer, "variable": variables,
+            "item": [{ "name": "a", "request": "{{url}}/a" }],
+        })
+    };
+    let alpha = one(
+        "Alpha",
+        json!([
+            { "key": "host", "value": "alpha.example" }, { "key": "url", "value": "https://{{host}}" },
+            { "key": "token", "value": "alpha-token" }, { "key": "same", "value": "1" },
+        ]),
+    );
+    let beta = one(
+        "Beta",
+        json!([
+            { "key": "host", "value": "beta.example" }, { "key": "url", "value": "https://{{host}}" },
+            { "key": "same", "value": "1" },
+        ]),
+    );
+    let person = Person::new();
+    let import = read(&[alpha.clone(), beta.clone()]);
+    person.write(&import, SecretsGo::ToTheKeychain);
+    let all = person.all();
+    let sent = |id: &str| {
+        let sent = all.resolve(id).unwrap();
+        (sent.base_url.unwrap().value, sent.auth.value)
+    };
+    let token = |token: &str| Auth::Bearer {
+        token: token.into(),
+    };
+    assert_eq!(sent("alpha/a"), ("{{url}}".into(), token("{{token}}")));
+    assert_eq!(sent("beta/a"), ("{{url_2}}".into(), token("{{token_2}}")));
+    let variables = person.environment("alpha").variables;
+    let text = |text: &str| Value::Text(text.to_owned());
+    assert_eq!(variables["url"], text("https://alpha.example"));
+    assert_eq!(variables["url_2"], text("https://beta.example"));
+    assert!(variables.contains_key("same") && !variables.contains_key("same_2"));
+    assert_eq!(import.no_value, ["token_2"]);
+    let renamed = LeftOut {
+        place: vec!["Beta".into()],
+        what: What::Renamed {
+            from: "token".into(),
+            to: "token_2".into(),
+        },
+    };
+    assert!(import.left_out.contains(&renamed), "{:?}", import.left_out);
+
+    // An environment's is of both, and what it has of a collection's is of each.
+    let local = json!({ "name": "Local", "values": [
+        { "key": "token", "value": "local" }, { "key": "url", "value": "http://{{host}}:80" }] });
+    let other = json!({ "name": "Other", "values": [{ "key": "token", "value": "other" }] });
+    let person = Person::new();
+    let import = read(&[alpha, beta, local, other]);
+    person.write(&import, SecretsGo::Nowhere);
+    let variables = person.environment("local").variables;
+    assert_eq!(variables["url"], text("http://alpha.example:80"));
+    assert_eq!(variables["url_2"], text("http://beta.example:80"));
+    assert!(variables.contains_key("token") && !variables.contains_key("token_2"));
+    let variables = person.environment("other").variables;
+    assert_eq!(variables["url_2"], text("https://beta.example"));
+    assert!(import.no_value.is_empty(), "{:?}", import.no_value);
+}
+
+#[test]
+fn the_address_of_a_server_is_no_secret_whatever_it_is_called() {
+    let tenant = "https://login.example/550e8400-e29b-41d4-a716-446655440000/token";
+    for (name, value) in [
+        ("auth_url", "https://login.example/oauth"),
+        ("authUrl", "http://localhost:8080"),
+        ("token_url", tenant),
+        ("session_host", "login.example"),
+    ] {
+        let import = read(&[collection(json!({
+            "variable": [{ "key": name, "value": value }],
+            "item": [{ "name": "a", "request": format!("{{{{{name}}}}}/a") }],
+        }))]);
+        assert!(secrets(&import).is_empty(), "{name}");
+        // Of one that is asked for nothing, only its name is known.
+        let import = read(&[json!({ "name": "E", "values": [{ "key": name, "value": value }] })]);
+        assert_eq!(secrets(&import), [name]);
+    }
+    // What is made of others, and one that a body has too.
+    let import = read(&[collection(json!({
+        "variable": [
+            { "key": "auth_url", "value": "https://{{auth_host}}/v1" }, { "key": "auth_host", "value": "a.example" },
+        ],
+        "item": [{ "name": "a", "request": { "method": "POST", "url": "{{auth_url}}/a", "body": {
+            "mode": "raw", "raw": "{\"auth\": {\"url\": \"{{auth_url}}\"}}" } } }],
+    }))]);
+    assert!(secrets(&import).is_empty());
+    // Who sends it is taken out, and told.
+    let import = read(&[collection(json!({
+        "variable": [{ "key": "auth_url", "value": format!("https://ana:{SECRET}@login.example/x") }],
+        "item": [{ "name": "a", "request": "{{auth_url}}/a" }],
+    }))]);
+    assert!(whats(&import).contains(&&What::UserOfServer("auth_url".into())));
+    let person = Person::new();
+    person.write(&import, SecretsGo::Nowhere);
+    let says = Value::Text("https://login.example/x".into());
+    assert_eq!(person.environment("shop").variables["auth_url"], says);
+}
+
+#[test]
+fn a_secret_does_not_pass_for_a_server() {
+    let hook = "https://hooks.example/services/T00000000/B00000000/a1B2c3D4e5F6g7H8i9J0k1L2";
+    let bearer = json!({ "type": "bearer", "bearer": [{ "key": "token", "value": "{{it}}" }] });
+    for (name, value, auth, kind) in [
+        ("webhook_secret", hook, Json::Null, "default"),
+        (
+            "auth_url",
+            "https://a.example/?key=1",
+            Json::Null,
+            "default",
+        ),
+        ("api_key", "hunter2", Json::Null, "default"),
+        (
+            "api_key",
+            "a1b2c3d4e5f6a1b2c3d4e5f6.x",
+            Json::Null,
+            "default",
+        ),
+        ("it", "my.token", bearer, "default"),
+        ("base", "https://a.example", Json::Null, "secret"),
+    ] {
+        let import = read(&[collection(json!({
+            "auth": auth, "variable": [{ "key": name, "value": value, "type": kind }],
+            "item": [{ "name": "a", "request": format!("{{{{{name}}}}}/a") }],
+        }))]);
+        assert_eq!(secrets(&import), [name], "{value}");
+    }
+    // Nor does one that is in its path.
+    let import = read(&[collection(json!({
+        "variable": [{ "key": "base", "value": "https://a.example/{{token}}" }, { "key": "token", "value": "x1" }],
+        "item": [{ "name": "a", "request": { "url": "{{base}}/a", "header": [{ "key": "X-Token", "value": "{{token}}" }] } }],
+    }))]);
+    assert_eq!(secrets(&import), ["base", "token"]);
+}
+
+#[test]
+fn a_key_that_cannot_be_sent_does_not_stop_the_rest() {
+    for name in [
+        "",
+        "X Api Key",
+        "{{header_name}}",
+        "ghp_abcdefghijklmnopqrstuvwxyz0123456789",
+    ] {
+        let key = json!({ "type": "apikey", "apikey": [
+            { "key": "key", "value": name }, { "key": "value", "value": SECRET }] });
+        let import = read(&[collection(json!({ "auth": key, "item": [
+            { "name": "Folder", "auth": key, "item": [{ "name": "a", "request": "http://a" }] },
+            { "name": "b", "request": { "url": "http://a", "auth": key } },
+        ] }))]);
+        let told = whats(&import);
+        assert_eq!(told, [&What::Auth("apikey".into()); 3], "{name}");
+        let person = Person::new();
+        person.write(&import, SecretsGo::Nowhere);
+        let all = person.all();
+        for id in ["shop/folder/a", "shop/b"] {
+            assert_eq!(all.resolve(id).unwrap().auth.value, Auth::None);
+        }
+        for (_, text) in person.files() {
+            assert!(!text.contains(SECRET) && !text.contains("ghp_"), "{text}");
+        }
+    }
+}
+
+#[test]
+fn only_the_secret_of_a_text_inside_another_is_taken_out() {
+    // What is sent once each variable is what the keychain has.
+    let sent = |request: Json| {
+        let (request, import) = one(request);
+        let person = Person::new();
+        person.write(&import, SecretsGo::ToTheKeychain);
+        let Some(Body::Json(Content::Text { text, .. })) = request.body else {
+            panic!("{:?}", request.body);
+        };
+        let mut whole = text.clone();
+        for variable in &import.environments[0].variables {
+            if let Worth::Secret(secret) = &variable.worth {
+                whole = whole.replace(&format!("{{{{{}}}}}", variable.name), secret.expose());
+            }
+        }
+        (text, serde_json::from_str::<Json>(&whole).unwrap())
+    };
+    let query = "mutation {\n  login(user: \"ana\", password: \"a \\\"quoted\\\" one\") { id }\n}";
+    let (text, whole) = sent(json!({ "url": "http://a", "method": "POST", "body": {
+        "mode": "graphql", "graphql": { "query": query } } }));
+    assert!(
+        text.contains(r#"login(user: \"ana\", password: \"{{password}}\") { id }"#),
+        "{text}"
+    );
+    assert_eq!(whole, json!({ "query": query }));
+
+    let deep = json!({ "a": 1, "b": json!({ "c": "d\\e", "password": "p\"\\\n" }).to_string() })
+        .to_string();
+    let says = json!({ "inside": deep, "user": "ana" });
+    let (text, whole) = sent(json!({ "url": "http://a", "method": "POST", "body": {
+        "mode": "raw", "raw": says.to_string(), "options": { "raw": { "language": "json" } } } }));
+    assert!(
+        text.contains("{{password}}") && text.contains("\\\"a\\\":1"),
+        "{text}"
+    );
+    assert_eq!(whole, says);
+}
+
+#[test]
+fn a_secret_that_the_keychain_has_no_room_for_is_asked_for() {
+    let long = "x".repeat(1281);
+    let (_, import) =
+        one(json!({ "url": "http://a", "header": [{ "key": "X-Token", "value": long }] }));
+    let is_told = whats(&import).contains(&&What::TooLong("X-Token".into()));
+    assert_eq!(is_told, cfg!(windows));
+    assert_eq!(secrets(&import), ["X-Token"]);
+    let person = Person::new();
+    person.write(&import, SecretsGo::ToTheKeychain);
+    assert!(person.files().iter().all(|(_, text)| !text.contains(&long)));
+}
+
+#[test]
+fn the_parameters_of_an_address_that_is_a_text_are_named_once() {
+    let one = |name: &str, mine: &str| {
+        json!({
+            "info": { "name": name },
+            "variable": [
+                { "key": "my key", "value": mine }, { "key": "limit", "value": mine.len() },
+                { "key": "base", "value": "https://a.example" },
+            ],
+            "item": [{ "name": "a", "request": "{{base}}/a?api_key={{my key}}&limit={{limit}}" }],
+        })
+    };
+    for files in [
+        vec![one("Alpha", SECRET)],
+        vec![one("Alpha", "x1"), one("Beta", SECRET)],
+    ] {
+        let person = Person::new();
+        let import = read(&files);
+        assert!(import.no_value.is_empty(), "{:?}", import.no_value);
+        person.write(&import, SecretsGo::ToTheKeychain);
+        assert!(
+            person
+                .files()
+                .iter()
+                .all(|(_, text)| !text.contains(SECRET))
+        );
+    }
+}
+
+#[test]
+fn a_secret_is_one_under_each_name_and_in_each_environment() {
+    let header = |value: &str| json!([{ "key": "Authorization", "value": value }]);
+    let one = |name: &str, header: Json| {
+        json!({
+            "info": { "name": name }, "variable": [{ "key": "mine", "value": name }],
+            "item": [{ "name": "a", "request": { "url": "http://a/{{mine}}", "header": header } }],
+        })
+    };
+    let environment = |name: &str, values: Json| json!({ "name": name, "values": values });
+    let clear = |files: &[Json]| {
+        let person = Person::new();
+        person.write(&read(files), SecretsGo::ToTheKeychain);
+        let files = person.files().into_iter();
+        files
+            .filter(|(_, text)| text.contains(SECRET))
+            .collect::<Vec<_>>()
+    };
+    let dev = environment("Dev", json!([]));
+    // Of the one that has it as a credential, or of the other; and in what it is made of.
+    for values in [
+        json!([{ "key": "mine", "value": SECRET }]),
+        json!([{ "key": "mine", "value": "{{deep}}" }, { "key": "deep", "value": SECRET }]),
+    ] {
+        let production = environment("Production", values);
+        for (alpha, beta) in [
+            (header("Bearer {{mine}}"), json!([])),
+            (json!([]), header("Bearer {{mine}}")),
+        ] {
+            let files = [
+                one("Alpha", alpha),
+                one("Beta", beta),
+                production.clone(),
+                dev.clone(),
+            ];
+            assert_eq!(clear(&files), []);
+        }
+    }
+    // Postman says it in one environment, and in another it is made of others.
+    let local = environment(
+        "Local",
+        json!([{ "key": "login", "value": "x1", "type": "secret" }]),
+    );
+    for values in [
+        json!([{ "key": "login", "value": SECRET }]),
+        json!([{ "key": "login", "value": "{{deep}}" }, { "key": "deep", "value": SECRET }]),
+    ] {
+        let production = environment("Production", values);
+        assert_eq!(clear(&[local.clone(), production.clone()]), []);
+        assert_eq!(clear(&[production, local.clone()]), []);
+    }
+    // The server of one is still sent to, and what is beside a secret is still none.
+    let import = read(&[
+        collection(json!({ "item": [{ "name": "a", "request": "{{base}}/a" }] })),
+        environment(
+            "Local",
+            json!([
+            { "key": "base", "value": "http://localhost", "type": "secret" }, { "key": "who", "value": "ana" }]),
+        ),
+        environment(
+            "Production",
+            json!([
+            { "key": "base", "value": "https://a.example" }, { "key": "who", "value": "eva" }]),
+        ),
+    ]);
+    let secrets: Vec<_> = import
+        .environments()
+        .into_iter()
+        .map(|one| one.secrets)
+        .collect();
+    assert_eq!(secrets, [vec!["base".to_owned()], vec![]]);
+}
