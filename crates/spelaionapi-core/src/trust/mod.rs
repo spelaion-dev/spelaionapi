@@ -5,16 +5,19 @@
 //! - `snapshots`: what an item says, as it is compared and kept, without its secrets.
 //! - `kept`: the file of what is trusted.
 //! - `comparing`: what a send uses, or a whole folder has, against it.
+//! - `saving`: what the person changes from the app goes on being trusted.
 //!
 //! What is compared is what is sent, and not what the files say a moment later: a request and its
 //! folders are compared as they were read, and a file by the bytes of the one that is open.
 
 mod comparing;
 mod kept;
+mod saving;
 mod snapshots;
 
 use std::path::{Path, PathBuf};
 
+use spelaion_files::is_hidden_char;
 use spelaion_files::trust::Snapshot;
 
 pub use comparing::FileNow;
@@ -91,6 +94,42 @@ pub struct Change {
     pub before: Option<Said>,
     /// `None`: it is not there now.
     pub after: Option<Said>,
+}
+
+/// `text`, which somebody else wrote, for a person to see all that it has: what is not drawn, or
+/// changes the order of what is, by its number. With `lines`, its line breaks and tabs are.
+pub fn visible(text: &str, lines: bool) -> String {
+    let is_drawn = |c: char| match c {
+        '\n' | '\t' => lines,
+        // What the shared crate does not count among the hidden ones, and is not drawn either.
+        '\u{ad}'
+        | '\u{34f}'
+        | '\u{61c}'
+        | '\u{115f}'
+        | '\u{1160}'
+        | '\u{17b4}'
+        | '\u{17b5}'
+        | '\u{180b}'..='\u{180f}'
+        | '\u{2028}'
+        | '\u{2029}'
+        | '\u{2060}'..='\u{206f}'
+        | '\u{2800}'
+        | '\u{3164}'
+        | '\u{fe00}'..='\u{fe0f}'
+        | '\u{ffa0}'
+        | '\u{fff0}'..='\u{fffb}'
+        | '\u{e0000}'..='\u{e0fff}' => false,
+        c => !is_hidden_char(c),
+    };
+    let mut seen = String::with_capacity(text.len());
+    for c in text.chars() {
+        if is_drawn(c) {
+            seen.push(c);
+        } else {
+            seen.extend(c.escape_unicode());
+        }
+    }
+    seen
 }
 
 /// What a field said.

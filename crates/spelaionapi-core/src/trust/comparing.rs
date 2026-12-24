@@ -86,15 +86,15 @@ pub(crate) fn body_item(beside: &Beside, file: &str) -> String {
     file_item(&format!("apis/{}", beside.folder), file)
 }
 
-fn request_item(id: &str) -> String {
+pub(super) fn request_item(id: &str) -> String {
     format!("apis/{id}.toml")
 }
 
-fn folder_item(id: &str) -> String {
+pub(super) fn folder_item(id: &str) -> String {
     format!("apis/{id}/{DEFAULTS_FILE}")
 }
 
-fn environment_item(id: &str) -> String {
+pub(super) fn environment_item(id: &str) -> String {
     format!("environments/{id}.toml")
 }
 

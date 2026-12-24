@@ -72,6 +72,8 @@ export type TabHandle = {
   readonly can: (command: RequestCommand) => boolean;
   /** Answers what its send asks. */
   readonly answer: (answer: SendAnswer) => void;
+  /** The person trusted what its send was refused for. */
+  readonly reviewed: () => void;
 };
 
 type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables";
@@ -131,6 +133,7 @@ export const RequestTab = memo(function RequestTab({
   onWrite,
   onHandle,
   onAsk,
+  onReview,
   onPasteCurl,
   onCloseNotice,
 }: {
@@ -150,6 +153,8 @@ export const RequestTab = memo(function RequestTab({
   onHandle: (id: number, handle: TabHandle | null) => void;
   /** Its send asks something, or with `null` nothing any more. */
   onAsk: (id: number, ask: SendAsk | null) => void;
+  /** Its send was refused until the review `review` is said yes to. */
+  onReview: (id: number, review: number) => void;
   /** A whole cURL command was pasted in the address. */
   onPasteCurl: (id: number, text: string) => void;
   onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
@@ -204,6 +209,10 @@ export const RequestTab = memo(function RequestTab({
     onAsk(id, asking);
     return () => onAsk(id, null);
   }, [id, asking, onAsk]);
+  const refusedFor = view.kind === "refused" && view.error.kind === "notTrusted" ? view.error.review : null;
+  useEffect(() => {
+    if (refusedFor !== null) onReview(id, refusedFor);
+  }, [id, refusedFor, onReview]);
   const picker = useRef<HTMLButtonElement>(null);
 
   const item = draftItem(draft, environments?.state.active ?? null);
@@ -270,7 +279,7 @@ export const RequestTab = memo(function RequestTab({
   const latest = useRef({ run, can, answer, view });
   latest.current = { run, can, answer, view };
   useEffect(() => {
-    onHandle(id, { run: (command) => latest.current.run(command), can: (command) => latest.current.can(command), answer: (given) => latest.current.answer(given) });
+    onHandle(id, { run: (command) => latest.current.run(command), can: (command) => latest.current.can(command), answer: (given) => latest.current.answer(given), reviewed: () => sends.current?.reviewed() });
     return () => onHandle(id, null);
   }, [id, onHandle]);
 
@@ -379,7 +388,12 @@ export const RequestTab = memo(function RequestTab({
       </form>
       {view.kind === "refused" && (
         <p id={`refused-${id}`} className="field-error request-refused" role="alert">
-          {errorText(t, view.error)}
+          <span>{errorText(t, view.error)}</span>
+          {refusedFor !== null && (
+            <button type="button" className="button" onClick={() => onReview(id, refusedFor)}>
+              {t("folders.review")}
+            </button>
+          )}
         </p>
       )}
       <div className="request-bar">

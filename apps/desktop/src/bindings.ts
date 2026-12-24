@@ -51,6 +51,26 @@ export const commands = {
 	 *  it came. Answers with the file, or `null` when the person closed the dialog.
 	 */
 	saveBody: (send: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("save_body", { send })),
+	/**
+	 *  Asks the person for the folder of a repository, in the system's own dialog. `null` when they
+	 *  closed it. Nothing of it is read.
+	 */
+	chooseFolder: () => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_folder")),
+	/**
+	 *  Opens the team's folder of the repository in `path`, and answers with its id. Nothing of it is
+	 *  trusted for that.
+	 */
+	openFolder: (path: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("open_folder", { path })),
+	/**  Closes a team's folder. Its files and what is trusted of it stay as they are. */
+	closeFolder: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("close_folder", { id })),
+	/**  All that is not as the person trusted it in the team's folder `id`. */
+	reviewFolder: (id: string) => typedError<ReviewItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("review_folder", { id })),
+	/**  The review of a send that was refused; `null` when it was let go. */
+	readReview: (number: number) => typedError<ReviewItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("read_review", { number })),
+	/**  The person said yes to all that the review `number` shows, and to nothing else. */
+	trustReview: (number: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("trust_review", { number })),
+	/**  Trusts nothing of the team's folder `id` from now on. */
+	stopTrusting: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("stop_trusting", { id })),
 	/**  Every saved request, as their files are now, and which of the ones in `shown` has changed. */
 	listRequests: (shown: ShownItem[]) => typedError<TreeState_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_requests", { shown })),
 	/**  What the request `id` says, for a tab to show it. `null` when it is not there any more. */
@@ -118,8 +138,11 @@ export const commands = {
 	chooseCertificateFile: () => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_certificate_file")),
 	/**  What the file of an environment says, to be edited. */
 	openEnvironment: (id: string) => typedError<EnvironmentSaysItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("open_environment", { id })),
-	/**  Makes a new one with nothing in it, and answers with its id. */
-	createEnvironment: (name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_environment", { name })),
+	/**
+	 *  Makes a new one with nothing in it, and answers with its id: in the team's folder `inside`, or
+	 *  with `null` one of the person's.
+	 */
+	createEnvironment: (name: string, inside: string | null) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_environment", { name, inside })),
 	/**
 	 *  Makes the environment `id` say `now`, if its file still says `was`. The secrets that are typed
 	 *  go to the keychain, and the one of a variable that has another name goes on with it.
@@ -348,6 +371,26 @@ export type BodyWindowItem = {
 	count: number,
 };
 
+export type ChangeItem = ChangeItem_Serialize | ChangeItem_Deserialize;
+
+export type ChangeItem_Deserialize = {
+	/**  `headers.1.value`. Empty: the whole of it. */
+	field: string,
+	/**  `null`: it was not there. */
+	before?: SaidItem | null,
+	/**  `null`: it is not there now. */
+	after?: SaidItem | null,
+};
+
+export type ChangeItem_Serialize = {
+	/**  `headers.1.value`. Empty: the whole of it. */
+	field: string,
+	/**  `null`: it was not there. */
+	before: SaidItem | null,
+	/**  `null`: it is not there now. */
+	after: SaidItem | null,
+};
+
 export type ChangedItem = ChangedItem_Serialize | ChangedItem_Deserialize;
 
 export type ChangedItem_Deserialize = {
@@ -400,6 +443,16 @@ command: string } |
 { kind: "noFolder"; id: string } | 
 /**  A request that cannot be sent in its environment. Nothing was sent. */
 { kind: "notInEnvironment"; problem: NotInEnvironmentItem_Deserialize } | 
+/**  Something of a team that it uses is not as the person trusted it. Nothing was sent. */
+{ kind: "notTrusted"; 
+/**  Where it is. */
+folder: string; 
+/**  The number of its review, for `read_review`. */
+review: number } | 
+/**  What the person trusts could not be read or kept. */
+{ kind: "trust"; detail: string } | 
+/**  Of a team, opened or closed. */
+{ kind: "folder"; problem: FolderProblemItem_Deserialize } | 
 /**  The environment is not there. Nothing was sent. */
 { kind: "noEnvironment"; id: string } | 
 /**  The environment does not load, or the types that say what it asks. Nothing was sent. */
@@ -462,6 +515,16 @@ command: string } |
 { kind: "noFolder"; id: string } | 
 /**  A request that cannot be sent in its environment. Nothing was sent. */
 { kind: "notInEnvironment"; problem: NotInEnvironmentItem_Serialize } | 
+/**  Something of a team that it uses is not as the person trusted it. Nothing was sent. */
+{ kind: "notTrusted"; 
+/**  Where it is. */
+folder: string; 
+/**  The number of its review, for `read_review`. */
+review: number } | 
+/**  What the person trusts could not be read or kept. */
+{ kind: "trust"; detail: string } | 
+/**  Of a team, opened or closed. */
+{ kind: "folder"; problem: FolderProblemItem_Serialize } | 
 /**  The environment is not there. Nothing was sent. */
 { kind: "noEnvironment"; id: string } | 
 /**  The environment does not load, or the types that say what it asks. Nothing was sent. */
@@ -547,8 +610,8 @@ export type DraftItem_Deserialize = {
 	followRedirects?: boolean | null,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder?: string | null,
-	/**  The saved request it is, whose file has the rest: its other options. */
-	saved?: string | null,
+	/**  The saved request it is, as the tab was given it: its file had the rest, its other options. */
+	saved?: ShownItem | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment?: string | null,
 };
@@ -568,8 +631,8 @@ export type DraftItem_Serialize = {
 	followRedirects: boolean | null,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder: string | null,
-	/**  The saved request it is, whose file has the rest: its other options. */
-	saved: string | null,
+	/**  The saved request it is, as the tab was given it: its file had the rest, its other options. */
+	saved: ShownItem | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment: string | null,
 };
@@ -621,8 +684,11 @@ export type EnvironmentItem = EnvironmentItem_Serialize | EnvironmentItem_Deseri
 
 /**  An environment as it is named where it is chosen, and where it asks. */
 export type EnvironmentItem_Deserialize = {
+	/**  What is in a team's folder starts with the folder's id, which starts with `/`. */
 	id: string,
 	name: string,
+	/**  The name of the team's folder that it is in; `null` for one of the person's. */
+	team?: string | null,
 	/**  What its file has as its type, even if there is no such one. */
 	label?: string | null,
 	/**  The type that `label` names. */
@@ -635,8 +701,11 @@ export type EnvironmentItem_Deserialize = {
 
 /**  An environment as it is named where it is chosen, and where it asks. */
 export type EnvironmentItem_Serialize = {
+	/**  What is in a team's folder starts with the folder's id, which starts with `/`. */
 	id: string,
 	name: string,
+	/**  The name of the team's folder that it is in; `null` for one of the person's. */
+	team: string | null,
 	/**  What its file has as its type, even if there is no such one. */
 	label: string | null,
 	/**  The type that `label` names. */
@@ -711,10 +780,12 @@ export type EnvironmentTypeItem_Serialize = {
 export type EnvironmentsState = EnvironmentsState_Serialize | EnvironmentsState_Deserialize;
 
 export type EnvironmentsState_Deserialize = {
-	/**  In alphabetical order. */
+	/**  In alphabetical order: the person's, and then each team's. */
 	environments: EnvironmentItem_Deserialize[],
-	/**  The ones that an environment can have. */
+	/**  The ones that an environment of the person's can have. */
 	types: EnvironmentTypeItem_Deserialize[],
+	/**  The same of each team's folder. */
+	teams: TeamTypesItem_Deserialize[],
 	/**  What is of none of them. */
 	problems: FileProblemItem_Deserialize[],
 	/**
@@ -725,10 +796,12 @@ export type EnvironmentsState_Deserialize = {
 };
 
 export type EnvironmentsState_Serialize = {
-	/**  In alphabetical order. */
+	/**  In alphabetical order: the person's, and then each team's. */
 	environments: EnvironmentItem_Serialize[],
-	/**  The ones that an environment can have. */
+	/**  The ones that an environment of the person's can have. */
 	types: EnvironmentTypeItem_Serialize[],
+	/**  The same of each team's folder. */
+	teams: TeamTypesItem_Serialize[],
 	/**  What is of none of them. */
 	problems: FileProblemItem_Serialize[],
 	/**
@@ -744,12 +817,16 @@ export type FileNowItem = FileNowItem_Serialize | FileNowItem_Deserialize;
 /**  What the file of an open request is now, when it is not what it was. */
 export type FileNowItem_Deserialize = 
 /**  It says something else. */
-{ kind: "another" } | { kind: "broken"; problem: FileProblemItem_Deserialize } | { kind: "gone" };
+{ kind: "another" } | { kind: "broken"; problem: FileProblemItem_Deserialize } | { kind: "gone" } | 
+/**  The team's folder that it is in was closed. */
+{ kind: "notOpen" };
 
 /**  What the file of an open request is now, when it is not what it was. */
 export type FileNowItem_Serialize = 
 /**  It says something else. */
-{ kind: "another" } | { kind: "broken"; problem: FileProblemItem_Serialize } | { kind: "gone" };
+{ kind: "another" } | { kind: "broken"; problem: FileProblemItem_Serialize } | { kind: "gone" } | 
+/**  The team's folder that it is in was closed. */
+{ kind: "notOpen" };
 
 /**  A file that does not load: the file, its line and column when known (from 1), and why. */
 export type FileProblemItem = FileProblemItem_Serialize | FileProblemItem_Deserialize;
@@ -773,20 +850,55 @@ export type FileProblemItem_Serialize = {
 export type FolderItem = FolderItem_Serialize | FolderItem_Deserialize;
 
 export type FolderItem_Deserialize = {
-	/**  `shop/orders`. With no `/`, a collection. */
+	/**
+	 *  `shop/orders`. With no other `/`, a collection. What is in a team's folder starts with its
+	 *  id, which starts with `/`.
+	 */
 	id: string,
 	name: string,
+	/**  Where it is, when it is a whole folder of a team. */
+	team?: string | null,
 	/**  Its `_folder.toml` does not load. */
 	problem?: FileProblemItem_Deserialize | null,
 };
 
 export type FolderItem_Serialize = {
-	/**  `shop/orders`. With no `/`, a collection. */
+	/**
+	 *  `shop/orders`. With no other `/`, a collection. What is in a team's folder starts with its
+	 *  id, which starts with `/`.
+	 */
 	id: string,
 	name: string,
+	/**  Where it is, when it is a whole folder of a team. */
+	team: string | null,
 	/**  Its `_folder.toml` does not load. */
 	problem: FileProblemItem_Serialize | null,
 };
+
+/**  Why a team's folder is not opened or closed. */
+export type FolderProblemItem = FolderProblemItem_Serialize | FolderProblemItem_Deserialize;
+
+/**  Why a team's folder is not opened or closed. */
+export type FolderProblemItem_Deserialize = 
+/**  It has no `.spelaion` in it. */
+{ kind: "noTeamFolder"; folder: string } | { kind: "link"; folder: string } | 
+/**  The file that says which ones are open. */
+{ kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "system"; file: string; detail: string } | 
+/**  It was closed. */
+{ kind: "notOpen" } | 
+/**  The review that was said yes to was let go. */
+{ kind: "noReview" };
+
+/**  Why a team's folder is not opened or closed. */
+export type FolderProblemItem_Serialize = 
+/**  It has no `.spelaion` in it. */
+{ kind: "noTeamFolder"; folder: string } | { kind: "link"; folder: string } | 
+/**  The file that says which ones are open. */
+{ kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "system"; file: string; detail: string } | 
+/**  It was closed. */
+{ kind: "notOpen" } | 
+/**  The review that was said yes to was let go. */
+{ kind: "noReview" };
 
 /**  How long a body is once it is laid out. */
 export type FormattedItem = {
@@ -1277,6 +1389,49 @@ export type RestoredPlaceItem_Serialize = { kind: "new"; number: number; folder:
 /**  Its file is not there, or does not load. */
 { kind: "lost"; request: string };
 
+export type ReviewItem = ReviewItem_Serialize | ReviewItem_Deserialize;
+
+export type ReviewItem_Deserialize = {
+	/**  What a yes says that it is to. */
+	number: number,
+	/**  Where the team's folder is. */
+	folder: string,
+	/**  Nothing of the folder was ever trusted. */
+	isNew: boolean,
+	/**  All that was looked at is as it was trusted. */
+	isAsTrusted: boolean,
+	items: ReviewedItem_Deserialize[],
+};
+
+export type ReviewItem_Serialize = {
+	/**  What a yes says that it is to. */
+	number: number,
+	/**  Where the team's folder is. */
+	folder: string,
+	/**  Nothing of the folder was ever trusted. */
+	isNew: boolean,
+	/**  All that was looked at is as it was trusted. */
+	isAsTrusted: boolean,
+	items: ReviewedItem_Serialize[],
+};
+
+/**  One thing that is not as it was trusted. */
+export type ReviewedItem = ReviewedItem_Serialize | ReviewedItem_Deserialize;
+
+/**  One thing that is not as it was trusted. */
+export type ReviewedItem_Deserialize = {
+	/**  `apis/shop/_folder.toml`. */
+	item: string,
+	changes: ChangeItem_Deserialize[],
+};
+
+/**  One thing that is not as it was trusted. */
+export type ReviewedItem_Serialize = {
+	/**  `apis/shop/_folder.toml`. */
+	item: string,
+	changes: ChangeItem_Serialize[],
+};
+
 /**  A request's row, as its file has it. */
 export type RowItem = RowItem_Serialize | RowItem_Deserialize;
 
@@ -1298,6 +1453,15 @@ export type RowItem_Serialize = {
 	description: string | null,
 };
 
+/**  What a field said. Its text has nothing that is not drawn. */
+export type SaidItem = { kind: "text"; text: string } | 
+/**  With marks in place of what may be secret: two that read the same can differ. */
+{ kind: "withSecrets"; text: string } | 
+/**  What a file has, by its size. */
+{ kind: "bytes"; bytes: number } | 
+/**  It is there, and says nothing. */
+{ kind: "nothing" };
+
 /**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
 export type SaveProblemItem = SaveProblemItem_Serialize | SaveProblemItem_Deserialize;
 
@@ -1306,14 +1470,14 @@ export type SaveProblemItem_Deserialize =
 /**  It says something that no request can. */
 { kind: "invalid"; problem: FileProblemItem_Deserialize } | { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | 
 /**  Somebody else changed it, or deleted it. */
-{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "anotherFolder" } | { kind: "notOpen" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
 
 /**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
 export type SaveProblemItem_Serialize = 
 /**  It says something that no request can. */
 { kind: "invalid"; problem: FileProblemItem_Serialize } | { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | 
 /**  Somebody else changed it, or deleted it. */
-{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "changed"; file: string } | { kind: "exists"; file: string } | { kind: "badName"; name: string } | { kind: "noName" } | { kind: "notInCollection" } | { kind: "intoItself" } | { kind: "anotherFolder" } | { kind: "notOpen" } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
 
 /**  A tab that is a new request now. */
 export type SavedNewItem = SavedNewItem_Serialize | SavedNewItem_Deserialize;
@@ -1485,6 +1649,23 @@ export type ShownItem = {
 };
 
 export type SidebarSideItem = "left" | "right";
+
+/**  The types that an environment of a team's folder can have. */
+export type TeamTypesItem = TeamTypesItem_Serialize | TeamTypesItem_Deserialize;
+
+/**  The types that an environment of a team's folder can have. */
+export type TeamTypesItem_Deserialize = {
+	/**  The folder's id. */
+	id: string,
+	types: EnvironmentTypeItem_Deserialize[],
+};
+
+/**  The types that an environment of a team's folder can have. */
+export type TeamTypesItem_Serialize = {
+	/**  The folder's id. */
+	id: string,
+	types: EnvironmentTypeItem_Serialize[],
+};
 
 export type TextKindItem = "json" | "xml" | "text";
 

@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TreeItemItem } from "../bindings";
-import { canGoIn, inSight, keyOf, movedTo, parentIndex, type Row, sameItem } from "../tree";
+import { canGoIn, inSight, isTeam, keyOf, movedTo, parentIndex, type Row, sameItem } from "../tree";
 import { Icon } from "./Icons";
 
 /** How far the pointer moves before a press on a row becomes a drag, in CSS pixels. */
@@ -20,6 +20,12 @@ export type TreeActions = {
   readonly move: (item: TreeItemItem) => void;
   readonly moveTo: (item: TreeItemItem, inside: string | null) => void;
   readonly remove: (item: TreeItemItem) => void;
+  readonly openFolder: () => void;
+  /** Shows what is not as it was trusted in a team's folder. */
+  readonly review: (team: string) => void;
+  readonly stopTrusting: (team: string) => void;
+  readonly closeFolder: (team: string) => void;
+  readonly newEnvironment: (team: string) => void;
 };
 
 type Drag = {
@@ -159,11 +165,11 @@ export function RequestTree({
         return;
       case "F2":
         event.preventDefault();
-        actions.rename(item);
+        if (!isTeam(item.id)) actions.rename(item);
         return;
       case "Delete":
         event.preventDefault();
-        actions.remove(item);
+        if (!isTeam(item.id)) actions.remove(item);
         return;
       case "ContextMenu":
       case "F10": {
@@ -266,7 +272,7 @@ function TreeRow({
       className="tree-row"
       data-drop-folder={isFolder ? node.id : undefined}
       data-drop-target={dropTarget || undefined}
-      title={isFolder || node.url === "" ? node.name : t("tree.requestTitle", { name: node.name, method: node.method, url: node.url })}
+      title={isFolder ? (node.team ?? node.name) : node.url === "" ? node.name : t("tree.requestTitle", { name: node.name, method: node.method, url: node.url })}
       onClick={onPress}
       onDoubleClick={onOpen}
       onContextMenu={(event) => {
@@ -281,7 +287,7 @@ function TreeRow({
       {isFolder ? (
         <>
           <Icon name={open === true ? "chevronOpen" : "chevronClosed"} />
-          <Icon name={open === true ? "folderOpen" : "folder"} />
+          <Icon name={node.team !== null ? "team" : open === true ? "folderOpen" : "folder"} />
         </>
       ) : (
         <span className="tree-method">{node.problem === null ? node.method : <Icon name="broken" />}</span>

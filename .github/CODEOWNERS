@@ -22,6 +22,9 @@
 # go, and the questions a guarded one asks before sending.
 /crates/**/*trust*          @petilolz @frglez
 /crates/spelaionapi-core/src/trust/  @petilolz @frglez
+# In which team's folder something is looked for, and what the person says yes to.
+/crates/spelaionapi-core/src/folders.rs     @petilolz @frglez
+/apps/desktop/src-tauri/src/folders.rs      @petilolz @frglez
 /crates/**/*guard*          @petilolz @frglez
 /crates/spelaionapi-core/src/environments/  @petilolz @frglez
 

@@ -144,6 +144,11 @@ export class TabSends {
     return this.answer("confirm", (send) => this.core.confirm(send));
   }
 
+  /** What it was refused for was reviewed: it does not say it any more. Nothing is sent. */
+  reviewed(): void {
+    if (this.view.kind === "refused") this.set(NOTHING);
+  }
+
   /** The person said no: nothing is sent. */
   dismiss(): void {
     if (this.view.kind !== "waiting") return;

@@ -7,12 +7,14 @@ use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
+use spelaion_files::FileOf;
 
 use crate::body::Body as AnswerBody;
 use crate::collections::{
     Auth, Body, Content, Part, Row, around_variables, has_mistyped, replaced, variable_names,
 };
 use crate::environments::{Unsent, Values};
+use crate::folders::id_in_team;
 use crate::known_secrets::{HIDDEN, KnownSecrets};
 use crate::secrets::Hiding;
 use crate::send::{
@@ -243,7 +245,10 @@ impl Trace {
         Ok(Self {
             at: now(),
             request_id: request.saved().map(|request| request.id.clone()),
-            folder: beside.map(|beside| beside.folder.clone()),
+            folder: beside.map(|beside| match (beside.of, beside.apis.parent()) {
+                (FileOf::Team, Some(team)) => id_in_team(team, &beside.folder),
+                (FileOf::Team | FileOf::Person, _) => beside.folder.clone(),
+            }),
             environment: environment.as_ref().map(|own| {
                 let name = own.says.name.clone();
                 name.unwrap_or_else(|| own.id.clone())

@@ -2,7 +2,8 @@
 //! reads and writes their files; here each open one keeps what its file said, so that a file
 //! somebody else changed is never written over without asking.
 //!
-//! Only the person's own: a team's folder is opened once the app can show its review (`trust`).
+//! They are the person's own and those of the teams' folders that are open: an id says of which one
+//! (`spelaionapi_core::folders`).
 
 use std::collections::HashMap;
 use std::path::PathBuf;
@@ -10,18 +11,19 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Defaults, Edited, Folder, Inherited, Part,
-    Request, ResolveError, Row, SaveError, TreeItem, body_file_from,
+    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
+    ResolveError, Row, SaveError, TreeItem,
 };
-use spelaionapi_core::{literal_credentials, personal_folder};
+use spelaionapi_core::folders::{Folders, TeamFolder};
+use spelaionapi_core::literal_credentials;
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
+use crate::folders::{folders, place};
 use crate::problems::FileProblemItem;
 use crate::sends::TextKindItem;
 
@@ -33,48 +35,93 @@ pub struct Requests {
 
 #[derive(Default)]
 pub(crate) struct Known {
-    requests: HashMap<String, Read>,
+    /// What each one said, the last one at the end. An older one is there for as long as a tab
+    /// shows it.
+    requests: HashMap<String, Vec<Read>>,
     last: u32,
 }
 
-/// What a request's file said when it was last read or saved.
+/// What a request's file said when it was read or saved.
 struct Read {
     says: Request,
     /// Another one each time that the file said something else. A tab saves over the one it
     /// shows, never over one that it has not shown.
     version: u32,
+    /// Whether a tab shows it. One that came back with something else written, over a file that
+    /// changed meanwhile, was given it all the same.
+    is_shown: bool,
 }
 
 impl Known {
-    /// The version of what no tab was given.
-    pub const NOT_SHOWN: u32 = 0;
-
-    fn read(&mut self, id: &str, says: Request) -> u32 {
-        if let Some(read) = self.requests.get(id)
+    fn read(&mut self, id: &str, says: Request, is_shown: bool) -> u32 {
+        let reads = self.requests.entry(id.to_owned()).or_default();
+        if let Some(read) = reads.last()
             && read.says == says
+            && read.is_shown == is_shown
         {
             return read.version;
         }
         self.last += 1;
         let version = self.last;
-        self.requests.insert(id.to_owned(), Read { says, version });
+        reads.push(Read {
+            says,
+            version,
+            is_shown,
+        });
         version
+    }
+
+    fn version(&self, id: &str, version: u32) -> Option<&Read> {
+        let mut reads = self.requests.get(id)?.iter();
+        reads.find(|read| read.version == version)
+    }
+
+    /// What a tab was given with `version`, whether it shows it or not: what it does not write is
+    /// from there.
+    fn given(&self, id: &str, version: u32) -> Option<&Request> {
+        self.version(id, version).map(|read| &read.says)
     }
 
     /// What a tab that shows `version` was given.
     pub fn shown(&self, id: &str, version: u32) -> Option<&Request> {
-        let read = self.requests.get(id)?;
-        (read.version == version).then_some(&read.says)
+        let read = self.version(id, version)?;
+        read.is_shown.then_some(&read.says)
+    }
+
+    /// The last that was known of it.
+    fn last(&self, id: &str) -> Option<&Request> {
+        self.requests.get(id)?.last().map(|read| &read.says)
+    }
+
+    /// Lets go of the versions that none of the tabs, which show `shown`, has. The last one of
+    /// each stays: it may be on its way to a tab.
+    fn keep_only(&mut self, shown: &[ShownItem]) {
+        for (id, reads) in &mut self.requests {
+            let last = reads.last().map(|read| read.version);
+            let has = |version: u32| {
+                Some(version) == last
+                    || shown
+                        .iter()
+                        .any(|tab| tab.id == *id && tab.version == version)
+            };
+            reads.retain(|read| has(read.version));
+        }
     }
 
     /// Knows from now on that the file of `id` says `request`, which is what a tab is given.
     pub fn opened(&mut self, id: String, request: Request) -> OpenedItem {
+        self.opened_as(id, request, true)
+    }
+
+    /// The same for a tab that comes back; without `is_shown`, with something that was written
+    /// over another version.
+    pub fn opened_as(&mut self, id: String, request: Request, is_shown: bool) -> OpenedItem {
         let own = id.rsplit('/').next().unwrap_or(&id);
         OpenedItem {
             name: request.name.clone().unwrap_or_else(|| own.to_owned()),
             edited: Edited::of(&request).into(),
             credentials: literal_credentials(request.headers.iter().chain(&request.query)),
-            version: self.read(&id, request),
+            version: self.read(&id, request, is_shown),
             id,
         }
     }
@@ -83,19 +130,14 @@ impl Known {
 /// Does `work` on the person's requests, where waiting for the disk holds nothing else.
 async fn on_files<T: Send + 'static>(
     requests: &State<'_, Requests>,
-    work: impl FnOnce(&CollectionsFolder, &mut Known) -> CmdResult<T> + Send + 'static,
+    work: impl FnOnce(&Folders, &mut Known) -> CmdResult<T> + Send + 'static,
 ) -> CmdResult<T> {
     let requests = requests.inner().clone();
     blocking(move || {
         let mut known = requests.known();
-        work(&folder()?, &mut known)
+        work(&folders()?, &mut known)
     })
     .await
-}
-
-pub(crate) fn folder() -> CmdResult<CollectionsFolder> {
-    let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
-    Ok(CollectionsFolder::new(&personal, FileOf::Person))
 }
 
 impl Requests {
@@ -104,11 +146,12 @@ impl Requests {
         self.known.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The request `id` as its file said, and what its folders give, as they are now.
+    /// What a tab was given of its request, which its file may not say any more, and what its
+    /// folders give, as they are now.
     pub async fn to_send(
         requests: &State<'_, Requests>,
         folder: String,
-        id: Option<String>,
+        shown: Option<ShownItem>,
     ) -> CmdResult<(Option<Request>, Inherited)> {
         on_files(requests, move |files, known| {
             let given = files.given_in(&folder).map_err(|error| match error {
@@ -122,9 +165,9 @@ impl Requests {
                 | ResolveError::TwoCredentials { .. } => CommandError::NoFolder { id: folder },
             })?;
             // One that is not known is never sent as if it had no authentication.
-            let saved = id.map(|id| match known.requests.get(&id) {
-                Some(read) => Ok(read.says.clone()),
-                None => Err(CommandError::from(SaveError::Changed { file: id.into() })),
+            let saved = shown.map(|ShownItem { id, version }| {
+                let given = known.given(&id, version).cloned();
+                given.ok_or(SaveError::Changed { file: id.into() })
             });
             Ok((saved.transpose()?, given))
         })
@@ -169,14 +212,19 @@ pub enum FileNowItem {
         problem: FileProblemItem,
     },
     Gone,
+    /// The team's folder that it is in was closed.
+    NotOpen,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct FolderItem {
-    /// `shop/orders`. With no `/`, a collection.
+    /// `shop/orders`. With no other `/`, a collection. What is in a team's folder starts with its
+    /// id, which starts with `/`.
     pub id: String,
     pub name: String,
+    /// Where it is, when it is a whole folder of a team.
+    pub team: Option<String>,
     /// Its `_folder.toml` does not load.
     pub problem: Option<FileProblemItem>,
 }
@@ -398,6 +446,8 @@ pub enum SaveProblemItem {
     NoName,
     NotInCollection,
     IntoItself,
+    AnotherFolder,
+    NotOpen,
     Link {
         file: String,
     },
@@ -427,6 +477,8 @@ impl From<SaveError> for CommandError {
             SaveError::NoName => SaveProblemItem::NoName,
             SaveError::NotInCollection => SaveProblemItem::NotInCollection,
             SaveError::IntoItself => SaveProblemItem::IntoItself,
+            SaveError::AnotherFolder => SaveProblemItem::AnotherFolder,
+            SaveError::NotOpen => SaveProblemItem::NotOpen,
             SaveError::Link { file } => SaveProblemItem::Link { file: shown(file) },
             SaveError::Io { file, source } => SaveProblemItem::System {
                 file: shown(file),
@@ -627,21 +679,24 @@ impl From<EditedItem> for Edited {
     }
 }
 
-fn add(folder: &Folder, tree: &mut TreeState) {
+/// `of` is the team's folder that it is in.
+fn add(folder: &Folder, of: Option<&TeamFolder>, tree: &mut TreeState) {
+    let id = |own: &str| of.map_or_else(|| own.to_owned(), |team| team.id_of(own));
     tree.folders.push(FolderItem {
-        id: folder.id.clone(),
+        id: id(&folder.id),
         name: folder.name().to_owned(),
+        team: None,
         problem: match &folder.defaults {
             Defaults::None | Defaults::Loaded { .. } => None,
             Defaults::Broken(problem) => Some(problem.into()),
         },
     });
     for inner in &folder.folders {
-        add(inner, tree);
+        add(inner, of, tree);
     }
     tree.requests
         .extend(folder.requests.iter().map(|request| RequestItem {
-            id: request.id.clone(),
+            id: id(&request.id),
             name: request.name().to_owned(),
             says: match &request.content {
                 Ok(says) => SaysItem::Loaded {
@@ -662,7 +717,8 @@ pub async fn list_requests(
     requests: State<'_, Requests>,
 ) -> CmdResult<TreeState> {
     on_files(&requests, move |files, known| {
-        let all = files.load();
+        known.keep_only(&shown);
+        let all = files.load_requests();
         let changed = |ShownItem { id, version }: ShownItem| {
             let now = match all.request(&id).map(|entry| &entry.content) {
                 Some(Ok(says)) if known.shown(&id, version) == Some(says) => return None,
@@ -670,19 +726,36 @@ pub async fn list_requests(
                 Some(Err(problem)) => FileNowItem::Broken {
                     problem: problem.into(),
                 },
-                None => FileNowItem::Gone,
+                None if all.is_open(&id) => FileNowItem::Gone,
+                None => FileNowItem::NotOpen,
             };
             Some(ChangedItem { id, now })
         };
         let mut tree = TreeState {
             folders: Vec::new(),
             requests: Vec::new(),
-            problems: all.problems.iter().map(FileProblemItem::from).collect(),
+            problems: Vec::new(),
             changed: shown.into_iter().filter_map(changed).collect(),
         };
-        for collection in &all.collections {
-            add(collection, &mut tree);
+        let mut problems: Vec<FileProblemItem> =
+            all.problem.iter().map(FileProblemItem::from).collect();
+        problems.extend(all.own.problems.iter().map(FileProblemItem::from));
+        for collection in &all.own.collections {
+            add(collection, None, &mut tree);
         }
+        for (team, requests) in &all.teams {
+            tree.folders.push(FolderItem {
+                id: team.id(),
+                name: team.name(),
+                team: Some(place(team.path())),
+                problem: team.problem().as_ref().map(FileProblemItem::from),
+            });
+            problems.extend(requests.problems.iter().map(FileProblemItem::from));
+            for collection in &requests.collections {
+                add(collection, Some(team), &mut tree);
+            }
+        }
+        tree.problems = problems;
         Ok(tree)
     })
     .await
@@ -752,7 +825,7 @@ pub async fn save_request(
 }
 
 fn save(
-    files: &CollectionsFolder,
+    files: &Folders,
     known: &mut Known,
     ShownItem { id, version }: ShownItem,
     edited: EditedItem,
@@ -763,7 +836,7 @@ fn save(
         return Err(SaveError::Changed { file: id.into() }.into());
     }
     // What the tab cannot show, such as its name, is in no file once this one is gone.
-    let last = || known.requests.get(&id).map(|read| &read.says);
+    let last = || known.last(&id);
     let under = was.as_ref().or_else(last);
     let now = Edited::from(edited).over(under);
     files.save_request(&id, was.as_ref(), &now)?;
@@ -791,7 +864,7 @@ pub async fn save_new_request(
 }
 
 fn save_new(
-    files: &CollectionsFolder,
+    files: &Folders,
     known: &mut Known,
     place: WhereItem,
     name: &str,
@@ -814,7 +887,7 @@ fn save_new(
         })?;
     if let Some(from) = from {
         for file in &mut named {
-            *file = body_file_from(file, from, &folder);
+            *file = files.body_file_from(file, from, &folder);
         }
     }
     let now = files.read_request(&id)?.unwrap_or(request);
@@ -848,28 +921,29 @@ pub async fn create_folder(
 /// file said what its tab was given still does: what changed in it is ours. Says how the tabs
 /// name their files `named` from then on, as the saved requests do.
 fn relocated(
-    files: &CollectionsFolder,
+    files: &Folders,
     known: &mut Known,
     item: &TreeItem,
     named: Vec<NamedFileItem>,
     act: impl FnOnce() -> Result<String, SaveError>,
 ) -> CmdResult<RelocatedItem> {
     let now = |id: &str| files.read_request(id).ok().flatten();
-    let before: Vec<(String, Read, bool)> = std::mem::take(&mut known.requests)
+    let before: Vec<(String, Vec<Read>, bool)> = std::mem::take(&mut known.requests)
         .into_iter()
-        .map(|(id, read)| {
-            let in_step = now(&id).as_ref() == Some(&read.says);
-            (id, read, in_step)
+        .map(|(id, reads)| {
+            let last = reads.last().map(|read| &read.says);
+            let in_step = last.is_some() && now(&id).as_ref() == last;
+            (id, reads, in_step)
         })
         .collect();
     let result = act();
     let to = result.as_deref().unwrap_or(item.id());
-    for (id, mut read, in_step) in before {
+    for (id, mut reads, in_step) in before {
         let id = item.id_after(&id, to);
-        if in_step && let Some(says) = now(&id) {
+        if in_step && let (Some(says), Some(read)) = (now(&id), reads.last_mut()) {
             read.says = says;
         }
-        known.requests.insert(id, read);
+        known.requests.insert(id, reads);
     }
     let id = result?;
     let files = named
@@ -955,7 +1029,7 @@ pub async fn choose_body_file(
         return Ok(None);
     };
     Ok(Some(match inside {
-        Some(id) => folder()?.name_of_body_file(&id, &path),
+        Some(id) => folders()?.name_of_body_file(&id, &path),
         None => path.display().to_string(),
     }))
 }
@@ -966,14 +1040,14 @@ mod tests {
 
     struct Person {
         dir: tempfile::TempDir,
-        files: CollectionsFolder,
+        files: Folders,
         known: Known,
     }
 
     impl Person {
         fn new() -> Self {
             let dir = tempfile::tempdir().unwrap();
-            let files = CollectionsFolder::new(dir.path(), FileOf::Person);
+            let files = Folders::new(dir.path());
             let known = Known::default();
             Self { dir, files, known }
         }
@@ -1039,6 +1113,48 @@ mod tests {
         assert_eq!(person.method("c/r"), "DELETE");
         person.save(&saved, "POST", true).ok().unwrap();
         assert_eq!(person.method("c/r"), "POST");
+    }
+
+    #[test]
+    fn a_tab_goes_on_having_what_it_was_given() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let first = person.open("c/r");
+        person.write("c/r", "DELETE");
+        let second = person.open("c/r");
+        let method = |person: &Person, version: u32| {
+            let given = person.known.given("c/r", version);
+            given.map(|says| says.method.clone())
+        };
+        // It is sent, and judged, as the tab has it: not as the file is now.
+        assert_eq!(method(&person, first.version).as_deref(), Some("GET"));
+        assert_eq!(method(&person, second.version).as_deref(), Some("DELETE"));
+        assert_eq!(method(&person, 99), None);
+        // The other is let go once no tab has it.
+        let shown = |tab: &OpenedItem| ShownItem {
+            id: tab.id.clone(),
+            version: tab.version,
+        };
+        person.known.keep_only(&[shown(&first)]);
+        assert!(method(&person, first.version).is_some());
+        person.known.keep_only(&[shown(&second)]);
+        assert_eq!(method(&person, first.version), None);
+        assert!(method(&person, second.version).is_some());
+    }
+
+    #[test]
+    fn a_tab_that_came_back_over_another_version_is_sent_and_not_saved() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let says = person.files.read_request("c/r").unwrap().unwrap();
+        let tab = person.known.opened_as("c/r".into(), says, false);
+        assert!(person.known.given("c/r", tab.version).is_some());
+        assert!(is_changed(person.save(&tab, "POST", false)));
+        // Another tab that reads the same file does show it.
+        let read = person.open("c/r");
+        assert!(person.save(&read, "PUT", false).is_ok());
+        assert!(is_changed(person.save(&tab, "POST", false)));
+        assert_eq!(person.method("c/r"), "PUT");
     }
 
     #[test]

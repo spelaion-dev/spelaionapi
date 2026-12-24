@@ -16,6 +16,7 @@ import {
   FileUp,
   FileWarning,
   Folder,
+  FolderGit2,
   FolderOpen,
   FolderPlus,
   History,
@@ -47,6 +48,8 @@ const ICONS = {
   folderOpen: FolderOpen,
   /** An environment that asks before a send. */
   guarded: ShieldCheck,
+  /** A team's folder, of a repository. */
+  team: FolderGit2,
   history: History,
   hideSidePanel: PanelLeftClose,
   more: Ellipsis,

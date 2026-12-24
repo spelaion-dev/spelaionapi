@@ -5,9 +5,11 @@ import type { ChangedItem_Serialize as ChangedItem, FileProblemItem_Serialize as
 
 export type Folder = {
   readonly kind: "folder";
-  /** `shop/orders`. */
+  /** `shop/orders`. In a team's folder, after that folder's own: `/ab12/shop/orders`. */
   readonly id: string;
   readonly name: string;
+  /** Where it is, when it is a whole folder of a team, with its collections in it. */
+  readonly team: string | null;
   readonly problem: FileProblemItem | null;
   /** Its folders, then its requests. */
   readonly inside: readonly Node[];
@@ -59,10 +61,22 @@ export function sameItem(one: TreeItemItem | null, other: TreeItemItem | null): 
   return one?.kind === other?.kind && one?.id === other?.id;
 }
 
-/** The folder that `id` is in; `null` for a collection. */
+/** The folder that `id` is in; `null` for a collection of the person's, and for a whole folder of
+ *  a team, whose id is `/` and its key. */
 export function parentOf(id: string): string | null {
   const slash = id.lastIndexOf("/");
-  return slash < 0 ? null : id.slice(0, slash);
+  return slash <= 0 ? null : id.slice(0, slash);
+}
+
+/** The id of the team's folder that `id` is in, or is; `null` for what is the person's own. */
+export function teamOf(id: string): string | null {
+  return id.startsWith("/") ? `/${id.split("/")[1] ?? ""}` : null;
+}
+
+/** Whether the folder `id` is a whole one of a team: it has only collections, and what is done
+ *  with a folder of the tree is not done with it. */
+export function isTeam(id: string): boolean {
+  return teamOf(id) === id;
 }
 
 /** What the id `one`, of a request or a folder, is once `item` is `to`. */
@@ -80,9 +94,9 @@ export function buildTree(state: TreeState): Tree {
     const parent = parentOf(id);
     return parent === null ? undefined : folders.get(parent);
   };
-  for (const { id, name, problem } of state.folders) {
+  for (const { id, name, team, problem } of state.folders) {
     const parent = above(id);
-    const folder: Building = { kind: "folder", id, name, problem, inside: [], text: `${parent?.text ?? ""} ${name.toLowerCase()}` };
+    const folder: Building = { kind: "folder", id, name, team, problem, inside: [], text: `${parent?.text ?? ""} ${name.toLowerCase()}` };
     folders.set(id, folder);
     nodes.set(keyOf(folder), folder);
     (parent?.inside ?? collections).push(folder);
@@ -212,10 +226,10 @@ export function namesTo(tree: Tree, id: string): readonly string[] {
 }
 
 /** Whether `item` can go in the folder `inside`; `null` is out of them all, where only a folder
- *  can be. */
+ *  can be. Nothing leaves a team's folder, nor comes into it. */
 export function canGoIn(item: TreeItemItem, inside: string | null): boolean {
-  if (inside === parentOf(item.id)) return false;
-  if (item.kind === "request") return inside !== null;
+  if (inside === parentOf(item.id) || isTeam(item.id) || teamOf(inside ?? "") !== teamOf(item.id)) return false;
+  if (item.kind === "request") return inside !== null && !isTeam(inside);
   return inside === null || (inside !== item.id && !inside.startsWith(`${item.id}/`));
 }
 

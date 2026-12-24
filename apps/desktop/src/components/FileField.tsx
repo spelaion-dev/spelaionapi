@@ -5,6 +5,7 @@ import { Icon } from "./Icons";
 export function FileField({
   label,
   choose,
+  button,
   value,
   inTable = false,
   describedBy,
@@ -14,6 +15,8 @@ export function FileField({
   label: string;
   /** What its button says to who hears the page. */
   choose: string;
+  /** What is on it, when it is not a file that is chosen. */
+  button?: string;
   value: string;
   inTable?: boolean;
   describedBy?: string;
@@ -39,7 +42,7 @@ export function FileField({
         </button>
       ) : (
         <button type="button" className="button" onClick={onChoose}>
-          {t("request.chooseFile")}
+          {button ?? t("request.chooseFile")}
         </button>
       )}
     </div>

@@ -9,6 +9,7 @@ import type {
   TlsItem_Serialize as TlsItem,
   ValueItem,
 } from "./bindings";
+import { teamOf } from "./tree.ts";
 
 /** The one that is chosen. One that is not there any more, or does not load, is still the one:
  *  nothing is sent then, and never in another one. */
@@ -18,6 +19,13 @@ export function chosenOf(state: EnvironmentsState): Chosen {
   if (state.active === null) return { kind: "none" };
   const environment = state.environments.find(({ id }) => id === state.active);
   return environment === undefined ? { kind: "gone", id: state.active } : { kind: "one", environment };
+}
+
+/** The types that the environment `id` can have: those of the folder that it is in. */
+export function typesOf(state: EnvironmentsState | null, id: string): EnvironmentsState["types"] {
+  if (state === null) return [];
+  const team = teamOf(id);
+  return team === null ? state.types : (state.teams.find((one) => one.id === team)?.types ?? []);
 }
 
 /** Where a variable's value is: in the file, in the keychain, with the person each time, or

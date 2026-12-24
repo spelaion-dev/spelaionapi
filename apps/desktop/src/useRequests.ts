@@ -1,9 +1,9 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type NamedFileItem, type RelocatedItem, type TreeItemItem, type WhereItem } from "./bindings";
-import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
+import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, type Place, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
 import { errorText } from "./errorText";
-import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, type Tree, type TreeView, viewAfter } from "./tree";
+import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
 import type { TabsState } from "./useTabs";
 
 /** Why a tab was not saved, in words. */
@@ -28,7 +28,7 @@ export function useRequests({ now, change }: TabsState) {
   /** The requests on their way to a tab, and the tabs on their way to a file. */
   const busy = useRef({ opening: new Set<string>(), saving: new Set<number>() });
 
-  const failed = (what: "read" | "open" | "duplicate" | "move" | "delete", error: CommandError, name = "") =>
+  const failed = (what: "read" | "open" | "duplicate" | "move" | "delete" | "close", error: CommandError, name = "") =>
     setProblem(words.current(`tree.failed.${what}`, { name, detail: errorText(words.current, error) }));
 
   const refresh = useCallback(async () => {
@@ -196,6 +196,29 @@ export function useRequests({ now, change }: TabsState) {
     await refresh();
   };
 
+  /** Shows the team's folder `id`, open. */
+  const showFolder = async (id: string) => {
+    setView((view) => {
+      const next = revealed(view, { kind: "folder", id });
+      return { ...next, open: new Set([...next.open, id]) };
+    });
+    await refresh();
+  };
+
+  /** Closes a team's folder, and its tabs that have nothing else. Says whether it could. */
+  const closeFolder = async (id: string, name: string): Promise<boolean> => {
+    setProblem(null);
+    const result = await commands.closeFolder(id);
+    if (result.status === "error") failed("close", result.error, name);
+    else {
+      const isOf = ({ place }: { readonly place: Place }) => place.kind === "saved" && teamOf(place.request) === id;
+      change((tabs) => closed(tabs, tabs.tabs.filter((tab) => isOf(tab) && !isChanged(tab)).map((tab) => tab.id)));
+      setView((view) => ({ ...view, selected: null }));
+    }
+    await refresh();
+    return result.status === "ok";
+  };
+
   /** Moves it where it was left, and says in the panel why it could not. */
   const drop = async (item: TreeItemItem, name: string, inside: string | null) => {
     setProblem(null);
@@ -203,5 +226,5 @@ export function useRequests({ now, change }: TabsState) {
     if (detail !== null) setProblem(words.current("tree.failed.move", { name, detail }));
   };
 
-  return { tree, view, setView, problem, notSaved, open, reload, save, saveNew, createFolder, rename, move, drop, duplicate, remove };
+  return { tree, view, setView, problem, notSaved, open, reload, save, saveNew, createFolder, rename, move, drop, duplicate, remove, showFolder, closeFolder };
 }

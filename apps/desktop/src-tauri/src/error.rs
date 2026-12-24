@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
+use crate::folders::FolderProblemItem;
 use crate::history::HistoryProblemItem;
 use crate::problems::{FileProblemItem, SettingProblemItem};
 use crate::requests::SaveProblemItem;
@@ -64,6 +65,20 @@ pub enum CommandError {
     /// A request that cannot be sent in its environment. Nothing was sent.
     #[error("the request cannot be sent in its environment: {problem:?}")]
     NotInEnvironment { problem: Box<NotInEnvironmentItem> },
+    /// Something of a team that it uses is not as the person trusted it. Nothing was sent.
+    #[error("something of the team's folder {folder} has to be reviewed first")]
+    NotTrusted {
+        /// Where it is.
+        folder: String,
+        /// The number of its review, for `read_review`.
+        review: u32,
+    },
+    /// What the person trusts could not be read or kept.
+    #[error("what is trusted: {detail}")]
+    Trust { detail: String },
+    /// Of a team, opened or closed.
+    #[error("the team's folder: {problem:?}")]
+    Folder { problem: FolderProblemItem },
     /// The environment is not there. Nothing was sent.
     #[error("there is no environment {id}")]
     NoEnvironment { id: String },

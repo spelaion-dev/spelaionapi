@@ -6,9 +6,9 @@ import { type Chosen, chosenOf } from "./environments";
  *  is chosen may be guarded. */
 export type Environments = { readonly state: EnvironmentsState; readonly chosen: Chosen };
 
-const NONE: EnvironmentsState = { environments: [], types: [], problems: [], active: null };
+const NONE: EnvironmentsState = { environments: [], types: [], teams: [], problems: [], active: null };
 
-/** The person's environments, and the one that every tab sends in. Their files are read again
+/** The environments of the person and of the teams, and the one that every tab sends in. Their files are read again
  *  when the window comes back to the front: somebody may have changed them elsewhere. */
 export function useEnvironments() {
   const [state, setState] = useState<EnvironmentsState | null>(null);

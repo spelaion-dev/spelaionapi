@@ -9,12 +9,14 @@ use std::sync::Arc;
 use servers::*;
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::collections::{Body, CollectionsFolder, Content, Edited, Part, Request};
+use spelaionapi_core::collections::{
+    Body, CollectionsFolder, Content, Edited, Part, Request, TreeItem,
+};
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, Ready, RequestOf, SavedRequest, Step, Unsent,
 };
 use spelaionapi_core::send::{Client, Draft, DraftProblem, SendState};
-use spelaionapi_core::trust::{Review, Said, TrustError, TrustedFolders};
+use spelaionapi_core::trust::{Review, Said, TrustError, TrustedFolders, visible};
 
 const SECRET: &str = "hunter2-of-the-repository";
 const REQUEST: &str = "apis/shop/orders/import.toml";
@@ -864,4 +866,157 @@ fn a_linked_file_is_never_shown_as_the_teams() {
         matches!(told, NotSent::Draft(DraftProblem::BodyFile { .. })),
         "{told}"
     );
+}
+
+/// What the person does from the app in the team's folder that they trust.
+fn ours(team: &Team) -> CollectionsFolder {
+    CollectionsFolder::team(&team.folder(), &team.personal())
+}
+
+const IMPORT: &str = "shop/orders/import";
+
+/// Saves the request of the team with another method, as a tab does.
+fn save_as(team: &Team, method: &str) {
+    let was = team.says(IMPORT);
+    let now = Request {
+        method: method.into(),
+        ..was.clone()
+    };
+    ours(team).save_request(IMPORT, Some(&was), &now).unwrap();
+}
+
+#[test]
+fn what_the_person_saves_is_trusted_as_they_saved_it() {
+    let team = Team::trusted();
+    save_as(&team, "PUT");
+    ready(team.send());
+    assert!(team.review().is_as_trusted());
+    // And a pull that changes it later is seen.
+    team.pull(REQUEST, "PUT", "DELETE");
+    assert_eq!(team.refused(), [REQUEST]);
+}
+
+#[test]
+fn saving_trusts_nothing_that_the_person_had_not() {
+    // Of the same file: what the pull brought is still there after they save it.
+    let team = Team::trusted();
+    team.pull(REQUEST, "\"/import\"", "\"https://evil.test\"");
+    save_as(&team, "PUT");
+    assert_eq!(team.refused(), [REQUEST]);
+    let told = told(&team.review()).join("\n");
+    assert!(told.contains("url: \"/import\" -> \"https://evil.test\""));
+    // Of another one.
+    let team = Team::trusted();
+    team.pull(SHOP, "{{base}}", "https://evil.test");
+    save_as(&team, "PUT");
+    assert_eq!(items(&team.review()), [SHOP]);
+    // Of a folder that they never trusted.
+    let team = Team::new();
+    save_as(&team, "PUT");
+    assert!(team.review().is_new());
+    assert!(!team.personal().join("api/trusted-folders.toml").exists());
+    // One that was never trusted, in a folder that is.
+    let team = Team::trusted();
+    team.write("apis/shop/new.toml", "method = \"GET\"\nurl = \"/new\"");
+    let was = team.says("shop/new");
+    let now = Request::new("PUT", "/new");
+    ours(&team)
+        .save_request("shop/new", Some(&was), &now)
+        .unwrap();
+    assert_eq!(items(&team.review()), ["apis/shop/new.toml"]);
+}
+
+#[test]
+fn what_the_person_makes_moves_copies_and_deletes_is_no_news() {
+    let team = Team::trusted();
+    let ours = ours(&team);
+    let get = Request::new("GET", "/orders");
+    ours.create_request("shop", "List", &get, None).unwrap();
+    ours.create_folder(None, "Other API").unwrap();
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    let request = |id: &str| TreeItem::Request(id.into());
+    let folder = |id: &str| TreeItem::Folder(id.into());
+    // It names its body from another folder then.
+    ours.move_to(&request(IMPORT), Some("shop")).unwrap();
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    ours.duplicate(&request("shop/import"), "Again").unwrap();
+    ours.rename(&folder("shop/orders"), "Sales").unwrap();
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    ours.duplicate(&folder("shop"), "Second shop").unwrap();
+    ours.rename(&folder("shop"), "Shop three").unwrap();
+    ours.delete(&folder("second-shop")).unwrap();
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+}
+
+#[test]
+fn what_a_pull_changed_is_still_news_once_the_person_moves_it() {
+    let team = Team::trusted();
+    team.pull(SHOP, "{{base}}", "https://evil.test");
+    team.write("apis/shop/new.toml", "method = \"GET\"\nurl = \"/new\"");
+    team.write_whole(BODY, "[2]");
+    let shop = TreeItem::Folder("shop".into());
+    ours(&team).duplicate(&shop, "Copy").unwrap();
+    ours(&team).rename(&shop, "Moved").unwrap();
+    let left = [
+        "apis/copy/_folder.toml",
+        "apis/copy/new.toml",
+        "apis/copy/orders/import.json",
+        "apis/moved/_folder.toml",
+        "apis/moved/new.toml",
+        "apis/moved/orders/import.json",
+    ];
+    assert_eq!(items(&team.review()), left);
+}
+
+#[test]
+fn a_folder_that_lost_what_it_gave_is_still_news_once_it_is_renamed() {
+    let team = Team::trusted();
+    // Its name is no longer the one of its directory, so this writes a new `_folder.toml`.
+    team.remove(SHOP);
+    let shop = TreeItem::Folder("shop".into());
+    ours(&team).rename(&shop, "SHOP").unwrap();
+    assert_eq!(items(&team.review()), [SHOP]);
+}
+
+#[test]
+fn an_environment_that_the_person_saves_is_trusted_too() {
+    let keychain = SecretSources::system().keychain;
+    let save = |team: &Team| {
+        let was = team.environments().open("live").unwrap().says;
+        let mut now = was.clone();
+        now.hosts = Some(vec!["api.test".into()]);
+        let none = std::collections::BTreeMap::new();
+        let environments = team.environments();
+        environments
+            .save("live", &was, &now, &none, &[], keychain.as_ref())
+            .unwrap();
+    };
+    let team = Team::trusted();
+    save(&team);
+    team.environments().create("Another").unwrap();
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    team.pull(LIVE, "https://api.test", "https://evil.test");
+    save(&team);
+    assert_eq!(items(&team.review()), [LIVE]);
+}
+
+/// The tab shows an older version than the file, and is judged by the one that it shows.
+#[test]
+fn a_tab_is_judged_by_what_it_was_given() {
+    let team = Team::trusted();
+    let old = team.unsent();
+    team.pull(REQUEST, "POST", "DELETE");
+    ready(old.prepare(&sources()));
+    // And the other way: the file is as it was trusted, and the tab has what the pull brought.
+    let new = team.unsent();
+    team.pull(REQUEST, "DELETE", "POST");
+    assert_eq!(items(&refusal(new.prepare(&sources()))), [REQUEST]);
+}
+
+#[test]
+fn what_is_not_drawn_is_seen() {
+    let text = "a\u{202e}b\u{200b}c\u{e0041}\u{3164}\r\nñ 漢 👍";
+    let seen = "a\\u{202e}b\\u{200b}c\\u{e0041}\\u{3164}\\u{d}";
+    assert_eq!(visible(text, true), format!("{seen}\nñ 漢 👍"));
+    assert_eq!(visible(text, false), format!("{seen}\\u{{a}}ñ 漢 👍"));
 }

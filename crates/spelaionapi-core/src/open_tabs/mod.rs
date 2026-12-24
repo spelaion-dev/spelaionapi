@@ -11,7 +11,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use spelaion_files::atomic::{self, NewFileMode};
 
-use crate::collections::{Body, CollectionsFolder, Edited, Request};
+use crate::collections::{Body, Edited, Request};
 use redacted::{Kept, seen};
 
 /// In the personal folder.
@@ -154,7 +154,7 @@ impl OpenTabs {
     pub fn keep(
         &self,
         tabs: &[OpenTab],
-        files: &CollectionsFolder,
+        files: &impl Fn(&str) -> Option<Request>,
     ) -> io::Result<Vec<Vec<String>>> {
         let (tabs, lost) = tabs.iter().map(|tab| kept(tab, files)).unzip();
         let text = toml::to_string(&KeptTabs {
@@ -174,7 +174,10 @@ impl OpenTabs {
 
     /// The tabs that were open, with the files of their requests as they are now in `files`. One
     /// that only showed a file that is gone does not come back: it had nothing else.
-    pub fn restore(&self, files: &CollectionsFolder) -> io::Result<Vec<RestoredTab>> {
+    pub fn restore(
+        &self,
+        files: &impl Fn(&str) -> Option<Request>,
+    ) -> io::Result<Vec<RestoredTab>> {
         let file = self.personal.join(FILE);
         let mut bytes = Vec::new();
         match File::open(&file) {
@@ -206,14 +209,14 @@ impl OpenTabs {
 }
 
 /// A tab as it is written, and the names of what it loses.
-fn kept(tab: &OpenTab, files: &CollectionsFolder) -> (KeptTab, Vec<String>) {
+fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Vec<String>) {
     let (written, lost) = match &tab.written {
         Some(written) => {
             // The file may be gone, or somebody may have changed it: nothing is there any more.
             let file = match &tab.place {
                 Place::New { .. } => None,
                 Place::Saved { request, was } => was.as_deref().filter(|was| {
-                    let now = files.read_request(request).ok().flatten();
+                    let now = files(request);
                     now.as_ref() == Some(*was)
                 }),
             };
@@ -247,7 +250,7 @@ fn kept(tab: &OpenTab, files: &CollectionsFolder) -> (KeptTab, Vec<String>) {
     (kept, lost)
 }
 
-fn restored(tab: KeptTab, files: &CollectionsFolder) -> Option<RestoredTab> {
+fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<RestoredTab> {
     let KeptTab {
         place,
         active,
@@ -257,7 +260,7 @@ fn restored(tab: KeptTab, files: &CollectionsFolder) -> Option<RestoredTab> {
     let place = match place {
         KeptPlace::New { number, folder } => RestoredPlace::New { number, folder },
         KeptPlace::Saved { request, seen: was } => {
-            let now = files.read_request(&request).ok().flatten().map(Box::new);
+            let now = files(&request).map(Box::new);
             if written.is_none() && now.is_none() {
                 return None;
             }
@@ -301,7 +304,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, Content, Part, Row};
+    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row};
 
     struct Person {
         dir: tempfile::TempDir,
@@ -325,6 +328,10 @@ mod tests {
             let file = self.dir.path().join("apis/c/r.toml");
             fs::create_dir_all(file.parent().unwrap()).unwrap();
             fs::write(file, text).unwrap();
+        }
+
+        fn read(&self, id: &str) -> Option<Request> {
+            self.files.read_request(id).ok().flatten()
         }
 
         fn request(&self) -> Request {
@@ -356,13 +363,13 @@ mod tests {
 
         /// What comes back of `tabs`, and what was lost of each.
         fn again(&self, tabs: &[OpenTab]) -> (Vec<RestoredTab>, Vec<Vec<String>>) {
-            let lost = self.tabs.keep(tabs, &self.files).unwrap();
+            let lost = self.tabs.keep(tabs, &|id| self.read(id)).unwrap();
             assert!(!self.kept().contains("hunter"), "{}", self.kept());
             (self.restore(), lost)
         }
 
         fn restore(&self) -> Vec<RestoredTab> {
-            self.tabs.restore(&self.files).unwrap()
+            self.tabs.restore(&|id| self.read(id)).unwrap()
         }
     }
 
@@ -685,7 +692,7 @@ mod tests {
             written: None,
             ..person.tab(|_| {})
         };
-        person.tabs.keep(&[tab], &person.files).unwrap();
+        person.tabs.keep(&[tab], &|id| person.read(id)).unwrap();
         assert!(!person.kept().contains("http"), "{}", person.kept());
         person.write(&FILE_SAYS.replace("GET", "POST"));
         let back = person.restore();
@@ -720,7 +727,7 @@ mod tests {
     fn what_cannot_be_shown_is_put_aside_once() {
         let person = Person::new();
         let tab = person.tab(|_| {});
-        person.tabs.keep(&[tab], &person.files).unwrap();
+        person.tabs.keep(&[tab], &|id| person.read(id)).unwrap();
         let kept = person.kept();
         // Told twice, the second one takes nothing away.
         person.tabs.set_aside().unwrap();
@@ -746,7 +753,7 @@ mod tests {
             let body = Some(Body::Text(text(body)));
             new_tab(Edited { body, ..blank() }, Vec::new())
         };
-        let keep = |tab: OpenTab| person.tabs.keep(&[tab], &person.files);
+        let keep = |tab: OpenTab| person.tabs.keep(&[tab], &|id| person.read(id));
         keep(with("short")).unwrap();
         let before = person.kept();
         assert!(keep(with(&"a".repeat(MOST))).is_err());

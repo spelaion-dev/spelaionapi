@@ -161,6 +161,7 @@ impl CollectionsFolder {
             }
         }
         self.save_request(&id, None, &request)?;
+        self.tell(|trusted, folder| trusted.wrote_request(folder, &id, None, &request));
         Ok(id)
     }
 
@@ -212,6 +213,9 @@ impl CollectionsFolder {
         let own = self.free_name(inside, &as_file_name(name), None)?;
         let copy = joined(inside, &own);
         let from = self.path_of(item)?;
+        // Before what it is called is written: what was trusted of the one is of its copy.
+        let copied = || self.tell(|trusted, folder| trusted.relocated(folder, item, &copy, true));
+        let undone = |copy: TreeItem| self.tell(|trusted, folder| trusted.deleted(folder, &copy));
         match item {
             TreeItem::Request(_) => {
                 let was = self.there(id)?;
@@ -222,8 +226,12 @@ impl CollectionsFolder {
                     name: written_name(name, &own),
                     ..was.clone()
                 };
+                copied();
                 self.save_request(&copy, Some(&was), &now)
-                    .inspect_err(|_| drop(std::fs::remove_file(&to)))?;
+                    .inspect_err(|_| {
+                        drop(std::fs::remove_file(&to));
+                        undone(TreeItem::Request(copy.clone()));
+                    })?;
             }
             TreeItem::Folder(_) => {
                 let was = self.read_folder(id)?;
@@ -236,8 +244,14 @@ impl CollectionsFolder {
                 std::fs::create_dir(&to).map_err(io_error(&to))?;
                 copy_into(&from, &to)
                     .map_err(io_error(&from))
-                    .and_then(|()| self.save_folder(&copy, was.as_ref(), &now))
-                    .inspect_err(|_| drop(std::fs::remove_dir_all(&to)))?;
+                    .and_then(|()| {
+                        copied();
+                        self.save_folder(&copy, was.as_ref(), &now)
+                    })
+                    .inspect_err(|_| {
+                        drop(std::fs::remove_dir_all(&to));
+                        undone(TreeItem::Folder(copy.clone()));
+                    })?;
             }
         }
         Ok(copy)
@@ -264,9 +278,11 @@ impl CollectionsFolder {
         };
         match deleted {
             // Somebody else already did.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(()),
-            result => result.map_err(io_error(&path)),
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            result => result.map_err(io_error(&path))?,
         }
+        self.tell(|trusted, folder| trusted.deleted(folder, item));
+        Ok(())
     }
 
     /// The request `id`, which has to be there.
@@ -353,6 +369,7 @@ impl CollectionsFolder {
             self.could_save(id, now)?;
         }
         std::fs::rename(&old_path, &new_path).map_err(io_error(&old_path))?;
+        self.tell(|trusted, folder| trusted.relocated(folder, item, &to, false));
         for (id, was, now) in &renamed {
             self.save_request(id, Some(was), now)?;
         }
@@ -424,7 +441,7 @@ fn copy_into(from: &Path, to: &Path) -> io::Result<()> {
 }
 
 /// Every path of a file that a request sends.
-fn body_files(request: &mut Request) -> Vec<&mut String> {
+pub(crate) fn body_files(request: &mut Request) -> Vec<&mut String> {
     match &mut request.body {
         Some(
             Body::Json(Content::File { file })

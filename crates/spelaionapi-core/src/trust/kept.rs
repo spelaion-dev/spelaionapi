@@ -38,7 +38,7 @@ pub enum TrustError {
 
 #[derive(Default, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Kept {
+pub(super) struct Kept {
     schema_version: u32,
     #[serde(default)]
     folders: Vec<KeptFolder>,
@@ -58,6 +58,10 @@ pub(super) struct KeptFolder {
 }
 
 impl Kept {
+    pub(super) fn of(&mut self, root: &str) -> Option<&mut KeptFolder> {
+        self.folders.iter_mut().find(|one| one.root == root)
+    }
+
     fn trust(&mut self, root: &str, items: &[Reviewed]) {
         let at = self.folders.iter().position(|one| one.root == root);
         let at = at.unwrap_or_else(|| {
@@ -127,7 +131,7 @@ impl TrustedFolders {
 
     /// Does `work` on what is trusted, with nobody else doing it: of two at once, one would write
     /// back what the other had taken out.
-    fn change(&self, work: impl FnOnce(&mut Kept)) -> Result<(), TrustError> {
+    pub(super) fn change(&self, work: impl FnOnce(&mut Kept)) -> Result<(), TrustError> {
         let lock = || {
             std::fs::create_dir_all(self.file.parent().unwrap_or(&self.file))?;
             let lock = File::options()

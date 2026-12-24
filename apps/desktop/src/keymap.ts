@@ -24,6 +24,10 @@ export type CommandId =
   | "duplicate_item"
   | "move_item"
   | "delete_item"
+  | "open_folder"
+  | "review_folder"
+  | "stop_trusting"
+  | "close_folder"
   | "show_history"
   | "clear_history"
   | "command_palette"
@@ -60,6 +64,10 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "duplicate_item", keys: "" },
   { id: "move_item", keys: "" },
   { id: "delete_item", keys: "" },
+  { id: "open_folder", keys: "" },
+  { id: "review_folder", keys: "" },
+  { id: "stop_trusting", keys: "" },
+  { id: "close_folder", keys: "" },
   { id: "show_history", keys: "Ctrl+Shift+H" },
   { id: "clear_history", keys: "" },
   { id: "command_palette", keys: "Ctrl+Shift+P" },
@@ -203,6 +211,13 @@ export function isTreeCommand(id: CommandId): id is TreeCommand {
   return id === "new_folder" || id === "rename_item" || id === "duplicate_item" || id === "move_item" || id === "delete_item";
 }
 
+/** The commands that act on the team's folder that what is selected in the tree is in. */
+export type TeamCommand = "review_folder" | "stop_trusting" | "close_folder";
+
+export function isTeamCommand(id: CommandId): id is TeamCommand {
+  return id === "review_folder" || id === "stop_trusting" || id === "close_folder";
+}
+
 /** The commands that act on the tab in front: offered only while there is one. */
 export function needsTab(id: CommandId): boolean {
   switch (id) {
@@ -218,6 +233,10 @@ export function needsTab(id: CommandId): boolean {
       return true;
     case "new_request":
     case "paste_curl":
+    case "open_folder":
+    case "review_folder":
+    case "stop_trusting":
+    case "close_folder":
     case "new_environment":
     case "edit_environment":
     case "delete_environment":

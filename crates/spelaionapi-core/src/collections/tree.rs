@@ -17,6 +17,7 @@ use super::reading::{
 };
 use super::saving::{SaveError, save};
 use crate::problem::FileProblem;
+use crate::trust::TrustedFolders;
 
 /// What a folder gives to everything below it.
 pub(crate) const DEFAULTS_FILE: &str = "_folder.toml";
@@ -27,6 +28,8 @@ pub(super) const EXTENSION: &str = ".toml";
 pub struct CollectionsFolder {
     apis: PathBuf,
     of: FileOf,
+    /// Of a team's: where what the person changes in it goes on being trusted.
+    trusted: Option<TrustedFolders>,
 }
 
 /// Every request of a folder, as its files were when they were read. In alphabetical order.
@@ -139,6 +142,23 @@ impl CollectionsFolder {
         Self {
             apis: folder.join("apis"),
             of,
+            trusted: None,
+        }
+    }
+
+    /// Of a team's `folder`, for the person whose own is `personal`: what they change here in what
+    /// they trust goes on being trusted, as they left it.
+    pub fn team(folder: &Path, personal: &Path) -> Self {
+        Self {
+            trusted: Some(TrustedFolders::new(personal)),
+            ..Self::new(folder, FileOf::Team)
+        }
+    }
+
+    /// Tells what is trusted of a change that was made.
+    pub(super) fn tell(&self, change: impl FnOnce(&TrustedFolders, &Path)) {
+        if let (Some(trusted), Some(folder)) = (&self.trusted, self.apis.parent()) {
+            change(trusted, folder);
         }
     }
 
@@ -184,7 +204,12 @@ impl CollectionsFolder {
         let now = with_lf_body(now.clone());
         save(&file, was, &now, self.new_file(), |text| {
             parse_request(&file, text, Whose { of: self.of, id })
-        })
+        })?;
+        // Where there was none, only who made it knows that all of it is the person's.
+        if was.is_some() {
+            self.tell(|trusted, folder| trusted.wrote_request(folder, id, was, &now));
+        }
+        Ok(())
     }
 
     /// Whether the request `id` could say `now`.
@@ -286,7 +311,9 @@ impl CollectionsFolder {
         check_new_defaults(&file, now).map_err(SaveError::Invalid)?;
         save(&file, was, now, self.new_file(), |text| {
             parse_defaults(&file, text)
-        })
+        })?;
+        self.tell(|trusted, folder| trusted.wrote_folder(folder, id, was, now));
+        Ok(())
     }
 
     /// The path of the folder `id`, which may not be there yet; with `None`, where the

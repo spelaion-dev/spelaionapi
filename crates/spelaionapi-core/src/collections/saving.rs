@@ -46,6 +46,13 @@ pub enum SaveError {
     #[error("a folder cannot go inside itself")]
     IntoItself,
 
+    /// From the person's own to a team's, or from one team's to another.
+    #[error("it cannot go to another of the open folders")]
+    AnotherFolder,
+
+    #[error("the team's folder that it is in is not open")]
+    NotOpen,
+
     /// What is behind it may be outside the team's folder.
     #[error("{}: not saved, it is a link", file.display())]
     Link { file: PathBuf },
