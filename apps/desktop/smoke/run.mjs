@@ -160,6 +160,41 @@ async function pasteInAddress(text) {
     document.querySelector(${JSON.stringify(await page.inFront(".request-address"))}).dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); })()`);
 }
 
+/** A collection of Postman's and its environment, as files of its own. */
+function postmanFiles() {
+  const folder = join(top, "postman");
+  mkdirSync(folder, { recursive: true });
+  const script = (exec) => [{ listen: "prerequest", script: { exec: [exec] } }];
+  const collection = {
+    info: { name: "Smoke shop", schema: "https://schema.getpostman.com/json/collection/v2.1.0/collection.json" },
+    auth: { type: "bearer", bearer: [{ key: "token", value: "{{token}}" }] },
+    event: script("steal(pm.environment)"),
+    item: [
+      {
+        name: "Orders",
+        item: [
+          { name: "Create", event: script("steal(1)"), response: [{ name: "Fine" }], request: { method: "POST", url: "{{base}}/echo", body: { mode: "raw", raw: '{"customer": 42}', options: { raw: { language: "json" } } } } },
+          { name: "Trace", request: { method: "GET", header: [{ key: "X-Trace", value: "{{$guid}}" }], url: "{{base}}/echo-of-postman" } },
+        ],
+      },
+    ],
+  };
+  const environment = { name: "Smoke local", values: [{ key: "base", value: server.address }, { key: "token", value: "hunter-of-postman" }], _postman_variable_scope: "environment" };
+  const files = { collection, environment };
+  return Object.entries(files).map(([name, says]) => {
+    const file = join(folder, `${name}.json`);
+    writeFileSync(file, JSON.stringify(says));
+    return file;
+  });
+}
+
+/** Writes the files to import in the open dialog, one on each line. */
+async function fillFiles(files) {
+  await driver.evaluate(`(() => { const e = document.querySelector('dialog[open] textarea');
+    Object.getOwnPropertyDescriptor(HTMLTextAreaElement.prototype, 'value').set.call(e, ${JSON.stringify(files.join("\n"))});
+    e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+}
+
 /** Closes the tab in front, losing what is written in it. */
 async function loseTab() {
   await page.press("W", { ctrl: true });
@@ -902,6 +937,71 @@ const steps = [
     },
   ],
   [
+    "a collection of Postman's arrives with its environment, its secrets in no file, and what is left out is told",
+    async () => {
+      const { postman, palette, ask, environment } = texts.en;
+      const files = postmanFiles();
+      const list = "dialog[open] textarea";
+      await page.press("T", { ctrl: true });
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.import_postman);
+      await page.press("Enter");
+      await page.waitForDialog(postman.title);
+      await driver.typeInto(await page.mark("the files", `document.querySelector('${list}')`), join(personal, "api/settings.toml"));
+      await page.clickButton(postman.read);
+      await page.waitFor("why it is not read", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes('settings.toml: it is not a JSON file')`);
+      await page.accessible("the dialog that asks for the files");
+      await page.shot("53-import-files-light");
+      await fillFiles(files);
+      await page.clickButton(postman.read);
+      await page.waitForDialog(postman.leftOut);
+      const said = await driver.evaluate("document.querySelector('dialog[open]').textContent");
+      expect(["Smoke shop", "Smoke local", "requests: 2", "Smoke shop / Orders / Create", "$guid → dynamic.guid", "token"].every((one) => said.includes(one)), `the dialog says\n${said}`);
+      expect(!said.includes("hunter"), "the dialog shows a secret");
+      expect(!existsSync(join(apis, "smoke-shop")), "reading wrote a file");
+      await driver.evaluate("document.querySelector('dialog[open] details').open = true");
+      await page.accessible("what an import has");
+      await page.shot("54-import-light");
+      // The system's keychain is the person's: the test keeps nothing in it.
+      await driver.evaluate("document.querySelector('dialog[open] [data-value=nowhere]').click()");
+      await page.clickButton(postman.import);
+      await page.waitForNoDialog();
+      const file = await waitForFile("smoke-shop/orders/create.toml", "/echo");
+      const local = readFileSync(join(personal, "environments/smoke-local.toml"), "utf8");
+      const folder = written("smoke-shop/_folder.toml");
+      for (const text of [file, folder, local]) expect(!text.includes("hunter") && !text.includes("steal"), `a secret or a script is in\n${text}`);
+      await page.waitFor("the environment that came", `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === 'Smoke local'`);
+      await page.waitFor("the collection in the tree", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Smoke shop')`);
+      expect(server.asked("/echo-of-postman") === 0, "an import sent something");
+
+      // It is sent as Postman did.
+      await page.press("E", { ctrl: true, shift: true });
+      await page.replaceIn(".tree-filter-field", "create");
+      await page.press("Enter");
+      await page.waitFor("the request in a tab", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/echo'`);
+      await page.sendByCommand();
+      await page.waitForDialog(ask.secretsTitle);
+      await page.fill("token", "hunter2");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForAnswer("200 OK");
+      const { method, headers, body } = await echoed();
+      expect(method === "POST" && headers.includes("Bearer hunter2") && body === '{"customer": 42}', `the server got ${method} ${headers.join(" ")} ${body}`);
+
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      await page.clickButton(environment.none);
+      await page.replaceIn(".tree-filter-field", "");
+      await page.press("W", { ctrl: true });
+      await page.waitForTabs(["New request 1*"]);
+      await page.press("W", { ctrl: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "smoke-shop"), { recursive: true });
+      rmSync(join(personal, "environments/smoke-local.toml"));
+      await page.comeBack();
+      await page.waitFor("the collection gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Smoke shop')`);
+    },
+  ],
+  [
     "a request is written in a tab, and a second one opens beside it",
     async () => {
       await page.press("T", { ctrl: true });
@@ -1334,8 +1434,20 @@ const steps = [
       await page.shot("25-save-dark-spanish");
       await page.clickButton(dialog.cancel);
       await page.waitForNoDialog();
+      const { environment, postman, views } = texts.es;
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.es.palette.commands.import_postman);
+      await page.press("Enter");
+      await page.waitForDialog(postman.title);
+      await fillFiles(postmanFiles());
+      await page.clickButton(postman.read);
+      await page.waitForDialog(postman.leftOut);
+      await driver.evaluate("document.querySelector('dialog[open] details').open = true");
+      await page.accessible("what an import has, in the dark theme");
+      await page.shot("55-import-dark-spanish");
+      await page.press("Escape");
+      await page.waitForNoDialog();
       // The badge of each type, in the menu's button and beside its name.
-      const { environment, views } = texts.es;
       await page.press("H", { ctrl: true, shift: true });
       await page.waitFor("what was sent", "document.querySelector('.history-row')");
       await page.accessible("the history, in the dark theme");

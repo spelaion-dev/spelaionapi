@@ -248,7 +248,11 @@ fn found_in<'a>(
         for (name, form) in secrets.clone() {
             written.find(form.as_bytes(), |at| {
                 let name = name.clone();
-                found.push(Found { name, at });
+                found.push(Found {
+                    name,
+                    at,
+                    is_around: false,
+                });
             });
         }
     });

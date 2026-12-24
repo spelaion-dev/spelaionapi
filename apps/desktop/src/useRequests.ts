@@ -153,6 +153,13 @@ export function useRequests({ now, change }: TabsState) {
     return done(result.status === "error" ? result : { status: "ok", data: { kind: "folder", id: result.data } });
   };
 
+  /** Shows the collections that were just made. */
+  const showNew = async (collections: readonly string[]) => {
+    const [first] = collections;
+    if (first !== undefined) setView((view) => ({ ...revealed(view, { kind: "folder", id: first }), open: new Set([...view.open, ...collections]) }));
+    await refresh();
+  };
+
   const follow = (item: TreeItemItem, now: RelocatedItem, files: readonly NamedFileItem[]) => {
     change((tabs) => relocated(tabs, item, now, files));
     setView((view) => viewAfter(view, item, now.id));
@@ -226,5 +233,5 @@ export function useRequests({ now, change }: TabsState) {
     if (detail !== null) setProblem(words.current("tree.failed.move", { name, detail }));
   };
 
-  return { tree, view, setView, problem, notSaved, open, reload, save, saveNew, createFolder, rename, move, drop, duplicate, remove, showFolder, closeFolder };
+  return { tree, view, setView, problem, notSaved, open, reload, save, saveNew, showNew, createFolder, rename, move, drop, duplicate, remove, showFolder, closeFolder };
 }

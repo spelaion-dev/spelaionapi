@@ -13,6 +13,7 @@ pub mod history;
 mod known_secrets;
 pub mod open_tabs;
 mod personal;
+pub mod postman;
 mod problem;
 mod secrets;
 pub mod send;

@@ -17,6 +17,7 @@ mod history;
 mod menu;
 mod open_tabs;
 mod panics;
+mod postman;
 mod problems;
 mod requests;
 mod sends;
@@ -84,6 +85,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             history::clear_history,
             curl::read_curl,
             curl::copy_as_curl,
+            postman::choose_postman_files,
+            postman::read_postman,
+            postman::import_postman,
+            postman::forget_postman,
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,
@@ -136,6 +141,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(sends::Sends::default())
         .manage(requests::Requests::default())
+        .manage(postman::ReadImport::default())
         .manage(folders::Reviews::default())
         .manage(history::Histories::default())
         .manage(open_tabs::Keeping::default())

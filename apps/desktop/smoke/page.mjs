@@ -168,11 +168,11 @@ export class Page {
     return field;
   }
 
-  /** The same for a field of the window. */
+  /** The same for a field of the window. With no text it is left empty: WebDriver refuses to type nothing. */
   async replaceIn(selector, text) {
     const field = await this.mark(selector, `document.querySelector(${js(selector)})`);
     await this.empty(field);
-    await this.driver.typeInto(field, text);
+    if (text !== "") await this.driver.typeInto(field, text);
   }
 
   async empty(selector) {

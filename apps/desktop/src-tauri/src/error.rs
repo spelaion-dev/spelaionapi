@@ -9,6 +9,7 @@ use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
 use crate::folders::FolderProblemItem;
 use crate::history::HistoryProblemItem;
+use crate::postman::NotPostmanItem;
 use crate::problems::{FileProblemItem, SettingProblemItem};
 use crate::requests::SaveProblemItem;
 use crate::sends::DraftProblemItem;
@@ -100,6 +101,15 @@ pub enum CommandError {
     /// What was pasted is no cURL command that a request can be made of.
     #[error("it is no cURL command: {problem:?}")]
     NotCurl { problem: NotCurlItem },
+    /// A file is not one of Postman's that can be read. Nothing was written.
+    #[error("{file}: {problem:?}")]
+    NotPostman {
+        file: String,
+        problem: NotPostmanItem,
+    },
+    /// What the page showed is no longer here: another was read, or it was written.
+    #[error("nothing was read to be imported")]
+    NothingRead,
     /// The send has no whole answer: it has not ended, it failed, or it was let go.
     #[error("there is no answer")]
     NoAnswer,

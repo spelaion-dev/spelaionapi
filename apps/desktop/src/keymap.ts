@@ -12,6 +12,7 @@ export type CommandId =
   | "save_response"
   | "paste_curl"
   | "copy_as_curl"
+  | "import_postman"
   | "choose_environment"
   | "new_environment"
   | "edit_environment"
@@ -52,6 +53,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "save_response", keys: "" },
   { id: "paste_curl", keys: "" },
   { id: "copy_as_curl", keys: "" },
+  { id: "import_postman", keys: "" },
   { id: "choose_environment", keys: "Ctrl+E" },
   { id: "new_environment", keys: "" },
   { id: "edit_environment", keys: "" },
@@ -233,6 +235,7 @@ export function needsTab(id: CommandId): boolean {
       return true;
     case "new_request":
     case "paste_curl":
+    case "import_postman":
     case "open_folder":
     case "review_folder":
     case "stop_trusting":

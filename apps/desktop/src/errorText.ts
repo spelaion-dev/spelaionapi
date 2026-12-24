@@ -11,6 +11,7 @@ import type {
   HistoryProblemItem,
   NotFormattedItem,
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
+  NotPostmanItem,
   NotShownItem,
   RequestProblemItem,
   SaveProblemItem_Serialize as SaveProblemItem,
@@ -239,7 +240,7 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
   }
 }
 
-function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
+export function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
   switch (reason.kind) {
     case "couldNotRead":
       return t("problems.couldNotRead", { detail: reason.detail });
@@ -282,6 +283,23 @@ function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
 export function fileProblemText(t: Say, problem: FileProblemItem): string {
   const place = [problem.file, problem.line, problem.line === null ? null : problem.column].filter((part) => part !== null).join(":");
   return t("problems.at", { place, reason: reasonText(t, problem.reason) });
+}
+
+/** Why a file is not one of Postman's that can be read. */
+function notPostmanText(t: Say, problem: NotPostmanItem): string {
+  switch (problem.kind) {
+    case "notJson":
+    case "unreadable":
+      return t(`postman.not.${problem.kind}`, { detail: problem.detail });
+    case "neither":
+    case "oldFormat":
+    case "tooLarge":
+      return t(`postman.not.${problem.kind}`);
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
 }
 
 /** Which file of a body is not sent, and why. */
@@ -572,6 +590,10 @@ export function errorText(t: Say, error: CommandError): string {
       return historyProblemText(t, error.problem);
     case "notCurl":
       return t(`curl.not.${error.problem}`);
+    case "notPostman":
+      return t("postman.not.at", { file: error.file, reason: notPostmanText(t, error.problem) });
+    case "nothingRead":
+      return t("postman.not.gone");
     case "noAnswer":
       return t("errors.noAnswer");
     case "notSearched":

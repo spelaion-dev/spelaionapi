@@ -16,6 +16,7 @@ export function RequestsPanel({
   actions,
   onView,
   onNew,
+  onImport,
   onHide,
 }: {
   /** `null` until it is read. */
@@ -26,6 +27,7 @@ export function RequestsPanel({
   actions: TreeActions;
   onView: (change: (now: TreeView) => TreeView) => void;
   onNew: () => void;
+  onImport: () => void;
   onHide: () => void;
 }) {
   const { t } = useTranslation("shell");
@@ -62,8 +64,9 @@ export function RequestsPanel({
 
   const menuItems = (row: Row | null): readonly MenuItem[] => {
     const collection: MenuItem = { id: "newCollection", label: t("palette.commands.new_collection"), onSelect: () => actions.newFolder(null) };
+    const postman: MenuItem = { id: "importPostman", label: t("palette.commands.import_postman"), onSelect: onImport };
     const openFolder: MenuItem = { id: "openFolder", label: t("palette.commands.open_folder"), onSelect: actions.openFolder };
-    if (row === null) return [collection, openFolder];
+    if (row === null) return [collection, postman, openFolder];
     const { kind, id, problem } = row.node;
     if (row.node.kind === "folder" && row.node.team !== null) {
       const away = problem !== null;
