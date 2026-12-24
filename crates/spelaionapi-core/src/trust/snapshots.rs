@@ -12,6 +12,7 @@ use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spelaion_files::is_hidden_char;
 use spelaion_files::known_hosts::known_hosts_entries;
+use spelaion_files::reference::shown_reference;
 use spelaion_files::trust::{Snapshot, SnapshotStyle, changes, snapshot_of};
 use toml::{Table, Value};
 
@@ -180,7 +181,7 @@ fn told(table: Table, own: &str, place: &str, whose: For) -> Table {
         let place = format!("{place}\n{key}");
         let value = match value {
             // Where a secret is, and not the secret.
-            Value::Table(table) if own == "variables" => Value::Table(table),
+            Value::Table(table) if own == "variables" => Value::Table(only_where(table)),
             value => {
                 let kind = if names_values {
                     Kind::Any
@@ -190,8 +191,8 @@ fn told(table: Table, own: &str, place: &str, whose: For) -> Table {
                 told_value(value, &key, named, &place, (kind, whose))
             }
         };
-        // A table with only a `secret` is where one is, and `snapshot_of` hides any other text
-        // there: here it can be the name that somebody gave to a variable.
+        // A table with only a `secret` is where one is, and any other text there is hidden: here
+        // it can be the name that somebody gave to a variable.
         let name = if names_values && key == "secret" {
             quoted(&key)
         } else {
@@ -199,7 +200,18 @@ fn told(table: Table, own: &str, place: &str, whose: For) -> Table {
         };
         now.insert(name, value);
     }
-    now
+    only_where(now)
+}
+
+/// `table`, which says no secret where it has to say where one is. `snapshot_of` looks only at the
+/// ones that are called `password`, and here a variable or a token has one too.
+fn only_where(mut table: Table) -> Table {
+    if table.len() == 1
+        && let Some(Value::String(text)) = table.get_mut("secret")
+    {
+        *text = shown_reference(text).to_owned();
+    }
+    table
 }
 
 fn told_value(
@@ -436,4 +448,31 @@ fn said_by(snapshot: Option<&Snapshot>) -> BTreeMap<&str, Said> {
         };
     }
     said
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// `snapshot_of` hides it only in what is called `password`.
+    #[test]
+    fn what_is_not_where_a_secret_is_is_hidden_whatever_has_it() {
+        for text in [
+            "variables = { db = { secret = \"@\" } }",
+            "auth = { token = { secret = \"@\" } }",
+            "tls = { key_password = { secret = \"@\" } }",
+            "hops = [{ password = { secret = \"@\" } }]",
+        ] {
+            for whose in [For::Keeping, For::Reading] {
+                let with = |secret: &str| {
+                    let says: Table = toml::from_str(&text.replace('@', secret)).unwrap();
+                    snapshot(&says, &[], "x", whose).unwrap()
+                };
+                let hidden = with("hunter2");
+                assert!(!format!("{hidden:?}").contains("hunter2"), "{hidden:?}");
+                // And where one is, is seen.
+                assert!(format!("{:?}", with("env:DB")).contains("env:DB"));
+            }
+        }
+    }
 }

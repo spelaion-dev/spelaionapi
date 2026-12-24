@@ -1918,11 +1918,15 @@ export type TunnelProblemItem = TunnelProblemItem_Serialize | TunnelProblemItem_
 
 /**  Why the network profile of an environment is not gone through. */
 export type TunnelProblemItem_Deserialize = { kind: "notThere" } | { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "link"; file: string } | { kind: "ssm" } | { kind: "kubernetes" } | 
+/**  A program that has to run before it opens, and that is not run. */
+{ kind: "before"; program: string } | 
 /**  A team's file, in this field. */
 { kind: "runsAProgram"; field: string } | { kind: "missing"; field: string; missing: string[] } | { kind: "empty"; field: string } | { kind: "notWhole"; field: string } | { kind: "reference"; field: string; problem: ReferenceProblemItem } | { kind: "secret"; field: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string };
 
 /**  Why the network profile of an environment is not gone through. */
 export type TunnelProblemItem_Serialize = { kind: "notThere" } | { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "link"; file: string } | { kind: "ssm" } | { kind: "kubernetes" } | 
+/**  A program that has to run before it opens, and that is not run. */
+{ kind: "before"; program: string } | 
 /**  A team's file, in this field. */
 { kind: "runsAProgram"; field: string } | { kind: "missing"; field: string; missing: string[] } | { kind: "empty"; field: string } | { kind: "notWhole"; field: string } | { kind: "reference"; field: string; problem: ReferenceProblemItem } | { kind: "secret"; field: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string };
 

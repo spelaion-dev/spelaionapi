@@ -575,7 +575,7 @@ impl Interaction for Person {
             return;
         };
         self.parts
-            .with_keychain(move |keychain| keychain::forget(keychain, &entry, None).ok())
+            .with_keychain(move |keychain| keychain::forget(keychain, &entry, &[]).ok())
             .await;
     }
 

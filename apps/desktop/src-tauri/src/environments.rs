@@ -648,6 +648,10 @@ pub enum TunnelProblemItem {
     },
     Ssm,
     Kubernetes,
+    /// A program that has to run before it opens, and that is not run.
+    Before {
+        program: String,
+    },
     /// A team's file, in this field.
     RunsAProgram {
         field: String,
@@ -687,6 +691,7 @@ impl From<TunnelProblem> for TunnelProblemItem {
             },
             TunnelProblem::Ssm => Self::Ssm,
             TunnelProblem::Kubernetes => Self::Kubernetes,
+            TunnelProblem::Before { program } => Self::Before { program },
             TunnelProblem::RunsAProgram { field } => Self::RunsAProgram { field },
             TunnelProblem::Missing { field, missing } => Self::Missing { field, missing },
             TunnelProblem::Empty { field } => Self::Empty { field },

@@ -968,6 +968,7 @@
     "notThere": "no hay ninguno con ese nombre",
     "ssm": "pasa por AWS SSM, que esta aplicación no habla",
     "kubernetes": "pasa por Kubernetes, que esta aplicación no habla",
+    "before": "el programa «{{program}}» tiene que ejecutarse antes de abrirlo ([before]), y esta aplicación aún no lo ejecuta",
     "doesNotLoad": "no carga: {{detail}}",
     "link": "{{file}} es un enlace, y lo que hay ahí puede estar fuera de la carpeta del equipo",
     "runsAProgram": "«{{field}}» elige un programa que ejecutar, y un archivo de un equipo no puede",
