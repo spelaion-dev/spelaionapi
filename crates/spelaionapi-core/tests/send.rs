@@ -296,6 +296,7 @@ async fn states_only_move_forward_and_say_the_part() {
         names.push(match &state {
             SendState::Preparing => "preparing",
             SendState::Connecting { phase } => match phase {
+                ConnectPhase::Route => "route",
                 ConnectPhase::Dns => "dns",
                 ConnectPhase::Tcp => "tcp",
                 ConnectPhase::Tls => "tls",

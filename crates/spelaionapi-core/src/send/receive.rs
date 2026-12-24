@@ -200,7 +200,7 @@ pub(super) async fn receive(
     tokio::task::spawn_blocking(move || store(pieces, &codings, reply));
     let mut received = 0;
     loop {
-        let piece = Deadline::hold(whole, next(&mut incoming))
+        let piece = Deadline::hold(whole, lifecycle, next(&mut incoming))
             .await
             .map_err(|passed| passed.error(Phase::Download))?;
         match piece {
@@ -208,7 +208,7 @@ pub(super) async fn receive(
             Some(Ok(piece)) => {
                 received += piece.len() as u64;
                 lifecycle.received(head, received);
-                let taken = Deadline::hold(whole, send.send(piece))
+                let taken = Deadline::hold(whole, lifecycle, send.send(piece))
                     .await
                     .map_err(|passed| passed.error(Phase::Download))?;
                 // Whoever keeps it gave up, and says why below.
@@ -223,7 +223,7 @@ pub(super) async fn receive(
         }
     }
     drop(send);
-    match Deadline::hold(whole, kept).await {
+    match Deadline::hold(whole, lifecycle, kept).await {
         Ok(Ok(Ok(body))) => Ok((body, received)),
         Ok(Ok(Err(StoreError::NotDecoded(error)))) => Err(failed(SendProblem::NotDecoded {
             encoding,

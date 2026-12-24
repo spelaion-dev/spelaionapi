@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+async-trait = { workspace = true }
 base64 = { workspace = true }
 brotli-decompressor = { workspace = true }
 bytes = { workspace = true }
@@ -39,6 +40,8 @@ url = { workspace = true }
 [dev-dependencies]
 # The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.
 h2 = "0.4"
+# An SSH server for the network profiles, with the features that spelaion-transport gives it.
+russh = { version = "0.66", default-features = false, features = ["ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 time = "0.3"
 tokio = { workspace = true, features = ["io-util"] }

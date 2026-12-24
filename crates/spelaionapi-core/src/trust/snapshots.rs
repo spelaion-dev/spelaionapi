@@ -7,6 +7,8 @@ use std::io::{self, Read, Seek, Write};
 
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
+use spelaion_files::is_hidden_char;
+use spelaion_files::known_hosts::known_hosts_entries;
 use spelaion_files::trust::{Snapshot, SnapshotStyle, changes, snapshot_of};
 use toml::{Table, Value};
 
@@ -81,6 +83,32 @@ pub(super) fn snapshot(says: &impl Serialize, skip: &[&str], place: &str) -> Opt
         table.remove(*name);
     }
     snapshot_of(&told(table, "", place), &[], SnapshotStyle::Toml).ok()
+}
+
+/// The entries of a `known_hosts`, each by its servers and the kind of its key: another key for
+/// the same ones reads as a change. A key there is public, and is shown whole.
+pub(super) fn known_hosts(text: &str) -> Snapshot {
+    let mut entries = Snapshot::new();
+    for entry in known_hosts_entries(text) {
+        let mut words: Vec<&str> = entry.split_whitespace().collect();
+        // A marker, the servers and the kind; or the last two.
+        let named = if entry.starts_with('@') { 3 } else { 2 };
+        let says = words.split_off(named.min(words.len())).join(" ");
+        let name = words.join(" ");
+        let name = if name.chars().any(is_hidden_char) {
+            quoted(&name)
+        } else {
+            name
+        };
+        let mut field = name.clone();
+        let mut n = 1;
+        while entries.contains_key(&field) {
+            n += 1;
+            field = format!("{name} ({n})");
+        }
+        entries.insert(field, Value::String(says).to_string());
+    }
+    entries
 }
 
 /// `table`, which is called `own`, with each name written so that two never read the same, and

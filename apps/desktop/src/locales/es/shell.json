@@ -255,6 +255,7 @@
     "label": "Respuesta",
     "preparing": "Preparando",
     "phases": {
+      "route": "Pasando por el perfil de red",
       "dns": "Buscando el servidor",
       "tcp": "Conectando",
       "tls": "Asegurando la conexión",
@@ -263,6 +264,7 @@
       "download": "Descargando la respuesta"
     },
     "failedIn": {
+      "route": "Ha fallado al pasar por el perfil de red",
       "dns": "Ha fallado al buscar el servidor",
       "tcp": "Ha fallado al conectar",
       "tls": "Ha fallado al asegurar la conexión",
@@ -326,7 +328,8 @@
       "bodyUnfinished": "Esta redirección no se ha seguido: llegó antes de enviar todo el cuerpo.",
       "secretElsewhere": "Esta redirección no se ha seguido: su dirección llevaría un secreto a otro servidor.",
       "asks": "Esta redirección no se ha seguido: el entorno pregunta antes de esa petición. Envíala tú si quieres."
-    }
+    },
+    "asking": "Esperándote"
   },
   "send": {
     "arrival": {
@@ -365,7 +368,19 @@
     },
     "internal": "Error interno al enviar.",
     "fileCut": "El fichero {{file}} se ha acortado mientras se enviaba.",
-    "fileUnread": "El resto del fichero {{file}} no se ha podido leer."
+    "fileUnread": "El resto del fichero {{file}} no se ha podido leer.",
+    "notReachedFromRoute": "El perfil de red se ha abierto, pero desde su último paso no se llega a «{{host}}», puerto {{port}}.",
+    "route": {
+      "proxy": "El proxy «{{host}}»",
+      "hop": "El salto {{hop}} («{{host}}»)",
+      "keyChanged": "{{step}} muestra otra clave que la que tenía: alguien puede estar en su lugar. Si quien lo administra dice que ha cambiado, quita la antigua de {{place}}.",
+      "keyRevoked": "{{step}} muestra una clave que {{place}} dice que está revocada.",
+      "hybridKeyMissing": "{{step}} no muestra la clave poscuántica que tenía: alguien puede estar en su lugar. Está en {{place}}.",
+      "notConfirmed": "{{step}} no es un servidor que conozcas.",
+      "notLetIn": "{{step}} no ha dejado entrar a «{{user}}». Se ha probado: {{tried}}.",
+      "noAnswer": "{{step}} no ha respondido en {{seconds}} s.",
+      "other": "{{step}} ha fallado."
+    }
   },
   "discard": {
     "title": "¿Cerrar sin guardar?",
@@ -703,7 +718,10 @@
     "chooseClientCertificate": "Elegir el archivo del certificado de cliente",
     "chooseClientKey": "Elegir el archivo de la clave privada",
     "clientHelp": "Archivos PEM, para un servidor que pregunta quién eres. Aquí solo se guardan sus rutas, y todavía no se puede usar una clave con contraseña.",
-    "doNotVerify": "No verificar sus servidores"
+    "doNotVerify": "No verificar sus servidores",
+    "tunnel": "Perfil de red",
+    "directly": "Ninguno: directamente",
+    "tunnelHelp": "El proxy y los servidores SSH por los que pasan sus peticiones. Cada uno es un archivo de la carpeta «tunnels» de tu carpeta personal, compartido con SpelaionSSH y SpelaionDB."
   },
   "variables": {
     "caption": "Variables de la petición",
@@ -725,7 +743,23 @@
       "everySend": "Este entorno pregunta antes de cada petición. Esta es {{method}}, a {{to}}.",
       "changes": "{{method}} a {{to}} puede cambiar lo que hay allí.",
       "anotherMethod": "Va a {{to}} como {{method}}, pero le dice al servidor que la tome como otro método: puede cambiar lo que hay allí."
-    }
+    },
+    "goOn": "Continuar",
+    "again": "Esa no era la frase de contraseña.",
+    "hostTitle": "¿Es «{{host}}» el servidor que quieres?",
+    "hostText": "Es el salto {{hop}} del perfil de red, en el puerto {{port}}, y es la primera vez que se ve. Compara su clave con la que diga quien lo administra. Si es correcta, se guarda en tu «known_hosts».",
+    "hostConfirm": "Es correcta",
+    "passphraseTitle": "La clave necesita su frase de contraseña",
+    "passphraseText": "El salto {{hop}} del perfil de red usa {{file}}. Todavía no se ha enviado nada.",
+    "passphrase": "Frase de contraseña",
+    "passwordTitle": "Hace falta una contraseña",
+    "passwordText": "«{{host}}», el salto {{hop}} del perfil de red, pide la contraseña de «{{user}}». Todavía no se ha enviado nada.",
+    "password": "Contraseña",
+    "proxyText": "El proxy «{{host}}» pide la contraseña de «{{user}}». Todavía no se ha enviado nada.",
+    "challengeTitle": "El servidor pide algo más",
+    "challengeText": "Es «{{host}}», el salto {{hop}} del perfil de red. Todavía no se ha enviado nada.",
+    "itSays": "Dice: «{{said}}»",
+    "answer": "Respuesta"
   },
   "inEnvironment": {
     "missing": "La variable «{{name}}» necesita {{missing}}, que no tiene valor. No se ha enviado nada.",
@@ -737,7 +771,6 @@
     "anotherTeams": "El entorno es de otro equipo, y esta petición no puede usarlo. No se ha enviado nada.",
     "notTrusted": "Algo de la carpeta del equipo {{folder}} es nuevo o ha cambiado desde que confiaste en ella, y hay que revisarlo antes. No se ha enviado nada.",
     "trust": "No se ha podido leer en qué confías: {{detail}}. No se ha enviado nada.",
-    "tunnelNotYet": "El entorno va por un túnel, y esta versión todavía no puede usarlos. No se ha enviado nada.",
     "secretInFileName": "«{{name}}» es un secreto, y no puede ir en el nombre de un fichero. No se ha enviado nada.",
     "secretInHost": "«{{name}}» es un secreto, y no puede ir en el nombre del servidor. No se ha enviado nada.",
     "secretElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y la petición lleva: {{names}}. No se ha enviado nada.",
@@ -746,7 +779,8 @@
     "gone": "El entorno «{{name}}» ya no está: elige otro. No se ha enviado nada.",
     "doesNotLoad": "El entorno no carga, así que no se ha enviado nada. {{detail}}",
     "certificateElsewhere": "{{to}} no es uno de los servidores a los que puede ir el certificado de cliente de este entorno. No se ha enviado nada.",
-    "tlsFile": "{{file}}: {{problem}}. No se ha enviado nada."
+    "tlsFile": "{{file}}: {{problem}}. No se ha enviado nada.",
+    "tunnel": "El perfil de red «{{name}}»: {{problem}}. No se ha enviado nada."
   },
   "secret": {
     "noKeychain": "este sistema no tiene ningún llavero en marcha.",
@@ -864,5 +898,19 @@
     "delete": "Eliminar",
     "deleteOf": "Eliminar {{name}}",
     "deleteAll": "Eliminar todas"
+  },
+  "tunnel": {
+    "notThere": "no hay ninguno con ese nombre",
+    "ssm": "pasa por AWS SSM, que esta aplicación no habla",
+    "kubernetes": "pasa por Kubernetes, que esta aplicación no habla",
+    "doesNotLoad": "no carga: {{detail}}",
+    "link": "{{file}} es un enlace, y lo que hay ahí puede estar fuera de la carpeta del equipo",
+    "runsAProgram": "«{{field}}» elige un programa que ejecutar, y un archivo de un equipo no puede",
+    "empty": "«{{field}}» está vacío",
+    "notWhole": "«{{field}}» tiene que ser una ruta completa, o empezar por «~/»",
+    "missing": "«{{field}}» necesita {{missing}}, que no tiene valor",
+    "reference": "«{{field}}»: {{problem}}",
+    "secret": "«{{field}}» no se ha podido leer: {{problem}}",
+    "folder": "no se ha encontrado su carpeta: {{detail}}"
   }
 }

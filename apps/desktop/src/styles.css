@@ -856,6 +856,12 @@ button {
   margin: 0;
   line-height: var(--leading-prose);
 }
+.dialog-exact {
+  margin: var(--space-md) 0 0;
+  font-family: var(--font-code);
+  line-height: var(--leading-prose);
+  overflow-wrap: anywhere;
+}
 .dialog-actions {
   display: flex;
   justify-content: flex-end;

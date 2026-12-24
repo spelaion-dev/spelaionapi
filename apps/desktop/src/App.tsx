@@ -22,14 +22,14 @@ import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, pasted, restored, unsaved, type Written } from "./drafts";
-import { savedOf, typesOf } from "./environments";
+import { savedOf, tunnelsOf, typesOf } from "./environments";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TeamCommand, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
 import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
-import type { SendAsk } from "./sends";
+import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
 import { folderSelected, isTeam, keyOf, teamOf } from "./tree";
@@ -107,8 +107,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const [historyAsked, setHistoryAsked] = useState(0);
   const [dialog, setDialog] = useState<Open | null>(null);
   /** What the sends of the tabs ask, each after the one before. */
-  const [asks, setAsks] = useState<readonly { readonly tab: number; readonly ask: SendAsk }[]>([]);
-  const onAsk = useCallback((tab: number, ask: SendAsk | null) => {
+  const [asks, setAsks] = useState<readonly { readonly tab: number; readonly ask: Ask }[]>([]);
+  const onAsk = useCallback((tab: number, ask: Ask | null) => {
     setAsks((now) => [...now.filter((one) => one.tab !== tab), ...(ask === null ? [] : [{ tab, ask }])]);
   }, []);
   const blocked = dialog !== null || asks.length > 0;
@@ -517,7 +517,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const front = () => {
     if (dialog === null) {
       const [first] = asks;
-      return first === undefined ? null : <SendAskDialog key={`${first.tab}-${first.ask.kind}`} ask={first.ask} onAnswer={(answer) => handles.current.get(first.tab)?.answer(answer)} />;
+      return first === undefined ? null : <SendAskDialog key={`${first.tab}-${first.ask.kind === "asking" ? first.ask.number : first.ask.kind}`} ask={first.ask} onAnswer={(answer) => handles.current.get(first.tab)?.answer(answer)} />;
     }
     switch (dialog.kind) {
       case "palette":
@@ -746,6 +746,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             id={id}
             says={says}
             types={typesOf(environments?.state ?? null, id)}
+            tunnels={tunnelsOf(environments?.state ?? null, id)}
             onChooseFile={async () => {
               const result = await commands.chooseCertificateFile();
               if (result.status === "ok") return result.data;

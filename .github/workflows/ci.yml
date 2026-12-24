@@ -203,7 +203,7 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' }}
       - name: The tests that send to them
-        run: cargo test --locked -p spelaionapi-core --test send_docker -- --ignored
+        run: cargo test --locked -p spelaionapi-core --test send_docker --test route -- --ignored
       - name: The servers' state and logs
         if: failure()
         run: |

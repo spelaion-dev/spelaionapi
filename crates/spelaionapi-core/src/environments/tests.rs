@@ -572,7 +572,11 @@ fn an_inherited_secret_stays_with_its_folder_through_variables() {
 #[test]
 fn a_tunnel_is_never_left_out() {
     let person = Person::with("tunnel = \"bastion\"");
-    assert_eq!(person.refused(get("https://a.test")), NotSent::TunnelNotYet);
+    let refused = person.refused(get("https://a.test"));
+    let NotSent::Tunnel { name, problem } = refused else {
+        panic!("{refused:?}");
+    };
+    assert_eq!((&*name, *problem), ("bastion", TunnelProblem::NotThere));
 }
 
 const GUARDED: &str = "env = \"prod\"\n[variables]\nd = \"DELETE\"\ng = \"GET\"";

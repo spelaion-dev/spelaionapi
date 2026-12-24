@@ -6,6 +6,7 @@
 //! - `reading`: a file's text, checked, with the line of what is wrong.
 //! - `folder`: the environments of a folder, read and saved.
 //! - `tls_files`: the certificates that it names.
+//! - `tunnel`: the network profile that it names.
 //! - `types`: the types that say how each looks and what it asks.
 //! - `secret_values`: what the variables are worth, with their secrets.
 //! - `hosts_guard`: where its secrets may go.
@@ -24,6 +25,7 @@ mod send_guard;
 #[cfg(test)]
 mod tests;
 mod tls_files;
+mod tunnel;
 mod types;
 
 use schemars::Schema;
@@ -42,6 +44,8 @@ pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
 pub(crate) use send_guard::covers;
 pub use send_guard::{Question, Why};
 pub use tls_files::TlsFileProblem;
+pub use tunnel::TunnelProblem;
+pub(crate) use tunnel::{KNOWN_HOSTS_FILE, TeamsTunnel, team_known_hosts, team_profiles};
 pub use types::{Asks, EnvironmentType};
 
 /// The JSON Schema of an environment, for editors.

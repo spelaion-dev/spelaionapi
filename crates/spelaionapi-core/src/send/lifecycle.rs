@@ -5,11 +5,12 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use serde::{Deserialize, Serialize};
-use tokio::sync::watch;
+use tokio::sync::{oneshot, watch};
 
 use super::error::{Arrival, SendError, SendProblem};
 use super::receive::{Answer, Head};
 use super::redirects::Hop;
+use super::route_questions::{Asked, RouteAnswer, RouteQuestion, Waiting};
 
 /// How often a download says how much has arrived.
 const PROGRESS: Duration = Duration::from_millis(100);
@@ -23,6 +24,8 @@ pub enum SendState {
     Connecting {
         phase: ConnectPhase,
     },
+    /// Opening the way to the server, which waits for the person: `Sending::answer`.
+    Asking(Arc<Asked>),
     /// The request is going, or gone, and nothing has come back.
     Waiting,
     Downloading {
@@ -48,6 +51,7 @@ pub struct Failure {
 /// A part of opening a connection.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum ConnectPhase {
+    Route,
     Dns,
     Tcp,
     Tls,
@@ -56,6 +60,8 @@ pub enum ConnectPhase {
 /// A part of a send (ADR-003).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
+    /// Going through the proxy and the SSH hops of a network profile.
+    Route,
     /// Looking up the host's addresses.
     Dns,
     Tcp,
@@ -71,6 +77,7 @@ pub enum Phase {
 impl From<ConnectPhase> for Phase {
     fn from(phase: ConnectPhase) -> Self {
         match phase {
+            ConnectPhase::Route => Self::Route,
             ConnectPhase::Dns => Self::Dns,
             ConnectPhase::Tcp => Self::Tcp,
             ConnectPhase::Tls => Self::Tls,
@@ -82,6 +89,9 @@ impl From<ConnectPhase> for Phase {
 /// and a connection already open has only the last three.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Timings {
+    /// Without what the person took to answer.
+    #[serde(default)]
+    pub route: Option<Duration>,
     pub dns: Option<Duration>,
     pub tcp: Option<Duration>,
     pub tls: Option<Duration>,
@@ -93,6 +103,7 @@ pub struct Timings {
 impl Timings {
     fn of(&mut self, phase: Phase) -> &mut Option<Duration> {
         match phase {
+            Phase::Route => &mut self.route,
             Phase::Dns => &mut self.dns,
             Phase::Tcp => &mut self.tcp,
             Phase::Tls => &mut self.tls,
@@ -105,6 +116,7 @@ impl Timings {
     /// The parts that happened, in order.
     pub fn parts(&self) -> Vec<(Phase, Duration)> {
         let Self {
+            route,
             dns,
             tcp,
             tls,
@@ -113,6 +125,7 @@ impl Timings {
             download,
         } = *self;
         [
+            (Phase::Route, route),
             (Phase::Dns, dns),
             (Phase::Tcp, tcp),
             (Phase::Tls, tls),
@@ -141,6 +154,7 @@ impl SendState {
         match self {
             Self::Preparing
             | Self::Connecting { .. }
+            | Self::Asking(_)
             | Self::Waiting
             | Self::Downloading { .. } => false,
             Self::Done(_) | Self::Failed(_) | Self::Cancelled => true,
@@ -154,7 +168,8 @@ impl SendState {
             (_, Self::Failed(_) | Self::Cancelled) => true,
             (Self::Preparing, Self::Connecting { .. } | Self::Waiting) => true,
             (Self::Connecting { phase: from }, Self::Connecting { phase: to }) => from != to,
-            (Self::Connecting { .. }, Self::Waiting) => true,
+            (Self::Connecting { .. }, Self::Waiting | Self::Asking(_)) => true,
+            (Self::Asking(_), Self::Connecting { .. }) => true,
             // A connection already open turned out to be closed, and gave the request back with
             // nothing of it written: another is opened.
             (Self::Waiting, Self::Connecting { .. }) => true,
@@ -165,6 +180,11 @@ impl SendState {
                 Self::Preparing | Self::Connecting { .. },
                 Self::Downloading { .. } | Self::Done(_),
             )
+            | (
+                Self::Asking(_),
+                Self::Asking(_) | Self::Waiting | Self::Downloading { .. } | Self::Done(_),
+            )
+            | (Self::Preparing | Self::Waiting | Self::Downloading { .. }, Self::Asking(_))
             | (Self::Waiting, Self::Done(_))
             | (Self::Downloading { .. }, Self::Connecting { .. }) => false,
         }
@@ -180,6 +200,10 @@ struct Clock {
     told: Option<Instant>,
     /// The requests before this one, each with its own times.
     hops: Vec<Hop>,
+    /// Since when the person is asked something.
+    asked: Option<Instant>,
+    /// How long they took with the ones before.
+    answering: Duration,
 }
 
 impl Clock {
@@ -188,14 +212,27 @@ impl Clock {
         let hops = std::mem::take(&mut self.hops);
         *self = Self {
             hops,
+            answering: self.answering,
             ..Self::default()
         };
     }
 
     /// Ends the part under way at `at`.
     fn stop(&mut self, at: Instant) {
+        self.answered(at);
         if let Some((phase, since)) = self.now.take() {
             *self.timings.of(phase) = Some(at.saturating_duration_since(since));
+        }
+    }
+
+    /// The person was not asked anything any more at `at`: what they took is of no part.
+    fn answered(&mut self, at: Instant) {
+        if let Some(asked) = self.asked.take() {
+            let took = at.saturating_duration_since(asked);
+            self.answering += took;
+            if let Some((_, since)) = &mut self.now {
+                *since += took;
+            }
         }
     }
 
@@ -210,13 +247,76 @@ impl Clock {
 pub(super) struct Lifecycle {
     clock: Mutex<Clock>,
     states: watch::Sender<SendState>,
+    waiting: Arc<Waiting>,
 }
 
 impl Lifecycle {
     pub fn new() -> (Self, watch::Receiver<SendState>) {
         let (states, seen) = watch::channel(SendState::Preparing);
-        let clock = Mutex::default();
-        (Self { clock, states }, seen)
+        let lifecycle = Self {
+            clock: Mutex::default(),
+            states,
+            waiting: Arc::default(),
+        };
+        (lifecycle, seen)
+    }
+
+    /// Where the person's answers come by.
+    pub fn waiting(&self) -> Arc<Waiting> {
+        self.waiting.clone()
+    }
+
+    /// Asks the person, and waits for what they say. With a no the send is over, and with nobody
+    /// to answer it is a no.
+    pub async fn ask(&self, question: RouteQuestion) -> RouteAnswer {
+        let (answer, answered) = oneshot::channel();
+        let asked = self.waiting.ask(question, answer);
+        self.clock().asked = Some(Instant::now());
+        self.go(SendState::Asking(Arc::new(asked)));
+        let answer = answered.await.unwrap_or(RouteAnswer::No);
+        self.clock().answered(Instant::now());
+        match answer {
+            RouteAnswer::No => self.cancelled(),
+            RouteAnswer::Yes | RouteAnswer::Text { .. } => {
+                self.go(SendState::Connecting {
+                    phase: ConnectPhase::Route,
+                });
+            }
+        }
+        answer
+    }
+
+    /// How long the person has taken to answer until now.
+    pub fn answering(&self) -> Duration {
+        self.clock().answering
+    }
+
+    /// Waits until `at`, later by as long as the person takes to answer from when it was set:
+    /// they had taken `before` then.
+    pub async fn passes(&self, at: tokio::time::Instant, before: Duration) {
+        let mut states = self.states.subscribe();
+        loop {
+            let (is_asking, took) = {
+                let clock = self.clock();
+                (clock.asked.is_some(), clock.answering)
+            };
+            if is_asking {
+                // The sender is here: it does not end before this does.
+                let _ = states.changed().await;
+                continue;
+            }
+            // Further than time can be counted: never.
+            let Some(until) = at.checked_add(took.saturating_sub(before)) else {
+                return std::future::pending().await;
+            };
+            if until <= tokio::time::Instant::now() {
+                return;
+            }
+            tokio::select! {
+                () = tokio::time::sleep_until(until) => {}
+                _ = states.changed() => {}
+            }
+        }
     }
 
     fn clock(&self) -> MutexGuard<'_, Clock> {
@@ -305,6 +405,7 @@ impl Lifecycle {
     }
 
     pub fn failed(&self, mut error: SendError) {
+        self.waiting.close();
         let (timings, hops) = self.stopped();
         // The first server had answered, though this one was not reached.
         if !hops.is_empty() && error.arrival == Arrival::No {
@@ -318,6 +419,7 @@ impl Lifecycle {
     }
 
     pub fn cancelled(&self) {
+        self.waiting.close();
         self.go(SendState::Cancelled);
     }
 }

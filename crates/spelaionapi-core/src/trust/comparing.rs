@@ -7,19 +7,23 @@ use std::path::{Path, PathBuf};
 use serde::Serialize;
 use spelaion_files::FileOf;
 use spelaion_files::keychain_names::FolderRoot;
+use spelaion_files::profiles::{ProfileFile, TUNNELS_DIR};
 use spelaion_files::trust::Snapshot;
 use spelaion_files::types::{CONNECTION_TYPES_FILE, TypeConfig};
 
 use super::kept::{KeptFolder, TrustError, TrustedFolders, root_of};
 use super::snapshots::{
-    Contents, FOR_PEOPLE, differences, said_of_server, snapshot, variable_field,
+    Contents, FOR_PEOPLE, differences, known_hosts, said_of_server, snapshot, variable_field,
 };
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
     Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, FolderDefaults, Inherited,
     Request, open_body_file, split_address, variable_names,
 };
-use crate::environments::{Environment, EnvironmentsFolder, OpenEnvironment, Value};
+use crate::environments::{
+    Environment, EnvironmentsFolder, KNOWN_HOSTS_FILE, OpenEnvironment, TeamsTunnel, Value,
+    team_known_hosts, team_profiles,
+};
 
 /// A file of a team that is not as it was trusted, with what it has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -102,6 +106,10 @@ pub(super) fn environment_item(id: &str) -> String {
 
 fn type_item(id: &str) -> String {
     format!("{CONNECTION_TYPES_FILE}: {id}")
+}
+
+fn tunnel_item(name: &str) -> String {
+    format!("{TUNNELS_DIR}/{name}.toml")
 }
 
 fn changed_file(item: String, before: Option<&Contents>, now: Contents) -> Option<Reviewed> {
@@ -322,6 +330,16 @@ impl Comparing {
         self.says_all_but(&[], type_item(id), says)
     }
 
+    fn profile(&mut self, name: &str, says: Option<&ProfileFile>) -> Result<(), TrustError> {
+        self.says_all_but(&[], tunnel_item(name), says)
+    }
+
+    /// The keys of the team's SSH servers. One line that is not there any more counts as much as
+    /// a new one: it may have said that a key is revoked.
+    fn known_hosts(&mut self, text: Option<&str>) {
+        self.says_now(KNOWN_HOSTS_FILE.to_owned(), text.map(known_hosts));
+    }
+
     fn review(mut self) -> Review {
         self.show_servers();
         Review {
@@ -350,6 +368,8 @@ pub(crate) struct Used<'a> {
     pub body: Option<&'a Body>,
     /// When it is the team's.
     pub environment: Option<&'a OpenEnvironment>,
+    /// The network profile that a team's environment names, whoever's it is.
+    pub tunnel: Option<TeamsTunnel<'a>>,
 }
 
 impl TrustedFolders {
@@ -366,6 +386,14 @@ impl TrustedFolders {
         for (id, says) in types.iter().flatten() {
             comparing.kind(id, Some(says))?;
         }
+        let profiles = team_profiles(folder);
+        for (name, says) in &profiles {
+            comparing.profile(name, Some(says))?;
+        }
+        // One that cannot be read stops every send that would use it.
+        if let Ok(text) = team_known_hosts(folder) {
+            comparing.known_hosts(text.as_deref());
+        }
         let requests = CollectionsFolder::new(folder, FileOf::Team);
         for collection in &requests.load().collections {
             of_folder(&mut comparing, &requests, collection)?;
@@ -375,7 +403,8 @@ impl TrustedFolders {
         let is_gone = |item: &&String| match item.strip_prefix(&type_item("")) {
             Some(id) => types.as_ref().is_some_and(|types| !types.contains_key(id)),
             None => {
-                item.ends_with(&format!("/{DEFAULTS_FILE}"))
+                (item.ends_with(&format!("/{DEFAULTS_FILE}"))
+                    || item.starts_with(&format!("{TUNNELS_DIR}/")))
                     && !comparing.root.as_path().join(item).exists()
             }
         };
@@ -402,6 +431,11 @@ impl TrustedFolders {
             if let Some((id, says)) = environment.teams_type() {
                 comparing.kind(&id, says)?;
             }
+        }
+        if let Some(tunnel) = &used.tunnel {
+            // It may have been the team's: then the way is another.
+            comparing.profile(tunnel.name, tunnel.says)?;
+            comparing.known_hosts(tunnel.known_hosts);
         }
         if let Some(given) = used.given {
             for (id, says) in given.levels() {

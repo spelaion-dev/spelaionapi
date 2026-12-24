@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { LINES, NEEDLE, PICTURE, serve } from "./server.mjs";
+import { LINES, NEEDLE, PICTURE, serve, proxyTo } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -676,6 +676,74 @@ const steps = [
       await page.clickButton(tree.delete);
       await picker(environment.none);
       expect(!existsSync(file), "the environment is still there");
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
+    "a request goes through a network profile, which asks for its password, and an error says which step failed",
+    async () => {
+      const { ask, environment, answer, send } = texts.en;
+      const file = join(personal, "environments/inner.toml");
+      const profile = join(personal, "tunnels/office.toml");
+      const picker = (name) => page.waitFor(`the environment ${name}`, `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === ${JSON.stringify(name)}`);
+      const proxy = await proxyTo(server.address, "hunter4");
+      mkdirSync(join(personal, "tunnels"), { recursive: true });
+      mkdirSync(join(personal, "environments"), { recursive: true });
+      // Never the keychain: this machine's is the person's.
+      writeFileSync(profile, `schema_version = 1\n[proxy]\ntype = "socks5"\nhost = "127.0.0.1"\nport = ${proxy.port}\nuser = "me"\npassword = { secret = "prompt" }\n`);
+      writeFileSync(file, `schema_version = 1\nname = "Inner"\n`);
+      await driver.evaluate("window.dispatchEvent(new Event('focus'))");
+      await page.press("T", { ctrl: true });
+      await page.replace(".request-address", "http://inside.test/inner");
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the environment in the menu", `[...document.querySelectorAll('[role=menuitemradio]')].some((one) => one.textContent.includes('Inner'))`);
+      await driver.evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].find((one) => one.textContent.includes('Inner')).click()`);
+      await picker("Inner");
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.en.palette.commands.edit_environment);
+      await page.press("Enter");
+      await page.waitForDialog(environment.editTitle.replace("{{name}}", "Inner"));
+      await page.select(environment.tunnel, "office");
+      await page.accessible("the network profile of an environment");
+      await page.shot("38-network-profile-light");
+      await page.clickButton(environment.save);
+      await page.waitForNoDialog();
+      expect(readFileSync(file, "utf8").includes('tunnel = "office"'), "the environment does not have its network profile");
+
+      await page.sendByCommand();
+      await page.waitForDialog(ask.passwordTitle);
+      await page.accessible("the question for the password of a proxy");
+      await page.shot("39-route-password-light");
+      expect(server.asked("/inner") === 0, "it was sent before the password was typed");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.waitForAnswer(answer.cancelled);
+      await page.sendByCommand();
+      await page.waitForDialog(ask.passwordTitle);
+      await page.fill(ask.password, "hunter4");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForAnswer("200 OK");
+      expect(server.asked("/inner") === 1 && proxy.names.join() === "inside.test", `the proxy was asked for ${proxy.names.join()}`);
+      await page.sendByCommand();
+      await page.waitFor("the second one", `document.querySelector('.tab-panel:not([hidden]) .answer-bar')?.textContent.includes('200 OK')`);
+      await page.waitForNoDialog();
+      proxy.close();
+
+      // The first step is a port where nobody listens.
+      writeFileSync(profile, `schema_version = 1\n[[hops]]\nhost = "127.0.0.1"\nport = ${proxy.port}\nuser = "me"\n`);
+      await page.sendByCommand();
+      const step = send.route.hop.replace("{{hop}}", "1").replace("{{host}}", "127.0.0.1");
+      await page.waitFor("the step that failed", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes(${JSON.stringify(send.route.other.replace("{{step}}", step))})`);
+      await page.accessible("a network profile that fails");
+      await page.shot("47-route-failed-light");
+      rmSync(file);
+      rmSync(profile);
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
+      await page.clickButton(environment.none);
+      await picker(environment.none);
       await loseTab();
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
     },

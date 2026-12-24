@@ -70,6 +70,8 @@ export function AnswerPanel({
         return going(t("answer.preparing"));
       case "connecting":
         return going(t(`answer.phases.${state.phase}`));
+      case "asking":
+        return going(t("answer.asking"));
       case "waiting":
         return going(t("answer.phases.wait"));
       case "downloading":

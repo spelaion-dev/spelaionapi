@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { setImmediate as settled } from "node:timers/promises";
 import { sizeText, timeText } from "../src/amounts.ts";
 import { PAGE, RowPages } from "../src/rowPages.ts";
-import { TabSends, underWay } from "../src/sends.ts";
+import { askOf, TabSends, underWay } from "../src/sends.ts";
 
 const DRAFT = { method: "GET", address: "http://a", path: {}, headers: [], body: null };
 const DONE = { kind: "done", answer: { status: 200, reason: "OK", length: 0, rows: 0 } };
@@ -25,6 +25,7 @@ function core({ first = 1, isSent = true } = {}) {
     send: (send, draft, told) => new Promise((resolve) => asked.push({ send, draft, told, answer: resolve })),
     answerSecrets: (send, typed) => new Promise((resolve) => asked.push({ send, typed, answer: resolve })),
     confirm: (send) => new Promise((resolve) => asked.push({ send, answer: resolve })),
+    answerRoute: (send, number, answer) => calls.push(`answer ${send} ${number} ${answer.kind}`),
     cancel: async (send) => {
       calls.push(`cancel ${send}`);
       return !isSent;
@@ -48,6 +49,28 @@ test("a tab shows the core's state, even one that came before the send's number"
   asked[0].told(DONE);
   assert.deepEqual(views.at(-1), { kind: "sent", send: 7, state: DONE, unverified: false });
   assert.ok(!underWay(views.at(-1)));
+});
+
+test("a question of the way is answered by its number, and only while it is asked", async () => {
+  const { asked, calls, views, tab } = core();
+  void tab.send(DRAFT);
+  await settled();
+  asked[0].answer(sent(1));
+  await settled();
+  tab.answerRoute(3, { kind: "yes" });
+  assert.deepEqual(calls, []);
+  const asking = { kind: "asking", number: 3, question: { kind: "unknownHost" } };
+  asked[0].told(asking);
+  assert.equal(askOf(views.at(-1)), asking);
+  assert.ok(underWay(views.at(-1)), "nothing else is sent meanwhile");
+  tab.answerRoute(2, { kind: "yes" });
+  assert.deepEqual(calls, [], "it is of the question before");
+  tab.answerRoute(3, { kind: "no" });
+  assert.deepEqual(calls, ["answer 1 3 no"]);
+  asked[0].told({ kind: "cancelled" });
+  assert.equal(askOf(views.at(-1)), null);
+  tab.answerRoute(3, { kind: "yes" });
+  assert.equal(calls.length, 1);
 });
 
 test("one of the history is shown as any other, until something is sent", async () => {

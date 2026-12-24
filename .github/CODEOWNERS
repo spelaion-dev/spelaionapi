@@ -35,6 +35,9 @@
 /crates/**/*tls*            @petilolz @frglez
 /crates/**/idle.rs          @petilolz @frglez
 
+# The way to a server through SSH: whose keys are taken, and where a password goes.
+/crates/**/*route*          @petilolz @frglez
+
 # Agent access, the audit and the MCP server.
 /crates/spelaionapi-mcp/    @petilolz @frglez
 /crates/**/*agent*          @petilolz @frglez

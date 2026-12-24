@@ -3,6 +3,7 @@
 // path was asked.
 import { once } from "node:events";
 import { createServer } from "node:http";
+import { connect, createServer as listen } from "node:net";
 import { pipeline } from "node:stream/promises";
 import { crc32, deflateSync } from "node:zlib";
 
@@ -109,4 +110,55 @@ export async function serve() {
       server.close();
     },
   };
+}
+
+/** A SOCKS5 proxy that lets in who has `password`. Every name is the server of `address`: it says
+ *  which ones it was asked for. */
+export async function proxyTo(address, password) {
+  const names = [];
+  const to = new URL(address);
+  const proxy = listen(async (client) => {
+    client.on("error", () => {});
+    let rest = Buffer.alloc(0);
+    const pieces = client[Symbol.asyncIterator]();
+    const take = async (length) => {
+      while (rest.length < length) {
+        const { value, done } = await pieces.next();
+        if (done) throw new Error("it left");
+        rest = Buffer.concat([rest, value]);
+      }
+      const taken = rest.subarray(0, length);
+      rest = rest.subarray(length);
+      return taken;
+    };
+    const words = async () => (await take((await take(1))[0])).toString();
+    try {
+      await take(1);
+      await words();
+      client.write(Buffer.from([5, 2]));
+      await take(1);
+      await words();
+      const isRight = (await words()) === password;
+      client.write(Buffer.from([1, isRight ? 0 : 1]));
+      if (!isRight) return void client.end();
+      // A name, and never an address: this side did not look it up.
+      const [, , , kind] = await take(4);
+      if (kind !== 3) return void client.end();
+      names.push(await words());
+      await take(2);
+      const server = connect(to.port, to.hostname);
+      server.on("error", () => client.destroy());
+      server.on("data", (piece) => client.write(piece));
+      server.on("close", () => client.end());
+      client.write(Buffer.from([5, 0, 0, 1, 0, 0, 0, 0, 0, 0]));
+      server.write(rest);
+      for (let next = await pieces.next(); !next.done; next = await pieces.next()) server.write(next.value);
+      server.end();
+    } catch {
+      client.destroy();
+    }
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  return { port: proxy.address().port, names, close: () => proxy.close() };
 }

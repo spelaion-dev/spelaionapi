@@ -22,7 +22,7 @@ docker compose run --rm --build check
 The tests that send to them are ignored unless they are asked for, from the repository's folder:
 
 ```sh
-cargo test -p spelaionapi-core --test send_docker -- --ignored
+cargo test -p spelaionapi-core --test send_docker --test route -- --ignored
 ```
 
 To stop them:

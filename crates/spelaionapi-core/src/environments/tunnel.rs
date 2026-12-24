@@ -1,0 +1,458 @@
+//! The network profile that an environment names: `tunnels/<name>.toml` of its team's folder or,
+//! if it has none of that name, of the person's (as in SpelaionSSH). It is gone through whole or
+//! not at all: one with a part that is not spoken here is refused.
+//!
+//! A team's never chooses a program, and is compared with what the person trusted, as the team's
+//! `known_hosts` is: what was read to be compared is what is used.
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::{Path, PathBuf};
+use std::time::Duration;
+
+use spelaion_files::keychain_names::KeychainScope;
+use spelaion_files::known_hosts::{known_hosts_entries, trusted_text};
+use spelaion_files::profiles::{
+    AuthMethod, PasswordRef, ProfileFile, ProfileHop, ProfileProxyKind, TUNNELS_DIR, find_profiles,
+};
+use spelaion_files::reference::{ReferenceProblem, SecretSource, secret_source};
+use spelaion_files::secret_reading::{ReadSecret, SecretError, SecretSources, read_secret};
+use spelaion_files::vars::{self, VariableError};
+use spelaion_files::{FileOf, Secret};
+use spelaion_transport as transport;
+use spelaion_transport::{ConnectOptions, HopSpec, KnownHosts, ProxySpec, RouteSpec, TeamFile};
+
+use super::folder::OpenEnvironment;
+use super::preparing::{NotSent, persons_variables};
+use super::secret_values::references_in;
+use crate::collections::is_link;
+use crate::problem::FileProblem;
+use crate::send::{Route, RouteParts};
+
+/// The file of the keys of SSH servers, in a team's folder and in the person's.
+pub(crate) const KNOWN_HOSTS_FILE: &str = "known_hosts";
+
+const SSH_PORT: u16 = 22;
+
+/// Why a network profile is not gone through. Nothing went out, and nothing here has a secret.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum TunnelProblem {
+    /// Neither beside the environment nor in the person's folder.
+    #[error("there is no such network profile")]
+    NotThere,
+    #[error("{0}")]
+    DoesNotLoad(FileProblem),
+    #[error("{} is a link, and a team's file cannot be one", .0.display())]
+    Link(PathBuf),
+    #[error("it goes through an AWS SSM session, which SpelaionAPI does not speak")]
+    Ssm,
+    #[error("it goes through Kubernetes, which SpelaionAPI does not speak")]
+    Kubernetes,
+    #[error("`{field}` chooses a program to run, and a team's file cannot")]
+    RunsAProgram { field: String },
+    #[error("`{field}` needs {}", missing.join(", "))]
+    Missing { field: String, missing: Vec<String> },
+    #[error("`{field}` is empty")]
+    Empty { field: String },
+    #[error("`{field}` has to be a whole path, or start with `~/`")]
+    NotWhole { field: String },
+    #[error("`{field}`: {problem}")]
+    Reference {
+        field: String,
+        problem: ReferenceProblem,
+    },
+    #[error("`{field}` was not read: {error}")]
+    Secret { field: String, error: SecretError },
+    /// Where it is, which the names of its secrets start with.
+    #[error("its folder could not be found: {detail}")]
+    Folder { detail: String },
+}
+
+/// The profile that an environment names, as its file was read.
+pub(super) struct Named {
+    pub name: String,
+    says: ProfileFile,
+    of: FileOf,
+    /// Where its `tunnels/` is.
+    folder: PathBuf,
+    file: PathBuf,
+    /// What the team's `known_hosts` has, when the environment is a team's.
+    team_hosts: Option<TeamFile>,
+}
+
+/// What a send uses of its team's to go through a profile.
+pub(crate) struct TeamsTunnel<'a> {
+    pub name: &'a str,
+    /// `None`: it is not the team's, or not any more.
+    pub says: Option<&'a ProfileFile>,
+    pub known_hosts: Option<&'a str>,
+}
+
+impl Named {
+    pub fn of_the_team(&self) -> TeamsTunnel<'_> {
+        TeamsTunnel {
+            name: &self.name,
+            says: (self.of == FileOf::Team).then_some(&self.says),
+            known_hosts: self.team_hosts.as_ref().map(|file| file.text.as_str()),
+        }
+    }
+}
+
+fn not_sent(name: &str) -> impl Fn(TunnelProblem) -> NotSent + '_ {
+    |problem| NotSent::Tunnel {
+        name: name.to_owned(),
+        problem: Box::new(problem),
+    }
+}
+
+/// What a team's `known_hosts` has. An error is never as if it had nothing: a key that it says is
+/// revoked would be asked about.
+pub(crate) fn team_known_hosts(folder: &Path) -> Result<Option<String>, TunnelProblem> {
+    let file = folder.join(KNOWN_HOSTS_FILE);
+    if is_link(&file) || is_link(folder) {
+        return Err(TunnelProblem::Link(file));
+    }
+    match std::fs::read_to_string(&file) {
+        // One that says nothing is as none.
+        Ok(text) if known_hosts_entries(&text).is_empty() => Ok(None),
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(TunnelProblem::DoesNotLoad(FileProblem::unreadable(
+            &file, &error,
+        ))),
+    }
+}
+
+/// The profiles of a team that load, by name.
+pub(crate) fn team_profiles(folder: &Path) -> BTreeMap<String, ProfileFile> {
+    let tunnels = folder.join(TUNNELS_DIR);
+    if is_link(folder) || is_link(&tunnels) {
+        return BTreeMap::new();
+    }
+    let (found, _) = find_profiles(&tunnels);
+    let ours = found.into_iter().filter(|one| !is_link(&one.file));
+    ours.filter_map(|one| Some((one.name, one.state.ok()?)))
+        .collect()
+}
+
+/// The names of the profiles that an environment of `folder` can have, the ones that do not load
+/// too: its own and the person's.
+pub(super) fn names(folder: &Path, personal: &Path) -> BTreeSet<String> {
+    let all = [folder, personal].map(|one| find_profiles(&one.join(TUNNELS_DIR)).0);
+    all.into_iter().flatten().map(|one| one.name).collect()
+}
+
+/// The profile that `environment` names, if it names one. Reads no secret.
+pub(super) fn named(
+    environment: &OpenEnvironment,
+    sources: &SecretSources,
+) -> Result<Option<Named>, NotSent> {
+    let Some(written) = &environment.says.tunnel else {
+        return Ok(None);
+    };
+    let user = persons_variables(environment, std::iter::once(written))?;
+    let name = vars::expand(written, &user, sources.environment.as_ref())
+        .map_err(|error| not_sent(written)(missing("tunnel", &error)))?;
+    let name = name.trim().to_owned();
+    find(environment, &name).map(Some).map_err(not_sent(&name))
+}
+
+fn find(environment: &OpenEnvironment, name: &str) -> Result<Named, TunnelProblem> {
+    let team_hosts = match environment.of() {
+        FileOf::Person => None,
+        FileOf::Team => team_known_hosts(environment.folder())?.map(|text| TeamFile {
+            file: environment.folder().join(KNOWN_HOSTS_FILE),
+            // As one that differs is not sent, all of it is what they trusted.
+            text: trusted_text(&text, &known_hosts_entries(&text)),
+        }),
+    };
+    let own = (environment.folder(), environment.of());
+    for (folder, of) in [own, (environment.personal(), FileOf::Person)] {
+        let tunnels = folder.join(TUNNELS_DIR);
+        if of == FileOf::Team
+            && let Some(link) = [folder, &tunnels].into_iter().find(|path| is_link(path))
+        {
+            return Err(TunnelProblem::Link(link.to_path_buf()));
+        }
+        // By their names as they are written, and not as each system tells them apart.
+        let (found, _) = find_profiles(&tunnels);
+        let Some(found) = found.into_iter().find(|one| one.name == name) else {
+            continue;
+        };
+        if of == FileOf::Team && is_link(&found.file) {
+            return Err(TunnelProblem::Link(found.file));
+        }
+        let says = found.state;
+        return Ok(Named {
+            name: found.name,
+            says: says.map_err(|problem| TunnelProblem::DoesNotLoad(problem.into()))?,
+            of,
+            folder: folder.to_path_buf(),
+            file: found.file,
+            team_hosts,
+        });
+    }
+    Err(TunnelProblem::NotThere)
+}
+
+fn missing(field: &str, error: &VariableError) -> TunnelProblem {
+    let missing = match error {
+        VariableError::Missing { variables } => variables.iter().map(ToString::to_string).collect(),
+        VariableError::Unclosed
+        | VariableError::NotAVariable { .. }
+        | VariableError::InvalidName { .. } => vec!["${…}".to_owned()],
+    };
+    TunnelProblem::Missing {
+        field: field.to_owned(),
+        missing,
+    }
+}
+
+/// A profile that can be gone through, with nothing left to replace.
+pub(super) struct Usable {
+    named: Named,
+    identity_files: Vec<Option<PathBuf>>,
+}
+
+/// Whether all of it can be done, before any secret is read for it.
+pub(super) fn usable(
+    mut named: Named,
+    environment: &OpenEnvironment,
+    sources: &SecretSources,
+) -> Result<Usable, NotSent> {
+    let name = named.name.clone();
+    let refused = not_sent(&name);
+    if named.says.ssm.is_some() {
+        return Err(refused(TunnelProblem::Ssm));
+    }
+    if named.says.kubernetes.is_some() {
+        return Err(refused(TunnelProblem::Kubernetes));
+    }
+    if named.of == FileOf::Team
+        && let Some(field) = named.says.programs().into_iter().next()
+    {
+        return Err(refused(TunnelProblem::RunsAProgram { field }));
+    }
+    let mut texts = texts_mut(&mut named.says);
+    let user = persons_variables(environment, texts.iter().map(|(_, text)| &**text))?;
+    for (field, text) in &mut texts {
+        let worth = vars::expand(text, &user, sources.environment.as_ref())
+            .map_err(|error| refused(missing(field, &error)))?;
+        **text = worth.trim().to_owned();
+        if text.is_empty() {
+            let field = field.clone();
+            return Err(refused(TunnelProblem::Empty { field }));
+        }
+    }
+    let files = named.says.hops.iter().enumerate().map(|(n, hop)| {
+        let file = hop.identity_file.as_deref()?;
+        let field = || format!("hops.{}.identity_file", n + 1);
+        Some(whole(file).ok_or_else(|| TunnelProblem::NotWhole { field: field() }))
+    });
+    let identity_files = files
+        .map(Option::transpose)
+        .collect::<Result<_, _>>()
+        .map_err(refused)?;
+    Ok(Usable {
+        named,
+        identity_files,
+    })
+}
+
+/// The texts that can have variables: not a password, which says where one is, nor a program.
+fn texts_mut(says: &mut ProfileFile) -> Vec<(String, &mut String)> {
+    let mut texts = Vec::new();
+    if let Some(proxy) = &mut says.proxy {
+        texts.push(("proxy.host".to_owned(), &mut proxy.host));
+        let user = proxy.user.as_mut();
+        texts.extend(user.map(|user| ("proxy.user".to_owned(), user)));
+    }
+    for (n, hop) in says.hops.iter_mut().enumerate() {
+        let field = |own: &str| format!("hops.{}.{own}", n + 1);
+        texts.push((field("host"), &mut hop.host));
+        texts.push((field("user"), &mut hop.user));
+        let file = hop.identity_file.as_mut();
+        texts.extend(file.map(|file| (field("identity_file"), file)));
+    }
+    texts
+}
+
+/// Where a key is: from the person's own folder, or whole. It would be looked for wherever the
+/// app was started.
+fn whole(file: &str) -> Option<PathBuf> {
+    let home = || std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
+    match file.strip_prefix("~/").or_else(|| file.strip_prefix("~\\")) {
+        Some(rest) => Some(PathBuf::from(home()?).join(rest)),
+        None => Some(PathBuf::from(file)).filter(|path| path.is_absolute()),
+    }
+}
+
+impl Usable {
+    /// Reads its secrets, as far as they can be: the person is asked for the rest when the server
+    /// that wants each one does.
+    pub fn route(
+        self,
+        environment: &OpenEnvironment,
+        sources: &SecretSources,
+    ) -> Result<Route, NotSent> {
+        let name = self.named.name.clone();
+        self.read(environment, sources).map_err(not_sent(&name))
+    }
+
+    fn read(
+        self,
+        environment: &OpenEnvironment,
+        sources: &SecretSources,
+    ) -> Result<Route, TunnelProblem> {
+        let Named {
+            name,
+            says,
+            of,
+            folder,
+            file,
+            team_hosts,
+        } = self.named;
+        let from = references_in(&folder, of).map_err(|error| TunnelProblem::Folder {
+            detail: error.to_string(),
+        })?;
+        let scope: KeychainScope = from.scope();
+        // The password, and where what they type can be kept.
+        let read = |field: String, password: Option<&PasswordRef>, own: String| {
+            let Some(password) = password else {
+                return Ok((None, None));
+            };
+            let source = secret_source(&password.secret, &from, &own).map_err(|problem| {
+                TunnelProblem::Reference {
+                    field: field.clone(),
+                    problem,
+                }
+            })?;
+            match read_secret(&source, None, sources) {
+                Ok(ReadSecret::Found(secret)) => {
+                    // One that is refused is asked for, and the new one goes in its place.
+                    let entry = match source {
+                        SecretSource::Keychain { entry } => Some(entry),
+                        SecretSource::Prompt
+                        | SecretSource::Env { .. }
+                        | SecretSource::OnePassword { .. }
+                        | SecretSource::Command { .. } => None,
+                    };
+                    Ok((Some(theirs(&secret)), entry))
+                }
+                Ok(ReadSecret::Ask { remember_in }) => Ok((None, remember_in)),
+                Err(error) => Err(TunnelProblem::Secret { field, error }),
+            }
+        };
+
+        let (proxy, proxy_entry) = match &says.proxy {
+            None => (None, None),
+            Some(proxy) => {
+                let own = scope.proxy_password(&name);
+                let field = "proxy.password".to_owned();
+                let (password, entry) = read(field, proxy.password.as_ref(), own)?;
+                let spec = ProxySpec {
+                    kind: match proxy.kind {
+                        ProfileProxyKind::Socks5 => transport::ProxyKind::Socks5,
+                        ProfileProxyKind::Socks4 => transport::ProxyKind::Socks4,
+                        ProfileProxyKind::Http => transport::ProxyKind::Http,
+                    },
+                    host: proxy.host.clone(),
+                    port: proxy.port,
+                    user: proxy.user.clone(),
+                    password,
+                };
+                (Some(spec), entry)
+            }
+        };
+        let mut hops = Vec::new();
+        let mut hop_entries = Vec::new();
+        for (n, (hop, identity_file)) in says.hops.iter().zip(self.identity_files).enumerate() {
+            let own = scope.hop_password(&name, n);
+            let field = format!("hops.{}.password", n + 1);
+            let (password, entry) = read(field, hop.password.as_ref(), own)?;
+            hops.push(hop_spec(hop, identity_file, password));
+            hop_entries.push(entry);
+        }
+        let known_hosts = KnownHosts {
+            team_files: team_hosts.into_iter().collect(),
+            ..KnownHosts::for_user(environment.personal())
+        };
+        Ok(Route::from(RouteParts {
+            id: file.display().to_string(),
+            spec: RouteSpec {
+                proxy,
+                hops,
+                options: options(&says),
+                knock: None,
+                legacy_algorithms: false,
+            },
+            says,
+            revoked: revoked(&known_hosts),
+            known_hosts,
+            proxy_entry,
+            hop_entries,
+            keychain: sources.keychain.clone(),
+        }))
+    }
+}
+
+/// What the person's own files say that is revoked. One that cannot be read is told apart from any
+/// other: opening the way says what is wrong with it.
+fn revoked(known_hosts: &KnownHosts) -> Vec<String> {
+    let files = known_hosts.user_file.iter().chain([&known_hosts.app_file]);
+    let mut revoked = Vec::new();
+    for file in files {
+        match std::fs::read_to_string(file) {
+            Ok(text) => {
+                let entries = known_hosts_entries(&text).into_iter();
+                revoked.extend(entries.filter(|entry| entry.starts_with("@revoked")));
+            }
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {}
+            Err(error) => revoked.push(format!("{}: {error}", file.display())),
+        }
+    }
+    revoked
+}
+
+fn theirs(secret: &Secret) -> transport::Secret {
+    transport::Secret::new(secret.expose())
+}
+
+fn hop_spec(
+    hop: &ProfileHop,
+    identity_file: Option<PathBuf>,
+    password: Option<transport::Secret>,
+) -> HopSpec {
+    let method = |method: &AuthMethod| match method {
+        AuthMethod::Agent => transport::AuthMethod::Agent,
+        AuthMethod::Key => transport::AuthMethod::Key,
+        AuthMethod::Password => transport::AuthMethod::Password,
+        AuthMethod::KeyboardInteractive => transport::AuthMethod::KeyboardInteractive,
+    };
+    HopSpec {
+        host: hop.host.clone(),
+        port: hop.port.unwrap_or(SSH_PORT),
+        user: hop.user.clone(),
+        auth: hop.auth.iter().map(method).collect(),
+        identity_file,
+        certificate: None,
+        password,
+        command: hop.command.clone(),
+    }
+}
+
+fn options(says: &ProfileFile) -> ConnectOptions {
+    let seconds = |seconds: u32| Duration::from_secs(seconds.into());
+    ConnectOptions {
+        keepalive_interval: match says.keepalive_interval {
+            None => Some(ConnectOptions::DEFAULT_KEEPALIVE_INTERVAL),
+            Some(0) => None,
+            Some(interval) => Some(seconds(interval)),
+        },
+        keepalive_count: says
+            .keepalive_count
+            .unwrap_or(ConnectOptions::DEFAULT_KEEPALIVE_COUNT),
+        connect_timeout: says
+            .connect_timeout
+            .map_or(ConnectOptions::DEFAULT_CONNECT_TIMEOUT, seconds),
+    }
+}

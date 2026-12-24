@@ -15,7 +15,8 @@ use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, Type
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::send::{
     Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
-    OutgoingProblem, Phase, SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
+    OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
+    SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
 };
 use spelaionapi_desktop_macros::command;
 use tauri::ipc::Channel;
@@ -81,6 +82,7 @@ impl Sends {
             Some(
                 SendState::Preparing
                 | SendState::Connecting { .. }
+                | SendState::Asking(_)
                 | SendState::Waiting
                 | SendState::Downloading { .. }
                 | SendState::Failed(_)
@@ -167,9 +169,17 @@ macro_rules! mirror {
     };
 }
 
-mirror!(ConnectPhaseItem = ConnectPhase { Dns, Tcp, Tls });
+mirror!(
+    ConnectPhaseItem = ConnectPhase {
+        Route,
+        Dns,
+        Tcp,
+        Tls
+    }
+);
 mirror!(
     PhaseItem = Phase {
+        Route,
         Dns,
         Tcp,
         Tls,
@@ -329,6 +339,207 @@ impl From<DraftProblem> for DraftProblemItem {
     }
 }
 
+/// Why a step of a network profile failed.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RouteProblemItem {
+    /// Nothing accepts it: the line is there until somebody takes it out.
+    KeyChanged {
+        file: String,
+        #[specta(type = Number)]
+        line: usize,
+    },
+    KeyRevoked {
+        file: String,
+        #[specta(type = Number)]
+        line: usize,
+    },
+    HybridKeyMissing {
+        file: String,
+        #[specta(type = Number)]
+        line: usize,
+    },
+    NotConfirmed,
+    NotLetIn {
+        user: String,
+        tried: String,
+    },
+    NoAnswer {
+        #[specta(type = Number)]
+        seconds: f64,
+    },
+    Other {
+        detail: String,
+    },
+}
+
+impl From<RouteProblem> for RouteProblemItem {
+    fn from(problem: RouteProblem) -> Self {
+        let name = |file: std::path::PathBuf| file.display().to_string();
+        match problem {
+            RouteProblem::KeyChanged { file, line } => Self::KeyChanged {
+                file: name(file),
+                line,
+            },
+            RouteProblem::KeyRevoked { file, line } => Self::KeyRevoked {
+                file: name(file),
+                line,
+            },
+            RouteProblem::HybridKeyMissing { file, line } => Self::HybridKeyMissing {
+                file: name(file),
+                line,
+            },
+            RouteProblem::NotConfirmed => Self::NotConfirmed,
+            RouteProblem::NotLetIn { user, tried } => Self::NotLetIn { user, tried },
+            RouteProblem::NoAnswer { after } => Self::NoAnswer {
+                seconds: after.as_secs_f64(),
+            },
+            RouteProblem::Other { detail } => Self::Other { detail },
+        }
+    }
+}
+
+/// What is asked while the way to the server is opened, each `hop` from 1.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
+pub enum RouteQuestionItem {
+    /// Whether an SSH server that nobody knows is the one that is meant.
+    UnknownHost {
+        #[specta(type = Number)]
+        hop: usize,
+        host: String,
+        port: u16,
+        algorithm: String,
+        fingerprint: String,
+    },
+    Passphrase {
+        #[specta(type = Number)]
+        hop: usize,
+        file: String,
+        /// The one before was not right.
+        again: bool,
+        can_be_kept: bool,
+    },
+    Password {
+        #[specta(type = Number)]
+        hop: usize,
+        user: String,
+        host: String,
+        can_be_kept: bool,
+    },
+    ProxyPassword {
+        user: String,
+        host: String,
+        can_be_kept: bool,
+    },
+    /// In the words of the server.
+    Challenge {
+        #[specta(type = Number)]
+        hop: usize,
+        host: String,
+        instructions: String,
+        prompt: String,
+        /// Whether what is typed can be seen.
+        echo: bool,
+    },
+}
+
+impl From<RouteQuestion> for RouteQuestionItem {
+    fn from(question: RouteQuestion) -> Self {
+        match question {
+            RouteQuestion::UnknownHost {
+                hop,
+                host,
+                port,
+                algorithm,
+                fingerprint,
+            } => Self::UnknownHost {
+                hop,
+                host,
+                port,
+                algorithm,
+                fingerprint,
+            },
+            RouteQuestion::Passphrase {
+                hop,
+                file,
+                again,
+                can_be_kept,
+            } => Self::Passphrase {
+                hop,
+                file: file.display().to_string(),
+                again,
+                can_be_kept,
+            },
+            RouteQuestion::Password {
+                hop,
+                user,
+                host,
+                can_be_kept,
+            } => Self::Password {
+                hop,
+                user,
+                host,
+                can_be_kept,
+            },
+            RouteQuestion::ProxyPassword {
+                user,
+                host,
+                can_be_kept,
+            } => Self::ProxyPassword {
+                user,
+                host,
+                can_be_kept,
+            },
+            RouteQuestion::Challenge {
+                hop,
+                host,
+                instructions,
+                prompt,
+                echo,
+            } => Self::Challenge {
+                hop,
+                host,
+                instructions,
+                prompt,
+                echo,
+            },
+        }
+    }
+}
+
+/// What the person says to it. It has no `Debug`.
+#[derive(Clone, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum RouteAnswerItem {
+    /// It is that server.
+    Yes,
+    /// Nothing is sent.
+    No,
+    Text {
+        secret: String,
+        /// Whether it goes to the keychain, once it is known to be right.
+        keep: bool,
+    },
+}
+
+impl From<RouteAnswerItem> for RouteAnswer {
+    fn from(answer: RouteAnswerItem) -> Self {
+        match answer {
+            RouteAnswerItem::Yes => Self::Yes,
+            RouteAnswerItem::No => Self::No,
+            RouteAnswerItem::Text { secret, keep } => Self::Text {
+                secret: Secret::new(secret),
+                keep,
+            },
+        }
+    }
+}
+
 /// What failed. `detail` is what the system or a library said.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -341,6 +552,20 @@ pub enum SendProblemItem {
         host: String,
         port: u16,
         reason: UnreachedItem,
+        detail: String,
+    },
+    /// On the way to the server, by a network profile.
+    Route {
+        /// The SSH server that it is about, from 1; `null` for the proxy.
+        #[specta(type = Option<Number>)]
+        hop: Option<usize>,
+        host: String,
+        problem: RouteProblemItem,
+    },
+    /// The last step of a network profile did not get to the server.
+    NotReachedFromRoute {
+        host: String,
+        port: u16,
         detail: String,
     },
     Tls {
@@ -393,6 +618,21 @@ impl From<&SendProblem> for SendProblemItem {
                 reason: reason.into(),
                 detail,
             },
+            SendProblem::Route(RouteError {
+                step,
+                host,
+                problem,
+            }) => Self::Route {
+                hop: match step {
+                    RouteStep::Proxy => None,
+                    RouteStep::Hop(number) => Some(number),
+                },
+                host,
+                problem: problem.into(),
+            },
+            SendProblem::NotReachedFromRoute { host, port, detail } => {
+                Self::NotReachedFromRoute { host, port, detail }
+            }
             SendProblem::Tls {
                 host,
                 reason,
@@ -450,6 +690,12 @@ pub enum SendStateItem {
     Connecting {
         phase: ConnectPhaseItem,
     },
+    /// It waits for `answer_route`.
+    Asking {
+        /// Of the question: its answer has it.
+        number: u32,
+        question: RouteQuestionItem,
+    },
     Waiting,
     Downloading {
         status: u16,
@@ -479,6 +725,10 @@ impl From<&SendState> for SendStateItem {
             SendState::Preparing => Self::Preparing,
             SendState::Connecting { phase } => Self::Connecting {
                 phase: (*phase).into(),
+            },
+            SendState::Asking(asked) => Self::Asking {
+                number: asked.number,
+                question: asked.question.clone().into(),
             },
             SendState::Waiting => Self::Waiting,
             SendState::Downloading { head, received } => Self::Downloading {
@@ -784,6 +1034,23 @@ pub async fn confirm_send(
     })?;
     let step = next(&reviews, move || Ok(Step::Ready(Box::new(question.yes()?)))).await;
     sends.go_on(send, step, on_state, keep(app))
+}
+
+/// Answers what a send asks on its way, by the number of the question. `false`: it does not ask
+/// that any more.
+#[command]
+pub async fn answer_route(
+    send: u32,
+    number: u32,
+    answer: RouteAnswerItem,
+    sends: State<'_, Sends>,
+) -> CmdResult<bool> {
+    let open = sends.open();
+    Ok(match open.sends.get(&send) {
+        Some(One::Sent(sending)) => sending.answer(number, answer.into()),
+        Some(One::New | One::Working | One::Secrets(..) | One::Question(..) | One::Past(_))
+        | None => false,
+    })
 }
 
 /// Stops a send. `true`: it had not been sent, and it will not be. `false`: it had, and its last
