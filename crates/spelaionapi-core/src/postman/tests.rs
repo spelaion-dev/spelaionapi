@@ -6,9 +6,11 @@ use serde_json::{Value as Json, json};
 use spelaion_files::FileOf;
 use spelaion_files::keychain::{Keychain, KeychainError};
 
+use super::secret_places::description;
 use super::*;
 use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Request};
 use crate::environments::{Environment, EnvironmentsFolder, Value};
+use crate::random_texts::random_texts;
 
 const SECRET: &str = "hunter2-the-secret";
 
@@ -1141,6 +1143,122 @@ fn a_password_named_in_a_description_is_in_no_file() {
     ] {
         let (request, _) = one(json!({ "url": "http://a.example", "description": text }));
         assert_eq!(request.description.as_deref(), Some(text));
+    }
+}
+
+/// A table or the next line does not say that a word is a value: the documentation of an API has
+/// as many `| password | string |`. What is taken for one is decided here.
+#[test]
+fn a_password_in_a_table_or_in_the_next_line_of_a_description_is_taken_out() {
+    let described = |text: &str| {
+        let (request, _) = one(json!({ "url": "http://a.example", "description": text }));
+        request.description.unwrap()
+    };
+    for text in [
+        // By its row.
+        "| Password | @ |",
+        "| User | ana |\n|---|---|\n| **Password** | `@` |",
+        "Name | Type | Example\n--- | --- | ---\nclient_secret | string | \"@\"",
+        "<table><tr><td>User</td><td>ana</td></tr>\n<tr>\n<td><b>Password</b></td>\n<td class=\"a\">@</td>\n</tr></table>",
+        // By its column.
+        "| User | Password |\n|:---|---:|\n| demo1 | @ |\n| demo2 | @ |",
+        "| a |\n|---|\n| b |\n\n| API key | For |\n|---|---|\n| @ | tests |",
+        "<table>\n<thead><tr><th>User</th><th>Contraseña</th></tr></thead>\n<tr><td>demo1</td><td>@</td></tr>\n</table>",
+        // In the next line.
+        "Password:\n@",
+        "Log in as ana1.\n\n### Access token\n\n```\n@\n```\nThen, go on.",
+        "- **Password:**\n  - `@`\n- Other: 1",
+        "<p>Password:</p>\n<p>@</p>",
+        "Test password<br>@",
+        "> # Password\n> @",
+        // With more of whose it is.
+        "| Password (test) | @ |\n| **API Key** (sandbox) | @ |\n| OAuth token | @ |",
+    ] {
+        let shown = described(&text.replace('@', SECRET));
+        // Nothing else is.
+        assert_eq!(shown, text.replace('@', "…"), "{text}");
+    }
+    for text in [
+        // What it is, and not what it is worth.
+        "| Name | Type | Notes |\n|---|---|---|\n| password | string | Required |\n| token | varchar(255) | base64 |\n| address1 | string | 24h |",
+        "| Token | Lifetime |\n|---|---|\n| Access token | 15min |\n| Refresh token | 30days |",
+        "| Token | Algorithm |\n|---|---|\n| Access token | RS256 |\n| Secret | HMAC-SHA256 |",
+        "| Key | Notes |\n|---|---|\n| address1 | The first line |",
+        "| Password | varchar255 | string(8-20) | char32 | min8 | base64url | bcrypt/PBKDF2 |",
+        "| Token | JWT/RS256 | AES-256-GCM | HTTP401 | 100/min | 1000req/s | 10MB | PT24H | 1year |",
+        "| Token | read:v2 | offline_v2 | us-east-1 | eu-west-2a | Q3-2024 | page2 | X-Api-Key-V2 |",
+        "| Token | 2024-01-01T00:00:00Z | 20240101T100000Z | #/components/schemas/Token1 |",
+        "| Token | {token1} | YOUR_TOKEN1 | $TOKEN1 | [RFC7517](#rfc7517) | X-Header1 | step2 |",
+        "| Secret | bytes32 | uuidv4 | utf8mb4 | rsa4096 | secp256k1 | 3DES | ERR1001 | 100rps |",
+        "## Token\nSection4",
+        "Token:\nRFC6749",
+        // More than a name: an error, or a limit.
+        "| Invalid token | E1001 |\n| Token expired | 401 |\n| Max tokens | 4096 |",
+        "| Password | At least 8 characters |",
+        "| Password | {{password1}} |",
+        "| Token | https://a.example/v1/token |\n| Secret | /v1/secret |",
+        "Token:\nRequired in v2",
+        "Get a token:\nabc123",
+        "Password:\n\nThe one of ana1",
+        "password:\n  type: string\n  minLength: 8",
+        // It may be one, and nothing says so: a table has a mark, a type or a word there too.
+        "| Password | x |",
+        "| Password | admin |",
+        "| Password | 12345678 |",
+        "| Password | demo-1234 |",
+        "Password:\nletmein",
+    ] {
+        assert_eq!(described(text), text);
+    }
+}
+
+#[test]
+fn whatever_a_description_says_looking_at_it_ends() {
+    const PIECES: [&str; 40] = [
+        "|",
+        "|",
+        "|",
+        "\\|",
+        "\n",
+        "\n",
+        "\n\n",
+        "|---|",
+        "<table>",
+        "</table>",
+        "<tr>",
+        "</tr>",
+        "<td>",
+        "<td a='ñ'>",
+        "</td>",
+        "<th>",
+        "<br>",
+        "<p>",
+        "</p>",
+        "<",
+        "**",
+        "`",
+        "```",
+        "# ",
+        "- ",
+        "> ",
+        "\"",
+        " ",
+        "\u{a0}",
+        ":",
+        "Password",
+        "Contraseña",
+        "API key",
+        "ñ1ñ2",
+        SECRET,
+        SECRET,
+        "{{a}}",
+        "{{a}} <",
+        "string",
+        "x",
+    ];
+    for text in random_texts(&PIECES, 20, 10_000) {
+        // Each place is of the text itself: with one that is not, this would stop.
+        description(&text);
     }
 }
 
