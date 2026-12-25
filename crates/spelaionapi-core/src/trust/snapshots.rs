@@ -15,10 +15,11 @@ use spelaion_files::known_hosts::known_hosts_entries;
 use spelaion_files::reference::shown_reference;
 use spelaion_files::trust::{Snapshot, SnapshotStyle, changes, snapshot_of};
 use toml::{Table, Value};
+use url::Url;
 
 use super::{Change, Said};
 use crate::collections::{split_address, variable_names};
-use crate::secrets::Hiding;
+use crate::secrets::{Hiding, places_in_text};
 
 /// What goes in place of a secret.
 const MARK: &str = "•••";
@@ -313,22 +314,148 @@ fn server_in(text: &str, kind: Kind) -> Option<Range<usize>> {
     Some(start..len.map_or(text.len(), |len| start + len))
 }
 
+/// Whether `url`, which says where a request goes, finds a server in `address`, whatever its
+/// variables are worth; and then, whether a `\` is a `/` in it.
+fn read_by_url(address: &str) -> Option<bool> {
+    let mut whole = String::with_capacity(address.len());
+    let mut is_in_port = false;
+    let mut is_first = true;
+    let mut left = address;
+    for piece in address.split_inclusive("}}") {
+        left = &left[piece.len()..];
+        let variable = piece.strip_suffix("}}").and_then(|piece| piece.rfind("{{"));
+        let written = &piece[..variable.unwrap_or(piece.len())];
+        is_first &= written.trim().is_empty();
+        whole.push_str(written);
+        let before_digits = written.trim_end_matches(|c: char| c.is_ascii_digit());
+        if !before_digits.is_empty() {
+            is_in_port = before_digits.ends_with(':');
+        }
+        // A port has no letters, and can be left out.
+        if variable.is_some() && !is_in_port {
+            let is_scheme = is_first && (left.starts_with("://") || left.starts_with(":\\\\"));
+            whole.push_str(if is_scheme { "https" } else { "x" });
+        }
+        is_first = false;
+    }
+    let read = Url::parse(&whole).ok()?;
+    read.host_str().filter(|host| !host.is_empty())?;
+    let of_the_web = ["http", "https", "ws", "wss", "ftp", "file"];
+    Some(of_the_web.contains(&read.scheme()))
+}
+
+/// Where who sends to the server of `text` starts and where the server is, as `url` finds them:
+/// `https:// x@a.test` goes to `a.test`, and `ws:a.test` too.
+fn server_read_in(text: &str, kind: Kind) -> Option<(usize, Range<usize>)> {
+    let (start, is_of_the_web) = if let Some(is_of_the_web) = read_by_url(text) {
+        let scheme = text.find(':')? + 1;
+        let slashes = ['/', '\\', '\t', '\r', '\n'];
+        let rest = text[scheme..].trim_start_matches(slashes);
+        (text.len() - rest.len(), is_of_the_web)
+    } else {
+        let can_be_one = match kind {
+            Kind::Any => false,
+            Kind::Address => split_address(text).is_some(),
+            Kind::Server => true,
+        };
+        let is_whole = text.starts_with(['/', '\\']) || BEFORE_SERVER.is_match(text);
+        let is_one = can_be_one && !is_whole;
+        (0, is_one.then(|| read_by_url(&format!("https://{text}")))??)
+    };
+    let rest = &text[start..];
+    let ends = |c: char| matches!(c, '/' | '?' | '#') || (c == '\\' && is_of_the_web);
+    let whole = &rest[..rest.find(ends).unwrap_or(rest.len())];
+    // Who sends can have spaces, and an `@`.
+    let at = whole.rfind('@').map_or(0, |at| at + 1);
+    // What `url` takes out at the end.
+    let len = whole[at..].trim_end_matches(|c: char| c <= ' ').len();
+    (len > 0).then_some((start, start + at..start + at + len))
+}
+
 /// `text` without its secrets, and with its server whole but for who sends to it.
 fn with_its_server(text: &str, kind: Kind) -> String {
+    let written = server_in(text, kind);
+    let is_the_same = |start: usize, server: &Range<usize>| {
+        written.as_ref().is_some_and(|written| {
+            // Both end the user at the last `@`.
+            let after = text.get(server.end..written.end);
+            written.start == start && after.is_some_and(|after| after.trim().is_empty())
+        })
+    };
+    match server_read_in(text, kind) {
+        Some((start, server)) if !is_the_same(start, &server) => {
+            as_it_is_read(text, start, server, written.map(|at| at.end))
+        }
+        Some(_) | None => as_it_is_written(text, written),
+    }
+}
+
+/// With the server that is seen in `text`: `at`, with who sends to it.
+fn as_it_is_written(text: &str, at: Option<Range<usize>>) -> String {
     let mut hiding = Hiding::new(MARK);
     let mut hidden = |text: &str| {
         let shown = hiding.address(text);
         hiding.text(&shown)
     };
-    let Some(at) = server_in(text, kind) else {
+    let Some(at) = at else {
         return hidden(text);
     };
     let server = &text[at.clone()];
     let (user, host) = server.split_at(server.rfind('@').map_or(0, |at| at + 1));
     let user = hidden(&format!("//{user}"));
-    let user = user.strip_prefix("//").unwrap_or(&user);
+    let mut user = user.strip_prefix("//").unwrap_or(&user).to_owned();
+    if !user.is_empty() && !user.ends_with('@') {
+        // `token=x@` is hidden with its `@`.
+        user.push('@');
+    }
     let after = hidden(&text[at.end..]);
     format!("{}{user}{host}{after}", &text[..at.start])
+}
+
+/// With the `server` that `url` finds, and all before it, from `start`, hidden as who sends.
+/// Without it, what is after `other`, or all, would be read as a text: what is secret in that
+/// stays so.
+fn as_it_is_read(text: &str, start: usize, server: Range<usize>, other: Option<usize>) -> String {
+    let mut hiding = Hiding::new(MARK);
+    let (before, rest) = (&text[..start], &text[server.end..]);
+    let user = match text[start..server.start].strip_suffix('@') {
+        Some(user) => hiding.user(user) + "@",
+        None => String::new(),
+    };
+    let places = |from: usize| {
+        let places = places_in_text(&text[from..]).into_iter();
+        places.map(move |one| from + one.at.start..from + one.at.end)
+    };
+    let alone: Vec<Range<usize>> = places(server.end).collect();
+    let is_missed = |one: Range<usize>| {
+        let start = one.start.max(server.end);
+        // They are in order, and there can be thousands.
+        let before = alone.partition_point(|at| at.start <= start);
+        let is_there = before > 0 && one.end <= alone[before - 1].end;
+        start < one.end && !is_there
+    };
+    // `https://a.test password: x@b.test/y` is a password that goes on after its server.
+    let goes_on = [0, other.unwrap_or_default()]
+        .into_iter()
+        .any(|from| places(from).any(is_missed));
+    // A path that starts with `//` is read as another address, but only once its secrets are out:
+    // in `//token=a@b`, what is before the `@` is no user. The `x` makes it a path until then.
+    let shown = hiding.address(&format!("x{rest}"));
+    let shown = shown.strip_prefix('x').unwrap_or(&shown);
+    let is_blank = |c: char| c <= ' ' || c.is_whitespace();
+    let blanks = rest.len() - rest.trim_start_matches(is_blank).len();
+    let after = if goes_on && blanks < rest.len() {
+        MARK.to_owned()
+    } else {
+        let shown = hiding.text(shown);
+        hiding.address(&shown)
+    };
+    // What ends the server is seen, or it would seem to go on.
+    let ends = rest[blanks..].starts_with(['/', '\\', '?', '#']);
+    let end = &rest[..blanks + usize::from(ends)];
+    let after = after.trim_start_matches(is_blank);
+    let after = after.strip_prefix(&end[blanks..]).unwrap_or(after);
+    format!("{before}{user}{}{end}{after}", &text[server])
 }
 
 fn told_text(text: String, named: Option<&str>, place: &str, (kind, whose): (Kind, For)) -> Value {
@@ -453,6 +580,7 @@ fn said_by(snapshot: Option<&Snapshot>) -> BTreeMap<&str, Said> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random_texts::random_texts;
 
     /// `snapshot_of` hides it only in what is called `password`.
     #[test]
@@ -474,5 +602,200 @@ mod tests {
                 assert!(format!("{:?}", with("env:DB")).contains("env:DB"));
             }
         }
+    }
+
+    /// What the person reads of `text`, which is in a field of that `kind`.
+    fn read_of(text: &str, kind: Kind) -> String {
+        match told_text(text.to_owned(), None, "x", (kind, For::Reading)) {
+            Value::String(text) => text,
+            Value::Table(apart) => {
+                let shown = apart.get(SHOWN).or(apart.get(WHOLE));
+                shown.and_then(Value::as_str).unwrap().to_owned()
+            }
+            other => panic!("{other}"),
+        }
+    }
+
+    const KEY: &str = "sk-0123456789abcdef0123.evil.test";
+    const JWT: &str = "eyJhbGciOiJIUzI1.evil.test";
+
+    #[test]
+    fn a_server_is_seen_whole_and_who_sends_to_it_is_not() {
+        for (text, kind, expected) in [
+            (
+                format!("https:// x@{KEY}/a"),
+                Kind::Any,
+                format!("https://•••@{KEY}/a"),
+            ),
+            (
+                format!("https://a.test b@c@{KEY}?token=x"),
+                Kind::Any,
+                format!("https://•••@{KEY}?token=•••"),
+            ),
+            (
+                format!("socks5://a\\b@{KEY}:80"),
+                Kind::Any,
+                format!("socks5://•••@{KEY}:80"),
+            ),
+            (
+                format!("ws:\\{KEY}\\ghp_0123456789abcdefghij"),
+                Kind::Any,
+                format!("ws:\\{KEY}\\•••"),
+            ),
+            (
+                format!("https://a.test {{{{a}}}}@{KEY}:8{{{{port}}}}/x"),
+                Kind::Address,
+                format!("https://•••@{KEY}:8{{{{port}}}}/x {{{{a}}}}"),
+            ),
+            (
+                format!("{{{{a}}}}://ana:x@{KEY}:{{{{port}}}}?token=x"),
+                Kind::Address,
+                format!("{{{{a}}}}://•••@{KEY}:{{{{port}}}}?token=•••"),
+            ),
+            (
+                format!("\u{1}https://{KEY}"),
+                Kind::Any,
+                format!("\u{1}https://{KEY}"),
+            ),
+        ] {
+            assert_eq!(read_of(&text, kind), expected, "{text}");
+        }
+    }
+
+    /// An address and more words, that `url` does not read as one.
+    #[test]
+    fn what_is_after_an_address_is_no_server() {
+        for (text, expected) in [
+            (
+                "https://a.test password: x@y z",
+                "https://a.test password: •••",
+            ),
+            ("https:// password: x@?y", "https:// password: •••"),
+            // A server and what it has there, and not one with a `\`.
+            (
+                "sqlserver://a.test\\db;user=sa;password=hunter2",
+                "sqlserver://a.test\\db;user=sa;password=•••",
+            ),
+            (
+                "x-y://a.test\\ghp_0123456789abcdefghij",
+                "x-y://a.test\\•••",
+            ),
+            ("C:\\\\keys\\ghp_0123456789abcdefghij", "C:\\\\keys\\•••"),
+            // The name of a secret, where a server would be.
+            ("ftp:password: hunter2", "ftp:password: •••"),
+            ("ws:token: abc123def", "ws:token: •••"),
+            ("ws:token=abc/DEF+gh==", "ws:token=abc/•••"),
+            // A path that starts as an address does, and is none.
+            (
+                "https://x y@a.test//token=p@ssw0rd",
+                "https://•••@a.test//token=•••",
+            ),
+            ("ws:password=hunter2 user=ana", "ws:password=•••"),
+            // What is after the `@` would be a server, and `url` says that it is none.
+            (
+                "https://a.test password=p@ss:word",
+                "https://a.test password=•••",
+            ),
+            (
+                "https://a.test password: p@ss|word",
+                "https://a.test password: •••",
+            ),
+            // It reads these, and a password that goes on is a password too.
+            (
+                "https://a.test password: x@b.test/y",
+                "https://•••@b.test/•••",
+            ),
+            ("https:// @password=/:hunter2", "https:// @password=/•••"),
+        ] {
+            assert_eq!(read_of(text, Kind::Any), expected, "{text}");
+        }
+        // What a variable is worth can be half of a server, and more after it.
+        let half = |text: &str| with_its_server(text, Kind::Server);
+        assert_eq!(half("user=ana password=p@ss:word"), "user=ana password=•••");
+        assert_eq!(half(&format!("{KEY}%")), format!("{KEY}%"));
+        // With nothing that is known to be a secret, a text is seen as it is.
+        let text = "https://a.test, ana@b.test/y";
+        assert_eq!(read_of(text, Kind::Any), text);
+    }
+
+    /// Whoever writes an address decides how long it is: these would take minutes.
+    #[test]
+    fn a_long_address_is_read_once() {
+        for text in [
+            format!("https://a.test:{}/?token=x", "1{{a}}".repeat(30_000)),
+            format!("https:// x@a.test/?{}", "token=x&".repeat(20_000)),
+            format!("https:// {}a.test", "token=x@".repeat(20_000)),
+            format!("{}{}/a.test", " ".repeat(30_000), "}}".repeat(30_000)),
+        ] {
+            let shown = with_its_server(&text, Kind::Address);
+            assert!(shown.contains("a.test") && !shown.contains("token=x"));
+        }
+    }
+
+    /// Only for another server is a text not seen as it was before `url` was asked, and then
+    /// nothing else that was hidden is seen.
+    #[test]
+    fn nothing_but_the_server_is_seen_for_it() {
+        const PIECES: [&str; 37] = [
+            "https", "ws", "ftp", "x-y", "://", "://", ":", ":", "/", "\\", "?", "#", "@", "@",
+            "@", " ", " ", "\t", "\n", "=", "&", "|", "<b>", "{\"", "\": \"", "\"", "a.test",
+            "a.test", "token", "pass=", "pass: ", "7hunt", "7hunt", "{{a}}", "//", "//", "p@7hunt",
+        ];
+        let mut others = 0;
+        for start in [
+            "",
+            "https://",
+            "https://a.test ",
+            "https://x y@a.test//",
+            "ws:",
+            "sqlserver://a.test\\db;",
+        ] {
+            for text in random_texts(&PIECES, 9, 1_000) {
+                let text = format!("{start}{text}");
+                for kind in [Kind::Any, Kind::Address, Kind::Server] {
+                    let before = as_it_is_written(&text, server_in(&text, kind));
+                    let shown = with_its_server(&text, kind);
+                    if shown == before {
+                        continue;
+                    }
+                    others += 1;
+                    let (_, server) = server_read_in(&text, kind).unwrap();
+                    let times = |text: &str| text.matches("7hunt").count();
+                    assert!(
+                        times(&shown) <= times(&before) + times(&text[server]),
+                        "{text:?}: {before:?}, {shown:?}"
+                    );
+                }
+            }
+        }
+        assert!(others > 300, "{others}");
+    }
+
+    /// However it is written: `url` is what the app reads an address with.
+    #[test]
+    fn the_server_that_url_reads_is_seen_whole() {
+        const PIECES: [&str; 42] = [
+            "http", "https", "HTTPS", "ws", "ftp", "file", "socks5", "x-y", ":", ":", ":", "/",
+            "/", "//", "\\", "\\\\", "://", "://", "?", "#", "@", "@", "@", " ", "\t", "\n", "\r",
+            "\u{1}", "\u{a0}", "x", "ana:pin", ":80", "[::1]", "%73k", "token=", "＠", KEY, KEY,
+            JWT, JWT, "pass=", "p@ss|x",
+        ];
+        let host_of = |text: &str| {
+            let read = Url::parse(text).ok()?;
+            read.host().map(|host| host.to_owned())
+        };
+        let mut hidden = 0;
+        for start in ["", "http:", "https://", " https://", "socks5://"] {
+            for text in random_texts(&PIECES, 9, 1_500) {
+                let text = format!("{start}{text}");
+                let Some(host) = host_of(&text) else { continue };
+                for kind in [Kind::Any, Kind::Address, Kind::Server] {
+                    let shown = read_of(&text, kind);
+                    assert_eq!(host_of(&shown), Some(host.clone()), "{text:?}: {shown:?}");
+                    hidden += usize::from(shown != text);
+                }
+            }
+        }
+        assert!(hidden > 1_000, "{hidden}");
     }
 }
