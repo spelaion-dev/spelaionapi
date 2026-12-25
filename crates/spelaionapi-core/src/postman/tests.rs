@@ -1166,3 +1166,40 @@ fn the_variables_of_a_folder_alone_are_told() {
     assert_eq!(told, [of("Shop/In", "tenant"), of("Shop/In/One", "page")]);
     assert_eq!(import.no_value, ["tenant"]);
 }
+
+/// A text in a string, in another one, and so on. Read like this each one is a little longer, and
+/// it was written twice as long each time.
+#[test]
+fn a_body_that_is_inside_itself_many_times_does_not_grow_without_end() {
+    let brought = |times: usize| {
+        let mut body = format!("password={SECRET} {{{{b}}}}");
+        for _ in 0..times {
+            let inside = body.replace('\\', r"\u005c").replace('"', r"\u0022");
+            body = format!("[\"{inside}\"]");
+        }
+        let (request, import) = one(json!({
+            "url": "http://a.example", "method": "POST", "body": { "mode": "raw", "raw": body },
+        }));
+        let Some(Body::Text(Content::Text { text, .. })) = request.body else {
+            panic!("{:?}", request.body);
+        };
+        assert!(!text.contains(SECRET));
+        assert!(text.len() < 10 * body.len(), "{times}: {}", text.len());
+        (body, text, import)
+    };
+    brought(60);
+    // And it says the same once it has what was taken out.
+    let (body, text, import) = brought(9);
+    let variables = import.environments.iter().flat_map(|one| &one.variables);
+    let now = variables.fold(text, |text, one| match &one.worth {
+        Worth::Secret(secret) => text.replace(&format!("{{{{{}}}}}", one.name), secret.expose()),
+        Worth::Text(_) | Worth::Asked => text,
+    });
+    let innermost = |mut text: String| {
+        while let Ok([inside]) = serde_json::from_str::<[String; 1]>(&text) {
+            text = inside;
+        }
+        text
+    };
+    assert_eq!(innermost(now), innermost(body));
+}

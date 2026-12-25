@@ -13,7 +13,7 @@ use super::variables::{Names, named_in};
 use super::{NewVariable, Worth};
 use crate::collections::{around_variables, variable_names, variables_in};
 use crate::secrets::{
-    Found, by_shape, in_order, is_scheme, places_in_text, places_in_value, replaced,
+    DEEPEST, Found, by_shape, in_order, is_scheme, places_in_text, places_in_value, replaced,
 };
 
 /// The secrets taken out so far. No `Debug`.
@@ -53,7 +53,7 @@ impl TakenOut {
         let mut now = String::with_capacity(text.len());
         let mut from = 0;
         for one in in_order(found) {
-            let inside = text_around(&text[one.at.clone()], &one);
+            let inside = text_around(&text[one.at.clone()], &one, strings);
             let Found { name, at, .. } = one;
             now.push_str(&in_strings(&text[from..at.start], strings));
             from = at.end;
@@ -143,10 +143,11 @@ fn in_strings(text: &str, times: usize) -> Cow<'_, str> {
     now
 }
 
-/// What the string `place` says and what is secret in that, when it is a text that has it. With
-/// nothing, the whole of it is.
-fn text_around(place: &str, found: &Found) -> Option<(String, Vec<Found>)> {
-    if !found.is_around {
+/// What the string `place`, which is in `strings` others, says and what is secret in that, when
+/// it is a text that has it. With nothing, the whole of it is: so is one that is too far in, as
+/// each string that it is in can write it twice as long.
+fn text_around(place: &str, found: &Found, strings: usize) -> Option<(String, Vec<Found>)> {
+    if !found.is_around || strings >= DEEPEST {
         return None;
     }
     let says: String = serde_json::from_str(place).ok()?;
@@ -181,15 +182,15 @@ fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>) -> BTreeSet<String> {
         from = at.end;
     }
     marked.push_str(&text[from..]);
-    let mut places: Vec<(String, Vec<Found>)> = {
+    let mut places: Vec<(String, Vec<Found>, usize)> = {
         let found = look(&marked);
-        vec![(marked, found)]
+        vec![(marked, found, 0)]
     };
-    while let Some((text, found)) = places.pop() {
+    while let Some((text, found, strings)) = places.pop() {
         for one in in_order(found) {
             let place = &text[one.at.clone()];
-            if let Some(inside) = text_around(place, &one) {
-                places.push(inside);
+            if let Some((inside, found)) = text_around(place, &one, strings) {
+                places.push((inside, found, strings + 1));
                 continue;
             }
             for (at, _) in place.match_indices(MARK) {

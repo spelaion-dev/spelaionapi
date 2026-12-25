@@ -21,8 +21,10 @@ pub(super) fn pieces(value: &str) -> Vec<Piece<'_>> {
             found.push(Piece::Text(&rest[..start]));
         }
         let after = &rest[start + 2..];
-        match after.split_once("}}") {
-            Some((name, left)) if is_variable_name(name) => {
+        // Not until any `}}`: each `{{` of a long text would look at all of it.
+        let name = &after[..after.find(['{', '}']).unwrap_or(after.len())];
+        match after[name.len()..].strip_prefix("}}") {
+            Some(left) if is_variable_name(name) => {
                 found.push(Piece::Variable(name));
                 rest = left;
             }
