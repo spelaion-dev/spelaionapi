@@ -4,6 +4,7 @@
 
 use std::borrow::Cow;
 use std::collections::BTreeSet;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -207,9 +208,163 @@ fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>) -> BTreeSet<String> {
     left
 }
 
-/// What a description is laid out with, in Markdown or in HTML.
-static LAYOUT: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"[*`]+|</?[A-Za-z][^<>\n]*>").expect("a regular expression"));
+/// What a description is laid out with, in Markdown or in HTML, and the name of its tag.
+static LAYOUT: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"[*`]+|</?([A-Za-z][A-Za-z0-9]*)[^<>\n]*>").expect("a regular expression")
+});
+
+/// What is before the first word of a line: the marks of a list, of a title or of a string.
+static MARKS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r#"^(?:[\s"']|(?:[-+>]|#+)\s)*"#).expect("a regular expression"));
+
+/// What a credential is called, and whose it is: `Invalid token` and `Max tokens` are no names of
+/// one.
+static CREDENTIAL: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?i:(?:(?:the|your|test|demo|default|admin|user|client|app|login|db|database",
+        r"|access|refresh|o?auth2?|api|bearer|sandbox|staging)[ _-]*)*",
+        r"(?:password|passwd|passphrase|pass|pwd|secret|token|(?:api|access|private|secret)[ _-]*key",
+        r"|contraseña|contrasena|clave)(?:\s*\([^()]*\))?)$",
+    ))
+    .expect("a regular expression")
+});
+
+/// What has letters and digits in the documentation of an API, and is no credential: a type, an
+/// algorithm or a version, a time or a size, the parts of a date, and the name of something. No
+/// list has them all: these are the ones that are there most.
+static NO_VALUE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?i:(?:u?int|float|base|hex|bytes|n?(?:var)?char|string|utf|uuid|min|max|e|err|error",
+        r"|http|rfc|iso|x|v|uuidv|ipv|o?auth|jwt|md|p|pbkdf|pkcs|aes|rsa|ed|[ehpr]s|sha|hmac(?:sha)?",
+        r"|argon|blake|chacha|poly|page|section|version|step|header|param|field)\d+",
+        r"(?:url|id|mb\d|[a-z])?",
+        r"|\d+(?:ms|s|secs?|seconds?|m|mins?|minutes?|h|hrs?|hours?|d|days?|w|weeks?|months?|y",
+        r"|years?|[ap]m|[kmgt]i?b|bits?|bytes?|chars?|characters?|req|requests?|rp[ms]|des)",
+        r"|secp\d+[kr]\d|pt?(?:\d+[a-z])+|\d+t\d+z?|\d+z)$",
+    ))
+    .expect("a regular expression")
+});
+
+/// What stands for a value, or says where it is: `{token1}`, `YOUR_TOKEN1`, `/v1/token1`.
+static ELSEWHERE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:[/{\[]|#/|(?i:your)|\$[A-Z_]+[0-9]*$)|\{\{|://").expect("a regular expression")
+});
+
+/// `text` with a line for each row of its tables, and a `|` before each cell of the ones that are
+/// in HTML. All else that lays it out is spaces: each word is where it was.
+fn in_rows(text: &str) -> String {
+    let mut rows = String::with_capacity(text.len());
+    let mut from = 0;
+    let mut is_in_table = false;
+    for marks in LAYOUT.captures_iter(text) {
+        let Some(whole) = marks.get(0) else { continue };
+        let between = &text[from..whole.start()];
+        from = whole.end();
+        if is_in_table {
+            rows.push_str(&between.replace('\n', " "));
+        } else {
+            rows.push_str(between);
+        }
+        let tag = marks.get(1).map_or("", |tag| tag.as_str());
+        let starts = !whole.as_str().starts_with("</");
+        let mark = match tag.to_ascii_lowercase().as_str() {
+            "table" => {
+                is_in_table = starts;
+                "\n\n"
+            }
+            "tr" if starts => {
+                is_in_table = true;
+                "\n"
+            }
+            "td" | "th" if starts => "|",
+            "br" | "p" | "div" | "li" | "dt" | "dd" | "pre" if !is_in_table => "\n",
+            _ => " ",
+        };
+        rows.push_str(mark);
+        rows.extend(std::iter::repeat_n(' ', whole.len() - mark.len()));
+    }
+    rows.push_str(&text[from..]);
+    rows
+}
+
+/// Where `at`, a cell of a table or a line, has what it says: without the marks of a list, of a
+/// title or of a string.
+fn alone_in(rows: &str, at: Range<usize>) -> Range<usize> {
+    let marks = MARKS.find(&rows[at.clone()]).map_or(0, |marks| marks.end());
+    let start = at.start + marks;
+    let ends = |c: char| c.is_whitespace() || matches!(c, '"' | '\'' | ':');
+    start..start + rows[start..at.end].trim_end_matches(ends).len()
+}
+
+/// Whether `word` looks like what somebody was given to log in with. In the documentation of an
+/// API, what is beside `password` is more often its type or whether it is required: only a word
+/// with letters and digits together is taken for a value, and not `us-east-1` or `RS256`.
+fn looks_given(word: &str) -> bool {
+    let is_one = |part: &str| {
+        part.chars().count() >= 4
+            && part.contains(char::is_alphabetic)
+            && part.contains(char::is_numeric)
+            && !NO_VALUE.is_match(part)
+    };
+    !word.contains(char::is_whitespace)
+        && !ELSEWHERE.is_match(word)
+        && word
+            .split(['-', '_', '/', ':', '.', ',', '(', ')'])
+            .any(is_one)
+}
+
+/// The credentials that the tables of a description have, by the name of their row or of their
+/// column, and those in the line after their name.
+fn in_layout(text: &str) -> Vec<Found> {
+    let rows = in_rows(text);
+    let is_name = |at: &Range<usize>| CREDENTIAL.is_match(&rows[at.clone()]);
+    let is_given = |at: &Range<usize>| looks_given(&text[at.clone()]);
+    let mut found = Vec::new();
+    // In a table, which of its columns are called as a credential.
+    let mut columns: Option<Vec<bool>> = None;
+    let mut is_named_before = false;
+    let mut start = 0;
+    for line in rows.split_inclusive('\n') {
+        let from = start;
+        start += line.len();
+        let mut cells = Vec::new();
+        let mut cell = from;
+        for (bar, _) in line.match_indices('|') {
+            // `\|` is a letter of what a cell says.
+            if !line[..bar].ends_with('\\') {
+                cells.push(alone_in(&rows, cell..from + bar));
+                cell = from + bar + 1;
+            }
+        }
+        cells.push(alone_in(&rows, cell..start));
+        if let [alone] = cells.as_slice() {
+            columns = None;
+            // What is before the value can be the start of a block of code.
+            let is_nothing = alone.is_empty() || text[from..start].trim_start().starts_with("```");
+            if is_named_before && is_given(alone) {
+                found.push(alone.clone());
+            }
+            is_named_before = is_name(alone) || (is_named_before && is_nothing);
+            continue;
+        }
+        is_named_before = false;
+        let mut is_named = false;
+        for (n, cell) in cells.iter().enumerate() {
+            let of_column = columns.as_ref().and_then(|columns| columns.get(n));
+            if (is_named || of_column == Some(&true)) && is_given(cell) {
+                found.push(cell.clone());
+            }
+            is_named |= is_name(cell);
+        }
+        columns.get_or_insert_with(|| cells.iter().map(is_name).collect());
+    }
+    let one = |at| Found {
+        name: String::new(),
+        at,
+        is_around: false,
+    };
+    found.into_iter().map(one).collect()
+}
 
 /// A description, for people. Somebody writes there who to log in as: what has the name of a
 /// secret is taken out too, and not only what looks like one.
@@ -226,6 +381,7 @@ pub(super) fn description(text: &str) -> String {
         let place = plain[one.at.clone()].replace('\\', "");
         !variables_in(&place).1.trim().is_empty()
     });
+    found.extend(in_layout(text));
     replaced(text, &in_order(found), "…")
 }
 
