@@ -104,13 +104,14 @@ pub(super) fn named_in(text: &str) -> Vec<(Range<usize>, &str)> {
     while let Some(len) = text[from..].find("{{") {
         let at = from + len;
         let after = &text[at + 2..];
-        match after.split_once("}}").filter(|(name, _)| is_one(name)) {
-            Some((name, _)) => {
-                from = at + name.len() + 4;
-                found.push((at..from, name.trim()));
-            }
+        // Not until any `}}`: each `{{` of a long text would look at all of it.
+        let name = &after[..after.find(['{', '}']).unwrap_or(after.len())];
+        if after[name.len()..].starts_with("}}") && is_one(name) {
+            from = at + name.len() + 4;
+            found.push((at..from, name.trim()));
+        } else {
             // `{{{a}}}` has its variable after the first `{`.
-            None => from = at + 1,
+            from = at + 1;
         }
     }
     found
