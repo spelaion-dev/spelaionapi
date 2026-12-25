@@ -7,9 +7,9 @@
 //! own, in a body of plain text, is not found.
 
 use std::borrow::Cow;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use regex::Regex;
 
@@ -75,6 +75,11 @@ static ATTRIBUTES: LazyLock<Regex> = LazyLock::new(|| {
 
 /// What the user and the password of an address are told by.
 pub(crate) const USER: &str = "user:password";
+
+/// How many texts are read, each one inside another: a JSON in a string of a JSON in an XML.
+/// Whoever writes a text decides how many it has, and each one takes stack and time. What is
+/// further in is not looked at: it is taken for a secret.
+pub(crate) const DEEPEST: usize = 8;
 
 /// A value that may be secret: what it is called, and where it is in its text.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -256,34 +261,46 @@ fn is_json(text: &str) -> bool {
         .all(|one| one.map_or_else(|error| error.is_eof(), |_| true))
 }
 
+/// Whether `text` is a string of a JSON, and nothing else.
+fn is_one_string(text: &str) -> bool {
+    let text = text.trim().as_bytes();
+    text.len() > 1 && text[0] == b'"' && end_of_string(text, 0) == Some(text.len())
+}
+
 /// What may be secret in `text`, and whether each place has its quotes too. What a text says of
 /// itself decides how it is read, not what it is said to be.
 fn found_in(text: &str) -> (Vec<Found>, bool) {
+    found_at(text, 0)
+}
+
+/// The same, of a text that is inside `depth` others.
+fn found_at(text: &str, depth: usize) -> (Vec<Found>, bool) {
     let start = start_of(text);
-    let is_one_string = || {
-        let start = start.trim_end().as_bytes();
-        start.len() > 1 && start[0] == b'"' && end_of_string(start, 0) == Some(start.len())
-    };
     if GRAPHQL.is_match(start) {
-        (in_brackets(text, Notation::GraphQl), true)
+        (in_brackets(text, Notation::GraphQl, depth), true)
     } else if start.starts_with(['{', '[']) && !is_json(start) {
         // A log, an INI file or what a program prints of itself start so too.
-        let mut found = in_brackets(text, Notation::Json);
+        let mut found = in_brackets(text, Notation::Json, depth);
         found.extend(in_text(text));
         (in_order(found), true)
-    } else if start.starts_with(['{', '[']) || is_one_string() {
-        (in_brackets(text, Notation::Json), true)
+    } else if start.starts_with(['{', '[']) || is_one_string(start) {
+        (in_brackets(text, Notation::Json, depth), true)
     } else if start.starts_with('<') {
-        (in_xml(text), false)
+        (in_xml(text, depth), false)
     } else {
         (in_text(text), false)
     }
 }
 
-/// What makes secret a text that is a value inside another one: a JSON in a string of a JSON, or
-/// a GraphQL document.
-fn secret_inside(text: &str) -> Option<String> {
-    let (found, _) = found_in(text);
+/// What makes secret a text that is a value inside another one, which is inside `depth` more: a
+/// JSON in a string of a JSON, or a GraphQL document. It is the only way from one text to the
+/// next, so all of them end at `DEEPEST`.
+fn secret_inside(text: &str, depth: usize) -> Option<String> {
+    let depth = depth + 1;
+    if depth > DEEPEST && (is_document(text) || is_one_string(start_of(text))) {
+        return Some(String::new());
+    }
+    let (found, _) = found_at(text, depth);
     found.into_iter().next().map(|found| found.name)
 }
 
@@ -308,15 +325,55 @@ enum Holds {
     Values,
 }
 
-/// In a JSON or a GraphQL text. Each place is a whole value, with its quotes when it has them.
-fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
+/// The name of a value, as it is told of each place that it makes secret. Whoever writes a text
+/// decides how long it is: of a long one, how it starts is enough.
+#[derive(Clone)]
+struct Name {
+    told: Arc<str>,
+    is_secret: bool,
+}
+
+impl Name {
+    const LONGEST: usize = 100;
+
+    fn new(name: &str) -> Self {
+        let is_secret = is_secret_name(name);
+        let mut told = Cow::Borrowed(name);
+        if name.len() > Self::LONGEST {
+            told = Cow::Owned(name_to_tell(name));
+            while told.len() > Self::LONGEST {
+                told.to_mut().pop();
+            }
+        }
+        let told = told.into();
+        Self { told, is_secret }
+    }
+}
+
+/// How `name` is told, when what it has is a secret.
+fn secret_name(name: &str) -> Option<Arc<str>> {
+    let name = Name::new(name);
+    name.is_secret.then_some(name.told)
+}
+
+/// A name can be a secret too: it is told as one that has none.
+fn name_to_tell(name: &str) -> String {
+    match SHAPES.find(name) {
+        Some(secret) => start_of_secret(secret.as_str()),
+        None => name.to_owned(),
+    }
+}
+
+/// In a JSON or a GraphQL text, inside `depth` others. Each place is a whole value, with its
+/// quotes when it has them.
+fn in_brackets(text: &str, notation: Notation, depth: usize) -> Vec<Found> {
     let bytes = text.as_bytes();
     let is_graphql = notation == Notation::GraphQl;
     let mut found = Vec::new();
     // For each bracket that is open, the name that makes secret all that is in it.
-    let mut open: Vec<(Option<String>, Holds)> = Vec::new();
+    let mut open: Vec<(Option<Arc<str>>, Holds)> = Vec::new();
     // Until the next comma or the next name: a value without quotes can have several words.
-    let mut key: Option<String> = None;
+    let mut key: Option<Name> = None;
     let mut has_value = false;
     let mut at = 0;
     while let Some(byte) = bytes.get(at) {
@@ -329,7 +386,7 @@ fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
         match byte {
             b'{' | b'[' => {
                 let above = open.last().and_then(|(secret, _)| secret.clone());
-                let own = key.take().filter(|key| is_secret_name(key));
+                let own = key.take().filter(|key| key.is_secret).map(|key| key.told);
                 let first = if is_graphql {
                     Holds::Fields
                 } else {
@@ -379,7 +436,7 @@ fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
                 });
                 let place = at..end;
                 at = end;
-                let secret_key = key.as_ref().filter(|key| is_secret_name(key));
+                let secret_key = key.as_ref().filter(|key| key.is_secret);
                 let next = bytes[end..].iter().find(|b| !b.is_ascii_whitespace());
                 if next == Some(&b':') && (has_value || secret_key.is_none()) {
                     if SHAPES.is_match(&says) {
@@ -390,7 +447,7 @@ fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
                             is_around: false,
                         });
                     }
-                    key = Some(says.into_owned());
+                    key = Some(Name::new(&says));
                     has_value = false;
                     continue;
                 }
@@ -411,14 +468,18 @@ fn in_brackets(text: &str, notation: Notation) -> Vec<Found> {
                 let is_word = !is_quoted && matches!(&*says, "null" | "true" | "false");
                 let above = open.last().and_then(|(secret, _)| secret.as_ref());
                 let by_name = secret_key
+                    .map(|key| &key.told)
                     .or(above)
                     .filter(|_| !is_word && !is_left_to_variables(&says))
-                    .cloned();
+                    .map(|name| name.to_string());
                 let by_shape = || {
                     let is_one = SHAPES.is_match(&says);
-                    is_one.then(|| key.clone().unwrap_or_default())
+                    is_one.then(|| {
+                        key.as_ref()
+                            .map_or(String::new(), |key| key.told.to_string())
+                    })
                 };
-                let inside = || is_quoted.then(|| secret_inside(&says)).flatten();
+                let inside = || is_quoted.then(|| secret_inside(&says, depth)).flatten();
                 let whole = by_name.or_else(by_shape);
                 let is_around = whole.is_none();
                 if let Some(name) = whole.or_else(inside) {
@@ -520,20 +581,20 @@ fn unescaped(written: &str) -> Cow<'_, str> {
     Cow::Owned(says)
 }
 
-/// In an XML text: what its elements, its attributes and its comments say. What has a secret
-/// name makes secret all that is in it.
-fn in_xml(text: &str) -> Vec<Found> {
+/// In an XML text, inside `depth` others: what its elements, its attributes and its comments say.
+/// What has a secret name makes secret all that is in it.
+fn in_xml(text: &str, depth: usize) -> Vec<Found> {
     let mut found = Vec::new();
     // The elements that are open, each with the name that makes secret what is in it.
-    let mut open: Vec<(&str, Option<&str>)> = Vec::new();
+    let mut open: Vec<(&str, Option<Arc<str>>)> = Vec::new();
     let mut times: HashMap<&str, usize> = HashMap::new();
     let mut after = 0;
     for tag in MARKUP.captures_iter(text) {
         let (Some(whole), Some(name), Some(says)) = (tag.get(0), tag.get(2), tag.get(3)) else {
             continue;
         };
-        let above = open.last().and_then(|(_, secret)| *secret);
-        found.extend(said_in(text, after..whole.start(), above));
+        let above = open.last().and_then(|(_, secret)| secret.clone());
+        found.extend(said_in(text, after..whole.start(), above.as_deref(), depth));
         after = whole.end();
         let name = name.as_str();
         if tag.get(1).is_some_and(|sign| !sign.is_empty()) {
@@ -550,7 +611,7 @@ fn in_xml(text: &str) -> Vec<Found> {
             continue;
         }
         let own = name.rsplit(':').next().unwrap_or_default();
-        let secret = Some(own).filter(|own| is_secret_name(own)).or(above);
+        let secret = secret_name(own).or(above);
         for attribute in ATTRIBUTES.captures_iter(says.as_str()) {
             let (Some(name), Some(quoted)) = (attribute.get(1), attribute.get(2)) else {
                 continue;
@@ -561,23 +622,24 @@ fn in_xml(text: &str) -> Vec<Found> {
             }
             let from = says.start() + quoted.start() + 1;
             let at = from..from + quoted.len() - 2;
-            let named = Some(name.as_str()).filter(|name| is_secret_name(name));
-            found.extend(said_in(text, at, named.or(secret)));
+            let named = secret_name(name.as_str());
+            let secret = named.as_deref().or(secret.as_deref());
+            found.extend(said_in(text, at, secret, depth));
         }
         if !says.as_str().trim_end().ends_with('/') {
             open.push((name, secret));
             *times.entry(name).or_default() += 1;
         }
     }
-    let above = open.last().and_then(|(_, secret)| *secret);
-    found.extend(said_in(text, after..text.len(), above));
+    let above = open.last().and_then(|(_, secret)| secret.as_deref());
+    found.extend(said_in(text, after..text.len(), above, depth));
     found.extend(by_shape(text));
     in_order(found)
 }
 
 /// What `at` has when it may be secret, without the spaces around it: all that it says, when
-/// `secret` makes it so.
-fn said_in(text: &str, at: Range<usize>, secret: Option<&str>) -> Option<Found> {
+/// `secret` makes it so. `text` is inside `depth` others.
+fn said_in(text: &str, at: Range<usize>, secret: Option<&str>, depth: usize) -> Option<Found> {
     let start = at.end - text[at.clone()].trim_start().len();
     let written = text[at].trim();
     if written.is_empty() {
@@ -602,11 +664,12 @@ fn said_in(text: &str, at: Range<usize>, secret: Option<&str>) -> Option<Found> 
         });
     let name = match secret {
         Some(name) => (!is_left_to_variables(&says)).then(|| name.to_owned()),
-        // Something that is no tag, as `<?xml …?>`: it would be read here again for ever.
-        None if says.len() == written.len() && written.starts_with('<') => {
+        // Something that is no tag, as `<?xml …?>` or `{{a}} < 3`: it would be read here again,
+        // the same.
+        None if says.len() == written.len() && start_of(written).starts_with('<') => {
             in_text(written).into_iter().next().map(|found| found.name)
         }
-        None => secret_inside(&says),
+        None => secret_inside(&says, depth),
     };
     name.map(|name| Found {
         name,
@@ -770,6 +833,8 @@ pub(crate) struct Hiding {
     instead: &'static str,
     /// What was taken out, by its name, once each. A secret that has none, by how it starts.
     pub hidden: Vec<String>,
+    /// The names that are there: a text can have thousands.
+    named: HashSet<String>,
     /// The same, as it was written: what came back may have it too.
     taken: Vec<String>,
 }
@@ -781,6 +846,7 @@ impl Hiding {
         Self {
             instead,
             hidden,
+            named: HashSet::new(),
             taken,
         }
     }
@@ -790,13 +856,9 @@ impl Hiding {
         &self.taken
     }
 
-    /// A name can be a secret too: it is told as one that has none.
     fn told(&mut self, name: &str) {
-        let name = match SHAPES.find(name) {
-            Some(secret) => start_of_secret(secret.as_str()),
-            None => name.to_owned(),
-        };
-        if !self.hidden.contains(&name) {
+        let name = name_to_tell(name);
+        if self.named.insert(name.clone()) {
             self.hidden.push(name);
         }
     }
@@ -878,6 +940,16 @@ impl Hiding {
                 *name = self.name(name, name);
             }
         }
+    }
+
+    /// Who sends, of an address: all that is before the `@` of its server, spaces too.
+    pub fn user(&mut self, user: &str) -> String {
+        if is_left_to_variables(&user.replace(':', "")) {
+            return user.to_owned();
+        }
+        self.told(USER);
+        self.taken.push(user.to_owned());
+        self.instead.to_owned()
     }
 
     /// An address, with its query as it is written.
@@ -989,6 +1061,7 @@ impl Hiding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::random_texts::random_texts;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
 
@@ -1065,7 +1138,7 @@ mod tests {
     }
 
     fn in_json(text: &str) -> Vec<Found> {
-        in_brackets(text, Notation::Json)
+        in_brackets(text, Notation::Json, 0)
     }
 
     #[test]
@@ -1247,7 +1320,7 @@ mod tests {
                 "~<a>b</a>",
             ),
         ] {
-            assert_eq!(hidden(text, &in_xml(text)), expected, "{text}");
+            assert_eq!(hidden(text, &in_xml(text, 0)), expected, "{text}");
         }
     }
 
@@ -1568,18 +1641,180 @@ mod tests {
         assert_eq!(hiding.hidden, ["password", "token"]);
     }
 
-    /// Whoever writes a body does not make the app stop: each level is shorter than the one before.
+    /// Whoever writes a body does not make the app stop.
     #[test]
     fn a_document_in_a_document_ends() {
-        let mut text = "password".to_owned();
-        for _ in 0..200 {
-            text = format!("<a>{}</a>", text.replace('&', "&amp;").replace('<', "&lt;"));
+        let inside = |times: usize| {
+            let mut text = "password".to_owned();
+            for _ in 0..times {
+                text = format!("<a>{}</a>", text.replace('&', "&amp;").replace('<', "&lt;"));
+            }
+            text
+        };
+        assert_eq!(found_in(&inside(DEEPEST)).0, []);
+        // Nobody looked at what is further in: it is hidden.
+        for times in [DEEPEST + 2, 200] {
+            let text = inside(times);
+            assert_eq!(hidden(&text, &found_in(&text).0), "<a>~</a>", "{times}");
         }
-        assert_eq!(found_in(&text).0, []);
         for text in [
             "<?xml?>", "\"\"", "\"", "'", "{'", "<", "<!--", "((((", "{{", "query {(",
         ] {
             assert_eq!(found_in(text).0, [], "{text}");
+        }
+    }
+
+    /// It says that it is an XML after its variables, and has no tag to take away.
+    #[test]
+    fn a_variable_and_a_sign_that_is_no_tag_are_a_text() {
+        for (text, expected) in [
+            ("{{a}}<", "{{a}}<"),
+            ("{{a}} < 3", "{{a}} < 3"),
+            (" {{a}}{{b}}\n<= {{c}}", " {{a}}{{b}}\n<= {{c}}"),
+            // Between two tags it is hidden whole, and here there is none.
+            ("{{a}} < 3 token=x", "~"),
+            ("<a>{{a}} < 3</a>", "<a>{{a}} < 3</a>"),
+            ("<a>{{a}} < pin: x</a>", "<a>~</a>"),
+            ("<a b='{{a}} &lt; 3'/>", "<a b='{{a}} &lt; 3'/>"),
+            (r#"{"a": "{{a}} < 3"}"#, r#"{"a": "{{a}} < 3"}"#),
+            (r#"{"a": "{{a}} < 3 token=x"}"#, r#"{"a": ~}"#),
+        ] {
+            assert_eq!(hidden(text, &found_in(text).0), expected, "{text}");
+        }
+    }
+
+    /// Each of these is a little shorter each time that it is read, and is read again.
+    #[test]
+    fn a_text_that_is_inside_itself_many_times_ends_and_is_hidden() {
+        const TIMES: usize = 20_000;
+        let mut json = "[\"password=x".to_owned();
+        for _ in 0..100 {
+            let inside = json.replace('\\', r"\u005c").replace('"', r"\u0022");
+            json = format!("[\"{inside}");
+        }
+        for text in [
+            format!("<&{}", "amp;".repeat(TIMES)),
+            format!("{}{}", "<![CD".repeat(TIMES), "ATA[".repeat(TIMES)),
+            format!("{}{}", "<!".repeat(TIMES), "--".repeat(TIMES)),
+            json,
+        ] {
+            let found = found_in(&text).0;
+            assert_eq!(found.len(), 1, "{}", &text[..40]);
+            assert_eq!(found[0].at.end, text.len(), "{}", &text[..40]);
+        }
+    }
+
+    /// The name of a secret is told for each place that it makes secret: with a long one, 100 KB
+    /// of text were gigabytes.
+    #[test]
+    fn a_long_name_is_not_written_for_each_place_that_it_has() {
+        let name = format!("token{}", "x".repeat(20_000));
+        let many = |one: &str| one.repeat(5_000);
+        for text in [
+            format!("{{\"{name}\": [{}1]}}", many("1,")),
+            format!("{{\"{name}\": {}1", many("[")),
+            format!("<{name}>{}</{name}>", many("<a>1</a>")),
+            format!("<{name} {}/>", many("a=\"1\" ")),
+            format!("{{\"n{}\": {}", "x".repeat(20_000), many("a ")),
+        ] {
+            let (found, _) = found_in(&text);
+            let is_short = |one: &Found| one.name.len() <= Name::LONGEST;
+            assert!(found.iter().all(is_short), "{}", &text[..10]);
+        }
+        assert!(Name::new(&"é".repeat(200)).told.len() <= Name::LONGEST);
+        // Each of these was looked for in all that there was: it took minutes.
+        let names = (0..20_000).map(|n| format!("password{n}=x&")).collect();
+        for text in [
+            "pin={{a".repeat(80_000),
+            format!("{{{}", "{{a".repeat(200_000)),
+            names,
+        ] {
+            assert!(!Hiding::new("~").text(&text).is_empty());
+        }
+        // It is hidden all the same, and a secret that is in the name is not told.
+        let text = format!("{{\"{name} {JWT}\": \"hunter2\"}}");
+        let mut hiding = Hiding::new("~");
+        assert!(!hiding.text(&text).contains("hunter2"));
+        assert!(!format!("{:?}", hiding.hidden).contains(JWT));
+    }
+
+    #[test]
+    fn whatever_a_text_says_looking_at_it_ends() {
+        const PIECES: [&str; 64] = [
+            "{{a}}",
+            "{{",
+            "}}",
+            "{",
+            "}",
+            "[",
+            "]",
+            "(",
+            ")",
+            "<",
+            ">",
+            "</",
+            "/>",
+            "<a>",
+            "</a>",
+            "<a b=",
+            "<token>",
+            "<?",
+            "<!--",
+            "-->",
+            "<![CDATA[",
+            "]]>",
+            "<![CD",
+            "ATA[",
+            "&lt;",
+            "&gt;",
+            "&quot;",
+            "&amp;",
+            "amp;",
+            "lt;",
+            "\"",
+            "'",
+            "\"\"\"",
+            "\\",
+            "\\\"",
+            r"\u0022",
+            r"\u005c",
+            "u005c",
+            r"\u",
+            ":",
+            "=",
+            ",",
+            ";",
+            "&",
+            "?",
+            "#",
+            "$",
+            "@",
+            "//",
+            "https://",
+            "query",
+            "mutation {",
+            "password",
+            "token",
+            "Bearer ",
+            "{{b}}:",
+            "x",
+            "3",
+            "ñ",
+            "\u{a0}",
+            " ",
+            "\n",
+            "%5B",
+            "ghp_0123456789abcdefghij",
+        ];
+        for text in random_texts(&PIECES, 24, 10_000) {
+            for named in ["payload", "Cookie", "password"] {
+                let found = in_order(places_in_value(named, &text));
+                assert!(replaced(&text, &found, "").len() <= text.len(), "{text}");
+            }
+            let mut hiding = Hiding::new("~");
+            hiding.text(&text);
+            hiding.address(&text);
+            hiding.value("payload", &text);
         }
     }
 }

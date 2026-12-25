@@ -15,6 +15,8 @@ pub mod open_tabs;
 mod personal;
 pub mod postman;
 mod problem;
+#[cfg(test)]
+mod random_texts;
 mod secrets;
 pub mod send;
 mod settings;
