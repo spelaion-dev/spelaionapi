@@ -1151,9 +1151,20 @@ fn a_server_is_seen_whole_whatever_it_looks_like() {
     let jwt = "eyJhbGciOiJIUzI1.evil.test";
     let key = "sk-0123456789abcdef0123.evil.test";
     for server in [jwt, key, "token=evil.test", "password:80"] {
+        // Read as a text, what follows these is a part of the secret that they name.
+        let after = if server.contains(['=', ':']) {
+            "/•••"
+        } else {
+            "/orders?token=•••"
+        };
         for (address, shown) in [
             (format!("https://{server}/orders"), None),
             (format!("HTTPS:\\\\\\\\{server}/orders"), None),
+            // All that is before the last `@` is who sends, spaces too.
+            (
+                format!("https:// x@y@{server}/orders?token={SECRET}"),
+                Some(format!("https://•••@{server}{after}")),
+            ),
             (
                 format!("https://ana:{SECRET}@{server}/orders?token={SECRET}"),
                 Some(format!("https://•••@{server}/orders?token=•••")),

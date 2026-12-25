@@ -942,6 +942,16 @@ impl Hiding {
         }
     }
 
+    /// Who sends, of an address: all that is before the `@` of its server, spaces too.
+    pub fn user(&mut self, user: &str) -> String {
+        if is_left_to_variables(&user.replace(':', "")) {
+            return user.to_owned();
+        }
+        self.told(USER);
+        self.taken.push(user.to_owned());
+        self.instead.to_owned()
+    }
+
     /// An address, with its query as it is written.
     pub fn address(&mut self, address: &str) -> String {
         let (whole, after) = address.split_at(address.find('#').unwrap_or(address.len()));
