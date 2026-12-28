@@ -357,6 +357,32 @@ mod once {
         assert_eq!(server.seen.connections(), 3);
     }
 
+    /// The request that goes as a server closes its connection is lost, and many servers say when
+    /// they do.
+    #[tokio::test]
+    async fn a_kept_connection_is_left_before_the_server_closes_it() {
+        for (said, waits, connections) in [
+            ("timeout=30", 0, 1),
+            ("timeout=2", 0, 1),
+            ("timeout=2", 1_100, 2),
+            ("timeout=1", 0, 2),
+        ] {
+            let server = server(move |mut talk| async move {
+                while talk.head().await.is_some() {
+                    let head = "HTTP/1.1 200 OK\r\nContent-Length: 0\r\nKeep-Alive: ";
+                    talk.write(format!("{head}{said}\r\n\r\n")).await;
+                }
+            })
+            .await;
+            let client = Client::new();
+            let address = format!("http://127.0.0.1:{}/", server.port);
+            done(fetch(&client, &address, Terms::default()).await);
+            tokio::time::sleep(Duration::from_millis(waits)).await;
+            done(fetch(&client, &address, Terms::default()).await);
+            assert_eq!(server.seen.connections(), connections, "{said}, {waits} ms");
+        }
+    }
+
     #[tokio::test]
     async fn a_kept_connection_that_dies_with_the_request_fails_and_does_not_repeat_it() {
         let server = server(|mut talk| async move {

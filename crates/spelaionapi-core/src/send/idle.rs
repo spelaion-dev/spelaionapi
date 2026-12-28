@@ -3,6 +3,9 @@
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
+use hyper::HeaderMap;
+use hyper::header::HeaderName;
+
 use super::connect::{Connection, Sender};
 use super::outgoing::Server;
 use super::route::Route;
@@ -12,8 +15,30 @@ use super::tls::TlsSettings;
 /// have forgotten it without saying so.
 const KEPT: Duration = Duration::from_secs(60);
 
+/// How much sooner than a server says it is let go: the server starts to count before its answer
+/// is here, and a request takes time to arrive.
+const SPARE: Duration = Duration::from_secs(1);
+
+/// `timeout=5`: in how many seconds the server closes a connection that nobody uses.
+const KEEP_ALIVE: HeaderName = HeaderName::from_static("keep-alive");
+
 /// How long a connection has to be ready again once its answer has ended.
 const TIDY: Duration = Duration::from_millis(50);
+
+/// How long the connection of an answer with these `headers` waits for another send. A request
+/// that goes as the server closes it is lost, and is never sent again.
+pub(super) fn time_kept(headers: &HeaderMap) -> Duration {
+    let values = headers.get_all(KEEP_ALIVE).iter();
+    let said = values
+        .filter_map(|value| value.to_str().ok())
+        .flat_map(|value| value.split(','))
+        .filter_map(|one| one.split_once('='))
+        .filter(|(name, _)| name.trim().eq_ignore_ascii_case("timeout"))
+        .filter_map(|(_, seconds)| seconds.trim().trim_matches('"').parse().ok())
+        .map(Duration::from_secs)
+        .min();
+    said.map_or(KEPT, |said| KEPT.min(said.saturating_sub(SPARE)))
+}
 
 /// What two sends must have in common to go by the same connection.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -29,6 +54,8 @@ struct Kept {
     key: Key,
     connection: Connection,
     since: Instant,
+    /// As `time_kept` says.
+    time: Duration,
 }
 
 #[derive(Default)]
@@ -41,7 +68,7 @@ impl Idle {
     /// still go by it end.
     fn alive(&self) -> MutexGuard<'_, Vec<Kept>> {
         let mut kept = self.kept.lock().unwrap_or_else(PoisonError::into_inner);
-        kept.retain(|one| one.since.elapsed() < KEPT && one.connection.is_good());
+        kept.retain(|one| one.since.elapsed() < one.time && one.connection.is_good());
         kept
     }
 
@@ -61,8 +88,11 @@ impl Idle {
         Some(kept.swap_remove(at).connection)
     }
 
-    /// Keeps `connection`, whose answer has ended, if it can take another request.
-    pub async fn keep(self: &Arc<Self>, key: Key, mut connection: Connection) {
+    /// Keeps `connection`, whose answer has ended, for `time` if it can take another request.
+    pub async fn keep(self: &Arc<Self>, key: Key, mut connection: Connection, time: Duration) {
+        if time.is_zero() {
+            return;
+        }
         // Not for long: a server that answered before the whole request arrived may never read
         // the rest of it.
         if !matches!(
@@ -81,15 +111,45 @@ impl Idle {
                 key,
                 connection,
                 since: Instant::now(),
+                time,
             });
         }
         // So that the last one is closed too, with no other send to do it.
         let idle = Arc::downgrade(self);
         tokio::spawn(async move {
-            tokio::time::sleep(KEPT + TIDY).await;
+            tokio::time::sleep(time + TIDY).await;
             if let Some(idle) = idle.upgrade() {
                 drop(idle.alive());
             }
         });
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_connection_waits_for_less_than_its_server_says() {
+        for (said, seconds) in [
+            (&[][..], 60),
+            (&["timeout=5"], 4),
+            (&["max=100, Timeout = \"30\""], 29),
+            (&["max=100", "timeout=9, timeout=7"], 6),
+            (&["timeout=3600"], 60),
+            (&["timeout=1"], 0),
+            (&["timeout=0"], 0),
+            (&["timeout=soon, max", "", "timeout"], 60),
+        ] {
+            let mut headers = HeaderMap::new();
+            for value in said {
+                headers.append(KEEP_ALIVE, value.parse().unwrap());
+            }
+            assert_eq!(
+                time_kept(&headers),
+                Duration::from_secs(seconds),
+                "{said:?}"
+            );
+        }
     }
 }
