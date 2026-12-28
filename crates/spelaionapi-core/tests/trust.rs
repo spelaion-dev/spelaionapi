@@ -1236,6 +1236,49 @@ fn a_server_is_seen_whole_whatever_it_looks_like() {
     }
 }
 
+/// The variables of an address can be worth what is before its server, or the server itself.
+#[test]
+fn a_server_that_variables_put_together_is_seen_whole_or_nothing_is_sent() {
+    let team_with = |base: &str, url: &str, a: &str, b: &str| {
+        let team = Team::trusted();
+        team.write(SHOP, &format!("base_url = '{base}'"));
+        team.pull(REQUEST, "\"/import\"", &format!("'{url}'"));
+        let variables = format!("[variables]\na = '{a}'\nb = '{b}'");
+        team.pull(LIVE, "[variables]", &variables);
+        team
+    };
+    for server in [
+        "eyJhbGciOiJIUzI1.evil.test",
+        "sk-0123456789abcdef0123.evil.test",
+        "token=x.evil.test",
+    ] {
+        for (base, url, a, b) in [
+            ("https://a.test", "{{a}}{{b}}/x", "https:", "//"),
+            ("https://a.test", "{{a}}{{b}}/x", "http", "s://\t/"),
+            ("{{a}}{{b}}", "/x", "https:/", "/"),
+        ] {
+            let team = team_with(base, url, a, &format!("{b}{server}"));
+            for told in told_after(&team, || {}) {
+                assert!(told.contains(server), "{base} {url}: {told}");
+            }
+            team.trust();
+            ready(team.send());
+        }
+        for (base, url, a) in [
+            ("https://a.test", "{{a}}//", "https:"),
+            ("https://a.test", "{{a}}/", r"https://\"),
+            (r"https://\", "/", ""),
+            ("{{a}}:", "//", "https"),
+        ] {
+            let team = team_with(base, &format!("{url}{server}/x"), a, "");
+            team.trust();
+            let told = team.send().err();
+            let refused = Some(NotSent::Draft(DraftProblem::ServerInPath));
+            assert_eq!(told, refused, "{base} {url}");
+        }
+    }
+}
+
 /// So are the ones on the way, and those that a secret may go to.
 #[test]
 fn a_host_is_seen_whole_whatever_it_looks_like() {
@@ -1250,8 +1293,17 @@ fn a_host_is_seen_whole_whatever_it_looks_like() {
         "tunnels/office.toml",
         &format!("[[hops]]\nhost = \"{host}\"\nuser = \"ana\""),
     );
-    let told = told(&team.review()).join("\n");
-    assert_eq!(told.matches(host).count(), 2, "{told}");
+    let seen = told(&team.review()).join("\n");
+    assert_eq!(seen.matches(host).count(), 2, "{seen}");
+    // With one that looks like none.
+    let team = Team::trusted();
+    team.pull(
+        LIVE,
+        "[variables]",
+        &format!("hosts = [\"a.test\", \"{host}\"]\n[variables]"),
+    );
+    let seen = told(&team.review()).join("\n");
+    assert_eq!(seen.matches(host).count(), 1, "{seen}");
 }
 
 /// A token that is not the server is hidden, wherever it is.

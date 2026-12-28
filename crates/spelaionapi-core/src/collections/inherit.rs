@@ -317,6 +317,18 @@ impl Inherited {
         }
     }
 
+    /// What a folder gives that says only where its requests go.
+    #[cfg(test)]
+    pub(crate) fn of_base_url(base_url: &str) -> Self {
+        let mut given = Self::default();
+        let says = FolderDefaults {
+            base_url: Some(base_url.to_owned()),
+            ..FolderDefaults::default()
+        };
+        given.by_folder(PathBuf::new(), &says);
+        given
+    }
+
     fn by_folder(&mut self, file: PathBuf, says: &FolderDefaults) {
         let above = self.base_url.as_ref().map(|base| base.value.clone());
         let origin = Origin::Folder(Arc::new(FolderOrigin {

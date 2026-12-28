@@ -47,6 +47,17 @@ impl Values {
         values
     }
 
+    /// Each name with what it is worth, which is no secret.
+    #[cfg(test)]
+    pub fn of_texts<'a>(texts: impl IntoIterator<Item = (&'a str, &'a str)>) -> Self {
+        let mut values = Self::default();
+        for (name, text) in texts {
+            let text = Worth::Text(text.to_owned());
+            values.by_name.insert(name.to_owned(), text);
+        }
+        values
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         Some(match self.by_name.get(name)? {
             Worth::Text(text) => text.clone(),

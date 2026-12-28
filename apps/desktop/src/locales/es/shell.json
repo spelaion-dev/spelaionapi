@@ -260,6 +260,7 @@
     "variable": "«{{name}}» es una variable sin valor aquí: dáselo en el entorno elegido junto a Enviar. No se ha enviado nada.",
     "mistyped": "Hay dos llaves de apertura que no forman una variable. No se ha enviado nada.",
     "noBaseUrl": "La dirección empieza por «/», y ninguna carpeta de esta petición tiene un «base_url» que poner delante.",
+    "serverInPath": "Con lo que valen sus variables, el servidor de esta dirección quedaría en la ruta: escribe el servidor entero, con su «https://», antes de la ruta. No se ha enviado nada.",
     "twoCredentials": "Una cabecera y la autenticación dicen las dos quién envía: deja solo una.",
     "folderDoesNotLoad": "No se sabe qué da una carpeta a esta petición, así que no se ha enviado nada. {{detail}}",
     "noFolder": "La carpeta «{{folder}}» de esta petición ya no está. No se ha enviado nada.",

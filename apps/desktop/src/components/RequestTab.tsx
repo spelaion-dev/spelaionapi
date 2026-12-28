@@ -103,6 +103,7 @@ function isOfAddress(error: CommandError): boolean {
     case "credentialsInAddress":
     case "braces":
     case "noBaseUrl":
+    case "serverInPath":
       return true;
     case "notMethod":
     case "notHeaderName":

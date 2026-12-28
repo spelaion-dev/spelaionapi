@@ -367,6 +367,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.mistyped");
     case "noBaseUrl":
       return t("draft.noBaseUrl");
+    case "serverInPath":
+      return t("draft.serverInPath");
     case "twoCredentials":
       return t("draft.twoCredentials");
     case "colonInUser":

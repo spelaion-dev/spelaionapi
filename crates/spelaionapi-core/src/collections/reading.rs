@@ -676,14 +676,20 @@ fn check_no_query(at: &Place, url: &str) -> Checked<()> {
 /// The scheme and the authority of a whole address, and what comes after them. `None` for the
 /// first when a variable starts it.
 pub(crate) fn split_address(url: &str) -> Option<(&str, &str)> {
+    let (scheme, path) = places_in_address(url);
+    if scheme == 0 && !matches!(pieces(url).first(), Some(Piece::Variable(_))) {
+        return None;
+    }
+    Some((&url[scheme..path], &url[path..]))
+}
+
+/// Where the scheme of `url` ends, `0` when it has none, and where its path starts.
+fn places_in_address(url: &str) -> (usize, usize) {
     let lower = url.to_ascii_lowercase();
     let scheme = ["http://", "https://"]
         .into_iter()
         .find(|scheme| lower.starts_with(scheme))
         .map_or(0, str::len);
-    if scheme == 0 && !matches!(pieces(url).first(), Some(Piece::Variable(_))) {
-        return None;
-    }
     let path = url[scheme..].find('/').map_or(url.len(), |at| scheme + at);
     // `{{base}}://host/x`: the slashes are the scheme's.
     let path = match url[path..].strip_prefix("//") {
@@ -693,7 +699,17 @@ pub(crate) fn split_address(url: &str) -> Option<(&str, &str)> {
         }
         _ => path,
     };
-    Some((&url[scheme..path], &url[path..]))
+    (scheme, path)
+}
+
+/// What is before the path of the address `url`, where its server has to be, and never its query.
+/// Whoever reads an address takes a `\` for a `/` too.
+pub(crate) fn start_of_address(url: &str) -> &str {
+    let whole = &url[..url.find(['?', '#']).unwrap_or(url.len())];
+    let (scheme, path) = places_in_address(whole);
+    let server = whole[scheme..path].trim_start_matches('\\');
+    let start = path - server.len();
+    &whole[..server.find('\\').map_or(path, |at| start + at)]
 }
 
 fn check_whole_address(at: &Place, url: &str) -> Checked<()> {

@@ -24,8 +24,9 @@ pub(crate) enum Kind {
 }
 
 /// `{{name}}`, or `${env:NAME}` in an environment: what it is worth is not known here.
-static VARIABLES: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\{\{[^{}]*\}\}|\$\{[^{}]*\}").expect("a regular expression"));
+static VARIABLES: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"\{\{[^{}/\\?#@]*\}\}|\$\{[^{}/\\?#@]*\}").expect("a regular expression")
+});
 
 /// What is before the server of an address, however whoever reads it finds it: `https:\\a.test`
 /// says one too, and an end of line is taken out wherever it is.
@@ -48,16 +49,27 @@ fn with_words(text: &str) -> Cow<'_, str> {
     })
 }
 
+/// The same, in what a variable gives to a server: another one can have what is before it, as in
+/// `s://a.test`, `//a.test` or `/a.test`.
+static BEFORE_HALF: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^\s*(?i:(?:(?:(?:h?t)?t)?p)?s?:)?[/\\\t\r\n]*").expect("a regular expression")
+});
+
 /// Where the server of `text` is, with who sends to it, when it has one.
 pub(crate) fn server_in(text: &str, kind: Kind) -> Option<Range<usize>> {
-    let start = match (BEFORE_SERVER.find(text), kind) {
-        (Some(before), _) => before.end(),
-        (None, Kind::Any | Kind::Note) => return None,
-        (None, Kind::Address) => split_address(text).map(|_| 0)?,
-        (None, Kind::Server) => 0,
+    let before = BEFORE_SERVER.find(text).map(|before| before.end());
+    let start = match kind {
+        Kind::Any | Kind::Note => before?,
+        Kind::Address => before.or_else(|| split_address(text).map(|_| 0))?,
+        Kind::Server => before.unwrap_or(0).max(start_of_half(text)),
     };
     let len = text[start..].find(['/', '\\', '?', '#', ' ']);
     Some(start..len.map_or(text.len(), |len| start + len))
+}
+
+/// Past what is before the server in `text`, which a variable gives to one.
+fn start_of_half(text: &str) -> usize {
+    BEFORE_HALF.find(text).map_or(0, |before| before.end())
 }
 
 /// Whether `url`, which says where a request goes, finds a server in `address`, whatever its
@@ -96,28 +108,36 @@ fn read_by_url(address: &str) -> Option<bool> {
 /// `https:// x@a.test` goes to `a.test`, and `ws:a.test` too.
 pub(crate) fn server_read_in(text: &str, kind: Kind) -> Option<(usize, Range<usize>)> {
     let words = with_words(text);
-    let (start, is_of_the_web) = if let Some(is_of_the_web) = read_by_url(text) {
+    // `s://a.test` is of the web, where a `\` ends the server: what is before it can be `http`.
+    let is_half = kind == Kind::Server && text[..start_of_half(text)].contains(':');
+    let read = if is_half { None } else { read_by_url(text) };
+    let (start, is_of_the_web) = if let Some(is_of_the_web) = read {
         let scheme = words.find(':')? + 1;
         let rest = words[scheme..].trim_start_matches(SLASHES);
         (words.len() - rest.len(), is_of_the_web)
     } else {
-        let can_be_one = match kind {
-            Kind::Any | Kind::Note => false,
-            Kind::Address => split_address(text).is_some(),
-            Kind::Server => true,
+        let is_whole = || BEFORE_SERVER.is_match(text);
+        let start = match kind {
+            Kind::Any | Kind::Note => return None,
+            Kind::Address if is_whole() || split_address(text).is_none() => return None,
+            Kind::Address => 0,
+            Kind::Server => match start_of_half(text) {
+                start if text[..start].trim().is_empty() && is_whole() => return None,
+                start => start,
+            },
         };
-        let is_whole = text.starts_with(['/', '\\']) || BEFORE_SERVER.is_match(text);
-        let is_one = can_be_one && !is_whole;
-        (0, is_one.then(|| read_by_url(&format!("https://{text}")))??)
+        (start, read_by_url(&format!("https://{}", &text[start..]))?)
     };
     let rest = &words[start..];
     let ends = |c: char| matches!(c, '/' | '?' | '#') || (c == '\\' && is_of_the_web);
     let whole = &rest[..rest.find(ends).unwrap_or(rest.len())];
     // Who sends can have spaces, and an `@`.
     let at = whole.rfind('@').map_or(0, |at| at + 1);
-    // What is taken out at the end.
+    let server = &whole[at..];
+    // What is taken out at the end of an address, and nowhere else.
+    let is_last = whole.len() == rest.len();
     let is_blank = |c: char| c <= ' ' || c.is_whitespace();
-    let len = whole[at..].trim_end_matches(is_blank).len();
+    let len = server.trim_end_matches(|c| is_last && is_blank(c)).len();
     (len > 0).then_some((start, start + at..start + at + len))
 }
 
