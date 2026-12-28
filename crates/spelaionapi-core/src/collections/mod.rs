@@ -42,7 +42,9 @@ pub use model::{
 pub use path::PathProblem;
 pub(crate) use path::{NotReplaced, encoded_in_path, fill_path, replace_in_address};
 pub use reading::{InvalidRequest, RequestProblem};
-pub(crate) use reading::{could_be_a_teams, is_reserved, is_token, split_address, with_lf};
+pub(crate) use reading::{
+    could_be_a_teams, is_reserved, is_token, split_address, start_of_address, with_lf,
+};
 pub use saving::SaveError;
 pub(crate) use saving::save;
 pub(crate) use schemas::schema;

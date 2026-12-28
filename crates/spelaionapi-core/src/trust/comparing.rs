@@ -19,7 +19,7 @@ use super::snapshots::{
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
     Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, FolderDefaults, Inherited,
-    Request, open_body_file, split_address, variable_names,
+    Request, open_body_file, start_of_address, variable_names,
 };
 use crate::environments::{
     Environment, EnvironmentsFolder, KNOWN_HOSTS_FILE, OpenEnvironment, TeamsTunnel, Value,
@@ -236,12 +236,9 @@ impl Comparing {
         }
     }
 
-    /// `item` sends to `address`.
+    /// `item` sends to `address`. One whose server is after its start is not sent.
     fn sends_to(&mut self, item: &str, address: &str) {
-        let Some((_, path)) = split_address(address) else {
-            return;
-        };
-        for name in variable_names(&address[..address.len() - path.len()]) {
+        for name in variable_names(start_of_address(address)) {
             let items = self.servers.entry(name.to_owned()).or_default();
             items.insert(item.to_owned());
         }

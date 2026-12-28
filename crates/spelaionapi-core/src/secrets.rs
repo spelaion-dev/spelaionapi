@@ -1008,11 +1008,6 @@ impl Hiding {
         }
     }
 
-    /// `text` without who sends it, when it has one.
-    pub fn without_who_sends(&mut self, text: &str, kind: Kind) -> Option<String> {
-        who_sends(text, kind).map(|user| self.without(text, user))
-    }
-
     /// `text` without `user`. `https://a.test password: x@b.test/y` is a password too, that goes
     /// on after its `@`: it is taken out here, as nothing would say so after.
     fn without(&mut self, text: &str, user: Found) -> String {

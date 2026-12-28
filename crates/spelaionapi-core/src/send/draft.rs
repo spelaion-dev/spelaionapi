@@ -11,7 +11,8 @@ use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
     Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Row, Together,
-    encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced, variable_names,
+    encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced, start_of_address,
+    variable_names,
 };
 use crate::environments::Values;
 use crate::trust::FileNow;
@@ -58,6 +59,9 @@ pub enum DraftProblem {
     VariableInName { name: String },
     #[error("the address starts with `/`, and no folder has a `base_url`")]
     NoBaseUrl,
+    /// The review of a team's folder would not show it as the server (`trust`).
+    #[error("the server is in what is written as the path of the address, and not before it")]
+    ServerInPath,
     #[error("a header and the authentication both say who sends: only one can")]
     TwoCredentials,
     #[error("a user name has no `:`: it is what separates it from the password")]
@@ -245,6 +249,7 @@ impl Draft {
         let worth = |name: &str| values.get(name);
         let whole = self.whole(given, |value| values.has_secret_in(value))?;
         let address = whole.address();
+        let start = whole.start().to_owned();
         let files = self.body.iter().flat_map(|b| content::values_of(b).files);
         let texts = [&address].into_iter().chain(self.texts(&whole.given));
         content::check_variables(texts.chain(files), worth)?;
@@ -256,6 +261,7 @@ impl Draft {
             headers.push((row.name, value));
         }
 
+        let start = replaced(&start, worth)?;
         // A brace after the path is a character as any other.
         let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
         let path = replace_in_address(path, worth).map_err(|problem| match problem {
@@ -317,6 +323,10 @@ impl Draft {
             )
             .collect();
         let outgoing = Outgoing::new(&self.method, &address, &headers, written.payload)?;
+        // `{{a}}//b.test` goes to `b.test` when `a` is `https:`, and a review takes it for a path.
+        if !outgoing.is_for_server_of(&start) {
+            return Err(DraftProblem::ServerInPath);
+        }
         let seconds = |given: Option<u32>| given.map(|n| Duration::from_secs(n.into()));
         let usual = Limits::default();
         let limits = Limits {
@@ -355,6 +365,15 @@ impl Whole {
             }
             Some(_) | None => self.written.clone(),
         }
+    }
+
+    /// What is before the path, where the server has to be: in the `base_url` alone, if it goes
+    /// after one.
+    fn start(&self) -> &str {
+        start_of_address(match &self.given.base_url {
+            Some(base) if self.written.starts_with('/') => base,
+            Some(_) | None => &self.written,
+        })
     }
 }
 
@@ -512,6 +531,75 @@ mod tests {
         let mut path = draft("https://a/{id}");
         path.path = BTreeMap::from([("id".into(), "{{id}}".into())]);
         assert_eq!(refused(&path), variable("id"));
+    }
+
+    /// The review of a team's folder shows as the server what is before the path of an address,
+    /// and each address on its own.
+    #[test]
+    fn the_server_is_not_in_what_is_written_as_the_path() {
+        let send = |base: &str, address: &str, a: &str, b: &str| {
+            let values = Values::of_texts([("a", a), ("b", b)]);
+            let given = Inherited::of_base_url(base);
+            let made = draft(address).outgoing_with(Some(given), &values);
+            made.map(|made| made.outgoing.address())
+        };
+        for (base, address, a, b) in [
+            ("", "{{a}}//x.test/y", "https:", ""),
+            ("", "{{a}}//x.test/y", "https:/", ""),
+            ("", "{{a}}/x.test/y", "https://\\", ""),
+            ("", "{{a}}/x.test/y", "https://\t", ""),
+            ("", "{{a}}\\x.test/y", "https://", ""),
+            ("", "{{a}}//{{b}}/y", "https:", "x.test"),
+            ("", "{{a}}{{b}}//x.test/y", "https", ":"),
+            ("", "https://{{a}}//x.test/y", "", ""),
+            ("", "https://{{a}}//x.test/y", "/", ""),
+            ("", "https://{{a}}\\x.test/y", "\\", ""),
+            ("https://\\", "/x.test/y", "", ""),
+            ("{{a}}", "//x.test/y", "https:", ""),
+            // With what comes after it, it would be a scheme and its slashes.
+            ("{{a}}:", "//x.test/y", "https", ""),
+            ("{{a}}:", "//{{b}}/y", "https", "x.test"),
+        ] {
+            let refused = send(base, address, a, b);
+            let expected = Err(DraftProblem::ServerInPath);
+            assert_eq!(refused, expected, "{base} {address}: {a}, {b}");
+        }
+        for (base, address, a, b, expected) in [
+            ("", "{{a}}/y", "https://x.test/", "", "https://x.test/y"),
+            ("", "{{a}}/y", " https://x.test/v", "", "https://x.test/v/y"),
+            ("", "{{a}}//y", "https://x.test", "", "https://x.test//y"),
+            ("", "{{a}}\\y", "https://x.test", "", "https://x.test/y"),
+            (
+                "",
+                "{{a}}://{{b}}/y",
+                "http",
+                "x.test:81",
+                "http://x.test:81/y",
+            ),
+            ("", "{{a}}:{{b}}/y", "https", "//x.test", "https://x.test/y"),
+            (
+                "",
+                "{{a}}{{b}}",
+                "https:/",
+                "/x.test/y?z",
+                "https://x.test/y?z",
+            ),
+            ("", "http{{a}}://{{b}}/y", "s", "x.test", "https://x.test/y"),
+            (
+                "",
+                "https://{{a}}{{b}}?z",
+                "x.te",
+                "st",
+                "https://x.test/?z",
+            ),
+            ("", "https://\\{{a}}/y", "x.test", "", "https://x.test/y"),
+            ("{{a}}", "//y", "https://x.test", "", "https://x.test//y"),
+            ("{{a}}/v/", "/y", "https://x.test", "", "https://x.test/v/y"),
+            ("{{a}}://{{b}}", "/y", "https", "x.test", "https://x.test/y"),
+        ] {
+            let sent = send(base, address, a, b);
+            assert_eq!(sent.as_deref(), Ok(expected), "{base} {address}: {a}, {b}");
+        }
     }
 
     /// What the folders `c` and `c/d` give, from these `_folder.toml`.

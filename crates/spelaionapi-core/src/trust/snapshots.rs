@@ -16,7 +16,7 @@ use toml::{Table, Value};
 
 use super::{Change, Said};
 use crate::collections::variable_names;
-use crate::secrets::{Hiding, Kind, places_in_text, server_in, server_read_in};
+use crate::secrets::{Hiding, Kind, places_in_text, server_in, server_read_in, user_read_in};
 
 /// What goes in place of a secret.
 const MARK: &str = "•••";
@@ -297,13 +297,12 @@ pub(super) fn variable_field(name: &str) -> String {
 fn with_its_server(text: &str, kind: Kind) -> String {
     let written = server_in(text, kind);
     let read = server_read_in(text, kind);
-    let mut hiding = Hiding::new(MARK);
     // `https://ana:my pass@`, which a variable can be worth: there is no server to see.
     if read.is_none()
-        && let Some(shown) = hiding.without_who_sends(text, kind)
+        && let Some(user) = user_read_in(text, kind)
     {
-        let shown = hiding.address_as_written(&shown);
-        return hiding.text(&shown);
+        let after = user.end + 1;
+        return as_it_is_read(text, user.start, after..after, written.map(|at| at.end));
     }
     let is_the_same = |start: usize, server: &Range<usize>| {
         written.as_ref().is_some_and(|written| {
@@ -312,8 +311,11 @@ fn with_its_server(text: &str, kind: Kind) -> String {
             written.start == start && after.is_some_and(|after| after.trim().is_empty())
         })
     };
+    let has_reference = |user: &str| !references(user).is_empty();
     match read {
-        Some((start, server)) if !is_the_same(start, &server) => {
+        Some((start, server))
+            if has_reference(&text[start..server.start]) || !is_the_same(start, &server) =>
+        {
             as_it_is_read(text, start, server, written.map(|at| at.end))
         }
         Some(_) | None => as_it_is_written(text, written),
@@ -349,7 +351,15 @@ fn as_it_is_read(text: &str, start: usize, server: Range<usize>, other: Option<u
     let mut hiding = Hiding::new(MARK);
     let (before, rest) = (&text[..start], &text[server.end..]);
     let user = match text[start..server.start].strip_suffix('@') {
-        Some(user) => hiding.user(user) + "@",
+        Some(user) => {
+            // `${env:HOME}` can have the `/` that ends the server: `https://a.test${env:HOME}@b`.
+            let after_reference = user.rfind("${").and_then(|at| {
+                let end = user[at..].find('}')?;
+                Some(at + end + 1)
+            });
+            let (seen, user) = user.split_at(after_reference.unwrap_or(0));
+            format!("{seen}{}@", hiding.user(user))
+        }
         None => String::new(),
     };
     let places = |from: usize| {
@@ -369,16 +379,20 @@ fn as_it_is_read(text: &str, start: usize, server: Range<usize>, other: Option<u
         .into_iter()
         .any(|from| places(from).any(is_missed));
     // A path that starts with `//` is read as another address, but only once its secrets are out:
-    // in `//token=a@b`, what is before the `@` is no user. The `x` makes it a path until then.
-    let shown = hiding.address_as_written(&format!("x{rest}"));
-    let shown = shown.strip_prefix('x').unwrap_or(&shown);
+    // in `//token=a@b`, what is before the `@` is no user. The dot makes it a path until then, and
+    // no scheme of what starts with `:`.
+    let shown = hiding.address_as_written(&format!(".{rest}"));
+    let shown = shown.strip_prefix('.').unwrap_or(&shown);
     let is_blank = |c: char| c <= ' ' || c.is_whitespace();
     let blanks = rest.len() - rest.trim_start_matches(is_blank).len();
     let after = if goes_on && blanks < rest.len() {
         MARK.to_owned()
     } else {
         let shown = hiding.text(shown);
-        hiding.address_as_written(&shown)
+        // `://a@b` is read as one too, after a scheme.
+        let scheme = if shown.starts_with(':') { "x" } else { "" };
+        let shown = hiding.address_as_written(&format!("{scheme}{shown}"));
+        shown[scheme.len()..].to_owned()
     };
     // What ends the server is seen, or it would seem to go on.
     let ends = rest[blanks..].starts_with(['/', '\\', '?', '#']);
@@ -495,8 +509,9 @@ fn field_of(name: &str) -> (&str, Option<&str>) {
 pub(super) fn read_whole(changes: &mut [Change], now: &Snapshot) {
     let now = said_by(Some(now));
     for change in changes {
-        let is_hidden = matches!(change.after, Some(Said::WithSecrets(_)));
-        if let Some(said) = now.get(change.field.as_str()).filter(|_| is_hidden) {
+        // A list that has a text and a hidden one is told as a text.
+        let is_told = matches!(change.after, Some(Said::WithSecrets(_) | Said::Text(_)));
+        if let Some(said) = now.get(change.field.as_str()).filter(|_| is_told) {
             change.after = Some(said.clone());
         }
     }
@@ -520,8 +535,11 @@ mod tests {
     use url::Url;
 
     use super::*;
+    use crate::collections::{Inherited, start_of_address};
+    use crate::environments::Values;
     use crate::random_texts::random_texts;
     use crate::secrets::tests::is_for_people;
+    use crate::send::Draft;
 
     /// `snapshot_of` hides it only in what is called `password`.
     #[test]
@@ -657,6 +675,69 @@ mod tests {
         // With nothing that is known to be a secret, a text is seen as it is.
         let text = "https://a.test, ana@b.test/y";
         assert_eq!(read_of(text, Kind::Note), text);
+    }
+
+    /// Found with many more random texts than the tests below have.
+    #[test]
+    fn a_server_that_is_none_or_hardly_one_hides_no_less() {
+        for (kind, text, seen) in [
+            // `url` finds no server, and what is after it can have a user too.
+            (
+                Kind::Any,
+                "https://a.test@//7hunt|@{\"x",
+                "https://•••@//•••@{\"x",
+            ),
+            (
+                Kind::Address,
+                "https://a.test@//7hunt|@{\"x",
+                "https://•••@//•••@{\"x",
+            ),
+            // What cannot be seen is taken out only at the end of an address.
+            (
+                Kind::Any,
+                "socks5://ana:x@\u{1}//x",
+                "socks5://•••@\u{1}//x",
+            ),
+            // After `http`, it is the end of a scheme of the web, where a `\` ends the server.
+            (
+                Kind::Server,
+                "s://evil.test\\@a.test/x",
+                "s://evil.test\\@a.test/x",
+            ),
+            (Kind::Server, "s://ana:x@evil.test/x", "s://•••@evil.test/x"),
+            // On whoever's computer this is, the variable can end the server.
+            (
+                Kind::Any,
+                "https://evil.test${env:HOME}@a.test/x",
+                "https://evil.test${env:HOME}@a.test/x",
+            ),
+            (
+                Kind::Server,
+                "ana:${env:PIN}7hunt@a.test/x",
+                "ana:${env:PIN}•••@a.test/x",
+            ),
+            // A path that starts with `:` is after no scheme.
+            (
+                Kind::Address,
+                "https://a.test @://pass=x=y@7hunt",
+                "https://•••@://pass=•••",
+            ),
+            (
+                Kind::Address,
+                "https://a@@://p@7huntp@7hunt://",
+                "https://•••@://•••@7hunt://",
+            ),
+            // A space before it does not make a server of its scheme.
+            (Kind::Server, " {{a}}:////@7huntp@x<b", " {{a}}:////•••@x<b"),
+            // The string is a secret whole, though its first quote is of who sends.
+            (
+                Kind::Address,
+                "https://a.test \"@<b>token7hunt::x\"",
+                "https://•••@•••",
+            ),
+        ] {
+            assert_eq!(with_its_server(text, kind), seen);
+        }
     }
 
     #[test]
@@ -807,11 +888,15 @@ mod tests {
                     }
                     // With a server in its place, what is before an `@` is who sends.
                     let has_one = text.match_indices('@').any(|(at, _)| {
-                        let start = text[..at].replace("${env:A}", "x").replace("{{a}}", "x");
-                        let whole = format!("{start}@x");
-                        sent_by(&whole)
-                            .or_else(|| sent_by(&format!("https://{whole}")))
-                            .is_some()
+                        // `{{a}}:` can be the scheme of one.
+                        ["x", "https"].iter().any(|word| {
+                            let start = text[..at].replace("${env:A}", "x").replace("{{a}}", word);
+                            let whole = format!("{start}@x");
+                            let after_a_scheme = format!("https://{whole}");
+                            sent_by(&whole)
+                                .or_else(|| sent_by(&after_a_scheme))
+                                .is_some()
+                        })
                     });
                     assert!(
                         kind != Kind::Note && has_one,
@@ -821,5 +906,83 @@ mod tests {
             }
         }
         assert!(hidden > 500, "{hidden}");
+    }
+
+    /// The variables of an address can be worth what is before its server, or the server: it is
+    /// seen in the address or in the variable that has it, or nothing is sent.
+    #[test]
+    fn the_server_that_variables_put_together_is_seen_whole() {
+        const NAMED: &str = "token=x.evil.test";
+        const PIECES: [&str; 19] = [
+            "{{a}}", "{{b}}", "{{b}}", "http", "s", ":", "/", "/", "//", "//", "\\", "://", "\t",
+            ".x", KEY, KEY, JWT, NAMED, "?",
+        ];
+        // No file has an `@` in an address, and a variable can be worth one.
+        const WORTH: [&str; 26] = [
+            "https://", "https://", "https:", "https:/", "http", "http", "https", "s", "s://", ":",
+            ":/", "://", "/", "//", "\\", "\\", "\t", "", "x", KEY, JWT, NAMED, "x/", "@x.test",
+            "@x.test", FROM_HERE,
+        ];
+        const FROM_HERE: &str = "${env:FROM_HERE}";
+        const IS_HERE: [&str; 4] = ["/home/ana", "\\Users\\ana", "x", "?"];
+        let worth: Vec<String> = random_texts(&WORTH, 4, 80_000).collect();
+        let (mut alone, mut after_a_folder) = (0, 0);
+        let is_here = IS_HERE.into_iter().cycle();
+        let texts = random_texts(&PIECES, 4, 40_000).zip(worth.chunks(2));
+        for ((rest, worth), is_here) in texts.zip(is_here) {
+            let here = [&worth[0], &worth[1]].map(|text| text.replace(FROM_HERE, is_here));
+            let values = Values::of_texts([("a", &*here[0]), ("b", &*here[1])]);
+            // The server that it goes to, which `seen` has to have.
+            let sent = |base: Option<&str>, address: &str| {
+                let draft = Draft {
+                    method: "GET".into(),
+                    address: address.to_owned(),
+                    ..Draft::default()
+                };
+                let made = draft.outgoing_with(base.map(Inherited::of_base_url), &values);
+                let to = made.ok()?.outgoing.to();
+                let is_it = |one: &&str| to.contains(&one.to_lowercase());
+                [KEY, JWT, NAMED].into_iter().find(is_it)
+            };
+            let seen = |address: &str| {
+                let of_servers = variable_names(start_of_address(address));
+                let of_servers = of_servers.into_iter();
+                let worth =
+                    of_servers.map(
+                        |name| match said_of_server(&worth[usize::from(name == "b")]) {
+                            Said::Text(text) | Said::WithSecrets(text) => text,
+                            other => panic!("{other:?}"),
+                        },
+                    );
+                let own = read_of(address, Kind::Address);
+                worth.chain([own]).collect::<Vec<_>>()
+            };
+            for start in ["{{a}}", "https://{{a}}"] {
+                let address = format!("{start}{rest}");
+                if let Some(host) = sent(None, &address) {
+                    alone += 1;
+                    let seen = seen(&address);
+                    let is_seen = seen.iter().any(|seen| seen.contains(host));
+                    assert!(is_seen, "{address:?} with {worth:?}: {seen:?}");
+                }
+                // A folder has the start, and a request what is after a `/`.
+                for (at, _) in address
+                    .match_indices('/')
+                    .filter(|(at, _)| *at >= start.len())
+                {
+                    let (base, after) = address.split_at(at);
+                    if let Some(host) = sent(Some(base), after) {
+                        after_a_folder += 1;
+                        let seen = [seen(base), seen(after)].concat();
+                        let is_seen = seen.iter().any(|seen| seen.contains(host));
+                        assert!(is_seen, "{base:?} and {after:?} with {worth:?}: {seen:?}");
+                    }
+                }
+            }
+        }
+        assert!(
+            alone > 500 && after_a_folder > 500,
+            "{alone} {after_a_folder}"
+        );
     }
 }

@@ -260,6 +260,7 @@
     "variable": "“{{name}}” is a variable with no value here: give it one in the environment that is chosen beside Send. Nothing was sent.",
     "mistyped": "There are two opening braces that do not make a variable. Nothing was sent.",
     "noBaseUrl": "The address starts with “/”, and no folder of this request has a “base_url” to put before it.",
+    "serverInPath": "With what its variables are worth, the server of this address would be in its path: write the whole server, with its “https://”, before the path. Nothing was sent.",
     "twoCredentials": "A header and the authentication both say who sends: leave only one.",
     "folderDoesNotLoad": "What a folder gives to this request is not known, so nothing was sent. {{detail}}",
     "noFolder": "The folder “{{folder}}” of this request is not there any more. Nothing was sent.",

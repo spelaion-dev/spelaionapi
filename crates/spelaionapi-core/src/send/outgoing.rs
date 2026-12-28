@@ -121,6 +121,11 @@ impl Outgoing {
         self.server.secure
     }
 
+    /// Whether it is sent to the server of `address`, which can be only the start of its own.
+    pub(super) fn is_for_server_of(&self, address: &str) -> bool {
+        read_address(address).is_ok_and(|(server, ..)| server == self.server)
+    }
+
     /// The host and the port that it is sent to.
     pub(crate) fn sent_to(&self) -> (Host<String>, u16) {
         (self.server.host.clone(), self.server.port)
