@@ -1275,3 +1275,33 @@ fn what_is_not_a_server_is_hidden_as_before() {
         }
     }
 }
+
+/// `url`, which an address is read with, finds a user in it with spaces and with no `//` too.
+#[test]
+fn who_sends_an_address_is_not_kept_however_it_is_written() {
+    for (address, seen) in [
+        ("https://ana:hunter2 x@a.test/x", "https://•••@a.test/x"),
+        ("https:ana:hunter2@a.test/x", "https:•••@a.test/x"),
+        // It read as if it went to `a.test`.
+        (
+            "https://a.test hunter2@evil.test/x",
+            "https://•••@evil.test/x",
+        ),
+    ] {
+        let team = Team::trusted();
+        let variable = format!("[variables]\nhome = \"{address}\"");
+        for told in told_after(&team, || team.pull(LIVE, "[variables]", &variable)) {
+            assert!(told.contains(&format!("\"{seen}\"")), "{seen}: {told}");
+        }
+        team.trust();
+        assert!(!team.kept().contains("hunter2"), "{}", team.kept());
+        assert!(team.review().is_as_trusted());
+    }
+    // It says whom to write to, and what is kept of it is what was kept before.
+    let team = Team::trusted();
+    let note = "https://a.test, or ana@b.test/y";
+    let header = format!("[{{ name = \"X-Team\", value = \"a\", description = \"{note}\" }}, {{");
+    team.pull(SHOP, "[{", &header);
+    team.trust();
+    assert!(team.kept().contains(note), "{}", team.kept());
+}

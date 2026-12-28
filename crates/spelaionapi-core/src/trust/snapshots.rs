@@ -5,9 +5,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::fs::File;
 use std::io::{self, Read, Seek, Write};
 use std::ops::Range;
-use std::sync::LazyLock;
 
-use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
 use spelaion_files::is_hidden_char;
@@ -15,11 +13,10 @@ use spelaion_files::known_hosts::known_hosts_entries;
 use spelaion_files::reference::shown_reference;
 use spelaion_files::trust::{Snapshot, SnapshotStyle, changes, snapshot_of};
 use toml::{Table, Value};
-use url::Url;
 
 use super::{Change, Said};
-use crate::collections::{split_address, variable_names};
-use crate::secrets::{Hiding, places_in_text};
+use crate::collections::variable_names;
+use crate::secrets::{Hiding, Kind, places_in_text, server_in, server_read_in};
 
 /// What goes in place of a secret.
 const MARK: &str = "•••";
@@ -41,37 +38,15 @@ pub(super) enum For {
     Reading,
 }
 
-/// What a text is, by the field that it is in.
-#[derive(Clone, Copy, PartialEq, Eq)]
-enum Kind {
-    /// It can be a whole address, and it says so itself.
-    Any,
-    /// Of a request or of a folder: a variable can start it.
-    Address,
-    /// A host, with its port or not, or what a variable gives to one.
-    Server,
-}
-
-impl Kind {
-    fn of(key: &str) -> Self {
-        match key {
-            "url" | "base_url" => Self::Address,
-            "host" | "hosts" => Self::Server,
-            _ => Self::Any,
-        }
+/// What the field `key` has.
+fn kind_of(key: &str) -> Kind {
+    match key {
+        "url" | "base_url" => Kind::Address,
+        "host" | "hosts" => Kind::Server,
+        "description" => Kind::Note,
+        _ => Kind::Any,
     }
 }
-
-/// What is before the server of an address, however whoever reads it finds it: `https:\\a.test`
-/// says one too, and an end of line is taken out wherever it is.
-static BEFORE_SERVER: LazyLock<Regex> = LazyLock::new(|| {
-    // `~` is any end of line, or a tab.
-    let written = concat!(
-        r"^\s*(?:(?i:h~t~t~p~(?:s~)?:)[/\\\t\r\n]*",
-        r"|(?:[A-Za-z][\w+.-]*|\{\{[\w.-]+\}\}):[/\\]{2,})",
-    );
-    Regex::new(&written.replace('~', r"[\t\r\n]*")).expect("a regular expression")
-});
 
 /// What the bytes of a file are told by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -187,7 +162,7 @@ fn told(table: Table, own: &str, place: &str, whose: For) -> Table {
                 let kind = if names_values {
                     Kind::Any
                 } else {
-                    Kind::of(&key)
+                    kind_of(&key)
                 };
                 told_value(value, &key, named, &place, (kind, whose))
             }
@@ -302,79 +277,18 @@ pub(super) fn variable_field(name: &str) -> String {
     format!("variables.{name}")
 }
 
-/// Where the server of `text` is, with who sends to it, when it has one.
-fn server_in(text: &str, kind: Kind) -> Option<Range<usize>> {
-    let start = match (BEFORE_SERVER.find(text), kind) {
-        (Some(before), _) => before.end(),
-        (None, Kind::Any) => return None,
-        (None, Kind::Address) => split_address(text).map(|_| 0)?,
-        (None, Kind::Server) => 0,
-    };
-    let len = text[start..].find(['/', '\\', '?', '#', ' ']);
-    Some(start..len.map_or(text.len(), |len| start + len))
-}
-
-/// Whether `url`, which says where a request goes, finds a server in `address`, whatever its
-/// variables are worth; and then, whether a `\` is a `/` in it.
-fn read_by_url(address: &str) -> Option<bool> {
-    let mut whole = String::with_capacity(address.len());
-    let mut is_in_port = false;
-    let mut is_first = true;
-    let mut left = address;
-    for piece in address.split_inclusive("}}") {
-        left = &left[piece.len()..];
-        let variable = piece.strip_suffix("}}").and_then(|piece| piece.rfind("{{"));
-        let written = &piece[..variable.unwrap_or(piece.len())];
-        is_first &= written.trim().is_empty();
-        whole.push_str(written);
-        let before_digits = written.trim_end_matches(|c: char| c.is_ascii_digit());
-        if !before_digits.is_empty() {
-            is_in_port = before_digits.ends_with(':');
-        }
-        // A port has no letters, and can be left out.
-        if variable.is_some() && !is_in_port {
-            let is_scheme = is_first && (left.starts_with("://") || left.starts_with(":\\\\"));
-            whole.push_str(if is_scheme { "https" } else { "x" });
-        }
-        is_first = false;
-    }
-    let read = Url::parse(&whole).ok()?;
-    read.host_str().filter(|host| !host.is_empty())?;
-    let of_the_web = ["http", "https", "ws", "wss", "ftp", "file"];
-    Some(of_the_web.contains(&read.scheme()))
-}
-
-/// Where who sends to the server of `text` starts and where the server is, as `url` finds them:
-/// `https:// x@a.test` goes to `a.test`, and `ws:a.test` too.
-fn server_read_in(text: &str, kind: Kind) -> Option<(usize, Range<usize>)> {
-    let (start, is_of_the_web) = if let Some(is_of_the_web) = read_by_url(text) {
-        let scheme = text.find(':')? + 1;
-        let slashes = ['/', '\\', '\t', '\r', '\n'];
-        let rest = text[scheme..].trim_start_matches(slashes);
-        (text.len() - rest.len(), is_of_the_web)
-    } else {
-        let can_be_one = match kind {
-            Kind::Any => false,
-            Kind::Address => split_address(text).is_some(),
-            Kind::Server => true,
-        };
-        let is_whole = text.starts_with(['/', '\\']) || BEFORE_SERVER.is_match(text);
-        let is_one = can_be_one && !is_whole;
-        (0, is_one.then(|| read_by_url(&format!("https://{text}")))??)
-    };
-    let rest = &text[start..];
-    let ends = |c: char| matches!(c, '/' | '?' | '#') || (c == '\\' && is_of_the_web);
-    let whole = &rest[..rest.find(ends).unwrap_or(rest.len())];
-    // Who sends can have spaces, and an `@`.
-    let at = whole.rfind('@').map_or(0, |at| at + 1);
-    // What `url` takes out at the end.
-    let len = whole[at..].trim_end_matches(|c: char| c <= ' ').len();
-    (len > 0).then_some((start, start + at..start + at + len))
-}
-
 /// `text` without its secrets, and with its server whole but for who sends to it.
 fn with_its_server(text: &str, kind: Kind) -> String {
     let written = server_in(text, kind);
+    let read = server_read_in(text, kind);
+    let mut hiding = Hiding::new(MARK);
+    // `https://ana:my pass@`, which a variable can be worth: there is no server to see.
+    if read.is_none()
+        && let Some(shown) = hiding.without_who_sends(text, kind)
+    {
+        let shown = hiding.address_as_written(&shown);
+        return hiding.text(&shown);
+    }
     let is_the_same = |start: usize, server: &Range<usize>| {
         written.as_ref().is_some_and(|written| {
             // Both end the user at the last `@`.
@@ -382,7 +296,7 @@ fn with_its_server(text: &str, kind: Kind) -> String {
             written.start == start && after.is_some_and(|after| after.trim().is_empty())
         })
     };
-    match server_read_in(text, kind) {
+    match read {
         Some((start, server)) if !is_the_same(start, &server) => {
             as_it_is_read(text, start, server, written.map(|at| at.end))
         }
@@ -394,7 +308,7 @@ fn with_its_server(text: &str, kind: Kind) -> String {
 fn as_it_is_written(text: &str, at: Option<Range<usize>>) -> String {
     let mut hiding = Hiding::new(MARK);
     let mut hidden = |text: &str| {
-        let shown = hiding.address(text);
+        let shown = hiding.address_as_written(text);
         hiding.text(&shown)
     };
     let Some(at) = at else {
@@ -440,7 +354,7 @@ fn as_it_is_read(text: &str, start: usize, server: Range<usize>, other: Option<u
         .any(|from| places(from).any(is_missed));
     // A path that starts with `//` is read as another address, but only once its secrets are out:
     // in `//token=a@b`, what is before the `@` is no user. The `x` makes it a path until then.
-    let shown = hiding.address(&format!("x{rest}"));
+    let shown = hiding.address_as_written(&format!("x{rest}"));
     let shown = shown.strip_prefix('x').unwrap_or(&shown);
     let is_blank = |c: char| c <= ' ' || c.is_whitespace();
     let blanks = rest.len() - rest.trim_start_matches(is_blank).len();
@@ -448,7 +362,7 @@ fn as_it_is_read(text: &str, start: usize, server: Range<usize>, other: Option<u
         MARK.to_owned()
     } else {
         let shown = hiding.text(shown);
-        hiding.address(&shown)
+        hiding.address_as_written(&shown)
     };
     // What ends the server is seen, or it would seem to go on.
     let ends = rest[blanks..].starts_with(['/', '\\', '?', '#']);
@@ -475,7 +389,13 @@ fn told_text(text: String, named: Option<&str>, place: &str, (kind, whose): (Kin
         Some(name) => hiding.value(name, &text),
         None => text.clone(),
     };
-    let shown = hiding.address(&by_name);
+    // A host is no address: who sends to one is in another field.
+    let kind_kept = if kind == Kind::Server {
+        Kind::Any
+    } else {
+        kind
+    };
+    let shown = hiding.address_in(&by_name, kind_kept);
     let kept = with_references(hiding.text(&shown), &text);
     if kept == text {
         return Value::String(text);
@@ -579,8 +499,11 @@ fn said_by(snapshot: Option<&Snapshot>) -> BTreeMap<&str, Said> {
 
 #[cfg(test)]
 mod tests {
+    use url::Url;
+
     use super::*;
     use crate::random_texts::random_texts;
+    use crate::secrets::tests::is_for_people;
 
     /// `snapshot_of` hides it only in what is called `password`.
     #[test]
@@ -715,7 +638,7 @@ mod tests {
         assert_eq!(half(&format!("{KEY}%")), format!("{KEY}%"));
         // With nothing that is known to be a secret, a text is seen as it is.
         let text = "https://a.test, ana@b.test/y";
-        assert_eq!(read_of(text, Kind::Any), text);
+        assert_eq!(read_of(text, Kind::Note), text);
     }
 
     /// Whoever writes an address decides how long it is: these would take minutes.
@@ -759,10 +682,11 @@ mod tests {
                         continue;
                     }
                     others += 1;
-                    let (_, server) = server_read_in(&text, kind).unwrap();
+                    // With none, it is who sends that is not seen.
+                    let server = server_read_in(&text, kind).map_or("", |(_, at)| &text[at]);
                     let times = |text: &str| text.matches("7hunt").count();
                     assert!(
-                        times(&shown) <= times(&before) + times(&text[server]),
+                        times(&shown) <= times(&before) + times(server),
                         "{text:?}: {before:?}, {shown:?}"
                     );
                 }
@@ -797,5 +721,72 @@ mod tests {
             }
         }
         assert!(hidden > 1_000, "{hidden}");
+    }
+
+    /// What is written in `trusted-folders.toml` of `text`.
+    fn kept_of(text: &str, kind: Kind) -> String {
+        match told_text(text.to_owned(), None, "x", (kind, For::Keeping)) {
+            Value::String(text) => text,
+            Value::Table(apart) => apart[SHOWN].as_str().unwrap().to_owned(),
+            other => panic!("{other}"),
+        }
+    }
+
+    /// And nothing else changes in it, or everybody would have to review their folders again.
+    #[test]
+    fn who_sends_as_url_reads_it_is_never_kept() {
+        const PIECES: [&str; 37] = [
+            "http", "https", "ws", "ftp", "x-y", ":", ":", ":", "//", "//", "/", "\\", "?", "#",
+            "@", "@", "@", "@", "@", "@a.test", " ", " ", "\t", "\n", "\u{a0}", "a.test", "a.test",
+            "[::1]", ":80", "7hunt", "7hunt", "7hunt", "pass: ", "token=", "&", "{{a}}",
+            "${env:A}",
+        ];
+        let times = |text: &str| text.matches("7hunt").count();
+        // Of who sends, as `url` reads it.
+        let sent_by = |text: &str| {
+            let read = Url::parse(text).ok()?;
+            let has_one = !read.username().is_empty() || read.password().is_some();
+            has_one.then(|| times(read.username()) + times(read.password().unwrap_or_default()))
+        };
+        let mut hidden = 0;
+        for start in ["", "https:", "https://7hunt", "https://a.test ", "{{a}}"] {
+            for text in random_texts(&PIECES, 7, 2_000) {
+                let text = format!("{start}{text}");
+                let mut before = Hiding::new(MARK);
+                let shown = before.address_as_written(&text);
+                let before = with_references(before.text(&shown), &text);
+                for kind in [Kind::Any, Kind::Address, Kind::Note] {
+                    let kept = kept_of(&text, kind);
+                    assert!(
+                        times(&kept) <= times(&before),
+                        "{text:?}: {before:?}, {kept:?}"
+                    );
+                    let is_for_people = || Url::parse(&text).is_ok_and(|read| is_for_people(&read));
+                    if kind != Kind::Note
+                        && !(kind == Kind::Any && is_for_people())
+                        && let Some(who) = sent_by(&text)
+                    {
+                        assert!(times(&kept) + who <= times(&text), "{text:?}: {kept:?}");
+                        hidden += who;
+                    }
+                    if kept == before {
+                        continue;
+                    }
+                    // With a server in its place, what is before an `@` is who sends.
+                    let has_one = text.match_indices('@').any(|(at, _)| {
+                        let start = text[..at].replace("${env:A}", "x").replace("{{a}}", "x");
+                        let whole = format!("{start}@x");
+                        sent_by(&whole)
+                            .or_else(|| sent_by(&format!("https://{whole}")))
+                            .is_some()
+                    });
+                    assert!(
+                        kind != Kind::Note && has_one,
+                        "{text:?}: {before:?}, {kept:?}"
+                    );
+                }
+            }
+        }
+        assert!(hidden > 500, "{hidden}");
     }
 }
