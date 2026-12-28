@@ -6,6 +6,8 @@
 //! showing one costs a password. It is no proof: a secret with a common name and no shape of its
 //! own, in a body of plain text, is not found.
 
+mod address;
+
 use std::borrow::Cow;
 use std::collections::{HashMap, HashSet};
 use std::ops::Range;
@@ -16,6 +18,8 @@ use regex::Regex;
 use url::form_urlencoded;
 
 use crate::collections::{Auth, Body, Content, Row, variables_in};
+
+pub(crate) use address::{Kind, server_in, server_read_in, user_read_in};
 
 /// What a secret of a known issuer looks like, whatever it is called.
 static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
@@ -216,6 +220,37 @@ pub(crate) fn in_address(address: &str) -> Vec<Found> {
             is_around: false,
         });
     in_order(user.into_iter().chain(by_shape(address)).collect())
+}
+
+/// Who sends `text`, when it is an address, as `url` finds them: with spaces, and with no `//`.
+fn who_sends(text: &str, kind: Kind) -> Option<Found> {
+    let at = user_read_in(text, kind)?;
+    let user = &text[at.clone()];
+    let is_left = is_left_to_variables(&user.replace(':', ""));
+    let is_none = is_left || (kind == Kind::Any && is_for_people(user));
+    (!is_none).then(|| Found {
+        name: USER.to_owned(),
+        at,
+        is_around: false,
+    })
+}
+
+/// Whether `user`, which is what is before an `@` in a text that starts with an address, are
+/// words and not who sends: `https://a.test:80 is down, tell ana@b.test`.
+fn is_for_people(user: &str) -> bool {
+    let (name, password) = user.split_once(':').unwrap_or((user, ""));
+    let words = name
+        .split(' ')
+        .filter(|word| !word.trim().is_empty())
+        .count();
+    let is_port = password.split_once(' ').is_some_and(|(port, words)| {
+        port.chars().all(|c| c.is_ascii_digit()) && !words.trim().is_empty()
+    });
+    match (password.is_empty(), password.starts_with(' ')) {
+        (true, _) => words > 2,
+        (false, true) if words > 1 => true,
+        (false, _) => is_port && (name.contains('.') || name == "localhost"),
+    }
 }
 
 /// Past the `{{name}}` that starts at `at`.
@@ -774,11 +809,12 @@ pub(crate) fn places_in_text(text: &str) -> Vec<Found> {
 /// credential and is none (`Bearer `), and with its quotes when it is a string of a JSON.
 pub(crate) fn places_in_value(name: &str, value: &str) -> Vec<Found> {
     if !may_be_secret(name, value) {
-        return if is_document(value) {
-            places_in_text(value)
-        } else {
-            by_shape(value).collect()
-        };
+        if is_document(value) {
+            return places_in_text(value);
+        }
+        // With no password, a text with an address and an email in it reads the same.
+        let user = who_sends(value, Kind::Any).filter(|user| value[user.at.clone()].contains(':'));
+        return in_order(by_shape(value).chain(user).collect());
     }
     if name.eq_ignore_ascii_case("cookie") {
         let mut found = Vec::new();
@@ -885,8 +921,8 @@ impl Hiding {
             };
             // Where somebody comes from: `Referer: https://a/?token=…`.
             let is_address = value.contains("://") && !start_of(value).starts_with(['{', '[']);
-            return if is_address && now == value {
-                self.address(value)
+            return if now == value && (is_address || user_read_in(value, Kind::Any).is_some()) {
+                self.address_in(value, Kind::Any)
             } else {
                 now
             };
@@ -954,6 +990,42 @@ impl Hiding {
 
     /// An address, with its query as it is written.
     pub fn address(&mut self, address: &str) -> String {
+        self.address_in(address, Kind::Address)
+    }
+
+    /// `text`, which is an address if it reads as one of that `kind`.
+    pub fn address_in(&mut self, text: &str, kind: Kind) -> String {
+        let is_missed = |user: &Found| {
+            let mut found = in_address(text).into_iter();
+            !found.any(|one| one.at.start <= user.at.start && user.at.end <= one.at.end)
+        };
+        match who_sends(text, kind).filter(is_missed) {
+            Some(user) => {
+                let now = self.without(text, user);
+                self.address_as_written(&now)
+            }
+            None => self.address_as_written(text),
+        }
+    }
+
+    /// `text` without who sends it, when it has one.
+    pub fn without_who_sends(&mut self, text: &str, kind: Kind) -> Option<String> {
+        who_sends(text, kind).map(|user| self.without(text, user))
+    }
+
+    /// `text` without `user`. `https://a.test password: x@b.test/y` is a password too, that goes
+    /// on after its `@`: it is taken out here, as nothing would say so after.
+    fn without(&mut self, text: &str, user: Found) -> String {
+        let mut found = places_in_text(text);
+        found.push(user);
+        let found = in_order(found);
+        self.told_all(text, &found);
+        replaced(text, &found, self.instead)
+    }
+
+    /// The same, of one whose user is looked for only after its `//` and with no spaces: `url`
+    /// was asked already, or it is a text for people.
+    pub fn address_as_written(&mut self, address: &str) -> String {
         let (whole, after) = address.split_at(address.find('#').unwrap_or(address.len()));
         let (path, query) = whole.split_at(whole.find('?').unwrap_or(whole.len()));
         let found = in_address(path);
@@ -1059,7 +1131,7 @@ impl Hiding {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use crate::random_texts::random_texts;
 
@@ -1441,6 +1513,161 @@ mod tests {
         ] {
             assert_eq!(hidden(address, &in_address(address)), expected, "{address}");
         }
+    }
+
+    /// `url`, which an address is read with, finds a user in all of these.
+    #[test]
+    fn who_sends_an_address_is_hidden_however_it_is_written() {
+        for (address, expected) in [
+            ("https://ana:my pass@a.test/x", "https://~@a.test/x"),
+            ("https:ana:hunter2@a.test/x", "https:~@a.test/x"),
+            ("https:\\\\ana:my pass@a.test/x", "https:\\\\~@a.test/x"),
+            ("https:///ana:hunter2@a.test", "https:///~@a.test"),
+            ("https://a\tna:hunter2@a.test", "https://~@a.test"),
+            ("https://a.test login@evil.test/x", "https://~@evil.test/x"),
+            ("postgres://ana:my pass@a.test/db", "postgres://~@a.test/db"),
+            (
+                "{{scheme}}://ana:my pass@{{host}}/x?a=1",
+                "{{scheme}}://~@{{host}}/x?a=1",
+            ),
+            ("{{base}}ana:my pass@a.test/x", "~@a.test/x"),
+            (
+                "https://{{user}}:my pass@a.test:{{port}}",
+                "https://~@a.test:{{port}}",
+            ),
+            // Half written, as it is in a tab while somebody writes it.
+            ("https://ana:my pass@", "https://~@"),
+            ("https://ana:my pass@a.test:x/y", "https://~@a.test:x/y"),
+            // A password that goes on after its `@` is hidden whole, as it was.
+            ("https://a.test password: x@b.test/y", "https://~"),
+            ("https://ana:my token=x y@a.test/x", "https://~"),
+        ] {
+            let mut hiding = Hiding::new("~");
+            assert_eq!(hiding.address(address), expected, "{address}");
+            assert_eq!(hiding.hidden, [USER], "{address}");
+        }
+        for address in [
+            "https://{{user}} {{password}}@a.test/x",
+            "https:{{user}}:{{password}}@a.test/x",
+            "https://a.test/x y@z",
+            "https://a.test/?to=a b@c.test",
+            "https://a.test:80/ana:x@b",
+            "{{base}}/x y@z",
+            "/ana:my pass@x",
+            "a b@c",
+        ] {
+            let mut hiding = Hiding::new("~");
+            assert_eq!(hiding.address(address), address);
+        }
+    }
+
+    /// A header or a variable can have an address, and only when it says so.
+    #[test]
+    fn who_sends_a_value_that_is_an_address_is_hidden() {
+        for (value, expected) in [
+            ("https://ana:my pass@a.test/x", "https://~@a.test/x"),
+            ("https:ana:hunter2@a.test/x", "https:~@a.test/x"),
+            ("https://ana:my pass@", "https://~@"),
+            (
+                "https://ana:my pass@${env:HOST}/x",
+                "https://~@${env:HOST}/x",
+            ),
+            (
+                "${env:SCHEME}://ana:my pass@a.test/x",
+                "${env:SCHEME}://~@a.test/x",
+            ),
+            ("{{name}}, ana@b.test", "{{name}}, ana@b.test"),
+            ("at 10:30, ana@b.test", "at 10:30, ana@b.test"),
+            ("mailto:ana@b.test", "mailto:ana@b.test"),
+            ("https://ana maria:pin@a.test/x", "https://~@a.test/x"),
+            ("https://ana:1234 pin@a.test/x", "https://~@a.test/x"),
+            // Whoever sends takes out this space, and `url` does not.
+            (
+                "\u{a0}https://ana:my pass@a.test/x",
+                "\u{a0}https://~@a.test/x",
+            ),
+            // A tab is no word: `url` takes it out.
+            ("https:ana \t : pin@a.test", "https:~@a.test"),
+            // For people, with an address and somebody's at the end.
+            (
+                "https://a.test is down, tell ana@b.test",
+                "https://a.test is down, tell ana@b.test",
+            ),
+            (
+                "https://a.test is down: tell ana@b.test",
+                "https://a.test is down: tell ana@b.test",
+            ),
+            (
+                "https://a.test:8080 is down, tell ana@b.test",
+                "https://a.test:8080 is down, tell ana@b.test",
+            ),
+            (
+                "http://localhost:80 is down, tell ana@b.test",
+                "http://localhost:80 is down, tell ana@b.test",
+            ),
+            // What follows is no server: they are words.
+            (
+                "https://a.test, or ana@b.test if it is closed",
+                "https://a.test, or ana@b.test if it is closed",
+            ),
+        ] {
+            assert_eq!(Hiding::new("~").value("X-From", value), expected);
+            let places = in_order(places_in_value("X-From", value));
+            assert_eq!(replaced(value, &places, "~"), expected);
+        }
+        // With no password it is not taken out of what is imported.
+        assert!(places_in_value("note", "https://a.test, ana@b.test").is_empty());
+    }
+
+    /// Whether who sends, as `url` reads it, are words: `https://a.test: see ana@b.test`.
+    pub(crate) fn is_for_people(read: &url::Url) -> bool {
+        let (name, password) = (read.username(), read.password().unwrap_or_default());
+        let (port, words) = password.split_once("%20").unwrap_or((password, ""));
+        let is_port = port.chars().all(|c| c.is_ascii_digit()) && !words.is_empty();
+        let words = name.split("%20").filter(|word| !word.is_empty()).count();
+        (words > 2 && password.is_empty())
+            || (words > 1 && password.starts_with("%20"))
+            || (is_port && name.contains('.'))
+    }
+
+    /// In a tab, in the history and in a copied command, and in what is imported.
+    #[test]
+    fn who_sends_as_url_reads_it_is_never_written() {
+        const PIECES: [&str; 28] = [
+            "http", "https", "ws", "x-y", ":", ":", ":", "//", "//", "/", "\\", "?", "#", "@", "@",
+            "@", "@a.test", "@a.test", " ", "\t", "a.test", "a.test", ":80", "7hunt", "7hunt",
+            "7hunt", "pass: ", "token=",
+        ];
+        let times = |text: &str| text.matches("7hunt").count();
+        let mut hidden = 0;
+        for start in ["", "https:", "https://7hunt", "https://a.test "] {
+            for text in random_texts(&PIECES, 7, 3_000) {
+                let text = format!("{start}{text}");
+                let Ok(read) = url::Url::parse(&text) else {
+                    continue;
+                };
+                let password = times(read.password().unwrap_or_default());
+                let who = times(read.username()) + password;
+                let address = Hiding::new("").address(&text);
+                assert!(
+                    times(&address) + who <= times(&text),
+                    "{text:?}: {address:?}"
+                );
+                hidden += who;
+                if is_for_people(&read) {
+                    continue;
+                }
+                let value = Hiding::new("").value("X-From", &text);
+                assert!(times(&value) + who <= times(&text), "{text:?}: {value:?}");
+                let places = in_order(places_in_value("X-From", &text));
+                let left = replaced(&text, &places, "");
+                assert!(
+                    times(&left) + password <= times(&text),
+                    "{text:?}: {left:?}"
+                );
+            }
+        }
+        assert!(hidden > 500, "{hidden}");
     }
 
     #[test]
