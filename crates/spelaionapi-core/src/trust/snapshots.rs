@@ -48,6 +48,22 @@ fn kind_of(key: &str) -> Kind {
     }
 }
 
+/// The same, of a field of a snapshot: `hops.1.host`. A variable and a value of a path are called
+/// what somebody wanted.
+fn kind_of_field(field: &str) -> Kind {
+    // `hosts.1` is one of the `hosts`.
+    let is_a_place = |part: &&str| part.chars().all(|c| c.is_ascii_digit());
+    match field.split_once('.') {
+        Some(("variables" | "path", _)) => Kind::Any,
+        Some(_) | None => kind_of(
+            field
+                .rsplit('.')
+                .find(|part| !is_a_place(part))
+                .unwrap_or(field),
+        ),
+    }
+}
+
 /// What the bytes of a file are told by.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -450,6 +466,7 @@ pub(super) fn differences(before: Option<&Snapshot>, after: Option<&Snapshot>) -
                 field: String::new(),
                 before: nothing(before),
                 after: nothing(after),
+                kind: Kind::Any,
             })
             .into_iter()
             .collect();
@@ -459,6 +476,7 @@ pub(super) fn differences(before: Option<&Snapshot>, after: Option<&Snapshot>) -
         field: field.to_owned(),
         before: before.get(field).cloned(),
         after: after.get(field).cloned(),
+        kind: kind_of_field(field),
     };
     fields.into_iter().map(change).collect()
 }
@@ -639,6 +657,21 @@ mod tests {
         // With nothing that is known to be a secret, a text is seen as it is.
         let text = "https://a.test, ana@b.test/y";
         assert_eq!(read_of(text, Kind::Note), text);
+    }
+
+    #[test]
+    fn a_host_of_a_list_is_one_too() {
+        for (field, kind) in [
+            ("hosts", Kind::Server),
+            ("hosts.1", Kind::Server),
+            ("hops.2.host", Kind::Server),
+            ("base_url", Kind::Address),
+            ("variables.host", Kind::Any),
+            ("variables.hosts.1", Kind::Any),
+            ("headers.1.value", Kind::Any),
+        ] {
+            assert_eq!(kind_of_field(field), kind, "{field}");
+        }
     }
 
     /// Whoever writes an address decides how long it is: these would take minutes.
