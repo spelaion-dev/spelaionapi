@@ -366,13 +366,10 @@ fn put_together(collections: &[Value], environments: &[Value]) -> Import {
     if environments.is_empty() {
         built.retain(|one| !one.variables.is_empty());
     }
-    let has = |name: &String| {
-        built
-            .iter()
-            .any(|one: &NewEnvironment| one.variables.iter().any(|v| v.name == *name))
-    };
-    let no_value = reader.used.iter().filter(|name| !has(name)).cloned();
-    let no_value = no_value.collect();
+    let all = built.iter().flat_map(|one| &one.variables);
+    let with_one: BTreeSet<&String> = all.map(|variable| &variable.name).collect();
+    let no_value = reader.used.iter().filter(|name| !with_one.contains(name));
+    let no_value = no_value.cloned().collect();
     let renamed = std::mem::take(&mut reader.names.changed);
     let mut left_out = reader.left_out;
     left_out.extend(renamed);

@@ -467,6 +467,26 @@ fn a_variable_that_a_credential_is_left_to_is_a_secret() {
     assert_eq!(import.environments()[0].secrets, ["mine"]);
 }
 
+/// A collection of somebody else's can have as many as it likes. Looking at all of them for each
+/// one took half a minute for these.
+#[test]
+fn thousands_of_secrets_with_one_name_are_read_in_the_time_of_reading_them() {
+    const MANY: usize = 10_000;
+    let headers: Vec<Json> = (0..MANY)
+        .map(|n| json!({ "key": "X-Api-Key", "value": format!("{SECRET}-{n}") }))
+        .collect();
+    let started = std::time::Instant::now();
+    let (request, import) = one(json!({ "url": "http://a", "header": headers }));
+    let took = started.elapsed();
+    let value = |at: usize| request.headers[at].value.as_deref().unwrap();
+    assert_eq!(value(0), "{{X-Api-Key}}");
+    assert_eq!(value(1), "{{X-Api-Key_2}}");
+    assert_eq!(value(MANY - 1), format!("{{{{X-Api-Key_{MANY}}}}}"));
+    assert_eq!(import.environments[0].variables.len(), MANY);
+    assert_eq!(import.no_value, Vec::<String>::new());
+    assert!(took < std::time::Duration::from_secs(15), "{took:?}");
+}
+
 #[test]
 fn a_name_that_cannot_be_one_here_changes_everywhere() {
     let (request, import) = one(json!({
