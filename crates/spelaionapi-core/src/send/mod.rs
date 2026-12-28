@@ -41,7 +41,7 @@ use crate::body::Body;
 use connect::{Connection, Sender, has_too_many, open};
 use cookies::Cookies;
 use error::chain;
-use idle::{Idle, Key};
+use idle::{Idle, Key, time_kept};
 use lifecycle::{Lifecycle, Stream};
 use payload::{Sent, Upload};
 use receive::{drop_body, follow, head_of, receive};
@@ -348,6 +348,7 @@ async fn exchange(
                 .map(HeaderValue::as_bytes),
             SystemTime::now(),
         );
+        let time = time_kept(headers);
         let status = response.status().as_u16();
         let has_gone = sent.at().is_some();
         let not_followed = match after(
@@ -369,7 +370,7 @@ async fn exchange(
                     elsewhere: asked.elsewhere,
                 });
                 if drop_body(response.into_body()).await && has_gone {
-                    shared.idle.keep(key, connection).await;
+                    shared.idle.keep(key, connection, time).await;
                 }
                 if asked.elsewhere {
                     terms.tls = tls_elsewhere(&terms.tls);
@@ -406,7 +407,7 @@ async fn exchange(
                 not_followed,
             }
         };
-        shared.idle.keep(key, connection).await;
+        shared.idle.keep(key, connection, time).await;
         return Ok(ended);
     }
 }
