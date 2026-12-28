@@ -1305,3 +1305,36 @@ fn who_sends_an_address_is_not_kept_however_it_is_written() {
     team.trust();
     assert!(team.kept().contains(note), "{}", team.kept());
 }
+
+/// In whatever field it is, and however it is written there.
+#[test]
+fn a_letter_of_another_alphabet_is_seen_in_the_servers_of_a_review() {
+    let host = "\u{430}pi.test";
+    let team = Team::trusted();
+    let variables = format!(
+        "hosts = [\"a.test\", \"{host}\"]\n[variables]\nhome = \"https:{host}/\u{430}\"\n\
+         place = \"{host}\"\ncity = \"{host}\""
+    );
+    team.pull(LIVE, "[variables]", &variables);
+    team.pull(REQUEST, "\"/import\"", "\"https://{{place}}/import\"");
+    team.write(
+        "tunnels/office.toml",
+        &format!("[[hops]]\nhost = \"{host}\"\nuser = \"ana\""),
+    );
+    let review = team.review();
+    let seen = |field: &str| {
+        let mut changes = review.items().iter().flat_map(|one| one.changes());
+        let change = changes.find(|change| change.field == field).unwrap();
+        match change.seen() {
+            [None, Some(Said::Text(text))] => text,
+            other => panic!("{field}: {other:?}"),
+        }
+    };
+    let told = "\\u{430}pi.test";
+    assert_eq!(seen("hosts"), format!("[\"a.test\", \"{told}\"]"));
+    assert_eq!(seen("variables.home"), format!("\"https:{told}/\u{430}\""));
+    assert_eq!(seen("variables.place"), format!("\"{told}\""));
+    assert_eq!(seen("hops.1.host"), format!("\"{told}\""));
+    // Nothing says that this one is a server.
+    assert_eq!(seen("variables.city"), format!("\"{host}\""));
+}

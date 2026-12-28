@@ -33,7 +33,7 @@ static BEFORE_SERVER: LazyLock<Regex> = LazyLock::new(|| {
     // `~` is any end of line, or a tab.
     let written = concat!(
         r"^\s*(?:(?i:h~t~t~p~(?:s~)?:)[/\\\t\r\n]*",
-        r"|(?:[A-Za-z][\w+.-]*|\{\{[\w.-]+\}\}):[/\\]{2,})",
+        r"|(?:[A-Za-z][0-9A-Za-z_+.-]*|\{\{[\w.-]+\}\}):[/\\]{2,})",
     );
     Regex::new(&written.replace('~', r"[\t\r\n]*")).expect("a regular expression")
 });

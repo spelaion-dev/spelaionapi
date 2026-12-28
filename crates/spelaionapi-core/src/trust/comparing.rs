@@ -25,6 +25,7 @@ use crate::environments::{
     Environment, EnvironmentsFolder, KNOWN_HOSTS_FILE, OpenEnvironment, TeamsTunnel, Value,
     team_known_hosts, team_profiles,
 };
+use crate::secrets::Kind;
 
 /// A file of a team that is not as it was trusted, with what it has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -124,6 +125,7 @@ fn changed_file(item: String, before: Option<&Contents>, now: Contents) -> Optio
             field: String::new(),
             before: before.map(bytes),
             after: Some(bytes(&now)),
+            kind: Kind::Any,
         }],
         now: Now::Has(now),
     })
@@ -259,8 +261,9 @@ impl Comparing {
         self.says(item, says)
     }
 
-    /// Shows whole each variable that says where something goes, whatever it is called: when it
-    /// changed, and when an address that changed uses it now. What is kept of it hides it still.
+    /// Shows whole, and as a server, each variable that says where something goes, whatever it is
+    /// called: when it changed, and when an address that changed uses it now. What is kept of it
+    /// hides it still.
     fn show_servers(&mut self) {
         let has_another_address = |item: &String| {
             let mut items = self.items.iter().filter(|one| one.item == *item);
@@ -286,16 +289,19 @@ impl Comparing {
                     continue;
                 }
                 let field = variable_field(name);
+                let at = self.items.iter().position(|one| one.item == item);
+                let mut of_it = at.and_then(|at| {
+                    let mut changes = self.items[at].changes.iter_mut();
+                    changes.find(|change| change.field == field)
+                });
+                if let Some(change) = &mut of_it {
+                    change.kind = Kind::Server;
+                }
                 let hidden = differences(None, Some(&now));
                 let hidden = hidden.into_iter().find(|change| change.field == field);
                 let Some(Said::WithSecrets(hidden)) = hidden.and_then(|change| change.after) else {
                     continue;
                 };
-                let at = self.items.iter().position(|one| one.item == item);
-                let of_it = at.and_then(|at| {
-                    let mut changes = self.items[at].changes.iter_mut();
-                    changes.find(|change| change.field == field)
-                });
                 if let Some(change) = of_it {
                     change.after = Some(said_of_server(text));
                     continue;
@@ -307,6 +313,7 @@ impl Comparing {
                     field,
                     before: Some(Said::WithSecrets(hidden)),
                     after: Some(said_of_server(text)),
+                    kind: Kind::Server,
                 };
                 match at {
                     Some(at) => self.items[at].changes.push(change),

@@ -165,15 +165,12 @@ pub enum SaidItem {
     Nothing,
 }
 
+/// Of what `Change::seen` gives.
 impl From<Said> for SaidItem {
     fn from(said: Said) -> Self {
         match said {
-            Said::Text(text) => Self::Text {
-                text: visible(&text, true),
-            },
-            Said::WithSecrets(text) => Self::WithSecrets {
-                text: visible(&text, true),
-            },
+            Said::Text(text) => Self::Text { text },
+            Said::WithSecrets(text) => Self::WithSecrets { text },
             Said::Bytes(bytes) => Self::Bytes { bytes },
             Said::Nothing => Self::Nothing,
         }
@@ -193,10 +190,11 @@ pub struct ChangeItem {
 
 impl From<&Change> for ChangeItem {
     fn from(change: &Change) -> Self {
+        let [before, after] = change.seen().map(|said| said.map(SaidItem::from));
         Self {
             field: visible(&change.field, false),
-            before: change.before.clone().map(SaidItem::from),
-            after: change.after.clone().map(SaidItem::from),
+            before,
+            after,
         }
     }
 }
