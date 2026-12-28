@@ -20,6 +20,9 @@ use crate::secrets::{
 #[derive(Default)]
 pub(super) struct TakenOut {
     pub variables: Vec<NewVariable>,
+    /// Which of them have a secret, by a number made of it: there can be thousands.
+    by_secret: std::collections::HashMap<u64, Vec<usize>>,
+    numbers: std::hash::RandomState,
     /// The variables that a credential is left to: what they are worth is a secret, whatever
     /// their name says.
     pub credentials: BTreeSet<String>,
@@ -30,13 +33,19 @@ pub(super) struct TakenOut {
 impl TakenOut {
     /// The variable that has `secret`: the same one each time that it is written.
     fn variable(&mut self, names: &mut Names, called: &str, secret: &str) -> String {
+        use std::hash::BuildHasher as _;
+
         let is_it = |one: &&NewVariable| match &one.worth {
             Worth::Secret(kept) => kept.expose() == secret,
             Worth::Text(_) | Worth::Asked => false,
         };
-        if let Some(there) = self.variables.iter().find(is_it) {
+        let with_it = self.by_secret.entry(self.numbers.hash_one(secret));
+        let with_it = with_it.or_default();
+        let mut all = with_it.iter().filter_map(|at| self.variables.get(*at));
+        if let Some(there) = all.find(is_it) {
             return format!("{{{{{}}}}}", there.name);
         }
+        with_it.push(self.variables.len());
         self.new_one(names, called, Worth::Secret(Secret::new(secret)))
     }
 

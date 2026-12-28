@@ -21,6 +21,8 @@ pub(super) struct Names {
     collection: Option<(usize, String)>,
     /// In lowercase.
     taken: BTreeSet<String>,
+    /// How many names have been looked at after each one, in lowercase: none is ever free again.
+    looked_at: BTreeMap<String, usize>,
     /// What changed, once each.
     pub changed: Vec<LeftOut>,
 }
@@ -33,13 +35,17 @@ impl Names {
 
     /// The first of `base`, `base_2`… that no other has.
     fn free(&mut self, base: &str) -> String {
-        let mut name = base.to_owned();
-        let mut n = 2;
-        while !self.taken.insert(name.to_lowercase()) {
-            name = format!("{base}_{n}");
-            n += 1;
+        let looked_at = self.looked_at.entry(base.to_lowercase()).or_default();
+        loop {
+            *looked_at += 1;
+            let name = match *looked_at {
+                1 => base.to_owned(),
+                n => format!("{base}_{n}"),
+            };
+            if self.taken.insert(name.to_lowercase()) {
+                return name;
+            }
         }
-        name
     }
 
     /// One that Postman does not have, after what it is.
@@ -420,4 +426,32 @@ fn put_in(
     let value = crate::collections::replaced(&one.value, worth).ok()?;
     is_a_secret |= uses.is_secret(one, &value);
     Some((value, is_a_secret))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// The first one that is free, looked for from the start each time.
+    fn first_free(base: &str, taken: &mut BTreeSet<String>) -> String {
+        let numbered = (2..).map(|n| format!("{base}_{n}"));
+        let mut all = [base.to_owned()].into_iter().chain(numbered);
+        all.find(|name| taken.insert(name.to_lowercase())).unwrap()
+    }
+
+    /// In every order: `a_2` can be there before the second `a`, or after.
+    #[test]
+    fn each_name_is_the_first_one_that_is_free() {
+        const BASES: [&str; 6] = ["a", "A", "a_2", "A_3", "a_2_2", "b"];
+        for order in 0..BASES.len().pow(6) {
+            let (mut names, mut taken) = (Names::default(), BTreeSet::new());
+            let mut given = Vec::new();
+            for at in 0..6 {
+                let base = BASES[order / BASES.len().pow(at) % BASES.len()];
+                let expected = first_free(base, &mut taken);
+                given.push(expected.clone());
+                assert_eq!(names.free(base), expected, "{given:?}");
+            }
+        }
+    }
 }
