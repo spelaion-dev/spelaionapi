@@ -261,8 +261,16 @@ export async function cdp({ app, env, port, log }) {
     evaluate: (expression) => evaluateOn(ws, expression),
     async otherWindows() {
       const open = (await pages()).filter(({ id }) => id !== page.id);
-      for (const other of open) if (!others.has(other.id)) others.set(other.id, await connect(other));
-      return open.map(({ id }) => ({ id, socket: others.get(id) })).map(({ id, socket }) => ({
+      for (const other of open) {
+        if (others.has(other.id)) continue;
+        try {
+          others.set(other.id, await connect(other));
+        } catch (error) {
+          // It may have closed since it was listed.
+          if ((await pages()).some(({ id }) => id === other.id)) throw error;
+        }
+      }
+      return open.filter(({ id }) => others.has(id)).map(({ id }) => ({ id, socket: others.get(id) })).map(({ id, socket }) => ({
         id,
         evaluate: (expression) => evaluateOn(socket, expression),
         async screenshot(file) {
