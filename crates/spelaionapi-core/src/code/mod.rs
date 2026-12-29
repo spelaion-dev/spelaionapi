@@ -93,6 +93,18 @@ pub enum LeftOut {
     NoType,
 }
 
+/// Why a request is not written as code. Nothing else is written in its place.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum NotCode {
+    /// It could not be sent either.
+    #[error(transparent)]
+    Draft(#[from] DraftProblem),
+    /// HTTPie reads a method that is not only letters as the address, and what is after it as
+    /// something to send there.
+    #[error("HTTPie would read the method `{method}` as the address")]
+    MethodAsAddress { method: String },
+}
+
 /// The type of a file that nobody said the type of, where one has to be said.
 const OF_ANY_FILE: &str = "application/octet-stream";
 
@@ -112,9 +124,13 @@ pub fn copy_as_code(
     given: Option<Inherited>,
     language: CodeLanguage,
     secrets: Secrets,
-) -> Result<Code, DraftProblem> {
+) -> Result<Code, NotCode> {
     let resolved = resolve(draft, given, secrets)?;
     let mut wanted = Wanted::new(&draft.method, &resolved)?;
+    if matches!(language, CodeLanguage::Httpie(_)) && !httpie::is_method(&wanted.method) {
+        let method = wanted.method;
+        return Err(NotCode::MethodAsAddress { method });
+    }
     let left_out = leave_out(&mut wanted, language);
     let text = match language {
         CodeLanguage::Python => python::write(&wanted),
@@ -436,6 +452,40 @@ mod tests {
                 let code = copy_as_code(&draft, None, language, Secrets::Shown);
                 assert_eq!(code.is_ok(), is_taken, "{says}");
             }
+        }
+    }
+
+    #[test]
+    fn httpie_is_never_told_a_method_that_it_reads_as_an_address() {
+        let shells = [Shell::Bash, Shell::PowerShell, Shell::Cmd];
+        for method in [
+            "M-SEARCH",
+            "VERSION-CONTROL",
+            "evil.example",
+            "localhost.",
+            "GET1",
+            "A_B",
+            "'",
+            "PURGE",
+            "get",
+        ] {
+            let mut draft = draft();
+            draft.method = method.into();
+            let is_word = method.chars().all(|letter| letter.is_ascii_alphabetic());
+            for shell in shells {
+                let written =
+                    copy_as_code(&draft, None, CodeLanguage::Httpie(shell), Secrets::Shown);
+                match written {
+                    Ok(code) => assert!(is_word, "{}", code.text),
+                    Err(problem) => {
+                        let method = method.to_owned();
+                        assert_eq!(problem, NotCode::MethodAsAddress { method });
+                        assert!(!is_word);
+                    }
+                }
+            }
+            // The others say which one is the method.
+            code(&draft, CodeLanguage::Wget(Shell::Bash), Secrets::Shown);
         }
     }
 

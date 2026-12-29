@@ -574,6 +574,8 @@ command: string } |
 { kind: "notChosen"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
 { kind: "notSent"; problem: DraftProblemItem } | 
+/**  A request that is not copied for HTTPie, which would take its method for the address. */
+{ kind: "methodAsAddress"; method: string } | 
 /**  A request or a folder that was not saved, renamed, moved…: why. Its file is as it was. */
 { kind: "request"; problem: SaveProblemItem_Deserialize } | 
 /**  A folder above the request does not load: what it gives is not known. Nothing was sent. */
@@ -652,6 +654,8 @@ command: string } |
 { kind: "notChosen"; detail: string } | 
 /**  A request that cannot be sent as it is written. Nothing was sent. */
 { kind: "notSent"; problem: DraftProblemItem } | 
+/**  A request that is not copied for HTTPie, which would take its method for the address. */
+{ kind: "methodAsAddress"; method: string } | 
 /**  A request or a folder that was not saved, renamed, moved…: why. Its file is as it was. */
 { kind: "request"; problem: SaveProblemItem_Serialize } | 
 /**  A folder above the request does not load: what it gives is not known. Nothing was sent. */

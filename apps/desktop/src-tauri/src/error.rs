@@ -55,6 +55,9 @@ pub enum CommandError {
     /// A request that cannot be sent as it is written. Nothing was sent.
     #[error("the request cannot be sent as it is written")]
     NotSent { problem: DraftProblemItem },
+    /// A request that is not copied for HTTPie, which would take its method for the address.
+    #[error("HTTPie would read the method {method} as the address")]
+    MethodAsAddress { method: String },
     /// A request or a folder that was not saved, renamed, moved…: why. Its file is as it was.
     #[error("not saved: {problem:?}")]
     Request { problem: Box<SaveProblemItem> },

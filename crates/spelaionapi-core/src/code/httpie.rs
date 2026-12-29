@@ -36,6 +36,13 @@ fn after_sign(value: &str, signs: &[char]) -> Option<String> {
     (as_read(&written, signs) == value).then_some(written)
 }
 
+/// Whether it takes `method` as one: any other word there is the address for it, and the address
+/// goes as something to send. It would send all of it, what may be secret too, to
+/// `http://<method>`.
+pub(super) fn is_method(method: &str) -> bool {
+    !method.is_empty() && method.chars().all(|letter| letter.is_ascii_alphabetic())
+}
+
 /// Whether it can be told the value of a header.
 pub(super) fn can_say(value: &str) -> bool {
     after_sign(value, OF_A_WORD).is_some()

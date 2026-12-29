@@ -3,13 +3,13 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use spelaionapi_core::code::{CodeLanguage, LeftOut, copy_as_code as copy};
+use spelaionapi_core::code::{CodeLanguage, LeftOut, NotCode, copy_as_code as copy};
 use spelaionapi_desktop_macros::command;
 use tauri::State;
 
 use crate::answers::blocking;
 use crate::curl::{ShellItem, asked_for, not_copied, with_its_folders};
-use crate::error::CmdResult;
+use crate::error::{CmdResult, CommandError};
 use crate::requests::Requests;
 use crate::sends::DraftItem;
 
@@ -93,6 +93,13 @@ pub struct CodeItem {
     pub left_out: Vec<NotInCodeItem>,
 }
 
+fn not_code(problem: NotCode) -> CommandError {
+    match problem {
+        NotCode::Draft(problem) => not_copied(problem),
+        NotCode::MethodAsAddress { method } => CommandError::MethodAsAddress { method },
+    }
+}
+
 /// What a tab has as code that sends it, with what its folders give. What may be secret is only
 /// in it with `secrets`: the person asked for it.
 #[command]
@@ -105,8 +112,8 @@ pub async fn copy_as_code(
 ) -> CmdResult<CodeItem> {
     let (draft, given) = with_its_folders(draft, &requests).await?;
     blocking(move || {
-        let code =
-            copy(&draft, given, language.read_by(shell), asked_for(secrets)).map_err(not_copied)?;
+        let language = language.read_by(shell);
+        let code = copy(&draft, given, language, asked_for(secrets)).map_err(not_code)?;
         Ok(CodeItem {
             text: code.text,
             hidden: code.hidden,

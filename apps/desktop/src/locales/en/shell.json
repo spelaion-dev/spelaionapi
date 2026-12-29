@@ -769,7 +769,8 @@
       "body": "This is not in it: the body. What this uses to send cannot send it with this request.",
       "file": "It has the path of {{path}}, and not what the file has.",
       "noType": "The app sends the file with no type. This one always says one: application/octet-stream."
-    }
+    },
+    "methodAsAddress": "HTTPie only takes a method that has nothing but letters: it would read “{{method}}” as the address, and send the request there. Choose another language."
   },
   "curl": {
     "pasteTitle": "Paste a cURL command",
