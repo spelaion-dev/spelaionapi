@@ -1,6 +1,6 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type CommandError_Serialize as CommandError, commands, type ConversationItem_Serialize as ConversationItem, type PieceItem } from "../bindings";
+import { type CommandError_Serialize as CommandError, commands, type ConversationItem_Serialize as ConversationItem, type ConversationPieceItem } from "../bindings";
 import { copyOf, fileText, HIDDEN, type Part, partsOf } from "../conversation";
 import { errorText } from "../errorText";
 import { Facts } from "./Facts";
@@ -98,7 +98,7 @@ function Told({ send, part }: { send: number; part: Part }) {
   }
 }
 
-function Pieces({ send, pieces }: { send: number; pieces: readonly PieceItem[] }) {
+function Pieces({ send, pieces }: { send: number; pieces: readonly ConversationPieceItem[] }) {
   const { t, i18n } = useTranslation("shell");
   return pieces.map((piece, at) => {
     switch (piece.kind) {

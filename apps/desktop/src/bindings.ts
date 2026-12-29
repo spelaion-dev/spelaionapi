@@ -603,9 +603,9 @@ export type CertificateItem_Serialize = {
 };
 
 export type CertificateSaysItem = {
-	subject: PieceItem[],
-	issuer: PieceItem[],
-	names: PieceItem[][],
+	subject: ConversationPieceItem[],
+	issuer: ConversationPieceItem[],
+	names: ConversationPieceItem[][],
 	/**  In milliseconds since 1970. */
 	from: number,
 	until: number,
@@ -859,10 +859,10 @@ export type ConnectionItem_Deserialize = {
 	wasOpen: boolean,
 	byRoute: boolean,
 	/**  The name that was looked up, and what it gave. */
-	name?: PieceItem[] | null,
-	addresses: PieceItem[][],
+	name?: ConversationPieceItem[] | null,
+	addresses: ConversationPieceItem[][],
 	/**  The address that answered. */
-	connected?: PieceItem[] | null,
+	connected?: ConversationPieceItem[] | null,
 	tls?: AgreedItem_Deserialize | null,
 	/**  The server's own first. */
 	certificates: CertificateItem_Deserialize[],
@@ -873,10 +873,10 @@ export type ConnectionItem_Serialize = {
 	wasOpen: boolean,
 	byRoute: boolean,
 	/**  The name that was looked up, and what it gave. */
-	name: PieceItem[] | null,
-	addresses: PieceItem[][],
+	name: ConversationPieceItem[] | null,
+	addresses: ConversationPieceItem[][],
 	/**  The address that answered. */
-	connected: PieceItem[] | null,
+	connected: ConversationPieceItem[] | null,
 	tls: AgreedItem_Serialize | null,
 	/**  The server's own first. */
 	certificates: CertificateItem_Serialize[],
@@ -896,6 +896,13 @@ export type ConversationItem_Serialize = {
 	/**  The request that was asked for, and each one that followed an answer. */
 	exchanges: ExchangeItem_Serialize[],
 };
+
+/**  A piece of a text that has no secret in sight. */
+export type ConversationPieceItem = { kind: "said"; text: string } | 
+/**  Something that may be secret, for `read_hidden`. `name` is empty when nothing says it. */
+{ kind: "hidden"; id: number; name: string } | 
+/**  What a file has, which is not here. */
+{ kind: "file"; bytes: number };
 
 /**  A cookie, without its value. */
 export type CookieItem = CookieItem_Serialize | CookieItem_Deserialize;
@@ -1178,7 +1185,7 @@ export type EnvironmentsState_Serialize = {
 export type ExchangeItem = ExchangeItem_Serialize | ExchangeItem_Deserialize;
 
 export type ExchangeItem_Deserialize = {
-	to: PieceItem[],
+	to: ConversationPieceItem[],
 	opened: ConnectionItem_Deserialize,
 	sent: HeadItem,
 	body?: SentBodyItem_Deserialize | null,
@@ -1186,7 +1193,7 @@ export type ExchangeItem_Deserialize = {
 };
 
 export type ExchangeItem_Serialize = {
-	to: PieceItem[],
+	to: ConversationPieceItem[],
 	opened: ConnectionItem_Serialize,
 	sent: HeadItem,
 	body: SentBodyItem_Serialize | null,
@@ -1311,7 +1318,7 @@ export type FoundItem = {
 
 /**  The first line and the headers of one side. */
 export type HeadItem = {
-	lines: PieceItem[][],
+	lines: ConversationPieceItem[][],
 	/**  Whether there was more. */
 	isCut: boolean,
 };
@@ -1783,13 +1790,6 @@ export type PdfPageItem = {
 };
 
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
-
-/**  A piece of a text that has no secret in sight. */
-export type PieceItem = { kind: "said"; text: string } | 
-/**  Something that may be secret, for `read_hidden`. `name` is empty when nothing says it. */
-{ kind: "hidden"; id: number; name: string } | 
-/**  What a file has, which is not here. */
-{ kind: "file"; bytes: number };
 
 /**  A place of a body. */
 export type PlaceItem = {
@@ -2278,7 +2278,7 @@ export type SentBodyItem = SentBodyItem_Serialize | SentBodyItem_Deserialize;
 /**  The body of a request. */
 export type SentBodyItem_Deserialize = {
 	/**  `null`: it is not text. */
-	text?: PieceItem[] | null,
+	text?: ConversationPieceItem[] | null,
 	/**  Whether `text` is only its start. */
 	isCut: boolean,
 	length: number,
@@ -2289,7 +2289,7 @@ export type SentBodyItem_Deserialize = {
 /**  The body of a request. */
 export type SentBodyItem_Serialize = {
 	/**  `null`: it is not text. */
-	text: PieceItem[] | null,
+	text: ConversationPieceItem[] | null,
 	/**  Whether `text` is only its start. */
 	isCut: boolean,
 	length: number,

@@ -17,7 +17,7 @@ use crate::sends::Sends;
 /// A piece of a text that has no secret in sight.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
-pub enum PieceItem {
+pub enum ConversationPieceItem {
     Said {
         text: String,
     },
@@ -33,20 +33,20 @@ pub enum PieceItem {
     },
 }
 
-fn text(text: &Text) -> Vec<PieceItem> {
+fn text(text: &Text) -> Vec<ConversationPieceItem> {
     text.iter()
         .map(|piece| match piece {
-            Piece::Said(text) => PieceItem::Said { text: text.clone() },
-            Piece::Hidden { id, name } => PieceItem::Hidden {
+            Piece::Said(text) => ConversationPieceItem::Said { text: text.clone() },
+            Piece::Hidden { id, name } => ConversationPieceItem::Hidden {
                 id: *id,
                 name: name.clone(),
             },
-            Piece::File { bytes } => PieceItem::File { bytes: *bytes },
+            Piece::File { bytes } => ConversationPieceItem::File { bytes: *bytes },
         })
         .collect()
 }
 
-fn texts(all: &[Text]) -> Vec<Vec<PieceItem>> {
+fn texts(all: &[Text]) -> Vec<Vec<ConversationPieceItem>> {
     all.iter().map(text).collect()
 }
 
@@ -60,7 +60,7 @@ pub struct ConversationItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ExchangeItem {
-    pub to: Vec<PieceItem>,
+    pub to: Vec<ConversationPieceItem>,
     pub opened: ConnectionItem,
     pub sent: HeadItem,
     pub body: Option<SentBodyItem>,
@@ -74,10 +74,10 @@ pub struct ConnectionItem {
     pub was_open: bool,
     pub by_route: bool,
     /// The name that was looked up, and what it gave.
-    pub name: Option<Vec<PieceItem>>,
-    pub addresses: Vec<Vec<PieceItem>>,
+    pub name: Option<Vec<ConversationPieceItem>>,
+    pub addresses: Vec<Vec<ConversationPieceItem>>,
     /// The address that answered.
-    pub connected: Option<Vec<PieceItem>>,
+    pub connected: Option<Vec<ConversationPieceItem>>,
     pub tls: Option<AgreedItem>,
     /// The server's own first.
     pub certificates: Vec<CertificateItem>,
@@ -104,9 +104,9 @@ pub struct CertificateItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct CertificateSaysItem {
-    pub subject: Vec<PieceItem>,
-    pub issuer: Vec<PieceItem>,
-    pub names: Vec<Vec<PieceItem>>,
+    pub subject: Vec<ConversationPieceItem>,
+    pub issuer: Vec<ConversationPieceItem>,
+    pub names: Vec<Vec<ConversationPieceItem>>,
     /// In milliseconds since 1970.
     #[specta(type = Number)]
     pub from: i64,
@@ -118,7 +118,7 @@ pub struct CertificateSaysItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HeadItem {
-    pub lines: Vec<Vec<PieceItem>>,
+    pub lines: Vec<Vec<ConversationPieceItem>>,
     /// Whether there was more.
     pub is_cut: bool,
 }
@@ -128,7 +128,7 @@ pub struct HeadItem {
 #[serde(rename_all = "camelCase")]
 pub struct SentBodyItem {
     /// `null`: it is not text.
-    pub text: Option<Vec<PieceItem>>,
+    pub text: Option<Vec<ConversationPieceItem>>,
     /// Whether `text` is only its start.
     pub is_cut: bool,
     #[specta(type = Number)]

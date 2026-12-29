@@ -18,7 +18,8 @@ use crate::secrets::{
 };
 use crate::send::{self, Agreed, Line, Lines, Overheard, Reached, SentCookies, says};
 
-/// What is shown of a body, in bytes. What is kept past it lets a secret there be known for one.
+/// What is shown of a body, in bytes. What is kept past it lets what has the shape of a secret there
+/// be known for one.
 const MOST_BODY: usize = 64 * 1024;
 
 /// How many texts are looked for because a server gave them. It decides how many there are, and
@@ -660,6 +661,9 @@ impl Hiding {
             .contains("form-urlencoded")
         {
             found.extend(in_pairs(text));
+        }
+        if body.is_cut {
+            found.extend(self.known.cut_in(text));
         }
         let pieces = self.without(text, found, "");
         self.cut(pieces, body, told)

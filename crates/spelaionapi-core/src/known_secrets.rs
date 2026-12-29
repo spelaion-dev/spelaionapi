@@ -2,6 +2,7 @@
 //! answer with what it was sent. Kept apart so that a change here needs a person
 //! (`.github/CODEOWNERS`).
 
+use std::borrow::Cow;
 use std::collections::BTreeSet;
 use std::ops::Range;
 
@@ -35,6 +36,10 @@ const TOLD: [&str; 7] = [
 /// another one, with an address in it.
 const DEEPEST: usize = 3;
 
+/// What the end can leave of a letter that is written as others, in bytes: a few times inside
+/// something else, as in `%255Cu00`.
+const HALF_LETTER: usize = 64;
+
 /// Secrets, by the name that each one is told by, in the ways that are not undone to look for
 /// them. It has no `Debug`.
 type Forms = BTreeSet<(String, String)>;
@@ -56,8 +61,10 @@ impl KnownSecrets {
     /// One that is known to be a secret, called `name`.
     pub fn add(&mut self, name: &str, secret: &str) {
         for secret in [secret, secret.trim()] {
-            if !secret.is_empty() && secret.len() < SHORTEST {
-                each_form(&mut self.short, name, secret);
+            for secret in with_each_line_end(secret) {
+                if !secret.is_empty() && secret.len() < SHORTEST {
+                    each_form(&mut self.short, name, &secret);
+                }
             }
             add_forms(&mut self.whole, name, secret);
         }
@@ -144,6 +151,35 @@ impl KnownSecrets {
     /// `text`, which came back, without them.
     pub fn out_of(&self, text: &str) -> String {
         replaced(text, &self.places_in(text), HIDDEN)
+    }
+
+    /// The same, of a `text` that is only the start of what came.
+    pub fn out_of_start(&self, text: &str) -> String {
+        let mut found = self.places_in(text);
+        found.extend(self.cut_in(text));
+        replaced(text, &in_order(found), HIDDEN)
+    }
+
+    /// Where `text`, which is only the start of what went or came, has the start of one that its end
+    /// cuts. The rest, which it would be known by, is not there.
+    pub fn cut_in(&self, text: &str) -> Vec<Found> {
+        let all = self.whole.iter().chain(&self.parts);
+        let all: Vec<(&str, Start)> = all
+            .map(|(name, form)| (&**name, Start::of(form.as_bytes())))
+            .collect();
+        let mut found = Vec::new();
+        each_undone(text, |written| {
+            for (name, form) in &all {
+                if let Some(start) = written.cuts(form) {
+                    found.push(Found {
+                        name: (*name).to_owned(),
+                        at: start..text.len(),
+                        is_around: false,
+                    });
+                }
+            }
+        });
+        in_order(found)
     }
 
     /// Where `text`, which went or came, has them.
@@ -243,9 +279,23 @@ fn add_values(to: &mut Forms, name: &str, text: &str) {
 }
 
 fn add_forms(to: &mut Forms, name: &str, secret: &str) {
-    if secret.len() >= SHORTEST {
-        each_form(to, name, secret);
+    for secret in with_each_line_end(secret) {
+        if secret.len() >= SHORTEST {
+            each_form(to, name, &secret);
+        }
     }
+}
+
+/// `text`, and with the line ends that it can have on its way: a body is sent with LF, and whoever
+/// gets it can write CRLF.
+fn with_each_line_end(text: &str) -> Vec<Cow<'_, str>> {
+    let mut all = vec![Cow::Borrowed(text)];
+    if text.contains('\n') {
+        let lf = text.replace("\r\n", "\n");
+        all.push(lf.replace('\n', "\r\n").into());
+        all.push(lf.into());
+    }
+    all
 }
 
 fn each_form(to: &mut Forms, name: &str, secret: &str) {
@@ -330,6 +380,37 @@ enum Undoing {
     Html,
 }
 
+/// A text that is looked for by how it starts.
+struct Start<'a> {
+    text: &'a [u8],
+    /// For each length of it, how much of its end is its start too: where to go on from when the
+    /// next letter is another one.
+    again: Vec<usize>,
+}
+
+impl<'a> Start<'a> {
+    fn of(text: &'a [u8]) -> Self {
+        let mut start = Self {
+            text,
+            again: vec![0; text.len()],
+        };
+        let mut len = 0;
+        for at in 1..text.len() {
+            len = start.after(len, text[at]);
+            start.again[at] = len;
+        }
+        start
+    }
+
+    /// How much of it there is once `byte` comes after `len` bytes of it.
+    fn after(&self, mut len: usize, byte: u8) -> usize {
+        while len > 0 && self.text.get(len) != Some(&byte) {
+            len = self.again[len - 1];
+        }
+        len + usize::from(self.text.get(len) == Some(&byte))
+    }
+}
+
 /// A text with some of its letters undone, and where each byte is in what it was.
 struct Written {
     bytes: Vec<u8>,
@@ -355,6 +436,26 @@ impl Written {
             // One can start inside another.
             from = at + 1;
         }
+    }
+
+    /// Where the first part of `form` starts that goes up to the end, or up to a letter that is
+    /// written as others and that the end cuts.
+    fn cuts(&self, form: &Start) -> Option<usize> {
+        let half = self.bytes.len().saturating_sub(HALF_LETTER);
+        let from = half.saturating_sub(form.text.len());
+        let mut starts = Vec::new();
+        let mut len = 0;
+        for (at, byte) in self.bytes.iter().enumerate().skip(from) {
+            if len > 0 && at >= half && matches!(byte, b'\\' | b'%' | b'&') {
+                starts.push(at - len);
+            }
+            len = form.after(len, *byte);
+        }
+        if len > 0 {
+            starts.push(self.bytes.len() - len);
+        }
+        let first = starts.into_iter().min()?;
+        Some(self.at[first].start)
     }
 
     /// `None` when it has nothing to undo.
@@ -632,5 +733,84 @@ mod tests {
         let mut known = KnownSecrets::default();
         known.add_written("x", "Bearer aHVudGVyMg==");
         assert_eq!(known.out_of_written("a aHVudGVyMg==").0, "a ***==");
+    }
+    /// Its line ends are other ones once it is sent, and the server's are any.
+    #[test]
+    fn one_of_several_lines_is_found_with_any_line_ends() {
+        for secret in ["one\r\ntwo\r\n", "one\ntwo", "\r\none\r\ntwo"] {
+            let mut known = KnownSecrets::default();
+            known.add("x", secret);
+            let mut written = KnownSecrets::default();
+            written.add_written("x", &format!("Bearer {}", secret.trim()));
+            for said in [
+                "one\ntwo",
+                "one\r\ntwo",
+                "one\\ntwo",
+                "one%0D%0Atwo",
+                "b25lCnR3bw==",
+                "b25lDQp0d28=",
+            ] {
+                for known in [&known, &written] {
+                    assert_eq!(
+                        known.out_of(&format!("a {said} b")),
+                        "a *** b",
+                        "{secret:?}"
+                    );
+                }
+            }
+        }
+        // It is as short as the shortest way to write it.
+        let mut known = KnownSecrets::default();
+        known.add("x", "a\r\nb");
+        assert!(!known.can_be_found());
+    }
+
+    /// Wherever the end cuts it, also in the middle of a letter.
+    #[test]
+    fn of_one_that_the_end_cuts_nothing_stays() {
+        type Write = fn(char) -> String;
+        let percent: Write = |c| {
+            let mut bytes = [0; 4];
+            let bytes = c.encode_utf8(&mut bytes).bytes();
+            bytes.map(|byte| format!("%{byte:02x}")).collect()
+        };
+        let ways: [Write; 7] = [
+            |c| c.to_string(),
+            percent,
+            |c| format!("\\u{:04x}", u32::from(c)),
+            |c| format!("\\\\u{:04X}", u32::from(c)),
+            |c| format!("&#{};", u32::from(c)),
+            |c| format!("&amp;#x{:08x};", u32::from(c)),
+            |c| format!("%255Cu%2530%2530{:02x}", u32::from(c)),
+        ];
+        let secret = "abacabadé\"&%\\\r\nabacabadé\"&%\\last";
+        for (at, way) in ways.into_iter().enumerate() {
+            // The last one writes only some letters.
+            let secret = if at < 6 { secret } else { "abacabadabacabae" };
+            let mut known = KnownSecrets::default();
+            known.add("x", secret);
+            let said: String = secret.chars().map(way).collect();
+            let said = if at == 7 {
+                said.replace("%2536&", "%2536&")
+            } else {
+                said
+            };
+            let whole = format!("before {said}");
+            assert_eq!(known.out_of(&whole), "before ***", "{at}");
+            let first = "before ".len() + way(secret.chars().next().unwrap()).len();
+            for end in (first..whole.len()).filter(|end| whole.is_char_boundary(*end)) {
+                let text = &whole[..end];
+                assert_eq!(known.out_of_start(text), "before ***", "{at}: {text}");
+            }
+        }
+        let mut known = KnownSecrets::default();
+        known.add("x", "abacabad");
+        let encoded = STANDARD.encode("abacabad");
+        for end in 1..encoded.len() {
+            assert_eq!(known.out_of_start(&encoded[..end]), HIDDEN);
+        }
+        // What only starts as one stays, and so does what the end does not cut.
+        assert_eq!(known.out_of_start("abac, abacus"), "abac, abacus");
+        assert_eq!(known.out_of("it is abaca"), "it is abaca");
     }
 }

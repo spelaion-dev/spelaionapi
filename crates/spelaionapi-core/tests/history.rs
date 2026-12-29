@@ -37,6 +37,11 @@ const TYPED: [&str; 9] = [
 /// What the server makes.
 const MINTED: [&str; 3] = ["minted-token", "minted-cookie", "minted-in-location"];
 
+/// Longer than what is kept of an answer.
+fn long() -> String {
+    (0..40_000).map(|at| format!("k{at:05}&é\"")).collect()
+}
+
 struct Person {
     history: History,
     /// The last one: Windows does not delete a folder while the history in it is open.
@@ -56,7 +61,8 @@ impl Person {
             &format!(
                 "name = \"Testing\"\n[variables]\nkept = {{ secret = \"env:KEPT\" }}\n\
                  pin = {{ secret = \"env:PIN\" }}\npassword = \"{PLAIN}\"\nteam = \"{PLAIN}\"\n\
-                 word = {{ secret = \"env:WORD\" }}"
+                 word = {{ secret = \"env:WORD\" }}\nlines = {{ secret = \"env:LINES\" }}\n\
+                 long = {{ secret = \"env:LONG\" }}"
             ),
         );
         let history = History::open(dir.path()).unwrap();
@@ -92,6 +98,8 @@ impl Person {
                 "KEPT" => Some(KEPT.to_owned()),
                 "PIN" => Some("042".to_owned()),
                 "WORD" => Some("word".to_owned()),
+                "LINES" => Some("l1ne-one of it\r\nl1ne-two of it\r\n".to_owned()),
+                "LONG" => Some(long()),
                 _ => None,
             }),
             ..SecretSources::system()
@@ -577,4 +585,84 @@ async fn a_stream_is_kept_as_its_events_and_what_they_say_is_not_joined() {
     );
     assert!(rows.iter().all(|row| !row.text.contains(PLAIN)));
     person.has_no_secret();
+}
+
+/// The body goes with other line ends, and a server can say it with others too.
+#[tokio::test]
+async fn a_secret_of_several_lines_is_not_kept_however_they_end() {
+    let person = Person::new();
+    for ends in ["\n", "\r\n"] {
+        let server = server(move |mut talk| async move {
+            let head = talk.head().await.unwrap();
+            let length = head.iter().find_map(|line| {
+                let (name, value) = line.split_once(": ")?;
+                name.eq_ignore_ascii_case("content-length")
+                    .then(|| value.parse().unwrap())
+            });
+            let body = String::from_utf8(talk.body(length.unwrap()).await).unwrap();
+            let body = body.replace("\r\n", "\n").replace('\n', ends);
+            let said = serde_json::json!({ "body": body });
+            talk.answer(&format!("{said}\n{body}")).await;
+        })
+        .await;
+        let draft = Draft {
+            body: Some(Body::Text(Content::Text {
+                text: "{{lines}}".into(),
+                variables: true,
+            })),
+            ..to(&server, "/a")
+        };
+        let (past, came) = person.send(draft, "", true).await;
+        assert!(came.contains("l1ne-two of it"), "{came}");
+        assert_eq!(past.body, BodyKept::Whole);
+        for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            for line in ["l1ne-one of it", "l1ne-two of it"] {
+                assert!(!has(&bytes, line), "{line} is there");
+            }
+        }
+    }
+}
+
+/// Only the start of an answer is kept, and with it only the start of the secret.
+#[tokio::test]
+async fn a_secret_that_goes_past_what_is_kept_of_an_answer_leaves_none_of_it() {
+    for write in [
+        |secret: &str| secret.to_owned(),
+        in_json,
+        |secret: &str| url::form_urlencoded::byte_serialize(secret.as_bytes()).collect(),
+        |secret: &str| STANDARD.encode(secret),
+    ] {
+        let person = Person::new();
+        let said = write(&long());
+        let start = said[..40].to_owned();
+        let answer = format!("before {said}");
+        let server = server(move |mut talk| {
+            let answer = answer.clone();
+            async move {
+                talk.head().await.unwrap();
+                talk.answer(&answer).await;
+            }
+        })
+        .await;
+        // It is sent as the name of nobody: the server has it from before.
+        let mut draft = to(&server, "/a");
+        draft.auth = Some(Auth::ApiKey {
+            name: "a".into(),
+            value: "{{long}}".into(),
+            place: ApiKeyPlace::Header,
+        });
+        let (past, came) = person.send(draft, "", true).await;
+        assert!(came.contains(&start));
+        let SendState::Done(answer) = past.state else {
+            panic!("it ended in another way");
+        };
+        let kept = String::from_utf8(answer.body.bytes(0, 1 << 20).unwrap()).unwrap();
+        assert!(!kept.contains(&start), "{}", &kept[..80]);
+        assert_eq!(past.body, BodyKept::Start);
+        for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            assert!(!has(&bytes, &start), "{start} is there");
+        }
+    }
 }
