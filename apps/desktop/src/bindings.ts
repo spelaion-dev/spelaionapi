@@ -309,6 +309,8 @@ export const commands = {
 	 *  have, and then nothing changes.
 	 */
 	changeSetting: (change: SettingChangeItem_Deserialize) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("change_setting", { change })),
+	/**  The page has drawn for the first time. */
+	pageReady: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("page_ready")),
 	/**  The window's title, as the system's task switcher shows it. */
 	setWindowTitle: (title: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_window_title", { title })),
 	toggleFullScreen: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("toggle_full_screen")),

@@ -26,6 +26,7 @@ mod problems;
 mod requests;
 mod sends;
 mod settings;
+mod startup;
 mod tables;
 mod window;
 mod written;
@@ -127,6 +128,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,
+            startup::page_ready,
             window::set_window_title,
             window::toggle_full_screen,
             window::page_closes_window,
