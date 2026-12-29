@@ -373,21 +373,31 @@ pub(super) fn values_with_words(
     Ok(values)
 }
 
-/// What each variable of `environment` is worth, without the ones that may be secret by what they
-/// are called or say, nor the ones that have no value here. Reads no secret.
-pub(crate) fn told_in(
-    environment: &OpenEnvironment,
-    sources: &SecretSources,
-) -> BTreeMap<String, String> {
-    let told = |(name, value): (&String, &Value)| {
+/// What the variables that an environment has as a text are worth. No `Debug`.
+#[derive(Default)]
+pub(crate) struct Texts {
+    pub told: BTreeMap<String, String>,
+    /// The ones that may be secret by what they are called or say.
+    pub may_be: Vec<(String, Secret)>,
+}
+
+/// The ones of `environment`, without those that have no value here. Reads no secret.
+pub(crate) fn texts_in(environment: &OpenEnvironment, sources: &SecretSources) -> Texts {
+    let mut texts = Texts::default();
+    for (name, value) in &environment.says.variables {
         let Value::Text(text) = value else {
-            return None;
+            continue;
         };
-        let worth = expanded(name, text, environment.personal(), sources).ok()?;
-        may_be_told(name, text, &worth).then(|| (name.clone(), worth))
-    };
-    let all = environment.says.variables.iter();
-    all.filter_map(told).collect()
+        let Ok(worth) = expanded(name, text, environment.personal(), sources) else {
+            continue;
+        };
+        if may_be_told(name, text, &worth) {
+            texts.told.insert(name.clone(), worth);
+        } else {
+            texts.may_be.push((name.clone(), Secret::new(worth)));
+        }
+    }
+    texts
 }
 
 /// `text`, of the variable `name`, with its `${…}` replaced.
