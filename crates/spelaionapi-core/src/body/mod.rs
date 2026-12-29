@@ -313,7 +313,7 @@ const NAMES: usize = 5;
 
 /// What `make` makes, which takes another name each time. It already does so by itself for a name
 /// that is a file's, but Windows says of one that is a folder's that access is denied.
-fn with_a_free_name<T>(mut make: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+pub(crate) fn with_a_free_name<T>(mut make: impl FnMut() -> io::Result<T>) -> io::Result<T> {
     for _ in 1..NAMES {
         match make() {
             Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}

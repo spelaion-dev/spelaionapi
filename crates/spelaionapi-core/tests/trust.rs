@@ -771,6 +771,31 @@ async fn a_file_written_over_once_it_was_compared_is_sent_as_it_was() {
     assert_eq!(answer.body.bytes(0, 16).unwrap()[..], b"[1]"[..]);
 }
 
+/// The copy that is sent takes a name in the temporary folder. Windows says of one that a folder
+/// has that access is denied, and not that it is taken.
+#[cfg(windows)]
+#[test]
+fn a_file_is_sent_though_a_folder_has_the_name_that_its_copy_would_take() {
+    const SEED: u64 = 0x5e1a;
+    let team = Team::trusted();
+    fastrand::seed(SEED);
+    let mut random = fastrand::Rng::new();
+    let name: String = std::iter::repeat_with(|| random.alphanumeric())
+        .take(6)
+        .collect();
+    let taken = std::env::temp_dir().join(format!(".tmp{name}"));
+    std::fs::create_dir(&taken).unwrap();
+    fastrand::seed(SEED);
+    let denied = tempfile::tempfile().map(drop);
+    fastrand::seed(SEED);
+    let sent = team.send();
+    std::fs::remove_dir(&taken).unwrap();
+    // Without this it would say nothing: the names come in another way now.
+    let denied = denied.unwrap_err().kind();
+    assert_eq!(denied, std::io::ErrorKind::PermissionDenied);
+    ready(sent);
+}
+
 /// The folder that a trusted file is in can be a link to another one too.
 #[test]
 fn a_folder_that_is_now_a_link_to_another_is_a_change() {
