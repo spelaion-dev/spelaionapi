@@ -11,7 +11,7 @@ import { FormDialog } from "./RequestDialogs";
 import { Segmented } from "./Segmented";
 
 const SHELLS = ["bash", "powerShell", "cmd"] as const satisfies readonly ShellItem[];
-const LANGUAGES = ["python", "javaScript", "go", "java", "cSharp", "php", "ruby", "kotlin", "powerShell", "swift", "c", "rust", "wget", "http"] as const satisfies readonly CodeLanguageItem[];
+const LANGUAGES = ["python", "javaScript", "go", "java", "cSharp", "php", "ruby", "kotlin", "powerShell", "swift", "c", "rust", "dart", "r", "wget", "httpie", "http", "agent"] as const satisfies readonly CodeLanguageItem[];
 /** Its quotes say who the command was written for. */
 const BY_ITSELF = "";
 
@@ -204,7 +204,7 @@ export function CopyCodeDialog({
   const languageId = useId();
   const [language, setLanguage] = useState<CodeLanguageItem>("python");
   const [shell, setShell] = useState(ownShell);
-  const isCommand = language === "wget";
+  const isCommand = language === "wget" || language === "httpie";
   const missing = (one: NotInCodeItem): string => {
     switch (one.kind) {
       case "header":

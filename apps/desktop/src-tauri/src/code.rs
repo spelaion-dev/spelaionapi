@@ -28,8 +28,12 @@ pub enum CodeLanguageItem {
     Swift,
     C,
     Rust,
+    Dart,
+    R,
     Wget,
+    Httpie,
     Http,
+    Agent,
 }
 
 impl CodeLanguageItem {
@@ -48,7 +52,11 @@ impl CodeLanguageItem {
             CodeLanguageItem::Swift => CodeLanguage::Swift,
             CodeLanguageItem::C => CodeLanguage::C,
             CodeLanguageItem::Rust => CodeLanguage::Rust,
+            CodeLanguageItem::Dart => CodeLanguage::Dart,
+            CodeLanguageItem::R => CodeLanguage::R,
             CodeLanguageItem::Http => CodeLanguage::Http,
+            CodeLanguageItem::Agent => CodeLanguage::Agent,
+            CodeLanguageItem::Httpie => CodeLanguage::Httpie(shell.into()),
             CodeLanguageItem::Wget => CodeLanguage::Wget(shell.into()),
         }
     }

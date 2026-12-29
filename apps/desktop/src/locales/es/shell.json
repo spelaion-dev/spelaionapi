@@ -887,11 +887,15 @@
       "swift": "Swift (URLSession)",
       "c": "C (libcurl)",
       "rust": "Rust (reqwest)",
+      "dart": "Dart (dart:io)",
+      "r": "R (httr2)",
       "wget": "wget",
-      "http": "HTTP, tal como se envía"
+      "httpie": "HTTPie",
+      "http": "HTTP, tal como se envía",
+      "agent": "Un texto para un agente"
     },
     "leftOut": {
-      "header": "No lo lleva: la cabecera «{{name}}». Tiene letras que este lenguaje enviaría como otras.",
+      "header": "No lo lleva: la cabecera «{{name}}». Este lenguaje no puede enviarla tal como es.",
       "body": "No lo lleva: el cuerpo. Lo que usa para enviar no puede mandarlo con esta petición.",
       "file": "Lleva la ruta de {{path}}, no lo que tiene el fichero.",
       "noType": "La app envía el fichero sin decir su tipo. Este siempre dice uno: application/octet-stream."

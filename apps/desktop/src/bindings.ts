@@ -639,7 +639,7 @@ export type CodeItem = {
 	leftOut: NotInCodeItem[],
 };
 
-export type CodeLanguageItem = "python" | "javaScript" | "go" | "java" | "cSharp" | "php" | "ruby" | "kotlin" | "powerShell" | "swift" | "c" | "rust" | "wget" | "http";
+export type CodeLanguageItem = "python" | "javaScript" | "go" | "java" | "cSharp" | "php" | "ruby" | "kotlin" | "powerShell" | "swift" | "c" | "rust" | "dart" | "r" | "wget" | "httpie" | "http" | "agent";
 
 export type ColumnItem = ColumnItem_Serialize | ColumnItem_Deserialize;
 
