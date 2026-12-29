@@ -44,6 +44,14 @@ mirror_enum!(
 );
 mirror_enum!(SidebarSideItem = SidebarSide { Left, Right });
 mirror_enum!(ResponsePlaceItem = ResponsePlace { Below, Beside });
+mirror_enum!(
+    KeepForItem = KeepFor {
+        Week,
+        Month,
+        Year,
+        Always
+    }
+);
 mirror_enum!(LanguageItem = Language { System, En, Es });
 
 /// Every setting, as the settings page shows and saves it.
@@ -62,6 +70,8 @@ pub struct SettingsItem {
     pub editor_auto_save: bool,
     /// Whether the history keeps what the servers answer.
     pub history_keep_responses: bool,
+    /// How long a send stays in the history.
+    pub history_keep_for: KeepForItem,
     pub response_place: ResponsePlaceItem,
     /// How much of its tab a response has below the request, in percent, and then beside it.
     pub response_size_below: u16,
@@ -83,6 +93,7 @@ impl From<&core::Settings> for SettingsItem {
             editor_word_wrap: s.editor.word_wrap,
             editor_auto_save: s.editor.auto_save,
             history_keep_responses: s.history.keep_responses,
+            history_keep_for: s.history.keep_for.into(),
             response_place: s.response.place.into(),
             response_size_below: s.response.size_below,
             response_size_beside: s.response.size_beside,
@@ -105,6 +116,7 @@ pub enum SettingChangeItem {
     EditorWordWrap(bool),
     EditorAutoSave(bool),
     HistoryKeepResponses(bool),
+    HistoryKeepFor(KeepForItem),
     ResponsePlace(ResponsePlaceItem),
     /// How much of the tab the response has when it is in `place`.
     ResponseSize {
@@ -130,6 +142,7 @@ impl From<SettingChangeItem> for core::SettingChange {
             SettingChangeItem::EditorWordWrap(wraps) => Self::EditorWordWrap(wraps),
             SettingChangeItem::EditorAutoSave(saves) => Self::EditorAutoSave(saves),
             SettingChangeItem::HistoryKeepResponses(keeps) => Self::HistoryKeepResponses(keeps),
+            SettingChangeItem::HistoryKeepFor(time) => Self::HistoryKeepFor(time.into()),
             SettingChangeItem::ResponsePlace(place) => Self::ResponsePlace(place.into()),
             SettingChangeItem::ResponseSize { place, percent } => Self::ResponseSize {
                 place: place.into(),

@@ -22,6 +22,7 @@ export function TabStrip({
   onMove,
   onCopyCurl,
   onCopyCode,
+  onShowSent,
   onDuplicate,
   onPin,
   onReopen,
@@ -32,6 +33,8 @@ export function TabStrip({
   onMove: (id: number, to: number) => void;
   onCopyCurl: (id: number) => void;
   onCopyCode: (id: number) => void;
+  /** Shows in the history what its saved request sent. */
+  onShowSent: (id: number) => void;
   onDuplicate: (id: number) => void;
   /** Pins it, or not any more. */
   onPin: (id: number) => void;
@@ -96,6 +99,7 @@ export function TabStrip({
     return [
       { id: "copyCurl", label: t("tabs.copyCurl"), onSelect: () => onCopyCurl(tab.id) },
       { id: "copyCode", label: t("tabs.copyCode"), onSelect: () => onCopyCode(tab.id) },
+      { id: "sent", label: t("tabs.sent"), disabled: tab.place.kind !== "saved", onSelect: () => onShowSent(tab.id) },
       { id: "duplicate", label: t("tabs.duplicate"), onSelect: () => onDuplicate(tab.id) },
       { id: "pin", label: t(tab.pinned ? "tabs.unpin" : "tabs.pin"), onSelect: () => onPin(tab.id) },
       { id: "closeOthers", separatorBefore: true, label: t("tabs.closeOthers"), disabled: others.length === 0, onSelect: () => onClose(others) },

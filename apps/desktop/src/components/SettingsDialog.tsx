@@ -142,6 +142,23 @@ export function SettingsDialog({
               onChange={(value) => set({ kind: "historyKeepResponses", value })}
             />
             <p className="field-help">{t("settings.historyHelp")}</p>
+            <Field label={t("settings.historyKeepFor")}>
+              <Segmented
+                label={t("settings.historyKeepFor")}
+                value={settings.historyKeepFor}
+                options={[
+                  ["week", t("settings.historyWeek")],
+                  ["month", t("settings.historyMonth")],
+                  ["year", t("settings.historyYear")],
+                  ["always", t("settings.historyAlways")],
+                ]}
+                onChange={(value) => set({ kind: "historyKeepFor", value })}
+                describedBy={`${id}-keep-for`}
+              />
+              <p id={`${id}-keep-for`} className="field-help">
+                {t("settings.historyKeepForHelp")}
+              </p>
+            </Field>
           </div>
         );
       case "shortcuts":
