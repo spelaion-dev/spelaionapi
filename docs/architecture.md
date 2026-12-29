@@ -24,7 +24,7 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | `apps/desktop/src-tauri` | The app itself, in Tauri 2. See [below](#the-app). |
 | `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
 | `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
-| `testing/system-proxy` | The script that sets the proxy of CI's machines in each way that a person can, and checks what the app reads. It refuses to run anywhere else. |
+| `testing/system-proxy` | The script that sets the proxy of GitHub's own runners in each way that a person can, and checks what the app reads. It refuses to run anywhere else. |
 | `spikes` | Throwaway code behind an ADR's evidence. Each is its own Cargo workspace: the product never depends on one, and CI does not build them. |
 
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
