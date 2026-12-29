@@ -339,7 +339,7 @@ async function untilFree(port) {
   }
 }
 
-/** The programs that run, on Linux. One that has ended and that nobody has asked for is not. */
+/** The programs that run, on Linux, without those that have ended and are not gone yet. */
 export const programs = () =>
   [...execFileSync("ps", ["-Ao", "pid=,ppid=,stat=,args="], { encoding: "utf8" }).matchAll(/^ *(\d+) +(\d+) +([^Z ]\S*) +(.+)$/gm)].map(([, pid, parent, , command]) => ({ pid: Number(pid), parent: Number(parent), command }));
 
@@ -465,6 +465,8 @@ export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log
       }
       server.kill();
       await Promise.race([exited, sleep(5_000)]);
+      // One that has ended still has its files, and the tabs, until its last thread goes.
+      for (const deadline = Date.now() + 10_000; existsSync(`/proc/${started.pid}`); await sleep(20)) if (Date.now() > deadline) throw new Error("the app has ended and is not gone");
     },
   };
 }
