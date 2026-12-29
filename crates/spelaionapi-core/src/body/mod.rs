@@ -18,6 +18,7 @@ use std::sync::Arc;
 
 pub(crate) use decode::{Coding, StoreError, store};
 pub use format::{Format, NotFormatted};
+pub(crate) use format::{Joining, is_json_word};
 use look::START;
 pub(crate) use look::extension;
 pub use look::{Look, NotShown, Picture};
@@ -75,7 +76,7 @@ impl fmt::Debug for Body {
 
 impl Body {
     /// One that is made here, and is no answer's.
-    pub(crate) fn of(bytes: &[u8]) -> io::Result<Self> {
+    pub fn of(bytes: &[u8]) -> io::Result<Self> {
         let mut writer = Writer::new();
         writer.write(bytes)?;
         Ok(writer.finish())
@@ -137,6 +138,33 @@ impl Body {
             }
         }
         Ok(bytes)
+    }
+
+    /// Where in the body is what `column` of `row` shows, counted as UTF-16 does. Past the end of
+    /// the row, it is its last character. `None`: there is no such row.
+    pub(crate) fn offset_at(&self, row: u64, column: usize) -> io::Result<Option<u64>> {
+        let Some(span) = self.spans(row, 1)?.first().copied() else {
+            return Ok(None);
+        };
+        let bytes = self.bytes(span.start, (span.end - span.start) as usize)?;
+        let shown = without_line_end(&bytes);
+        let (mut units, mut at) = (0, 0);
+        for piece in shown.utf8_chunks() {
+            let invalid = piece.invalid();
+            let whole = piece.valid().chars();
+            let broken = (!invalid.is_empty()).then_some((1, invalid.len()));
+            for (wide, long) in whole
+                .map(|it| (it.len_utf16(), it.len_utf8()))
+                .chain(broken)
+            {
+                if units + wide > column || at + long == shown.len() {
+                    return Ok(Some(span.start + at as u64));
+                }
+                units += wide;
+                at += long;
+            }
+        }
+        Ok(Some(span.start))
     }
 
     fn spans(&self, first: u64, count: usize) -> io::Result<Vec<Span>> {

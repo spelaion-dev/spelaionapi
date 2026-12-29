@@ -201,7 +201,7 @@ impl Json {
 }
 
 /// `true`, `false`, `null` or a number.
-fn is_word(word: &[u8]) -> bool {
+pub(crate) fn is_word(word: &[u8]) -> bool {
     if matches!(word, b"true" | b"false" | b"null") {
         return true;
     }

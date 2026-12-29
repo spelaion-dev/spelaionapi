@@ -208,19 +208,17 @@ pub enum BodyViewItem {
     Raw,
     /// Laid out to be read. The first time it is asked for, it is made.
     Formatted,
+    /// What a path found in it, by the number that `filter_body` gave.
+    Filtered { filter: u32 },
 }
 
-fn body_of(answer: &Answer, view: BodyViewItem) -> CmdResult<Body> {
-    match view {
-        BodyViewItem::Raw => Ok(answer.body.clone()),
-        BodyViewItem::Formatted => {
-            answer
-                .formatted()
-                .map_err(|problem| CommandError::NotFormatted {
-                    problem: problem.into(),
-                })
-        }
-    }
+/// An answer's body laid out to be read. The first time, it takes a while.
+pub(crate) fn formatted(answer: &Answer) -> CmdResult<Body> {
+    answer
+        .formatted()
+        .map_err(|problem| CommandError::NotFormatted {
+            problem: problem.into(),
+        })
 }
 
 fn not_read(error: impl std::fmt::Display) -> CommandError {
@@ -272,7 +270,7 @@ pub struct FormattedItem {
 #[command]
 pub async fn format_body(send: u32, sends: State<'_, Sends>) -> CmdResult<FormattedItem> {
     let answer = sends.answer(send)?;
-    let body = blocking(move || body_of(&answer, BodyViewItem::Formatted)).await?;
+    let body = blocking(move || formatted(&answer)).await?;
     Ok(FormattedItem {
         length: body.len(),
         rows: body.rows(),
@@ -306,10 +304,10 @@ pub async fn read_body(
     window: BodyWindowItem,
     sends: State<'_, Sends>,
 ) -> CmdResult<Vec<BodyRowItem>> {
-    let answer = sends.answer(send)?;
+    let body = sends.body(send, view)?;
     let rows = blocking(move || {
-        let body = body_of(&answer, view)?;
-        body.window(window.first, window.count.into())
+        body()?
+            .window(window.first, window.count.into())
             .map_err(not_read)
     })
     .await?;
@@ -383,12 +381,8 @@ pub async fn find_in_body(
         SearchStartItem::After { offset } => Start::After(offset),
         SearchStartItem::Before { offset } => Start::Before(offset),
     };
-    let answer = sends.answer(send)?;
-    let found = blocking(move || {
-        let body = body_of(&answer, view)?;
-        body.find(&text, start).map_err(not_read)
-    })
-    .await?;
+    let body = sends.body(send, view)?;
+    let found = blocking(move || body()?.find(&text, start).map_err(not_read)).await?;
     // A row is never longer than what these hold.
     let small = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
     Ok(found.map(|found| FoundItem {

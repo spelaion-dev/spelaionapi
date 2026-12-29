@@ -10,9 +10,11 @@ use specta::Type;
 use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::body::Body;
 use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Request, Row};
 use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::history::Trace;
+use spelaionapi_core::paths::Stop;
 use spelaionapi_core::send::{
     Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
     OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
@@ -22,7 +24,9 @@ use spelaionapi_desktop_macros::command;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
-use crate::answers::{AnswerItem, HopItem, TimingsItem, blocking, milliseconds};
+use crate::answers::{
+    AnswerItem, BodyViewItem, HopItem, TimingsItem, blocking, formatted, milliseconds,
+};
 use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
 use crate::folders::Reviews;
@@ -40,6 +44,23 @@ pub struct Sends {
 struct Open {
     last: u32,
     sends: HashMap<u32, One>,
+    /// Of the answers of `sends`.
+    filters: HashMap<u32, Filter>,
+}
+
+/// The path that is looked for in an answer. Letting it go stops it.
+struct Filter {
+    /// Of the last one that was asked for.
+    number: u32,
+    stop: Stop,
+    /// What was found by the last one that found something, with its number.
+    made: Option<(u32, Body)>,
+}
+
+impl Drop for Filter {
+    fn drop(&mut self) {
+        self.stop.stop();
+    }
 }
 
 /// Where one of the sends is.
@@ -90,6 +111,57 @@ impl Sends {
             )
             | None => Err(CommandError::NoAnswer),
         }
+    }
+
+    /// One of the bodies of the answer of `send`: what gives it can take a while.
+    pub fn body(
+        &self,
+        send: u32,
+        view: BodyViewItem,
+    ) -> CmdResult<impl FnOnce() -> CmdResult<Body> + Send + 'static> {
+        let answer = self.answer(send)?;
+        let found = match view {
+            BodyViewItem::Raw => Some(answer.body.clone()),
+            BodyViewItem::Formatted => None,
+            BodyViewItem::Filtered { filter } => {
+                let open = self.open();
+                let made = open.filters.get(&send).and_then(|it| it.made.as_ref());
+                let made = made.filter(|(number, _)| *number == filter);
+                Some(made.ok_or(CommandError::NoAnswer)?.1.clone())
+            }
+        };
+        Ok(move || found.map_or_else(|| formatted(&answer), Ok))
+    }
+
+    /// Another path is looked for in the answer of `send`: `stop` stops it, and the one before is
+    /// stopped. Says its number.
+    pub fn filtering(&self, send: u32, stop: Stop) -> CmdResult<u32> {
+        let mut open = self.open();
+        // Its tab may be closed by now.
+        if !open.sends.contains_key(&send) {
+            return Err(CommandError::NoAnswer);
+        }
+        open.last += 1;
+        let number = open.last;
+        let made = open.filters.get_mut(&send).and_then(|it| it.made.take());
+        let filter = Filter { number, stop, made };
+        open.filters.insert(send, filter);
+        Ok(number)
+    }
+
+    /// Keeps what the path `number` found, unless nobody waits for it any more.
+    pub fn filtered(&self, send: u32, number: u32, body: Body) -> CmdResult<()> {
+        let mut open = self.open();
+        let filter = open.filters.get_mut(&send);
+        let filter = filter.filter(|filter| filter.number == number);
+        let filter = filter.ok_or(CommandError::NoAnswer)?;
+        filter.made = Some((number, body));
+        Ok(())
+    }
+
+    pub fn stop_filter(&self, send: u32) {
+        let stopped = self.open().filters.remove(&send);
+        drop(stopped);
     }
 }
 
@@ -1064,6 +1136,7 @@ pub async fn cancel_send(send: u32, sends: State<'_, Sends>) -> CmdResult<bool> 
 /// and a body in a file is deleted.
 #[command]
 pub async fn forget_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
+    sends.stop_filter(send);
     let forgotten = sends.open().sends.remove(&send);
     drop(forgotten);
     Ok(())
@@ -1094,6 +1167,32 @@ mod tests {
         let error = sends.go_on(1, failed(), states(), |_, _| ()).unwrap_err();
         assert_eq!(error, CommandError::NoAnswer);
         assert!(sends.open().sends.is_empty());
+    }
+
+    #[test]
+    fn a_new_path_stops_the_one_before_and_its_number_is_its_own() {
+        let sends = with(1, One::Past(SendState::Cancelled));
+        let body = || Body::of(b"1").unwrap();
+        let (first, second) = (Stop::default(), Stop::default());
+        let one = sends.filtering(1, first.clone()).unwrap();
+        sends.filtered(1, one, body()).unwrap();
+        let two = sends.filtering(1, second.clone()).unwrap();
+        assert!(first.is_stopped() && !second.is_stopped());
+        assert_eq!(sends.filtered(1, one, body()), Err(CommandError::NoAnswer));
+        // What the first one found is still there: it is what is in sight.
+        let made = |sends: &Sends| {
+            let open = sends.open();
+            let filter = open.filters.get(&1)?;
+            filter.made.as_ref().map(|(number, _)| *number)
+        };
+        assert_eq!(made(&sends), Some(one));
+        sends.filtered(1, two, body()).unwrap();
+        assert_eq!(made(&sends), Some(two));
+        sends.stop_filter(1);
+        assert!(second.is_stopped() && made(&sends).is_none());
+        assert_eq!(sends.filtered(1, two, body()), Err(CommandError::NoAnswer));
+        let gone = sends.filtering(2, Stop::default());
+        assert_eq!(gone, Err(CommandError::NoAnswer));
     }
 
     #[test]

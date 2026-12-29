@@ -4,6 +4,7 @@ import { sizeText, timeText } from "../amounts";
 import type { AnswerItem, CommandError_Serialize as CommandError, HeaderItem, HopItem, SendStateItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type Tone, toneOf } from "../sends";
+import type { RecentPaths } from "../useRecentPaths";
 import { BodyView } from "./BodyView";
 import { UnverifiedMark } from "./EnvironmentPicker";
 import { Icon } from "./Icons";
@@ -16,6 +17,8 @@ export type AnswerView = {
   readonly section: Section;
   /** The body as it came, and not laid out nor drawn. */
   readonly raw: boolean;
+  /** The path of what is shown of a body that has them; empty for all of it. */
+  readonly path: string;
 };
 
 export type Saving =
@@ -39,6 +42,7 @@ export function AnswerPanel({
   state,
   unverified,
   view,
+  paths,
   saving,
   fontSize,
   note,
@@ -51,6 +55,8 @@ export function AnswerPanel({
   /** Anybody could be the server: it is said for as long as the send is in sight. */
   unverified: boolean;
   view: AnswerView;
+  /** The ones that its request was asked before. */
+  paths: RecentPaths;
   saving: Saving;
   fontSize: number;
   /** What there is to say of where it comes from. */
@@ -139,7 +145,7 @@ export function AnswerPanel({
       )}
       <Saved saving={saving} />
       {state.kind === "failed" && <Failed state={state} />}
-      {state.kind === "done" && <Shown key={send} send={send} answer={state.answer} view={view} fontSize={fontSize} onView={onView} />}
+      {state.kind === "done" && <Shown key={send} send={send} answer={state.answer} view={view} paths={paths} fontSize={fontSize} onView={onView} />}
     </section>
   );
 }
@@ -184,12 +190,37 @@ function Failed({ state: { error, timings, hops, took } }: { state: Extract<Send
   );
 }
 
-function Shown({ send, answer, view, fontSize, onView }: { send: number; answer: AnswerItem; view: AnswerView; fontSize: number; onView: (change: Partial<AnswerView>) => void }) {
+function Shown({
+  send,
+  answer,
+  view,
+  paths,
+  fontSize,
+  onView,
+}: {
+  send: number;
+  answer: AnswerItem;
+  view: AnswerView;
+  paths: RecentPaths;
+  fontSize: number;
+  onView: (change: Partial<AnswerView>) => void;
+}) {
   const { t } = useTranslation("shell");
   switch (view.section) {
     case "body":
       if (answer.rows === 0) return <p className="answer-empty">{t("answer.empty")}</p>;
-      return <BodyView send={send} answer={answer} raw={view.raw} fontSize={fontSize} onRaw={(raw) => onView({ raw })} />;
+      return (
+        <BodyView
+          send={send}
+          answer={answer}
+          raw={view.raw}
+          path={view.path}
+          paths={paths}
+          fontSize={fontSize}
+          onRaw={(raw) => onView({ raw })}
+          onPath={(path) => onView({ path })}
+        />
+      );
     case "headers":
       return (
         <Page label={t("answer.headers")}>

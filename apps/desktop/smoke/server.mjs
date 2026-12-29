@@ -23,6 +23,16 @@ function* lines() {
   }
 }
 
+/** What a shop has to send. */
+const ORDERS = {
+  orders: [
+    { id: 1001, customer: { name: "Ana Prado", city: "Lugo" }, total: 24.5, paid: true, lines: [{ product: "Tea", units: 2 }] },
+    { id: 1002, customer: { name: "Luis Vega", city: "Cádiz" }, total: 8, paid: false, lines: [{ product: "Bread", units: 1 }] },
+    { id: 1003, customer: { name: "Marta Gil", city: "Lugo" }, total: 61.2, paid: true, lines: [{ product: "Honey", units: 3 }, { product: "Tea", units: 1 }] },
+  ],
+  next: null,
+};
+
 /** The picture's size. */
 export const PICTURE = { width: 160, height: 100 };
 
@@ -89,6 +99,14 @@ export async function serve() {
         // The same one by another name, which is another server for who asks.
         response.writeHead(302, { location: `http://localhost:${server.address().port}/there` });
         response.end();
+        return;
+      case "/orders":
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify(ORDERS));
+        return;
+      case "/feed":
+        response.setHeader("content-type", "application/xml");
+        response.end('<feed xmlns:m="urn:media"><entry id="a1"><title>Tea &amp; cake</title><m:thumb url="/tea.png"/></entry><entry id="b2"><title>Bread</title><m:thumb url="/bread.png"/></entry></feed>');
         return;
       case "/broken":
         response.setHeader("content-type", "application/json");

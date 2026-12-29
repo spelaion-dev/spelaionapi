@@ -9,6 +9,7 @@ use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
 use crate::folders::FolderProblemItem;
 use crate::history::HistoryProblemItem;
+use crate::paths::PathProblemItem;
 use crate::postman::NotPostmanItem;
 use crate::problems::{FileProblemItem, SettingProblemItem};
 use crate::requests::SaveProblemItem;
@@ -115,6 +116,9 @@ pub enum CommandError {
     NoAnswer,
     #[error("the search cannot be made")]
     NotSearched { problem: SearchProblemItem },
+    /// A path finds nothing that can be shown in the answer: why.
+    #[error("the path was not followed: {problem:?}")]
+    NoPath { problem: PathProblemItem },
     /// The answer cannot be laid out to be read. It is still there as it came.
     #[error("the answer is not laid out: {problem:?}")]
     NotFormatted { problem: NotFormattedItem },

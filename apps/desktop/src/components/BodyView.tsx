@@ -1,9 +1,11 @@
-import { type KeyboardEvent, type ReactNode, useEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type AnswerItem, type BodyViewItem, commands, type CommandError_Serialize as CommandError, type FoundItem, type FormattedItem, type SearchStartItem } from "../bindings";
 import { BodyViewer } from "../bodyViewer";
 import { errorText } from "../errorText";
+import type { RecentPaths } from "../useRecentPaths";
 import { Icon } from "./Icons";
+import { PathField, PathOfPlace, PathProblem, useFilter } from "./PathFilter";
 import { Segmented } from "./Segmented";
 
 /** How long something takes before it is said that it goes on. */
@@ -39,9 +41,33 @@ function bestView({ look }: AnswerItem): Shown {
 
 /** An answer's body, as it came or as it reads best, and the search in it. The body is not here:
  *  `BodyViewer` draws the rows in sight, which the core reads. */
-export function BodyView({ send, answer, raw, fontSize, onRaw }: { send: number; answer: AnswerItem; raw: boolean; fontSize: number; onRaw: (raw: boolean) => void }) {
+export function BodyView({
+  send,
+  answer,
+  raw,
+  path: chosenPath,
+  paths,
+  fontSize,
+  onRaw,
+  onPath,
+}: {
+  send: number;
+  answer: AnswerItem;
+  raw: boolean;
+  /** What to show of it; empty for all. */
+  path: string;
+  paths: RecentPaths;
+  fontSize: number;
+  onRaw: (raw: boolean) => void;
+  onPath: (path: string) => void;
+}) {
   const { t } = useTranslation("shell");
+  const problemId = useId();
   const best = bestView(answer);
+  // Only what can be laid out has paths.
+  const hasPaths = best === "formatted";
+  const path = hasPaths ? chosenPath : "";
+  const filter = useFilter(send, path, paths);
   const shown = raw ? "raw" : best;
 
   const [formatted, setFormatted] = useState<Formatted>({ kind: "making", long: false });
@@ -63,9 +89,12 @@ export function BodyView({ send, answer, raw, fontSize, onRaw }: { send: number;
   // Which of the core's two bodies has its rows in sight: one that cannot be laid out is shown as
   // it came.
   const laidOut = shown === "formatted" && formatted.kind !== "failed";
-  const size = shown === "picture" ? null : !laidOut ? answer : formatted.kind === "made" ? formatted.size : null;
+  const whole = shown === "picture" ? null : !laidOut ? answer : formatted.kind === "made" ? formatted.size : null;
+  const { found } = filter;
+  const size = filter.isFirst ? null : (found ?? whole);
+  const view = useMemo((): BodyViewItem => (found !== null ? { filtered: { filter: found.filter } } : laidOut ? "formatted" : "raw"), [found, laidOut]);
 
-  const views = best !== "raw" && (
+  const views = best !== "raw" && found === null && (
     <Segmented
       label={t("answer.views")}
       value={shown === "raw" ? "raw" : "best"}
@@ -77,14 +106,24 @@ export function BodyView({ send, answer, raw, fontSize, onRaw }: { send: number;
     />
   );
   return (
-    <BodyRows send={send} view={laidOut ? "formatted" : "raw"} size={size} fontSize={fontSize} views={views}>
+    <BodyRows
+      send={send}
+      view={view}
+      size={size}
+      hasPlaces={hasPaths && found === null}
+      fontSize={fontSize}
+      views={views}
+      path={hasPaths && <PathField look={answer.look} path={path} filter={filter} paths={paths} problemId={problemId} onPath={onPath} />}
+    >
+      <PathProblem id={problemId} filter={filter} />
+      {found?.found === 0 && <p className="answer-empty">{t("answer.path.nothing")}</p>}
       {shown === "picture" && <Picture send={send} />}
-      {shown === "formatted" && formatted.kind === "making" && formatted.long && (
+      {shown === "formatted" && found === null && formatted.kind === "making" && formatted.long && (
         <p className="answer-empty" role="status">
           {t("answer.formatting")}
         </p>
       )}
-      {shown === "formatted" && formatted.kind === "failed" && (
+      {shown === "formatted" && found === null && formatted.kind === "failed" && (
         <p className="answer-note" role="status">
           {t("answer.asItCame", { reason: errorText(t, formatted.error) })}
         </p>
@@ -128,16 +167,22 @@ function BodyRows({
   send,
   view,
   size,
+  hasPlaces,
   fontSize,
   views,
+  path,
   children,
 }: {
   send: number;
   view: BodyViewItem;
   /** How long the body is in this view; `null` while there are no rows to show. */
   size: { readonly rows: number; readonly length: number } | null;
+  /** Whether the way to a place of it is a path of the answer. */
+  hasPlaces: boolean;
   fontSize: number;
   views: ReactNode;
+  /** Where a path is written, if it can have one. */
+  path: ReactNode;
   children: ReactNode;
 }) {
   const { t } = useTranslation("shell");
@@ -147,6 +192,8 @@ function BodyRows({
   const [text, setText] = useState("");
   const [outcome, setOutcome] = useState<Outcome>(NONE);
   const [unread, setUnread] = useState<CommandError | null>(null);
+  /** The way to the place that was chosen. */
+  const [way, setWay] = useState<readonly string[] | null>(null);
   const found = useRef<FoundItem | null>(null);
   const searching = useRef(false);
   const written = useRef(text);
@@ -155,13 +202,23 @@ function BodyRows({
 
   useEffect(() => {
     if (!host.current || rows === null) return;
-    const drawn = new BodyViewer(host.current, rows, fontSize, async (first, count) => {
+    const read = async (first: number, count: number) => {
       const result = await commands.readBody(send, view, { first, count });
       if (result.status === "ok") return result.data;
       // The viewer goes with its answer: only a body that is still here failed.
       if (viewer.current === drawn) setUnread(result.error);
       return null;
-    });
+    };
+    let asked = 0;
+    const onPlace = async (row: number, column: number) => {
+      asked += 1;
+      const place = asked;
+      const result = await commands.placeInBody(send, view, { row, column });
+      // The last place that was chosen, in a body that is still here. One that is not well
+      // written has no ways.
+      if (viewer.current === drawn && place === asked) setWay(result.status === "ok" ? result.data : null);
+    };
+    const drawn = new BodyViewer(host.current, rows, fontSize, read, hasPlaces ? (row, column) => void onPlace(row, column) : null);
     viewer.current = drawn;
     return () => {
       viewer.current = null;
@@ -170,9 +227,10 @@ function BodyRows({
       found.current = null;
       setOutcome(NONE);
       setUnread(null);
+      setWay(null);
     };
     // The size of its letters is given to the open viewer below, which keeps its place.
-  }, [send, view, rows]);
+  }, [send, view, rows, hasPlaces]);
   useEffect(() => viewer.current?.setFontSize(fontSize), [fontSize]);
 
   const mark = (match: FoundItem | null) => {
@@ -266,6 +324,7 @@ function BodyRows({
             </p>
           </div>
         )}
+        {path}
       </div>
       {children}
       {unread !== null && (
@@ -274,6 +333,7 @@ function BodyRows({
         </p>
       )}
       <div ref={host} className="body-view" role="region" aria-label={t("answer.body")} tabIndex={0} hidden={size === null} />
+      {way !== null && <PathOfPlace steps={way} />}
     </div>
   );
 }

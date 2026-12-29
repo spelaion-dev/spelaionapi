@@ -1235,6 +1235,77 @@ const steps = [
     },
   ],
   [
+    "a path shows only what it finds, says where it is wrong, and is offered again",
+    async () => {
+      const { path, place, views } = texts.en.answer;
+      const shown = (text) => page.waitFor(`the body ${text}`, `[...document.querySelectorAll('.tab-panel:not([hidden]) .body-text')].map((row) => row.textContent).join('\\n') === ${JSON.stringify(text)}`);
+      const starts = (text) => page.waitFor(`a body from ${text}`, `document.querySelector('.tab-panel:not([hidden]) .body-text')?.textContent === ${JSON.stringify(text)}`);
+      const says = (selector, text) => page.waitFor(text, `document.querySelector('.tab-panel:not([hidden]) ${selector}')?.textContent === ${JSON.stringify(text)}`);
+      const lookFor = async (text) => driver.pressKey(await page.replace(".body-path-field", text), "Enter");
+      const offered = async () => {
+        await page.clickButton(path.recent, { label: true });
+        await page.waitFor("the menu of paths", "document.querySelector('.menu')");
+        return driver.evaluate("[...document.querySelectorAll('.menu > button')].map((item) => item.textContent)");
+      };
+      const chooseOffered = async (text) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.mark(`the item ${text}`, `[...document.querySelectorAll('.menu > button')].find((item) => item.textContent === ${JSON.stringify(text)})`))}).click()`);
+      await page.sendTo(`${server.address}/orders`);
+      await starts("{");
+      await lookFor("$.orders[?@.paid == true].customer.name");
+      await shown('[\n  "Ana Prado",\n  "Marta Gil"\n]');
+      await says(".body-path .body-search-outcome", path.found.replace("{{amount}}", "2"));
+      await page.accessible("what a path finds in an answer");
+      await page.shot("33-path-light");
+      // Its mistakes are told with their place, over the whole answer.
+      await lookFor("$.orders[?@.paid = true]");
+      await page.waitFor("where the path is wrong", `/character 18\\.$/.test(document.querySelector('.tab-panel:not([hidden]) .body-path-problem')?.textContent)`);
+      await starts("{");
+      await page.accessible("a path that is not well written");
+      await page.shot("34-path-mistake-light");
+      await lookFor("$.nobody");
+      await says(".answer-empty", path.nothing);
+      await lookFor("$.orders[1].total");
+      await shown("8");
+      const recent = await offered();
+      expect(JSON.stringify(recent.slice(0, 3)) === JSON.stringify(["$.orders[1].total", "$.nobody", "$.orders[?@.paid == true].customer.name"]), `the paths offered are ${recent.join(" | ")}`);
+      await chooseOffered(path.pin);
+      await offered();
+      await chooseOffered("$.nobody");
+      await says(".answer-empty", path.nothing);
+      expect((await offered())[0] === "$.orders[1].total", "the pinned path is not the first");
+      await chooseOffered("$.orders[1].total");
+      // It stays from one answer to the next.
+      await page.sendTo(`${server.address}/orders?page=2`);
+      await page.waitForAnswer("200 OK");
+      await shown("8");
+      await page.clickButton(path.clear, { label: true });
+      await starts("{");
+      // The way to where a match is, and from there by the keyboard.
+      await page.searchFor("Cádiz");
+      const way = (steps) => page.waitFor(`the way ${steps.join(" ")}`, `JSON.stringify([...document.querySelectorAll('.tab-panel:not([hidden]) .body-place-steps > li')].map((step) => step.textContent)) === ${JSON.stringify(JSON.stringify(steps))}`);
+      await way(["$", "orders", "[1]", "customer", "city"]);
+      await page.accessible("the way to a place of an answer");
+      await page.shot("35-place-light");
+      const view = await page.inFront(".body-view");
+      await driver.pressKey(view, "ArrowUp", { alt: true });
+      await way(["$", "orders", "[1]", "customer", "name"]);
+      const row = await page.mark("a row", `[...document.querySelectorAll('.tab-panel:not([hidden]) .body-row')].find((one) => one.textContent.includes('"total": 8'))`);
+      await driver.evaluate(`(() => { const row = document.querySelector(${JSON.stringify(row)}); const box = row.querySelector('.body-text').getBoundingClientRect(); row.querySelector('.body-text').dispatchEvent(new MouseEvent('click', { bubbles: true, clientX: box.left + 60, clientY: box.top + box.height / 2 })); })()`);
+      await way(["$", "orders", "[1]", "total"]);
+      await page.waitFor("the copy button", `document.querySelector('.tab-panel:not([hidden]) [aria-label=${JSON.stringify(place.copy)}]')`);
+      await page.sendTo(`${server.address}/feed`);
+      await starts('<feed xmlns:m="urn:media">');
+      await lookFor("//entry[title='Bread']/m:thumb/@url");
+      await shown("/bread.png");
+      await lookFor("//entry[has(title)]");
+      await says(".body-path-problem", path.at.replace("{{problem}}", path.mistake.function.replace("{{name}}", "has")).replace("{{place}}", "9"));
+      await page.clickButton(path.clear, { label: true });
+      await starts('<feed xmlns:m="urn:media">');
+      await page.choose(views, "raw");
+      await page.waitFor("the feed as it came", `document.querySelector('.tab-panel:not([hidden]) .body-text')?.textContent.startsWith('<feed xmlns:m="urn:media"><entry')`);
+      await page.choose(views, "best");
+    },
+  ],
+  [
     "an answer is shown as what it is, and a page is never more than its text",
     async () => {
       const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;

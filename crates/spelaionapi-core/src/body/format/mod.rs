@@ -10,6 +10,7 @@ mod xml;
 use std::io;
 
 use super::{BLOCK, Body, Writer};
+pub(crate) use json::is_word as is_json_word;
 
 /// The most that a body may weigh once it is laid out. Little space inside a lot of brackets
 /// becomes a lot of it.
@@ -107,6 +108,57 @@ impl Out {
     }
 }
 
+/// Several things one after another in a new body, each laid out by itself or as it is.
+pub(crate) struct Joining {
+    to: Out,
+}
+
+/// One of them, as it is being laid out.
+pub(crate) struct Laying<'a> {
+    layout: Box<dyn Layout>,
+    to: &'a mut Out,
+}
+
+impl Joining {
+    pub fn new() -> Self {
+        let to = Out::new(Writer::new(), MOST);
+        Self { to }
+    }
+
+    /// As it is.
+    pub fn put(&mut self, bytes: &[u8]) -> Result<(), NotFormatted> {
+        self.to.put(bytes)
+    }
+
+    pub fn layout(&mut self, format: Format) -> Laying<'_> {
+        Laying {
+            layout: layout_of(format),
+            to: &mut self.to,
+        }
+    }
+
+    pub fn finish(self) -> io::Result<Body> {
+        self.to.finish()
+    }
+}
+
+impl Laying<'_> {
+    pub fn read(&mut self, bytes: &[u8]) -> Result<(), NotFormatted> {
+        self.layout.read(bytes, self.to)
+    }
+
+    pub fn end(mut self) -> Result<(), NotFormatted> {
+        self.layout.end(self.to)
+    }
+}
+
+fn layout_of(format: Format) -> Box<dyn Layout> {
+    match format {
+        Format::Json => Box::new(json::Json::new()),
+        Format::Xml => Box::new(xml::Xml::new()),
+    }
+}
+
 impl Body {
     /// This body laid out. It takes a while with a long one.
     pub(crate) fn laid_out(&self, format: Format) -> Result<Self, NotFormatted> {
@@ -114,10 +166,7 @@ impl Body {
     }
 
     fn laid_out_in(&self, format: Format, mut to: Out) -> Result<Self, NotFormatted> {
-        let mut layout: Box<dyn Layout> = match format {
-            Format::Json => Box::new(json::Json::new()),
-            Format::Xml => Box::new(xml::Xml::new()),
-        };
+        let mut layout = layout_of(format);
         // A byte order mark says nothing in UTF-8, and is not a part of what follows it.
         let mut at = if self.stored.start.starts_with(b"\xef\xbb\xbf") {
             3

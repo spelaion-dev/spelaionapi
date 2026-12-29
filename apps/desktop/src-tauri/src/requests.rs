@@ -17,6 +17,8 @@ use spelaionapi_core::collections::{
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
+use spelaionapi_core::paths::moved_paths;
+use spelaionapi_core::personal_folder;
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -974,6 +976,14 @@ fn relocated(
     Ok(RelocatedItem { id, files })
 }
 
+/// The paths that the requests were asked go with them. They are only offered: without them, what
+/// was done is done all the same.
+fn paths_follow(after: impl Fn(&str) -> Option<String>) {
+    if let Some(personal) = personal_folder() {
+        moved_paths(&personal, after).ok();
+    }
+}
+
 /// `named` has the files of the open tabs.
 #[command]
 pub async fn rename_item(
@@ -984,7 +994,9 @@ pub async fn rename_item(
 ) -> CmdResult<RelocatedItem> {
     on_files(&requests, move |files, known| {
         let item = item.into();
-        relocated(files, known, &item, named, || files.rename(&item, &name))
+        let moved = relocated(files, known, &item, named, || files.rename(&item, &name))?;
+        paths_follow(|id| Some(item.id_after(id, &moved.id)));
+        Ok(moved)
     })
     .await
 }
@@ -999,9 +1011,11 @@ pub async fn move_item(
 ) -> CmdResult<RelocatedItem> {
     on_files(&requests, move |files, known| {
         let item = item.into();
-        relocated(files, known, &item, named, || {
+        let moved = relocated(files, known, &item, named, || {
             files.move_to(&item, inside.as_deref())
-        })
+        })?;
+        paths_follow(|id| Some(item.id_after(id, &moved.id)));
+        Ok(moved)
     })
     .await
 }
@@ -1021,7 +1035,20 @@ pub async fn duplicate_item(
 /// Deletes a request, or a folder with all that is in it. The page asks first.
 #[command]
 pub async fn delete_item(item: TreeItemItem, requests: State<'_, Requests>) -> CmdResult<()> {
-    on_files(&requests, move |files, _| Ok(files.delete(&item.into())?)).await
+    on_files(&requests, move |files, _| {
+        let item = item.into();
+        files.delete(&item)?;
+        let is_gone = |id: &str| match &item {
+            TreeItem::Request(gone) => id == gone,
+            TreeItem::Folder(gone) => {
+                let inside = id.strip_prefix(gone.as_str());
+                inside.is_some_and(|rest| rest.starts_with('/'))
+            }
+        };
+        paths_follow(|id| (!is_gone(id)).then(|| id.to_owned()));
+        Ok(())
+    })
+    .await
 }
 
 /// The file that the person chooses in the system's own dialog; `None` when they closed it.

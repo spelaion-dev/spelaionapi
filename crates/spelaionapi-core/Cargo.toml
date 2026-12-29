@@ -16,7 +16,9 @@ flate2 = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 imagesize = { workspace = true }
+jsonpath-rust = { workspace = true }
 memchr = { workspace = true }
+pest = { workspace = true }
 psl = { workspace = true }
 regex = { workspace = true }
 rusqlite = { workspace = true }
@@ -35,6 +37,7 @@ tokio = { workspace = true }
 tokio-rustls = { workspace = true }
 toml = { workspace = true }
 toml_edit = { workspace = true }
+uppsala = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]

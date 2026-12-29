@@ -195,6 +195,13 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   React. A line too long for a row goes on in the next one, with no number. The arrows, Page Up,
   Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and Shift+Enter to the next
   and previous match, round the ends.
+- **A path** (`PathFilter`), beside the search of a body in JSON or XML, shows only what it finds:
+  JSONPath in one and XPath in the other. Enter looks for it, and it stays from one response to the
+  next until it is cleared. A path that is not well written says at which character under the bar,
+  over the whole response, and takes the cursor there. The last ones of each request are offered in
+  a menu, the pinned ones first. One that takes long says so and can be stopped.
+- **The way to a place.** A click on a row, or a match of the search, shows under the rows the way
+  to it from the root, to be copied as a path. Alt with the up and down arrows goes row by row.
 - **Saving** opens the system's own dialog, from the app and never from the page, and writes the
   body as it came. The name it offers has nothing of what the server says.
 

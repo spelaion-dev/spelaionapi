@@ -19,6 +19,7 @@ mod history;
 mod menu;
 mod open_tabs;
 mod panics;
+mod paths;
 mod postman;
 mod problems;
 mod requests;
@@ -43,6 +44,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             answers::format_body,
             answers::read_body,
             answers::find_in_body,
+            paths::filter_body,
+            paths::stop_filter,
+            paths::place_in_body,
+            paths::recent_paths,
+            paths::keep_path,
             answers::read_picture,
             answers::save_body,
             folders::choose_folder,
