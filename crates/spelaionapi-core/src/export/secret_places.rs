@@ -35,7 +35,7 @@ use crate::postman::variables::Names;
 use crate::postman::{NewVariable, Worth};
 use crate::secrets::{
     Found, Hiding, by_shape, in_address, in_order, is_scheme, is_secret_name, may_be_secret,
-    places_in_text, places_in_value, replaced,
+    places_in_text, places_in_value, replaced, words_of,
 };
 
 /// A body as large as this is not written by hand, and is not read to look for a secret.
@@ -150,16 +150,22 @@ fn parts_of(text: &str) -> BTreeSet<String> {
     ];
     let has_a_digit = |text: &str| text.contains(|c: char| c.is_ascii_digit());
     let mut found = BTreeSet::new();
+    // In quotes it can have a `;`.
+    let mut in_quotes: BTreeSet<String> = quoted(text).into_iter().collect();
     for ends in ends {
         let mut pieces = text.split(ends).take(MOST_WORDS);
         let first = pieces.next().unwrap_or_default();
-        let mut goes_on = false;
+        // Many end with a `;`, and have nothing after it.
+        let mut goes_on = first.len() < text.len() && text[first.len()..].starts_with(';');
         for piece in pieces {
             match named(piece) {
                 Some((name, value)) => {
                     goes_on = true;
                     if is_secret_name(name) {
                         found.insert(value);
+                        // Where it starts in `text`, of which it is a piece.
+                        let at = value.as_ptr() as usize - text.as_ptr() as usize;
+                        in_quotes.extend(quoted(&text[at..]));
                     }
                 }
                 None if has_a_digit(piece) => drop(found.insert(piece)),
@@ -175,8 +181,29 @@ fn parts_of(text: &str) -> BTreeSet<String> {
         .into_iter()
         .flat_map(|part| [part.trim(), part.trim_matches(around)]);
     both.flat_map(readings)
+        .chain(in_quotes)
         .filter(|part| !is_ordinary(part))
         .collect()
+}
+
+/// What `text` starts with, when it is in quotes or between braces, as a connection string has a
+/// value with a `;`. One that is twice is one of what it says.
+fn quoted(text: &str) -> Option<String> {
+    let text = text.trim_start();
+    let closes = match text.chars().next()? {
+        quote @ ('"' | '\'') => quote,
+        '{' => '}',
+        _ => return None,
+    };
+    let mut says = String::new();
+    let mut letters = text[1..].chars().peekable();
+    while let Some(letter) = letters.next() {
+        if letter == closes && letters.next_if_eq(&closes).is_none() {
+            return Some(says);
+        }
+        says.push(letter);
+    }
+    None
 }
 
 /// `name=value`, as each part of a connection string is.
@@ -338,13 +365,10 @@ impl Cleaner {
         }
     }
 
-    /// The value of a header, a parameter or a credential that is called `key`, where it is no
-    /// name of a field.
+    /// What is called as the key of a list is, and is where a secret goes.
     fn notice_key(&mut self, name: &str, value: &str) {
-        if is_a_key(name) {
-            for one in secrets_at(value, places_in_value(name, value)) {
-                self.learn_written(&one.name, &one.secret);
-            }
+        for one in secrets_at(value, places_in_value(name, value)) {
+            self.learn_written(&one.name, &one.secret);
         }
     }
 
@@ -491,7 +515,9 @@ impl Cleaner {
         if was.trim().is_empty() {
             return was.to_owned();
         }
-        self.notice_key(name, was);
+        if is_a_key(name) {
+            self.notice_key(name, was);
+        }
         let own = self.with_names(was);
         let now = self.cut(&own, |own, text| own.known.places(text));
         let now = self.taken.credential(&mut self.names, name, &now);
@@ -577,10 +603,13 @@ impl Cleaner {
         was.iter().map(|row| self.row(row)).collect()
     }
 
-    /// Those of an address.
+    /// Those of an address, where `key` is who sends it.
     fn query(&mut self, was: &[Row]) -> Vec<Row> {
         for Row { name, value, .. } in was {
-            self.notice_key(name, value.as_deref().unwrap_or_default());
+            // `sort_key` is of a table there too.
+            if name.trim().eq_ignore_ascii_case("key") {
+                self.notice_key(name, value.as_deref().unwrap_or_default());
+            }
         }
         self.rows(was)
     }
@@ -1010,12 +1039,31 @@ struct Told {
     /// What it is told by.
     name: String,
     secret: String,
-    /// Nothing says that it is one but a `key`, which in a list is the name of a field.
+    /// Nothing says that it is one but a `key` that opens nothing.
     is_only_a_key: bool,
 }
 
+/// Whether what is called `name` is a key of a list, of a table or of a cache, which has the name
+/// of something: `key`, `sort_key`, `primaryKey`. An `api_key` opens something, and so may any
+/// other that is not here.
 fn is_a_key(name: &str) -> bool {
-    name.trim().eq_ignore_ascii_case("key")
+    const OF_WHAT: [&str; 12] = [
+        "cache",
+        "composite",
+        "foreign",
+        "group",
+        "hash",
+        "index",
+        "order",
+        "partition",
+        "primary",
+        "range",
+        "sort",
+        "unique",
+    ];
+    let words = words_of(name);
+    let mut before = words.iter().map(String::as_str);
+    before.next_back() == Some("key") && before.all(|word| OF_WHAT.contains(&word))
 }
 
 /// The secrets that are in the places `found` of `text`.

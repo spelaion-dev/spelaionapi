@@ -859,7 +859,7 @@ fn what_is_only_said_beside_the_name_of_a_secret_changes_nothing_else() {
 }
 
 /// A body where a secret goes on with something else, and the secret alone.
-const GOES_ON: [(&str, &str); 6] = [
+const GOES_ON: [(&str, &str); 16] = [
     (
         r#"{"connection": "Server=db;Password=P@ssw0rd;Encrypt=true;Port=5432;Since=2026-12-31;Kind=oauth2;Path=/a/b2"}"#,
         "P@ssw0rd",
@@ -875,10 +875,42 @@ const GOES_ON: [(&str, &str); 6] = [
     ("password=Summer2024 user=ana kind=oauth2", "Summer2024"),
     ("password=sesame user=ana", "sesame"),
     ("a=1; token=x; password=Summer2024", "Summer2024"),
+    (
+        r#"{"connection": "Server=db;Password=P@ssw0rd;"}"#,
+        "P@ssw0rd",
+    ),
+    (
+        r#"{"connection": "Server=db;Password=P@ssw0rd;;"}"#,
+        "P@ssw0rd",
+    ),
+    (
+        r#"{"connection": "Server=db;Password=P@ssw0rd; "}"#,
+        "P@ssw0rd",
+    ),
+    (
+        r#"{"connection": "Server=db;Password=P@ssw0rd ;"}"#,
+        "P@ssw0rd",
+    ),
+    (r#"{"connection": "Password=sesame;Server=db;"}"#, "sesame"),
+    (
+        r#"{"connection": "Server=db;Password=\"P@ss;w0rd\";"}"#,
+        "P@ss;w0rd",
+    ),
+    (
+        r#"{"connection": "Password=\"P@ss;w0rd\";Encrypt=true"}"#,
+        "P@ss;w0rd",
+    ),
+    (
+        r#"{"connection": "Token=x;Password={P@ss;w0rd};Encrypt=true"}"#,
+        "P@ss;w0rd",
+    ),
+    ("Server=db;Password=P@ssw0rd;", "P@ssw0rd"),
+    ("Server=db;Password=\"P@ss;w0rd\";", "P@ss;w0rd"),
 ];
 
 #[test]
 fn a_secret_that_goes_on_with_something_else_is_one_alone() {
+    let mut leaks = Vec::new();
     for (body, secret) in GOES_ON {
         let request = format!("{POST}[body]\ntype = \"text\"\ntext = '{body}'");
         let environment = format!(
@@ -890,22 +922,18 @@ fn a_secret_that_goes_on_with_something_else_is_one_alone() {
         ]);
         for format in [Format::Postman, Format::Files] {
             let export = person.export(&["live"], format);
-            for (name, bytes) in files_of(&export) {
-                let text = String::from_utf8_lossy(&bytes);
-                assert!(!text.contains(secret), "{body}: {name}: {text}");
-            }
             let admin = ("live".to_owned(), What::Secret("sa".into()));
-            assert!(
-                told(&export).contains(&admin),
-                "{body}: {:?}",
-                told(&export)
-            );
+            let has = |bytes: &Vec<u8>| String::from_utf8_lossy(bytes).contains(secret);
+            if files_of(&export).values().any(has) || !told(&export).contains(&admin) {
+                leaks.push(format!("{format:?}: {body}"));
+            }
             // The rest of what is there is no secret.
             for own in ["encrypt", "port", "since", "kind", "path", "who"] {
                 assert!(!export.secrets.contains(&own.to_owned()), "{body}: {own}");
             }
         }
     }
+    assert!(leaks.is_empty(), "{leaks:#?}");
 }
 
 #[test]
@@ -913,6 +941,8 @@ fn what_is_only_called_a_key_is_looked_for_nowhere_else() {
     let bodies = [
         r#"type = "json"
 text = '[{"key": "user_id", "value": "1"}, {"key": "S3cr3t!x9", "value": "2"}]'"#,
+        r#"type = "json"
+text = '{"sort_key": "user_id", "primaryKey": "user_id", "cache-key": "S3cr3t!x9", "partition_key": "user_id"}'"#,
         r#"type = "xml"
 text = "<a><key>user_id</key><key>S3cr3t!x9</key></a>""#,
         r#"type = "form"
@@ -952,6 +982,28 @@ variables = false"#,
                 );
             }
             assert!(!export.secrets.contains(&"id".to_owned()), "{format:?}");
+        }
+    }
+}
+
+#[test]
+fn a_key_that_opens_something_is_a_secret_whatever_it_looks_like() {
+    for name in [
+        "api_key",
+        "secretKey",
+        "private-key",
+        "access_key",
+        "encryption_key",
+    ] {
+        let request =
+            format!("{POST}[body]\ntype = \"json\"\ntext = '{{\"{name}\": \"user_id\"}}'");
+        let person = Person::new(&[
+            ("apis/api/a.toml", &*request),
+            ("environments/live.toml", "[variables]\nadmin = \"user_id\""),
+        ]);
+        for format in [Format::Postman, Format::Files] {
+            let export = person.export(&["live"], format);
+            assert_eq!(export.secrets, ["admin"], "{name}, {format:?}");
         }
     }
 }

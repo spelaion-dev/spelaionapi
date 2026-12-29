@@ -86,7 +86,7 @@ pub(crate) struct Found {
 }
 
 /// `userAccess-token` is `user`, `access` and `token`.
-fn words_of(name: &str) -> Vec<String> {
+pub(crate) fn words_of(name: &str) -> Vec<String> {
     let mut words = vec![String::new()];
     let mut before = ' ';
     for letter in name.chars() {
