@@ -246,7 +246,7 @@ export const RequestTab = memo(function RequestTab({
 
   const item = draftItem(draft, environments?.state.active ?? null);
   const send = () => {
-    if (environments === null) return;
+    if (environments === null || underWay(view)) return;
     // Who sends it wants to see what it gets.
     setAlone((now) => (now === "request" ? null : now));
     void sends.current?.send(item);
@@ -421,6 +421,7 @@ export const RequestTab = memo(function RequestTab({
         <VariableField
           inputMode="url"
           className="input request-address"
+          data-autofocus
           aria-label={t("request.address")}
           aria-invalid={wrongAddress}
           aria-describedby={wrongAddress ? `refused-${id}` : undefined}
@@ -440,7 +441,8 @@ export const RequestTab = memo(function RequestTab({
           type="submit"
           className="button button-primary"
           title={sendKeys === "" ? undefined : t("withShortcut", { label: t("request.send"), shortcut: sendKeys })}
-          disabled={underWay(view) || environments === null}
+          // Not turned off: who pressed it stays on it while the send is under way.
+          aria-disabled={underWay(view) || environments === null}
         >
           {t("request.send")}
         </button>

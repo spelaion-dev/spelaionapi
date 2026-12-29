@@ -2154,6 +2154,52 @@ const steps = [
     },
   ],
   [
+    "who uses the keyboard keeps their place, whatever an action takes away",
+    async () => {
+      const { request, answer, sidePanel, discard } = texts.en;
+      const pressIn = async (what, finder, key) => driver.pressKey(await page.mark(what, finder), key);
+      const front = (selector) => `document.querySelector('.tab-panel:not([hidden]) ${selector}')`;
+      const called = (name) => `[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(name)} && b.getClientRects().length > 0)`;
+      const inAddress = "e.matches('.request-address')";
+      // A new request has it in its address, also from the tree, whose arrows keep it.
+      await driver.evaluate("document.querySelector('.request-tree').focus()");
+      await page.press("T", { ctrl: true });
+      await page.waitForTabs(["New request 1", "New request 2", "New request 3*"]);
+      await page.waitForFocus("the new request's address", inAddress);
+      // Send stays with it while the send is under way, and after.
+      await page.replace(".request-address", `${server.address}/orders`);
+      await pressIn("Send", front("[type=submit]"), "Enter");
+      await page.waitForFocus("Send", "e.matches('[type=submit]')");
+      await page.waitForAnswer("200 OK");
+      await page.waitForFocus("Send after the answer", "e.matches('[type=submit]')");
+      // A table is drawn by something else than text: the choice between them is another one.
+      for (const [key, view] of [["ArrowRight", "table"], ["ArrowRight", "raw"], ["ArrowLeft", "table"], ["ArrowLeft", "best"]]) {
+        await pressIn("the view of the body", front(`[aria-label="${answer.views}"] [aria-checked=true]`), key);
+        await page.waitForFocus(`the view ${view}`, `e.dataset.value === '${view}' && e.ariaChecked === 'true'`);
+      }
+      await driver.pressKey(await page.replace(".body-path-field", "$.orders"), "Enter");
+      await pressIn("what takes the path away", called(answer.path.clear), "Enter");
+      await page.waitForFocus("the path's field", "e.matches('.body-path-field')");
+      await page.choose(request.sections, "parameters");
+      expect((await page.walk("a request with its answer")) > 20, "Tab does not go through the whole window");
+      // What went leaves it near, or in the region where one goes on.
+      await page.sendTo(`${server.address}/events`);
+      await pressIn("Cancel", front(".answer-end"), "Enter");
+      await page.waitForFocus("the request, once Cancel is gone", "e.closest('.tab-panel:not([hidden])') !== null");
+      await pressIn("what hides the side panel", called(sidePanel.hide), "Enter");
+      await page.waitForFocus("the activity bar", "e.closest('.activity-bar') !== null");
+      await page.press("B", { ctrl: true });
+      await page.waitFor("the side panel back", "document.querySelector('.request-tree')");
+      await page.press("W", { ctrl: true });
+      await page.waitForDialog(discard.confirmTab);
+      await page.clickButton(discard.confirmTab);
+      await page.waitForNoDialog();
+      await page.waitForFocus("the address of the tab that is left", inAddress);
+      await page.clickButton("New request 2");
+      await page.waitForTabs(["New request 1", "New request 2*"]);
+    },
+  ],
+  [
     "the palette runs a command by the keyboard",
     async () => {
       await page.press("P", { ctrl: true, shift: true });
@@ -2300,6 +2346,24 @@ const steps = [
       await page.clickButton("Shortcuts");
       await page.accessible("the shortcuts in the dark theme");
       await page.shot("05-shortcuts-dark");
+      // Each of its buttons goes, or is turned off, with what it does: the row keeps the focus.
+      const { shortcuts, palette } = texts.en;
+      const ofRow = (text) => text.replace("{{command}}", palette.commands.duplicate_tab);
+      const press = async (text, key = "Enter") => driver.pressKey(await page.mark(ofRow(text), `document.querySelector('dialog[open] [aria-label=${JSON.stringify(ofRow(text))}]')`), key);
+      const inChange = `e.ariaLabel === ${JSON.stringify(ofRow(shortcuts.changeOf))}`;
+      await press(shortcuts.changeOf);
+      await page.waitForFocus("what takes the keys", "e.matches('.shortcut-capture')");
+      await page.press("Escape");
+      await page.waitForFocus("Change, once it is not asked for", inChange);
+      await press(shortcuts.changeOf);
+      await page.waitForFocus("what takes the keys", "e.matches('.shortcut-capture')");
+      await page.press("F2");
+      await page.waitForFocus("Change, with other keys", inChange);
+      await saved('duplicate_tab = "F2"');
+      await press(shortcuts.removeOf);
+      await page.waitForFocus("Change, with no keys", inChange);
+      await press(shortcuts.resetOf);
+      await page.waitForFocus("Change, with its own keys", inChange);
     },
   ],
   [

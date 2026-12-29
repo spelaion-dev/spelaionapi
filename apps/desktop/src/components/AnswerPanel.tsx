@@ -131,7 +131,7 @@ export function AnswerPanel({
               onChange={(section) => onView({ section })}
             />
             {state.answer.length > 0 && (
-              <button type="button" className="icon-button" aria-label={t("answer.save")} title={t("answer.save")} disabled={saving.kind === "asking"} onClick={onSave}>
+              <button type="button" className="icon-button" aria-label={t("answer.save")} title={t("answer.save")} aria-disabled={saving.kind === "asking"} onClick={onSave}>
                 <Icon name="save" />
               </button>
             )}

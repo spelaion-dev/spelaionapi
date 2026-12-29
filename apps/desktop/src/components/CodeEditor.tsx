@@ -74,6 +74,8 @@ const theme = EditorView.theme({
     fontSize: "var(--text-md)",
     verticalAlign: "middle",
   },
+  ".cm-textfield": { borderColor: "var(--line-field)" },
+  ".cm-textfield::placeholder": { color: "var(--muted)" },
   ".cm-button:hover": { backgroundColor: "var(--hover)" },
   ".cm-panel.cm-search :is(input, button):focus-visible": { outline: "var(--focus-ring) solid var(--accent)", outlineOffset: "var(--hairline)" },
   ".cm-panel.cm-search [name=close]": { color: "var(--muted)", fontSize: "var(--text-lg)" },

@@ -246,6 +246,8 @@ export async function cdp({ app, env, port, log }) {
     });
     if (!found.result.value) throw new Error(`no element ${selector}`);
   };
+  // The page has the focus whatever window the person is in: without it nothing shows its ring.
+  await call("Emulation.setFocusEmulationEnabled", { enabled: true });
   return {
     name: "CDP (WebView2)",
     async evaluate(expression) {

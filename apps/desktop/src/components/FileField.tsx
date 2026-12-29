@@ -15,7 +15,8 @@ export function FileField({
   onChoose,
 }: {
   label: string;
-  /** What its button says to who hears the page. */
+  /** What its button says to who hears the page: what is on it, if anything is, and which file it is
+   *  for. Who speaks to the computer says what they see. */
   choose: string;
   /** What is on it, when it is not a file that is chosen. */
   button?: string;
@@ -41,7 +42,7 @@ export function FileField({
           <Icon name="chooseFile" />
         </button>
       ) : (
-        <button type="button" className="button" onClick={onChoose}>
+        <button type="button" className="button" aria-label={button === undefined ? choose : undefined} onClick={onChoose}>
           {button ?? t("request.chooseFile")}
         </button>
       )}

@@ -41,8 +41,9 @@ same change. Percentages, `fr`, the viewport's units, `0` and `auto` are layout 
   uppercase only for `--text-xs` section labels. Monospace for bodies, headers, URLs, methods and
   keys.
 - **Color.** `--fg` and `--muted` reach 4.5:1 on every surface they appear on; `--faint` is for
-  placeholders and disabled text, never for information. `--line` divides; `--line-strong`
-  borders a control. `--accent` fills only the primary button; `--accent-soft` marks what is
+  disabled text, never for information: what a field says while it is empty is `--muted`. `--line`
+  divides; `--line-strong` borders a button, which its text tells apart, and `--line-field` a field,
+  at 3:1. `--accent` fills only the primary button; `--accent-soft` marks what is
   selected, with `--fg` text. Status colors stand beside a text or an icon.
 - **A status code** is colored by its class, beside its own number: `--success-fg` for 2xx,
   `--warning-fg` for 4xx, `--danger-fg` for 5xx and for no response, and `--fg` for the rest. A
@@ -295,7 +296,9 @@ Everything works without a mouse. Ctrl+T opens a request with the focus in its a
 Ctrl+Enter sends the one in front from anywhere in the window. The commands and their keys are in `src/keymap.ts`; the person
 can change them, and a key the editor or the system needs cannot be taken. Tab writes inside the
 editor, so Ctrl+F6 and Ctrl+Shift+F6 move the focus between the window's regions from anywhere.
-The focus is always visible.
+The focus is always visible, never under something, and never lost: when what has it goes or is
+turned off, `src/keptFocus.ts` gives it to the nearest place. A button that turns off because it was
+pressed (Send) uses `aria-disabled`, which keeps the focus, and ignores the second press itself.
 
 ## Texts
 Every text has a key in English and Spanish, written for each language rather than translated
@@ -319,8 +322,9 @@ The build (`npm run build`) checks:
 | `check-ui-text.mjs` | a text written in a component |
 | `check-ui-tokens.mjs` | a literal outside the token blocks, or a duration that reduced motion leaves on |
 | `check-commands.mjs` | a Tauri command that would not survive a panic |
-| `contrast.test.mjs` | a text or icon under its contrast in either theme |
+| `contrast.test.mjs` | a text, icon, field border or focus ring under its contrast in either theme |
 
-The smoke test (`npm run smoke`) drives the real app: each screen's controls have a name and its
-texts their contrast. A new screen adds its step there. Look at its screenshots in both themes
+The smoke test (`npm run smoke`) drives the real app: each screen's controls have a name, with
+what is written on them in it, and its texts their contrast; Tab shows where it is at each stop, and
+an action never loses the focus. A new screen adds its step there. Look at its screenshots in both themes
 before calling an interface change done.
