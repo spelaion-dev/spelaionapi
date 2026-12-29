@@ -1842,8 +1842,9 @@ const steps = [
       const cells = `[...document.querySelectorAll('.tab-panel:not([hidden]) .table-row')].sort((a, b) => a.ariaRowIndex - b.ariaRowIndex).map((row) => [...row.querySelectorAll('.table-cell')].sort((a, b) => a.ariaColIndex - b.ariaColIndex).map((cell) => (cell.querySelector('.table-text') ?? cell).textContent).join('|'))`;
       const shown = (rows) => page.waitFor(`the table ${rows.join(" / ")}`, `JSON.stringify(${cells}) === ${JSON.stringify(JSON.stringify(rows))}`);
       const amount = (text) => page.waitFor(text, `${inFront(".body-search-outcome")}?.textContent === ${JSON.stringify(text)}`);
-      const name = async (text) => page.mark(`the column ${text}`, `[...document.querySelectorAll('.tab-panel:not([hidden]) .table-name')].find((one) => one.title === ${JSON.stringify(text)})`);
-      const sort = async (text) => driver.evaluate(`document.querySelector(${JSON.stringify(await name(text))}).click()`);
+      // Found and clicked at once: the names are new ones each time that the table is arranged.
+      const sort = (text) =>
+        page.waitFor(`the column ${text}`, `(() => { const name = [...document.querySelectorAll('.tab-panel:not([hidden]) .table-name')].find((one) => one.title === ${JSON.stringify(text)}); name?.click(); return name !== undefined; })()`);
       // The person's own clipboard is never touched.
       await driver.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.copiedBySmoke = text; } })`);
       const copied = (text) => page.waitFor(`${JSON.stringify(text)} copied`, `window.copiedBySmoke === ${JSON.stringify(text)}`);
