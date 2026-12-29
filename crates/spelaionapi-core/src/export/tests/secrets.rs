@@ -256,14 +256,14 @@ fn where_a_secret_was_its_variable_is_and_the_person_is_told() {
 
 #[test]
 fn a_secret_has_one_variable_wherever_it_is() {
-    let export = person().export(&[], Format::Http);
+    let export = person().export(&[], Format::Postman);
     let text = text_of(&export, &export.files()[0]);
     // The one of the header is in the body too, and the one of the query in the path.
+    assert!(text.contains("\"Bearer {{Authorization}}\""), "{text}");
     assert!(
-        text.contains("Authorization: Bearer {{Authorization}}"),
+        text.contains(r#"\"again\": \"{{Authorization}}\""#),
         "{text}"
     );
-    assert!(text.contains("\"again\": \"{{Authorization}}\""), "{text}");
     assert!(text.contains("/a/{{api_key}}/"), "{text}");
     assert!(text.contains("api_key={{api_key}}"), "{text}");
     assert!(
@@ -368,19 +368,17 @@ fn what_would_still_have_a_secret_is_not_written() {
         "apis/api/a.toml",
         "method = \"ghp_abcdefghijklmnop0123456789\"\nurl = \"https://a.example/a\"",
     )]);
-    // These have no such method: neither they nor what is told of it have the secret.
-    for format in [Format::OpenApi, Format::Http] {
-        let export = person.export(&[], format);
-        for (name, bytes) in files_of(&export) {
-            assert!(!String::from_utf8_lossy(&bytes).contains("ghp_"), "{name}");
-        }
-        assert!(
-            whats(&export)
-                .iter()
-                .any(|one| matches!(one, What::Method(_)))
-        );
-        assert!(!format!("{:?}", export.left_out).contains("ghp_"));
+    // An OpenAPI has no such method: neither it nor what is told of it have the secret.
+    let export = person.export(&[], Format::OpenApi);
+    for (name, bytes) in files_of(&export) {
+        assert!(!String::from_utf8_lossy(&bytes).contains("ghp_"), "{name}");
     }
+    assert!(
+        whats(&export)
+            .iter()
+            .any(|one| matches!(one, What::Method(_)))
+    );
+    assert!(!format!("{:?}", export.left_out).contains("ghp_"));
     for format in [Format::Postman, Format::Files] {
         let done = person.folders().export(&person.id("api"), &[], format);
         assert!(
@@ -463,5 +461,123 @@ fn a_secret_of_a_request_is_one_in_an_environment_too() {
                 .collect();
             assert!(texts.contains("Madrid"), "{format:?}");
         }
+    }
+}
+
+/// What a request has written, how an environment has the same, and what neither may have.
+const WRITTEN_ANOTHER_WAY: [(&str, &str, &str); 14] = [
+    ("user=ana&password=Summer%212024", "Summer!2024", "2024"),
+    (
+        "user=ana&password=Summer+of%212024",
+        "Summer of!2024",
+        "2024",
+    ),
+    ("user=ana&password=Summer%2521 2024", "Summer!", "Summer"),
+    (
+        r#"{"password": "Sum\"mer\\2024"}"#,
+        r#"Sum"mer\2024"#,
+        "2024",
+    ),
+    (r#"{"password": "Summer\u00212024"}"#, "Summer!2024", "2024"),
+    (
+        r#"{"a": "{\"password\": \"Sum\\\"mer2024\"}"}"#,
+        r#"Sum"mer2024"#,
+        "2024",
+    ),
+    (
+        "<a><password>Sum&amp;mer2024</password></a>",
+        "Sum&mer2024",
+        "2024",
+    ),
+    (
+        "<a><password>Sum&#x26;mer2024</password></a>",
+        "Sum&mer2024",
+        "2024",
+    ),
+    (
+        "<a><password><![CDATA[Sum&mer2024]]></password></a>",
+        "Sum&mer2024",
+        "2024",
+    ),
+    (
+        "see https://a.example/?token=Summer%212024",
+        "Summer!2024",
+        "2024",
+    ),
+    (
+        "see https://ana:Summer%212024@a.example/",
+        "Summer!2024",
+        "2024",
+    ),
+    // `ana:Summer!2024`, whole and as the environment has it.
+    ("password=YW5hOlN1bW1lciEyMDI0", "Summer!2024", "2024"),
+    ("password=Summer!2024", "YW5hOlN1bW1lciEyMDI0", "YW5hOl"),
+    // One that is too short to be looked for in any text.
+    ("password=s%21m3", "s!m3", "s!m3"),
+];
+
+#[test]
+fn a_secret_is_one_in_an_environment_however_each_has_it_written() {
+    for (written, plain, part) in WRITTEN_ANOTHER_WAY {
+        let mut cases = vec![(written.to_owned(), plain)];
+        // The other way round: the request has it plain, and the environment has the other.
+        if let Some((_, value)) = written.rsplit_once("password=") {
+            cases.push((format!(r#"{{"password": "{plain}"}}"#), value));
+        }
+        for (written, value) in cases {
+            let request = format!(
+                "method = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"text\"\ntext = '{written}'"
+            );
+            let environment = format!("[variables]\nadmin = '{value}'\nplace = \"Madrid\"");
+            let person = Person::new(&[
+                ("apis/api/a.toml", &*request),
+                ("environments/live.toml", &*environment),
+            ]);
+            for format in ALL {
+                let export = person.export(&["live"], format);
+                let about = format!("{format:?}: {written} and {value}");
+                assert_eq!(export.requests, 1, "{about}");
+                for (name, bytes) in files_of(&export) {
+                    let text = String::from_utf8_lossy(&bytes);
+                    assert!(!text.contains(part), "{about}, {name}: {text}");
+                }
+                if format != Format::OpenApi {
+                    assert!(export.secrets.contains(&"admin".to_owned()), "{about}");
+                    assert!(!export.secrets.contains(&"place".to_owned()), "{about}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn a_variable_never_says_which_file_is_sent() {
+    // An environment would choose any file of whoever sends it.
+    let request =
+        |body: &str| format!("method = \"POST\"\nurl = \"https://a.example\"\n[body]\n{body}");
+    let (whole, json) = (
+        request("type = \"file\"\nfile = \"{{which}}\""),
+        request("type = \"json\"\nfile = \"a/{{which}}.json\""),
+    );
+    let part = request(
+        "type = \"multipart\"\nparts = [{ name = \"a\", file = \"{{which}}\" }, { name = \"b\", file = \"{{no name}}\" }]",
+    );
+    let person = Person::new(&[
+        ("apis/api/a.toml", &*whole),
+        ("apis/api/b.toml", &*json),
+        ("apis/api/c.toml", &*part),
+        (
+            "environments/live.toml",
+            "[variables]\nwhich = \"../../../../Users/ana/.ssh/id_ed25519\"",
+        ),
+    ]);
+    for format in ALL {
+        let export = person.export(&["live"], format);
+        assert_eq!(export.requests, 3, "{format:?}: {:?}", export.left_out);
+        for (name, bytes) in files_of(&export) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("{{"), "{format:?} {name}: {text}");
+        }
+        assert!(whats(&export).contains(&&What::FileNotRead("{{which}}".into())));
     }
 }

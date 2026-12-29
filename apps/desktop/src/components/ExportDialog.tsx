@@ -7,7 +7,7 @@ import { FileField } from "./FileField";
 import { FormDialog } from "./RequestDialogs";
 import { Segmented } from "./Segmented";
 
-const FORMATS: readonly ExportFormatItem[] = ["postman", "openApi", "http", "files"];
+const FORMATS: readonly ExportFormatItem[] = ["postman", "openApi", "files"];
 
 /** Writes the collection `id` in another format: first which one and with which environments, and
  *  then what goes, what does not and where, before anything is written. */

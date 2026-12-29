@@ -199,7 +199,7 @@ const NO_BODY: [&str; 3] = ["get", "head", "trace"];
 
 pub(super) fn write(clean: &mut Clean) -> Vec<NewFile> {
     let folder = clean.folder().clone();
-    super::whole::leave_out_options(clean, true);
+    super::whole::leave_out_options(clean);
     for given in clean.environments.clone() {
         clean.leave_out_settings(&given);
     }

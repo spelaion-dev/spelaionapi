@@ -6,8 +6,8 @@ use std::collections::BTreeSet;
 use super::{Clean, What};
 use crate::collections::{
     Auth, Body, Collections, Content, Defaults, Folder, Origin, Request, RequestEntry,
-    ResolveError, ResolvedOptions, ResolvedRequest, Row, around_variables, is_same_server,
-    split_address, variable_names,
+    ResolveError, ResolvedRequest, Row, around_variables, is_same_server, split_address,
+    variable_names,
 };
 use crate::secrets::is_secret_name;
 
@@ -138,7 +138,6 @@ pub(super) struct Whole {
     /// The ones of its folders and its own, with those of its own that are turned off.
     pub headers: Vec<Row>,
     pub auth: Auth,
-    pub options: ResolvedOptions,
 }
 
 /// The start of an address, and its path.
@@ -268,7 +267,6 @@ pub(super) fn whole(clean: &mut Clean, each: &Each) -> Option<Whole> {
             path,
             headers,
             auth,
-            options: resolved.options,
         }
     });
     for what in wrong {
@@ -277,9 +275,9 @@ pub(super) fn whole(clean: &mut Clean, each: &Each) -> Option<Whole> {
     made
 }
 
-/// Tells what a request takes of its answer, which only this app does; and how it is sent, for a
-/// format that says none of it.
-pub(super) fn leave_out_options(clean: &mut Clean, and_how: bool) {
+/// Tells what a request takes of its answer, and how it is sent, for a format that says none of
+/// it.
+pub(super) fn leave_out_options(clean: &mut Clean) {
     let mut found = Vec::new();
     let mut tell = |place: &[String], options: &crate::collections::Options| {
         if options.timeout.is_some() || options.connect_timeout.is_some() {
@@ -300,9 +298,6 @@ pub(super) fn leave_out_options(clean: &mut Clean, and_how: bool) {
     let requests = each(clean.folder());
     for one in &requests {
         tell(&one.place, &one.says.options);
-    }
-    if !and_how {
-        found.clear();
     }
     for one in requests.iter().filter(|one| !one.says.capture.is_empty()) {
         found.push((one.place.clone(), What::Captures(one.says.capture.len())));

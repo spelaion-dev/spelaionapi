@@ -1150,7 +1150,7 @@ export type EnvironmentsState_Serialize = {
 	active: string | null,
 };
 
-export type ExportFormatItem = "postman" | "openApi" | "http" | "files";
+export type ExportFormatItem = "postman" | "openApi" | "files";
 
 /**  What an export has, before anything is written. */
 export type ExportItem = ExportItem_Serialize | ExportItem_Deserialize;
@@ -1203,10 +1203,10 @@ export type ExportLeftOutItem_Serialize = {
 export type ExportWhatItem = ExportWhatItem_Serialize | ExportWhatItem_Deserialize;
 
 /**  What is not in an export as it is here. */
-export type ExportWhatItem_Deserialize = { kind: "secret"; name: string } | { kind: "hidden" } | { kind: "broken"; problem: FileProblemItem_Deserialize } | { kind: "file"; name: string } | { kind: "fileWithSecret"; name: string } | { kind: "fileNotRead"; name: string } | { kind: "secondCredential" } | { kind: "credentialElsewhere" } | { kind: "noBaseUrl" } | { kind: "folderHeaders" } | { kind: "captures"; count: number } | { kind: "timeouts" } | { kind: "redirects" } | { kind: "braces" } | { kind: "pathValue"; name: string } | { kind: "auth" } | { kind: "off"; name: string } | { kind: "header"; name: string } | { kind: "method"; name: string } | { kind: "sameOperation" } | { kind: "body" } | { kind: "noServer"; name: string } | { kind: "eachPersons"; name: string } | { kind: "environmentType"; name: string } | { kind: "tunnel"; name: string } | { kind: "hosts" } | { kind: "tls" } | { kind: "renamed"; name: string };
+export type ExportWhatItem_Deserialize = { kind: "secret"; name: string } | { kind: "hidden" } | { kind: "broken"; problem: FileProblemItem_Deserialize } | { kind: "file"; name: string } | { kind: "fileWithSecret"; name: string } | { kind: "fileNotRead"; name: string } | { kind: "secondCredential" } | { kind: "credentialElsewhere" } | { kind: "noBaseUrl" } | { kind: "folderHeaders" } | { kind: "captures"; count: number } | { kind: "timeouts" } | { kind: "redirects" } | { kind: "braces" } | { kind: "pathValue"; name: string } | { kind: "off"; name: string } | { kind: "header"; name: string } | { kind: "method"; name: string } | { kind: "sameOperation" } | { kind: "body" } | { kind: "noServer"; name: string } | { kind: "eachPersons"; name: string } | { kind: "environmentType"; name: string } | { kind: "tunnel"; name: string } | { kind: "hosts" } | { kind: "tls" };
 
 /**  What is not in an export as it is here. */
-export type ExportWhatItem_Serialize = { kind: "secret"; name: string } | { kind: "hidden" } | { kind: "broken"; problem: FileProblemItem_Serialize } | { kind: "file"; name: string } | { kind: "fileWithSecret"; name: string } | { kind: "fileNotRead"; name: string } | { kind: "secondCredential" } | { kind: "credentialElsewhere" } | { kind: "noBaseUrl" } | { kind: "folderHeaders" } | { kind: "captures"; count: number } | { kind: "timeouts" } | { kind: "redirects" } | { kind: "braces" } | { kind: "pathValue"; name: string } | { kind: "auth" } | { kind: "off"; name: string } | { kind: "header"; name: string } | { kind: "method"; name: string } | { kind: "sameOperation" } | { kind: "body" } | { kind: "noServer"; name: string } | { kind: "eachPersons"; name: string } | { kind: "environmentType"; name: string } | { kind: "tunnel"; name: string } | { kind: "hosts" } | { kind: "tls" } | { kind: "renamed"; name: string };
+export type ExportWhatItem_Serialize = { kind: "secret"; name: string } | { kind: "hidden" } | { kind: "broken"; problem: FileProblemItem_Serialize } | { kind: "file"; name: string } | { kind: "fileWithSecret"; name: string } | { kind: "fileNotRead"; name: string } | { kind: "secondCredential" } | { kind: "credentialElsewhere" } | { kind: "noBaseUrl" } | { kind: "folderHeaders" } | { kind: "captures"; count: number } | { kind: "timeouts" } | { kind: "redirects" } | { kind: "braces" } | { kind: "pathValue"; name: string } | { kind: "off"; name: string } | { kind: "header"; name: string } | { kind: "method"; name: string } | { kind: "sameOperation" } | { kind: "body" } | { kind: "noServer"; name: string } | { kind: "eachPersons"; name: string } | { kind: "environmentType"; name: string } | { kind: "tunnel"; name: string } | { kind: "hosts" } | { kind: "tls" };
 
 /**  What the file of an open request is now, when it is not what it was. */
 export type FileNowItem = FileNowItem_Serialize | FileNowItem_Deserialize;

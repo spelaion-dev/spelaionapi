@@ -59,7 +59,6 @@ impl MadeExport {
 pub enum ExportFormatItem {
     Postman,
     OpenApi,
-    Http,
     Files,
 }
 
@@ -68,7 +67,6 @@ impl From<ExportFormatItem> for Format {
         match format {
             ExportFormatItem::Postman => Self::Postman,
             ExportFormatItem::OpenApi => Self::OpenApi,
-            ExportFormatItem::Http => Self::Http,
             ExportFormatItem::Files => Self::Files,
         }
     }
@@ -144,7 +142,6 @@ pub enum ExportWhatItem {
     PathValue {
         name: String,
     },
-    Auth,
     Off {
         name: String,
     },
@@ -170,9 +167,6 @@ pub enum ExportWhatItem {
     },
     Hosts,
     Tls,
-    Renamed {
-        name: String,
-    },
 }
 
 impl From<&What> for ExportWhatItem {
@@ -196,7 +190,6 @@ impl From<&What> for ExportWhatItem {
             What::Redirects => Self::Redirects,
             What::Braces => Self::Braces,
             What::PathValue(name) => Self::PathValue { name: own(name) },
-            What::Auth => Self::Auth,
             What::Off(name) => Self::Off { name: own(name) },
             What::Header(name) => Self::Header { name: own(name) },
             What::Method(name) => Self::Method { name: own(name) },
@@ -208,7 +201,6 @@ impl From<&What> for ExportWhatItem {
             What::Tunnel(name) => Self::Tunnel { name: own(name) },
             What::Hosts => Self::Hosts,
             What::Tls => Self::Tls,
-            What::Renamed(name) => Self::Renamed { name: own(name) },
         }
     }
 }

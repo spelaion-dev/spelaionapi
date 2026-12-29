@@ -23,7 +23,7 @@ use crate::collections::{
     variables_in,
 };
 use crate::environments::{Environment, SecretAt, Value};
-use crate::known_secrets::KnownSecrets;
+use crate::known_secrets::{KnownSecrets, readings};
 use crate::postman::secret_places::{TakenOut, description, for_people};
 use crate::postman::variables::Names;
 use crate::postman::{NewVariable, Worth};
@@ -150,14 +150,24 @@ impl Cleaner {
         }
     }
 
-    /// `secret`, which the variable `name` has, is one wherever it is.
+    /// `secret`, which the variable `name` has, is one wherever it is, and however it is written
+    /// where it was found.
     fn learn(&mut self, name: &str, secret: &str) {
-        if can_be_looked_for(secret) {
-            self.known.add(name, secret);
-            if secret.trim().len() >= 16 {
-                self.long.add(name, secret);
+        for secret in readings(secret) {
+            if can_be_looked_for(&secret) {
+                self.known.add(name, &secret);
+                if secret.len() >= 16 {
+                    self.long.add(name, &secret);
+                }
             }
         }
+    }
+
+    /// Whether `text`, a whole value, has something of what is known, however it is written.
+    fn is_known_in(&self, text: &str) -> bool {
+        readings(text)
+            .iter()
+            .any(|text| !self.known.places(text).is_empty())
     }
 
     /// All that was taken out is a secret wherever it is.
@@ -232,7 +242,7 @@ impl Cleaner {
     fn value(&mut self, name: &str, was: &str) -> String {
         let now = self.without_known(was);
         let mut now = self.taken.value(&mut self.names, name, &now);
-        if has_secret(|hiding| drop(hiding.value(name, &now))) {
+        if self.is_known_in(&now) || has_secret(|hiding| drop(hiding.value(name, &now))) {
             now = self.taken.credential(&mut self.names, name, &now);
         }
         self.put(was, now)
@@ -405,6 +415,11 @@ impl Cleaner {
     /// What the file `was` of a body goes as, and what it has when it goes too.
     fn file(&mut self, was: &str, read: Option<Vec<u8>>) -> (String, Option<Vec<u8>>) {
         let last = self.name(last_of(was));
+        if was.contains("{{") {
+            // An environment that somebody else wrote would choose which file is sent.
+            self.tell(What::FileNotRead(last));
+            return ("file".into(), None);
+        }
         let Some(bytes) = read else {
             self.tell(What::FileNotRead(last.clone()));
             return (last, None);
@@ -599,7 +614,7 @@ impl Cleaner {
         !places_in_value(name, &text).is_empty()
             || !in_parameters(&text).is_empty()
             || !in_address(&text).is_empty()
-            || !self.known.places(&text).is_empty()
+            || self.is_known_in(&text)
             || self.is_taken(&text)
             || has_secret(|hiding| drop(hiding.value(name, &text)))
     }
@@ -607,12 +622,16 @@ impl Cleaner {
     /// Whether `text` is, whole, a secret that a request has written: one that is too short to be
     /// looked for in any text is one here too.
     fn is_taken(&self, text: &str) -> bool {
-        let text = text.trim();
+        let own = readings(text);
         let is_it = |one: &NewVariable| match &one.worth {
-            Worth::Secret(secret) => secret.expose().trim() == text,
+            Worth::Secret(secret) => {
+                let mut both = readings(secret.expose());
+                both.retain(|text| text.len() >= 4 && own.contains(text));
+                !both.is_empty()
+            }
             Worth::Text(_) | Worth::Asked => false,
         };
-        text.len() >= 4 && self.taken.variables.iter().any(is_it)
+        self.taken.variables.iter().any(is_it)
     }
 
     /// Which variables are a secret in one of `environments`, and so in all of them. `secrets`
@@ -813,7 +832,6 @@ pub(super) fn clean(folder: &Folder, environments: Vec<Given>) -> (Clean, Cleane
         environments: now,
         secrets,
         left_out: std::mem::take(&mut cleaner.left_out),
-        renamed: BTreeMap::new(),
     };
     (clean, cleaner)
 }

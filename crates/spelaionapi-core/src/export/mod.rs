@@ -1,16 +1,15 @@
 //! A collection for whoever does not have this app, or does not have git (API-119): for Postman,
-//! as an OpenAPI, as a `.http`, or our own files in a zip. Nobody is locked in.
+//! as an OpenAPI, or our own files in a zip. Nobody is locked in.
 //!
 //! Everything is cleaned first, in one place (`secret_places`): the formats never see a secret,
 //! only the variable that is where it was. What a format has no way to say is told.
 //!
 //! - `secret_places`: a collection and its environments without what may be secret.
 //! - `whole`: a request with what its folders give, for a format that has no folders.
-//! - `postman`, `openapi`, `http_text` and `archive`: each format.
+//! - `postman`, `openapi` and `archive`: each format.
 //! - `writing`: the files, where the person says.
 
 mod archive;
-mod http_text;
 mod openapi;
 mod postman;
 mod secret_places;
@@ -37,8 +36,6 @@ pub enum Format {
     Postman,
     /// An OpenAPI 3.0, in JSON.
     OpenApi,
-    /// A `.http`, and a file with the environments, as editors read them.
-    Http,
     /// Our own files, in a zip.
     Files,
 }
@@ -118,8 +115,6 @@ pub enum What {
     Braces,
     /// A value of the path that is only a part of a segment, or that has no name there.
     PathValue(String),
-    /// A way to say who sends it, or a credential that cannot be written there.
-    Auth,
     /// A row that is turned off.
     Off(String),
     /// A header that has no place there.
@@ -140,8 +135,6 @@ pub enum What {
     Hosts,
     /// Its certificates, or how its servers are verified.
     Tls,
-    /// A variable whose name would be more than a name there: it has another one.
-    Renamed(String),
 }
 
 /// Why a collection is not exported.
@@ -206,17 +199,9 @@ struct Clean {
     /// The variables that are worth a secret.
     secrets: BTreeSet<String>,
     left_out: Vec<LeftOut>,
-    /// The variables that the format gave another name to.
-    renamed: BTreeMap<String, String>,
 }
 
 impl Clean {
-    /// What the variable `name` is called in what is written.
-    fn called(&self, name: &str) -> String {
-        let now = self.renamed.get(name).map(String::as_str);
-        now.unwrap_or(name).to_owned()
-    }
-
     fn folder(&self) -> &Folder {
         &self.collection.collections[0]
     }
@@ -382,7 +367,6 @@ impl Folders {
         let files = match format {
             Format::Postman => postman::write(&mut clean),
             Format::OpenApi => openapi::write(&mut clean),
-            Format::Http => http_text::write(&mut clean),
             Format::Files => archive::write(&mut clean, &cleaner)?,
         };
         if format != Format::Files {
@@ -414,7 +398,6 @@ impl Folders {
                 .map(|file| String::from_utf8_lossy(&file.bytes));
             let text = texts.collect::<Vec<_>>().join("\n");
             let is_there = |name: &str| {
-                let name = clean.called(name);
                 text.contains(&format!("{{{{{name}}}}}"))
                     || (format != Format::OpenApi && text.contains(&format!("\"{name}\"")))
             };
@@ -424,14 +407,14 @@ impl Folders {
         let no_value = used
             .iter()
             .filter(|name| !is_worth(name) && !secrets.contains(*name))
-            .map(|name| clean.called(name))
+            .cloned()
             .collect();
         let (requests, folders) = whole::count(clean.folder());
         Ok(Export {
             files,
             requests,
             folders,
-            secrets: secrets.iter().map(|name| clean.called(name)).collect(),
+            secrets: secrets.into_iter().collect(),
             left_out: clean.left_out,
             no_value,
         })

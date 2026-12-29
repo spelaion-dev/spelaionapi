@@ -6,18 +6,12 @@ use super::*;
 use crate::collections::{CollectionsFolder, FolderDefaults, Request};
 use crate::folders::Folders;
 
-mod http_text;
 mod openapi;
 mod postman;
 mod secrets;
 mod writing;
 
-const ALL: [Format; 4] = [
-    Format::Postman,
-    Format::OpenApi,
-    Format::Http,
-    Format::Files,
-];
+const ALL: [Format; 3] = [Format::Postman, Format::OpenApi, Format::Files];
 
 /// A person with the team's folder of a repository open.
 struct Person {

@@ -1217,13 +1217,11 @@
     "formats": {
       "postman": "Postman",
       "openApi": "OpenAPI",
-      "http": ".http",
       "files": "Zip"
     },
     "help": {
       "postman": "Una colección (v2.1) y un fichero por cada entorno.",
       "openApi": "OpenAPI 3.0, en JSON. Sus servidores salen de los entornos.",
-      "http": "Un fichero con las peticiones, como lo leen los editores de código, y otro con los entornos.",
       "files": "Los ficheros de esta aplicación, para quien no usa git."
     },
     "environments": "Entornos que van con ella",
@@ -1257,7 +1255,6 @@
       "redirects": "Si se siguen las redirecciones",
       "braces": "Textos con dos llaves que allí serían una variable",
       "pathValue": "Valores de la ruta que allí no se pueden escribir",
-      "auth": "Credenciales que allí no se pueden escribir",
       "off": "Cabeceras, parámetros o campos desactivados",
       "header": "Cabeceras que allí no tienen sitio",
       "method": "Peticiones con un método que allí no existe: no van",
@@ -1268,8 +1265,7 @@
       "environmentType": "Tipos de entorno",
       "tunnel": "Perfiles de red",
       "hosts": "A qué servidores pueden ir los secretos de un entorno",
-      "tls": "Certificados, y cómo se verifican los servidores",
-      "renamed": "Variables que allí tienen otro nombre: el suyo se leería como código o como un ajuste"
+      "tls": "Certificados, y cómo se verifican los servidores"
     },
     "not": {
       "gone": "Lo que se iba a exportar ya no está aquí. Vuelve atrás y continúa otra vez.",

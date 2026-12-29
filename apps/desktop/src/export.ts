@@ -19,7 +19,6 @@ function detailOf(t: Say, reason: Reason, what: ExportWhatItem): string | null {
     case "timeouts":
     case "redirects":
     case "braces":
-    case "auth":
     case "sameOperation":
     case "body":
     case "hosts":
@@ -39,7 +38,6 @@ function detailOf(t: Say, reason: Reason, what: ExportWhatItem): string | null {
     case "eachPersons":
     case "environmentType":
     case "tunnel":
-    case "renamed":
       return what.name;
     case "broken":
       return reason(t, what.problem.reason);

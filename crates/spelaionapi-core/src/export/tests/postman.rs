@@ -247,7 +247,7 @@ token = "{{token}}"
             "method = \"GET\"\nurl = \"https://other.example/a\"",
         ),
     ]);
-    for format in [Format::Postman, Format::Http, Format::OpenApi] {
+    for format in [Format::Postman, Format::OpenApi] {
         let export = person.export(&[], format);
         assert!(
             whats(&export).contains(&&What::CredentialElsewhere),
