@@ -21,7 +21,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
+import { ELSEWHERE, EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -2357,6 +2357,23 @@ const steps = [
       await page.sendTo(`${server.address}/playlist?far=${encodeURIComponent(far.address)}`);
       await page.waitFor("a list of what to play as text", `${inAnswer(".body-text")}?.textContent === '#EXTM3U'`);
       expect(!(await driver.evaluate(`!!document.querySelector('audio, video')`)) && far.connections() === 0, "a list of what to play is played");
+      // One that starts as a sound or a video is given to the player, which looks inside it. The
+      // name of each is in the address, so the one before is not taken for it.
+      for (const what of Object.keys(ELSEWHERE)) {
+        await page.sendTo(`${server.address}/elsewhere?what=${encodeURIComponent(what)}&far=${encodeURIComponent(far.address)}`);
+        const { length } = ELSEWHERE[what](far.address);
+        await page.waitFor(`${what}, given to the player`, `(() => { const player = ${inAnswer("audio, .tab-panel:not([hidden]) .answer video")}; const type = ${what.includes("MP3") ? "'audio/mpeg'" : "'video/mp4'"}; return player?.src.startsWith('data:' + type) && atob(player.src.split(',')[1]).length === ${length}; })()`);
+        const ended = await driver.evaluate(`new Promise((done) => {
+          const player = ${inAnswer("audio, .tab-panel:not([hidden]) .answer video")};
+          const said = () => player.error ? 'refused' : player.readyState >= 1 ? 'read' : null;
+          player.play().catch(() => {});
+          const start = performance.now();
+          const look = () => performance.now() - start > 1500 ? done(said() ?? 'nothing') : setTimeout(look, 50);
+          look();
+        })`);
+        log(`${what}: ${ended}`);
+        expect(far.connections() === 0, `${what} connected to another server`);
+      }
       far.close();
 
       await page.sendTo(`${server.address}/video`);
