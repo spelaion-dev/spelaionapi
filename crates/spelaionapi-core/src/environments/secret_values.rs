@@ -373,6 +373,23 @@ pub(super) fn values_with_words(
     Ok(values)
 }
 
+/// What each variable of `environment` is worth, without the ones that may be secret by what they
+/// are called or say, nor the ones that have no value here. Reads no secret.
+pub(crate) fn told_in(
+    environment: &OpenEnvironment,
+    sources: &SecretSources,
+) -> BTreeMap<String, String> {
+    let told = |(name, value): (&String, &Value)| {
+        let Value::Text(text) = value else {
+            return None;
+        };
+        let worth = expanded(name, text, environment.personal(), sources).ok()?;
+        may_be_told(name, text, &worth).then(|| (name.clone(), worth))
+    };
+    let all = environment.says.variables.iter();
+    all.filter_map(told).collect()
+}
+
 /// `text`, of the variable `name`, with its `${…}` replaced.
 pub(super) fn expanded(
     name: &str,

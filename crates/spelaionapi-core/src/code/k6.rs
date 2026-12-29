@@ -3,16 +3,18 @@
 //! the script, and is told. What is secret is read by k6 from its environment
 //! (`secret_words`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use spelaion_files::secret_reading::SecretSources;
 
-use super::secret_words::{SecretWords, used_as_secrets};
+use super::secret_words::{SecretWords, used_as_secrets, used_in_any};
 use super::text::{Quotes, quoted};
 use super::wanted::{Sent, Stretch, Value, Wanted, stretches_with};
-use crate::collections::{Folder, RequestEntry, ResolveError};
+use crate::collections::{Auth, Folder, RequestEntry, ResolveError};
 use crate::copied::Resolved;
-use crate::environments::{NotSent, OpenEnvironment, RequestOf, SavedRequest, Unsent, WithWords};
+use crate::environments::{
+    NotSent, OpenEnvironment, RequestOf, SavedRequest, Unsent, WithWords, told_in,
+};
 use crate::folders::{Folders, Placed};
 use crate::problem::FileProblem;
 use crate::proxy::PersonsProxy;
@@ -168,6 +170,10 @@ pub fn copy_as_k6(requests: Vec<OfScript>, runs: Runs, sources: &SecretSources) 
     let environment = requests
         .iter()
         .find_map(|one| one.unsent.as_ref().ok()?.environment.clone());
+    let told = environment.as_ref().map(|one| told_in(one, sources));
+    let all = requests.iter().filter_map(|one| one.unsent.as_ref().ok());
+    // Of all of them, before any is written.
+    let secret = used_in_any(all.map(parts_of).collect(), &told.unwrap_or_default());
     let mut words = SecretWords::new();
     let mut files = Files::default();
     let mut sends = String::new();
@@ -184,7 +190,7 @@ pub fn copy_as_k6(requests: Vec<OfScript>, runs: Runs, sources: &SecretSources) 
         let mut own = words.clone();
         let written = unsent
             .map_err(NotWritten::DoesNotLoad)
-            .and_then(|unsent| wanted(unsent, &mut own, sources));
+            .and_then(|unsent| wanted(unsent, &mut own, &secret, sources));
         match written {
             Err(why) => script.left_out.push((name, why)),
             Ok((to, wanted)) => {
@@ -214,10 +220,31 @@ fn not_in_it(environment: &OpenEnvironment) -> Vec<NotInScript> {
     there.map(|(_, what)| what).collect()
 }
 
+/// What `unsent` has where something may be secret, with what its folders give if it is known.
+fn parts_of(unsent: &Unsent) -> Parts {
+    let draft = &unsent.draft;
+    let (address, headers, auth) = match draft.whole(unsent.given.clone(), |_| false) {
+        Ok(whole) => (whole.address(), whole.given.headers, whole.given.auth),
+        Err(_) => (
+            draft.address.clone(),
+            draft.headers.clone(),
+            draft.auth.clone().unwrap_or(Auth::None),
+        ),
+    };
+    Parts {
+        address,
+        path: draft.path.clone(),
+        headers,
+        auth,
+        body: draft.body.clone(),
+    }
+}
+
 /// What `unsent` sends and who to, with a word in the place of each secret.
 fn wanted(
     unsent: Unsent,
     words: &mut SecretWords,
+    secret: &BTreeSet<String>,
     sources: &SecretSources,
 ) -> Result<(String, Wanted), NotWritten> {
     let WithWords {
@@ -235,7 +262,7 @@ fn wanted(
         body: draft.body.clone(),
     };
     words.take_out(&mut parts);
-    let used = used_as_secrets(&parts, |name| values.told(name))?;
+    let used = used_as_secrets(&parts, |name| values.told(name), secret)?;
     let used: BTreeMap<String, String> = used
         .into_iter()
         .map(|name| (name.clone(), words.variable(&name)))
@@ -789,6 +816,89 @@ export default function () {
         let script = script(personal.path(), "one", Some("e"));
         assert_eq!((script.requests, &*script.text), (0, ""));
         assert!(!format!("{script:?}").contains("hunter"));
+    }
+
+    /// Where it is not known to be secret, in the request before or after the one that says so.
+    #[test]
+    fn what_one_request_uses_as_a_secret_is_in_none() {
+        let request = |more: &str| {
+            format!("schema_version = 1\nmethod = \"POST\"\nurl = \"https://a.test/x\"\n{more}")
+        };
+        let key = "headers = [{ name = \"X-Api-Key\", value = \"{{client}}\" }]\n";
+        let environment = "schema_version = 1\n[variables]\nclient = \"hunter2xyz\"\n\
+             other = \"hunter2xyz\"\npage = \"twelve\"\nend = \"0123456789abcdefghijABCDEFGHIJ012345\"\n";
+        for (says, is_written) in [
+            (request(key), true),
+            // It cannot be sent, for something else that it has.
+            (
+                request(&format!(
+                    "{key}query = [{{ name = \"a\", value = \"{{{{gone}}}}\" }}]\n"
+                )),
+                false,
+            ),
+            (
+                request(&format!(
+                    "{key}[body]\ntype = \"text\"\ntext = \"{{{{ a\"\n"
+                )),
+                false,
+            ),
+            (request(key).replace("https://a.test", ""), false),
+            // What it makes with the rest of a text.
+            (
+                request(
+                    "headers = [{ name = \"X-A\", value = \"{{client}}\" }, { name = \"X-B\", value = \"ghp_{{end}}\" }]\n\
+                 [auth]\ntype = \"bearer\"\ntoken = \"{{other}}\"\n",
+                ),
+                true,
+            ),
+        ] {
+            for (one, other) in [("a", "b"), ("b", "a")] {
+                let personal = tempfile::tempdir().unwrap();
+                let shown = request(
+                    "query = [{ name = \"client\", value = \"{{client}}\" }, { name = \"o\", value = \"{{other}}\" },\
+                     { name = \"e\", value = \"{{end}}\" }, { name = \"page\", value = \"{{page}}\" }]\n",
+                );
+                write(
+                    personal.path(),
+                    &[
+                        ("environments/e.toml", environment),
+                        (&format!("apis/one/{one}.toml"), &says),
+                        (&format!("apis/one/{other}.toml"), &shown),
+                    ],
+                );
+                let script = script(personal.path(), "one", Some("e"));
+                assert_eq!(
+                    script.requests,
+                    1 + usize::from(is_written),
+                    "{says}{script:?}"
+                );
+                assert!(!script.text.contains("hunter"), "{says}{}", script.text);
+                assert!(
+                    script
+                        .text
+                        .contains("client=\" + encodeURIComponent(API_CLIENT)")
+                );
+                // The others are still easy to read, and none is asked for if it is not used.
+                assert!(script.text.contains("page=twelve"), "{}", script.text);
+                let is_asked = script.asked.contains(&"API_END".to_owned());
+                assert_eq!(is_asked, says.contains("ghp_"), "{:?}", script.asked);
+            }
+        }
+        // One that uses none asks for none.
+        let personal = tempfile::tempdir().unwrap();
+        write(
+            personal.path(),
+            &[
+                ("environments/e.toml", environment),
+                ("apis/one/a.toml", &request("")),
+                (
+                    "apis/one/b.toml",
+                    &request(key).replace("https://a.test/x", "nowhere"),
+                ),
+            ],
+        );
+        let script = script(personal.path(), "one", Some("e"));
+        assert_eq!((script.requests, script.asked), (1, Vec::new()));
     }
 
     #[test]

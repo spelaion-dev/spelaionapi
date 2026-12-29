@@ -439,14 +439,94 @@ impl SecretWords {
     }
 }
 
+/// The variables that some of `all` uses as a secret: what one request shows is no secret for
+/// another. `told` has what each one is worth. A request that cannot be sent counts too.
+pub(super) fn used_in_any(all: Vec<Parts>, told: &BTreeMap<String, String>) -> BTreeSet<String> {
+    let mut words = SecretWords::new();
+    let mut each: Vec<Parts> = all.into_iter().flat_map(one_by_one).collect();
+    for parts in &mut each {
+        words.take_out(parts);
+    }
+    let mut secret = BTreeSet::new();
+    loop {
+        let before = secret.len();
+        for parts in &each {
+            // What is wrong with it is told when its request is written.
+            let _ = find_used(parts, |name| told.get(name).cloned(), &mut secret);
+        }
+        // Another variable can say the same.
+        let worth: BTreeSet<&String> = secret.iter().filter_map(|name| told.get(name)).collect();
+        let same = told
+            .iter()
+            .filter(|(_, own)| !own.is_empty() && worth.contains(own));
+        let same: Vec<String> = same.map(|(name, _)| name.clone()).collect();
+        secret.extend(same);
+        if secret.len() == before {
+            return secret;
+        }
+    }
+}
+
+/// Each thing that `parts` has, alone: what is wrong with one does not hide the others.
+fn one_by_one(parts: Parts) -> Vec<Parts> {
+    let nothing = || Parts {
+        address: String::new(),
+        path: BTreeMap::new(),
+        headers: Vec::new(),
+        auth: Auth::None,
+        body: None,
+    };
+    let mut all = vec![
+        Parts {
+            address: parts.address,
+            ..nothing()
+        },
+        Parts {
+            auth: parts.auth,
+            ..nothing()
+        },
+        Parts {
+            body: parts.body,
+            ..nothing()
+        },
+    ];
+    all.extend(parts.path.into_iter().map(|one| Parts {
+        path: BTreeMap::from([one]),
+        ..nothing()
+    }));
+    all.extend(parts.headers.into_iter().map(|one| Parts {
+        headers: vec![one],
+        ..nothing()
+    }));
+    all
+}
+
 /// The variables of `parts` that are used where a secret goes, or that with the rest of a text make
 /// one: whatever they are called, what they are worth is not told. `told` gives what the others are
-/// worth. The error has the names of what is still secret and is of no variable.
+/// worth, and `known` has the ones that are secret already. The error has the names of what is
+/// still secret and is of no variable.
 pub(super) fn used_as_secrets(
     parts: &Parts,
     told: impl Fn(&str) -> Option<String>,
+    known: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, NotWritten> {
-    let mut secret: BTreeSet<String> = BTreeSet::new();
+    let mut secret = known.clone();
+    find_used(parts, told, &mut secret)?;
+    let own = RefCell::new(BTreeSet::new());
+    parts.with(|name| {
+        own.borrow_mut().insert(name.to_owned());
+        None
+    })?;
+    secret.retain(|name| own.borrow().contains(name));
+    Ok(secret)
+}
+
+/// Adds them to `secret`, also the ones that were found before an error.
+fn find_used(
+    parts: &Parts,
+    told: impl Fn(&str) -> Option<String>,
+    secret: &mut BTreeSet<String>,
+) -> Result<(), NotWritten> {
     loop {
         let before = secret.len();
         // By the place that each one has, and then by what they say once they are there.
@@ -480,7 +560,7 @@ pub(super) fn used_as_secrets(
             break;
         }
         if secret.len() == before {
-            return Ok(secret);
+            return Ok(());
         }
     }
 }
