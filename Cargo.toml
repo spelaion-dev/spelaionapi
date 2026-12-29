@@ -12,6 +12,8 @@ publish = false
 [workspace.dependencies]
 spelaionapi-core = { path = "crates/spelaionapi-core" }
 
+# It looks for every secret of a send in one search.
+aho-corasick = "1.1"
 # What `spelaion-transport` asks of whoever answers its questions.
 # It takes out of a page all that is not how it looks, before a window draws it.
 ammonia = "4"
