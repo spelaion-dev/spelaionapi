@@ -27,6 +27,7 @@ mod sends;
 mod settings;
 mod tables;
 mod window;
+mod written;
 
 pub use error::{CmdResult, CommandError};
 
@@ -111,6 +112,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             curl::read_curl,
             curl::copy_as_curl,
             code::copy_as_code,
+            written::lay_out_body,
+            written::wrong_json,
             postman::choose_postman_files,
             postman::read_postman,
             postman::import_postman,

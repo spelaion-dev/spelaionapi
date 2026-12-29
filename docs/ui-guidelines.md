@@ -178,6 +178,10 @@ a time.
   offers the environment's variables, and a header its name and what it usually says. The keys are
   the same everywhere: the arrows, Enter or Tab to take one, Escape to close the list and
   Ctrl+Space to ask for it. At most 50 are shown, with how many there are.
+- **A body is laid out** by a command (Shift+Alt+F), and only the space between things changes. Where
+  its JSON is wrong is marked half a second after the last letter, and said under the editor with its
+  line; the command says it at once and goes there. A variable is never what is wrong. Nothing keeps
+  the request from being sent: a wrong body may be what is being tried.
 - **A variable is seen in its place**: the pointer on it, or Ctrl+. with the cursor in it, shows its
   value and its environment, with a way to change it. A secret is only named, and is changed in the
   environment's dialog. In a team's environment the card says that its file is what changes.

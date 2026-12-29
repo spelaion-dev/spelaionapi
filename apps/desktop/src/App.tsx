@@ -540,6 +540,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "send_request":
       case "cancel_request":
       case "save_response":
+      case "format_body":
       case "only_request":
       case "only_response":
       case "choose_environment":

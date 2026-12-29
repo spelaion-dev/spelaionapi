@@ -1,5 +1,6 @@
 import { Channel } from "@tauri-apps/api/core";
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { decoded, pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
 import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem_Serialize as SendStateItem } from "../bindings";
@@ -36,7 +37,7 @@ import { useRecentPaths } from "../useRecentPaths";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { type Alone, type AnswerLayout, AnswerSplit } from "./AnswerSplit";
 import { AuthSection } from "./AuthSection";
-import { CodeEditor, type EditorPreferences } from "./CodeEditor";
+import { CodeEditor, type EditorHandle, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
@@ -228,6 +229,7 @@ export const RequestTab = memo(function RequestTab({
     if (refusedFor !== null) onReview(id, refusedFor);
   }, [id, refusedFor, onReview]);
   const picker = useRef<HTMLButtonElement>(null);
+  const editor = useRef<EditorHandle>(null);
 
   const item = draftItem(draft, environments?.state.active ?? null);
   const send = () => {
@@ -271,6 +273,13 @@ export const RequestTab = memo(function RequestTab({
         return cancel();
       case "save_response":
         return void save();
+      case "format_body":
+        // The editor is there, and in sight, before it is asked.
+        flushSync(() => {
+          setSection("body");
+          setAlone((now) => (now === "answer" ? null : now));
+        });
+        return void editor.current?.layOut();
       case "choose_environment":
         return picker.current?.click();
       case "only_request":
@@ -291,6 +300,8 @@ export const RequestTab = memo(function RequestTab({
         return underWay(view);
       case "save_response":
         return savable(view) !== null;
+      case "format_body":
+        return hasEditor && body.kind !== "text" && body.text.trim() !== "";
       case "choose_environment":
         return environments !== null;
       case "only_request":
@@ -531,6 +542,7 @@ export const RequestTab = memo(function RequestTab({
             <div className="request-editor" hidden={section !== "body" || !hasEditor}>
               <CodeEditor
                 key={draft.reading}
+                ref={editor}
                 label={t("request.bodyEditor", { kind })}
                 language={isText(body.kind) ? body.kind : "text"}
                 takesVariables={body.variables}

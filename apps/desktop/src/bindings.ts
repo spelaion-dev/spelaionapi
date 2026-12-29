@@ -260,6 +260,10 @@ export const commands = {
 	 *  in it with `secrets`: the person asked for it.
 	 */
 	copyAsCode: (draft: DraftItem_Deserialize, language: CodeLanguageItem, shell: ShellItem, secrets: boolean) => typedError<CodeItem, CommandError_Serialize>(__TAURI_INVOKE("copy_as_code", { draft, language, shell, secrets })),
+	/**  `text` laid out. `variables`: whether a `{{name}}` in it is one. */
+	layOutBody: (text: string, format: FormatItem, variables: boolean) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("lay_out_body", { text, format, variables })),
+	/**  Where `text` stops being JSON; nothing when it is, or when it is empty. */
+	wrongJson: (text: string, variables: boolean) => typedError<WrongPlaceItem | null, CommandError_Serialize>(__TAURI_INVOKE("wrong_json", { text, variables })),
 	/**
 	 *  Asks the person for some files, in the system's own dialog, and says where they are: none when
 	 *  they closed it. Nothing of them is read.
@@ -1137,6 +1141,8 @@ export type FolderProblemItem_Serialize =
 { kind: "notOpen" } | 
 /**  The review that was said yes to was let go. */
 { kind: "noReview" };
+
+export type FormatItem = "json" | "xml";
 
 export type FoundItem = {
 	offset: number,
@@ -2433,6 +2439,15 @@ export type WrittenItem_Serialize = {
 	edited: EditedItem_Serialize,
 	/**  What is written for the types of body that it does not have now. */
 	others: BodyItem_Serialize[],
+};
+
+/**  What is wrong in a JSON text, by what should be there. */
+export type WrongJsonItem = "value" | "name" | "colon" | "commaOrEnd" | "word" | "text" | "lastComma" | "comment" | "notEnded";
+
+export type WrongPlaceItem = {
+	/**  As the page counts: in UTF-16 code units, from the start. */
+	at: number,
+	what: WrongJsonItem,
 };
 
 /* Tauri Specta runtime */

@@ -49,8 +49,8 @@ pub(crate) use schemas::schema;
 pub use schemas::{folder_schema, request_schema};
 pub use tab::Edited;
 pub(crate) use template::{
-    Unreplaced, around_variables, has_mistyped, is_variable_name, replaced, variable_names,
-    variables_in,
+    Piece, Unreplaced, around_variables, has_mistyped, is_variable_name, pieces, replaced,
+    variable_names, variables_in,
 };
 pub use tree::{Collections, CollectionsFolder, Defaults, Folder, RequestEntry};
 pub(crate) use tree::{DEFAULTS_FILE, is_read, works_everywhere};

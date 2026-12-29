@@ -1587,6 +1587,22 @@ select.rows-field {
   min-width: 0;
   min-height: 0;
 }
+/* What is said of its text goes under it. */
+.code-editor-noted {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.code-editor-note {
+  flex: none;
+  padding: var(--space-sm) var(--space-lg);
+  border-top: var(--hairline) solid var(--line);
+}
+.code-wrong {
+  text-decoration: underline wavy var(--danger-fg);
+}
 .code-name {
   color: var(--code-name);
 }
