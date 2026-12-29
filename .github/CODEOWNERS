@@ -44,6 +44,8 @@
 /crates/**/*proxy*          @petilolz @frglez
 /crates/spelaionapi-core/src/proxy/  @petilolz @frglez
 /crates/spelaionapi-core/src/send/way.rs  @petilolz @frglez
+# Whether a connection is to the proxy, which is told it, or through it to the server, which never is.
+/crates/spelaionapi-core/src/send/connect.rs  @petilolz @frglez
 /crates/spelaionapi-system-proxy/    @petilolz @frglez
 /apps/desktop/src-tauri/src/proxy.rs @petilolz @frglez
 
