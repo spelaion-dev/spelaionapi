@@ -192,6 +192,7 @@ impl Sends {
                 Some(made.numbered(filter)?.clone())
             }
             BodyViewItem::Raw
+            | BodyViewItem::Bytes
             | BodyViewItem::Formatted
             | BodyViewItem::Events
             | BodyViewItem::Joined => None,

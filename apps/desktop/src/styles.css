@@ -27,6 +27,8 @@
   --accent-soft: rgba(59, 111, 216, 0.16);
   /* The code editor: its surface, the line with the cursor, and what its text is. */
   --editor-bg: var(--panel);
+  /* What a server's page or picture is on, in both themes. */
+  --paper: #ffffff;
   --editor-active: rgba(59, 111, 216, 0.05);
   --code-name: #2856b0;
   --code-string: #a4251e;
@@ -143,6 +145,7 @@
   --content-min-h: 72px;
   /* What a table with six columns needs before it scrolls sideways. */
   --rows-parts-min-w: 640px;
+  --pdf-page-w: 900px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
   /* What `TableViewer` leaves at each side of a value. */
@@ -185,6 +188,7 @@
 }
 
 :root[data-theme="dark"] {
+  --paper: #ffffff;
   --bg: #17191d;
   --panel: #1e2126;
   --sidebar: #1a1d21;
@@ -2329,6 +2333,43 @@ select.rows-field {
 .table-view:focus-visible .table-here {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: calc(-1 * var(--focus-ring));
+}
+/* A page of a server, in a frame that lets it do nothing. It is on paper in both themes: a page
+   does not know which one the app has. */
+.body-page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--paper);
+  color-scheme: light;
+}
+.body-paper {
+  background: var(--paper);
+}
+.body-pages {
+  display: flex;
+  flex: none;
+  gap: var(--space-xs);
+  align-items: center;
+  padding: var(--space-xs) var(--space-lg);
+}
+/* A page of a PDF, as wide as it can be read, and scrolled. */
+.body-pdf {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-lg);
+  background: var(--bg);
+}
+.body-pdf:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.body-pdf > img {
+  display: block;
+  width: min(100%, var(--pdf-page-w));
+  margin: 0 auto;
 }
 /* An answer's picture, whole. */
 .body-picture {

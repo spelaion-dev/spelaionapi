@@ -1,6 +1,6 @@
 //! What a body can be shown as, besides the text it is: said by its `Content-Type`, or by how it
-//! starts when that says nothing. A page of HTML is only ever text, and so is an SVG, which can
-//! hold one.
+//! starts when that says nothing. A page of HTML is text, and so is an SVG, which can hold one:
+//! drawing them is another thing (`drawing`), only for who asks for it.
 
 use std::io;
 
@@ -12,7 +12,7 @@ pub(super) const START: usize = 512;
 
 /// What a picture may weigh, and how many pixels it may have, to be shown. A few bytes can hold
 /// more pixels than a window has memory for.
-const MOST_BYTES: u64 = 16 * 1024 * 1024;
+pub(super) const MOST_BYTES: u64 = 16 * 1024 * 1024;
 const MOST_PIXELS: usize = 64_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,7 +35,7 @@ pub enum Picture {
     Ico,
 }
 
-/// Why a picture is not shown. It can still be saved.
+/// Why a picture, or what is drawn, is not shown. It can still be saved.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotShown {
     #[error("it is not a picture")]
@@ -46,6 +46,10 @@ pub enum NotShown {
     Broken,
     #[error("the picture could not be read: {detail}")]
     NotRead { detail: String },
+    #[error("it took too long to be drawn")]
+    TooLong,
+    #[error("it needs a password")]
+    Locked,
 }
 
 impl Picture {

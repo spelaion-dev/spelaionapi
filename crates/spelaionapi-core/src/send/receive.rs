@@ -18,7 +18,8 @@ use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, PROGRESS, Phase, Timings};
 use super::redirects::{Hop, NotFollowed};
 use crate::body::{
-    Body, Coding, Events, Kind, Look, NotFormatted, StoreError, extension, store, store_events,
+    Body, Coding, Drawing, Events, Kind, Look, NotFormatted, StoreError, extension, store,
+    store_events,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -136,6 +137,11 @@ impl Answer {
     /// What its body can be shown as.
     pub fn look(&self) -> Look {
         self.body.look(self.head.content_type())
+    }
+
+    /// What its body can be drawn as, if it is not a picture.
+    pub fn drawing(&self) -> Option<Drawing> {
+        self.body.drawing(self.head.content_type())
     }
 
     /// Its body laid out to be read, as another one. The first time it takes a while: call it

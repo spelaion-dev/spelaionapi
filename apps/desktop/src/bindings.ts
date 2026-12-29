@@ -99,6 +99,18 @@ export const commands = {
 	 */
 	readPicture: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_picture", { send })),
 	/**
+	 *  An answer's page of HTML with nothing that runs, goes out or leaves. It is only for a frame
+	 *  with every restriction of `sandbox`.
+	 */
+	readPage: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_page", { send })),
+	/**
+	 *  An answer's SVG as a picture, for a screen with `density` pixels in each one of the page. The
+	 *  SVG itself never gets to a window.
+	 */
+	readSvg: (send: number, density: number | null) => typedError<SvgItem, CommandError_Serialize>(__TAURI_INVOKE("read_svg", { send, density })),
+	/**  The page `page`, from 0, of an answer's PDF, as wide as `width` pixels if it can be. */
+	readPdfPage: (send: number, page: number, width: number) => typedError<PdfPageItem, CommandError_Serialize>(__TAURI_INVOKE("read_pdf_page", { send, page, width })),
+	/**
 	 *  Asks the person for a file, in the system's own dialog, and writes the answer's body to it as
 	 *  it came. Answers with the file, or `null` when the person closed the dialog.
 	 */
@@ -344,6 +356,8 @@ export type AnswerItem_Deserialize = {
 	/**  The events that it is, if it came as a stream. */
 	stream?: StreamItem_Deserialize | null,
 	cut?: CutItem_Deserialize | null,
+	/**  What it can be drawn as, if it is not a picture. */
+	drawing?: DrawingItem | null,
 };
 
 /**  A whole answer without its body, which is read by `read_body`. */
@@ -370,6 +384,8 @@ export type AnswerItem_Serialize = {
 	/**  The events that it is, if it came as a stream. */
 	stream: StreamItem_Serialize | null,
 	cut: CutItem_Serialize | null,
+	/**  What it can be drawn as, if it is not a picture. */
+	drawing: DrawingItem | null,
 };
 
 export type ArrivalItem = "no" | "maybe" | "yes";
@@ -508,7 +524,12 @@ export type BodyViewItem =
 /**  The list of the events of a stream. */
 "events" | 
 /**  What a language model says in them. */
-"joined";
+"joined" | 
+/**
+ *  Its bytes in hexadecimal, `BYTES_IN_ROW` in each row, whose `line` is where it starts.
+ *  Nothing is searched in it, nor has it places.
+ */
+"bytes";
 
 export type BodyWindowItem = {
 	/**  The first row, from 0. */
@@ -871,6 +892,8 @@ export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | 
 { kind: "notTrusted" } | 
 /**  A folder's credential, that `file` gives for another server. */
 { kind: "credentialElsewhere"; name: string; file: string };
+
+export type DrawingItem = "page" | "svg" | "pdf";
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
 export type EditedItem = EditedItem_Serialize | EditedItem_Deserialize;
@@ -1431,8 +1454,8 @@ export type NotInEnvironmentItem_Serialize =
 /**  Why a file is not one of Postman's that can be read. */
 export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "unreadable"; detail: string };
 
-/**  Why a picture is not shown. */
-export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
+/**  Why a picture, or what is drawn, is not shown. */
+export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
@@ -1612,6 +1635,13 @@ export type PathProblemItem_Serialize =
 { kind: "prefix"; at: number; name: string } | { kind: "stopped" } | 
 /**  The answer is neither JSON nor XML. */
 { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "tooDeep" } | { kind: "tooMany" } | { kind: "notRun"; detail: string };
+
+export type PdfPageItem = {
+	/**  How many the PDF has. */
+	pages: number,
+	/**  The picture of this one, as a `data:` address. */
+	address: string,
+};
 
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
 
@@ -2228,6 +2258,14 @@ export type StreamItem_Serialize = {
 	raw: SizeItem,
 	/**  The text of a language model; `null` when there is nothing of one. */
 	joined: SizeItem | null,
+};
+
+export type SvgItem = {
+	/**  How large it says that it is, in pixels of a page. */
+	width: number,
+	height: number,
+	/**  The picture of it, as a `data:` address. */
+	address: string,
 };
 
 /**  A table with the rows that are seen of it. */

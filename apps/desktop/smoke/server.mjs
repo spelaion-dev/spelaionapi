@@ -75,6 +75,60 @@ const SAID = [
 /** How many events those are. */
 export const EVENTS = SAID.length;
 
+/** A page that tries to run, to load, to connect, to send and to leave, always to `far`, and says
+ *  so to whoever holds it. */
+export const hostilePage = (far) => `<!doctype html><title>Hostile</title>
+<meta http-equiv="refresh" content="0;url=${far}/refresh"><base href="${far}/">
+<link rel="preconnect" href="${far}"><link rel="stylesheet" href="${far}/css">
+<style>@import "${far}/import"; body { font-family: sans-serif; background: url(${far}/background) } h1 { color: #a03010 }</style>
+<script>parent.postMessage("run", "*"); top.document.title = "run"; fetch("${far}/fetch")</script><script src="${far}/script"></script>
+<h1>Tea &amp; cake</h1><p>A page of the server.</p><img src="${far}/picture" alt="Cake" onerror="parent.postMessage('run', '*')">
+<iframe src="${far}/frame"></iframe><object data="${far}/object"></object><video src="${far}/video" autoplay></video>
+<form action="${far}/form" method="post"><input name="who" value="me" autofocus onfocus="this.form.submit()"><button>Send</button></form>
+<p><a href="${far}/link" target="_top">A link</a></p>`;
+
+const hostileSvg = (far) => `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" onload="top.document.title = 'run'">
+<script>top.document.title = "run"; fetch("${far}/svg-fetch")</script><style>@import "${far}/svg-import";</style>
+<circle cx="60" cy="60" r="50" fill="#a03010"/><image href="${far}/svg-image" width="50" height="50"/>
+<foreignObject x="120" width="120" height="120"><div xmlns="http://www.w3.org/1999/xhtml"><link rel="preconnect" href="${far}"/><iframe src="${far}/svg-frame"></iframe>Cake</div></foreignObject></svg>`;
+
+/** A PDF of two pages, each one twice as wide as it is high and with its number. */
+function pdf() {
+  const contents = (text) => `1 0.9 0.8 rg 0 0 400 200 re f 0.6 0.2 0.1 rg BT /F 36 Tf 40 80 Td (${text}) Tj ET`;
+  const page = (at) => `<</Type/Page/Parent 2 0 R/MediaBox[0 0 400 200]/Contents ${at} 0 R/Resources<</Font<</F<</Type/Font/Subtype/Type1/BaseFont/Helvetica>>>>>>>>`;
+  const stream = (text) => `<</Length ${text.length}>>\nstream\n${text}\nendstream`;
+  const objects = ["<</Type/Catalog/Pages 2 0 R>>", "<</Type/Pages/Count 2/Kids[3 0 R 4 0 R]>>", page(5), page(6), stream(contents("Page one")), stream(contents("Page two"))];
+  let text = "%PDF-1.7\n";
+  const places = objects.map((object, at) => {
+    const place = text.length;
+    text += `${at + 1} 0 obj\n${object}\nendobj\n`;
+    return `${String(place).padStart(10, "0")} 00000 n \n`;
+  });
+  return `${text}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${places.join("")}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${text.length}\n%%EOF`;
+}
+
+/** A server that nobody should reach: it counts who connects, and what they ask for. */
+export async function forbidden() {
+  let connections = 0;
+  const asked = [];
+  const server = createServer((request, response) => {
+    asked.push(request.url);
+    response.end();
+  });
+  server.on("connection", () => (connections += 1));
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    address: `http://127.0.0.1:${server.address().port}`,
+    connections: () => connections,
+    asked: () => asked,
+    close: () => {
+      server.closeAllConnections();
+      server.close();
+    },
+  };
+}
+
 export async function serve() {
   const asked = new Map();
   /** Answers cut by who asked before they ended. */
@@ -114,6 +168,18 @@ export async function serve() {
         // What it says it is does not count.
         response.setHeader("content-type", "text/html");
         response.end(picture());
+        return;
+      case "/hostile-page":
+        response.setHeader("content-type", "text/html");
+        response.end(hostilePage(new URL(request.url, "http://localhost").searchParams.get("far")));
+        return;
+      case "/hostile-svg":
+        response.setHeader("content-type", "image/svg+xml");
+        response.end(hostileSvg(new URL(request.url, "http://localhost").searchParams.get("far")));
+        return;
+      case "/pdf":
+        response.setHeader("content-type", "application/pdf");
+        response.end(pdf());
         return;
       case "/page":
         response.setHeader("content-type", "text/html");
