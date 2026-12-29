@@ -12,6 +12,7 @@ use url::Url;
 
 use super::reading::is_reserved;
 use super::template::has_variable;
+use crate::body::with_a_free_name;
 use crate::trust::{Contents, FileNow, Vetted, body_item};
 
 /// Whether the path `file` of the request `id` (`<collection>/…/<request>`), as it is written,
@@ -68,7 +69,7 @@ pub(crate) fn to_be_sent(
         .vetted
         .as_ref()
         .ok_or_else(|| io::Error::other("the team's folder is not trusted"))?;
-    let mut copy = tempfile::tempfile()?;
+    let mut copy = with_a_free_name(tempfile::tempfile)?;
     let contents = Contents::copied(&mut opened, &mut copy)?;
     Ok(vetted
         .check(body_item(beside, file), contents)

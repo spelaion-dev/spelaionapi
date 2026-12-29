@@ -44,6 +44,8 @@ uppsala = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+# What `tempfile` takes its names from: a test has to know which one comes next.
+fastrand = "2"
 # The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.
 h2 = "0.4"
 # An SSH server for the network profiles, with the features that spelaion-transport gives it.
