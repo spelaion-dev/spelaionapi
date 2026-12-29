@@ -83,7 +83,7 @@ impl Saved {
         self.read([&says.name, &says.description]);
         self.descriptions(&says.headers);
         self.descriptions(&says.query);
-        self.rows(&says.query);
+        self.named(&says.query);
         let mut body = says.body.clone();
         match &mut body {
             Some(Body::Form { fields }) => {
@@ -132,7 +132,7 @@ impl Saved {
         if let Some(value) = text("value") {
             let is_key = text("type") == Some("api_key");
             let name = if is_key { None } else { text("name") };
-            self.rows(&[Row::new(name.unwrap_or("key"), value)]);
+            self.rows(&[Row::new(name.unwrap_or("api_key"), value)]);
         }
         for (name, value) in says {
             self.any(name, value);
@@ -173,7 +173,18 @@ impl Saved {
                 }
             }
         }
-        self.rows(&texts);
+        self.named(&texts);
+    }
+
+    /// What has a name that says what it is: a parameter, a variable.
+    fn named(&mut self, rows: &[Row]) {
+        self.parts.push(Parts {
+            address: String::new(),
+            path: BTreeMap::new(),
+            headers: turned_on(rows),
+            auth: Auth::None,
+            body: None,
+        });
     }
 
     fn rows(&mut self, rows: &[Row]) {

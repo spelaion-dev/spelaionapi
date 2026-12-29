@@ -1364,7 +1364,7 @@ export default function () {
         };
         let shown = "query = [{ name = \"sort\", value = \"user_id\" }, { name = \"for\", value = \"3600\" }]\n\
              headers = [{ name = \"X-Api-Key\", value = \"{{key}}\" }, { name = \"X-Until\", value = \"2026-12-31\" }]\n\
-             [body]\ntype = \"json\"\ntext = '{\"user_id\": 1, \"sort\": \"address_line_1\", \"by\": \"sha256_base64_v2\", \"kind\": \"OAuth2ClientCredentials\", \"at\": \"$.data[0].user_id\", \"in\": \"v1/users/2/oauth2\", \"for\": \"86400s\", \"see\": \"https://a.test/oauth2/token\", \"set\": \"$API_KEY_2\"}'\n";
+             [body]\ntype = \"json\"\ntext = '{\"user_id\": 1, \"sort\": \"address_line_1\", \"by\": \"sha256_base64_v2\", \"kind\": \"OAuth2ClientCredentials\", \"at\": \"$.data[0].user_id\", \"in\": \"v1/users/2/oauth2\", \"for\": \"86400s\", \"until\": \"2026-12-31T23:59:59Z\", \"or\": \"20261231T235959Z\", \"see\": \"https://a.test/oauth2/token\", \"set\": \"$API_KEY_2\"}'\n";
         let environment = "schema_version = 1\n[variables]\nbase_url = \"https://a.test\"\nkey = \"hunter2xyz\"\n";
         let with = |file: &str, says: &str| {
             let personal = tempfile::tempdir().unwrap();
@@ -1398,6 +1398,9 @@ export default function () {
             "Token: v1/users/2/oauth2",
             "Token: https://a.test/oauth2/token",
             "Password: valid until 2026-12-31",
+            "Token: valid until 2026-12-31T23:59:59Z",
+            "Token: until=2026-12-31T23:59:59.123+01:00",
+            "Token: valid until 20261231T235959Z",
         ] {
             let described = format!("description = \"{said}\"\n");
             let of_folder = format!("schema_version = 1\n{described}");
@@ -1420,6 +1423,109 @@ export default function () {
                 let script = with(file, &says);
                 assert_eq!(script.text, expected.text, "{file} {says}");
                 assert_eq!(script.asked, expected.asked, "{file} {says}");
+            }
+        }
+    }
+
+    /// In a list, `key` is the name of a field: `{"key": "status", "value": "open"}`.
+    #[test]
+    fn what_is_only_called_a_key_in_a_body_is_looked_for_nowhere_else() {
+        let request = |more: &str| {
+            format!("schema_version = 1\nmethod = \"POST\"\nurl = \"https://a.test/x\"\n{more}")
+        };
+        let environment = |more: &str| {
+            format!(
+                "schema_version = 1\n[variables]\nfield = \"status\"\nadmin = \"hunter2xyz\"\n{more}"
+            )
+        };
+        let shown = request(
+            "query = [{ name = \"status\", value = \"open\" }, { name = \"by\", value = \"{{field}}\" }]\n\
+             [body]\ntype = \"json\"\ntext = '{\"sort\": \"status\", \"by\": \"{{field}}\"}'\n",
+        );
+        let with = |file: &str, says: &str, more: &str| {
+            let personal = tempfile::tempdir().unwrap();
+            let files = [
+                ("environments/e.toml", &*environment(more)),
+                ("apis/one/m.toml", &shown),
+                (file, says),
+            ];
+            write(personal.path(), &files);
+            let script = script(personal.path(), "one", Some("e"));
+            assert_eq!(script.left_out, [], "{says}");
+            script.text
+        };
+        let sent = |text: &str| {
+            let mut all = text.split("  http.request(");
+            let own = all.find(|one| one.contains("tags: { name: \"m\" }"));
+            own.expect(text).split("});").next().unwrap().to_owned()
+        };
+        let expected = sent(&with("apis/two/z.toml", &request(""), ""));
+        assert!(expected.contains("x?status=open&by=status"), "{expected}");
+        let json = |text: &str| format!("[body]\ntype = \"json\"\ntext = '{text}'\n");
+        let form = |name: &str, value: &str| {
+            format!(
+                "[body]\ntype = \"form\"\nfields = [{{ name = \"{name}\", value = \"{value}\" }}]\n"
+            )
+        };
+        for says in [
+            json("{\"key\": \"status\", \"value\": \"open\"}"),
+            json("[{\"Key\": \"status\"}, {\"key\": \"by\"}]"),
+            json("{\"key\": \"{{field}}\", \"password\": \"{{admin}}\"}"),
+            json("{\"sort_key\": \"status\", \"primaryKey\": \"status\"}"),
+            json("{\"partition-key\": \"{{field}}\", \"cache_key\": \"status\"}"),
+            form("key", "status"),
+            form("key", "{{field}}"),
+            "[body]\ntype = \"multipart\"\nparts = [{ name = \"key\", value = \"status\" }]\n"
+                .to_owned(),
+            "[body]\ntype = \"xml\"\ntext = '<a><key>status</key></a>'\n".to_owned(),
+            "[body]\ntype = \"text\"\ntext = 'key=status&a=1'\n".to_owned(),
+            "query = [{ name = \"sort_key\", value = \"status\" }]\n".to_owned(),
+        ] {
+            // Before it, after it and in another collection.
+            for file in ["apis/one/a.toml", "apis/one/z.toml", "apis/two/z.toml"] {
+                let text = with(file, &request(&says), "");
+                assert_eq!(sent(&text), expected, "{file} {says}");
+            }
+        }
+        let text = with("apis/two/z.toml", &request(""), "sort_key = \"status\"\n");
+        assert_eq!(sent(&text), expected);
+
+        // It is still known when it can be nothing else, and where a key is a key.
+        let query = |name: &str, value: &str| {
+            format!("query = [{{ name = \"{name}\", value = \"{value}\" }}]\n")
+        };
+        for (says, never) in [
+            (json("{\"key\": \"hunter2xyz\"}"), "hunter2xyz"),
+            (json("{\"key\": \"{{admin}}\"}"), "hunter2xyz"),
+            (form("sort_key", "hunter2xyz"), "hunter2xyz"),
+            (query("key", "hunter22"), "hunter22"),
+            (query("key", "{{word}}"), "hunter22"),
+            (
+                query("key", "hunter22").replace("query", "headers"),
+                "hunter22",
+            ),
+            (json("{\"api_key\": \"hunter22\"}"), "hunter22"),
+            (json("{\"private_key\": \"hunter22\"}"), "hunter22"),
+            (
+                "[auth]\ntype = \"api_key\"\nname = \"key\"\nvalue = \"{{word}}\"\nin = \"header\"\n".to_owned(),
+                "hunter22",
+            ),
+        ] {
+            for file in ["apis/one/a.toml", "apis/one/z.toml", "apis/two/z.toml"] {
+                let personal = tempfile::tempdir().unwrap();
+                let shown = query("client", never);
+                let files = [
+                    (
+                        "environments/e.toml",
+                        &*environment("word = \"hunter22\"\n"),
+                    ),
+                    ("apis/one/m.toml", &request(&shown)),
+                    (file, &request(&says)),
+                ];
+                write(personal.path(), &files);
+                let script = script(personal.path(), "one", Some("e"));
+                assert_eq!(script.left_out, [], "{says}");
+                assert!(!script.text.contains(never), "{file} {says}{}", script.text);
             }
         }
     }
