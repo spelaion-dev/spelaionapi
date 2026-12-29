@@ -250,12 +250,15 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   is at the end of the list sees the next ones come; who has gone up stays there. Cancel ends it,
   and one that was cut or stopped keeps what had come and says so: it is never asked for again on
   its own. Nothing moves when it ends.
-- **What a server draws** (`DrawnBody`): a page of HTML and an SVG are text first, and are drawn
-  only when the person chooses it; a PDF is drawn first, a page at a time. They are on paper, white
-  in both themes, because they do not know which one the app has. A page is in a frame with
-  `sandbox` and no permission, never in the app's own page, and its links go nowhere; an SVG is
-  only ever the picture that the core makes of it. No other frame is added to the app, and
-  `frame-src` stays at `'none'`.
+- **What a server draws** (`DrawnBody`): an SVG is text first, and is drawn only when the person
+  chooses it; a PDF is drawn first, a page at a time. They are on paper, white in both themes,
+  because they do not know which one the app has. An SVG is only ever the picture that the core
+  makes of it.
+- **A page of HTML** is its text, and "Open the page" draws it in a window of its own, with the
+  system's title bar: one that takes for ever to be drawn holds that window, and never the app's.
+  After ten seconds it is closed, and the response says why. Another page takes its place. It runs
+  nothing, loads nothing and its links go nowhere. No page of a server is drawn inside the app's,
+  and `frame-src` stays at `'none'`.
 - **A sound and a video** are shown first, with the system's own controls, and never play by
   themselves. One that the system cannot play says so. Only what came with the answer is played:
   `media-src` lets nothing but `data:`, and a list of what to play is text.

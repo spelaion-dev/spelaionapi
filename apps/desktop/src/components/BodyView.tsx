@@ -4,7 +4,7 @@ import { type AnswerItem, type BodyViewItem, commands, type CommandError_Seriali
 import { BodyViewer } from "../bodyViewer";
 import { errorText } from "../errorText";
 import type { RecentPaths } from "../useRecentPaths";
-import { DrawnBody } from "./DrawnBody";
+import { DrawnBody, type DrawnHere, useOpenPage } from "./DrawnBody";
 import { Icon } from "./Icons";
 import { PathField, PathOfPlace, PathProblem, useFilter } from "./PathFilter";
 import { Segmented } from "./Segmented";
@@ -34,12 +34,14 @@ const PLACE_DIGITS = 8;
 /** How long a body of `length` bytes is, seen as them. */
 export const sizeInBytes = (length: number): SizeItem => ({ rows: Math.ceil(length / BYTES_IN_ROW), length });
 
-/** The ways to show an answer's body, the best one first. What can hold a page is text before it
- *  is drawn. */
+/** What of it is drawn in its panel. A page has a window of its own. */
+const drawnHere = ({ drawing }: AnswerItem): DrawnHere | null => (drawing === "page" ? null : (drawing ?? null));
+
+/** The ways to show an answer's body, the best one first. An SVG is text before it is drawn. */
 function viewsOf(answer: AnswerItem): readonly [Shown, ...Shown[]] {
   const [best, ...others] = textViewsOf(answer);
   if (answer.drawing === "pdf" || answer.drawing === "sound" || answer.drawing === "video") return ["drawn", best, ...others, "bytes"];
-  return [best, ...(answer.drawing ? (["drawn"] as const) : []), ...others, "bytes"];
+  return [best, ...(drawnHere(answer) ? (["drawn"] as const) : []), ...others, "bytes"];
 }
 
 function textViewsOf({ look }: AnswerItem): readonly [Shown, ...Shown[]] {
@@ -86,6 +88,9 @@ export function BodyView({
   const { t } = useTranslation("shell");
   const problemId = useId();
   const all = viewsOf(answer);
+  const drawing = drawnHere(answer);
+  const page = useOpenPage(send);
+  const isPage = answer.drawing === "page";
   const [best] = all;
   // Only what can be laid out has paths.
   const hasPaths = best === "formatted";
@@ -121,7 +126,7 @@ export function BodyView({
   const view = useMemo((): BodyViewItem => (found !== null ? { filtered: { filter: found.filter } } : shown === "bytes" ? "bytes" : laidOut ? "formatted" : "raw"), [found, laidOut, shown]);
 
   const nameOf = (view: Shown): string => {
-    if (view === "drawn") return t(`answer.drawnAs.${answer.drawing ?? "page"}`);
+    if (view === "drawn") return t(`answer.drawnAs.${drawing ?? "svg"}`);
     return t(view === "table" ? "answer.tableView" : `answer.${view}`);
   };
   const choice = views.length > 1 && (
@@ -146,7 +151,7 @@ export function BodyView({
       </TableView>
     );
   }
-  if (shown === "drawn" && answer.drawing) return <DrawnBody send={send} drawing={answer.drawing} views={choice} />;
+  if (shown === "drawn" && drawing) return <DrawnBody send={send} drawing={drawing} views={choice} />;
   return (
     <BodyRows
       send={send}
@@ -154,9 +159,15 @@ export function BodyView({
       size={size}
       hasPlaces={hasPaths && found === null && shown !== "bytes"}
       fontSize={fontSize}
-      views={choice}
+      views={
+        <>
+          {choice}
+          {isPage && page.button}
+        </>
+      }
       path={pathField}
     >
+      {isPage && page.said}
       {pathSays}
       {shown === "picture" && <Picture send={send} />}
       {shown === "formatted" && found === null && formatted.kind === "making" && formatted.long && (

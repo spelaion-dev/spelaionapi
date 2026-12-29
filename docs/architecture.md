@@ -51,6 +51,8 @@ A list of an answer is also a table (`table`): the objects of a JSON list, whate
 
 What a server sends and is drawn is hostile.
 A page of HTML is cleaned to what is known to be only how it looks (`body/drawing.rs`): a window that lets nothing run nor load still connects to the server that a `link` or an `iframe` names.
+It is drawn in a window of its own (`page_window.rs`): one can be written to take minutes to be drawn, and a frame may be drawn by the app's own process, which then does not answer (measured on macOS, Linux and Windows).
+That window runs no script and goes nowhere, no command of the app answers it, and it is closed if its page is not drawn in ten seconds.
 An SVG and the pages of a PDF never get to a window: it has a picture of them.
 All of it can be written to take for ever or all the memory, so another process does it (`drawer`): the same program, called with an argument of its own, which has nothing of the person's and is ended after ten seconds.
 A sound or a video is known by how it starts, never by what the server says, and a list of addresses to play is neither.

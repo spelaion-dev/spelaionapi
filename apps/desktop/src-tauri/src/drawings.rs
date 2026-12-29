@@ -10,11 +10,13 @@ use specta_typescript::Number;
 use spelaionapi_core::body::{Drawing, NotShown};
 use spelaionapi_core::drawer::Drawer;
 use spelaionapi_desktop_macros::command;
-use tauri::State;
+use tauri::{AppHandle, State};
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
+use crate::page_window;
 use crate::sends::Sends;
+use crate::window::refused;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -59,13 +61,24 @@ fn address(media_type: &str, bytes: &[u8]) -> String {
     address
 }
 
-/// An answer's page of HTML with nothing that runs, goes out or leaves. It is only for a frame
-/// with every restriction of `sandbox`.
+/// Opens an answer's page of HTML in a window of its own, with this title and with nothing that
+/// runs, goes out or leaves.
 #[command]
-pub async fn read_page(send: u32, sends: State<'_, Sends>) -> CmdResult<String> {
+pub async fn open_page(
+    send: u32,
+    title: String,
+    app: AppHandle,
+    sends: State<'_, Sends>,
+) -> CmdResult<()> {
     let answer = sends.answer(send)?;
     let page = blocking(move || answer.body.page_bytes().map_err(not_shown)).await?;
-    drawer()?.page(page).await.map_err(not_shown)
+    let page = drawer()?.page(page).await.map_err(not_shown)?;
+    let opened = blocking(move || page_window::open(&app, page, &title).map_err(refused));
+    if opened.await? {
+        Ok(())
+    } else {
+        Err(not_shown(NotShown::TooLong))
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]

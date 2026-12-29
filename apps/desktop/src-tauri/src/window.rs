@@ -12,6 +12,10 @@ use tauri::{Manager, WebviewWindow};
 use tauri_specta::Event;
 
 use crate::error::{CmdResult, CommandError};
+use crate::page_window::{self, OpenPage};
+
+/// The label of the app's own window.
+pub(crate) const MAIN: &str = "main";
 
 /// How long the page has to say that it heard the window's close. A page that is alive says so
 /// at once, unless it is busy; one that failed never does, and must not hold its window open.
@@ -114,7 +118,7 @@ pub(crate) fn build(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Er
         .app
         .windows
         .iter()
-        .find(|window| window.label == "main")
+        .find(|window| window.label == MAIN)
         .ok_or("tauri.conf.json has no \"main\" window")?
         .clone();
     let builder = tauri::WebviewWindowBuilder::from_config(app, &config)?;
@@ -130,11 +134,25 @@ pub(crate) fn build(app: &tauri::AppHandle) -> Result<(), Box<dyn std::error::Er
     Ok(())
 }
 
-/// What the app does when the window is asked to close.
+/// What the app does when a window is asked to close, and once it has. The one of a server's page
+/// closes at once, and with the app's own.
 pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent) {
+    if let tauri::WindowEvent::Destroyed = event {
+        window.state::<OpenPage>().closed(window.label());
+        if window.label() == MAIN {
+            for other in window.app_handle().webview_windows().keys() {
+                page_window::close(window.app_handle(), other);
+            }
+        }
+        return;
+    }
     let tauri::WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
+    if window.label() != MAIN {
+        page_window::end(window.app_handle(), window.label());
+        return;
+    }
     if window.state::<WindowClosing>().is_held() {
         api.prevent_close();
         return;
@@ -159,7 +177,7 @@ pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent
     }
 }
 
-fn refused(error: tauri::Error) -> CommandError {
+pub(crate) fn refused(error: tauri::Error) -> CommandError {
     CommandError::Window {
         detail: error.to_string(),
     }

@@ -19,6 +19,7 @@ mod history;
 #[cfg(target_os = "macos")]
 mod menu;
 mod open_tabs;
+mod page_window;
 mod panics;
 mod paths;
 mod postman;
@@ -63,7 +64,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tables::copy_cell,
             tables::save_table,
             answers::read_picture,
-            drawings::read_page,
+            drawings::open_page,
             drawings::read_svg,
             drawings::read_media,
             drawings::read_pdf_page,
@@ -186,7 +187,18 @@ pub fn run() {
     let app = app.menu(menu::build).on_menu_event(menu::on_event);
     let result = app
         // A sync command that panics is answered with an error instead of ending the app.
-        .invoke_handler(move |invoke| panics::catch_sync(invoke, &typed))
+        .invoke_handler(move |invoke| {
+            if !page_window::is_from_the_app(invoke.message.webview_ref()) {
+                invoke
+                    .resolver
+                    .reject("only the app's own page has commands");
+                return true;
+            }
+            panics::catch_sync(invoke, &typed)
+        })
+        .register_uri_scheme_protocol(page_window::SCHEME, |asked, _| {
+            page_window::answer(asked.app_handle(), asked.webview_label())
+        })
         // Only for `save_body`: no capability lets the page call it.
         .plugin(tauri_plugin_dialog::init())
         .manage(sends::Sends::default())
@@ -199,6 +211,7 @@ pub fn run() {
         .manage(open_tabs::Closed::default())
         .manage(window::WindowClosing::default())
         .manage(updates)
+        .manage(page_window::OpenPage::default())
         .on_window_event(window::on_window_event)
         .setup(move |app| {
             builder.mount_events(app);

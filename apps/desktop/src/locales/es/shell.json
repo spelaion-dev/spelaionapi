@@ -387,7 +387,6 @@
     "tableView": "Tabla",
     "bytes": "Bytes",
     "drawnAs": {
-      "page": "Página",
       "svg": "Imagen",
       "pdf": "PDF",
       "sound": "Sonido",
@@ -397,7 +396,10 @@
     "videoAlt": "El vídeo de la respuesta",
     "notPlayed": "Este sistema no puede reproducirlo, o está cortado. Se puede guardar.",
     "drawing": "Dibujando…",
-    "pageAlt": "La página de la respuesta",
+    "page": {
+      "open": "Abrir la página",
+      "title": "La página de la respuesta"
+    },
     "pdf": {
       "label": "PDF de la respuesta",
       "page": "Página {{page}} de {{pages}}",
