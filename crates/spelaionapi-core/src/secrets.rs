@@ -1342,13 +1342,22 @@ impl Hiding {
     }
 
     /// The same, when `worth` gives a text with what its variables are worth: in
-    /// `https://a.test{{path}}ana@b.test`, what is before the `@` can be a server and its path.
+    /// `https://a.test{{path}}ana@b.test`, what is before the `@` can be a server and its path. It
+    /// is one only at the start: an address that is inside another one has its own user.
     pub fn address_worth(&mut self, address: &str, worth: impl Fn(&str) -> String) -> String {
         self.address_with(address, |path| {
-            let is_who_sends = |one: &Found| {
-                one.name != USER || !worth(&path[one.at.clone()]).contains(['/', '\\', '?', '#'])
+            let is_a_server = |one: &Found| {
+                let before = worth(&path[..one.at.start]);
+                let scheme = before.trim_end_matches(['/', '\\']);
+                let is_start = match scheme.strip_suffix(':') {
+                    Some(name) => !name.contains([':', '/', '\\']),
+                    None => scheme.is_empty(),
+                };
+                is_start && worth(&path[one.at.clone()]).contains(['/', '\\', '?', '#'])
             };
-            in_address(path).into_iter().filter(is_who_sends).collect()
+            let all = in_address(path).into_iter();
+            all.filter(|one| one.name != USER || !is_a_server(one))
+                .collect()
         })
     }
 
