@@ -1392,7 +1392,7 @@
       "unusable": "Its file is left as it is: {{detail}}. Put it right, or add this by hand."
     },
     "onlyOurs": "Only this is written in its file. All the rest of it stays.",
-    "noProgram": "The program spelaionapi is not beside this app nor in the PATH, or it goes away when the app closes, as with an AppImage. Install it, or write its whole path in place of its name.",
+    "noProgram": "The program spelaionapi is not beside this app nor in the PATH, or it goes away when the app closes, as with an AppImage or, on macOS, until you move the app to Applications. Install it, or write its whole path in place of its name.",
     "byHand": "What is added",
     "copy": "Copy",
     "copied": "Copied",

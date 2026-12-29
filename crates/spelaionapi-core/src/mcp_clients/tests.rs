@@ -295,6 +295,39 @@ fn the_program_inside_an_app_image_is_never_given() {
     assert!(find(&installed, Path::new(""), &[]).is_found);
 }
 
+/// The new one inherits the `PATH` of the one before, whose folder is there while it is open.
+#[test]
+fn the_app_image_from_before_an_update_is_not_given_either() {
+    let folder = tempfile::tempdir().unwrap();
+    let [new, old, extracted, installed] = [
+        ".mount_SpelaiNEW/usr/bin",
+        ".mount_SpelaiOLD/usr/bin",
+        "appimage_extracted_0123/usr/bin",
+        "bin",
+    ]
+    .map(|one| {
+        let one = folder.path().join(one);
+        fs::create_dir_all(&one).unwrap();
+        fs::write(one.join("spelaionapi"), "").unwrap();
+        one
+    });
+    let find = |mounted: Option<&Path>, folders: &[&PathBuf]| {
+        let path = std::env::join_paths(folders).unwrap();
+        let app = new.join("spelaionapi-desktop");
+        find_program(Some(&app), mounted, Some(&path), System::Linux)
+    };
+    let mounted = folder.path().join(".mount_SpelaiNEW");
+    for mounted in [Some(&*mounted), None] {
+        let found = find(mounted, &[&new, &old, &extracted]);
+        assert!(!found.is_found, "{found:?}");
+        let found = find(mounted, &[&new, &old, &extracted, &installed]);
+        assert!(
+            Path::new(&found.command).starts_with(&installed),
+            "{found:?}"
+        );
+    }
+}
+
 #[test]
 fn what_macos_has_only_while_the_app_is_open_is_known() {
     for (file, is_it) in [
@@ -315,6 +348,14 @@ fn what_macos_has_only_while_the_app_is_open_is_known() {
             false,
         ),
         ("/Volumes/Work/bin/spelaionapi", false),
+        (
+            "/Volumes/SpelaionAPI 1/SpelaionAPI.app/Contents/MacOS/spelaionapi",
+            true,
+        ),
+        (
+            "/Volumes/Work/SpelaionAPI.app/Contents/MacOS/spelaionapi",
+            false,
+        ),
         ("/usr/local/bin/spelaionapi", false),
     ] {
         assert_eq!(program::is_of_a_download(Path::new(file)), is_it, "{file}");

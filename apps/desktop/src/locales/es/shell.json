@@ -1392,7 +1392,7 @@
       "unusable": "Su archivo se deja como está: {{detail}}. Corrígelo, o añade esto a mano."
     },
     "onlyOurs": "En su archivo solo se escribe esto. Todo lo demás se queda como está.",
-    "noProgram": "El programa spelaionapi no está junto a esta aplicación ni en el PATH, o desaparece al cerrarla, como con un AppImage. Instálalo, o escribe su ruta completa en lugar de su nombre.",
+    "noProgram": "El programa spelaionapi no está junto a esta aplicación ni en el PATH, o desaparece al cerrarla, como con un AppImage o, en macOS, hasta que la muevas a Aplicaciones. Instálalo, o escribe su ruta completa en lugar de su nombre.",
     "byHand": "Lo que se añade",
     "copy": "Copiar",
     "copied": "Copiado",
