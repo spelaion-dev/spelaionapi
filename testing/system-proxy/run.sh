@@ -3,12 +3,13 @@
 # what the system's browsers go by: none, one for each kind of server with its exceptions, and an
 # automatic file (PAC).
 #
-# It CHANGES THE SETTINGS OF THE MACHINE, so it only runs on a runner of CI, which is thrown away.
+# It CHANGES THE SETTINGS OF THE MACHINE, so it only runs on a runner of GitHub's own, which is
+# thrown away. One on somebody's machine is a runner of CI too.
 # On Linux it goes inside `dbus-run-session`, with GNOME's settings.
 set -euo pipefail
 
-if [ "${GITHUB_ACTIONS:-}" != true ]; then
-  echo "This changes the proxy of the whole machine: it only runs in CI." >&2
+if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
+  echo "This changes the proxy of the whole machine: it only runs on GitHub's runners." >&2
   exit 1
 fi
 
