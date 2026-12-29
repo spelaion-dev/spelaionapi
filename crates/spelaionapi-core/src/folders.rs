@@ -389,9 +389,26 @@ impl Brought<'_> {
         Some(parts.collect::<Vec<_>>().join("/"))
     }
 
+    /// Whether the whole path `file` goes through the team's folder: when it is not of it, a link
+    /// that is there leads out.
+    fn goes_through_theirs(&self, file: &str) -> bool {
+        let is_in_it = |path: &Path| {
+            let real = real_path(path, &self.team.root);
+            matches!(real, Ok(Some(real)) if real.starts_with(&self.team.root))
+        };
+        !file.contains("{{") && Path::new(file).ancestors().any(is_in_it)
+    }
+
     /// Copies `file` beside the new request, as it is trusted, and gives its name there.
     fn bring(&mut self, file: &str) -> Result<String, SaveError> {
         if !self.is_theirs(file) {
+            // Kept as it is, the person's own request would go where the link does.
+            if self.goes_through_theirs(file) {
+                return Err(SaveError::BodyFile {
+                    file: file.to_owned(),
+                    problem: BodyFileProblem::Outside,
+                });
+            }
             return Ok(file.to_owned());
         }
         if let Some(name) = self.names.get(file) {

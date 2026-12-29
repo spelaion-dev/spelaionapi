@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::collections::{Body, Request, SaveError, TreeItem};
+use spelaionapi_core::collections::{Body, BodyFileProblem, Request, SaveError, TreeItem};
 use spelaionapi_core::environments::OpenError;
 use spelaionapi_core::folders::{Folders, FoldersError, Placed, TeamFolder};
 use spelaionapi_core::trust::TrustedFolders;
@@ -335,6 +335,48 @@ fn a_teams_body_file_that_is_not_as_trusted_is_not_copied() {
     assert!(matches!(error, Err(SaveError::BodyFileNotTrusted { .. })));
     // Nothing is left of any of them.
     assert_eq!(person.own(), there);
+}
+
+/// By its whole path it would stay as the file of the person's own request, which is sent wherever
+/// it goes.
+#[test]
+fn a_whole_path_that_leaves_a_teams_folder_by_a_link_is_not_copied() {
+    let person = Person::new();
+    let one = person.trusted_with_a_file();
+    let folders = person.folders();
+    let from = one.id_of("c/r");
+    let own = person.at("personal/own.bin");
+    std::fs::write(&own, "a").unwrap();
+    let apis = person.at("one/.spelaion/apis/c");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&own, apis.join("near.bin")).unwrap();
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::{symlink_dir, symlink_file};
+        // Only who may make links can try this: GitHub's runners can.
+        if let Err(error) = symlink_file(&own, apis.join("near.bin")) {
+            assert!(std::env::var_os("CI").is_none(), "{error}");
+            return;
+        }
+        symlink_file(r"\\nothing.invalid\s\x", apis.join("far.bin")).unwrap();
+        symlink_dir(r"\\nothing.invalid\s", apis.join("far")).unwrap();
+    }
+    let files: &[&str] = match cfg!(windows) {
+        true => &["near.bin", "far.bin", "far/x.bin"],
+        // No path names another machine there.
+        false => &["near.bin"],
+    };
+    for file in files {
+        let whole = apis.join(file);
+        let request = put(whole.to_str().unwrap());
+        let told = folders
+            .create_request("c", "New", &request, Some(&from), &mut [])
+            .unwrap_err();
+        let SaveError::BodyFile { problem, .. } = told else {
+            panic!("{file}: {told:?}");
+        };
+        assert_eq!(problem, BodyFileProblem::Outside, "{file}");
+    }
 }
 
 /// It would be a request, or what the folder gives to all of them.
