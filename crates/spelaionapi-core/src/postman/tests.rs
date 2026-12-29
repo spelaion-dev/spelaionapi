@@ -5,12 +5,15 @@ use std::sync::Mutex;
 use serde_json::{Value as Json, json};
 use spelaion_files::FileOf;
 use spelaion_files::keychain::{Keychain, KeychainError};
+use spelaion_files::secret_reading::SecretSources;
 
 use super::secret_places::description;
 use super::*;
 use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Request};
-use crate::environments::{Environment, EnvironmentsFolder, Value};
+use crate::environments::{Environment, EnvironmentsFolder, Ready, RequestOf, Step, Unsent, Value};
+use crate::proxy::PersonsProxy;
 use crate::random_texts::random_texts;
+use crate::send::{Client, Draft, SendState};
 
 const SECRET: &str = "hunter2-the-secret";
 
@@ -297,6 +300,15 @@ fn a_secret_goes_to_the_keychain_and_to_no_file() {
             [{ "key": "Authorization", "value": format!("Bearer {SECRET}") }] }),
         json!({ "url": "http://a", "header": [{ "key": "Cookie", "value": format!("a=1; s={SECRET}") }] }),
         json!({ "url": "http://a", "header": format!("X-Api-Key: {SECRET}") }),
+        // Inside a value that has a plain name.
+        json!({ "url": "http://a", "header":
+            [{ "key": "X-From", "value": format!("https://a/?token={SECRET}&b=1") }] }),
+        json!({ "url": "http://a", "header":
+            [{ "key": "X-From", "value": format!("https://ana maria: {SECRET}@a.test") }] }),
+        json!({ "url": { "raw": "http://a", "query":
+            [{ "key": "db", "value": format!("Server=x;Password={SECRET};b=1") }] } }),
+        json!({ "url": "http://a", "method": "POST", "body": { "mode": "urlencoded",
+            "urlencoded": [{ "key": "db", "value": format!("Server=x;Password={SECRET}") }] } }),
         json!({ "url": "http://a", "method": "POST", "body": { "mode": "raw",
             "raw": format!("{{\"user\": \"ana\", \"password\": \"{SECRET}\"}}") } }),
         json!({ "url": "http://a", "method": "POST", "body": { "mode": "raw",
@@ -328,7 +340,9 @@ fn a_secret_goes_to_the_keychain_and_to_no_file() {
             .values()
             .cloned()
             .collect();
-        assert!(kept.iter().any(|one| one == SECRET), "{request}: {kept:?}");
+        // Of an address in a value, with its user.
+        let is_it = |one: &String| one == SECRET || *one == format!("ana maria: {SECRET}");
+        assert!(kept.iter().any(is_it), "{request}: {kept:?}");
         // Each request loads, and has the variable.
         let all = person.all();
         let loaded = &all.collections[0].requests[0];
@@ -903,6 +917,113 @@ fn the_address_of_a_server_is_no_secret_whatever_it_is_called() {
     person.write(&import, SecretsGo::Nowhere);
     let says = Value::Text("https://login.example/x".into());
     assert_eq!(person.environment("shop").variables["auth_url"], says);
+}
+
+/// A collection with the request `POST <url>`, and `more`, that uses `variables`.
+fn hook(url: &str, variables: &[(&str, &str)], more: Option<Json>, kind: &str) -> Import {
+    let mut items = vec![json!({ "name": "a", "request": { "method": "POST", "url": url } })];
+    items.extend(more);
+    let variables = variables.iter();
+    let variables: Vec<_> = variables
+        .map(|(key, value)| json!({ "key": key, "value": value, "type": kind }))
+        .collect();
+    read(&[collection(json!({ "variable": variables, "item": items }))])
+}
+
+/// The request of `import`, written in a person's folder and read from it.
+fn prepared(import: &Import) -> Ready {
+    let person = Person::new();
+    person.write(import, SecretsGo::ToTheKeychain);
+    let request = person.all().request("shop/a").unwrap().content.clone();
+    let request = request.unwrap();
+    let unsent = Unsent {
+        draft: Draft {
+            method: request.method,
+            address: request.url,
+            ..Draft::default()
+        },
+        given: Some(person.requests().given_in("shop").unwrap()),
+        environment: Some(person.environments().open("shop").unwrap()),
+        request: RequestOf::New,
+        trusted: None,
+        proxy: PersonsProxy::directly(),
+    };
+    match unsent.prepare(&SecretSources::system()) {
+        Ok(Step::Ready(ready)) => *ready,
+        other => panic!("{:?}", other.map(|_| ())),
+    }
+}
+
+/// The path of a link of Power Automate: its id is as long as a key.
+const FLOW: &str = "/workflows/0123456789abcdef0123456789abcdef/triggers/manual/paths/invoke";
+
+/// The link of a chat or of a service, which is often a variable whole. As a secret it could not
+/// say which server is asked, and nothing would be sent.
+#[test]
+fn a_server_with_a_secret_in_its_query_is_still_sent_to_and_told() {
+    let simple = format!("https://a.example/hook?token={SECRET}");
+    let flow = format!("https://prod-12.westeurope.logic.azure.com{FLOW}?sig={SECRET}");
+    let no_scheme = format!("a.example/hook?token={SECRET}");
+    let path = format!("/hook?token={SECRET}");
+    let base = ("base", "https://a.example");
+    for (url, variables) in [
+        ("{{it}}", vec![("it", &*simple)]),
+        ("{{it}}", vec![("it", &*flow)]),
+        ("{{it}}", vec![("it", &*no_scheme)]),
+        ("{{base}}{{it}}", vec![base, ("it", &*path)]),
+    ] {
+        let import = hook(url, &variables, None, "default");
+        assert!(secrets(&import).is_empty(), "{variables:?}");
+        let told = What::SecretOfServer("it".into());
+        assert!(whats(&import).contains(&&told), "{variables:?}");
+        assert!(!format!("{:?}", import.left_out).contains(SECRET));
+        prepared(&import);
+    }
+
+    // One that Postman says is a secret, that is sent as one too, or that is called as one.
+    let as_token = json!({ "name": "b", "request": { "url": "https://b.example",
+        "header": [{ "key": "X-Token", "value": "{{it}}" }] } });
+    for (name, more, kind) in [
+        ("it", None, "secret"),
+        ("it", Some(as_token), "default"),
+        ("webhook_secret", None, "default"),
+    ] {
+        let import = hook(&format!("{{{{{name}}}}}"), &[(name, &flow)], more, kind);
+        assert_eq!(secrets(&import), [name]);
+        assert!(
+            !whats(&import)
+                .iter()
+                .any(|what| matches!(what, What::SecretOfServer(_)))
+        );
+    }
+}
+
+/// To the end: the server gets it whole.
+#[tokio::test]
+async fn an_imported_link_with_a_long_id_and_a_secret_arrives() {
+    use tokio::io::{AsyncBufReadExt as _, AsyncWriteExt as _, BufReader};
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let server = tokio::spawn(async move {
+        let mut stream = BufReader::new(listener.accept().await.unwrap().0);
+        let mut first = String::new();
+        stream.read_line(&mut first).await.unwrap();
+        let mut line = String::new();
+        while stream.read_line(&mut line).await.unwrap() > 2 {
+            line.clear();
+        }
+        let answer = b"HTTP/1.1 200 OK\r\nContent-Length: 0\r\n\r\n";
+        stream.write_all(answer).await.unwrap();
+        first
+    });
+    let link = format!("http://127.0.0.1:{port}{FLOW}?sig={SECRET}");
+    let ready = prepared(&hook("{{it}}", &[("it", &link)], None, "default"));
+    let (mut sending, _) = ready.send(&Client::new());
+    let ended = sending.ended().await;
+    assert!(matches!(ended, SendState::Done(_)), "{ended:?}");
+    let asked = server.await.unwrap();
+    assert_eq!(asked.trim(), format!("POST {FLOW}?sig={SECRET} HTTP/1.1"));
 }
 
 #[test]

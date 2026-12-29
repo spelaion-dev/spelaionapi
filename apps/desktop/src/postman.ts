@@ -37,6 +37,7 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "pathVariable":
     case "nested":
     case "userOfServer":
+    case "secretOfServer":
     case "tooLong":
     case "setting":
     case "requestKind":

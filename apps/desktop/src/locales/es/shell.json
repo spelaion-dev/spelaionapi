@@ -1308,6 +1308,7 @@
       "pathVariable": "Variables en mitad de una dirección con una «/» en su valor: aquí se envía codificada",
       "nested": "Variables hechas con otras que no tienen valor",
       "userOfServer": "Direcciones en una variable que tenían usuario y contraseña, que se han quitado: ponlos en la pestaña de autorización",
+      "secretOfServer": "Direcciones en una variable con un secreto detrás del `?`, que se queda escrito en el archivo del entorno",
       "tooLong": "Secretos demasiado largos para el llavero del sistema: se piden",
       "braces": "Textos con dos llaves que no empiezan ninguna variable: hay que cambiarlos antes de enviarlos",
       "fragment": "Lo que iba tras el # de una dirección, que nunca se envía",

@@ -8,6 +8,7 @@ use spelaion_files::Secret;
 use super::secret_places::{TakenOut, for_people, is_secret, left_to_variables};
 use super::{LeftOut, What, Worth};
 use crate::collections::{is_variable_name, variable_names};
+use crate::secrets::is_secret_name;
 
 /// The name of each variable here. Two of them never differ only in their case: a keychain may
 /// ignore it.
@@ -237,6 +238,10 @@ impl Uses {
         if !by_name && !is_credential && !self.named.contains(&one.name) {
             return false;
         }
+        let is_a_place = is_credential || self.named.contains(&one.name);
+        if !is_a_place && self.servers.contains(&one.name) && is_secret_in_query(&one.name, value) {
+            return false;
+        }
         // The server is no secret, whatever it is called: with one, nothing would be sent. What
         // it is worth has to look like one.
         let is_server = self.servers.contains(&one.name)
@@ -311,6 +316,17 @@ pub(super) fn server_of(address: &str) -> &str {
     };
     let len = address[start..].find(ends);
     &address[..len.map_or(address.len(), |len| start + len)]
+}
+
+/// Whether `value`, of the variable `name`, is an address, or a part of one, whose only secret is
+/// in its query: `https://a.test/hook?token=x`. As a secret nothing would be sent to it, so it
+/// stays as it is, and the person is told. What is long and mixed in its path does not count, as
+/// it does for `is_server`: many services have the id of something there.
+pub(super) fn is_secret_in_query(name: &str, value: &str) -> bool {
+    let Some((server, _)) = value.split_once('?') else {
+        return false;
+    };
+    !is_secret_name(name) && !is_secret("", server) && is_secret("", value)
 }
 
 /// Whether `value` can be a server, with its path: no query, nobody who sends it, and nothing as

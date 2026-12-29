@@ -143,7 +143,15 @@ mod tests {
     #[test]
     fn what_may_be_secret_waits_for_the_person() {
         let person = Person::new();
-        let tries: [(&str, Change); 5] = [
+        let tries: [(&str, Change); 7] = [
+            ("token", |edited| {
+                edited
+                    .headers
+                    .push(Row::new("X-From", "https://a/?token=hunter2"));
+            }),
+            ("Password", |edited| {
+                edited.query = vec![Row::new("db", "Server=x;Password=hunter2")];
+            }),
             ("Authorization", |edited| {
                 edited.headers[0] = Row::new("Authorization", "Bearer hunter2");
             }),

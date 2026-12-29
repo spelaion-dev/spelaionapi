@@ -54,6 +54,11 @@ static NAMES: LazyLock<Regex> = LazyLock::new(|| {
 static NEXT_NAME: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"&[\w.\[\]%-]+=").expect("a regular expression"));
 
+/// The same in a list of them, as in `Server=a;User Id=b`, or the end of the list.
+static NEXT_IN_LIST: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"&[\w.\[\]%-]+=|;\s*(?:[\w.-]+(?: +[\w.-]+)*\s*=|$)").expect("a regular expression")
+});
+
 /// How a GraphQL document starts, after its comments.
 static GRAPHQL: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(concat!(
@@ -227,7 +232,8 @@ fn who_sends(text: &str, kind: Kind) -> Option<Found> {
     let at = user_read_in(text, kind)?;
     let user = &text[at.clone()];
     let is_left = is_left_to_variables(&user.replace(':', ""));
-    let is_none = is_left || (kind == Kind::Any && is_for_people(user));
+    let after = text.get(at.end + 1..).unwrap_or_default();
+    let is_none = is_left || (kind == Kind::Any && is_for_people(user, after));
     (!is_none).then(|| Found {
         name: USER.to_owned(),
         at,
@@ -236,21 +242,28 @@ fn who_sends(text: &str, kind: Kind) -> Option<Found> {
 }
 
 /// Whether `user`, which is what is before an `@` in a text that starts with an address, are
-/// words and not who sends: `https://a.test:80 is down, tell ana@b.test`.
-fn is_for_people(user: &str) -> bool {
-    let (name, password) = user.split_once(':').unwrap_or((user, ""));
-    let words = name
-        .split(' ')
-        .filter(|word| !word.trim().is_empty())
-        .count();
-    let is_port = password.split_once(' ').is_some_and(|(port, words)| {
-        port.chars().all(|c| c.is_ascii_digit()) && !words.trim().is_empty()
-    });
-    match (password.is_empty(), password.starts_with(' ')) {
-        (true, _) => words > 2,
-        (false, true) if words > 1 => true,
-        (false, _) => is_port && (name.contains('.') || name == "localhost"),
-    }
+/// words and not who sends: `https://a.test:80 is down, tell ana@b.test`. `after` is what follows
+/// that `@`. A password can have spaces, and a user a dot: only a sentence that starts with a
+/// server and ends with an email is taken for words.
+fn is_for_people(user: &str, after: &str) -> bool {
+    /// With whom the email is of. With fewer, `john.doe:1234 my pass` would be a sentence.
+    const FEWEST: usize = 3;
+    let mut words = user.split(' ').filter(|word| !word.trim().is_empty());
+    let (server, port) = words
+        .next()
+        .map(|first| first.split_once(':').unwrap_or((first, "")))
+        .unwrap_or_default();
+    let is_server =
+        (server.contains('.') || server == "localhost") && port.chars().all(|c| c.is_ascii_digit());
+    // `is down: tell` has its `:` at the end of a word, and `ana:pass` does not.
+    let is_word = |word: &&str| !word.strip_suffix(':').unwrap_or(word).contains(':');
+    let rest: Vec<&str> = words.collect();
+    let is_sentence = rest.len() >= FEWEST && rest.iter().all(is_word);
+    // An email has no path and no port.
+    let ends_as_email = after
+        .find(['/', '\\', '?', '#', ':'])
+        .is_none_or(|at| after[at..].trim() == ":");
+    is_server && is_sentence && ends_as_email
 }
 
 /// Past the `{{name}}` that starts at `at`.
@@ -717,6 +730,22 @@ fn said_in(text: &str, at: Range<usize>, secret: Option<&str>, depth: usize) -> 
 /// a secret. After `name:` it is the rest of the line, and after `name=` all until the next one:
 /// a password can have spaces, commas and quotes.
 fn in_text(text: &str) -> Vec<Found> {
+    after_names(text, Reading::Text)
+}
+
+/// How what is after a name is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+enum Reading {
+    /// Of a body, or of anything else that can be long.
+    Text,
+    /// Of the value of a variable, a header or a field that has a plain name: an address with its
+    /// query, or how to connect to a database. `name:` says nothing there, as in
+    /// `urn:ietf:params:oauth:token-type:jwt`.
+    Value,
+}
+
+fn after_names(text: &str, reading: Reading) -> Vec<Found> {
+    let is_address = reading == Reading::Value && text.contains("://");
     let mut found = Vec::new();
     let mut at = 0;
     let mut line_end = 0;
@@ -724,7 +753,12 @@ fn in_text(text: &str) -> Vec<Found> {
         let (Some(whole), Some(name), Some(sign)) = (pair.get(0), pair.get(1), pair.get(2)) else {
             break;
         };
+        let before = &text[at..name.start()];
+        let is_first = at == 0;
         at = whole.end();
+        if reading == Reading::Value && sign.as_str() == ":" {
+            continue;
+        }
         let name = form_urlencoded::parse(name.as_str().as_bytes()).next();
         let name = name.map(|(name, _)| name).unwrap_or_default();
         if !is_secret_name(&name) {
@@ -735,15 +769,13 @@ fn in_text(text: &str) -> Vec<Found> {
             line_end = end_of_line(text, at);
         }
         let line = &text[at..line_end];
-        let value = match sign.as_str() {
-            "=" => {
-                let quoted = match line.starts_with(['"', '\'']) {
-                    true => end_of_string(line.as_bytes(), 0).unwrap_or_default(),
-                    false => 0,
-                };
-                let next = NEXT_NAME.find_at(line, quoted);
-                &line[..next.map_or(line.len(), |next| next.start())]
-            }
+        let value = match (sign.as_str(), reading) {
+            ("=", Reading::Text) => &line[..end_of_pair(line, &NEXT_NAME)],
+            ("=", Reading::Value) => match before.ends_with(['?', '&', '#']) {
+                true if is_address => &line[..line.find(['&', '#']).unwrap_or(line.len())],
+                true => &line[..end_of_pair(line, &NEXT_NAME)],
+                false => &line[..end_in_value(line, before, is_first)],
+            },
             _ => line,
         };
         let value = value.trim_end();
@@ -762,6 +794,63 @@ fn in_text(text: &str) -> Vec<Found> {
         }
     }
     found.extend(by_shape(text));
+    in_order(found)
+}
+
+/// Where the value that starts `line` ends: at what `next` finds after its quotes.
+fn end_of_pair(line: &str, next: &Regex) -> usize {
+    let mut quoted = 0;
+    // `"a"";b"` is one: a quote is written twice inside its own.
+    while line[quoted..].starts_with(['"', '\'']) {
+        match end_of_string(&line.as_bytes()[quoted..], 0) {
+            Some(len) => quoted += len,
+            None => break,
+        }
+    }
+    let next = next.find_at(line, quoted);
+    next.map_or(line.len(), |next| next.start())
+}
+
+/// The same in a value, by what is `before` the name since the last one, or since the start when
+/// it `is_first`. A `;` ends it only in a list of them: in a query, it is of the password.
+fn end_in_value(line: &str, before: &str, is_first: bool) -> usize {
+    let since = before.rsplit_once(';').map(|(_, since)| since);
+    // `Access Key=` has two words.
+    let is_name = |text: &str| text.chars().all(|c| c.is_alphanumeric() || c == ' ');
+    if !since.or(is_first.then_some(before)).is_some_and(is_name) {
+        return end_of_pair(line, &NEXT_NAME);
+    }
+    // ODBC has its own quotes: `Pwd={a;b=c}`. Without the last one, all is of it.
+    let has_braces = line.starts_with('{') && variable_at(line, 0).is_none();
+    let braces = if has_braces {
+        line.find('}').map_or(line.len(), |at| at + 1)
+    } else {
+        0
+    };
+    braces + end_of_pair(&line[braces..], &NEXT_IN_LIST)
+}
+
+/// In `value`, which has a plain name: a secret with its own name, and one in a JSON that is a
+/// parameter of an address.
+fn in_plain_value(value: &str) -> Vec<Found> {
+    let mut found = after_names(value, Reading::Value);
+    let query = value.find('?').map_or(value.len(), |at| at + 1);
+    let mut from = query;
+    for piece in value[query..].split_inclusive(['&', '#']) {
+        let part = piece.trim_end_matches(['&', '#']);
+        if let Some(equals) = part.find('=')
+            && let Some((name, says)) = form_urlencoded::parse(part.as_bytes()).next()
+            && is_document(&says)
+            && !places_in_text(&says).is_empty()
+        {
+            found.push(Found {
+                name: name.into_owned(),
+                at: from + equals + 1..from + part.len(),
+                is_around: false,
+            });
+        }
+        from += piece.len();
+    }
     in_order(found)
 }
 
@@ -814,7 +903,7 @@ pub(crate) fn places_in_value(name: &str, value: &str) -> Vec<Found> {
         }
         // With no password, a text with an address and an email in it reads the same.
         let user = who_sends(value, Kind::Any).filter(|user| value[user.at.clone()].contains(':'));
-        return in_order(by_shape(value).chain(user).collect());
+        return in_order(in_plain_value(value).into_iter().chain(user).collect());
     }
     if name.eq_ignore_ascii_case("cookie") {
         let mut found = Vec::new();
@@ -843,13 +932,19 @@ pub(crate) fn places_in_value(name: &str, value: &str) -> Vec<Found> {
     }]
 }
 
+/// Whether `value`, called `name`, is a secret or has one inside: `https://a/?token=x` has it
+/// under any name.
+pub(crate) fn may_have_secret(name: &str, value: &str) -> bool {
+    !places_in_value(name, value).is_empty()
+}
+
 /// The names of the headers and parameters of `rows` that have a credential written in them, and
 /// not left to a variable. In a file, whoever reads the file has it (ADR-002).
 pub fn literal_credentials<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for Row { name, value, .. } in rows {
         let value = value.as_deref().unwrap_or_default();
-        if may_be_secret(name, value) && !names.contains(name) {
+        if may_have_secret(name, value) && !names.contains(name) {
             names.push(name.clone());
         }
     }
@@ -914,18 +1009,20 @@ impl Hiding {
     pub fn value(&mut self, name: &str, value: &str) -> String {
         if !may_be_secret(name, value) {
             // A field can be a whole JSON.
-            let now = if is_document(value) {
+            let is_document = is_document(value);
+            let now = if is_document {
                 self.text(value)
             } else {
                 value.to_owned()
             };
             // Where somebody comes from: `Referer: https://a/?token=…`.
             let is_address = value.contains("://") && !start_of(value).starts_with(['{', '[']);
-            return if now == value && (is_address || user_read_in(value, Kind::Any).is_some()) {
+            let now = if now == value && (is_address || user_read_in(value, Kind::Any).is_some()) {
                 self.address_in(value, Kind::Any)
             } else {
                 now
             };
+            return if is_document { now } else { self.plain(now) };
         }
         self.told(name);
         self.taken.push(value.to_owned());
@@ -945,6 +1042,14 @@ impl Hiding {
             Some(scheme) => format!("{scheme} {}", self.instead),
             None => self.instead.to_owned(),
         }
+    }
+
+    /// `value`, which has a plain name, without the secrets that it still has inside.
+    fn plain(&mut self, value: String) -> String {
+        let mut found = in_plain_value(&value);
+        found.retain(|one| value[one.at.clone()] != *self.instead);
+        self.told_all(&value, &found);
+        replaced(&value, &found, self.instead)
     }
 
     /// The value of an API key called `name`: a secret, whatever its name says.
@@ -1614,15 +1719,187 @@ pub(crate) mod tests {
         assert!(places_in_value("note", "https://a.test, ana@b.test").is_empty());
     }
 
-    /// Whether who sends, as `url` reads it, are words: `https://a.test: see ana@b.test`.
+    /// `value` without its secrets, as an importer and as a tab leave it. They have to agree.
+    fn without_secrets(value: &str) -> String {
+        let places = in_order(places_in_value("note", value));
+        let left = replaced(value, &places, "~");
+        assert_eq!(Hiding::new("~").value("note", value), left, "{value}");
+        assert_eq!(may_have_secret("note", value), left != value, "{value}");
+        left
+    }
+
+    /// `john.doe` can be a server, and `1234` its port.
+    #[test]
+    fn a_password_with_spaces_is_no_sentence() {
+        for (value, expected) in [
+            ("https://john.doe:1234 pass@a.test/x", "https://~@a.test/x"),
+            ("https://john.doe:1234 pass@a.test", "https://~@a.test"),
+            ("https://john.doe:1234 my pass@a.test", "https://~@a.test"),
+            ("https://john.doe: my pass@a.test", "https://~@a.test"),
+            ("https://ana maria: pin@a.test", "https://~@a.test"),
+            (
+                "https://ana maria lopez: the pin@a.test",
+                "https://~@a.test",
+            ),
+            ("https://localhost:1 pin@a.test", "https://~@a.test"),
+            (
+                "https://john.doe one two:hunter2 x@a.test",
+                "https://~@a.test",
+            ),
+            // As long as a sentence, and what follows is no email.
+            (
+                "https://john.doe:12 a long pass@a.test/x",
+                "https://~@a.test/x",
+            ),
+            (
+                "https://john.doe:12 a long pass@a.test:80",
+                "https://~@a.test:80",
+            ),
+            (
+                "https://john.doe:12 a long pass@a.test?a=1",
+                "https://~@a.test?a=1",
+            ),
+        ] {
+            assert_eq!(without_secrets(value), expected);
+        }
+        for value in [
+            "https://a.test is down, tell ana@b.test",
+            "https://a.test: is down, tell ana@b.test",
+            "https://a.test is down: tell ana@b.test",
+            "https://a.test:80 is down, tell ana@b.test",
+            "http://localhost:80 is down, tell ana@b.test",
+        ] {
+            assert_eq!(without_secrets(value), value);
+        }
+    }
+
+    #[test]
+    fn a_secret_inside_a_value_with_a_plain_name_is_found_alone() {
+        for (value, expected) in [
+            ("https://a/?token=hunter2", "https://a/?token=~"),
+            (
+                "https://a/?a=1&api%5Fkey=x;y=1&b=2",
+                "https://a/?a=1&api%5Fkey=~&b=2",
+            ),
+            (
+                "https://a/#access_token=x&b=1",
+                "https://a/#access_token=~&b=1",
+            ),
+            ("https://a/?token=x#top", "https://a/?token=~#top"),
+            ("{{base}}/?a=1&token=x&b=1", "{{base}}/?a=1&token=~&b=1"),
+            (
+                "https://a/?q=%7B%22token%22%3A%22x%22%7D&b=1",
+                "https://a/?q=~&b=1",
+            ),
+            ("Server=x;Password=hunter2", "Server=x;Password=~"),
+            (
+                "Server=x; User Id=sa; Password=a b,c; Timeout=3;",
+                "Server=x; User Id=sa; Password=~; Timeout=3;",
+            ),
+            ("Pwd=x;Server=y", "Pwd=~;Server=y"),
+            ("Server=x;Pwd=a;b;Timeout=3", "Server=x;Pwd=~;Timeout=3"),
+            // What has its own quotes ends where they do.
+            (r#"Pwd="a;b=c";Server=y"#, r#"Pwd="~";Server=y"#),
+            (r#"Pwd="a"";b=c";Server=y"#, r#"Pwd="~";Server=y"#),
+            ("Pwd={a;b=c};Server=y", "Pwd=~;Server=y"),
+            (
+                "DefaultEndpointsProtocol=https;AccountKey=YWJj==;EndpointSuffix=a.test",
+                "DefaultEndpointsProtocol=https;AccountKey=~;EndpointSuffix=a.test",
+            ),
+            (
+                "Endpoint=sb://a.test/;SharedAccessKeyName=;SharedAccessKey=YWJj=",
+                "Endpoint=sb://a.test/;SharedAccessKeyName=;SharedAccessKey=~",
+            ),
+            (
+                "jdbc:sqlserver://a.test:1433;user=sa;password=x;encrypt=true",
+                "jdbc:sqlserver://a.test:1433;user=sa;password=~;encrypt=true",
+            ),
+            (
+                "jdbc:postgresql://a.test/db?user=ana&password=x&ssl=true",
+                "jdbc:postgresql://a.test/db?user=ana&password=~&ssl=true",
+            ),
+            // Nothing says where it ends.
+            ("host=a password=x user=ana", "host=a password=~"),
+            // With what a variable is not.
+            ("Server=x;Password={{a}}b;c=1", "Server=x;Password=~;c=1"),
+        ] {
+            assert_eq!(without_secrets(value), expected);
+        }
+        for value in [
+            "https://a/?q=tokens&page=2",
+            "https://a/?token={{token}}&b=1",
+            "https://a/?token=",
+            "Server=x;Password={{password}};Timeout=3",
+            "Server=x;Password=",
+            "Server=x;Integrated Security=true",
+            // The name of a type, and no secret.
+            "urn:ietf:params:oauth:token-type:access_token",
+            "urn:ietf:params:oauth:grant-type:token-exchange",
+            "multipart/form-data; boundary=x",
+            "text/html;q=0.8, */*",
+            "max-age=0",
+            "at 10:30, ana@b.test",
+        ] {
+            assert_eq!(without_secrets(value), value);
+        }
+        let row = Row::new("X-From", "https://a/?token=hunter2");
+        assert_eq!(literal_credentials([&row]), ["X-From"]);
+    }
+
+    /// Whoever writes a value decides how long it is and what it has.
+    #[test]
+    fn a_long_value_is_read_in_the_time_of_reading_it() {
+        let start = std::time::Instant::now();
+        for piece in [
+            ";token={",
+            ";token=\"",
+            "&token='",
+            "?token=x",
+            "token=",
+            "a=",
+            "a b ",
+            ";",
+            "&",
+            "?a={",
+            "https://a.test ",
+            "a:b ",
+            "{{a}};pwd=",
+        ] {
+            for before in ["", "https://a.test/?"] {
+                let value = format!("{before}{}", piece.repeat(50_000 / piece.len()));
+                places_in_value("note", &value);
+                Hiding::new("~").value("note", &value);
+            }
+        }
+        // It takes about two seconds in a debug build; each one again from its start, minutes.
+        assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    }
+
+    /// What is taken out is what is looked for in the answers, and never a mark of its own.
+    #[test]
+    fn a_secret_inside_a_value_is_taken_once_and_alone() {
+        for (value, secret) in [
+            ("https://a.test/?token=hunter2&b=1", "hunter2"),
+            ("Server=a.test;Password=hunter2;b=1", "hunter2"),
+        ] {
+            let mut hiding = Hiding::new("•••");
+            hiding.value("note", value);
+            assert_eq!(hiding.taken(), [secret]);
+            assert_eq!(hiding.hidden.len(), 1);
+        }
+    }
+
+    /// Whether who sends, as `url` reads it, are words: `https://a.test: ask for ana@b.test`.
     pub(crate) fn is_for_people(read: &url::Url) -> bool {
-        let (name, password) = (read.username(), read.password().unwrap_or_default());
-        let (port, words) = password.split_once("%20").unwrap_or((password, ""));
-        let is_port = port.chars().all(|c| c.is_ascii_digit()) && !words.is_empty();
-        let words = name.split("%20").filter(|word| !word.is_empty()).count();
-        (words > 2 && password.is_empty())
-            || (words > 1 && password.starts_with("%20"))
-            || (is_port && name.contains('.'))
+        let user = format!(
+            "{} {}",
+            read.username(),
+            read.password().unwrap_or_default()
+        );
+        let user = user.replace("%20", " ");
+        let words: Vec<&str> = user.split_whitespace().collect();
+        let is_address = read.port().is_some() || read.path().len() > 1 || read.query().is_some();
+        words.first().is_some_and(|first| first.contains('.')) && words.len() > 3 && !is_address
     }
 
     /// In a tab, in the history and in a copied command, and in what is imported.

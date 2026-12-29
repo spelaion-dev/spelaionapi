@@ -571,6 +571,34 @@ fn an_inherited_secret_stays_with_its_folder_through_variables() {
     }
 }
 
+/// By the value alone: neither the header nor the variable say it, and there is no variable.
+#[test]
+fn an_inherited_secret_inside_a_plain_value_stays_with_its_folder() {
+    let person = Person::with("");
+    for (value, is_secret) in [
+        ("https://hooks.test/?token=hunter2", true),
+        ("https://ana:hunter2@hooks.test/", true),
+        ("https://hooks.test/?page=2", false),
+    ] {
+        let row = format!("{{ name = \"X-Plain\", value = \"{value}\" }}");
+        let text = format!("base_url = \"https://api.test\"\nheaders = [{row}]");
+        person.write("personal/apis/c/_folder.toml", &text);
+        let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+        let try_to = |address: &str| {
+            let mut unsent = person.unsent(get(address));
+            unsent.given = Some(files.given_in("c").unwrap());
+            unsent.prepare(&person.sources()).map(|_| ())
+        };
+        assert_eq!(try_to("/x"), Ok(()), "{value}");
+        let told = try_to("https://other.test/x");
+        let is_stopped = matches!(
+            told,
+            Err(NotSent::Draft(DraftProblem::CredentialElsewhere { .. }))
+        );
+        assert_eq!(is_stopped, is_secret, "{value}: {told:?}");
+    }
+}
+
 #[test]
 fn a_tunnel_is_never_left_out() {
     let person = Person::with("tunnel = \"bastion\"");
@@ -815,9 +843,10 @@ fn what_a_variable_is_worth_is_shown_without_its_secrets() {
         place = "${env:PLACE}"
         password = "hunter2"
         token = { secret = "cmd:pass show hunter2" }
+        site = "https://a.test/?token=hunter2"
         "#,
     );
-    let mut draft = get("https://{{host}}/{{id}}?p={{password}}&g={{gone}}");
+    let mut draft = get("https://{{host}}/{{id}}?p={{password}}&g={{gone}}&s={{site}}");
     draft.headers = vec![Row::new("X-A", "{{token}}{{id}}{{db}}{{mine}}{{place}}")];
     person.write("personal/user.toml", "[vars]\napi_token = \"plain\"");
     let mut sources = person.sources();
@@ -829,6 +858,7 @@ fn what_a_variable_is_worth_is_shown_without_its_secrets() {
         ("id", Shown::Text("7".into())),
         ("password", Shown::Hidden),
         ("gone", Shown::None),
+        ("site", Shown::Hidden),
         ("token", Shown::Secret { reference }),
         ("db", Shown::Hidden),
         ("mine", Shown::Hidden),

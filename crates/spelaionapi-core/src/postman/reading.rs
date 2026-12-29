@@ -9,7 +9,9 @@ use serde_json::Value;
 
 use super::requests::Reader;
 use super::secret_places::for_people;
-use super::variables::{Given, Uses, named_in, without_users, worth, worth_of_all};
+use super::variables::{
+    Given, Uses, is_secret_in_query, named_in, without_users, worth, worth_of_all,
+};
 use super::{Import, NewEnvironment, NewVariable, What, Worth};
 use crate::collections::variable_names;
 
@@ -388,6 +390,12 @@ fn put_together_with(mut reader: Reader, collections: &[Value], environments: &[
             if !has_room(&worth) {
                 worth = Worth::Asked;
                 let what = What::TooLong(variable.clone());
+                reader.leave_out(std::slice::from_ref(&name), what);
+            }
+            if let Worth::Text(text) = &worth
+                && is_secret_in_query(&variable, text)
+            {
+                let what = What::SecretOfServer(variable.clone());
                 reader.leave_out(std::slice::from_ref(&name), what);
             }
             variables.push(NewVariable {

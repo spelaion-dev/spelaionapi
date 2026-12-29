@@ -185,6 +185,9 @@ pub enum What {
     Nested(String),
     /// The address of a server, in this variable, had a user and a password in it.
     UserOfServer(String),
+    /// The address of a server, in this variable, has a secret in its query, which is in the file:
+    /// a server that is a secret is sent nothing.
+    SecretOfServer(String),
     /// A secret that the system's keychain has no room for: it is asked for.
     TooLong(String),
     /// A `{{` that starts no variable, in a text that has some.

@@ -419,6 +419,47 @@ async fn a_secret_that_is_a_part_of_what_was_typed_is_not_kept() {
     }
 }
 
+/// In a header and in a variable with a plain name. The rest of the value is no secret: the server
+/// of an address is in most answers.
+#[tokio::test]
+async fn a_secret_inside_a_value_with_a_plain_name_is_not_kept() {
+    const PART: &str = "sek-9f8e7d6c5b";
+    let server = server(|mut talk| async move {
+        talk.head().await.unwrap();
+        talk.answer(&format!("{PART} https://a.test/b")).await;
+    })
+    .await;
+    for value in [
+        format!("https://john.doe:1234 {PART}@a.test/x"),
+        format!("https://ana maria: {PART}@a.test"),
+        format!("https://a.test/?token={PART}&b=1"),
+        format!("Server=a.test;Password={PART};b=1"),
+    ] {
+        for sent in [value.as_str(), "{{note}}"] {
+            let person = Person::new();
+            let environment = person.dir.path().join("environments/e.toml");
+            let mut says = std::fs::read_to_string(&environment).unwrap();
+            says.push_str(&format!("\nnote = \"{value}\""));
+            std::fs::write(&environment, says).unwrap();
+            let mut draft = to(&server, "/a");
+            draft.headers.push(Row::new("X-Note", sent));
+            let (past, came) = person.send(draft, "", true).await;
+            assert!(came.contains(PART));
+            assert_eq!(past.body, BodyKept::Whole);
+            let SendState::Done(answer) = past.state else {
+                panic!("it ended in another way");
+            };
+            let kept = answer.body.bytes(0, 1 << 20).unwrap();
+            let kept = String::from_utf8_lossy(&kept).into_owned();
+            assert!(kept.contains("https://a.test/b"), "{value}: {kept}");
+            for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+                let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                assert!(!has(&bytes, PART), "{sent}: {value}");
+            }
+        }
+    }
+}
+
 #[tokio::test]
 async fn an_answer_that_the_person_does_not_keep_is_not_there() {
     let person = Person::new();

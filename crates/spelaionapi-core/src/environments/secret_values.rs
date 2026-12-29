@@ -22,7 +22,7 @@ use super::model::{SecretAt, Value};
 use crate::collections::variable_names;
 use crate::known_secrets::KnownSecrets;
 use crate::problem::FileProblem;
-use crate::secrets::{is_secret_name, may_be_secret};
+use crate::secrets::{is_secret_name, may_be_secret, places_in_value};
 use crate::send::Uses;
 
 /// What each variable of a send is worth. It may hold secrets: it has no `Debug`.
@@ -219,8 +219,13 @@ pub(super) fn read_values(
             Some(Value::Text(text)) => {
                 let from = text;
                 let text = expanded(name, from, environment.personal(), sources)?;
-                if !may_be_told(name, from, &text) {
+                if is_whole_secret(name, from, &text) {
                     values.may_be.push((name.clone(), text.clone()));
+                } else {
+                    // Without the rest: the server of an address is in any answer.
+                    let places = places_in_value(name, &text).into_iter();
+                    let secrets = places.map(|one| (name.clone(), text[one.at].to_owned()));
+                    values.may_be.extend(secrets);
                 }
                 values.by_name.insert(name.clone(), Worth::Text(text));
             }
@@ -322,14 +327,20 @@ pub enum Shown {
     UserFile(FileProblem),
 }
 
-/// Whether `worth`, which the text of the variable `name` is worth, can be shown: neither its
-/// name, nor those of what it takes from the person, nor its shape say that it is a secret.
+/// Whether `worth`, which the text of the variable `name` is worth, can be shown: it is no secret,
+/// nor has one inside.
 fn may_be_told(name: &str, text: &str, worth: &str) -> bool {
+    !is_whole_secret(name, text, worth) && places_in_value(name, worth).is_empty()
+}
+
+/// Whether the name of a variable, those of what it takes from the person or the shape of what it
+/// is worth say that it is a secret.
+fn is_whole_secret(name: &str, text: &str, worth: &str) -> bool {
     let is_of_a_secret = |variable: &Variable| match variable {
         Variable::User(name) | Variable::Env(name) => is_secret_name(name),
     };
     let takes_one = vars::variables(text).is_ok_and(|all| all.iter().any(is_of_a_secret));
-    !(takes_one || is_secret_name(name) || may_be_secret(name, worth))
+    takes_one || is_secret_name(name) || may_be_secret(name, worth)
 }
 
 /// Reads no secret.

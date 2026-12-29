@@ -205,6 +205,22 @@ fn what_is_called_as_a_credential_is_a_warning() {
             "method = \"POST\"\nurl = \"/\"\n[body]\ntype = \"json\"\ntext = '{\"password\": \"hunter2\"}'",
             "password",
         ),
+        // Inside a value that has a plain name.
+        (
+            "environments/e.toml",
+            "[variables]\nnote = \"https://john.doe:1234 hunter2@a.test/x\"",
+            "user:password",
+        ),
+        (
+            "environments/e.toml",
+            "[variables]\nnote = \"Server=x;Password=hunter2\"",
+            "Password",
+        ),
+        (
+            "apis/shop/a.toml",
+            "method = \"GET\"\nurl = \"/\"\nheaders = [{ name = \"X-From\", value = \"https://a/?token=hunter2\" }]",
+            "token",
+        ),
     ] {
         let found = Repository::with(file, text);
         assert_eq!(found.severity, Severity::Warning, "{found}");
