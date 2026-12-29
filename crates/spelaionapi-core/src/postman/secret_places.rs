@@ -14,7 +14,8 @@ use super::variables::{Names, named_in};
 use super::{NewVariable, Worth};
 use crate::collections::{around_variables, variable_names, variables_in};
 use crate::secrets::{
-    DEEPEST, Found, by_shape, in_order, is_scheme, places_in_text, places_in_value, replaced,
+    DEEPEST, Found, by_shape, in_order, is_scheme, places_in_body, places_in_text, places_in_value,
+    places_in_variable, replaced,
 };
 
 /// The secrets taken out so far. No `Debug`.
@@ -103,14 +104,15 @@ impl TakenOut {
 
     /// The value of what is called `name`: a header, a parameter, a field.
     pub fn value(&mut self, names: &mut Names, name: &str, value: &str) -> String {
-        self.named.extend(left_to_variables(name, value));
+        self.named
+            .extend(left_to(value, |value| places_in_value(name, value)));
         self.cut(names, value, places_in_value(name, value), 0)
     }
 
     /// A body, whatever it is.
     pub fn text(&mut self, names: &mut Names, text: &str) -> String {
-        self.named.extend(left_to(text, places_in_text));
-        self.cut(names, text, places_in_text(text), 0)
+        self.named.extend(left_to(text, places_in_body));
+        self.cut(names, text, places_in_body(text), 0)
     }
 
     /// An address without its query.
@@ -161,7 +163,7 @@ fn text_around(place: &str, found: &Found, strings: usize) -> Option<(String, Ve
         return None;
     }
     let says: String = serde_json::from_str(place).ok()?;
-    let inside = places_in_text(&says);
+    let inside = places_in_body(&says);
     (!inside.is_empty()).then_some((says, inside))
 }
 
@@ -170,9 +172,9 @@ fn text_around(place: &str, found: &Found, strings: usize) -> Option<(String, Ve
 const MARK: &str = "3141592653";
 const DIGITS: usize = 8;
 
-/// The variables that `value`, called `name`, leaves a secret to.
+/// The variables that `value`, of the variable `name`, leaves a secret to.
 pub(super) fn left_to_variables(name: &str, value: &str) -> BTreeSet<String> {
-    left_to(value, |value| places_in_value(name, value))
+    left_to(value, |value| places_in_variable(name, value))
 }
 
 /// The variables that are in the places that `look` finds in `text`. It takes one that is left to
@@ -402,5 +404,5 @@ pub(crate) fn for_people(text: &str) -> String {
 
 /// Whether `value`, of the variable `name`, is a secret.
 pub(super) fn is_secret(name: &str, value: &str) -> bool {
-    !places_in_value(name, value).is_empty()
+    !places_in_variable(name, value).is_empty()
 }

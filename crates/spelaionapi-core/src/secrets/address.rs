@@ -15,6 +15,9 @@ use crate::collections::split_address;
 pub(crate) enum Kind {
     /// It can be a whole address, and it says so itself.
     Any,
+    /// What a variable of an environment is worth. It is `Any`, and it can also be what goes after
+    /// a scheme: `ana:hunter2@a.test`. Anywhere else that is `user:ana@a.test`, whose email it is.
+    Variable,
     /// Of a request or of a folder: a variable can start it.
     Address,
     /// A host, with its port or not, or what a variable gives to one.
@@ -59,7 +62,7 @@ static BEFORE_HALF: LazyLock<Regex> = LazyLock::new(|| {
 pub(crate) fn server_in(text: &str, kind: Kind) -> Option<Range<usize>> {
     let before = BEFORE_SERVER.find(text).map(|before| before.end());
     let start = match kind {
-        Kind::Any | Kind::Note => before?,
+        Kind::Any | Kind::Variable | Kind::Note => before?,
         Kind::Address => before.or_else(|| split_address(text).map(|_| 0))?,
         Kind::Server => before.unwrap_or(0).max(start_of_half(text)),
     };
@@ -118,7 +121,7 @@ pub(crate) fn server_read_in(text: &str, kind: Kind) -> Option<(usize, Range<usi
     } else {
         let is_whole = || BEFORE_SERVER.is_match(text);
         let start = match kind {
-            Kind::Any | Kind::Note => return None,
+            Kind::Any | Kind::Variable | Kind::Note => return None,
             Kind::Address if is_whole() || split_address(text).is_none() => return None,
             Kind::Address => 0,
             Kind::Server => match start_of_half(text) {
@@ -141,9 +144,50 @@ pub(crate) fn server_read_in(text: &str, kind: Kind) -> Option<(usize, Range<usi
     (len > 0).then_some((start, start + at..start + at + len))
 }
 
+/// `ana:hunter2@a.test`, which a variable gives to a server: a user, a password and a server, with
+/// no spaces and nothing else.
+static USER_OF_SERVER: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^\s*(([^\s:/\\?#]+):[^\s/\\?#]+)@",
+        r"(?:\[[0-9A-Fa-f:.]+\]|(?:[\w.-]|\{\{[\w.-]+\}\}|\$\{[^{}\s]+\})+)(?::\d*)?(?:[/?#]\S*)?\s*$",
+    ))
+    .expect("a regular expression")
+});
+
+/// What is written before somebody's address, and is no user: `mailto:ana@a.test`.
+const NO_USERS: [&str; 9] = [
+    "mailto", "sip", "sips", "xmpp", "acct", "im", "pres", "cid", "mid",
+];
+
+/// Where the user and the password of `text` are, when it is a server with no scheme.
+fn user_of_server(text: &str) -> Option<Range<usize>> {
+    let found = USER_OF_SERVER.captures(text)?;
+    let name = found.get(2)?.as_str().to_lowercase();
+    let user = found.get(1).filter(|_| !NO_USERS.contains(&&*name));
+    user.map(|user| user.range())
+}
+
+/// The same, when it is what is after a scheme: `//ana:my pass@a.test/x`.
+fn user_after_slashes(text: &str) -> Option<Range<usize>> {
+    let start = text.len() - text.trim_start().len();
+    text[start..].strip_prefix("//")?;
+    let user = user_as_read(text, Kind::Server)?;
+    let (name, password) = text[user.clone()].split_once(':')?;
+    (!name.is_empty() && !password.is_empty()).then_some(user)
+}
+
 /// Where the user and the password of `text` are, however they are written, without their `@`.
 /// `None`: it has none, or nothing before its `@`.
 pub(crate) fn user_read_in(text: &str, kind: Kind) -> Option<Range<usize>> {
+    let user = user_as_read(text, kind);
+    user.or_else(|| match kind {
+        Kind::Any => user_after_slashes(text),
+        Kind::Variable => user_of_server(text).or_else(|| user_after_slashes(text)),
+        Kind::Address | Kind::Server | Kind::Note => None,
+    })
+}
+
+fn user_as_read(text: &str, kind: Kind) -> Option<Range<usize>> {
     if kind == Kind::Note {
         return None;
     }

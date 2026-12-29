@@ -405,7 +405,7 @@ fn body_without(known: &KnownSecrets, body: &AnswerBody) -> KeptBody {
     if text.contains('\0') {
         return KeptBody::none(BodyKept::NotText);
     }
-    let mut told = Hiding::new(HIDDEN).text(&known.out_of(&text));
+    let mut told = Hiding::new(HIDDEN).whole_body(&known.out_of(&text));
     let mut most = MOST_BODY;
     if is_cut {
         most = most.min(told.len().saturating_sub(PAST_IT));

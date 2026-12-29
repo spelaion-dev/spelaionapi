@@ -54,7 +54,8 @@ fn kind_of_field(field: &str) -> Kind {
     // `hosts.1` is one of the `hosts`.
     let is_a_place = |part: &&str| part.chars().all(|c| c.is_ascii_digit());
     match field.split_once('.') {
-        Some(("variables" | "path", _)) => Kind::Any,
+        Some(("variables", _)) => Kind::Variable,
+        Some(("path", _)) => Kind::Any,
         Some(_) | None => kind_of(
             field
                 .rsplit('.')
@@ -175,7 +176,9 @@ fn told(table: Table, own: &str, place: &str, whose: For) -> Table {
             // Where a secret is, and not the secret.
             Value::Table(table) if own == "variables" => Value::Table(only_where(table)),
             value => {
-                let kind = if names_values {
+                let kind = if own == "variables" {
+                    Kind::Variable
+                } else if names_values {
                     Kind::Any
                 } else {
                     kind_of(&key)
@@ -416,6 +419,7 @@ fn told_text(text: String, named: Option<&str>, place: &str, (kind, whose): (Kin
     }
     let mut hiding = Hiding::new(MARK);
     let by_name = match named.filter(|_| !is_address) {
+        Some(name) if kind == Kind::Variable => hiding.variable(name, &text),
         Some(name) => hiding.value(name, &text),
         None => text.clone(),
     };
@@ -747,8 +751,9 @@ mod tests {
             ("hosts.1", Kind::Server),
             ("hops.2.host", Kind::Server),
             ("base_url", Kind::Address),
-            ("variables.host", Kind::Any),
-            ("variables.hosts.1", Kind::Any),
+            ("variables.host", Kind::Variable),
+            ("variables.hosts.1", Kind::Variable),
+            ("path.host", Kind::Any),
             ("headers.1.value", Kind::Any),
         ] {
             assert_eq!(kind_of_field(field), kind, "{field}");
