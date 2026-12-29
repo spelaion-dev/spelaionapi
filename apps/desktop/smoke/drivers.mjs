@@ -339,6 +339,10 @@ async function untilFree(port) {
   }
 }
 
+/** The programs that run, on Linux. One that has ended and that nobody has asked for is not. */
+export const programs = () =>
+  [...execFileSync("ps", ["-Ao", "pid=,ppid=,stat=,args="], { encoding: "utf8" }).matchAll(/^ *(\d+) +(\d+) +([^Z ]\S*) +(.+)$/gm)].map(([, pid, parent, , command]) => ({ pid: Number(pid), parent: Number(parent), command }));
+
 /** WebKitWebDriver through tauri-driver, started here with `env` so that the app, which it
  *  starts, inherits it. `nativeDriver` is WebKitWebDriver's path when it is not on PATH. */
 export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log }) {
@@ -384,6 +388,10 @@ export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log
   );
   const base = `/session/${session.sessionId}`;
   log(`WebDriver session ${session.sessionId}`);
+  // tauri-driver starts WebKitWebDriver, which starts the app.
+  const native = programs().filter(({ parent }) => parent === server.pid);
+  const started = programs().find(({ command, parent }) => command.startsWith(app) && native.some(({ pid }) => pid === parent));
+  if (!started) throw new Error("the app that the driver started is not among the programs that run");
   const element = async (selector) => {
     const found = await request("POST", `${base}/element`, { using: "css selector", value: selector });
     return Object.values(found)[0];
@@ -447,6 +455,14 @@ export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log
     },
     async quit() {
       await request("DELETE", base).catch(() => {});
+      // WebKitWebDriver ends the app a moment after it answers, and never if it is ended first: the
+      // app would go on, with the open tabs, and the next one would come without them.
+      const runs = () => programs().some(({ pid, command }) => pid === started.pid && command === started.command);
+      for (const deadline = Date.now() + 10_000; runs() && Date.now() < deadline; ) await sleep(20);
+      if (runs()) {
+        log("the driver left the app running: it is ended here");
+        process.kill(started.pid, "SIGKILL");
+      }
       server.kill();
       await Promise.race([exited, sleep(5_000)]);
     },
