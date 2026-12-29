@@ -16,12 +16,11 @@ use spelaionapi_core::personal_folder;
 use spelaionapi_core::postman::{Import, LeftOut, NotPostman, SecretsGo, What, read_postman_files};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
-use tauri_plugin_dialog::DialogExt as _;
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
 use crate::problems::FileProblemItem;
-use crate::requests::Requests;
+use crate::requests::{Requests, chosen_files};
 
 /// What was read last, until it is written or let go.
 #[derive(Clone, Default)]
@@ -283,18 +282,11 @@ pub struct ImportedItem {
 /// they closed it. Nothing of them is read.
 #[command]
 pub async fn choose_postman_files(window: WebviewWindow) -> CmdResult<Vec<String>> {
-    let dialog = window.dialog().file().set_parent(&window);
-    blocking(move || {
-        let chosen = dialog.blocking_pick_files().unwrap_or_default();
-        let paths = chosen.into_iter().map(|one| match one.into_path() {
-            Ok(path) => Ok(path.display().to_string()),
-            Err(error) => Err(CommandError::NotChosen {
-                detail: error.to_string(),
-            }),
-        });
-        paths.collect()
-    })
-    .await
+    let paths = chosen_files(window).await?;
+    Ok(paths
+        .iter()
+        .map(|path| path.display().to_string())
+        .collect())
 }
 
 /// Reads some files of Postman's, and says what they have. Nothing is written.

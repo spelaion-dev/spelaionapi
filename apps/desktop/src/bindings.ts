@@ -170,6 +170,11 @@ export const commands = {
 	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
 	 */
 	chooseBodyFile: (inside: string | null) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_body_file", { inside })),
+	/**
+	 *  As `choose_body_file`, for a part of a body, which can be given several files at once: none
+	 *  when the person closed the dialog.
+	 */
+	choosePartFiles: (inside: string | null) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("choose_part_files", { inside })),
 	/**  Gets ready to find: reads the environments, and the requests if nobody did. */
 	openFinder: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("open_finder")),
 	/**  What has `text`, the last ones that the person used first. */

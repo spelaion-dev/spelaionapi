@@ -141,6 +141,8 @@
      or write in when a part is low: then the part scrolls. */
   --address-min-w: 120px;
   --content-min-h: 72px;
+  /* What a table with six columns needs before it scrolls sideways. */
+  --rows-parts-min-w: 640px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
   /* What `TableViewer` leaves at each side of a value. */
@@ -1498,6 +1500,60 @@ button {
 .rows .rows-name {
   width: 35%;
 }
+.rows .rows-about {
+  width: 25%;
+}
+/* The tables of a request: their rows can be moved, and say what they are for. */
+.rows-own .rows-name {
+  width: 27%;
+}
+.rows-parts {
+  min-width: var(--rows-parts-min-w);
+}
+.rows-parts .rows-name-part,
+.rows-parts .rows-about {
+  width: 18%;
+}
+.rows-parts .rows-kind {
+  width: 12%;
+}
+.rows-parts .rows-type {
+  width: 15%;
+}
+.rows-own td {
+  position: relative;
+}
+/* Where a dragged row would land. */
+.rows-own tr[data-drop] > td::after {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--edge);
+  background: var(--accent);
+  content: "";
+  pointer-events: none;
+}
+.rows-own tr[data-drop="before"] > td::after {
+  top: 0;
+}
+.rows-own tr[data-drop="after"] > td::after {
+  bottom: 0;
+}
+.rows-own[data-dragging],
+.rows-own[data-dragging] * {
+  cursor: grabbing;
+}
+.rows-grip {
+  cursor: grab;
+  opacity: 0;
+  touch-action: none;
+}
+.rows-own tr:is(:hover, :focus-within) .rows-grip {
+  opacity: 1;
+}
+input.rows-description {
+  color: var(--muted);
+  font-family: var(--font-ui);
+}
 .rows .rows-name-part,
 .rows .rows-type {
   width: 22%;
@@ -1514,6 +1570,22 @@ select.rows-field {
 .rows-note {
   padding-inline: var(--space-md);
 }
+/* What there is to know of a table, under it. */
+.rows-help {
+  max-width: var(--measure-prose);
+  padding: var(--space-md) var(--space-lg);
+}
+/* The rows of a table as text, which have what the section leaves them. */
+.request-section:has(> .rows-text) {
+  display: flex;
+  flex-direction: column;
+}
+.request-section:has(> .rows-text) > :not(.rows-text) {
+  flex: none;
+}
+.rows-text {
+  min-height: var(--content-min-h);
+}
 /* In a dialog a table has its own frame. */
 .rows-framed {
   border: var(--hairline) solid var(--line);
@@ -1526,6 +1598,9 @@ select.rows-field {
   width: var(--bar-h);
   padding: 0;
   text-align: center;
+}
+.rows .rows-move {
+  width: var(--control-md);
 }
 .rows-tool > * {
   margin: auto;

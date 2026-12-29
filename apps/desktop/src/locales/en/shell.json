@@ -184,19 +184,33 @@
     "name": "Name",
     "value": "Value",
     "remove": "Remove",
+    "description": "Description",
+    "move": "Move",
+    "moveHow": "Move: drag it, or press the up and down arrows",
+    "manyLines": "It has more than one line: it is changed as text",
+    "editedAs": "Edited as",
+    "asTable": "Table",
+    "asText": "Text",
+    "textHelp": "One row on each line, name: value. A line that starts with // is turned off, one with # says what the row below it is for, and one with | goes on with the value above it.",
     "parameter": {
       "caption": "Query",
       "enabledOf": "Send parameter {{row}}",
       "nameOf": "Name of parameter {{row}}",
       "valueOf": "Value of parameter {{row}}",
-      "removeOf": "Remove parameter {{row}}"
+      "removeOf": "Remove parameter {{row}}",
+      "asText": "Query, as text",
+      "moveOf": "Move parameter {{row}}",
+      "descriptionOf": "Description of parameter {{row}}"
     },
     "header": {
       "caption": "Headers of the request",
       "enabledOf": "Send header {{row}}",
       "nameOf": "Name of header {{row}}",
       "valueOf": "Value of header {{row}}",
-      "removeOf": "Remove header {{row}}"
+      "removeOf": "Remove header {{row}}",
+      "asText": "Headers of the request, as text",
+      "moveOf": "Move header {{row}}",
+      "descriptionOf": "Description of header {{row}}"
     },
     "path": {
       "caption": "Path",
@@ -207,7 +221,10 @@
       "enabledOf": "Send field {{row}}",
       "nameOf": "Name of field {{row}}",
       "valueOf": "Value of field {{row}}",
-      "removeOf": "Remove field {{row}}"
+      "removeOf": "Remove field {{row}}",
+      "asText": "Fields of the form, as text",
+      "moveOf": "Move field {{row}}",
+      "descriptionOf": "Description of field {{row}}"
     },
     "part": {
       "caption": "Parts of the form",
@@ -222,7 +239,11 @@
       "fileOf": "File of part {{row}}",
       "chooseOf": "Choose the file of part {{row}}",
       "typeOf": "Content type of part {{row}}",
-      "removeOf": "Remove part {{row}}"
+      "removeOf": "Remove part {{row}}",
+      "asText": "Parts of the form, as text",
+      "moveOf": "Move part {{row}}",
+      "descriptionOf": "Description of part {{row}}",
+      "textHelp": "A value that starts with < is the name of a file, and ;type= under a row is its content type."
     }
   },
   "draft": {

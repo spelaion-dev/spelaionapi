@@ -82,6 +82,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::duplicate_item,
             requests::delete_item,
             requests::choose_body_file,
+            requests::choose_part_files,
             finder::open_finder,
             finder::find,
             finder::mark_used,
