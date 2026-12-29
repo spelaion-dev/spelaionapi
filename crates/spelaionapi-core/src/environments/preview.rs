@@ -1,0 +1,387 @@
+//! What would be sent, before it is: its address, its headers with who gives each one, and its
+//! body, with the variables replaced. It is made as a send makes it, by the same code. Seeing it
+//! sends nothing, reads no secret and runs no program: a word is in the place of each secret from
+//! the start, and then the name of its variable in the place of the word.
+
+use std::collections::{BTreeSet, HashMap, VecDeque};
+use std::path::PathBuf;
+
+use spelaion_files::secret_reading::SecretSources;
+
+use super::preparing::{NotSent, Unsent, check_hosts};
+use super::secret_values::{Values, values_without_secrets};
+use super::send_guard;
+use crate::collections::{Auth, Body, Row, variable_names};
+use crate::secrets::{Hiding, is_secret_name};
+use crate::send::{
+    BodyShown, Client, Draft, DraftProblem, HeaderFrom, Made, Uses, Whole, up_to_path,
+};
+
+/// In the place of what may be a secret and is written in the request.
+const HIDDEN: &str = "zzhiddenzz";
+
+/// What a request would be sent as. It has no secret, nor what may be one.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Preview {
+    pub method: String,
+    /// The whole of it.
+    pub address: Vec<Piece>,
+    /// As HTTP/1.1 has them, in their order. By HTTP/2 the names go in lower case.
+    pub headers: Vec<HeaderShown>,
+    pub body: Vec<BodyPiece>,
+}
+
+/// A piece of a text that is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Piece {
+    Text(String),
+    /// What this variable is worth: a secret, or what may be one.
+    Variable(String),
+    /// What may be a secret, written in the request or in its folders.
+    Hidden,
+    /// It is only known when it is sent.
+    WhenSent,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct HeaderShown {
+    pub name: String,
+    /// `Basic base64(user:password)` is sent encoded.
+    pub value: Vec<Piece>,
+    pub from: HeaderFrom,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum BodyPiece {
+    Of(Piece),
+    /// What this file has.
+    File {
+        path: PathBuf,
+        /// In bytes.
+        len: u64,
+    },
+}
+
+/// In the place of what the variable number `at` is worth. No address, header nor body writes a
+/// word such as this one in another way.
+fn word(at: usize) -> String {
+    format!("zz{at}variablezz")
+}
+
+/// The variables of a request, each with its word.
+struct Words {
+    names: Vec<String>,
+    /// What separates the parts of the body: another one in each send.
+    boundary: Option<String>,
+}
+
+impl Words {
+    fn of(&self, name: &str) -> String {
+        let at = self.names.iter().position(|own| own == name);
+        at.map_or_else(|| HIDDEN.to_owned(), word)
+    }
+
+    /// `text`, once `hide` took out of it what may be secret. It sees the variables as they are
+    /// written in a request, `{{name}}`, and leaves them.
+    fn pieces(&self, text: &str, hide: impl FnOnce(&str) -> String) -> Vec<Piece> {
+        let mut text = text.to_owned();
+        let mut marks = vec![(HIDDEN.to_owned(), Piece::Hidden)];
+        if let Some(boundary) = &self.boundary {
+            marks.push((boundary.clone(), Piece::WhenSent));
+        }
+        for (at, name) in self.names.iter().enumerate() {
+            let (word, mark) = (word(at), format!("{{{{{}}}}}", word(at)));
+            if text.contains(&word) {
+                text = text.replace(&word, &mark);
+                marks.push((mark, Piece::Variable(name.clone())));
+            }
+        }
+        let text = hide(&text);
+        let mut pieces = Vec::new();
+        let mut rest = text.as_str();
+        while !rest.is_empty() {
+            let next = marks.iter().filter_map(|(mark, piece)| {
+                let at = rest.find(mark.as_str())?;
+                Some((at, mark.len(), piece))
+            });
+            let Some((at, len, piece)) = next.min_by_key(|(at, ..)| *at) else {
+                pieces.push(Piece::Text(rest.to_owned()));
+                break;
+            };
+            if at > 0 {
+                pieces.push(Piece::Text(rest[..at].to_owned()));
+            }
+            pieces.push(piece.clone());
+            rest = &rest[at + len..];
+        }
+        pieces
+    }
+}
+
+impl Unsent {
+    /// What it would be sent as, or why it would not be. Opens the files of its body, which can
+    /// take a while. `client` says which cookies would go with it.
+    pub fn preview(mut self, client: &Client, sources: &SecretSources) -> Result<Preview, NotSent> {
+        self.vetted(sources)?;
+        let uses = self.draft.uses(self.given.clone())?;
+        let mut words = Words {
+            names: uses.names.clone(),
+            boundary: None,
+        };
+        let values = || match &self.environment {
+            None => Ok(Values::default()),
+            Some(_) if uses.has_mistyped => Err(DraftProblem::Mistyped.into()),
+            Some(environment) => {
+                values_without_secrets(environment, &uses, sources, |name| words.of(name))
+                    .map_err(NotSent::of_a_value)
+            }
+        };
+
+        // As it is sent, but for its secrets: what stops a send is found out here.
+        let known = values()?;
+        if self.environment.is_some() {
+            send_guard::check_places(&self.draft, &uses, &known)?;
+        }
+        let sent = self.draft.outgoing_with(self.given.clone(), &known)?;
+        if let Some(environment) = &self.environment {
+            check_hosts(environment, &known, &sent.outgoing, sources)?;
+        }
+        let environment = self.environment.as_ref().map(|own| own.key());
+        let cookies = client.cookies_for(&environment, &sent.outgoing);
+
+        // And with nothing that may be a secret either.
+        let whole = self.draft.whole(self.given.clone(), |_| false)?;
+        let told = told(&self.draft, &whole, &uses, values()?, &words);
+        let (draft, whole) = without_secrets(&self.draft, whole);
+        let auth = whole.given.auth.clone();
+        let made = draft.made(whole, &told)?;
+
+        words.boundary = boundary_of(&draft, &made);
+        let length = length_of(&sent, &known);
+        let headers = headers(&made, &words, &auth, &told, cookies, length);
+        let address = made.outgoing.address();
+        let address = words.pieces(&address, |text| Hiding::new(HIDDEN).address(text));
+        Ok(Preview {
+            method: made.outgoing.method().to_owned(),
+            address,
+            headers,
+            body: body(&draft, &made, &words),
+        })
+    }
+}
+
+/// The values of a send as they can be told: with a word for what may be secret too, by the
+/// variable's name, by its shape or by what it is used for.
+fn told(draft: &Draft, whole: &Whole, uses: &Uses, values: Values, words: &Words) -> Values {
+    let mut hidden: BTreeSet<String> = values.may_be_secret().cloned().collect();
+    hidden.extend(used_as_secrets(draft, whole));
+    // The name of a file has to be the one that is opened.
+    for name in &uses.in_files {
+        hidden.remove(name);
+    }
+    // Who a request goes to is told by every question and every problem of a send.
+    let mut in_server = BTreeSet::new();
+    let is_told = |name: &str, in_server: &BTreeSet<String>| {
+        !hidden.contains(name) || in_server.contains(name)
+    };
+    while let Some(name) = draft.unknown_in_server(uses, |name| {
+        values.text(name).filter(|_| is_told(name, &in_server))
+    }) {
+        if !in_server.insert(name) {
+            break;
+        }
+    }
+    values.with(&hidden, |name, text| {
+        let word = words.of(name);
+        if !in_server.contains(name) {
+            return word;
+        }
+        let server = up_to_path(text);
+        let read = text.replace(['\t', '\n', '\r'], "");
+        let after = &read[server.len()..];
+        match after.chars().next() {
+            Some(sign) if !after.trim_matches('/').is_empty() => format!("{server}{sign}{word}"),
+            Some(_) | None => server + after,
+        }
+    })
+}
+
+/// The variables that are in the value of something whose name says that it is a secret.
+fn used_as_secrets(draft: &Draft, whole: &Whole) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut add = |name: &str, value: Option<&String>| {
+        if is_secret_name(name)
+            && let Some(value) = value
+        {
+            found.extend(variable_names(value).into_iter().map(str::to_owned));
+        }
+    };
+    for (name, value) in &draft.path {
+        add(name, Some(value));
+    }
+    let rows = |rows: &[Row], add: &mut dyn FnMut(&str, Option<&String>)| {
+        for row in rows {
+            add(&row.name, row.value.as_ref());
+        }
+    };
+    rows(&whole.given.headers, &mut add);
+    match &draft.body {
+        Some(Body::Form { fields }) => rows(fields, &mut add),
+        Some(Body::Multipart { parts }) => {
+            for part in parts {
+                add(&part.name, part.value.as_ref());
+            }
+        }
+        Some(Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. }) | None => {}
+    }
+    match &whole.given.auth {
+        Auth::None => {}
+        Auth::Basic { username, password } => {
+            // Some services have their key as the user.
+            add(
+                "password",
+                Some(password)
+                    .filter(|own| !own.is_empty())
+                    .or(Some(username)),
+            );
+        }
+        Auth::Bearer { token: secret } | Auth::ApiKey { value: secret, .. } => {
+            add("token", Some(secret));
+        }
+    }
+    found
+}
+
+/// What goes together with [`HIDDEN`] in the place of what may be a secret and is written there.
+/// Where a credential may go was looked at already, with what it was.
+fn without_secrets(draft: &Draft, mut whole: Whole) -> (Draft, Whole) {
+    let mut hiding = Hiding::new(HIDDEN);
+    let mut draft = draft.clone();
+    for (name, value) in &mut draft.path {
+        *value = hiding.value(name, value);
+    }
+    if let Some(body) = &mut draft.body {
+        hiding.body(body);
+    }
+    hiding.rows(&mut whole.given.headers);
+    hiding.auth(&mut whole.given.auth);
+    whole.given.credentials.clear();
+    let address = hiding.address(&whole.address());
+    (draft, whole.at(address))
+}
+
+fn boundary_of(draft: &Draft, made: &Made) -> Option<String> {
+    let is_in_parts = matches!(draft.body, Some(Body::Multipart { .. }));
+    let mut all = made.outgoing.sent_headers();
+    let (_, value) = all.find(|(name, _)| is_in_parts && name == "content-type")?;
+    let (_, boundary) = value.rsplit_once("boundary=")?;
+    Some(boundary.to_owned())
+}
+
+/// What the `Content-Length` of a body says. A secret that was not read has no length.
+fn length_of(sent: &Made, known: &Values) -> Option<Piece> {
+    let secrets: Vec<String> = known.secrets();
+    let words: Vec<String> = secrets.iter().filter_map(|name| known.get(name)).collect();
+    let body = sent.outgoing.body();
+    let has_secret = body.shown().iter().any(|piece| match piece {
+        BodyShown::Text(text) => words.iter().any(|word| text.contains(word)),
+        BodyShown::File { .. } => false,
+    });
+    match body.len() {
+        // The request says it itself, if it has to.
+        0 => None,
+        _ if has_secret => Some(Piece::WhenSent),
+        len => Some(Piece::Text(len.to_string())),
+    }
+}
+
+/// All that go, in the order in which they are written.
+fn headers(
+    made: &Made,
+    words: &Words,
+    auth: &Auth,
+    told: &Values,
+    cookies: Vec<String>,
+    length: Option<Piece>,
+) -> Vec<HeaderShown> {
+    // Several can have one name: each is of who gave it, in their order.
+    let mut from: HashMap<String, VecDeque<HeaderFrom>> = HashMap::new();
+    for (name, by) in &made.from {
+        let own = from.entry(name.to_ascii_lowercase()).or_default();
+        own.push_back(by.clone());
+    }
+    let mut from = |name: &str| {
+        let own = from.get_mut(name).and_then(VecDeque::pop_front);
+        own.unwrap_or(HeaderFrom::App)
+    };
+    let shown = |name: &str, value: Vec<Piece>, from: HeaderFrom| HeaderShown {
+        name: as_written(name),
+        value,
+        from,
+    };
+    // Of several `Host`, the last one is said.
+    let host_from = std::iter::repeat_with(|| from("host"))
+        .take_while(|by| *by != HeaderFrom::App)
+        .last();
+    let host = words.pieces(made.outgoing.host(), |text| text.to_owned());
+    let mut all = vec![shown("host", host, host_from.unwrap_or(HeaderFrom::App))];
+    for (name, value) in made.outgoing.sent_headers() {
+        let from = from(&name);
+        let value = match (&from, auth) {
+            (HeaderFrom::Auth(_), Auth::Basic { username, password }) => {
+                let replace =
+                    |text: &str| crate::collections::replaced(text, |name| told.get(name));
+                let user = replace(username).unwrap_or_default();
+                let password = replace(password).unwrap_or_default();
+                let value = format!("Basic base64({user}:{password})");
+                words.pieces(&value, |text| text.to_owned())
+            }
+            _ => words.pieces(&value, |text| Hiding::new(HIDDEN).value(&name, text)),
+        };
+        all.push(shown(&name, value, from));
+    }
+    if !cookies.is_empty() {
+        let mut value = Vec::new();
+        for (at, name) in cookies.iter().enumerate() {
+            let sign = if at == 0 { "" } else { "; " };
+            value.push(Piece::Text(format!("{sign}{name}=")));
+            value.push(Piece::Hidden);
+        }
+        all.push(shown("cookie", value, HeaderFrom::Cookies));
+    }
+    if let Some(length) = length {
+        all.push(shown("content-length", vec![length], HeaderFrom::App));
+    }
+    all
+}
+
+/// `content-type` as HTTP/1.1 has it: `Content-Type`.
+fn as_written(name: &str) -> String {
+    let one = |word: &str| {
+        let (first, rest) = word.split_at(word.len().min(1));
+        first.to_ascii_uppercase() + rest
+    };
+    name.split('-').map(one).collect::<Vec<_>>().join("-")
+}
+
+fn body(draft: &Draft, made: &Made, words: &Words) -> Vec<BodyPiece> {
+    // The names of the parts of a body in parts are not next to their values: each was looked at
+    // by its name.
+    let is_in_parts = matches!(draft.body, Some(Body::Multipart { .. }));
+    let hide = |text: &str| match is_in_parts {
+        true => text.to_owned(),
+        false => Hiding::new(HIDDEN).text(text),
+    };
+    let one = |piece: BodyShown| match piece {
+        BodyShown::Text(text) => (words.pieces(&text, hide).into_iter())
+            .map(BodyPiece::Of)
+            .collect(),
+        BodyShown::File { path, len } => vec![BodyPiece::File { path, len }],
+    };
+    made.outgoing
+        .body()
+        .shown()
+        .into_iter()
+        .flat_map(one)
+        .collect()
+}

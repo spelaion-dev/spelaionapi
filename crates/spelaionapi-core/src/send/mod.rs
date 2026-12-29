@@ -58,12 +58,13 @@ use tls::TlsConfigs;
 pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{boundary, files_of, sent_parts, written_form};
 pub use cookies::{CookieProblem, CookieShown, CookieWritten};
-pub use draft::{Draft, DraftProblem};
-pub(crate) use draft::{Made, Uses, address_with, as_it_reads};
+pub use draft::{Draft, DraftProblem, HeaderFrom};
+pub(crate) use draft::{Made, Uses, Whole, address_with, as_it_reads, up_to_path};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
 pub(crate) use outgoing::{read_header, read_method};
+pub(crate) use payload::BodyShown;
 pub use payload::Payload;
 pub use receive::{Answer, Cut, Head, HttpVersion};
 pub use redirects::{Following, Hop, NotFollowed, Redirects};
@@ -126,6 +127,17 @@ struct Shared {
     cookies: Cookies,
     /// The bytes that a body can have, once it is decoded.
     most: Option<u64>,
+}
+
+impl Shared {
+    /// The `Cookie` that goes with `outgoing`. Whoever writes one says all that goes in it.
+    fn cookie_for(&self, environment: &Option<String>, outgoing: &Outgoing) -> Option<String> {
+        let own = outgoing.headers.contains_key(COOKIE);
+        let now = SystemTime::now();
+        (!own)
+            .then(|| self.cookies.header_for(environment, outgoing, now))
+            .flatten()
+    }
 }
 
 /// A send under way. Dropping it cancels it.
@@ -205,6 +217,18 @@ impl Client {
 
     pub fn delete_cookie(&self, environment: Option<String>, id: u32) {
         self.shared.cookies.delete(&environment, id);
+    }
+
+    /// The names of the cookies that would go with `outgoing` in an environment, in order.
+    pub(crate) fn cookies_for(
+        &self,
+        environment: &Option<String>,
+        outgoing: &Outgoing,
+    ) -> Vec<String> {
+        let cookie = self.shared.cookie_for(environment, outgoing);
+        let pairs = cookie.iter().flat_map(|cookie| cookie.split("; "));
+        let name = |pair: &str| pair.split('=').next().unwrap_or_default().to_owned();
+        pairs.map(name).collect()
     }
 
     /// Deletes the ones of that environment, and no other's.
@@ -468,12 +492,7 @@ async fn answer_to(
     let within = to_connect(limit, whole, lifecycle);
     let route = way::find(terms, outgoing, within, lifecycle).await?;
     let key = Key::of(outgoing, terms, route);
-    // Whoever writes a `Cookie` says all that goes in it.
-    let own = outgoing.headers.contains_key(COOKIE);
-    let now = SystemTime::now();
-    let cookie = (!own)
-        .then(|| shared.cookies.header_for(&key.environment, outgoing, now))
-        .flatten();
+    let cookie = shared.cookie_for(&key.environment, outgoing);
     if let Some(cookie) = &cookie {
         secrets.note_cookies(cookie);
     }

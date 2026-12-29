@@ -1,0 +1,610 @@
+//! What is shown before a send is what arrives, header by header; and seeing it reads no secret,
+//! runs nothing, sends nothing and says nothing that may be a secret.
+
+use std::io::{BufRead as _, BufReader, Read as _, Write as _};
+use std::net::TcpListener;
+use std::thread::JoinHandle;
+
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use regex::Regex;
+
+use super::*;
+use crate::collections::{ApiKeyPlace, Auth};
+use crate::send::{Client, HeaderFrom, SendState};
+
+/// What a server got: the first line and the headers as they came, and the body.
+struct Arrived {
+    line: String,
+    headers: Vec<(String, String)>,
+    body: String,
+}
+
+/// Attends one request, and sets a cookie.
+fn attend(listener: &TcpListener) -> JoinHandle<Arrived> {
+    let listener = listener.try_clone().unwrap();
+    std::thread::spawn(move || {
+        let (stream, _) = listener.accept().unwrap();
+        let mut stream = BufReader::new(stream);
+        let mut lines = Vec::new();
+        loop {
+            let mut line = Vec::new();
+            stream.read_until(b'\n', &mut line).unwrap();
+            let line = String::from_utf8(line).unwrap().trim_end().to_owned();
+            if line.is_empty() {
+                break;
+            }
+            lines.push(line);
+        }
+        let split = |line: &String| {
+            let (name, value) = line
+                .split_once(": ")
+                .unwrap_or((line.trim_end_matches(':'), ""));
+            (name.to_owned(), value.to_owned())
+        };
+        let headers: Vec<_> = lines[1..].iter().map(split).collect();
+        let length = headers.iter().find(|(name, _)| name == "Content-Length");
+        let mut body = vec![0; length.map_or(0, |(_, length)| length.parse().unwrap())];
+        stream.read_exact(&mut body).unwrap();
+        let answer = "HTTP/1.1 200 OK\r\nSet-Cookie: sid=c00kie; Path=/\r\n\
+                      Set-Cookie: lang=es; Path=/\r\nContent-Length: 0\r\nConnection: close\r\n\r\n";
+        stream.get_mut().write_all(answer.as_bytes()).unwrap();
+        Arrived {
+            line: lines[0].clone(),
+            headers,
+            body: String::from_utf8(body).unwrap(),
+        }
+    })
+}
+
+/// The pieces as a pattern of what is sent, with what the test knows that its variables are worth.
+fn pattern(pieces: &[Piece], worth: &[(&str, &str)]) -> String {
+    let one = |piece: &Piece| match piece {
+        Piece::Text(text) => regex::escape(text),
+        Piece::Variable(name) => {
+            let known = worth.iter().find(|(own, _)| own == name);
+            regex::escape(known.unwrap_or_else(|| panic!("`{name}` is hidden")).1)
+        }
+        Piece::Hidden | Piece::WhenSent => "(?s:.+)".to_owned(),
+    };
+    pieces.iter().map(one).collect()
+}
+
+fn is_like(pattern: &str, sent: &str) -> bool {
+    Regex::new(&format!("^{pattern}$")).unwrap().is_match(sent)
+}
+
+fn text_of(pieces: &[Piece]) -> String {
+    let one = |piece: &Piece| match piece {
+        Piece::Text(text) => text.clone(),
+        Piece::Variable(name) => format!("<{name}>"),
+        Piece::Hidden => "<?>".to_owned(),
+        Piece::WhenSent => "<when sent>".to_owned(),
+    };
+    pieces.iter().map(one).collect()
+}
+
+fn header_of(shown: &Preview, name: &str) -> (String, HeaderFrom) {
+    let found = shown.headers.iter().find(|header| header.name == name);
+    let found = found.unwrap_or_else(|| panic!("no {name}: {shown:?}"));
+    (text_of(&found.value), found.from.clone())
+}
+
+/// Any reading of a secret is a failure.
+struct Untouched;
+
+impl Keychain for Untouched {
+    fn available(&self) -> bool {
+        panic!("the keychain was asked for")
+    }
+    fn get(&self, _: &str) -> Result<Option<Secret>, KeychainError> {
+        panic!("the keychain was read")
+    }
+    fn set(&self, _: &str, _: &Secret) -> Result<(), KeychainError> {
+        panic!("the keychain was written")
+    }
+    fn delete(&self, _: &str) -> Result<(), KeychainError> {
+        panic!("the keychain was written")
+    }
+}
+
+impl Programs for Untouched {
+    fn run(&self, _: &str, _: &[&str]) -> Result<Secret, ProgramFailure> {
+        panic!("a program was run")
+    }
+    fn run_shell(&self, _: &str) -> Result<Secret, ProgramFailure> {
+        panic!("a program was run")
+    }
+}
+
+fn untouched() -> SecretSources {
+    SecretSources {
+        keychain: Arc::new(Untouched),
+        programs: Arc::new(Untouched),
+        environment: Arc::new(|name| {
+            assert_ne!(name, "SET", "a secret was read");
+            None
+        }),
+    }
+}
+
+fn preview(person: &Person, draft: Draft) -> Result<Preview, NotSent> {
+    person.unsent(draft).preview(&Client::new(), &untouched())
+}
+
+fn body_text(shown: &Preview) -> String {
+    let one = |piece: &BodyPiece| match piece {
+        BodyPiece::Of(piece) => text_of(std::slice::from_ref(piece)),
+        BodyPiece::File { path, len } => {
+            format!("<{} {len}>", path.file_name().unwrap().display())
+        }
+    };
+    shown.body.iter().map(one).collect()
+}
+
+fn post(address: &str, body: Body) -> Draft {
+    Draft {
+        method: "POST".into(),
+        body: Some(body),
+        ..get(address)
+    }
+}
+
+fn typed(text: &str) -> Content {
+    Content::Text {
+        text: text.into(),
+        variables: true,
+    }
+}
+
+#[tokio::test]
+async fn what_is_shown_is_what_arrives() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let person = Person::with(&format!(
+        r#"[variables]
+        base = "http://127.0.0.1:{port}/v1/"
+        id = "a/ñ b"
+        plain = "é \"x\""
+        api_key = "k3y"
+        password = {{ secret = "keychain:shared" }}
+        "#
+    ));
+    person.keep("shared");
+    person.write(
+        "personal/apis/c/_folder.toml",
+        "base_url = \"{{base}}\"\nheaders = [\n  { name = \"X-Of-The-Folder\", value = \"{{id}}\" },\n  \
+         { name = \"X-Secret\", value = \"{{password}}\" },\n  { name = \"X-Off\", value = \"1\" },\n]\n\
+         [auth]\ntype = \"basic\"\nusername = \"ada\"\npassword = \"{{password}}\"\n",
+    );
+    let file = person.dir.path().join("a \"b\".txt");
+    let file = if cfg!(windows) {
+        person.dir.path().join("a b.txt")
+    } else {
+        file
+    };
+    std::fs::write(&file, "in a file\r\n").unwrap();
+    let file = file.to_str().unwrap().to_owned();
+    let part = |name: &str, value: Option<&str>, file: Option<String>| Part {
+        name: name.into(),
+        value: value.map(Into::into),
+        file,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    let off = Row {
+        enabled: false,
+        ..Row::new("x-off", "")
+    };
+    let with = |draft: Draft, headers: Vec<Row>| Draft { headers, ..draft };
+    let in_folder = [
+        get("/orders/{{id}}?q={{plain}}&token={{password}}#x"),
+        with(
+            get("/x"),
+            vec![
+                Row::new("accept", "text/plain"),
+                Row::new("X-Two", "1"),
+                Row::new("Host", format!("127.0.0.1:{port}")),
+                Row::new("X-Two", "{{password}}"),
+                off,
+            ],
+        ),
+        with(get("/x"), vec![Row::new("Cookie", "a={{password}}; b=2")]),
+        Draft {
+            auth: Some(Auth::Bearer {
+                token: "{{password}}".into(),
+            }),
+            ..post(
+                "/x",
+                Body::Json(typed(
+                    "{\"a\": \"{{id}}\",\r\n \"password\": \"{{password}}\"}",
+                )),
+            )
+        },
+        Draft {
+            auth: Some(Auth::ApiKey {
+                name: "k".into(),
+                value: "{{api_key}}".into(),
+                place: ApiKeyPlace::Query,
+            }),
+            ..post(
+                "/x?a=1",
+                Body::Json(typed("{\"a\": \"{{plain}} {{api_key}}\"}")),
+            )
+        },
+        Draft {
+            auth: Some(Auth::ApiKey {
+                name: "x-k".into(),
+                value: "literal".into(),
+                place: ApiKeyPlace::Header,
+            }),
+            path: BTreeMap::from([("one".into(), "{{id}}".into())]),
+            ..post("/{one}", Body::Xml(typed("")))
+        },
+        with(
+            post("/x", Body::Text(typed("{{id}}\nline"))),
+            vec![Row::new("content-type", "text/markdown")],
+        ),
+        post(
+            "/x",
+            Body::Form {
+                fields: vec![Row::new("a b", "{{id}}&=+"), Row::new("pin", "12 34")],
+            },
+        ),
+        post(
+            "/x",
+            Body::Multipart {
+                parts: vec![
+                    part("a", Some("{{plain}}"), None),
+                    part("f\"", None, Some(file.clone())),
+                    part("password", Some("typed there"), None),
+                ],
+            },
+        ),
+        post("/x", Body::File { file }),
+    ];
+    let worth = [("password", SECRET), ("api_key", "k3y")];
+    let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+    let client = Client::new();
+    for (number, draft) in in_folder.into_iter().enumerate() {
+        let mut unsent = person.unsent(draft);
+        unsent.given = Some(files.given_in("c").unwrap());
+        let shown = unsent.clone().preview(&client, &untouched()).unwrap();
+        let said = format!("{shown:?}");
+        for secret in [SECRET, "k3y", "c00kie", "typed there", "12+34", "literal"] {
+            assert!(!said.contains(secret), "{number}: {secret} in {said}");
+        }
+
+        let arrived = attend(&listener);
+        let ready = ready(unsent.prepare(&person.sources()).unwrap());
+        let (mut sending, _) = ready.send(&client);
+        let ended = sending.ended().await;
+        assert!(matches!(ended, SendState::Done(_)), "{number}: {ended:?}");
+        let arrived = arrived.join().unwrap();
+
+        let origin = regex::escape(&format!("http://127.0.0.1:{port}"));
+        let address = pattern(&shown.address, &worth);
+        let target = address.strip_prefix(&origin).unwrap();
+        let line = format!("{} {target} HTTP/1\\.1", shown.method);
+        assert!(
+            is_like(&line, &arrived.line),
+            "{number}: {line}, {}",
+            arrived.line
+        );
+
+        let names = |all: Vec<&String>| all.into_iter().cloned().collect::<Vec<_>>();
+        assert_eq!(
+            names(shown.headers.iter().map(|header| &header.name).collect()),
+            names(arrived.headers.iter().map(|(name, _)| name).collect()),
+            "{number}"
+        );
+        for (header, (name, value)) in shown.headers.iter().zip(&arrived.headers) {
+            let mut value = value.clone();
+            let mut says = pattern(&header.value, &worth);
+            if let Some(both) = value.strip_prefix("Basic ") {
+                value = String::from_utf8(STANDARD.decode(both).unwrap()).unwrap();
+                let shown = says.strip_prefix("Basic base64\\(").unwrap();
+                says = shown.strip_suffix("\\)").unwrap().to_owned();
+            }
+            assert!(is_like(&says, &value), "{number}: {name}: {says}, {value}");
+        }
+
+        let one = |piece: &BodyPiece| match piece {
+            BodyPiece::Of(piece) => pattern(std::slice::from_ref(piece), &worth),
+            BodyPiece::File { path, len } => {
+                let has = std::fs::read_to_string(path).unwrap();
+                assert_eq!(has.len() as u64, *len);
+                regex::escape(&has)
+            }
+        };
+        let body: String = shown.body.iter().map(one).collect();
+        assert!(
+            is_like(&body, &arrived.body),
+            "{number}: {body}, {}",
+            arrived.body
+        );
+    }
+}
+
+#[test]
+fn each_header_says_who_gives_it() {
+    let person = Person::with("[variables]\nbase = \"https://a.test\"\nt = \"1\"");
+    person.write(
+        "personal/apis/c/_folder.toml",
+        "base_url = \"{{base}}\"\nheaders = [{ name = \"X-A\", value = \"1\" }, \
+         { name = \"User-Agent\", value = \"ours\" }]\n\
+         [auth]\ntype = \"bearer\"\ntoken = \"{{t}}\"\n",
+    );
+    let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+    let show = |draft: Draft| {
+        let mut unsent = person.unsent(draft);
+        unsent.given = Some(files.given_in("c").unwrap());
+        unsent.preview(&Client::new(), &untouched()).unwrap()
+    };
+    let folder = person
+        .personal()
+        .join("apis")
+        .join("c")
+        .join("_folder.toml");
+    let of_the_folder = HeaderFrom::Folder(folder.clone());
+
+    let shown = show(post("/x", Body::Json(typed("{}"))));
+    let of = |name| header_of(&shown, name);
+    assert_eq!(of("Host"), ("a.test".into(), HeaderFrom::App));
+    assert_eq!(
+        of("Content-Type"),
+        ("application/json".into(), HeaderFrom::Body)
+    );
+    assert_eq!(of("X-A"), ("1".into(), of_the_folder.clone()));
+    assert_eq!(of("User-Agent"), ("ours".into(), of_the_folder.clone()));
+    let auth = HeaderFrom::Auth(Some(folder));
+    assert_eq!(of("Authorization"), ("Bearer <t>".into(), auth));
+    assert_eq!(of("Accept"), ("*/*".into(), HeaderFrom::App));
+    assert_eq!(of("Content-Length"), ("2".into(), HeaderFrom::App));
+
+    // The nearest one wins, and one that is turned off here turns the folder's off.
+    let off = Row {
+        enabled: false,
+        ..Row::new("user-agent", "")
+    };
+    let own = vec![Row::new("x-a", "2"), Row::new("Host", "b.test"), off];
+    let shown = show(Draft {
+        headers: own,
+        auth: Some(Auth::Basic {
+            username: "ada".into(),
+            password: "typed-password".into(),
+        }),
+        ..get("/x")
+    });
+    let of = |name| header_of(&shown, name);
+    assert_eq!(of("X-A"), ("2".into(), HeaderFrom::Request));
+    assert_eq!(of("Host"), ("b.test".into(), HeaderFrom::Request));
+    assert_eq!(of("User-Agent").1, HeaderFrom::App);
+    let basic = "Basic base64(ada:<?>)".to_owned();
+    assert_eq!(of("Authorization"), (basic, HeaderFrom::Auth(None)));
+}
+
+#[test]
+fn seeing_it_reads_no_secret_runs_nothing_and_sends_nothing() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    listener.set_nonblocking(true).unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let person = Person::with(
+        r#"[variables]
+        own = { secret = "keychain" }
+        set = { secret = "env:SET" }
+        command = { secret = "cmd:pass show x" }
+        each = { secret = "prompt" }
+        "#,
+    );
+    for name in ["own", "set", "command", "each"] {
+        let value = format!("{{{{{name}}}}}");
+        let address = format!("http://127.0.0.1:{port}/{value}?a=<{value}>");
+        let draft = Draft {
+            method: "DELETE".into(),
+            body: Some(Body::Text(typed(&value))),
+            ..with_header(&address, "X-A", &format!("- {value} -"))
+        };
+        let shown = preview(&person, draft).unwrap();
+        let address = format!("http://127.0.0.1:{port}/<{name}>?a=%3C<{name}>%3E");
+        assert_eq!(text_of(&shown.address), address);
+        assert_eq!(header_of(&shown, "X-A").0, format!("- <{name}> -"));
+        assert_eq!(header_of(&shown, "Content-Length").0, "<when sent>");
+        assert_eq!(body_text(&shown), format!("<{name}>"));
+    }
+    let nobody = listener.accept().unwrap_err();
+    assert_eq!(nobody.kind(), std::io::ErrorKind::WouldBlock);
+}
+
+/// Each place where a value that may be a secret could be seen, and what is seen there.
+#[test]
+fn what_may_be_a_secret_is_not_shown() {
+    let person = Person::with(
+        r#"[variables]
+        auth_url = "https://auth.test/t0ps3cret/x"
+        api_token = "t0ps3cret"
+        plain = "t0ps3cret"
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.t0ps3cret"
+        host = "ana:t0ps3cret@b.test"
+        "#,
+    );
+    let show = |draft: Draft| {
+        let shown = preview(&person, draft).unwrap();
+        let said = format!("{shown:?}");
+        assert!(!said.contains("t0ps3cret"), "{said}");
+        assert!(!said.contains("zz"), "{said}");
+        shown
+    };
+    for (address, told) in [
+        ("{{auth_url}}/orders", "https://auth.test/<auth_url>/orders"),
+        (
+            "https://a.test/{{api_token}}/{{jwt}}",
+            "https://a.test/<api_token>/<jwt>",
+        ),
+        (
+            "https://a.test/?token=t0ps3cret&b=1",
+            "https://a.test/?token=<?>&b=1",
+        ),
+        (
+            "https://a.test/?token={{plain}}",
+            "https://a.test/?token=<?>",
+        ),
+    ] {
+        assert_eq!(text_of(&show(get(address)).address), told, "{address}");
+    }
+    for (name, value, told) in [
+        ("Authorization", "Bearer {{plain}}", "Bearer <plain>"),
+        ("Authorization", "Bearer t0ps3cret", "Bearer <?>"),
+        (
+            "Cookie",
+            "sid=t0ps3cret; b={{api_token}}",
+            "sid=<?>; b=<api_token>",
+        ),
+        ("X-A", "{{api_token}}", "<api_token>"),
+        ("X-A", "{{host}}", "<host>"),
+    ] {
+        let shown = show(with_header("https://a.test", name, value));
+        assert_eq!(header_of(&shown, name).0, told, "{name}: {value}");
+    }
+    let auth = |auth: Auth| {
+        let shown = show(Draft {
+            auth: Some(auth),
+            ..get("https://a.test")
+        });
+        text_of(
+            &shown
+                .headers
+                .iter()
+                .find(|h| matches!(h.from, HeaderFrom::Auth(_)))
+                .unwrap()
+                .value,
+        )
+    };
+    let basic = |username: &str, password: &str| Auth::Basic {
+        username: username.into(),
+        password: password.into(),
+    };
+    assert_eq!(auth(basic("ada", "{{plain}}")), "Basic base64(ada:<plain>)");
+    assert_eq!(auth(basic("ada", "t0ps3cret")), "Basic base64(ada:<?>)");
+    // Some services have their key as the user.
+    assert_eq!(auth(basic("{{plain}}", "")), "Basic base64(<plain>:)");
+    assert_eq!(auth(basic("t0ps3cret", "")), "Basic base64(<?>:)");
+    let key = |value: &str| Auth::ApiKey {
+        name: "X-K".into(),
+        value: value.into(),
+        place: ApiKeyPlace::Header,
+    };
+    assert_eq!(auth(key("t0ps3cret")), "<?>");
+    assert_eq!(auth(key("{{plain}}")), "<plain>");
+
+    let path = Draft {
+        path: BTreeMap::from([
+            ("token".into(), "{{plain}}".into()),
+            ("pin".into(), "t0ps3cret".into()),
+        ]),
+        ..get("https://a.test/{token}/{pin}")
+    };
+    assert_eq!(text_of(&show(path).address), "https://a.test/<plain>/<?>");
+
+    let part = |name: &str, value: &str| Part {
+        name: name.into(),
+        value: Some(value.into()),
+        file: None,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    for (body, told) in [
+        (
+            Body::Json(typed("{\"password\": \"{{plain}}\"}")),
+            "{\"password\": \"<?>\"}",
+        ),
+        (
+            Body::Json(typed("{\"pin\": \"t0ps3cret\"}")),
+            "{\"pin\": \"<?>\"}",
+        ),
+        (Body::Text(typed("{{jwt}}")), "<jwt>"),
+        (
+            Body::Form {
+                fields: vec![Row::new("token", "t0ps3cret"), Row::new("pin", "{{plain}}")],
+            },
+            "token=<?>&pin=<plain>",
+        ),
+    ] {
+        assert_eq!(body_text(&show(post("https://a.test", body))), told);
+    }
+    let parts = vec![part("token", "t0ps3cret"), part("pin", "{{plain}}")];
+    let shown = body_text(&show(post("https://a.test", Body::Multipart { parts })));
+    assert_eq!(
+        shown,
+        "--<when sent>\r\nContent-Disposition: form-data; name=\"token\"\r\n\r\n<?>\r\n\
+         --<when sent>\r\nContent-Disposition: form-data; name=\"pin\"\r\n\r\n<plain>\r\n\
+         --<when sent>--\r\n"
+    );
+}
+
+/// What stops a send is told when it is seen, and says no secret either.
+#[test]
+fn what_would_not_be_sent_is_not_shown_as_if_it_were() {
+    let person = Person::with(
+        "hosts = [\"api.test\"]\n[variables]\nkey = { secret = \"keychain:shared\" }\n\
+         line = \"a\\nb\"",
+    );
+    person.keep("shared");
+    for draft in [
+        get("https://{{gone}}/"),
+        get("https://{{key}}.test/"),
+        get("https://a.test/{{ key }}"),
+        with_header("https://other.test/", "X-A", "{{key}}"),
+        with_header("https://api.test/", "X-A", "{{line}}"),
+        with_header("https://api.test/", "Content-Length", "3"),
+        post(
+            "https://api.test/",
+            Body::File {
+                file: "{{key}}".into(),
+            },
+        ),
+        get("https://user:t0ps3cret@api.test/"),
+    ] {
+        let refused = person.refused(draft.clone());
+        let told = preview(&person, draft).unwrap_err();
+        assert_eq!(told, refused);
+        assert!(!format!("{told} {told:?}").contains("t0ps3cret"));
+    }
+    // In no environment, no variable has a value.
+    for draft in [
+        get("https://{{key}}.test/"),
+        get("https://a.test/{{ key }}"),
+        post(
+            "https://a.test/",
+            Body::File {
+                file: "{{key}}".into(),
+            },
+        ),
+    ] {
+        let mut unsent = person.unsent(draft);
+        unsent.environment = None;
+        let refused = unsent.clone().prepare(&person.sources());
+        let told = unsent.preview(&Client::new(), &untouched());
+        assert_eq!(told.unwrap_err(), refused.map(|_| ()).unwrap_err());
+    }
+    // Nothing of a team is read before it is trusted.
+    person.write(
+        "repo/.spelaion/environments/e.toml",
+        "[variables]\na = \"1\"",
+    );
+    let team = EnvironmentsFolder::team(
+        &person.dir.path().join("repo/.spelaion"),
+        &person.personal(),
+    );
+    let mut unsent = person.unsent(get("https://api.test/{{a}}"));
+    unsent.environment = Some(team.open("e").unwrap());
+    let refused = unsent
+        .clone()
+        .prepare(&person.sources())
+        .map(|_| ())
+        .unwrap_err();
+    let told = unsent.preview(&Client::new(), &untouched()).unwrap_err();
+    assert_eq!(told, refused);
+}

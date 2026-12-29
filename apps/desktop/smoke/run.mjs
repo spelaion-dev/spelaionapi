@@ -1132,6 +1132,15 @@ const steps = [
       await variable("base", server.address);
       await variable("token", variables.secret.replace("{{reference}}", "prompt"));
       await page.accessible("the variables of a request");
+      await page.choose(request.sections, "preview");
+      const seen = `document.querySelector('.tab-panel:not([hidden]) .answer-page')?.textContent`;
+      await page.waitFor("what would be sent", `${seen}?.includes(${JSON.stringify(`${server.address}/guarded?token={{token}}`)}) && ${seen}.includes('User-Agent')`);
+      await page.accessible("what a request would send");
+      await page.shot("50-preview-light");
+      await page.choose(request.sections, "headers");
+      await page.waitFor("the headers that the app adds", `[...document.querySelectorAll('.tab-panel:not([hidden]) .rows-caption')].some((one) => one.textContent === ${JSON.stringify(texts.en.preview.also)})`);
+      await page.accessible("the headers that go with a request");
+      expect(server.asked("/guarded") === 0, "seeing what would be sent sent it");
 
       await page.sendByCommand();
       await secret();

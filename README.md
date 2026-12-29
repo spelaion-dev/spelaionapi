@@ -31,6 +31,9 @@ refuses secrets, servers that are not verified and agent access. The app opens a
 trusted it, nor after it changes. `spelaionapi mcp` is an MCP server: an AI agent sees and sends the
 saved requests that you let it use, only the ones that read, and every call is recorded
 ([how](docs/mcp.md)).
+
+All that a request would send can be seen before it is sent, without reading its secrets.
+
 The first release will be v0.1.
 
 ## Out of scope

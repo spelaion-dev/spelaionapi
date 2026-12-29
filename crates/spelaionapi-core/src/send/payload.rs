@@ -26,6 +26,12 @@ pub struct Payload {
     stretches: Vec<Stretch>,
 }
 
+/// A piece of a body, to be shown. It may have a secret: it has no `Debug`.
+pub(crate) enum BodyShown {
+    Text(String),
+    File { path: PathBuf, len: u64 },
+}
+
 #[derive(Clone)]
 enum Stretch {
     Bytes(Bytes),
@@ -64,7 +70,7 @@ impl Payload {
         self.stretches.push(Stretch::File(Arc::new(file)));
     }
 
-    pub(super) fn len(&self) -> u64 {
+    pub(crate) fn len(&self) -> u64 {
         self.stretches.iter().map(Stretch::len).sum()
     }
 
@@ -78,6 +84,18 @@ impl Payload {
             }
         }
         written
+    }
+
+    /// What it has, in order, with no file read.
+    pub(crate) fn shown(&self) -> Vec<BodyShown> {
+        let one = |stretch: &Stretch| match stretch {
+            Stretch::Bytes(bytes) => BodyShown::Text(String::from_utf8_lossy(bytes).into_owned()),
+            Stretch::File(file) => BodyShown::File {
+                path: file.path.clone(),
+                len: file.len,
+            },
+        };
+        self.stretches.iter().map(one).collect()
     }
 
     /// All of it.

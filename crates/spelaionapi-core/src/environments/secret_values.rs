@@ -73,6 +73,27 @@ impl Values {
         values
     }
 
+    /// Those of `names` that are no secret, each with what `instead` says in its place.
+    pub fn with(
+        mut self,
+        names: &BTreeSet<String>,
+        instead: impl Fn(&str, &str) -> String,
+    ) -> Self {
+        for (name, worth) in &mut self.by_name {
+            if let Worth::Text(text) = worth
+                && names.contains(name)
+            {
+                *text = instead(name, text);
+            }
+        }
+        self
+    }
+
+    /// The names of the texts that may be a secret too.
+    pub fn may_be_secret(&self) -> impl Iterator<Item = &String> {
+        self.may_be.iter().map(|(name, _)| name)
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         Some(match self.by_name.get(name)? {
             Worth::Text(text) => text.clone(),
@@ -211,35 +232,7 @@ pub(super) fn read_values(
     sources: &SecretSources,
 ) -> Result<(Values, Vec<AskedSecret>), ValueError> {
     // Before any secret is read, which may ask to unlock the keychain or start a program.
-    let mut values = Values::default();
-    let mut secrets = Vec::new();
-    for name in &uses.names {
-        match environment.says.variables.get(name) {
-            None => return Err(ValueError::None { name: name.clone() }),
-            Some(Value::Text(text)) => {
-                let from = text;
-                let text = expanded(name, from, environment.personal(), sources)?;
-                if is_whole_secret(name, from, &text) {
-                    values.may_be.push((name.clone(), text.clone()));
-                } else {
-                    // Without the rest: the server of an address is in any answer.
-                    let secrets = secrets_of(&text, &places_in_variable(name, &text)).into_iter();
-                    let secrets = secrets.map(|secret| (name.clone(), secret));
-                    values.may_be.extend(secrets);
-                }
-                values.by_name.insert(name.clone(), Worth::Text(text));
-            }
-            Some(Value::Secret(at)) => secrets.push((name, &at.secret)),
-        }
-    }
-    // Nothing is asked for one that is not sent: what it is compared with is then not known.
-    for name in &uses.to_compare {
-        if let Some(Value::Text(text)) = environment.says.variables.get(name)
-            && let Ok(text) = expanded(name, text, environment.personal(), sources)
-        {
-            values.by_name.insert(name.clone(), Worth::Text(text));
-        }
-    }
+    let (mut values, secrets) = read_texts(environment, uses, sources)?;
     let mut asked = Vec::new();
     if secrets.is_empty() {
         return Ok((values, asked));
@@ -278,6 +271,63 @@ pub(super) fn read_values(
         }
     }
     Ok((values, asked))
+}
+
+/// What the variables that `uses` names are worth, with what `instead` says of its name in the
+/// place of each secret: none is read, and no program is run.
+pub(super) fn values_without_secrets(
+    environment: &OpenEnvironment,
+    uses: &Uses,
+    sources: &SecretSources,
+    instead: impl Fn(&str) -> String,
+) -> Result<Values, ValueError> {
+    let (mut values, secrets) = read_texts(environment, uses, sources)?;
+    for (name, _) in secrets {
+        let word = Secret::new(instead(name));
+        values.by_name.insert(name.clone(), Worth::Secret(word));
+    }
+    Ok(values)
+}
+
+/// A secret of an environment: the name of its variable, and where it is.
+type SecretNamed<'a> = (&'a String, &'a String);
+
+/// The variables that are no secret, and the ones that are.
+fn read_texts<'a>(
+    environment: &'a OpenEnvironment,
+    uses: &'a Uses,
+    sources: &SecretSources,
+) -> Result<(Values, Vec<SecretNamed<'a>>), ValueError> {
+    let mut values = Values::default();
+    let mut secrets = Vec::new();
+    for name in &uses.names {
+        match environment.says.variables.get(name) {
+            None => return Err(ValueError::None { name: name.clone() }),
+            Some(Value::Text(text)) => {
+                let from = text;
+                let text = expanded(name, from, environment.personal(), sources)?;
+                if is_whole_secret(name, from, &text) {
+                    values.may_be.push((name.clone(), text.clone()));
+                } else {
+                    // Without the rest: the server of an address is in any answer.
+                    let secrets = secrets_of(&text, &places_in_variable(name, &text)).into_iter();
+                    let secrets = secrets.map(|secret| (name.clone(), secret));
+                    values.may_be.extend(secrets);
+                }
+                values.by_name.insert(name.clone(), Worth::Text(text));
+            }
+            Some(Value::Secret(at)) => secrets.push((name, &at.secret)),
+        }
+    }
+    // Nothing is asked for one that is not sent: what it is compared with is then not known.
+    for name in &uses.to_compare {
+        if let Some(Value::Text(text)) = environment.says.variables.get(name)
+            && let Ok(text) = expanded(name, text, environment.personal(), sources)
+        {
+            values.by_name.insert(name.clone(), Worth::Text(text));
+        }
+    }
+    Ok((values, secrets))
 }
 
 /// `text`, of the variable `name`, with its `${…}` replaced.

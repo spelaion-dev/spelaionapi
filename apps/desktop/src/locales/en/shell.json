@@ -165,6 +165,7 @@
     "fileType": "It says what it is only if a “Content-Type” header does.",
     "credentials": "In the file of this request as text, for whoever reads it: {{names}}.",
     "variables": "Variables",
+    "preview": "Preview",
     "auth": "Authentication",
     "authWith": "Authentication ({{kind}})",
     "options": "Options",
@@ -1067,6 +1068,23 @@
     "tunnel": "Network profile",
     "directly": "None: directly",
     "tunnelHelp": "The proxy and the SSH servers that its requests go through. Each one is a file in the “tunnels” folder of your own folder, shared with SpelaionSSH and SpelaionDB."
+  },
+  "preview": {
+    "also": "Also sent",
+    "givenBy": "From",
+    "from": {
+      "request": "This request",
+      "folder": "Folder “{{folder}}”",
+      "auth": "Authentication",
+      "authOf": "Authentication of “{{folder}}”",
+      "body": "The type of the body",
+      "cookies": "The cookies that are kept",
+      "app": "The app"
+    },
+    "hidden": "(hidden: it may be a secret)",
+    "whenSent": "(known when it is sent)",
+    "file": "(what {{file}} has: {{size}})",
+    "noBody": "It is sent with no body."
   },
   "variables": {
     "caption": "Variables of the request",

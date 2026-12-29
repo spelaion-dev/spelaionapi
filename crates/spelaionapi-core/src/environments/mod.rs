@@ -12,6 +12,7 @@
 //! - `hosts_guard`: where its secrets may go.
 //! - `send_guard`: what a send has to pass, and the question of a guarded environment.
 //! - `preparing`: from what a tab has to what is sent.
+//! - `preview`: what would be sent, with no secret read.
 //! - `agent_guard`: what a send that an agent asks for has to pass besides.
 //! - `active`: the one that was chosen last.
 
@@ -21,6 +22,7 @@ mod folder;
 mod hosts_guard;
 mod model;
 mod preparing;
+mod preview;
 mod reading;
 mod secret_values;
 mod send_guard;
@@ -42,6 +44,7 @@ pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
 pub use preparing::{
     NotSent, Ready, RequestOf, SavedRequest, SecretsAsked, Step, TypedSecret, Unsent,
 };
+pub use preview::{BodyPiece, HeaderShown, Piece, Preview};
 pub use reading::{EnvironmentProblem, InvalidEnvironment};
 pub(crate) use secret_values::Values;
 pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};

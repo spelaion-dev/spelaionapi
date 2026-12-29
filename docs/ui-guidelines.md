@@ -189,6 +189,9 @@ a time.
   for every tab. One that is gone or does not load stays there and says so, and nothing is sent.
 - **The variables** that the request uses are one of its parts (`UsedVariables`), each with its value
   there or why it has none. A secret says where it is read, never its value.
+- **What would be sent** (`RequestPreview`) is another: the address, every header with who gives it,
+  and the body, with the variables replaced. A secret is there by the name of its variable. Under the
+  headers of the request are the others that go with them. Seeing it sends nothing.
 - **What is being written is completed** (`VariableField`, and `editorVariables` in the body): `{{`
   offers the environment's variables, and a header its name and what it usually says. The keys are
   the same everywhere: the arrows, Enter or Tab to take one, Escape to close the list and
