@@ -148,6 +148,11 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const keys = useMemo(() => bindings(settings.shortcuts), [settings.shortcuts]);
   setKeysInForce(keys);
 
+  // The second frame begins once the first one is on the screen.
+  useEffect(() => {
+    requestAnimationFrame(() => requestAnimationFrame(() => void commands.pageReady()));
+  }, []);
+
   const refreshSettings = useRef<() => void>(() => undefined);
   useEffect(() => {
     const following = followSettings(
