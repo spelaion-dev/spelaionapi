@@ -3,6 +3,7 @@
 import type { TFunction } from "i18next";
 import type {
   BodyFileProblemItem,
+  ClientFileProblemItem,
   CommandError_Serialize as CommandError,
   DraftProblemItem,
   FolderProblemItem_Serialize as FolderProblemItem,
@@ -438,6 +439,25 @@ export function historyProblemText(t: Say, problem: HistoryProblemItem): string 
   }
 }
 
+/** Why the file of a program that runs an agent is as it was. */
+export function clientFileProblemText(t: Say, problem: ClientFileProblemItem): string {
+  switch (problem.kind) {
+    case "unreadable":
+    case "notWritten":
+      return t(`agents.problem.${problem.kind}`, { detail: problem.detail });
+    case "notValid":
+      return t("agents.problem.notValid", { line: problem.line });
+    case "unexpected":
+    case "noProgram":
+    case "changed":
+      return t(`agents.problem.${problem.kind}`);
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Why a request or a folder was not saved, moved… */
 function saveProblemText(t: Say, problem: SaveProblemItem): string {
   switch (problem.kind) {
@@ -701,6 +721,10 @@ export function errorText(t: Say, error: CommandError): string {
       return t("errors.notAsked");
     case "history":
       return historyProblemText(t, error.problem);
+    case "audit":
+      return historyProblemText(t, error.problem);
+    case "clientFile":
+      return clientFileProblemText(t, error.problem);
     case "notCurl":
       return t(`curl.not.${error.problem}`);
     case "notPostman":

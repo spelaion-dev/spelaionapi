@@ -275,6 +275,12 @@ export const commands = {
 	deletePast: (id: PastId) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_past", { id })),
 	/**  Deletes the whole history. */
 	clearHistory: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_history")),
+	/**  The last calls of every agent, or the ones before `before`. */
+	listCalls: (before: CallId | null) => typedError<CallsPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_calls", { before })),
+	/**  The clients, and whether each one starts our server. */
+	mcpSetup: () => typedError<McpSetupItem, CommandError_Serialize>(__TAURI_INVOKE("mcp_setup")),
+	/**  Makes `client` start our server, because the person asked for it. */
+	setUpClient: (client: McpClientItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_up_client", { client })),
 	/**  Reads a cURL command. With no `shell`, its quotes say whose it is. */
 	readCurl: (text: string, shell: ShellItem | null) => typedError<PastedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_curl", { text, shell })),
 	/**
@@ -585,6 +591,63 @@ export type BodyWindowItem = {
 	count: number,
 };
 
+/**  How a call ended. */
+export type CallEndItem = { kind: "listed" } | { kind: "answered"; status: number } | 
+/**  It was sent, or tried, and no answer came. */
+{ kind: "failed"; detail: string } | 
+/**  Nothing was sent. */
+{ kind: "refused"; detail: string } | 
+/**  It was cut, or it has not ended. */
+{ kind: "notSaid" };
+
+/**  What a call is known by. */
+export type CallId = number;
+
+/**  A call of an agent. All its texts are what the agent said. */
+export type CallItem = CallItem_Serialize | CallItem_Deserialize;
+
+/**  A call of an agent. All its texts are what the agent said. */
+export type CallItem_Deserialize = {
+	id: CallId,
+	/**  In milliseconds since 1970. */
+	at: number,
+	/**  The program that it says it is. */
+	client: string,
+	tool: string,
+	request?: string | null,
+	environment?: string | null,
+	end: CallEndItem,
+};
+
+/**  A call of an agent. All its texts are what the agent said. */
+export type CallItem_Serialize = {
+	id: CallId,
+	/**  In milliseconds since 1970. */
+	at: number,
+	/**  The program that it says it is. */
+	client: string,
+	tool: string,
+	request: string | null,
+	environment: string | null,
+	end: CallEndItem,
+};
+
+export type CallsPageItem = CallsPageItem_Serialize | CallsPageItem_Deserialize;
+
+export type CallsPageItem_Deserialize = {
+	/**  The last one first. */
+	calls: CallItem_Deserialize[],
+	/**  Whether there are older ones. */
+	more: boolean,
+};
+
+export type CallsPageItem_Serialize = {
+	/**  The last one first. */
+	calls: CallItem_Serialize[],
+	/**  Whether there are older ones. */
+	more: boolean,
+};
+
 export type CellItem = {
 	kind: CellKindItem,
 	/**  Only its start, when it `is_cut`. */
@@ -624,6 +687,18 @@ export type ChangedItem_Deserialize = {
 export type ChangedItem_Serialize = {
 	id: string,
 	now: FileNowItem_Serialize,
+};
+
+/**  Why the file of a client is as it was. */
+export type ClientFileProblemItem = { kind: "unreadable"; detail: string } | { kind: "notValid"; line: number } | { kind: "unexpected" } | { kind: "noProgram" } | { kind: "changed" } | { kind: "notWritten"; detail: string };
+
+export type ClientSetupItem = {
+	client: McpClientItem,
+	/**  Where it reads its servers. */
+	file: string,
+	setup: SetupItem,
+	/**  What that file has to say, to write it by hand. */
+	byHand: string,
 };
 
 /**  A tab that is closed. */
@@ -733,6 +808,10 @@ review: number } |
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
 { kind: "history"; problem: HistoryProblemItem } | 
+/**  What agents asked for could not be read. */
+{ kind: "audit"; problem: HistoryProblemItem } | 
+/**  The file of a program that runs an agent is as it was. */
+{ kind: "clientFile"; problem: ClientFileProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */
@@ -831,6 +910,10 @@ review: number } |
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
 { kind: "history"; problem: HistoryProblemItem } | 
+/**  What agents asked for could not be read. */
+{ kind: "audit"; problem: HistoryProblemItem } | 
+/**  The file of a program that runs an agent is as it was. */
+{ kind: "clientFile"; problem: ClientFileProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */
@@ -1449,6 +1532,17 @@ export type ListedItem_Serialize = {
 
 /**  What a body can be shown as. */
 export type LookItem = "text" | "json" | "xml" | "csv" | "picture";
+
+/**  A program that runs an agent. */
+export type McpClientItem = "claudeCode" | "claudeDesktop" | "codex" | "cursor" | "windsurf" | "antigravity";
+
+export type McpSetupItem = {
+	/**  Whether there is a `spelaionapi` for them to start. */
+	hasProgram: boolean,
+	clients: ClientSetupItem[],
+	/**  Where the person writes what agents may use. */
+	accessFile: string,
+};
 
 export type MistakeItem = { kind: "empty" } | { kind: "tooLong" } | { kind: "written" } | { kind: "function"; name: string } | { kind: "variable" } | { kind: "tooDeep" };
 
@@ -2369,6 +2463,13 @@ export type SettingsState_Serialize = {
 	/**  The file does not load: the defaults apply, and saving is refused until it is fixed. */
 	problem: FileProblemItem_Serialize | null,
 };
+
+/**  Whether a client starts our server. */
+export type SetupItem = { kind: "notThere" } | { kind: "ready" } | 
+/**  It has our entry, and starts something else. */
+{ kind: "different" } | 
+/**  Its file is left alone. */
+{ kind: "unusable"; problem: ClientFileProblemItem };
 
 export type ShellItem = "bash" | "powerShell" | "cmd";
 

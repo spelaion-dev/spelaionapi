@@ -5,7 +5,7 @@ output. The agent's program starts it. **Agents can use nothing until you say wh
 can do is decided in the core, whatever the agent asks for.
 
 ## Turning it on
-There is no page for it in the app yet: write `api/agents.toml` in your personal folder, which is
+The app does not write yet what agents may use: write `api/agents.toml` in your personal folder, which is
 `%APPDATA%\spelaion` on Windows, `~/Library/Application Support/spelaion` on macOS and
 `~/.config/spelaion` on Linux (or what `SPELAION_USER_DIR` says).
 
@@ -39,7 +39,10 @@ own_environment = true
   nothing to anybody, and each call says why.
 - No file of a repository can say any of this.
 
-Then tell the agent's program to start it. In the format that most of them read:
+Then the agent's program has to start it. In the app, **Settings → MCP agents** does it for Claude
+Code, Claude Desktop, Codex, Cursor, Windsurf and Antigravity. It shows what is added and to which
+file, and writes it only when you press its button. All the rest of that file stays as it is, and one
+that does not load is not touched. By hand, in the format that most of them read:
 
 ```json
 { "mcpServers": { "spelaionapi": { "command": "spelaionapi", "args": ["mcp"] } } }
@@ -94,9 +97,10 @@ not a barrier: what protects you is what it cannot do.
 Each call is written in `api/audit.db` of your personal folder: when, the program that asked, the
 tool, the request, the environment and how it ended, cancelled included. It is written **before** anything is sent, and
 its end before the agent is told. If it cannot be written, nothing is sent, or nothing is told. One
-with no end was cut. SpelaionAPI never changes nor deletes what is there, so it only grows, and
-no faster than the calls can come. You can delete the file while no agent is using it. It has no
-secret and no body. The name of the program is what it says of itself: nothing proves it.
+with no end was cut. The app shows it all in **MCP agents**, in the side panel. SpelaionAPI never
+changes nor deletes what is there, so it only grows, and no faster than the calls can come. You can
+delete the file while no agent is using it. It has no secret and no body. The name of the program is
+what it says of itself: nothing proves it.
 
 ## What it does not protect from
 - **An agent that can write your files or run programs.** It can write `api/agents.toml`, or send

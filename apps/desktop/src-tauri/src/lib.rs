@@ -6,6 +6,7 @@
 //! `#[tauri::command]`: it is typed for TypeScript and answers even when it panics (`panics`).
 //! `npm run check` fails on a command declared otherwise.
 
+mod agents;
 mod answers;
 mod code;
 mod cookies;
@@ -120,6 +121,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             history::recall_past,
             history::delete_past,
             history::clear_history,
+            agents::list_calls,
+            agents::mcp_setup,
+            agents::set_up_client,
             curl::read_curl,
             curl::copy_as_curl,
             code::copy_as_code,

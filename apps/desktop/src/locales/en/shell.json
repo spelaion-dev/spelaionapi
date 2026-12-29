@@ -14,7 +14,8 @@
   },
   "views": {
     "requests": "Requests",
-    "history": "History"
+    "history": "History",
+    "agents": "MCP agents"
   },
   "sidePanel": {
     "hide": "Hide the side panel",
@@ -650,7 +651,8 @@
       "go_to_tab_6": "Go to tab 6",
       "go_to_tab_7": "Go to tab 7",
       "go_to_tab_8": "Go to tab 8",
-      "last_tab": "Go to the last tab"
+      "last_tab": "Go to the last tab",
+      "show_agents": "Show what agents asked for"
     },
     "unselected": "Needs something selected in Requests",
     "noTeam": "Needs something of a team selected in Requests",
@@ -705,7 +707,8 @@
       "shortcuts": "Shortcuts",
       "history": "History",
       "proxy": "Proxy",
-      "updates": "Updates"
+      "updates": "Updates",
+      "agents": "MCP agents"
     },
     "language": "Language",
     "languageSystem": "The system's",
@@ -820,7 +823,9 @@
     "notAsked": "That send does not wait for an answer any more. Nothing was sent.",
     "history": "Something of the history could not be done: {{detail}}",
     "historyNotKept": "What was sent is not in the history: {{detail}}",
-    "historyNotDeleted": "What was to be deleted of the history is still there: {{detail}}"
+    "historyNotDeleted": "What was to be deleted of the history is still there: {{detail}}",
+    "audit": "What agents asked for could not be read: {{detail}}",
+    "clientNotSetUp": "{{client}} was not set up: {{detail}}"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -1356,5 +1361,60 @@
     "reference": "“{{field}}”: {{problem}}",
     "secret": "“{{field}}” could not be read: {{problem}}",
     "folder": "its folder could not be found: {{detail}}"
+  },
+  "agents": {
+    "label": "What agents asked for",
+    "refresh": "Read it again",
+    "settings": "Set up an agent",
+    "empty": "No agent has asked for anything",
+    "emptyText": "Each call of an AI agent is written here before it is told anything. An agent sees nothing until you say what it may use.",
+    "older": "Show older ones",
+    "listed": "Listed",
+    "failed": "Failed",
+    "refused": "Refused",
+    "notSaid": "No ending",
+    "notSaidText": "It was cut, or it has not ended.",
+    "tool": "Tool",
+    "request": "Request",
+    "environment": "Environment",
+    "client": "Program, as it calls itself",
+    "when": "When",
+    "why": "Why",
+    "intro": "AI agents can use your saved requests through spelaionapi mcp, which their program starts, also with this app closed.",
+    "access": "They can use nothing until you say which collection and in which environment, in this file:",
+    "file": "Its file",
+    "add": "Add to {{client}}",
+    "replace": "Put it right in {{client}}",
+    "setup": {
+      "notThere": "It does not start SpelaionAPI yet.",
+      "ready": "It starts SpelaionAPI. If it was open when you added it, start it again.",
+      "different": "It has SpelaionAPI, but starts it in another way: from where it was before, perhaps.",
+      "unusable": "Its file is left as it is: {{detail}}. Put it right, or add this by hand."
+    },
+    "onlyOurs": "Only this is written in its file. All the rest of it stays.",
+    "noProgram": "The program spelaionapi is not beside this app nor in the PATH. Install it, or write its whole path in place of its name.",
+    "byHand": "What is added",
+    "copy": "Copy",
+    "copied": "Copied",
+    "notCopied": "Could not copy it: {{detail}}",
+    "calls": "Every call is written, also the ones that are refused.",
+    "showCalls": "Show the calls",
+    "problem": {
+      "unreadable": "it cannot be read ({{detail}})",
+      "notWritten": "it cannot be written ({{detail}})",
+      "notValid": "its line {{line}} is not well written",
+      "unexpected": "it has something else where the servers go",
+      "noProgram": "the program spelaionapi was not found",
+      "changed": "it changed at the same time, so try again"
+    },
+    "clients": {
+      "claudeCode": "Claude Code",
+      "claudeDesktop": "Claude Desktop",
+      "codex": "Codex",
+      "cursor": "Cursor",
+      "windsurf": "Windsurf",
+      "antigravity": "Antigravity"
+    },
+    "program": "Program that runs your agent"
   }
 }

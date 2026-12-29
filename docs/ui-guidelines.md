@@ -230,6 +230,16 @@ its method, its address, how it ended, how long it took, at what time and in whi
   Enter opens one and Delete deletes it. Escape empties the field. Deleting all of it asks first.
 - **A send that could not be kept** says so over the tabs, and why.
 
+### The agents
+The side panel's third view (`AgentsPanel`): what AI agents asked for, by days, the last one first,
+each with its request, how it ended, at what time and in which environment. It only reads.
+
+- **Opening one** shows under it all that was written of it, with why it was refused or failed. All of
+  it is what the agent said, so it is drawn as text.
+- **It is read** when it opens and when its button is pressed: another program writes it.
+- **Setting up an agent's program** (`AgentsPage`, in the settings) shows what is added and to which
+  file before its button writes it. A file that does not load has no button: it says at which line.
+
 ### The response
 Under the request that got it, in the lower half of its tab (`AnswerPanel`).
 

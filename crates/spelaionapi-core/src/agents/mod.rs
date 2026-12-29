@@ -44,7 +44,7 @@ use keys::without_keys;
 use places::Places;
 
 pub use access::ACCESS_FILE;
-pub use audit::{AUDIT_FILE, Asked, Audit, AuditError, Call, CallEnd};
+pub use audit::{AUDIT_FILE, Asked, Audit, AuditError, Call, CallEnd, calls};
 pub use sending::{Answered, BodyTold, Followed, Stopped};
 
 /// The requests that one list has.

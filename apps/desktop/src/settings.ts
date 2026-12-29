@@ -8,7 +8,7 @@ export type Settings = SettingsItem;
 export type SettingChange = SettingChangeItem;
 
 /** The categories of the Settings dialog, in its list's order. */
-export const SETTINGS_CATEGORIES = ["appearance", "editor", "history", "proxy", "shortcuts", "updates"] as const;
+export const SETTINGS_CATEGORIES = ["appearance", "editor", "history", "proxy", "agents", "shortcuts", "updates"] as const;
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 
 /** The control of a setting the core refused, by its place in the file. */
@@ -43,6 +43,7 @@ const AT_THEIR_CONTROL: { readonly [category in SettingsCategory]: readonly (key
   editor: ["editorFontSize"],
   history: [],
   proxy: ["proxyHost", "proxyPort", "proxyUser", "proxySkip"],
+  agents: [],
   shortcuts: [],
   updates: [],
 };

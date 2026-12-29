@@ -4,6 +4,7 @@
 
 use serde::Serialize;
 
+use crate::agents::ClientFileProblemItem;
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
@@ -103,6 +104,12 @@ pub enum CommandError {
     /// The history could not be read or written.
     #[error("the history: {problem:?}")]
     History { problem: HistoryProblemItem },
+    /// What agents asked for could not be read.
+    #[error("the audit: {problem:?}")]
+    Audit { problem: HistoryProblemItem },
+    /// The file of a program that runs an agent is as it was.
+    #[error("the client is not set up: {problem:?}")]
+    ClientFile { problem: ClientFileProblemItem },
     /// What was pasted is no cURL command that a request can be made of.
     #[error("it is no cURL command: {problem:?}")]
     NotCurl { problem: NotCurlItem },
