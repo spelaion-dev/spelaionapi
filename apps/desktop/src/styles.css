@@ -2024,7 +2024,11 @@ select.rows-field {
   outline-offset: var(--focus-ring);
 }
 
-/* The command palette: a field, and the commands with their keys. */
+/* The command palette: what it looks for, a field, and the commands with their keys or what was
+   found. */
+.palette-modes {
+  margin-bottom: var(--space-md);
+}
 .palette-search {
   width: 100%;
 }
@@ -2048,7 +2052,9 @@ select.rows-field {
   background: var(--accent-soft);
 }
 /* On the soft fill, --muted would fall under 4.5:1. */
-.palette-item-selected .palette-keys {
+.palette-item-selected .palette-keys,
+.palette-item-selected .palette-detail,
+.palette-item-selected .tree-method {
   color: var(--fg);
 }
 .palette-item[aria-disabled="true"] {
@@ -2063,6 +2069,32 @@ select.rows-field {
   color: var(--muted);
   font-family: var(--font-code);
   font-size: var(--text-sm);
+}
+
+/* What was found: its name over its address, or over where it has what is looked for. */
+.palette-hit {
+  display: flex;
+  flex-direction: column;
+}
+.palette-hit > span,
+.palette-above {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.palette-detail {
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+.palette-code {
+  font-family: var(--font-code);
+}
+.palette-more {
+  flex: none;
+}
+.palette-above {
+  flex: 0 1 auto;
+  max-width: 40%;
 }
 
 /* Settings' Shortcuts. */

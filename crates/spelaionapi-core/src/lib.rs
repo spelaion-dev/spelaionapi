@@ -8,6 +8,7 @@ pub mod check;
 pub mod collections;
 pub mod curl;
 pub mod environments;
+pub mod finder;
 pub mod folders;
 pub mod history;
 mod known_secrets;

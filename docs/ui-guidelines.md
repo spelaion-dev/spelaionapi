@@ -201,6 +201,19 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
 Every action is in the command palette; a menu is a shortcut to the ones on the thing under the
 pointer. Arrows move, Escape closes and gives the focus back.
 
+### The palette
+One box (`CommandPalette`) with three modes in a segmented control: the commands, "Go to" and
+"Inside requests". Each has its own key, which also changes to it when the box is open.
+
+- **Go to** finds requests, folders and environments by any part of their name, method, address or
+  folders. With nothing written it shows the last ones used. A request opens in its tab, a folder is
+  shown in the tree with the focus, and an environment opens to be edited: finding one never
+  switches to it.
+- **Inside requests** finds what they have written, and says in which part. A secret is neither
+  found nor shown.
+- **Enter never opens an older answer**: it waits for the one to what is written now. When there are
+  more than are shown, it says how many.
+
 ### Dialogs and confirmations
 Every modal is drawn by `Dialog`: a title, at most one sentence of context, a close button that
 does what Escape does, and the actions at the bottom right, Cancel before the action. A

@@ -11,6 +11,7 @@ mod cookies;
 mod curl;
 mod environments;
 mod error;
+mod finder;
 mod folders;
 mod history;
 #[cfg(target_os = "macos")]
@@ -63,6 +64,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::duplicate_item,
             requests::delete_item,
             requests::choose_body_file,
+            finder::open_finder,
+            finder::find,
+            finder::mark_used,
             open_tabs::restore_tabs,
             open_tabs::keep_tabs,
             open_tabs::set_tabs_aside,
@@ -141,6 +145,7 @@ pub fn run() {
         .plugin(tauri_plugin_dialog::init())
         .manage(sends::Sends::default())
         .manage(requests::Requests::default())
+        .manage(finder::Finding::default())
         .manage(postman::ReadImport::default())
         .manage(folders::Reviews::default())
         .manage(history::Histories::default())

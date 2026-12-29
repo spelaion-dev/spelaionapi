@@ -461,6 +461,120 @@ const steps = [
     },
   ],
   [
+    "any request, folder or environment is found by writing part of it, among 5,000 requests",
+    async () => {
+      const { finder, environment, dialog } = texts.en;
+      for (let folder = 0; folder < 50; folder += 1) {
+        mkdirSync(join(apis, `big/folder-${folder}`), { recursive: true });
+        for (let at = 0; at < 100; at += 1) {
+          writeFileSync(
+            join(apis, `big/folder-${folder}/request-${at}.toml`),
+            `schema_version = 1\nname = "Request ${folder}-${at}"\nmethod = "GET"\nurl = "https://api.example.com/things/${folder}/${at}"\nheaders = [{ name = "X-Number", value = "n${folder}-${at}" }, { name = "Authorization", value = "Bearer hunter-of-${at}" }]\n`,
+          );
+        }
+      }
+      mkdirSync(join(personal, "environments"), { recursive: true });
+      writeFileSync(join(personal, "environments/found.toml"), 'schema_version = 1\nname = "To be found"\n');
+      await page.comeBack();
+      await page.waitFor("the big collection", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'big')`, 120_000);
+      const field = "dialog[open] .palette-search";
+      const first = `document.querySelector('dialog[open] [role=option]')?.innerText ?? ''`;
+      const inFirst = (text) => page.waitFor(`${text} the first one found`, `(${first}).includes(${JSON.stringify(text)})`);
+
+      await page.press("D", { ctrl: true, shift: true });
+      await page.waitForDialog(finder.modes.names);
+      // With nothing written, the one that was in front last.
+      await inFirst("First one");
+      await page.accessible("what can be gone to");
+      await page.shot("48-go-to-light");
+      /** From each key to what is found for it, drawn. */
+      const typed = (texts) => () =>
+        driver.evaluate(`(async () => {
+          const field = document.querySelector(${JSON.stringify(field)});
+          const set = Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set;
+          const shown = () => document.querySelector('dialog[open] .palette-list')?.innerText ?? '';
+          const times = [];
+          for (const [text, expected] of ${JSON.stringify(texts)}) {
+            set.call(field, '');
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            for (const end = performance.now() + 5000; shown().includes(expected) && performance.now() < end; ) await new Promise((next) => setTimeout(next));
+            const start = performance.now();
+            set.call(field, text);
+            field.dispatchEvent(new Event('input', { bubbles: true }));
+            for (const end = start + 60000; !shown().includes(expected) && performance.now() < end; ) await new Promise((next) => setTimeout(next));
+            times.push(performance.now() - start);
+          }
+          return times;
+        })()`);
+      const quick = async (what, texts) => {
+        const { middle, times } = await quickest(typed(texts), { limit: 100, rounds: 5 });
+        const said = times.map((round) => round.map((time) => time.toFixed(1)).join(", ")).join(" | ");
+        log(`${what} in ${middle.toFixed(1)} ms: ${said}`);
+        expect(middle < 100, `${what} took ${middle.toFixed(1)} ms at its quickest: ${said}`);
+      };
+      await quick("found by name", [["49-99", "Request 49-99"], ["things/48/77", "Request 48-77"], ["folder-31 50", "Request 31-50"], ["get request 7-7", "Request 7-7"]]);
+      await page.replaceIn(field, "request");
+      await page.waitFor("how many there are", `document.querySelector('dialog[open] .palette-none')?.textContent === ${JSON.stringify(finder.first.replace("{{shown}}", "100").replace("{{total}}", "5000"))}`);
+      // Enter waits for what is found for what is written, however quick it is.
+      await driver.evaluate(`(() => { const field = document.querySelector(${JSON.stringify(field)});
+        Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'things/12/34');
+        field.dispatchEvent(new Event('input', { bubbles: true }));
+        return new Promise((next) => setTimeout(() => { field.dispatchEvent(new KeyboardEvent('keydown', { key: 'Enter', bubbles: true, cancelable: true })); next(true); })); })()`);
+      await page.waitForNoDialog();
+      await page.waitForTabs(["Request 12-34*"]);
+      await page.waitFor("the focus in the request", `document.activeElement?.matches('.request-address')`);
+      await page.waitFor("the request in the tree", `document.querySelector('.tree-row[aria-selected=true] .tree-name')?.textContent === 'Request 12-34'`);
+
+      await page.press("F", { ctrl: true, shift: true });
+      await page.waitFor("what to write", `document.querySelector('dialog[open] .palette-none')?.textContent === ${JSON.stringify(finder.start)}`);
+      // The first time, all that is written is read.
+      await page.replaceIn(field, "X-Number: n49-98");
+      await inFirst(`${finder.parts.header} · X-Number: n49-98`);
+      await quick("found inside", [["n3-4", "Request 3-4"], ["x-number: n49-99", "Request 49-99"], ["things/20/20", "Request 20-20"]]);
+      await page.replaceIn(field, "hunter-of");
+      await page.waitFor("no secret found", `document.querySelector('dialog[open] .palette-none')?.textContent === ${JSON.stringify(finder.none.inside)}`);
+      await page.replaceIn(field, "authorization");
+      await inFirst("Authorization: Bearer ***");
+      await page.accessible("what is found inside the requests");
+      await page.shot("49-inside-light");
+      await page.replaceIn(field, "x-folder");
+      await inFirst("Orders");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitFor("the folder in the tree, with the focus", `document.activeElement?.matches('.request-tree') && document.querySelector('.tree-row[aria-selected=true] .tree-name')?.textContent === 'Orders'`);
+
+      // The keys of a mode change to it when another one is in front, and so do the arrows.
+      await page.press("P", { ctrl: true, shift: true });
+      await page.waitForDialog(texts.en.palette.title);
+      await page.press("D", { ctrl: true, shift: true });
+      const mode = (name) => page.waitFor(`the mode ${name}`, `document.querySelector('dialog[open] [role=radio][aria-checked=true]')?.dataset.value === ${JSON.stringify(name)}`);
+      await mode("names");
+      await inFirst("Orders");
+      await page.press("Tab", { shift: true });
+      await page.press("ArrowRight");
+      await mode("inside");
+      await page.press("ArrowRight");
+      await mode("commands");
+      await page.press("ArrowRight");
+      await mode("names");
+      await page.replaceIn(field, "to be found");
+      await inFirst(finder.environment);
+      await page.press("Enter");
+      await page.waitForDialog(environment.editTitle.replace("{{name}}", "To be found"));
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+      const used = readFileSync(join(personal, "api/last-used.toml"), "utf8");
+      expect(used.indexOf('"found"') < used.indexOf('"shop/orders"') && used.indexOf('"shop/orders"') < used.indexOf('"big/folder-12/request-34"'), `the last used are\n${used}`);
+
+      await page.clickButton("Close Request 12-34", { label: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "big"), { recursive: true });
+      rmSync(join(personal, "environments/found.toml"));
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
+    },
+  ],
+  [
     "a body can be a form, parts or a file, and one that is missing is named before anything is sent",
     async () => {
       const { request, rows, draft } = texts.en;
@@ -1448,6 +1562,20 @@ const steps = [
       await driver.evaluate("document.querySelector('dialog[open] details').open = true");
       await page.accessible("what an import has, in the dark theme");
       await page.shot("55-import-dark-spanish");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      const { finder } = texts.es;
+      await page.press("D", { ctrl: true, shift: true });
+      await page.waitForDialog(finder.title.names);
+      await page.waitFor("what can be gone to", "document.querySelector('dialog[open] [role=option]')");
+      await page.accessible("what can be gone to, in the dark theme");
+      await page.shot("48-go-to-dark-spanish");
+      await page.press("F", { ctrl: true, shift: true });
+      await page.waitForDialog(finder.title.inside);
+      await page.replaceIn("dialog[open] .palette-search", "x-");
+      await page.waitFor("what is found inside", "document.querySelector('dialog[open] [role=option]')");
+      await page.accessible("what is found inside the requests, in the dark theme");
+      await page.shot("49-inside-dark-spanish");
       await page.press("Escape");
       await page.waitForNoDialog();
       // The badge of each type, in the menu's button and beside its name.

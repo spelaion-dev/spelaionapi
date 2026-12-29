@@ -1,10 +1,10 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TreeItemItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem } from "./bindings";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
-import { CommandPalette } from "./components/CommandPalette";
+import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { CookiesDialog } from "./components/CookiesDialog";
 import { CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
@@ -33,7 +33,7 @@ import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel
 import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
-import { folderSelected, isTeam, keyOf, teamOf } from "./tree";
+import { folderSelected, isTeam, keyOf, revealed, teamOf } from "./tree";
 import { useEnvironments } from "./useEnvironments";
 import { useHistory } from "./useHistory";
 import { type Forgotten, useKeeping } from "./useKeeping";
@@ -45,7 +45,7 @@ type Closing = readonly number[] | "window";
 
 /** The dialog in front, one at a time. */
 type Open =
-  | { readonly kind: "palette" }
+  | { readonly kind: "palette"; readonly mode: PaletteMode }
   | { readonly kind: "settings"; readonly category: SettingsCategory }
   /** Closing tabs, or the window, would lose what is written in `lost`. */
   | { readonly kind: "discard"; readonly lost: readonly Draft[]; readonly closing: Closing }
@@ -158,6 +158,12 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (document.activeElement?.closest(".tab-strip, .request-tree")) return;
     focusTab(inFront);
   }, [inFront, focusTab]);
+  // The requests that were in front last are found before the others.
+  const placeInFront = tabs.tabs.find((tab) => tab.id === inFront)?.place;
+  const requestInFront = placeInFront?.kind === "saved" ? placeInFront.request : null;
+  useEffect(() => {
+    if (requestInFront !== null) void commands.markUsed({ kind: "request", id: requestInFront });
+  }, [requestInFront]);
   /** Whether the tab in front takes the focus once it is drawn, wherever it is. */
   const focusNext = useRef(false);
   useEffect(() => {
@@ -190,7 +196,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   cookies.current = showCookies;
   const environmentActions = useMemo<EnvironmentActions>(
     () => ({
-      choose: (id) => void chooseEnvironment(id),
+      choose: (id) => {
+        void chooseEnvironment(id);
+        if (id !== null) void commands.markUsed({ kind: "environment", id });
+      },
       create: () => setDialog({ kind: "newEnvironment", inside: null }),
       edit: (id) => void edit.current(id),
       cookies: () => cookies.current(),
@@ -285,6 +294,35 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (review.status === "error") setFailure(review.error);
     else if (!review.data.isAsTrusted) setDialog({ kind: "review", review: review.data, tab: null });
     return null;
+  };
+
+  /** Opens what was found, and shows where it is in the tree. */
+  const goTo = (target: TargetItem) => {
+    switch (target.kind) {
+      case "request":
+        requests.setView((view) => revealed(view, { kind: "request", id: target.id }));
+        actions.open(target.id, true);
+        return;
+      case "folder":
+        flushSync(() => {
+          setPanel(REQUESTS);
+          requests.setView((view) => {
+            const next = revealed(view, { kind: "folder", id: target.id });
+            return { ...next, open: new Set([...next.open, target.id]) };
+          });
+        });
+        document.querySelector<HTMLElement>(".request-tree")?.focus();
+        void commands.markUsed(target);
+        return;
+      case "environment":
+        environmentActions.edit(target.id);
+        void commands.markUsed(target);
+        return;
+      default: {
+        const unknown: never = target;
+        return unknown;
+      }
+    }
   };
 
   /** Shows a send of the history in a tab of its own. Nothing is sent. */
@@ -413,7 +451,13 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         setDialog({ kind: "clearHistory" });
         return;
       case "command_palette":
-        setDialog({ kind: "palette" });
+        setDialog({ kind: "palette", mode: "commands" });
+        return;
+      case "go_to":
+        setDialog({ kind: "palette", mode: "names" });
+        return;
+      case "search_inside":
+        setDialog({ kind: "palette", mode: "inside" });
         return;
       case "toggle_side_panel":
         setPanel(toggled);
@@ -451,8 +495,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   };
 
   // The listeners below live as long as the window and call what the last render made.
-  const latest = useRef({ keys, run, askToClose, blocked });
-  latest.current = { keys, run, askToClose, blocked };
+  const latest = useRef({ keys, run, goTo, askToClose, blocked });
+  latest.current = { keys, run, goTo, askToClose, blocked };
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // The app's keys do not act behind a dialog.
@@ -528,12 +572,18 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "palette":
         return (
           <CommandPalette
+            mode={dialog.mode}
             unavailable={unavailable}
+            onMode={(mode) => setDialog({ kind: "palette", mode })}
             onCancel={() => setDialog(null)}
             onRun={(id) => {
               setDialog(null);
               // Once the palette has gone and given the focus back: a command may move it.
               requestAnimationFrame(() => latest.current.run(id));
+            }}
+            onGoTo={(target) => {
+              setDialog(null);
+              requestAnimationFrame(() => latest.current.goTo(target));
             }}
           />
         );
