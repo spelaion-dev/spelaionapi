@@ -16,6 +16,7 @@ use spelaion_files::edit::merge_tables;
 use toml_edit::DocumentMut;
 
 use crate::problem::{FileProblem, ProblemReason, check_version};
+use crate::proxy::{ProxyMode, ProxySettings, ProxyType};
 
 pub const SETTINGS_SCHEMA_VERSION: u32 = 1;
 
@@ -47,6 +48,8 @@ pub struct Settings {
     #[serde(default)]
     pub response: ResponseSettings,
     #[serde(default)]
+    pub proxy: ProxySettings,
+    #[serde(default)]
     pub updates: UpdateSettings,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
     /// keys away. An id no command has is kept: a newer version may have written it.
@@ -62,6 +65,7 @@ impl Default for Settings {
             editor: EditorSettings::default(),
             history: HistorySettings::default(),
             response: ResponseSettings::default(),
+            proxy: ProxySettings::default(),
             updates: UpdateSettings::default(),
             shortcuts: BTreeMap::new(),
         }
@@ -238,6 +242,12 @@ pub enum SettingChange {
         place: ResponsePlace,
         percent: u16,
     },
+    ProxyMode(ProxyMode),
+    ProxyType(ProxyType),
+    ProxyHost(String),
+    ProxyPort(u16),
+    ProxyUser(String),
+    ProxySkip(Vec<String>),
     UpdatesCheckOnStart(bool),
     /// A command's keys: `""` takes them away, and `None` puts back its default.
     Shortcut {
@@ -264,6 +274,12 @@ impl SettingChange {
                 ResponsePlace::Below => settings.response.size_below = percent,
                 ResponsePlace::Beside => settings.response.size_beside = percent,
             },
+            Self::ProxyMode(mode) => settings.proxy.mode = mode,
+            Self::ProxyType(kind) => settings.proxy.kind = kind,
+            Self::ProxyHost(host) => settings.proxy.host = host.trim().to_owned(),
+            Self::ProxyPort(port) => settings.proxy.port = port,
+            Self::ProxyUser(user) => settings.proxy.user = user.trim().to_owned(),
+            Self::ProxySkip(skip) => settings.proxy.skip = skip,
             Self::UpdatesCheckOnStart(checks) => settings.updates.check_on_start = checks,
             Self::Shortcut {
                 command,
@@ -290,6 +306,15 @@ pub enum SettingProblem {
     FontSize { found: u16, min: u16, max: u16 },
     #[error("{found} is not a size from {min} to {max} percent")]
     ResponseSize { found: u16, min: u16, max: u16 },
+    /// It is not said, as what is written in the place of a host may have a password.
+    #[error("it is not a host: only its name or its address, with no user, scheme or port")]
+    NotProxyHost,
+    #[error("0 is not a port")]
+    NotProxyPort,
+    #[error("it is not a user: it has a `:`, which is where a password starts, or is too long")]
+    NotProxyUser,
+    #[error("number {number} is not a host, a network such as 10.0.0.0/8 or a pattern with `*`")]
+    NotProxySkip { number: usize },
     #[error("{command} is not a command's id: lowercase letters, digits and _")]
     NotCommandId { command: String },
     /// The keys are not said: they are text of the file, which may be anything.
@@ -341,6 +366,9 @@ impl Settings {
                     },
                 );
             }
+        }
+        if let Some((field, problem)) = self.proxy.invalid() {
+            return invalid(field, problem);
         }
         for (command, keys) in &self.shortcuts {
             let command = command.clone();
@@ -577,6 +605,14 @@ mod tests {
         expected.response.place = ResponsePlace::Beside;
         expected.response.size_below = 80;
         expected.response.size_beside = 20;
+        expected.proxy = ProxySettings {
+            mode: ProxyMode::Own,
+            kind: ProxyType::Socks5,
+            host: "proxy.test".into(),
+            port: 1080,
+            user: "me".into(),
+            skip: vec!["*.corp".into(), "10.0.0.0/8".into()],
+        };
         expected.updates.check_on_start = false;
         expected
             .shortcuts
@@ -600,6 +636,12 @@ mod tests {
                 place: ResponsePlace::Beside,
                 percent: 20,
             },
+            SettingChange::ProxyMode(ProxyMode::Own),
+            SettingChange::ProxyType(ProxyType::Socks5),
+            SettingChange::ProxyHost(" proxy.test ".into()),
+            SettingChange::ProxyPort(1080),
+            SettingChange::ProxyUser("me".into()),
+            SettingChange::ProxySkip(vec!["*.corp".into(), "10.0.0.0/8".into()]),
             SettingChange::UpdatesCheckOnStart(false),
             shortcut("full_screen", Some("Ctrl+Shift+F")),
         ] {
@@ -765,6 +807,22 @@ mod tests {
                 Some(ProblemReason::WrongType),
             ),
             ("[shortcuts]\nclose_tab = \"hunter2\"", None),
+            // A password has no field, and is not told where one is looked for.
+            (
+                "[proxy]\nmode = \"hunter2\"",
+                Some(ProblemReason::UnknownValue {
+                    expected: vec!["system".into(), "own".into(), "none".into()],
+                }),
+            ),
+            (
+                "[proxy]\npassword = \"hunter2\"",
+                Some(ProblemReason::UnknownField {
+                    field: "password".into(),
+                }),
+            ),
+            ("[proxy]\nhost = \"me:hunter2@proxy.test\"", None),
+            ("[proxy]\nuser = \"me:hunter2\"", None),
+            ("[proxy]\nskip = [\"me:hunter2@corp.test\"]", None),
             ("theme = hunter2", Some(ProblemReason::Syntax)),
             ("theme = \"hunter2", Some(ProblemReason::Syntax)),
             ("theme = 'hunter2' hunter2", Some(ProblemReason::Syntax)),
@@ -789,6 +847,10 @@ mod tests {
             SettingChange::EditorFontSize(7),
             shortcut("Not an id", Some("")),
             shortcut("close_tab", Some("W")),
+            SettingChange::ProxyHost("http://me:hunter2@proxy.test:3128".into()),
+            SettingChange::ProxyUser("me:hunter2".into()),
+            SettingChange::ProxyPort(0),
+            SettingChange::ProxySkip(vec!["me:hunter2@corp.test".into()]),
         ] {
             let error = change_setting(dir.path(), change).unwrap_err();
             assert!(matches!(error, SettingsError::Invalid(_)), "{error}");

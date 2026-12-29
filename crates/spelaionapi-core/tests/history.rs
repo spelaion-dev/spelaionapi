@@ -85,6 +85,7 @@ impl Person {
                 id: "c/r".into(),
                 says: Request::new("GET", "/"),
             })),
+            proxy: Default::default(),
             trusted: None,
         };
         let sources = SecretSources {

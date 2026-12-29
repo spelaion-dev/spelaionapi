@@ -46,6 +46,8 @@ pub(super) struct Key {
     pub environment: Option<String>,
     /// The way there; `None`, directly.
     pub route: Option<Route>,
+    /// Whether it is to the proxy of `route`, and what goes by it is asked of it.
+    pub forwards: bool,
     pub server: Server,
     pub tls: TlsSettings,
 }
@@ -83,6 +85,8 @@ impl Idle {
             return Some(Connection {
                 sender: Sender::Http2(sender.clone(), pulse.clone()),
                 refusal: one.connection.refusal.clone(),
+                way: one.connection.way.clone(),
+                forwards: one.connection.forwards,
             });
         }
         Some(kept.swap_remove(at).connection)

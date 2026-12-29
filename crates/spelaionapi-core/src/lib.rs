@@ -22,6 +22,7 @@ pub mod paths;
 mod personal;
 pub mod postman;
 mod problem;
+pub mod proxy;
 #[cfg(test)]
 mod random_texts;
 pub mod running;

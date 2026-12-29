@@ -22,6 +22,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::drawings::DrawingItem;
 use crate::error::{CmdResult, CommandError};
+use crate::proxy::WayItem;
 use crate::sends::{NotFollowedItem, PhaseItem, SendErrorItem, Sends, ToRead};
 
 /// What a body can be shown as.
@@ -232,6 +233,8 @@ pub struct AnswerItem {
     pub timings: TimingsItem,
     /// The ones that pointed somewhere else and were followed until this one.
     pub hops: Vec<HopItem>,
+    /// Which way the last request went. `null`: it was sent before this was kept.
+    pub way: Option<WayItem>,
     /// Why it was not followed, if it points somewhere else and would have been.
     pub not_followed: Option<NotFollowedItem>,
     /// With the hops, in milliseconds.
@@ -267,6 +270,7 @@ impl From<&Answer> for AnswerItem {
             headers: answer.head.headers.iter().map(header).collect(),
             timings: answer.timings.into(),
             hops: answer.hops.iter().map(HopItem::from).collect(),
+            way: answer.way.as_ref().map(WayItem::from),
             not_followed: answer.not_followed.map(NotFollowedItem::from),
             took: milliseconds(answer.timings.total_after(&answer.hops)),
             length: answer.body.len(),

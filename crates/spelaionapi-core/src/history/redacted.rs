@@ -18,7 +18,8 @@ use crate::folders::id_in_team;
 use crate::known_secrets::{HIDDEN, KnownSecrets};
 use crate::secrets::Hiding;
 use crate::send::{
-    DraftProblem, Head, Hop, NotFollowed, SendError, SendState, SentCookies, Timings, secrets_of,
+    DraftProblem, Head, Hop, NotFollowed, SendError, SendState, SentSecrets, Timings, Way,
+    secrets_of,
 };
 
 /// What is kept of a body, in bytes.
@@ -150,8 +151,8 @@ pub struct Trace {
     pub(super) address: String,
     pub(super) request: KeptRequest,
     known: KnownSecrets,
-    /// The ones that went with it, which are known once they are sent.
-    cookies: SentCookies,
+    /// The ones that only the send knows, once they are sent.
+    secrets: SentSecrets,
 }
 
 /// It has the secrets that were sent.
@@ -168,6 +169,7 @@ impl Trace {
             given,
             environment,
             request,
+            proxy: _,
             trusted: _,
         } = unsent;
         let whole = draft.whole(given.clone(), |value| values.has_secret_in(value))?;
@@ -257,7 +259,7 @@ impl Trace {
             address,
             request: kept,
             known,
-            cookies: SentCookies::default(),
+            secrets: SentSecrets::default(),
         })
     }
 
@@ -266,9 +268,9 @@ impl Trace {
     }
 
     /// The person may have taken a while to say yes to it.
-    pub(crate) fn sent_now(self, unverified: bool, cookies: SentCookies) -> Self {
+    pub(crate) fn sent_now(self, unverified: bool, secrets: SentSecrets) -> Self {
         Self {
-            cookies,
+            secrets,
             at: now(),
             unverified,
             ..self
@@ -278,9 +280,7 @@ impl Trace {
     /// How it ended, without its secrets. `None` when it has not.
     pub(super) fn end(&self, state: &SendState, responses: bool) -> Option<(End, KeptBody)> {
         let mut known = self.known.clone();
-        for cookies in self.cookies.all() {
-            known.add_written("", &cookies);
-        }
+        self.secrets.add_to(&mut known);
         // The code of a redirect that was not followed: its body usually has the address too.
         if let SendState::Done(answer) = state
             && (300..400).contains(&answer.head.status)
@@ -316,6 +316,13 @@ impl Trace {
             };
             hops.iter().map(without).collect()
         };
+        let way_of = |way: &Option<Way>| {
+            let mut way = way.clone();
+            if let Some(way) = &mut way {
+                way.each_text(&mut |text| *text = out(text));
+            }
+            way
+        };
         Some(match state {
             SendState::Preparing
             | SendState::Connecting { .. }
@@ -332,6 +339,7 @@ impl Trace {
                     error,
                     timings: failure.timings,
                     hops: hops_of(&failure.hops),
+                    way: way_of(&failure.way),
                 };
                 (end, KeptBody::none(BodyKept::Whole))
             }
@@ -364,6 +372,7 @@ impl Trace {
                     timings: answer.timings,
                     hops: hops_of(&answer.hops),
                     not_followed: answer.not_followed,
+                    way: way_of(&answer.way),
                 };
                 (end, body)
             }
@@ -445,12 +454,17 @@ pub(super) enum End {
         hops: Vec<Hop>,
         #[serde(default)]
         not_followed: Option<NotFollowed>,
+        /// `None` also in what was kept before it was told.
+        #[serde(default)]
+        way: Option<Way>,
     },
     Failed {
         error: SendError,
         timings: Timings,
         #[serde(default)]
         hops: Vec<Hop>,
+        #[serde(default)]
+        way: Option<Way>,
     },
     Cancelled,
 }

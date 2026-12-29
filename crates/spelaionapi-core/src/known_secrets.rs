@@ -104,6 +104,24 @@ impl KnownSecrets {
         }
     }
 
+    /// The password of who goes somewhere with a user, alone and as both are written together.
+    pub fn add_basic(&mut self, user: &str, password: &str) {
+        self.add("", password);
+        let pair = STANDARD.encode(format!("{user}:{password}"));
+        self.add_written("", &format!("Basic {pair}"));
+    }
+
+    pub fn add_all(&mut self, other: &Self) {
+        for (own, theirs) in [
+            (&mut self.whole, &other.whole),
+            (&mut self.parts, &other.parts),
+            (&mut self.short, &other.short),
+            (&mut self.values, &other.values),
+        ] {
+            own.extend(theirs.iter().cloned());
+        }
+    }
+
     /// Whether every one can be found: one that is too short cannot, and then nothing that came
     /// back is kept.
     pub fn can_be_found(&self) -> bool {

@@ -22,7 +22,7 @@ use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
 use super::payload::Upload;
 use super::pulse::{ASKED_AFTER, Heard, Pulse};
-use super::route::{Route, Routes};
+use super::route::{Opened, Route, Routes};
 use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
 
 /// Between the start of one address and the next (RFC 8305).
@@ -58,6 +58,10 @@ pub(super) enum Sender {
 pub(super) struct Connection {
     pub sender: Sender,
     pub refusal: Refusal,
+    /// The way that it goes by. `None`: directly.
+    pub way: Option<Opened>,
+    /// Whether it is to the proxy of `way`, which is asked for what is asked of the server.
+    pub forwards: bool,
 }
 
 impl Connection {
@@ -88,39 +92,47 @@ pub(super) async fn open(
     let Key {
         environment,
         route,
+        forwards,
         server,
         tls,
     } = key;
-    match route {
-        Some(route) => {
-            let stream = by_route(&environment, &route, &server, &routes, &lifecycle).await?;
-            speak(stream, &server, &tls, &configs, &lifecycle).await
-        }
-        None => {
-            let stream = directly(&server, &lifecycle).await?;
-            speak(stream, &server, &tls, &configs, &lifecycle).await
-        }
-    }
+    let Some(route) = route else {
+        let stream = directly(&server, &lifecycle).await?;
+        return speak(stream, &server, &tls, &configs, &lifecycle).await;
+    };
+    let way = open_way(&environment, &route, &routes, &lifecycle).await?;
+    // Its name is looked up at the far end, and never here: what is asked of this network would
+    // say where the person goes, and another server could have that name in it.
+    let connection = if forwards {
+        // All that is opened is the way: whether the server is reached is the proxy's to say.
+        lifecycle.connecting(ConnectPhase::Route);
+        let stream = routes.to_proxy(&way).await?;
+        http1(stream, Refusal::default(), Phase::Route).await?
+    } else {
+        lifecycle.connecting(ConnectPhase::Tcp);
+        let stream = routes.stream(&way, &server).await?;
+        speak(stream, &server, &tls, &configs, &lifecycle).await?
+    };
+    Ok(Connection {
+        way: Some(way),
+        forwards,
+        ..connection
+    })
 }
 
-/// Its name is looked up at the far end, and never here: what is asked of this network would say
-/// where the person goes, and another server could have that name in it.
-async fn by_route(
+async fn open_way(
     environment: &Option<String>,
     route: &Route,
-    server: &Server,
     routes: &Arc<Routes>,
     lifecycle: &Arc<Lifecycle>,
-) -> Result<impl AsyncRead + AsyncWrite + Send + Unpin + 'static, SendError> {
-    let opened = match routes.take(environment, route) {
-        Some(opened) => opened,
+) -> Result<Opened, SendError> {
+    match routes.take(environment, route) {
+        Some(opened) => Ok(opened),
         None => {
             lifecycle.connecting(ConnectPhase::Route);
-            routes.open(environment, route, lifecycle).await?
+            routes.open(environment, route, lifecycle).await
         }
-    };
-    lifecycle.connecting(ConnectPhase::Tcp);
-    routes.stream(&opened, server).await
+    }
 }
 
 async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, SendError> {
@@ -176,6 +188,8 @@ where
     Ok(Connection {
         sender: Sender::Http2(sender, pulse),
         refusal,
+        way: None,
+        forwards: false,
     })
 }
 
@@ -208,6 +222,8 @@ where
     Ok(Connection {
         sender: Sender::Http1(sender),
         refusal,
+        way: None,
+        forwards: false,
     })
 }
 
@@ -236,6 +252,12 @@ async fn find(server: &Server, lifecycle: &Lifecycle) -> Result<Vec<SocketAddr>,
         return Err(not_found("the name has no address".to_owned()));
     }
     Ok(by_turns(found))
+}
+
+/// A connection to a proxy, by its name or its address.
+pub(super) async fn reach(host: &str, port: u16) -> io::Result<TcpStream> {
+    let found = tokio::net::lookup_host((host, port)).await?.collect();
+    connect(by_turns(found)).await
 }
 
 /// One IPv6 and one IPv4, by turns.

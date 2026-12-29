@@ -17,10 +17,10 @@ use hyper::header::{HeaderValue, USER_AGENT};
 use serde::{Deserialize, Serialize};
 use url::Url;
 
-use super::cookies::SentCookies;
 use super::lifecycle::Timings;
 use super::outgoing::{Outgoing, read_address, usual_headers};
 use super::payload::Payload;
+use super::sent_secrets::SentSecrets;
 use super::tls::TlsSettings;
 use crate::environments::{Asks, covers};
 use crate::known_secrets::KnownSecrets;
@@ -108,7 +108,7 @@ pub(super) struct Asked {
 }
 
 /// What comes after the answer to `from`. `has_gone` says whether its whole body went, and
-/// `before` how many were followed. `cookies` are the ones that went in the send.
+/// `before` how many were followed. `secrets` are the ones that only the send knows.
 pub(super) fn after(
     redirects: &Redirects,
     from: &Outgoing,
@@ -116,7 +116,7 @@ pub(super) fn after(
     headers: &HeaderMap,
     has_gone: bool,
     before: usize,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
 ) -> Next {
     let Redirects::Follow(following) = redirects else {
         return Next::End(None);
@@ -127,7 +127,7 @@ pub(super) fn after(
     if before >= MOST {
         return Next::End(Some(NotFollowed::TooMany));
     }
-    match follow(following, from, status, headers, has_gone, cookies) {
+    match follow(following, from, status, headers, has_gone, secrets) {
         Ok(asked) => Next::Ask(Box::new(asked)),
         Err(why) => Next::End(Some(why)),
     }
@@ -139,16 +139,14 @@ fn follow(
     status: u16,
     headers: &HeaderMap,
     has_gone: bool,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
 ) -> Result<Asked, NotFollowed> {
     let address = pointed_to(from, headers).ok_or(NotFollowed::NotAddress)?;
     let (server, authority, target) =
         read_address(address.as_str()).map_err(|_| NotFollowed::NotAddress)?;
     let elsewhere = server != from.server;
     let mut known = known.clone();
-    for cookies in cookies.all() {
-        known.add_written("", &cookies);
-    }
+    secrets.add_to(&mut known);
     if elsewhere && known.may_be_in(address.as_str()) {
         return Err(NotFollowed::SecretElsewhere);
     }
@@ -306,7 +304,7 @@ mod tests {
         status: u16,
         to: &[&str],
     ) -> Result<Asked, Option<NotFollowed>> {
-        let cookies = SentCookies::default();
+        let cookies = SentSecrets::default();
         match after(redirects, from, status, &located(to), true, 0, &cookies) {
             Next::Ask(asked) => Ok(*asked),
             Next::End(why) => Err(why),
@@ -489,7 +487,7 @@ mod tests {
             &located(&["/b"]),
             has_gone,
             before,
-            &SentCookies::default(),
+            &SentSecrets::default(),
         ) {
             Next::Ask(_) => None,
             Next::End(why) => why,

@@ -21,6 +21,7 @@ use super::types::Asks;
 use crate::collections::{Beside, Inherited, Request};
 use crate::history::Trace;
 use crate::problem::FileProblem;
+use crate::proxy::PersonsProxy;
 use crate::send::{
     Client, Draft, DraftProblem, Following, Made, Outgoing, Redirects, Sending, Terms, TlsSettings,
 };
@@ -120,7 +121,7 @@ impl Ready {
     pub fn send(self, client: &Client) -> (Sending, Trace) {
         let unverified = self.is_unverified();
         let sending = client.send(self.outgoing, self.terms);
-        let trace = self.trace.sent_now(unverified, sending.cookies());
+        let trace = self.trace.sent_now(unverified, sending.secrets());
         (sending, trace)
     }
 }
@@ -144,6 +145,8 @@ pub struct Unsent {
     /// `None`: in no environment, with no variables.
     pub environment: Option<OpenEnvironment>,
     pub request: RequestOf,
+    /// The person's proxy, for when no network profile says the way.
+    pub proxy: PersonsProxy,
     /// What the person trusts. With `None`, nothing of a team is sent.
     pub trusted: Option<TrustedFolders>,
 }
@@ -250,6 +253,7 @@ impl Unsent {
             let made = self.draft.outgoing_with(given, &values)?;
             let trace = Trace::of(&self, &values)?;
             let terms = Terms {
+                proxy: Some(self.proxy.with(sources)),
                 limits: made.limits,
                 redirects: redirects(made.follows, &trace, Asks::default()),
                 ..Terms::default()
@@ -303,6 +307,8 @@ impl Unsent {
         let asks = environment.kind.as_ref().map(|kind| kind.asks);
         let terms = Terms {
             environment: Some(environment.key()),
+            // What the environment says rules, and then the person's is not looked at.
+            proxy: route.is_none().then(|| self.proxy.with(sources)),
             route,
             tls,
             limits,

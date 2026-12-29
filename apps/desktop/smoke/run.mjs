@@ -1486,6 +1486,83 @@ const steps = [
     },
   ],
   [
+    "Settings says which proxy to go by, its password is asked for, and an answer says which way it went",
+    async () => {
+      const { ask, answer, settings, problems } = texts.en;
+      const inAnswer = (text) => page.waitFor(text, `document.querySelector('.tab-panel:not([hidden]) .answer-page')?.textContent.includes(${JSON.stringify(text)})`);
+      const openSettings = async () => {
+        await page.clickButton("Settings", { label: true });
+        await page.waitForDialog(settings.category.appearance);
+        await page.clickButton(settings.category.proxy);
+        await page.waitForDialog(settings.proxyProfileHelp);
+      };
+      const closeSettings = async () => {
+        await page.press("Escape");
+        await page.waitForNoDialog();
+      };
+      const write = async (label, text) => {
+        await page.fill(label, text);
+        await page.press("Enter");
+      };
+      const proxy = await proxyTo(server.address, "hunter4");
+      await openSettings();
+      await page.accessible("the system's proxy in Settings");
+      await page.shot("64-settings-proxy-light");
+      await page.clickButton(settings.proxyModeOwn);
+      await saved("[proxy]", 'mode = "own"');
+      await page.select(settings.proxyType, "socks5");
+      await saved('type = "socks5"');
+      // A whole address is not a host, and what it has may be a password: it is never written.
+      await write(settings.proxyHost, "me:hunter4@127.0.0.1");
+      await page.waitForDialog(problems.notProxyHost);
+      await page.accessible("a proxy that is refused");
+      expect(!readFileSync(settingsFile, "utf8").includes("hunter4"), "a password was written in the settings");
+      await write(settings.proxyHost, "127.0.0.1");
+      await saved('host = "127.0.0.1"');
+      await write(settings.proxyPort, String(proxy.port));
+      await saved(`port = ${proxy.port}`);
+      await write(settings.proxyUser, "me");
+      await saved('user = "me"');
+      await page.fill(settings.proxySkip, "localhost, *.corp");
+      await driver.evaluate("document.activeElement.blur()");
+      await saved('"*.corp"');
+      await page.accessible("the person's own proxy in Settings");
+      await page.shot("65-settings-own-proxy-light");
+      await closeSettings();
+
+      await page.press("T", { ctrl: true });
+      await page.sendTo("http://inside.test/proxied");
+      await page.waitForDialog(ask.proxyText.replace("{{host}}", `127.0.0.1:${proxy.port}`).replace("{{user}}", "me"));
+      expect(server.asked("/proxied") === 0, "it was sent before the password was typed");
+      await page.fill(ask.password, "hunter4");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForAnswer("200 OK");
+      expect(server.asked("/proxied") === 1 && proxy.names.join() === "inside.test", `the proxy was asked for ${proxy.names.join()}`);
+      await page.choose(answer.sections, "timings");
+      await inAnswer(answer.way.own.replace("{{address}}", `socks5://127.0.0.1:${proxy.port}`));
+      await page.accessible("which way an answer went");
+      await page.shot("66-way-light");
+      await page.choose(answer.sections, "body");
+      proxy.close();
+
+      // With none, the name means nothing here.
+      await openSettings();
+      await page.clickButton(settings.proxyModeNone);
+      await saved('mode = "none"');
+      await closeSettings();
+      await page.sendByCommand();
+      await page.waitForAnswer(answer.failedIn.dns);
+      await inAnswer(answer.way.directly);
+      await openSettings();
+      await page.clickButton(settings.proxyModeSystem);
+      await saved('mode = "system"');
+      await closeSettings();
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "redirects are followed and shown, with no credential for another server, and cookies are seen and deleted",
     async () => {
       const { request, answer, cookies, palette, dialog, rows } = texts.en;
@@ -2670,6 +2747,13 @@ const steps = [
       await page.waitForFocus("Change, with no keys", inChange);
       await press(shortcuts.resetOf);
       await page.waitForFocus("Change, with its own keys", inChange);
+      await page.clickButton(texts.en.settings.category.proxy);
+      await page.clickButton(texts.en.settings.proxyModeOwn);
+      await page.waitForDialog(texts.en.settings.proxySkipHelp);
+      await page.accessible("the person's own proxy in the dark theme");
+      await page.shot("67-settings-own-proxy-dark");
+      await page.clickButton(texts.en.settings.proxyModeSystem);
+      await saved('mode = "system"');
     },
   ],
   [

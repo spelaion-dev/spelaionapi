@@ -21,23 +21,26 @@ mod redirects;
 mod route;
 mod route_error;
 mod route_questions;
+mod sent_secrets;
 #[cfg(test)]
 mod tests;
 mod tls;
 mod tls_certificate;
+mod way;
 
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
 use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
-use hyper::header::{COOKIE, HOST, HeaderValue, SET_COOKIE};
-use hyper::{Request, Response, Uri};
+use hyper::header::{COOKIE, HOST, HeaderValue, PROXY_AUTHORIZATION, SET_COOKIE};
+use hyper::{Request, Response, StatusCode, Uri};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::body::Body;
+use crate::proxy::ProxyTerms;
 use connect::{Connection, Sender, has_too_many, open};
 use cookies::Cookies;
 use error::chain;
@@ -46,14 +49,13 @@ use lifecycle::{Lifecycle, Stream};
 use payload::{Sent, Upload};
 use receive::{drop_body, follow, head_of, receive};
 use redirects::{Next, after, tls_elsewhere};
-use route::Routes;
+use route::{Opened, Routes};
 use route_questions::Waiting;
 use tls::TlsConfigs;
 
 pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{boundary, files_of, sent_parts, written_form};
 pub use cookies::CookieShown;
-pub(crate) use cookies::SentCookies;
 pub use draft::{Draft, DraftProblem};
 pub(crate) use draft::{Made, Uses, as_it_reads};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
@@ -64,11 +66,13 @@ pub use payload::Payload;
 pub use receive::{Answer, Cut, Head, HttpVersion};
 pub use redirects::{Following, Hop, NotFollowed, Redirects};
 pub use route::Route;
-pub(crate) use route::RouteParts;
+pub(crate) use route::{ProxyPart, RouteParts};
 pub use route_error::{RouteError, RouteProblem, RouteStep};
 pub use route_questions::{Asked, RouteAnswer, RouteQuestion};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+pub(crate) use sent_secrets::SentSecrets;
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
+pub use way::Way;
 
 /// How a request is sent: what its environment and its own options decide.
 #[derive(Debug, Clone, Default)]
@@ -76,8 +80,11 @@ pub struct Terms {
     /// The environment it is sent in, by its key. A connection opened in one is never used in
     /// another, nor is a cookie.
     pub environment: Option<String>,
-    /// The way to its servers, the ones that an answer points to included. `None`: directly.
+    /// The network profile that its environment names: the way to its servers, the ones that an
+    /// answer points to included.
     pub route: Option<Route>,
+    /// What says the way to each server when there is no profile. `None`: directly.
+    pub proxy: Option<ProxyTerms>,
     pub tls: TlsSettings,
     pub limits: Limits,
     pub redirects: Redirects,
@@ -124,7 +131,7 @@ pub struct Sending {
     /// The send ends when this is dropped.
     cancel: Option<oneshot::Sender<()>>,
     unverified: bool,
-    cookies: SentCookies,
+    secrets: SentSecrets,
     waiting: Arc<Waiting>,
 }
 
@@ -140,8 +147,8 @@ impl Client {
         let waiting = lifecycle.waiting();
         let unverified = terms.is_unverified(&outgoing);
         let shared = self.shared.clone();
-        let cookies = SentCookies::default();
-        let noted = cookies.clone();
+        let secrets = SentSecrets::default();
+        let noted = secrets.clone();
         tokio::spawn(async move {
             let lifecycle = Arc::new(lifecycle);
             tokio::select! {
@@ -155,7 +162,7 @@ impl Client {
             states,
             cancel,
             unverified,
-            cookies,
+            secrets,
             waiting,
         }
     }
@@ -189,9 +196,9 @@ impl Terms {
 }
 
 impl Sending {
-    /// The cookies that go with it, for the history: it has them as they are sent.
-    pub(crate) fn cookies(&self) -> SentCookies {
-        self.cookies.clone()
+    /// The secrets that only the send knows, for the history: it has them as they are sent.
+    pub(crate) fn secrets(&self) -> SentSecrets {
+        self.secrets.clone()
     }
 
     /// Whether its server is not verified. Whoever shows the send shows this too.
@@ -286,14 +293,14 @@ async fn run(
     shared: &Shared,
     outgoing: Outgoing,
     terms: Terms,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
 ) {
     let whole = terms
         .limits
         .whole
         .and_then(|after| Deadline::new(Limit::Whole, after, lifecycle));
-    match exchange(shared, outgoing, terms, whole, cookies, lifecycle).await {
+    match exchange(shared, outgoing, terms, whole, secrets, lifecycle).await {
         Ok(Ended::Whole {
             head,
             body,
@@ -327,7 +334,7 @@ async fn exchange(
     mut outgoing: Outgoing,
     mut terms: Terms,
     whole: Option<Deadline>,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Ended, SendError> {
     let mut followed = 0;
@@ -337,7 +344,7 @@ async fn exchange(
             response,
             sent,
             connection,
-        } = answer_to(shared, &outgoing, &terms, whole, cookies, lifecycle).await?;
+        } = answer_to(shared, &outgoing, &terms, whole, secrets, lifecycle).await?;
         let headers = response.headers();
         shared.cookies.take(
             &terms.environment,
@@ -358,7 +365,7 @@ async fn exchange(
             headers,
             has_gone,
             followed,
-            cookies,
+            secrets,
         ) {
             Next::End(why) => why,
             Next::Ask(asked) => {
@@ -426,12 +433,16 @@ async fn answer_to(
     outgoing: &Outgoing,
     terms: &Terms,
     whole: Option<Deadline>,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Answered, SendError> {
+    let limit = terms.limits.connect;
+    let within = to_connect(limit, whole, lifecycle);
+    let route = way::find(terms, outgoing, within, lifecycle).await?;
     let key = Key {
         environment: terms.environment.clone(),
-        route: terms.route.clone(),
+        forwards: route.as_ref().is_some_and(|route| route.forwards(outgoing)),
+        route,
         server: outgoing.server.clone(),
         tls: terms.tls.clone(),
     };
@@ -442,15 +453,19 @@ async fn answer_to(
         .then(|| shared.cookies.header_for(&key.environment, outgoing, now))
         .flatten();
     if let Some(cookie) = &cookie {
-        cookies.note(cookie);
+        secrets.note_cookies(cookie);
     }
     let mut kept = shared.idle.take(&key);
     loop {
         let used_again = kept.is_some();
         let mut connection = match kept.take() {
             Some(connection) => connection,
-            None => connect(shared, &key, terms.limits.connect, whole, lifecycle).await?,
+            None => connect(shared, &key, within, lifecycle).await?,
         };
+        let way = connection.way.clone();
+        if let Some(credential) = way.as_ref().and_then(Opened::credential) {
+            secrets.note_proxy(credential);
+        }
         lifecycle.sending();
         match ask(
             &mut connection,
@@ -462,6 +477,13 @@ async fn answer_to(
         .await
         {
             Ok((response, sent)) => {
+                // Whoever writes who goes by the proxy sees what it says of it.
+                if let Some(way) = way.filter(|_| connection.forwards)
+                    && !outgoing.headers.contains_key(PROXY_AUTHORIZATION)
+                {
+                    let let_in = response.status() != StatusCode::PROXY_AUTHENTICATION_REQUIRED;
+                    shared.routes.answered(&way, let_in).await?;
+                }
                 return Ok(Answered {
                     key,
                     response,
@@ -488,22 +510,25 @@ impl<T> Drop for Task<T> {
     }
 }
 
-/// Opens a connection in a task of its own: verifying a certificate can block its thread for
-/// seconds on Windows, and neither a limit nor a cancel waits for that (ADR-003).
-async fn connect(
-    shared: &Shared,
-    key: &Key,
-    limit: Duration,
-    whole: Option<Deadline>,
-    lifecycle: &Arc<Lifecycle>,
-) -> Result<Connection, SendError> {
-    let deadline = [Deadline::new(Limit::Connect, limit, lifecycle), whole]
+/// When a connection has to be open: the first of the two limits that passes.
+fn to_connect(limit: Duration, whole: Option<Deadline>, lifecycle: &Lifecycle) -> Option<Deadline> {
+    [Deadline::new(Limit::Connect, limit, lifecycle), whole]
         .into_iter()
         .flatten()
         .min_by_key(|deadline| {
             let due = deadline.due(lifecycle);
             (due.is_none(), due)
-        });
+        })
+}
+
+/// Opens a connection in a task of its own: verifying a certificate can block its thread for
+/// seconds on Windows, and neither a limit nor a cancel waits for that (ADR-003).
+async fn connect(
+    shared: &Shared,
+    key: &Key,
+    within: Option<Deadline>,
+    lifecycle: &Arc<Lifecycle>,
+) -> Result<Connection, SendError> {
     let started = std::time::Instant::now();
     let mut task = Task(tokio::spawn(open(
         key.clone(),
@@ -511,7 +536,7 @@ async fn connect(
         shared.tls.clone(),
         lifecycle.clone(),
     )));
-    match Deadline::hold(deadline, lifecycle, &mut task.0).await {
+    match Deadline::hold(within, lifecycle, &mut task.0).await {
         Ok(Ok(opened)) => opened,
         // It panicked.
         Ok(Err(_)) => Err(SendError::new(lifecycle.phase(), SendProblem::Internal)),
@@ -548,7 +573,7 @@ async fn ask(
         let error = SendError::new(Phase::Upload, SendProblem::Internal);
         NotAnswered::Failed(error.unsent())
     };
-    let request = write(outgoing, cookie, &connection.sender, upload).map_err(internal)?;
+    let request = write(outgoing, cookie, connection, upload).map_err(internal)?;
     let answered = match &mut connection.sender {
         Sender::Http1(sender) => {
             Deadline::hold(whole, lifecycle, sender.try_send_request(request)).await
@@ -579,17 +604,21 @@ async fn ask(
 }
 
 /// The request as each version wants it: HTTP/1.1 has the path and a `Host`, first; HTTP/2 takes
-/// both from the whole address.
+/// both from the whole address. A proxy is asked for the whole address, by who goes by it.
 fn write(
     outgoing: &Outgoing,
     cookie: Option<&str>,
-    sender: &Sender,
+    connection: &Connection,
     upload: Upload,
 ) -> Result<Request<Upload>, hyper::http::Error> {
     let request = Request::builder().method(outgoing.method.clone());
-    let mut request = match sender {
+    let mut request = match &connection.sender {
         Sender::Http1(_) => request
-            .uri(Uri::from(outgoing.target.clone()))
+            .uri(if connection.forwards {
+                outgoing.whole_for_proxy()?
+            } else {
+                Uri::from(outgoing.target.clone())
+            })
             .header(HOST, HeaderValue::from_str(outgoing.authority.as_str())?),
         Sender::Http2(..) => request.uri(outgoing.whole()?),
     };
@@ -602,6 +631,13 @@ fn write(
             // By HTTP/2 it is not kept in what both sides remember of the headers.
             cookie.set_sensitive(true);
             headers.insert(COOKIE, cookie);
+        }
+        let way = connection.way.as_ref().filter(|_| connection.forwards);
+        if let Some(credential) = way.and_then(Opened::credential)
+            && !headers.contains_key(PROXY_AUTHORIZATION)
+            && let Some(value) = credential.header()
+        {
+            headers.insert(PROXY_AUTHORIZATION, value);
         }
     }
     request.body(upload)

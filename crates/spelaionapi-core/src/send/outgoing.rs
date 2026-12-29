@@ -174,6 +174,11 @@ impl Outgoing {
         String::from_utf8(self.body.read()).unwrap()
     }
 
+    /// The whole address that it is sent to, as a proxy is asked for it.
+    pub(super) fn whole_for_proxy(&self) -> Result<Uri, hyper::http::Error> {
+        Ok(Uri::try_from(self.address())?)
+    }
+
     /// The whole address, as HTTP/2 wants it.
     pub(crate) fn whole(&self) -> Result<Uri, hyper::http::Error> {
         let scheme = if self.server.secure { "https" } else { "http" };

@@ -299,7 +299,7 @@
     "label": "Response",
     "preparing": "Preparing",
     "phases": {
-      "route": "Going through the network profile",
+      "route": "Going through the proxy or the network profile",
       "dns": "Looking up the server",
       "tcp": "Connecting",
       "tls": "Securing the connection",
@@ -308,7 +308,7 @@
       "download": "Downloading the response"
     },
     "failedIn": {
-      "route": "Failed while going through the network profile",
+      "route": "Failed while going through the proxy or the network profile",
       "dns": "Failed while looking up the server",
       "tcp": "Failed while connecting",
       "tls": "Failed while securing the connection",
@@ -461,7 +461,15 @@
       "secretElsewhere": "This redirect was not followed: its address would take a secret to another server.",
       "asks": "This redirect was not followed: the environment asks before that request. Send it yourself if you want to."
     },
-    "asking": "Waiting for you"
+    "asking": "Waiting for you",
+    "way": {
+      "label": "Went by",
+      "directly": "No proxy, directly",
+      "profile": "The network profile “{{name}}”",
+      "own": "{{address}}, your proxy",
+      "system": "{{address}}, the system's proxy",
+      "variables": "{{address}}, the proxy of HTTPS_PROXY and the like"
+    }
   },
   "send": {
     "arrival": {
@@ -512,6 +520,17 @@
       "notLetIn": "{{step}} did not let “{{user}}” in. Tried: {{tried}}.",
       "noAnswer": "{{step}} did not answer in {{seconds}} s.",
       "other": "{{step}} failed."
+    },
+    "notReachedFromProxy": "The proxy “{{proxy}}” does not get to “{{host}}”, port {{port}}.",
+    "proxy": {
+      "settingsNotRead": "The settings file does not load, so it is not known whether you go by a proxy. Open Settings to see what is wrong with it.",
+      "noHost": "You chose a proxy of your own, and its server is not written. Write it in Settings, under Proxy.",
+      "automatic": "This system chooses its proxy with an automatic configuration (PAC), which this app cannot run here. Ask whoever runs your network for the address of the proxy and write it in Settings, under Proxy.",
+      "notRead": "The system does not say which proxy to go by.",
+      "notSpoken": "The proxy is of the type “{{scheme}}”, which this app does not speak.",
+      "badVariable": "The variable {{name}} does not have the address of a proxy.",
+      "asksWho": "The proxy “{{proxy}}” asks for a user. Write it in Settings, under Proxy.",
+      "notLetIn": "The proxy “{{proxy}}” did not let “{{user}}” in: check the user and the password."
     }
   },
   "discard": {
@@ -680,6 +699,7 @@
       "editor": "Editor",
       "shortcuts": "Shortcuts",
       "history": "History",
+      "proxy": "Proxy",
       "updates": "Updates"
     },
     "language": "Language",
@@ -713,7 +733,25 @@
     "historyAlways": "Always",
     "historyKeepForHelp": "What is older is deleted the next time that something is sent or the app opens. The last 100,000 are kept at most.",
     "editorAutoSave": "Save requests on their own",
-    "autoSaveHelp": "A second after you stop writing, in requests that have a file already. It never writes over a file that changed outside the app, nor saves what may be secret: that waits for you to save it."
+    "autoSaveHelp": "A second after you stop writing, in requests that have a file already. It never writes over a file that changed outside the app, nor saves what may be secret: that waits for you to save it.",
+    "proxyMode": "Proxy",
+    "proxyModeSystem": "The system's",
+    "proxyModeOwn": "My own",
+    "proxyModeNone": "None",
+    "proxySystemHelp": "The one that the browsers of this computer use, with its exceptions. The variables HTTPS_PROXY, HTTP_PROXY, ALL_PROXY and NO_PROXY go before it.",
+    "proxyOwnHelp": "Everything goes through it but the hosts below.",
+    "proxyNoneHelp": "Everything goes directly.",
+    "proxyProfileHelp": "An environment with a network profile goes by its profile instead.",
+    "proxyType": "Type",
+    "proxyTypeHttp": "HTTP",
+    "proxyTypeSocks5": "SOCKS5",
+    "proxyTypeSocks4": "SOCKS4",
+    "proxyHost": "Server",
+    "proxyPort": "Port",
+    "proxyUser": "User, if it asks for one",
+    "proxyUserHelp": "Its password is asked for when you send, and can be kept in the system's keychain.",
+    "proxySkip": "Hosts that go without it, one a line",
+    "proxySkipHelp": "A name, which is also for what is below it, an address, a network such as 10.0.0.0/8 or a pattern such as *.corp."
   },
   "updates": {
     "notice": "SpelaionAPI {{version}} is available.",
@@ -837,7 +875,11 @@
     "fileNotBeside": "a team's authorities are beside the environment's file, or below it",
     "notEachPersons": "each person has their own: a team's file has one ${user.name} or ${env:NAME}, and nothing else",
     "halfIdentity": "a client certificate needs its key, and a key its certificate",
-    "unverified": "a team's folder cannot turn off the verification of a server"
+    "unverified": "a team's folder cannot turn off the verification of a server",
+    "notProxyHost": "Write only the name or the address of the server. The port and the user have their own fields.",
+    "notProxyPort": "0 is not a port.",
+    "notProxyUser": "A user has no “:”, and up to 255 characters. The password is asked for when you send.",
+    "notProxySkip": "Line {{number}} is not a host, a network or a pattern."
   },
   "crash": {
     "title": "SpelaionAPI has stopped working",

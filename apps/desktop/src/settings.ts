@@ -8,7 +8,7 @@ export type Settings = SettingsItem;
 export type SettingChange = SettingChangeItem;
 
 /** The categories of the Settings dialog, in its list's order. */
-export const SETTINGS_CATEGORIES = ["appearance", "editor", "history", "shortcuts", "updates"] as const;
+export const SETTINGS_CATEGORIES = ["appearance", "editor", "history", "proxy", "shortcuts", "updates"] as const;
 export type SettingsCategory = (typeof SETTINGS_CATEGORIES)[number];
 
 /** The control of a setting the core refused, by its place in the file. */
@@ -22,11 +22,38 @@ export function fieldOf(place: string): keyof Settings | null {
       return "responseSizeBelow";
     case "response.size_beside":
       return "responseSizeBeside";
+    case "proxy.host":
+      return "proxyHost";
+    case "proxy.port":
+      return "proxyPort";
+    case "proxy.user":
+      return "proxyUser";
+    case "proxy.skip":
+      return "proxySkip";
     case "shortcuts":
       return "shortcuts";
     default:
       return null;
   }
+}
+
+/** The settings that a page of the dialog says are refused at their own control. */
+const AT_THEIR_CONTROL: { readonly [category in SettingsCategory]: readonly (keyof Settings)[] } = {
+  appearance: [],
+  editor: ["editorFontSize"],
+  history: [],
+  proxy: ["proxyHost", "proxyPort", "proxyUser", "proxySkip"],
+  shortcuts: [],
+  updates: [],
+};
+
+export function isAtItsControl(category: SettingsCategory, field: keyof Settings | null): boolean {
+  return field !== null && AT_THEIR_CONTROL[category].includes(field);
+}
+
+/** The hosts that a person wrote, one a line or as in a variable: `a.test, b.test`. */
+export function hostsOf(text: string): string[] {
+  return text.split(/[\s,;]+/).filter((host) => host !== "");
 }
 
 /** The range a typed number must be in, for its translation. */

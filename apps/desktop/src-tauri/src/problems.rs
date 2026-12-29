@@ -14,11 +14,32 @@ use crate::environments::ReferenceProblemItem;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SettingProblemItem {
-    InterfaceSize { found: u16 },
-    FontSize { found: u16, min: u16, max: u16 },
-    ResponseSize { found: u16, min: u16, max: u16 },
-    NotCommandId { command: String },
-    NotShortcut { command: String },
+    InterfaceSize {
+        found: u16,
+    },
+    FontSize {
+        found: u16,
+        min: u16,
+        max: u16,
+    },
+    ResponseSize {
+        found: u16,
+        min: u16,
+        max: u16,
+    },
+    NotProxyHost,
+    NotProxyPort,
+    NotProxyUser,
+    /// The one at `number`, from 1.
+    NotProxySkip {
+        number: u32,
+    },
+    NotCommandId {
+        command: String,
+    },
+    NotShortcut {
+        command: String,
+    },
 }
 
 impl From<&SettingProblem> for SettingProblemItem {
@@ -34,6 +55,12 @@ impl From<&SettingProblem> for SettingProblemItem {
                 found: *found,
                 min: *min,
                 max: *max,
+            },
+            SettingProblem::NotProxyHost => Self::NotProxyHost,
+            SettingProblem::NotProxyPort => Self::NotProxyPort,
+            SettingProblem::NotProxyUser => Self::NotProxyUser,
+            SettingProblem::NotProxySkip { number } => Self::NotProxySkip {
+                number: u32::try_from(*number).unwrap_or(u32::MAX),
             },
             SettingProblem::NotCommandId { command } => Self::NotCommandId {
                 command: command.clone(),

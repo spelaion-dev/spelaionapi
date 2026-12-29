@@ -13,6 +13,7 @@ import type {
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
   NotPostmanItem,
   NotShownItem,
+  ProxyProblemItem,
   PathProblemItem_Serialize as PathProblemItem,
   RequestProblemItem,
   SaveProblemItem_Serialize as SaveProblemItem,
@@ -35,6 +36,12 @@ export function settingProblemText(t: Say, problem: SettingProblemItem): string 
       return t("problems.responseSize", { found: problem.found, min: problem.min, max: problem.max });
     case "fontSize":
       return t("problems.fontSize", { found: problem.found, min: problem.min, max: problem.max });
+    case "notProxyHost":
+    case "notProxyPort":
+    case "notProxyUser":
+      return t(`problems.${problem.kind}`);
+    case "notProxySkip":
+      return t("problems.notProxySkip", { number: problem.number });
     case "notCommandId":
       return t("problems.notCommandId", { command: problem.command });
     case "notShortcut":
@@ -565,6 +572,30 @@ function routeProblemText(t: Say, step: string, problem: RouteProblemItem): { re
   }
 }
 
+/** Why nothing goes by a proxy, nor without it. */
+function proxyProblemText(t: Say, problem: ProxyProblemItem): { readonly text: string; readonly detail: string | null } {
+  switch (problem.kind) {
+    case "settingsNotRead":
+    case "noHost":
+    case "automatic":
+      return { text: t(`send.proxy.${problem.kind}`), detail: null };
+    case "notRead":
+      return { text: t("send.proxy.notRead"), detail: problem.detail };
+    case "notSpoken":
+      return { text: t("send.proxy.notSpoken", { scheme: problem.scheme }), detail: null };
+    case "badVariable":
+      return { text: t("send.proxy.badVariable", { name: problem.name }), detail: null };
+    case "asksWho":
+      return { text: t("send.proxy.asksWho", { proxy: problem.proxy }), detail: null };
+    case "notLetIn":
+      return { text: t("send.proxy.notLetIn", { proxy: problem.proxy, user: problem.user }), detail: null };
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly text: string; readonly detail: string | null } {
   switch (problem.kind) {
     case "nameNotFound":
@@ -577,6 +608,10 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
     }
     case "notReachedFromRoute":
       return { text: t("send.notReachedFromRoute", { host: problem.host, port: problem.port }), detail: problem.detail };
+    case "proxy":
+      return proxyProblemText(t, problem.problem);
+    case "notReachedFromProxy":
+      return { text: t("send.notReachedFromProxy", { proxy: problem.proxy, host: problem.host, port: problem.port }), detail: problem.detail };
     case "tls":
       return { text: t(`send.tls.${problem.reason}`, { host: problem.host }), detail: problem.detail };
     case "fileCut":

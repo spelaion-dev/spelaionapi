@@ -201,7 +201,7 @@ export class Page {
   async empty(selector) {
     await this.driver.evaluate(
       `(() => { const e = document.querySelector(${js(selector)});
-                Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(e, '');
+                Object.getOwnPropertyDescriptor(Object.getPrototypeOf(e), 'value').set.call(e, '');
                 e.dispatchEvent(new Event('input', { bubbles: true })); })()`,
     );
   }

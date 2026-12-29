@@ -5355,8 +5355,10 @@ dependencies = [
  "hyper",
  "hyper-util",
  "imagesize",
+ "ipnet",
  "jsonpath-rust",
  "memchr",
+ "percent-encoding",
  "pest",
  "psl",
  "rcgen",
@@ -5397,6 +5399,7 @@ dependencies = [
  "spelaion-files",
  "spelaionapi-core",
  "spelaionapi-desktop-macros",
+ "spelaionapi-system-proxy",
  "tauri",
  "tauri-build",
  "tauri-plugin-dialog",
@@ -5414,6 +5417,18 @@ dependencies = [
  "proc-macro2",
  "quote",
  "syn 2.0.119",
+]
+
+[[package]]
+name = "spelaionapi-system-proxy"
+version = "0.1.0"
+dependencies = [
+ "core-foundation",
+ "gio",
+ "plist",
+ "spelaionapi-core",
+ "system-configuration",
+ "windows",
 ]
 
 [[package]]

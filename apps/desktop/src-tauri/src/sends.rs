@@ -33,6 +33,7 @@ use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
 use crate::folders::Reviews;
 use crate::history::keep;
+use crate::proxy::{ProxyProblemItem, WayItem};
 use crate::requests::{AuthItem, BodyItem, Requests, ShownItem};
 
 /// The client, and the sends that a tab still has.
@@ -743,6 +744,17 @@ pub enum SendProblemItem {
         port: u16,
         detail: String,
     },
+    /// Which proxy to go by is not known, or it does not take who asks.
+    Proxy {
+        problem: ProxyProblemItem,
+    },
+    /// The person's proxy did not get to the server.
+    NotReachedFromProxy {
+        proxy: String,
+        host: String,
+        port: u16,
+        detail: String,
+    },
     Tls {
         host: String,
         reason: TlsProblemItem,
@@ -808,6 +820,20 @@ impl From<&SendProblem> for SendProblemItem {
             SendProblem::NotReachedFromRoute { host, port, detail } => {
                 Self::NotReachedFromRoute { host, port, detail }
             }
+            SendProblem::Proxy(problem) => Self::Proxy {
+                problem: problem.into(),
+            },
+            SendProblem::NotReachedFromProxy {
+                proxy,
+                host,
+                port,
+                detail,
+            } => Self::NotReachedFromProxy {
+                proxy,
+                host,
+                port,
+                detail,
+            },
             SendProblem::Tls {
                 host,
                 reason,
@@ -889,6 +915,8 @@ pub enum SendStateItem {
         timings: TimingsItem,
         /// What was followed before.
         hops: Vec<HopItem>,
+        /// Which way it went, if it got to be known.
+        way: Option<WayItem>,
         /// With the hops, in milliseconds.
         #[specta(type = Number)]
         took: f64,
@@ -925,6 +953,7 @@ impl From<&SendState> for SendStateItem {
                 error: (&failure.error).into(),
                 timings: failure.timings.into(),
                 hops: failure.hops.iter().map(HopItem::from).collect(),
+                way: failure.way.as_ref().map(WayItem::from),
                 took: milliseconds(failure.timings.total_after(&failure.hops)),
             },
             SendState::Cancelled => Self::Cancelled,
@@ -1346,6 +1375,7 @@ mod tests {
             given: None,
             environment: None,
             request: spelaionapi_core::environments::RequestOf::New,
+            proxy: Default::default(),
             trusted: None,
         };
         for state in [One::New, One::Working] {

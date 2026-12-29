@@ -368,6 +368,8 @@ export type AnswerItem_Deserialize = {
 	timings: TimingsItem,
 	/**  The ones that pointed somewhere else and were followed until this one. */
 	hops: HopItem[],
+	/**  Which way the last request went. `null`: it was sent before this was kept. */
+	way?: WayItem | null,
 	/**  Why it was not followed, if it points somewhere else and would have been. */
 	notFollowed?: NotFollowedItem | null,
 	/**  With the hops, in milliseconds. */
@@ -396,6 +398,8 @@ export type AnswerItem_Serialize = {
 	timings: TimingsItem,
 	/**  The ones that pointed somewhere else and were followed until this one. */
 	hops: HopItem[],
+	/**  Which way the last request went. `null`: it was sent before this was kept. */
+	way: WayItem | null,
 	/**  Why it was not followed, if it points somewhere else and would have been. */
 	notFollowed: NotFollowedItem | null,
 	/**  With the hops, in milliseconds. */
@@ -1822,6 +1826,22 @@ export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string
 /**  Of a file that the products share, in the words of the crate that reads it. */
 { kind: "shared"; detail: string };
 
+export type ProxyModeItem = "system" | "own" | "none";
+
+/**  Why nothing goes by a proxy, nor without it. */
+export type ProxyProblemItem = { kind: "settingsNotRead" } | { kind: "noHost" } | 
+/**  A script chooses it (PAC), and here nobody can run it. */
+{ kind: "automatic" } | { kind: "notRead"; detail: string } | { kind: "notSpoken"; scheme: string } | { kind: "badVariable"; name: string } | { kind: "asksWho"; proxy: string } | { kind: "notLetIn"; proxy: string; user: string };
+
+/**  Who says that a proxy is gone through. */
+export type ProxySourceItem = 
+/**  The person's settings. */
+"own" | "system" | 
+/**  `HTTPS_PROXY` and the like. */
+"variables";
+
+export type ProxyTypeItem = "http" | "socks5" | "socks4";
+
 /**  How one of the history ended, with the number that its answer is read by. */
 export type RecalledItem = RecalledItem_Serialize | RecalledItem_Deserialize;
 
@@ -2155,7 +2175,11 @@ export type SendProblemItem_Deserialize = { kind: "nameNotFound"; host: string; 
 /**  The SSH server that it is about, from 1; `null` for the proxy. */
 hop?: number | null; host: string; problem: RouteProblemItem } | 
 /**  The last step of a network profile did not get to the server. */
-{ kind: "notReachedFromRoute"; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
+{ kind: "notReachedFromRoute"; host: string; port: number; detail: string } | 
+/**  Which proxy to go by is not known, or it does not take who asks. */
+{ kind: "proxy"; problem: ProxyProblemItem } | 
+/**  The person's proxy did not get to the server. */
+{ kind: "notReachedFromProxy"; proxy: string; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
@@ -2166,7 +2190,11 @@ export type SendProblemItem_Serialize = { kind: "nameNotFound"; host: string; de
 /**  The SSH server that it is about, from 1; `null` for the proxy. */
 hop: number | null; host: string; problem: RouteProblemItem } | 
 /**  The last step of a network profile did not get to the server. */
-{ kind: "notReachedFromRoute"; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
+{ kind: "notReachedFromRoute"; host: string; port: number; detail: string } | 
+/**  Which proxy to go by is not known, or it does not take who asks. */
+{ kind: "proxy"; problem: ProxyProblemItem } | 
+/**  The person's proxy did not get to the server. */
+{ kind: "notReachedFromProxy"; proxy: string; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
@@ -2185,6 +2213,8 @@ stream?: StreamItem_Deserialize | null } | { kind: "done"; answer: AnswerItem_De
 timings: TimingsItem; 
 /**  What was followed before. */
 hops: HopItem[]; 
+/**  Which way it went, if it got to be known. */
+way?: WayItem | null; 
 /**  With the hops, in milliseconds. */
 took: number } | { kind: "cancelled" };
 
@@ -2200,6 +2230,8 @@ stream: StreamItem_Serialize | null } | { kind: "done"; answer: AnswerItem_Seria
 timings: TimingsItem; 
 /**  What was followed before. */
 hops: HopItem[]; 
+/**  Which way it went, if it got to be known. */
+way: WayItem | null; 
 /**  With the hops, in milliseconds. */
 took: number } | { kind: "cancelled" };
 
@@ -2218,7 +2250,7 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
 	percent: number,
-} } | { kind: "updatesCheckOnStart"; value: boolean } | 
+} } | { kind: "proxyMode"; value: ProxyModeItem } | { kind: "proxyType"; value: ProxyTypeItem } | { kind: "proxyHost"; value: string } | { kind: "proxyPort"; value: number } | { kind: "proxySkip"; value: string[] } | { kind: "proxyUser"; value: string } | { kind: "updatesCheckOnStart"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -2234,7 +2266,7 @@ export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | 
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
 	percent: number,
-} } | { kind: "updatesCheckOnStart"; value: boolean } | 
+} } | { kind: "proxyMode"; value: ProxyModeItem } | { kind: "proxyType"; value: ProxyTypeItem } | { kind: "proxyHost"; value: string } | { kind: "proxyPort"; value: number } | { kind: "proxySkip"; value: string[] } | { kind: "proxyUser"; value: string } | { kind: "updatesCheckOnStart"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -2242,7 +2274,9 @@ export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | 
 } };
 
 /**  Why a setting cannot have its value. */
-export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "responseSize"; found: number; min: number; max: number } | { kind: "notCommandId"; command: string } | { kind: "notShortcut"; command: string };
+export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "responseSize"; found: number; min: number; max: number } | { kind: "notProxyHost" } | { kind: "notProxyPort" } | { kind: "notProxyUser" } | 
+/**  The one at `number`, from 1. */
+{ kind: "notProxySkip"; number: number } | { kind: "notCommandId"; command: string } | { kind: "notShortcut"; command: string };
 
 /**  The settings were saved: the page applies them. */
 export type SettingsChanged = {
@@ -2269,6 +2303,15 @@ export type SettingsItem = {
 	/**  How much of its tab a response has below the request, in percent, and then beside it. */
 	responseSizeBelow: number,
 	responseSizeBeside: number,
+	proxyMode: ProxyModeItem,
+	/**  Of the person's own proxy, as the three after it. */
+	proxyType: ProxyTypeItem,
+	proxyHost: string,
+	proxyPort: number,
+	/**  The hosts that go without it. */
+	proxySkip: string[],
+	/**  Who goes by the person's own, or by the system's. */
+	proxyUser: string,
 	/**  Whether the app looks for a newer version of itself when it starts. */
 	updatesCheckOnStart: boolean,
 	/**
@@ -2577,6 +2620,11 @@ export type UsedVariableItem_Serialize = {
 export type ValueItem = { kind: "text"; value: string } | 
 /**  `keychain`, `prompt`…: never the secret. */
 { kind: "secret"; value: string };
+
+/**  Which way a request went. */
+export type WayItem = { kind: "directly" } | { kind: "profile"; name: string } | { kind: "proxy"; 
+/**  `http://proxy.test:3128` */
+address: string; from: ProxySourceItem };
 
 /**  Where a new request goes. */
 export type WhereItem = { kind: "folder"; id: string } | { kind: "newCollection"; name: string };

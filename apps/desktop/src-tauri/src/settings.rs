@@ -8,6 +8,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core as core;
 use spelaionapi_core::personal_folder;
+use spelaionapi_core::proxy::{ProxyMode, ProxyType};
+use spelaionapi_core::{KeepFor, Language, ResponsePlace, SidebarSide, Theme};
 use spelaionapi_desktop_macros::command;
 use tauri::Manager;
 use tauri_specta::Event;
@@ -21,13 +23,13 @@ macro_rules! mirror_enum {
         #[serde(rename_all = "camelCase")]
         pub enum $name { $($variant),+ }
 
-        impl From<core::$theirs> for $name {
-            fn from(value: core::$theirs) -> Self {
-                match value { $(core::$theirs::$variant => Self::$variant),+ }
+        impl From<$theirs> for $name {
+            fn from(value: $theirs) -> Self {
+                match value { $($theirs::$variant => Self::$variant),+ }
             }
         }
 
-        impl From<$name> for core::$theirs {
+        impl From<$name> for $theirs {
             fn from(value: $name) -> Self {
                 match value { $($name::$variant => Self::$variant),+ }
             }
@@ -53,6 +55,14 @@ mirror_enum!(
     }
 );
 mirror_enum!(LanguageItem = Language { System, En, Es });
+mirror_enum!(ProxyModeItem = ProxyMode { System, Own, None });
+mirror_enum!(
+    ProxyTypeItem = ProxyType {
+        Http,
+        Socks5,
+        Socks4
+    }
+);
 
 /// Every setting, as the settings page shows and saves it.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -76,6 +86,15 @@ pub struct SettingsItem {
     /// How much of its tab a response has below the request, in percent, and then beside it.
     pub response_size_below: u16,
     pub response_size_beside: u16,
+    pub proxy_mode: ProxyModeItem,
+    /// Of the person's own proxy, as the three after it.
+    pub proxy_type: ProxyTypeItem,
+    pub proxy_host: String,
+    pub proxy_port: u16,
+    /// The hosts that go without it.
+    pub proxy_skip: Vec<String>,
+    /// Who goes by the person's own, or by the system's.
+    pub proxy_user: String,
     /// Whether the app looks for a newer version of itself when it starts.
     pub updates_check_on_start: bool,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
@@ -99,6 +118,12 @@ impl From<&core::Settings> for SettingsItem {
             response_place: s.response.place.into(),
             response_size_below: s.response.size_below,
             response_size_beside: s.response.size_beside,
+            proxy_mode: s.proxy.mode.into(),
+            proxy_type: s.proxy.kind.into(),
+            proxy_host: s.proxy.host.clone(),
+            proxy_port: s.proxy.port,
+            proxy_skip: s.proxy.skip.clone(),
+            proxy_user: s.proxy.user.clone(),
             updates_check_on_start: s.updates.check_on_start,
             shortcuts: s.shortcuts.clone(),
         }
@@ -126,6 +151,12 @@ pub enum SettingChangeItem {
         place: ResponsePlaceItem,
         percent: u16,
     },
+    ProxyMode(ProxyModeItem),
+    ProxyType(ProxyTypeItem),
+    ProxyHost(String),
+    ProxyPort(u16),
+    ProxySkip(Vec<String>),
+    ProxyUser(String),
     UpdatesCheckOnStart(bool),
     /// A command's keys: `""` takes them away, `null` puts back its default.
     Shortcut {
@@ -152,6 +183,12 @@ impl From<SettingChangeItem> for core::SettingChange {
                 place: place.into(),
                 percent,
             },
+            SettingChangeItem::ProxyMode(mode) => Self::ProxyMode(mode.into()),
+            SettingChangeItem::ProxyType(kind) => Self::ProxyType(kind.into()),
+            SettingChangeItem::ProxyHost(host) => Self::ProxyHost(host),
+            SettingChangeItem::ProxyPort(port) => Self::ProxyPort(port),
+            SettingChangeItem::ProxySkip(skip) => Self::ProxySkip(skip),
+            SettingChangeItem::ProxyUser(user) => Self::ProxyUser(user),
             SettingChangeItem::UpdatesCheckOnStart(checks) => Self::UpdatesCheckOnStart(checks),
             SettingChangeItem::Shortcut { command, keys } => Self::Shortcut { command, keys },
         }

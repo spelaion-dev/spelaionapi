@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 spelaionapi-core = { path = "crates/spelaionapi-core" }
+spelaionapi-system-proxy = { path = "crates/spelaionapi-system-proxy" }
 
 # What `spelaion-transport` asks of whoever answers its questions.
 # It takes out of a page all that is not how it looks, before a window draws it.
@@ -31,10 +32,14 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 hayro = "0.10"
 # How many pixels a picture has, before a window draws it.
 imagesize = { version = "0.15", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+# The networks that go without a proxy: `10.0.0.0/8`.
+ipnet = "2"
 # It reads a JSONPath (RFC 9535); the core looks for what it finds. Its errors are `pest`'s, which
 # says where.
 jsonpath-rust = "1"
 memchr = "2"
+# The user and the password in the address of a proxy.
+percent-encoding = "2"
 pest = "2"
 # Which domains belong to nobody: `co.uk`. A cookie is never for all of one.
 psl = "2"

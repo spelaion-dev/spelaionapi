@@ -106,6 +106,7 @@ fn prepare_with(
         given: None,
         environment,
         request: RequestOf::New,
+        proxy: Default::default(),
         trusted: Some(trusted(folder)),
     };
     match unsent.prepare(&sources(client))? {
