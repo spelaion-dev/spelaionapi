@@ -61,11 +61,6 @@ impl Types {
 
     /// The ones of the team in `folder` alone, as nobody in particular sees them.
     pub fn of_the_team(folder: &Path) -> Result<Self, FileProblem> {
-        let file = folder.join(CONNECTION_TYPES_FILE);
-        if is_link(&file) {
-            let reason = invalid("", EnvironmentProblem::Link);
-            return Err(FileProblem::new(&file, reason));
-        }
         Ok(Self {
             team: read(folder, FileOf::Team)?,
             person: TypesFile::default(),
@@ -129,6 +124,12 @@ impl Types {
 
 fn read(folder: &Path, of: FileOf) -> Result<TypesFile, FileProblem> {
     let file = folder.join(CONNECTION_TYPES_FILE);
+    // A pull can bring one to anything of the person's, or to another machine. The folder first:
+    // what is in it is looked at through it.
+    if of == FileOf::Team && (is_link(folder) || is_link(&file)) {
+        let reason = invalid("", EnvironmentProblem::Link);
+        return Err(FileProblem::new(&file, reason));
+    }
     match std::fs::read_to_string(&file) {
         Ok(text) => parse_types(&file, &text, of).map_err(FileProblem::from),
         Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(TypesFile::default()),

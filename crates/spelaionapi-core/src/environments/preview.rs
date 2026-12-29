@@ -119,9 +119,9 @@ impl Words {
 }
 
 impl Unsent {
-    /// What it would be sent as, or why it would not be. The files of its body are not copied, nor
-    /// opened but for a team's that is not as it was trusted, and another machine is asked for
-    /// nothing. `client` says which cookies would go with it.
+    /// What it would be sent as, or why it would not be. The files of its body are neither opened
+    /// nor copied, and another machine is asked for nothing. `client` says which cookies would go
+    /// with it.
     pub fn preview(mut self, client: &Client, sources: &SecretSources) -> Result<Preview, NotSent> {
         let way = self.vetted(sources, For::Seeing)?;
         if let Some(environment) = &self.environment {

@@ -237,7 +237,7 @@ const MOST_LINKS: usize = 40;
 /// Where the links of `path` end, each looked at before it is followed: the system would go
 /// through all of them at once. `None`: one goes, or `path` does, to another machine than the one
 /// that `from` is in.
-fn without_leaving(path: &Path, from: Option<&Path>) -> io::Result<Option<PathBuf>> {
+pub(crate) fn without_leaving(path: &Path, from: Option<&Path>) -> io::Result<Option<PathBuf>> {
     // On Windows a `..` goes up before any link is followed, and this is what does it. Neither
     // looks at the disk.
     let mut path = std::path::absolute(path)?;
@@ -322,6 +322,17 @@ pub(super) fn is_same_host(host: &str, base_url: Option<&str>) -> bool {
 /// Whether `path` is a link, to a file or to a folder: what is written there lands elsewhere.
 pub(crate) fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
+}
+
+/// Whether `path` is a folder, or a link to one. On Windows a link says itself which it is, and
+/// where it goes is not asked: it can be another machine, and a pull can bring one.
+pub(crate) fn is_folder(path: &Path) -> bool {
+    #[cfg(windows)]
+    if let Ok(meta) = std::fs::symlink_metadata(path) {
+        use std::os::windows::fs::FileTypeExt as _;
+        return meta.is_dir() || meta.file_type().is_symlink_dir();
+    }
+    path.is_dir()
 }
 
 /// The link that every request in `apis` would be read and written through, if there is one: a

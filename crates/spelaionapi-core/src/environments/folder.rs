@@ -18,8 +18,8 @@ use super::tls_files::{authority_files, check_authorities};
 use super::tunnel;
 use super::types::{EnvironmentType, Types};
 use crate::collections::{
-    SaveError, as_file_name, given, is_link, is_read, is_reserved, is_variable_name, save,
-    works_everywhere, written_name,
+    SaveError, as_file_name, given, is_folder, is_link, is_read, is_reserved, is_variable_name,
+    save, works_everywhere, written_name,
 };
 use crate::folders::{id_in_team, name_of_team};
 use crate::problem::FileProblem;
@@ -221,7 +221,7 @@ impl EnvironmentsFolder {
 
     /// The network profiles that one of these can name, in alphabetical order.
     pub fn tunnels(&self) -> Vec<String> {
-        tunnel::names(&self.folder, &self.personal)
+        tunnel::names(&self.folder, self.of, &self.personal)
             .into_iter()
             .collect()
     }
@@ -294,7 +294,7 @@ impl EnvironmentsFolder {
             let Some(id) = name.strip_suffix(EXTENSION).filter(|id| is_read(id)) else {
                 continue;
             };
-            if file.is_dir() {
+            if is_folder(&file) {
                 continue;
             }
             let content = self.read_file(&file, name);
@@ -335,7 +335,9 @@ impl EnvironmentsFolder {
         }
         let name = format!("{id}{EXTENSION}");
         let file = self.all().join(&name);
-        if !file.exists() {
+        // A team's link is refused below, with nothing asked of where it goes.
+        let is_there = (self.of == FileOf::Team && is_link(&file)) || file.exists();
+        if !is_there {
             return Err(none());
         }
         let says = self
@@ -386,6 +388,9 @@ impl EnvironmentsFolder {
         }
         let name = format!("{id}{EXTENSION}");
         let file = self.all().join(&name);
+        if is_read(id) && self.of == FileOf::Team && is_link(&file) {
+            return Err(SaveError::Link { file });
+        }
         if !is_read(id) || !(file.exists() || works_everywhere(id)) {
             return Err(SaveError::BadName {
                 name: id.to_owned(),
@@ -394,9 +399,6 @@ impl EnvironmentsFolder {
         if is_reserved(&name) {
             let reason = invalid("", EnvironmentProblem::ReservedFile);
             return Err(SaveError::Invalid(FileProblem::new(&file, reason)));
-        }
-        if self.of == FileOf::Team && is_link(&file) {
-            return Err(SaveError::Link { file });
         }
         Ok(file)
     }
@@ -407,7 +409,7 @@ impl EnvironmentsFolder {
         let base = as_file_name(name);
         let taken = |id: &str| {
             let file = self.all().join(format!("{id}{EXTENSION}"));
-            file.exists() || is_link(&file)
+            is_link(&file) || file.exists()
         };
         let can_be = |id: &String| {
             works_everywhere(id) && !is_reserved(&format!("{id}{EXTENSION}")) && !taken(id)

@@ -85,6 +85,9 @@ impl Reviewed {
 enum Now {
     Says(Snapshot),
     Has(Contents),
+    /// A file that is not as it was, and that was not read: it is only being seen. No yes is
+    /// about it.
+    NotRead,
     /// It is not there any more, and what it said does not hold.
     Gone,
 }

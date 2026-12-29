@@ -80,6 +80,7 @@ impl Kept {
                 Now::Has(contents) => {
                     folder.files.insert(item.clone(), contents.clone());
                 }
+                Now::NotRead => {}
                 Now::Gone => {
                     folder.items.remove(item);
                 }

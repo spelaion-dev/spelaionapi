@@ -32,8 +32,9 @@ What would be sent can be seen before it is (`environments/preview.rs` in the co
 as a send makes it, with a word in the place of each secret from the start, so none is read, no
 program is run and nothing goes out. The files of its body are neither opened nor copied: it says
 where each is and its size, and on Windows not even that of one in another machine, because asking
-for it would offer that machine the person's session. Each secret, and what may be one, is told by the name of its
-variable. A test compares what is shown with what arrives, header by header.
+for it would offer that machine the person's session. Nor does anything, seen or sent, go where a
+link in a team's folder leads outside it: a pull can bring one. Each secret, and what may be one,
+is told by the name of its variable. A test compares what is shown with what arrives, header by header.
 
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
 ([ADR-001](adr/0001-shared-code.md)): `spelaion-transport`, the proxies and SSH hops, and

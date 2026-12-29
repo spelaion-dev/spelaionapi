@@ -6,14 +6,15 @@
 //! `known_hosts` is: what was read to be compared is what is used.
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::time::Duration;
 
 use spelaion_files::keychain_names::KeychainScope;
 use spelaion_files::known_hosts::{known_hosts_entries, trusted_text};
 use spelaion_files::profiles::{
-    AuthMethod, PasswordRef, ProfileFile, ProfileHop, ProfileProxyKind, ProfileWay, TUNNELS_DIR,
-    find_profiles,
+    AuthMethod, FoundProfile, PasswordRef, ProfileFile, ProfileHop, ProfileProxyKind, ProfileWay,
+    TUNNELS_DIR, find_profiles, parse_profile,
 };
 use spelaion_files::reference::{ReferenceProblem, SecretSource, secret_source};
 use spelaion_files::secret_reading::{ReadSecret, SecretError, SecretSources, read_secret};
@@ -116,7 +117,8 @@ fn not_sent(name: &str) -> impl Fn(TunnelProblem) -> NotSent + '_ {
 /// revoked would be asked about.
 pub(crate) fn team_known_hosts(folder: &Path) -> Result<Option<String>, TunnelProblem> {
     let file = folder.join(KNOWN_HOSTS_FILE);
-    if is_link(&file) || is_link(folder) {
+    // The folder first: what is in it is looked at through it.
+    if is_link(folder) || is_link(&file) {
         return Err(TunnelProblem::Link(file));
     }
     match std::fs::read_to_string(&file) {
@@ -132,20 +134,61 @@ pub(crate) fn team_known_hosts(folder: &Path) -> Result<Option<String>, TunnelPr
 
 /// The profiles of a team that load, by name.
 pub(crate) fn team_profiles(folder: &Path) -> BTreeMap<String, ProfileFile> {
-    let tunnels = folder.join(TUNNELS_DIR);
-    if is_link(folder) || is_link(&tunnels) {
-        return BTreeMap::new();
-    }
-    let (found, _) = find_profiles(&tunnels);
-    let ours = found.into_iter().filter(|one| !is_link(&one.file));
+    let ours = profiles_in(folder, FileOf::Team).into_iter();
     ours.filter_map(|one| Some((one.name, one.state.ok()?)))
         .collect()
 }
 
+/// The profiles of `folder`, by name. A team's that is a link does not load, and where it goes is
+/// not asked: it can be another machine, and a pull can bring one.
+pub(super) fn profiles_in(folder: &Path, of: FileOf) -> Vec<FoundProfile> {
+    let tunnels = folder.join(TUNNELS_DIR);
+    let mut found = match of {
+        FileOf::Person => return find_profiles(&tunnels).0,
+        FileOf::Team if is_link(folder) || is_link(&tunnels) => return Vec::new(),
+        FileOf::Team => Vec::new(),
+    };
+    let mut folders = vec![(tunnels, String::new())];
+    while let Some((folder, above)) = folders.pop() {
+        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            let (file, name) = (entry.path(), entry.file_name());
+            let (Some(name), Ok(kind)) = (name.to_str(), entry.file_type()) else {
+                continue;
+            };
+            if kind.is_dir() {
+                if !name.starts_with('.') {
+                    folders.push((file, format!("{above}{name}/")));
+                }
+                continue;
+            }
+            let Some(own) = name.strip_suffix(".toml") else {
+                continue;
+            };
+            let text = match kind.is_symlink() {
+                true => Err(io::Error::other(
+                    "it is a link, which a team's file cannot be",
+                )),
+                false => std::fs::read_to_string(&file),
+            };
+            let state = text
+                .map_err(|error| spelaion_files::FileProblem::unreadable(&file, &error))
+                .and_then(|text| parse_profile(&file, &text));
+            found.push(FoundProfile {
+                name: format!("{above}{own}"),
+                file,
+                state,
+            });
+        }
+    }
+    found.sort_by(|a, b| a.name.cmp(&b.name));
+    found
+}
+
 /// The names of the profiles that an environment of `folder` can have, the ones that do not load
 /// too: its own and the person's.
-pub(super) fn names(folder: &Path, personal: &Path) -> BTreeSet<String> {
-    let all = [folder, personal].map(|one| find_profiles(&one.join(TUNNELS_DIR)).0);
+pub(super) fn names(folder: &Path, of: FileOf, personal: &Path) -> BTreeSet<String> {
+    let all = [(folder, of), (personal, FileOf::Person)];
+    let all = all.map(|(folder, of)| profiles_in(folder, of));
     all.into_iter().flatten().map(|one| one.name).collect()
 }
 
@@ -164,7 +207,7 @@ pub(super) fn named(
     find(environment, &name).map(Some).map_err(not_sent(&name))
 }
 
-fn find(environment: &OpenEnvironment, name: &str) -> Result<Named, TunnelProblem> {
+pub(super) fn find(environment: &OpenEnvironment, name: &str) -> Result<Named, TunnelProblem> {
     let team_hosts = match environment.of() {
         FileOf::Person => None,
         FileOf::Team => team_known_hosts(environment.folder())?.map(|text| TeamFile {
@@ -182,7 +225,7 @@ fn find(environment: &OpenEnvironment, name: &str) -> Result<Named, TunnelProble
             return Err(TunnelProblem::Link(link.to_path_buf()));
         }
         // By their names as they are written, and not as each system tells them apart.
-        let (found, _) = find_profiles(&tunnels);
+        let found = profiles_in(folder, of);
         let Some(found) = found.into_iter().find(|one| one.name == name) else {
             continue;
         };
