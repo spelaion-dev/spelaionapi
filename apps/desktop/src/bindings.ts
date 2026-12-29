@@ -2147,7 +2147,14 @@ export type SecretProblemItem_Deserialize = { kind: "noKeychain" } | { kind: "ke
 /**  A variable of the app's own environment. */
 { kind: "noVariable"; variable: string } | { kind: "notRun"; program: string; detail: string } | { kind: "exited"; program: string; status: string; 
 /**  The start of what it said, for the person only. */
-said?: string | null } | { kind: "timedOut"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
+said?: string | null } | 
+/**  It was stopped, and nothing of it is left. */
+{ kind: "timedOut"; program: string; seconds: number } | 
+/**
+ *  Not said to be stopped: it, or something it started, may still be running (`sudo` runs a
+ *  program as another user, which is not ours to stop).
+ */
+{ kind: "partlyStopped"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
 
 /**  Why a secret was not read or not kept. */
 export type SecretProblemItem_Serialize = { kind: "noKeychain" } | { kind: "keychain"; detail: string } | 
@@ -2156,7 +2163,14 @@ export type SecretProblemItem_Serialize = { kind: "noKeychain" } | { kind: "keyc
 /**  A variable of the app's own environment. */
 { kind: "noVariable"; variable: string } | { kind: "notRun"; program: string; detail: string } | { kind: "exited"; program: string; status: string; 
 /**  The start of what it said, for the person only. */
-said: string | null } | { kind: "timedOut"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
+said: string | null } | 
+/**  It was stopped, and nothing of it is left. */
+{ kind: "timedOut"; program: string; seconds: number } | 
+/**
+ *  Not said to be stopped: it, or something it started, may still be running (`sudo` runs a
+ *  program as another user, which is not ours to stop).
+ */
+{ kind: "partlyStopped"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
 
 export type SecretsGoItem = "keychain" | "nowhere";
 

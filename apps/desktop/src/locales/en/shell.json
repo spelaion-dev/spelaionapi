@@ -1152,6 +1152,7 @@
     "exited": "“{{program}}” ended with {{status}}.",
     "exitedSaying": "“{{program}}” ended with {{status}}: {{said}}.",
     "timedOut": "“{{program}}” did not end in {{seconds}} s.",
+    "partlyStopped": "“{{program}}” did not end in {{seconds}} s: it, or something it started, may still be running.",
     "notText": "what “{{program}}” printed is not text.",
     "printedNothing": "the program printed nothing."
   },
