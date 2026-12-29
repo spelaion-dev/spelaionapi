@@ -78,7 +78,7 @@ pub enum NotFound {
     TooLong,
     #[error("the body has too many things one inside another")]
     TooDeep,
-    #[error("the path finds too much")]
+    #[error("the path asks for too much of the body")]
     TooMany,
     /// Of an XPath, whose `at` first bytes are right.
     #[error("the body has no prefix {name}")]
