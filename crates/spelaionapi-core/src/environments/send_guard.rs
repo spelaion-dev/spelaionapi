@@ -13,7 +13,7 @@ use super::hosts_guard::{HostRule, HostRules};
 use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
 use super::types::Asks;
-use crate::collections::Beside;
+use crate::collections::{Beside, is_link};
 use crate::send::{Draft, Outgoing, Uses};
 
 /// Why a send is asked about.
@@ -165,7 +165,11 @@ pub(super) fn can_use(beside: Option<&Beside>, environment: &OpenEnvironment) ->
         (Some(beside), FileOf::Team) => match beside.of {
             FileOf::Person => true,
             FileOf::Team => {
-                let real = |path: &Path| path.canonicalize().ok();
+                // One that is a link now is nobody's: where it goes is not asked.
+                let real = |path: &Path| match is_link(path) {
+                    true => None,
+                    false => path.canonicalize().ok(),
+                };
                 let own = beside.apis.parent().and_then(real);
                 own.is_some() && own == real(environment.folder())
             }

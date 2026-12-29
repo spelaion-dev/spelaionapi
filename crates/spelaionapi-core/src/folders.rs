@@ -20,8 +20,9 @@ use spelaion_files::keychain_names::FolderRoot;
 use spelaion_files::{FileOf, Secret};
 
 use crate::collections::{
-    Beside, BodyFileProblem, Collections, CollectionsFolder, Inherited, Request, RequestEntry,
-    ResolveError, SaveError, TreeItem, body_file_from, body_files, is_link, open_body_file,
+    Beside, BodyFileProblem, Collections, CollectionsFolder, Inherited, InvalidRequest, Request,
+    RequestEntry, RequestProblem, ResolveError, SaveError, TreeItem, body_file_from, body_files,
+    is_link, open_body_file, real_path,
 };
 use crate::environments::{
     ChangeError, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError, Renamed,
@@ -147,6 +148,14 @@ impl TeamFolder {
 
     /// Why nothing of it can be read, when it cannot.
     pub fn problem(&self) -> Option<FileProblem> {
+        // It was not when it was opened, and a pull can put one there.
+        if is_link(&self.root) {
+            let reason = ProblemReason::Request(InvalidRequest {
+                field: String::new(),
+                problem: RequestProblem::LinkedFolder,
+            });
+            return Some(FileProblem::new(&self.root, reason));
+        }
         std::fs::read_dir(&self.root)
             .err()
             .map(|error| FileProblem::unreadable(&self.root, &error))
@@ -366,13 +375,15 @@ impl Brought<'_> {
 
     /// The item of the team's that the whole path `file` is, also when it is not there.
     fn item_of_whole(&self, file: &Path) -> Option<String> {
-        let real = file.canonicalize().or_else(|error| {
+        let real = |path: &Path| real_path(path, &self.team.root);
+        let real = real(file).or_else(|error| {
             let (Some(folder), Some(own)) = (file.parent(), file.file_name()) else {
                 return Err(error);
             };
-            Ok(folder.canonicalize()?.join(own))
+            Ok(real(folder)?.map(|folder| folder.join(own)))
         });
-        let real = real.unwrap_or_else(|_| file.to_path_buf());
+        // One of another machine is not of the team's, and is not looked for.
+        let real = real.unwrap_or_else(|_| Some(file.to_path_buf()))?;
         let inside = real.strip_prefix(&self.team.root).ok()?;
         let parts = inside.iter().map(|part| part.to_string_lossy());
         Some(parts.collect::<Vec<_>>().join("/"))

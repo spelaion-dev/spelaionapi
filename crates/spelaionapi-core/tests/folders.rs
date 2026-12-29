@@ -164,6 +164,30 @@ fn a_linked_folder_is_not_opened() {
     }
 }
 
+/// Nor is it looked for once it is open, which is what a pull can do.
+#[test]
+fn a_folder_that_becomes_a_link_is_told_to_be_one() {
+    let person = Person::new();
+    let one = person.open("one");
+    let two = person.at("two/.spelaion");
+    std::fs::remove_dir_all(one.path()).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(&two, one.path()).unwrap();
+    // A junction, which needs no permission.
+    #[cfg(windows)]
+    {
+        let link = person.at("one/.spelaion");
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([&link, &two].map(|path| path.to_str().unwrap().replace('/', "\\")))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+    let told = one.problem().unwrap().to_string();
+    assert!(told.contains("link"), "{told}");
+}
+
 #[test]
 fn what_is_done_with_a_teams_files_stays_in_them() {
     let person = Person::new();
