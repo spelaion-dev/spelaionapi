@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 
 use super::connect::{MOST_HEADER_BYTES, MOST_HEADERS};
 use super::lifecycle::Phase;
+use super::oauth::TokenProblem;
 use super::route_error::RouteError;
 
 /// A send that failed. It is never tried again: whoever asked for it decides, knowing `arrival`.
@@ -31,6 +32,9 @@ pub enum Arrival {
 
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error, Serialize, Deserialize)]
 pub enum SendProblem {
+    /// The request needs a token, and there is none: it was not sent.
+    #[error("no token from {to}: {problem}")]
+    Token { to: String, problem: TokenProblem },
     #[error("no address was found for {host}: {detail}")]
     NameNotFound { host: String, detail: String },
     #[error("could not connect to {host}:{port}: {detail}")]
@@ -137,6 +141,10 @@ impl SendProblem {
     /// Everything in it that is not ours: a name, or what the system or a library said.
     pub(crate) fn each_text(&mut self, change: &mut dyn FnMut(&mut String)) {
         match self {
+            Self::Token { to, problem } => {
+                change(to);
+                problem.each_text(change);
+            }
             Self::Route(error) => error.each_text(change),
             Self::NameNotFound { host, detail }
             | Self::NotReachedFromRoute { host, detail, .. }
@@ -171,7 +179,7 @@ impl SendProblem {
 impl SendError {
     pub(super) fn new(phase: Phase, problem: SendProblem) -> Self {
         let arrival = match phase {
-            Phase::Route | Phase::Dns | Phase::Tcp | Phase::Tls => Arrival::No,
+            Phase::Token | Phase::Route | Phase::Dns | Phase::Tcp | Phase::Tls => Arrival::No,
             Phase::Upload | Phase::Wait => Arrival::Maybe,
             Phase::Download => Arrival::Yes,
         };
@@ -208,6 +216,7 @@ impl std::error::Error for SendError {
 impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let during = match self.phase {
+            Phase::Token => "getting its token",
             Phase::Route => "going through the network profile",
             Phase::Dns => "looking up the name",
             Phase::Tcp => "connecting",

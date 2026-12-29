@@ -43,20 +43,24 @@ fn state_of(end: End, body: KeptBody) -> std::io::Result<SendState> {
             timings,
             hops,
             not_followed,
+            tokens,
         } => {
             let body = Body::of(body.text.unwrap_or_default().as_bytes())?;
             let answer = Answer::new(Arc::new(head), body, received, timings);
-            let answer = answer.after(hops, not_followed).with_past_events()?;
+            let answer = answer.after(hops, not_followed).with_tokens(tokens);
+            let answer = answer.with_past_events()?;
             SendState::Done(Arc::new(answer))
         }
         End::Failed {
             error,
             timings,
             hops,
+            tokens,
         } => SendState::Failed(Arc::new(Failure {
             error,
             timings,
             hops,
+            tokens,
         })),
         End::Cancelled => SendState::Cancelled,
     })

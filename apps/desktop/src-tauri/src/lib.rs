@@ -7,6 +7,7 @@
 //! `npm run check` fails on a command declared otherwise.
 
 mod answers;
+mod browser;
 mod code;
 mod cookies;
 mod curl;

@@ -210,7 +210,7 @@ fn with_a_type(wanted: &mut Wanted) -> Option<LeftOut> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, Body, Content, Part, Row};
+    use crate::collections::{ApiKeyPlace, Auth, Body, Content, Oauth2, Part, Row};
 
     const ALL: [CodeLanguage; 16] = [
         CodeLanguage::Python,
@@ -315,6 +315,30 @@ mod tests {
                     let times = shown.text.matches("hunter2").count();
                     let is_encoded = shown.text.contains("YW5hOmh1bnRlcjI=");
                     assert_eq!(times + usize::from(is_encoded), 4, "{}", shown.text);
+                }
+            }
+        }
+    }
+
+    /// Copying asks nobody for a token, and the client's secret is not for who is sent it.
+    #[test]
+    fn a_token_that_is_got_when_it_is_sent_is_told_apart() {
+        let mut draft = draft();
+        draft.address = "https://a.test/7".into();
+        draft.auth = Some(Auth::Oauth2(Oauth2::ClientCredentials {
+            token_url: "https://login.test/t?key=hunter2".into(),
+            client_id: "shop".into(),
+            client_secret: "hunter2".into(),
+            scope: None,
+        }));
+        for secrets in [Secrets::Hidden, Secrets::Shown] {
+            for language in ALL {
+                let copied = code(&draft, language, secrets);
+                let named = |own: &&String| *own == "Authorization";
+                assert_eq!(copied.hidden.iter().filter(named).count(), 1);
+                assert!(copied.text.contains("Bearer HIDDEN"), "{}", copied.text);
+                for other in ["hunter2", "login.test", "shop\""] {
+                    assert!(!copied.text.contains(other), "{}", copied.text);
                 }
             }
         }

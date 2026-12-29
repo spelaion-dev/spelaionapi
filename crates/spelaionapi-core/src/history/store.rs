@@ -259,6 +259,7 @@ impl History {
             SendState::Done(answer) => answer.timings.total_after(&answer.hops),
             SendState::Failed(failure) => failure.timings.total_after(&failure.hops),
             SendState::Preparing
+            | SendState::Authorizing { .. }
             | SendState::Connecting { .. }
             | SendState::Asking(_)
             | SendState::Waiting

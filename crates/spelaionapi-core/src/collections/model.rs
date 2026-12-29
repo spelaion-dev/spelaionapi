@@ -168,8 +168,8 @@ fn is_no(value: &bool) -> bool {
 /// A `{{name}}` somewhere in a value, for the schemas: what `has_variable` finds.
 const VARIABLE: &str = r"\{\{[A-Za-z0-9_.-]+\}\}";
 
-/// How a request says who sends it. A `token`, a `password` and an API key's `value` hold a
-/// variable: the secret itself is written only in an environment.
+/// How a request says who sends it. A `token`, a `password`, a `client_secret` and an API key's
+/// `value` hold a variable: the secret itself is written only in an environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Auth {
@@ -195,13 +195,196 @@ pub enum Auth {
         #[serde(rename = "in")]
         place: ApiKeyPlace,
     },
+    /// With an OAuth 2.0 token, which is asked for when the request is sent and never written.
+    Oauth2(Oauth2),
+}
+
+/// How the token is asked for (docs/oauth2.md).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(tag = "grant", rename_all = "snake_case")]
+pub enum Oauth2 {
+    /// The request is of a program, and no person is asked anything (RFC 6749, 4.4).
+    ClientCredentials {
+        /// The whole address that gives tokens: `https`, or `http` on this computer. It may have
+        /// a query, and no variable of it is a secret.
+        token_url: String,
+        client_id: String,
+        /// Holds a variable, such as `{{shop_secret}}`. It goes to `token_url` and nowhere else.
+        #[schemars(regex(pattern = VARIABLE))]
+        client_secret: String,
+        /// Separated by spaces. By default, what the server gives to one that says none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+    },
+    /// The person says yes in their browser (RFC 6749, 4.1), always with PKCE (RFC 7636).
+    AuthorizationCode {
+        /// The whole address that their browser opens: `https`, or `http` on this computer. It
+        /// may have a query, and no variable of it is a secret.
+        authorization_url: String,
+        /// The same, of the one that gives tokens.
+        token_url: String,
+        client_id: String,
+        /// Holds a variable, such as `{{shop_secret}}`. Without it the client is a public one.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(regex(pattern = VARIABLE))]
+        client_secret: Option<String>,
+        /// Separated by spaces. By default, what the server gives to one that says none.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        scope: Option<String>,
+        /// Where the browser comes back to, on this computer: `http://127.0.0.1`, with a port
+        /// or not, and a path. With no port, any that is free. By default,
+        /// `http://127.0.0.1/callback`.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        #[schemars(regex(pattern = REDIRECT))]
+        redirect_url: Option<String>,
+    },
+}
+
+/// Where the browser may come back to, for the schemas: what `RedirectUrl::read` takes.
+const REDIRECT: &str = r"^http://127\.0\.0\.1(:[1-9][0-9]{0,4})?(/[A-Za-z0-9._~/-]*)?$";
+
+impl Oauth2 {
+    /// What is written in it, in the order of its fields.
+    pub(crate) fn texts(&self) -> Vec<&String> {
+        match self {
+            Self::ClientCredentials {
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+            } => [token_url, client_id, client_secret]
+                .into_iter()
+                .chain(scope)
+                .collect(),
+            Self::AuthorizationCode {
+                authorization_url,
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+                redirect_url,
+            } => [authorization_url, token_url, client_id]
+                .into_iter()
+                .chain(client_secret)
+                .chain(scope)
+                .chain(redirect_url)
+                .collect(),
+        }
+    }
+
+    /// The same, to be changed.
+    pub(crate) fn texts_mut(&mut self) -> Vec<&mut String> {
+        match self {
+            Self::ClientCredentials {
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+            } => [token_url, client_id, client_secret]
+                .into_iter()
+                .chain(scope)
+                .collect(),
+            Self::AuthorizationCode {
+                authorization_url,
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+                redirect_url,
+            } => [authorization_url, token_url, client_id]
+                .into_iter()
+                .chain(client_secret)
+                .chain(scope)
+                .chain(redirect_url)
+                .collect(),
+        }
+    }
+
+    /// The ones that something is sent to, or that the browser opens.
+    pub(crate) fn addresses(&self) -> Vec<&str> {
+        match self {
+            Self::ClientCredentials { token_url, .. } => vec![token_url],
+            Self::AuthorizationCode {
+                authorization_url,
+                token_url,
+                ..
+            } => vec![authorization_url, token_url],
+        }
+    }
+
+    /// What may be secret of it is taken out of each: of an address, what it has of one; of the
+    /// client's secret, all; and of the rest, only what has the shape of one.
+    pub(crate) fn hide(
+        &mut self,
+        mut address: impl FnMut(&mut String),
+        secret: impl FnOnce(&mut String),
+        name: impl FnMut(&mut String),
+    ) {
+        match self {
+            Self::ClientCredentials {
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+            } => {
+                address(token_url);
+                secret(client_secret);
+                [client_id].into_iter().chain(scope).for_each(name);
+            }
+            Self::AuthorizationCode {
+                authorization_url,
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+                redirect_url,
+            } => {
+                address(authorization_url);
+                address(token_url);
+                if let Some(client_secret) = client_secret {
+                    secret(client_secret);
+                }
+                let others = [client_id].into_iter().chain(scope).chain(redirect_url);
+                others.for_each(name);
+            }
+        }
+    }
+
+    pub fn token_url(&self) -> &str {
+        match self {
+            Self::ClientCredentials { token_url, .. }
+            | Self::AuthorizationCode { token_url, .. } => token_url,
+        }
+    }
+
+    pub fn client_id(&self) -> &str {
+        match self {
+            Self::ClientCredentials { client_id, .. }
+            | Self::AuthorizationCode { client_id, .. } => client_id,
+        }
+    }
+
+    pub fn client_secret(&self) -> Option<&str> {
+        match self {
+            Self::ClientCredentials { client_secret, .. } => Some(client_secret),
+            Self::AuthorizationCode { client_secret, .. } => client_secret.as_deref(),
+        }
+    }
+
+    pub fn scope(&self) -> Option<&str> {
+        match self {
+            Self::ClientCredentials { scope, .. } | Self::AuthorizationCode { scope, .. } => {
+                scope.as_deref()
+            }
+        }
+    }
 }
 
 impl Auth {
     /// The header that it is sent in; `None` when it is in none.
     pub fn header(&self) -> Option<&str> {
         match self {
-            Self::Basic { .. } | Self::Bearer { .. } => Some("Authorization"),
+            Self::Basic { .. } | Self::Bearer { .. } | Self::Oauth2(_) => Some("Authorization"),
             Self::ApiKey {
                 name,
                 place: ApiKeyPlace::Header,
@@ -219,7 +402,7 @@ impl Auth {
     pub(crate) fn credential_name(&self) -> Option<&str> {
         match self {
             Self::None => None,
-            Self::Basic { .. } | Self::Bearer { .. } => self.header(),
+            Self::Basic { .. } | Self::Bearer { .. } | Self::Oauth2(_) => self.header(),
             Self::ApiKey { name, .. } => Some(name),
         }
     }

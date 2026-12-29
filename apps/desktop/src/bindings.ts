@@ -166,7 +166,10 @@ export const commands = {
 	 *  that it does not have now too.
 	 */
 	saveNewRequest: (place: WhereItem, name: string, edited: EditedItem_Deserialize, from: string | null, named: string[]) => typedError<SavedNewItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_new_request", { place, name, edited, from, named })),
-	/**  The headers and parameters of a tab whose credential would go to its file as text. */
+	/**
+	 *  The headers and parameters of a tab whose credential would go to its file as text, with those
+	 *  of the addresses that its token is asked for at.
+	 */
 	credentialsToSave: (edited: EditedItem_Deserialize) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("credentials_to_save", { edited })),
 	/**  Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below. */
 	createFolder: (inside: string | null, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_folder", { inside, name })),
@@ -363,6 +366,8 @@ export type AnswerItem_Deserialize = {
 	timings: TimingsItem,
 	/**  The ones that pointed somewhere else and were followed until this one. */
 	hops: HopItem[],
+	/**  The ones that were asked for to send it: other requests, which went before. */
+	tokens: AskedTokenItem[],
 	/**  Why it was not followed, if it points somewhere else and would have been. */
 	notFollowed?: NotFollowedItem | null,
 	/**  With the hops, in milliseconds. */
@@ -391,6 +396,8 @@ export type AnswerItem_Serialize = {
 	timings: TimingsItem,
 	/**  The ones that pointed somewhere else and were followed until this one. */
 	hops: HopItem[],
+	/**  The ones that were asked for to send it: other requests, which went before. */
+	tokens: AskedTokenItem[],
 	/**  Why it was not followed, if it points somewhere else and would have been. */
 	notFollowed: NotFollowedItem | null,
 	/**  With the hops, in milliseconds. */
@@ -433,10 +440,25 @@ export type AskedSendItem_Serialize = {
 	next: NextItem_Serialize,
 };
 
+/**  A token that was asked for to send a request. */
+export type AskedTokenItem = {
+	/**  `https://login.test` */
+	to: string,
+	with: AskedWithItem,
+	/**  Whether the server gave one. */
+	given: boolean,
+};
+
+export type AskedWithItem = "client" | "code" | "refresh";
+
 /**  How a request says who sends it. It may hold a secret: it has no `Debug`. */
 export type AuthItem = 
 /**  It says nothing, whatever its folders say. */
-{ type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem };
+{ type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem } | 
+/**  With a token that is asked for when the request is sent. What is not said is empty. */
+{ type: "oauth2"; grant: GrantItem; 
+/**  Only for `authorizationCode`, as `redirect_url`. */
+authorizationUrl: string; tokenUrl: string; clientId: string; clientSecret: string; scope: string; redirectUrl: string };
 
 /**  What came of saving a tab on its own. */
 export type AutoSavedItem = AutoSavedItem_Serialize | AutoSavedItem_Deserialize;
@@ -957,7 +979,9 @@ export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  Something of a team has to be reviewed first. */
-{ kind: "notTrusted" } | 
+{ kind: "notTrusted" } | { kind: "oauthAddress"; field: OauthAddressItem } | 
+/**  By `http`, to a server that is not of this computer. */
+{ kind: "oauthInClear"; field: OauthAddressItem; to: string } | { kind: "oauthParameter"; name: string } | { kind: "noClient" } | { kind: "notRedirect" } | 
 /**  A folder's credential, that `file` gives for another server. */
 { kind: "credentialElsewhere"; name: string; file: string };
 
@@ -1248,6 +1272,9 @@ export type FoundItem = {
 	length: number,
 };
 
+/**  How its token is asked for. */
+export type GrantItem = "clientCredentials" | "authorizationCode";
+
 export type HeaderItem = {
 	name: string,
 	value: string,
@@ -1458,6 +1485,10 @@ unverified: boolean } |
 { kind: "confirm"; environment: EnvironmentItem_Deserialize; why: WhyAskItem; method: string; 
 /**  `https://api.test` */
 to: string; 
+/**  Who gives the token that it goes with, which is asked for if there is none. */
+tokenFrom?: string | null; 
+/**  Whose page the browser opens before that, for the person to say yes there. */
+loginAt?: string | null; 
 /**  That server is not verified. */
 unverified: boolean };
 
@@ -1473,6 +1504,10 @@ unverified: boolean } |
 { kind: "confirm"; environment: EnvironmentItem_Serialize; why: WhyAskItem; method: string; 
 /**  `https://api.test` */
 to: string; 
+/**  Who gives the token that it goes with, which is asked for if there is none. */
+tokenFrom: string | null; 
+/**  Whose page the browser opens before that, for the person to say yes there. */
+loginAt: string | null; 
 /**  That server is not verified. */
 unverified: boolean };
 
@@ -1506,7 +1541,13 @@ export type NotInEnvironmentItem_Deserialize =
 /**  What the person trusts could not be read. */
 { kind: "trust"; detail: string } | 
 /**  The network profile that it goes through cannot be used. */
-{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Deserialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Deserialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | 
+/**  In what a token is asked for with in the open. */
+{ kind: "secretInLogin"; name: string } | 
+/**  The token of OAuth 2.0, or what it is asked for with. */
+{ kind: "tokenElsewhere"; to: string } | 
+/**  The page that the browser would open for the person to say yes to a token. */
+{ kind: "loginElsewhere"; to: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
@@ -1517,13 +1558,21 @@ export type NotInEnvironmentItem_Serialize =
 /**  What the person trusts could not be read. */
 { kind: "trust"; detail: string } | 
 /**  The network profile that it goes through cannot be used. */
-{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | 
+/**  In what a token is asked for with in the open. */
+{ kind: "secretInLogin"; name: string } | 
+/**  The token of OAuth 2.0, or what it is asked for with. */
+{ kind: "tokenElsewhere"; to: string } | 
+/**  The page that the browser would open for the person to say yes to a token. */
+{ kind: "loginElsewhere"; to: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a file is not one of Postman's that can be read. */
 export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "unreadable"; detail: string };
 
 /**  Why a picture, or what is drawn, is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
+
+export type OauthAddressItem = "authorization" | "token";
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
@@ -1711,7 +1760,7 @@ export type PdfPageItem = {
 	address: string,
 };
 
-export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
+export type PhaseItem = "token" | "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
 
 /**  A place of a body. */
 export type PlaceItem = {
@@ -1899,7 +1948,7 @@ export type RequestItem_Serialize = {
 };
 
 /**  What a request's file or a folder's says that it cannot. */
-export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
+export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" } | { kind: "noClient" } | { kind: "afterHash" } | { kind: "ownParameter"; name: string } | { kind: "notRedirect" };
 
 export type ResponsePlaceItem = "below" | "beside";
 
@@ -2147,6 +2196,10 @@ export type SendProblemItem_Deserialize = { kind: "nameNotFound"; host: string; 
 hop?: number | null; host: string; problem: RouteProblemItem } | 
 /**  The last step of a network profile did not get to the server. */
 { kind: "notReachedFromRoute"; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
+/**  There is no token of OAuth 2.0: the request was not sent. */
+{ kind: "token"; 
+/**  Who gives them: `https://login.test`. */
+to: string; problem: TokenProblemItem_Deserialize } | 
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
@@ -2158,6 +2211,10 @@ export type SendProblemItem_Serialize = { kind: "nameNotFound"; host: string; de
 hop: number | null; host: string; problem: RouteProblemItem } | 
 /**  The last step of a network profile did not get to the server. */
 { kind: "notReachedFromRoute"; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
+/**  There is no token of OAuth 2.0: the request was not sent. */
+{ kind: "token"; 
+/**  Who gives them: `https://login.test`. */
+to: string; problem: TokenProblemItem_Serialize } | 
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
@@ -2165,7 +2222,11 @@ hop: number | null; host: string; problem: RouteProblemItem } |
 export type SendStateItem = SendStateItem_Serialize | SendStateItem_Deserialize;
 
 /**  Where a send is: the core's own state, whole each time. */
-export type SendStateItem_Deserialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | 
+export type SendStateItem_Deserialize = { kind: "preparing" } | 
+/**  The token that it goes with is got. */
+{ kind: "authorizing"; step: TokenStepItem; 
+/**  Who gives it: `https://login.test`. */
+to: string } | { kind: "connecting"; phase: ConnectPhaseItem } | 
 /**  It waits for `answer_route`. */
 { kind: "asking"; 
 /**  Of the question: its answer has it. */
@@ -2176,11 +2237,17 @@ stream?: StreamItem_Deserialize | null } | { kind: "done"; answer: AnswerItem_De
 timings: TimingsItem; 
 /**  What was followed before. */
 hops: HopItem[]; 
+/**  The ones that were asked for to send it. */
+tokens: AskedTokenItem[]; 
 /**  With the hops, in milliseconds. */
 took: number } | { kind: "cancelled" };
 
 /**  Where a send is: the core's own state, whole each time. */
-export type SendStateItem_Serialize = { kind: "preparing" } | { kind: "connecting"; phase: ConnectPhaseItem } | 
+export type SendStateItem_Serialize = { kind: "preparing" } | 
+/**  The token that it goes with is got. */
+{ kind: "authorizing"; step: TokenStepItem; 
+/**  Who gives it: `https://login.test`. */
+to: string } | { kind: "connecting"; phase: ConnectPhaseItem } | 
 /**  It waits for `answer_route`. */
 { kind: "asking"; 
 /**  Of the question: its answer has it. */
@@ -2191,6 +2258,8 @@ stream: StreamItem_Serialize | null } | { kind: "done"; answer: AnswerItem_Seria
 timings: TimingsItem; 
 /**  What was followed before. */
 hops: HopItem[]; 
+/**  The ones that were asked for to send it. */
+tokens: AskedTokenItem[]; 
 /**  With the hops, in milliseconds. */
 took: number } | { kind: "cancelled" };
 
@@ -2456,6 +2525,25 @@ export type TlsItem_Serialize = {
 };
 
 export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherName" | "revoked" | "badCertificate" | "clientCertificate" | "clientCertificateRefused" | "notTls" | "nothingInCommon" | "other";
+
+/**  Why there is no token to send a request with. `error` and `description` are what a server said. */
+export type TokenProblemItem = TokenProblemItem_Serialize | TokenProblemItem_Deserialize;
+
+/**  Why there is no token to send a request with. `error` and `description` are what a server said. */
+export type TokenProblemItem_Deserialize = { kind: "notAsked"; problem: SendProblemItem_Deserialize } | { kind: "refused"; error: string; description: string } | { kind: "notAnAnswer"; status: number } | { kind: "notBearer"; 
+/**  As the server calls it. */
+name: string } | { kind: "notListening"; address: string; detail: string } | { kind: "notOpened"; detail: string } | { kind: "denied"; by: string; error: string; description: string } | 
+/**  The browser came back with the answer of `issuer`, and not of `by`, which was asked. */
+{ kind: "ofAnother"; by: string; issuer: string } | { kind: "nobodyCame"; minutes: number };
+
+/**  Why there is no token to send a request with. `error` and `description` are what a server said. */
+export type TokenProblemItem_Serialize = { kind: "notAsked"; problem: SendProblemItem_Serialize } | { kind: "refused"; error: string; description: string } | { kind: "notAnAnswer"; status: number } | { kind: "notBearer"; 
+/**  As the server calls it. */
+name: string } | { kind: "notListening"; address: string; detail: string } | { kind: "notOpened"; detail: string } | { kind: "denied"; by: string; error: string; description: string } | 
+/**  The browser came back with the answer of `issuer`, and not of `by`, which was asked. */
+{ kind: "ofAnother"; by: string; issuer: string } | { kind: "nobodyCame"; minutes: number };
+
+export type TokenStepItem = "another" | "browser" | "asking";
 
 /**  How an environment's type looks. */
 export type ToneItem = "neutral" | "green" | "blue" | "amber" | "red";

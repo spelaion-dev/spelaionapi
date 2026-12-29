@@ -246,6 +246,8 @@ const AUTHS = [
   { type: "basic", username: "ana", password: "{{password}}" },
   { type: "bearer", token: "{{token}}" },
   { type: "apiKey", name: "X-Key", value: "{{key}}", place: "query" },
+  { type: "oauth2", grant: "clientCredentials", authorizationUrl: "", tokenUrl: "https://login.test/token", clientId: "shop", clientSecret: "{{secret}}", scope: "a b", redirectUrl: "" },
+  { type: "oauth2", grant: "authorizationCode", authorizationUrl: "https://login.test/authorize", tokenUrl: "https://login.test/token", clientId: "shop", clientSecret: "", scope: "", redirectUrl: "http://127.0.0.1:8765/callback" },
 ];
 
 test("an authentication of any type is what its file says until it is edited", () => {
@@ -269,9 +271,18 @@ test("changing the type of authentication keeps what was written for the others"
   assert.ok(!isChanged(tabs.tabs[0]));
 });
 
+test("changing how a token is asked for keeps what was written, and only its own is sent", () => {
+  let tabs = open({ auth: AUTHS[5] });
+  const grant = (tabs, grant) => type(tabs, ({ auth }) => ({ auth: { ...auth, grant } }));
+  tabs = grant(tabs, "clientCredentials");
+  assert.deepEqual(editedItem(tabs.tabs[0]).auth, { ...AUTHS[5], grant: "clientCredentials", authorizationUrl: "", redirectUrl: "" });
+  assert.ok(isChanged(tabs.tabs[0]));
+  assert.ok(!isChanged(grant(tabs, "authorizationCode").tabs[0]));
+});
+
 test("a new request with a credential of any type is not closed without asking", () => {
   const [blank] = opened(NO_TABS).tabs;
-  for (const name of ["username", "password", "token", "keyName", "keyValue"]) {
+  for (const name of ["username", "password", "token", "keyName", "keyValue", "authorizationUrl", "tokenUrl", "clientId", "clientSecret", "scope", "redirectUrl"]) {
     assert.ok(isChanged({ ...blank, auth: { ...blank.auth, [name]: "a" } }), name);
   }
 });

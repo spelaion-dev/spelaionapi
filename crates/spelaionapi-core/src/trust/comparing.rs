@@ -18,8 +18,8 @@ use super::snapshots::{
 };
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
-    Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, FolderDefaults, Inherited,
-    Request, open_body_file, split_address, variable_names,
+    Auth, Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, FolderDefaults,
+    Inherited, Request, open_body_file, split_address, variable_names,
 };
 use crate::environments::{
     Environment, EnvironmentsFolder, KNOWN_HOSTS_FILE, OpenEnvironment, TeamsTunnel, Value,
@@ -152,8 +152,23 @@ fn is_called_as_a_server(name: &str) -> bool {
     .any(|end| name.ends_with(end))
 }
 
-/// What of the item that a send names is its address.
-const ADDRESSES: [&str; 2] = ["url", "base_url"];
+/// What of the item that a send names is an address that something is sent to, or that the
+/// browser opens.
+const ADDRESSES: [&str; 4] = [
+    "url",
+    "base_url",
+    "auth.token_url",
+    "auth.authorization_url",
+];
+
+/// The ones of `auth`: whoever changed one could take the credentials.
+fn addresses_of(auth: Option<&Auth>) -> Vec<&str> {
+    match auth {
+        Some(Auth::Oauth2(oauth)) => oauth.addresses(),
+        Some(Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. })
+        | None => Vec::new(),
+    }
+}
 
 impl Comparing {
     fn new(trusted: &TrustedFolders, folder: &Path) -> Result<Self, TrustError> {
@@ -248,12 +263,18 @@ impl Comparing {
     fn request(&mut self, id: &str, says: &Request) -> Result<(), TrustError> {
         let item = request_item(id);
         self.sends_to(&item, &says.url);
+        for address in addresses_of(says.auth.as_ref()) {
+            self.sends_to(&item, address);
+        }
         self.says(item, Some(says))
     }
 
     fn folder(&mut self, id: &str, says: Option<&FolderDefaults>) -> Result<(), TrustError> {
         let item = folder_item(id);
         if let Some(address) = says.and_then(|says| says.base_url.as_ref()) {
+            self.sends_to(&item, address);
+        }
+        for address in addresses_of(says.and_then(|says| says.auth.as_ref())) {
             self.sends_to(&item, address);
         }
         self.says(item, says)

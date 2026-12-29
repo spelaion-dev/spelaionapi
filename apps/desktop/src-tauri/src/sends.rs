@@ -16,9 +16,10 @@ use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, Type
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
-    OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
-    SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
+    Answer, Arrival, AskedToken, AskedWith, Client, ConnectPhase, Draft, DraftProblem, Limit,
+    NotFollowed, OauthAddress, OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem,
+    RouteQuestion, RouteStep, SendError, SendProblem, SendState, Sending, TlsProblem, TokenProblem,
+    TokenStep, Unreached,
 };
 use spelaionapi_core::table::{Arranged, Table};
 use spelaionapi_desktop_macros::command;
@@ -29,6 +30,7 @@ use crate::answers::{
     AnswerItem, BodyViewItem, HopItem, StreamItem, Text, TimingsItem, blocking, milliseconds,
     text_of,
 };
+use crate::browser::SystemBrowser;
 use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
 use crate::folders::Reviews;
@@ -36,7 +38,6 @@ use crate::history::keep;
 use crate::requests::{AuthItem, BodyItem, Requests, ShownItem};
 
 /// The client, and the sends that a tab still has.
-#[derive(Default)]
 pub struct Sends {
     client: Client,
     open: Mutex<Open>,
@@ -109,6 +110,15 @@ impl Open {
     }
 }
 
+impl Default for Sends {
+    fn default() -> Self {
+        Self {
+            client: Client::with_browser(Arc::new(SystemBrowser)),
+            open: Mutex::default(),
+        }
+    }
+}
+
 /// Where one of the sends is.
 enum One {
     /// It has its number, and what it sends has not come yet.
@@ -166,6 +176,7 @@ impl Sends {
             }) => Ok(ToRead::Stream(events)),
             Some(
                 SendState::Preparing
+                | SendState::Authorizing { .. }
                 | SendState::Connecting { .. }
                 | SendState::Asking(_)
                 | SendState::Waiting
@@ -354,6 +365,7 @@ mirror!(
 );
 mirror!(
     PhaseItem = Phase {
+        Token,
         Route,
         Dns,
         Tcp,
@@ -361,6 +373,26 @@ mirror!(
         Upload,
         Wait,
         Download
+    }
+);
+mirror!(
+    TokenStepItem = TokenStep {
+        Another,
+        Browser,
+        Asking
+    }
+);
+mirror!(
+    AskedWithItem = AskedWith {
+        Client,
+        Code,
+        Refresh
+    }
+);
+mirror!(
+    OauthAddressItem = OauthAddress {
+        Authorization,
+        Token
     }
 );
 mirror!(ArrivalItem = Arrival { No, Maybe, Yes });
@@ -444,6 +476,19 @@ pub enum DraftProblemItem {
     TypeOfParts,
     /// Something of a team has to be reviewed first.
     NotTrusted,
+    OauthAddress {
+        field: OauthAddressItem,
+    },
+    /// By `http`, to a server that is not of this computer.
+    OauthInClear {
+        field: OauthAddressItem,
+        to: String,
+    },
+    OauthParameter {
+        name: String,
+    },
+    NoClient,
+    NotRedirect,
     /// A folder's credential, that `file` gives for another server.
     CredentialElsewhere {
         name: String,
@@ -505,6 +550,16 @@ impl From<DraftProblem> for DraftProblemItem {
                 problem: problem.into(),
             },
             DraftProblem::TypeOfParts => Self::TypeOfParts,
+            DraftProblem::OauthAddress { field } => Self::OauthAddress {
+                field: field.into(),
+            },
+            DraftProblem::OauthInClear { field, to } => Self::OauthInClear {
+                field: field.into(),
+                to,
+            },
+            DraftProblem::OauthParameter { name } => Self::OauthParameter { name },
+            DraftProblem::NoClient => Self::NoClient,
+            DraftProblem::NotRedirect => Self::NotRedirect,
             DraftProblem::NotTrusted | DraftProblem::FileNotTrusted(_) => Self::NotTrusted,
             DraftProblem::CredentialElsewhere { name, file } => Self::CredentialElsewhere {
                 name,
@@ -715,6 +770,95 @@ impl From<RouteAnswerItem> for RouteAnswer {
     }
 }
 
+/// Why there is no token to send a request with. `error` and `description` are what a server said.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum TokenProblemItem {
+    NotAsked {
+        problem: Box<SendProblemItem>,
+    },
+    Refused {
+        error: String,
+        description: String,
+    },
+    NotAnAnswer {
+        status: u16,
+    },
+    NotBearer {
+        /// As the server calls it.
+        name: String,
+    },
+    NotListening {
+        address: String,
+        detail: String,
+    },
+    NotOpened {
+        detail: String,
+    },
+    Denied {
+        by: String,
+        error: String,
+        description: String,
+    },
+    /// The browser came back with the answer of `issuer`, and not of `by`, which was asked.
+    OfAnother {
+        by: String,
+        issuer: String,
+    },
+    NobodyCame {
+        minutes: u32,
+    },
+}
+
+impl From<TokenProblem> for TokenProblemItem {
+    fn from(problem: TokenProblem) -> Self {
+        match problem {
+            TokenProblem::NotAsked(problem) => Self::NotAsked {
+                problem: Box::new((&*problem).into()),
+            },
+            TokenProblem::Refused { error, description } => Self::Refused { error, description },
+            TokenProblem::NotAnAnswer { status } => Self::NotAnAnswer { status },
+            TokenProblem::NotBearer { kind } => Self::NotBearer { name: kind },
+            TokenProblem::NotListening { address, detail } => {
+                Self::NotListening { address, detail }
+            }
+            TokenProblem::NotOpened { detail } => Self::NotOpened { detail },
+            TokenProblem::Denied {
+                by,
+                error,
+                description,
+            } => Self::Denied {
+                by,
+                error,
+                description,
+            },
+            TokenProblem::OfAnother { by, issuer } => Self::OfAnother { by, issuer },
+            TokenProblem::NobodyCame { minutes } => Self::NobodyCame { minutes },
+        }
+    }
+}
+
+/// A token that was asked for to send a request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct AskedTokenItem {
+    /// `https://login.test`
+    pub to: String,
+    pub with: AskedWithItem,
+    /// Whether the server gave one.
+    pub given: bool,
+}
+
+impl From<&AskedToken> for AskedTokenItem {
+    fn from(asked: &AskedToken) -> Self {
+        Self {
+            to: asked.to.clone(),
+            with: asked.with.into(),
+            given: asked.given,
+        }
+    }
+}
+
 /// What failed. `detail` is what the system or a library said.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
@@ -747,6 +891,12 @@ pub enum SendProblemItem {
         host: String,
         reason: TlsProblemItem,
         detail: String,
+    },
+    /// There is no token of OAuth 2.0: the request was not sent.
+    Token {
+        /// Who gives them: `https://login.test`.
+        to: String,
+        problem: TokenProblemItem,
     },
     /// A file of the body got shorter while it was sent.
     FileCut {
@@ -817,6 +967,10 @@ impl From<&SendProblem> for SendProblemItem {
                 reason: reason.into(),
                 detail,
             },
+            SendProblem::Token { to, problem } => Self::Token {
+                to,
+                problem: problem.into(),
+            },
             SendProblem::FileCut { file } => Self::FileCut {
                 file: file.display().to_string(),
             },
@@ -862,6 +1016,12 @@ impl From<&SendError> for SendErrorItem {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum SendStateItem {
     Preparing,
+    /// The token that it goes with is got.
+    Authorizing {
+        step: TokenStepItem,
+        /// Who gives it: `https://login.test`.
+        to: String,
+    },
     Connecting {
         phase: ConnectPhaseItem,
     },
@@ -889,6 +1049,8 @@ pub enum SendStateItem {
         timings: TimingsItem,
         /// What was followed before.
         hops: Vec<HopItem>,
+        /// The ones that were asked for to send it.
+        tokens: Vec<AskedTokenItem>,
         /// With the hops, in milliseconds.
         #[specta(type = Number)]
         took: f64,
@@ -900,6 +1062,10 @@ impl From<&SendState> for SendStateItem {
     fn from(state: &SendState) -> Self {
         match state {
             SendState::Preparing => Self::Preparing,
+            SendState::Authorizing { step, to } => Self::Authorizing {
+                step: (*step).into(),
+                to: to.clone(),
+            },
             SendState::Connecting { phase } => Self::Connecting {
                 phase: (*phase).into(),
             },
@@ -925,6 +1091,7 @@ impl From<&SendState> for SendStateItem {
                 error: (&failure.error).into(),
                 timings: failure.timings.into(),
                 hops: failure.hops.iter().map(HopItem::from).collect(),
+                tokens: failure.tokens.iter().map(AskedTokenItem::from).collect(),
                 took: milliseconds(failure.timings.total_after(&failure.hops)),
             },
             SendState::Cancelled => Self::Cancelled,
@@ -963,7 +1130,11 @@ impl From<Why> for WhyAskItem {
 
 /// Where a request that was asked to be sent is.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
-#[serde(tag = "kind", rename_all = "camelCase")]
+#[serde(
+    tag = "kind",
+    rename_all = "camelCase",
+    rename_all_fields = "camelCase"
+)]
 pub enum NextItem {
     /// It was sent: its states are on their way.
     Sent {
@@ -982,6 +1153,10 @@ pub enum NextItem {
         method: String,
         /// `https://api.test`
         to: String,
+        /// Who gives the token that it goes with, which is asked for if there is none.
+        token_from: Option<String>,
+        /// Whose page the browser opens before that, for the person to say yes there.
+        login_at: Option<String>,
         /// That server is not verified.
         unverified: bool,
     },
@@ -1082,6 +1257,8 @@ impl Sends {
                     why: question.why().into(),
                     method: question.method().to_owned(),
                     to: question.to(),
+                    token_from: question.token_from(),
+                    login_at: question.login_at(),
                     unverified: question.is_unverified(),
                 };
                 (next, One::Question(question, on_state))

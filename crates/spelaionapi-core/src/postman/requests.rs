@@ -637,6 +637,7 @@ fn texts_of_auth(auth: Option<&Auth>) -> Vec<&str> {
         Some(Auth::Basic { username, password }) => vec![username, password],
         Some(Auth::Bearer { token }) => vec![token],
         Some(Auth::ApiKey { value, .. }) => vec![value],
+        Some(Auth::Oauth2(oauth)) => oauth.texts().into_iter().map(String::as_str).collect(),
         Some(Auth::None) | None => Vec::new(),
     }
 }

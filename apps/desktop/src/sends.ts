@@ -64,6 +64,7 @@ function ended(state: SendStateItem): boolean {
     case "cancelled":
       return true;
     case "preparing":
+    case "authorizing":
     case "connecting":
     case "asking":
     case "waiting":

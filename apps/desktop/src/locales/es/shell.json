@@ -277,7 +277,18 @@
     "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada.",
     "colonInUser": "El usuario lleva «:», que es lo que lo separa de la contraseña. No se ha enviado nada.",
     "noKeyName": "La clave de API no tiene nombre: escríbelo en Autenticación. No se ha enviado nada.",
-    "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada."
+    "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada.",
+    "oauthAddress": {
+      "authorization": "La URL de autorización no es una dirección completa. Escribe una que empiece por https://, o por http:// si es de este equipo.",
+      "token": "La URL del token no es una dirección completa. Escribe una que empiece por https://, o por http:// si es de este equipo."
+    },
+    "oauthInClear": {
+      "authorization": "La URL de autorización es de {{to}}, que no es este equipo, y con http:// lo que va ahí se puede leer por el camino. Escribe una que empiece por https://. No se ha enviado nada.",
+      "token": "La URL del token es de {{to}}, que no es este equipo, y con http:// lo que va ahí se puede leer por el camino. Escribe una que empiece por https://. No se ha enviado nada."
+    },
+    "oauthParameter": "La URL de autorización ya lleva «{{name}}», que se escribe al abrir el navegador: quítalo de ella.",
+    "noClient": "OAuth 2.0 no tiene ID de cliente: escríbelo en Autenticación. No se ha enviado nada.",
+    "notRedirect": "La URL de redirección no es de este equipo. Escribe una que empiece por http://127.0.0.1, o déjala vacía."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
@@ -299,6 +310,7 @@
     "label": "Respuesta",
     "preparing": "Preparando",
     "phases": {
+      "token": "Consiguiendo el token",
       "route": "Pasando por el perfil de red",
       "dns": "Buscando el servidor",
       "tcp": "Conectando",
@@ -308,6 +320,7 @@
       "download": "Descargando la respuesta"
     },
     "failedIn": {
+      "token": "Ha fallado al conseguir el token",
       "route": "Ha fallado al pasar por el perfil de red",
       "dns": "Ha fallado al buscar el servidor",
       "tcp": "Ha fallado al conectar",
@@ -454,7 +467,18 @@
       "secretElsewhere": "Esta redirección no se ha seguido: su dirección llevaría un secreto a otro servidor.",
       "asks": "Esta redirección no se ha seguido: el entorno pregunta antes de esa petición. Envíala tú si quieres."
     },
-    "asking": "Esperándote"
+    "asking": "Esperándote",
+    "authorizing": {
+      "another": "Otra petición está consiguiendo el token de {{to}}",
+      "browser": "Esperándote en el navegador",
+      "asking": "Pidiendo un token a {{to}}"
+    },
+    "tokens": {
+      "client": "Para enviarla se ha pedido un token a {{to}}.",
+      "code": "Para enviarla has dado permiso en el navegador y se ha pedido un token a {{to}}.",
+      "refresh": "Para enviarla se ha renovado el token en {{to}}.",
+      "notRenewed": "{{to}} no ha renovado el token."
+    }
   },
   "send": {
     "arrival": {
@@ -505,6 +529,18 @@
       "notLetIn": "{{step}} no ha dejado entrar a «{{user}}». Se ha probado: {{tried}}.",
       "noAnswer": "{{step}} no ha respondido en {{seconds}} s.",
       "other": "{{step}} ha fallado."
+    },
+    "token": {
+      "notSent": "La petición no se ha enviado.",
+      "notAsked": "No hay token de {{to}}. {{problem}}",
+      "refused": "{{to}} no ha dado ningún token: {{error}}.",
+      "notAnAnswer": "Lo que ha respondido {{to}}, con estado {{status}}, no es un token.",
+      "notBearer": "{{to}} ha dado un token de tipo «{{name}}», y esta aplicación solo sabe enviar los de tipo Bearer.",
+      "notListening": "El navegador vuelve a {{address}}, y no se ha podido abrir ahí: puede que lo esté usando otro programa.",
+      "notOpened": "No se ha podido abrir tu navegador.",
+      "denied": "{{by}} ha dicho que no en el navegador: {{error}}.",
+      "ofAnother": "El navegador ha ido a {{by}} y ha vuelto con una respuesta que dice ser de «{{issuer}}». No se ha usado.",
+      "nobodyCame": "Nadie ha vuelto del navegador en {{minutes}} minutos."
     }
   },
   "discard": {
@@ -830,7 +866,11 @@
     "fileNotBeside": "las autoridades de un equipo están junto al archivo del entorno, o por debajo",
     "notEachPersons": "cada persona tiene lo suyo: el archivo de un equipo tiene un ${user.nombre} o un ${env:NOMBRE}, y nada más",
     "halfIdentity": "un certificado de cliente necesita su clave, y una clave su certificado",
-    "unverified": "la carpeta de un equipo no puede desactivar la verificación de un servidor"
+    "unverified": "la carpeta de un equipo no puede desactivar la verificación de un servidor",
+    "noClient": "está vacío: es por lo que el servidor conoce al cliente",
+    "afterHash": "lleva «#», y lo que va detrás nunca se envía",
+    "ownParameter": "lleva «{{name}}», que se escribe al abrir el navegador",
+    "notRedirect": "no es una dirección de este equipo, como http://127.0.0.1:8765/callback"
   },
   "crash": {
     "title": "SpelaionAPI ha dejado de funcionar",
@@ -1045,6 +1085,8 @@
       "changes": "{{method}} a {{to}} puede cambiar lo que hay allí.",
       "anotherMethod": "Va a {{to}} como {{method}}, pero le dice al servidor que la tome como otro método: puede cambiar lo que hay allí."
     },
+    "token": "Si todavía no hay token, antes se pide uno a {{to}}.",
+    "tokenInBrowser": "Si todavía no hay token, antes se abre {{page}} en tu navegador para que des permiso, y el token se pide a {{to}}.",
     "goOn": "Continuar",
     "again": "Esa no era la frase de contraseña.",
     "hostTitle": "¿Es «{{host}}» el servidor que quieres?",
@@ -1074,6 +1116,9 @@
     "trust": "No se ha podido leer en qué confías: {{detail}}. No se ha enviado nada.",
     "secretInFileName": "«{{name}}» es un secreto, y no puede ir en el nombre de un fichero. No se ha enviado nada.",
     "secretInHost": "«{{name}}» es un secreto, y no puede ir en el nombre del servidor. No se ha enviado nada.",
+    "secretInLogin": "«{{name}}» es un secreto, y está en una parte de lo que se usa para pedir un token que queda a la vista, como una dirección o lo que abre el navegador. No se ha enviado nada.",
+    "tokenElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y el token de OAuth 2.0 se pediría o se enviaría ahí. No se ha enviado nada.",
+    "loginElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y tu navegador lo abriría para que dieras permiso a un token de OAuth 2.0. No se ha enviado nada.",
     "secretElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y la petición lleva: {{names}}. No se ha enviado nada.",
     "notHost": "«{{host}}», entre los servidores a los que pueden ir los secretos de este entorno, no es un servidor. No se ha enviado nada.",
     "changed": "El entorno ha cambiado después de preguntar. No se ha enviado nada: envíala otra vez para verlo como está ahora.",
@@ -1102,7 +1147,8 @@
       "none": "Ninguna",
       "basic": "Basic",
       "bearer": "Bearer",
-      "apiKey": "Clave de API"
+      "apiKey": "Clave de API",
+      "oauth2": "OAuth 2.0"
     },
     "username": "Usuario",
     "password": "Contraseña",
@@ -1112,6 +1158,22 @@
     "place": "Dónde se envía",
     "inHeader": "En una cabecera",
     "inQuery": "En la consulta",
+    "grant": "Cómo se pide el token",
+    "grants": {
+      "clientCredentials": "Credenciales de cliente",
+      "authorizationCode": "Código de autorización"
+    },
+    "authorizationUrl": "URL de autorización",
+    "tokenUrl": "URL del token",
+    "clientId": "ID de cliente",
+    "clientSecret": "Secreto de cliente",
+    "scope": "Ámbitos (scopes), separados por espacios",
+    "redirectUrl": "URL de redirección",
+    "redirectHelp": "El navegador vuelve a este equipo. Si se deja vacía, es http://127.0.0.1/callback, en cualquier puerto libre.",
+    "tokenHelp": {
+      "clientCredentials": "El token se pide al enviar, si no hay ninguno o ha caducado. No se guarda: se olvida al cerrar la aplicación.",
+      "authorizationCode": "Al enviar, si no hay token, se abre tu navegador para que des permiso. No se guarda: se olvida al cerrar la aplicación."
+    },
     "secretHelp": "Una petición solo se guarda con una variable aquí, como {{example}}: el secreto va en un entorno. Lo que se escribe se envía, y no se conserva.",
     "noneHelp": "Nada dice quién la envía, digan lo que digan sus carpetas.",
     "noFolder": "Esta petición no está en ninguna carpeta: nada dice quién la envía.",

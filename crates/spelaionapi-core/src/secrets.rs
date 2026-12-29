@@ -746,12 +746,37 @@ pub(crate) fn places_in_value(name: &str, value: &str) -> Vec<Found> {
 
 /// The names of the headers and parameters of `rows` that have a credential written in them, and
 /// not left to a variable. In a file, whoever reads the file has it (ADR-002).
-pub fn literal_credentials<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<String> {
+fn literal_credentials<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<String> {
     let mut names: Vec<String> = Vec::new();
     for Row { name, value, .. } in rows {
         let value = value.as_deref().unwrap_or_default();
         if may_be_secret(name, value) && !names.contains(name) {
             names.push(name.clone());
+        }
+    }
+    names
+}
+
+/// The same, of a request that goes with `auth` too: in the addresses that a token is asked for at.
+/// Any other secret of `auth` that is written does not load.
+pub fn credentials_written<'a>(
+    rows: impl IntoIterator<Item = &'a Row>,
+    auth: Option<&Auth>,
+) -> Vec<String> {
+    let mut names = literal_credentials(rows);
+    let addresses = match auth {
+        Some(Auth::Oauth2(oauth)) => oauth.addresses(),
+        Some(Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. })
+        | None => Vec::new(),
+    };
+    let mut hiding = Hiding::new("");
+    for address in addresses {
+        hiding.address(address);
+    }
+    // By its name, never what it is worth.
+    for name in hiding.hidden {
+        if !names.contains(&name) {
+            names.push(name);
         }
     }
     names
@@ -877,6 +902,14 @@ impl Hiding {
                 *value = self.key(name, value);
                 *name = self.name(name, name);
             }
+            Auth::Oauth2(oauth) => {
+                let hiding = std::cell::RefCell::new(self);
+                oauth.hide(
+                    |address| *address = hiding.borrow_mut().address(address),
+                    |secret| *secret = hiding.borrow_mut().value("client_secret", secret),
+                    |name| *name = hiding.borrow_mut().name(name, name),
+                );
+            }
         }
     }
 
@@ -989,6 +1022,7 @@ impl Hiding {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collections::Oauth2;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
 
@@ -1385,6 +1419,22 @@ mod tests {
         ];
         let named = literal_credentials(&rows);
         assert_eq!(named, ["Authorization", "X-Other", "Cookie"]);
+    }
+
+    #[test]
+    fn a_credential_in_the_address_of_who_gives_a_token_is_told_too() {
+        let auth = Auth::Oauth2(Oauth2::AuthorizationCode {
+            authorization_url: "https://login.test/authorize?api_key=k1&audience=shop".into(),
+            token_url: "https://login.test/token?api_key=k1&tenant={{tenant}}".into(),
+            client_id: "shop".into(),
+            client_secret: Some("{{shop_secret}}".into()),
+            scope: None,
+            redirect_url: None,
+        });
+        let rows = [Row::new("X-Token", "t1")];
+        let named = credentials_written(&rows, Some(&auth));
+        assert_eq!(named, ["X-Token", "api_key"]);
+        assert_eq!(credentials_written(&rows, None), ["X-Token"]);
     }
 
     #[test]

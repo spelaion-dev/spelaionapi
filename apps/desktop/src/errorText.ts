@@ -19,9 +19,10 @@ import type {
   SearchProblemItem,
   SecretProblemItem_Serialize as SecretProblemItem,
   RouteProblemItem,
-  SendErrorItem,
+  SendErrorItem_Serialize as SendErrorItem,
   SettingProblemItem,
   TlsFileProblemItem,
+  TokenProblemItem_Serialize as TokenProblemItem,
   TunnelProblemItem_Serialize as TunnelProblemItem,
 } from "./bindings";
 
@@ -100,6 +101,12 @@ function requestProblemText(t: Say, problem: RequestProblemItem): string {
       return t("problems.linkedFolder");
     case "nameNotText":
       return t("problems.nameNotText");
+    case "noClient":
+    case "afterHash":
+    case "notRedirect":
+      return t(`problems.${problem.kind}`);
+    case "ownParameter":
+      return t("problems.ownParameter", { name: problem.name });
     default: {
       const unknown: never = problem;
       return unknown;
@@ -232,11 +239,14 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t("inEnvironment.folder", { detail: problem.detail });
     case "secretInFileName":
     case "secretInHost":
+    case "secretInLogin":
       return t(`inEnvironment.${problem.kind}`, { name: problem.name });
     case "secretElsewhere":
       return t("inEnvironment.secretElsewhere", { names: problem.names.join(", "), to: problem.to });
     case "certificateElsewhere":
-      return t("inEnvironment.certificateElsewhere", { to: problem.to });
+    case "tokenElsewhere":
+    case "loginElsewhere":
+      return t(`inEnvironment.${problem.kind}`, { to: problem.to });
     case "tlsFile":
       return t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
     case "tunnel":
@@ -379,6 +389,15 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":
       return t("draft.typeOfParts");
+    case "oauthAddress":
+      return t(`draft.oauthAddress.${problem.field}`);
+    case "oauthInClear":
+      return t(`draft.oauthInClear.${problem.field}`, { to: problem.to });
+    case "oauthParameter":
+      return t("draft.oauthParameter", { name: problem.name });
+    case "noClient":
+    case "notRedirect":
+      return t(`draft.${problem.kind}`);
     case "notTrusted":
       return t("draft.notTrusted");
     case "credentialElsewhere":
@@ -565,6 +584,37 @@ function routeProblemText(t: Say, step: string, problem: RouteProblemItem): { re
   }
 }
 
+/** Why `to` gave no token, and what it said. */
+function tokenProblemText(t: Say, to: string, problem: TokenProblemItem): { readonly text: string; readonly detail: string | null } {
+  const said = (description: string) => (description === "" ? null : description);
+  switch (problem.kind) {
+    case "notAsked": {
+      const { text, detail } = sendProblemText(t, problem.problem);
+      return { text: t("send.token.notAsked", { to, problem: text }), detail };
+    }
+    case "refused":
+      return { text: t("send.token.refused", { to, error: problem.error }), detail: said(problem.description) };
+    case "notAnAnswer":
+      return { text: t("send.token.notAnAnswer", { to, status: problem.status }), detail: null };
+    case "notBearer":
+      return { text: t("send.token.notBearer", { to, name: problem.name }), detail: null };
+    case "notListening":
+      return { text: t("send.token.notListening", { address: problem.address }), detail: problem.detail };
+    case "notOpened":
+      return { text: t("send.token.notOpened"), detail: problem.detail };
+    case "denied":
+      return { text: t("send.token.denied", { by: problem.by, error: problem.error }), detail: said(problem.description) };
+    case "ofAnother":
+      return { text: t("send.token.ofAnother", { by: problem.by, issuer: problem.issuer }), detail: null };
+    case "nobodyCame":
+      return { text: t("send.token.nobodyCame", { minutes: problem.minutes }), detail: null };
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly text: string; readonly detail: string | null } {
   switch (problem.kind) {
     case "nameNotFound":
@@ -579,6 +629,8 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t("send.notReachedFromRoute", { host: problem.host, port: problem.port }), detail: problem.detail };
     case "tls":
       return { text: t(`send.tls.${problem.reason}`, { host: problem.host }), detail: problem.detail };
+    case "token":
+      return tokenProblemText(t, problem.to, problem.problem);
     case "fileCut":
       return { text: t("send.fileCut", { file: problem.file }), detail: null };
     case "fileUnread":
@@ -607,7 +659,9 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
 /** Why a send failed and whether the server got it, and what the system said. */
 export function sendErrorText(t: Say, error: SendErrorItem): { readonly text: string; readonly detail: string | null } {
   const { text, detail } = sendProblemText(t, error.problem);
-  return { text: `${text} ${t(`send.arrival.${error.arrival}`)}`, detail };
+  // Of a request whose token was not given, what arrived or not is of another server.
+  const arrival = error.problem.kind === "token" ? t("send.token.notSent") : t(`send.arrival.${error.arrival}`);
+  return { text: `${text} ${arrival}`, detail };
 }
 
 export function errorText(t: Say, error: CommandError): string {

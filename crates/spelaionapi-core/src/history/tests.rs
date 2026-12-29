@@ -12,7 +12,10 @@ use super::store::{FIND, TAKEN};
 use super::*;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
-use crate::send::{Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, Timings};
+use crate::send::{
+    Arrival, AskedToken, AskedWith, Draft, Head, HttpVersion, Phase, SendError, SendProblem,
+    Timings, TokenProblem,
+};
 
 fn trace(address: &str) -> Trace {
     trace_with(address, None)
@@ -176,6 +179,7 @@ fn what_the_system_says_of_a_failure_has_no_secret() {
         },
         timings: timings(),
         hops: Vec::new(),
+        tokens: Vec::new(),
     }));
     history.keep(&trace("http://a"), &state, true).unwrap();
     let SendState::Failed(failure) = history.past(1).unwrap().unwrap().state else {
@@ -183,6 +187,59 @@ fn what_the_system_says_of_a_failure_has_no_secret() {
     };
     let detail = "it said ***".to_owned();
     assert_eq!(failure.error.problem, SendProblem::NotHttp { detail });
+}
+
+#[test]
+fn a_token_that_was_asked_for_is_kept_and_one_from_before_there_were_opens() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    let asked = AskedToken {
+        to: "http://login.test".into(),
+        with: AskedWith::Refresh,
+        given: false,
+    };
+    let problem = TokenProblem::Refused {
+        error: "no".into(),
+        description: "hunter2 is wrong".into(),
+    };
+    let failure = Failure {
+        error: SendError {
+            phase: Phase::Token,
+            problem: SendProblem::Token {
+                to: "http://login.test".into(),
+                problem,
+            },
+            arrival: Arrival::No,
+        },
+        timings: Timings {
+            token: Some(Duration::from_millis(5)),
+            ..Timings::default()
+        },
+        hops: Vec::new(),
+        tokens: vec![asked.clone()],
+    };
+    let state = SendState::Failed(Arc::new(failure));
+    history.keep(&trace("http://a"), &state, true).unwrap();
+    let past = || match history.past(1).unwrap().unwrap().state {
+        SendState::Failed(failure) => failure,
+        other => panic!("{other:?}"),
+    };
+    let kept = past();
+    assert_eq!(kept.tokens, [asked]);
+    assert_eq!(kept.timings.token, Some(Duration::from_millis(5)));
+    assert!(kept.error.to_string().contains("*** is wrong"), "{kept:?}");
+
+    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
+    let read = "select ending from sends";
+    let ending: String = database.query_row(read, [], |row| row.get(0)).unwrap();
+    let mut before: serde_json::Value = serde_json::from_str(&ending).unwrap();
+    let says = before.as_object_mut().unwrap().values_mut().next().unwrap();
+    assert!(says.as_object_mut().unwrap().remove("tokens").is_some());
+    let timings = says["timings"].as_object_mut().unwrap();
+    assert!(timings.remove("token").is_some());
+    let write = "update sends set ending = ?1";
+    database.execute(write, [before.to_string()]).unwrap();
+    assert!(past().tokens.is_empty() && past().timings.token.is_none());
 }
 
 #[test]

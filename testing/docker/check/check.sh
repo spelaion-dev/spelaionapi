@@ -97,6 +97,16 @@ equal "though both arrived" 2 "$(get "http://web/seen/$id-reused")"
 get -o /dev/null -o /dev/null "http://web/cut/reused?id=$id-again" "http://web/cut/reused?id=$id-again"
 equal "a client that sends again on its own is counted" 3 "$(get "http://web/seen/$id-again")"
 
+client=$(get -H 'Content-Type: application/json' http://oauth:4445/admin/clients -d '{
+  "client_secret": "check-secret", "grant_types": ["client_credentials"], "scope": "orders:read"
+}' | jq -r .client_id)
+token=$(get -u "$client:check-secret" -d grant_type=client_credentials -d scope=orders:read \
+  http://oauth:4444/oauth2/token | jq -r .access_token)
+equal "oauth gives a client a token, and knows it" "true $client orders:read" "$(get --data-urlencode "token=$token" \
+  http://oauth:4445/admin/oauth2/introspect | jq -r '"\(.active) \(.client_id) \(.scope)"')"
+equal "but not with another secret" 401 "$(curl -q -sS -o /dev/null -w '%{http_code}' \
+  -u "$client:another" -d grant_type=client_credentials http://oauth:4444/oauth2/token)"
+
 # As a person's route: each hop with its known host key, and no way around one.
 mkdir -p -m 700 /root/.ssh
 install -m 600 /keys/id_ed25519 /root/.ssh/id_ed25519

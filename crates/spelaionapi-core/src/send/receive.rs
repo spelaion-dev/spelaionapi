@@ -16,6 +16,7 @@ use tokio::time::Instant;
 use super::Deadline;
 use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, PROGRESS, Phase, Timings};
+use super::oauth::AskedToken;
 use super::redirects::{Hop, NotFollowed};
 use crate::body::{
     Body, Coding, Drawing, Events, Kind, Look, NotFormatted, StoreError, extension, store,
@@ -86,6 +87,8 @@ pub struct Answer {
     pub hops: Vec<Hop>,
     /// Why it was not followed, if it points somewhere else and would have been.
     pub not_followed: Option<NotFollowed>,
+    /// The tokens that were asked for so that the request could be sent, in order.
+    pub tokens: Vec<AskedToken>,
     /// The body as the events that it is, if it came as a stream.
     pub events: Option<Events>,
     pub cut: Option<Cut>,
@@ -102,6 +105,7 @@ impl Answer {
             timings,
             hops: Vec::new(),
             not_followed: None,
+            tokens: Vec::new(),
             events: None,
             cut: None,
             formatted: OnceLock::new(),
@@ -115,6 +119,10 @@ impl Answer {
             not_followed,
             ..self
         }
+    }
+
+    pub(crate) fn with_tokens(self, tokens: Vec<AskedToken>) -> Self {
+        Self { tokens, ..self }
     }
 
     /// One that came as a stream, and `cut` if it was not to its end.
@@ -192,7 +200,7 @@ pub(super) fn head_of(response: &Response<Incoming>) -> Head {
 }
 
 /// The next piece of a body, `None` at its end.
-async fn next(incoming: &mut Incoming) -> Option<Result<Bytes, hyper::Error>> {
+pub(super) async fn next(incoming: &mut Incoming) -> Option<Result<Bytes, hyper::Error>> {
     loop {
         match std::future::poll_fn(|cx| Pin::new(&mut *incoming).poll_frame(cx)).await? {
             // Trailers are not a part of the body.

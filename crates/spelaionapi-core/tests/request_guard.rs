@@ -130,6 +130,22 @@ fn a_secret_written_in_a_file_is_refused_and_not_repeated() {
                 format!("type = \"api_key\"\nvalue = \"{value}\"\nname = \"k\"\nin = \"query\""),
                 "auth.value",
             ),
+            (
+                format!(
+                    "type = \"oauth2\"\nclient_secret = \"{value}\"\n\
+                     grant = \"client_credentials\"\ntoken_url = \"https://l.example\"\n\
+                     client_id = \"c\""
+                ),
+                "auth.client_secret",
+            ),
+            (
+                format!(
+                    "type = \"oauth2\"\nclient_secret = \"{value}\"\n\
+                     grant = \"authorization_code\"\ntoken_url = \"https://l.example\"\n\
+                     authorization_url = \"https://l.example\"\nclient_id = \"c\""
+                ),
+                "auth.client_secret",
+            ),
         ] {
             // Whoever wrote it: a personal folder may be in git too.
             for of in [FileOf::Team, FileOf::Person] {

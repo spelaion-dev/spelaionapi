@@ -4,8 +4,7 @@
 //! needs a person (`.github/CODEOWNERS`).
 
 use std::collections::HashMap;
-use std::fmt;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use url::Host;
@@ -63,30 +62,6 @@ struct Jars {
 #[derive(Default)]
 pub(super) struct Cookies {
     jars: Mutex<Jars>,
-}
-
-/// The cookies that went with a send, to take them out of what came back before it is kept.
-/// Its clones are of the same send.
-#[derive(Clone, Default)]
-pub(crate) struct SentCookies(Arc<Mutex<Vec<String>>>);
-
-impl fmt::Debug for SentCookies {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("SentCookies").finish_non_exhaustive()
-    }
-}
-
-impl SentCookies {
-    pub(super) fn note(&self, cookies: &str) {
-        let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.push(cookies.to_owned());
-    }
-
-    /// Each as its `Cookie` header had them.
-    pub fn all(&self) -> Vec<String> {
-        let all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
-        all.clone()
-    }
 }
 
 impl Cookies {
@@ -182,13 +157,8 @@ impl Place {
         if host != said {
             return None;
         }
-        let is_here = match &host {
-            Host::Domain(name) => name == "localhost",
-            Host::Ipv4(address) => address.is_loopback(),
-            Host::Ipv6(address) => address.is_loopback(),
-        };
         Some(Self {
-            private: asked.is_secure() || is_here,
+            private: asked.is_private(),
             path: asked.target.path().to_owned(),
             host,
         })

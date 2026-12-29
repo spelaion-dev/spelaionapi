@@ -1,7 +1,8 @@
 # Test servers
 
 What the tests send requests to: an HTTP server that misbehaves on request, the same server as
-another host, and the same server again behind two SSH bastions. Everything listens on
+another host, the same server again behind two SSH bastions, and a server that gives OAuth 2.0
+tokens. Everything listens on
 `127.0.0.1` only, on fixed ports that SpelaionDB's and SpelaionSSH's environments do not use.
 
 ## Starting and stopping them
@@ -22,7 +23,7 @@ docker compose run --rm --build check
 The tests that send to them are ignored unless they are asked for, from the repository's folder:
 
 ```sh
-cargo test -p spelaionapi-core --test send_docker --test route -- --ignored
+cargo test -p spelaionapi-core --test send_docker --test route --test oauth_docker -- --ignored
 ```
 
 To stop them:
@@ -41,6 +42,8 @@ docker compose down
 | `https://127.0.0.1:24404` | `web:9443` | Client certificates: without one of our CA the connection is refused |
 | `127.0.0.1:24405` | `web:7` | Timeouts: it accepts a connection and never says anything, so neither a TLS handshake nor a response ever ends |
 | `http://127.0.0.1:24411`, `https://127.0.0.1:24412` | `other:80`, `other:443` | Another host, for redirects: what must not receive a credential. It counts its own requests |
+| `http://127.0.0.1:24431` | `oauth:4444` | OAuth 2.0: where a person is asked (`/oauth2/auth`) and where tokens are given (`/oauth2/token`). It is [Ory Hydra](https://github.com/ory/hydra), and takes no code without PKCE |
+| `http://127.0.0.1:24432` | `oauth:4445` | Who administers it, with no password: it makes clients, says yes or no for the person, and says whether a token is good |
 | `127.0.0.1:24421` (SSH) | `bastion1:22` | The first hop of the route |
 | from bastion1 | `bastion2:22` | The second hop |
 | from bastion2 | `inside:80`, `inside:443` | A server reachable only through both bastions |
@@ -48,6 +51,7 @@ docker compose down
 - `web`, `other` and `inside` are the same program and answer the same paths.
 - From this machine, `web` and `other` differ only in the port. For two different host names, use
   `127.0.0.1` for one and `localhost` for the other: the certificate is valid for both.
+- `oauth` has no clients, and forgets the ones it is given when it stops: each test makes its own.
 - The bastions take the user `spelaion` with the key `id_ed25519`, and only forward: no shell, no
   password.
 

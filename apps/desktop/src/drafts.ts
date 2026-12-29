@@ -48,11 +48,20 @@ export type DraftAuth = {
   readonly keyName: string;
   readonly keyValue: string;
   readonly place: KeyPlace;
+  /** Of OAuth 2.0: how its token is asked for, and what for. */
+  readonly grant: Grant;
+  readonly authorizationUrl: string;
+  readonly tokenUrl: string;
+  readonly clientId: string;
+  readonly clientSecret: string;
+  readonly scope: string;
+  readonly redirectUrl: string;
 };
 /** `inherit`: what its folder says. */
 export type AuthKind = "inherit" | AuthItem["type"];
 export type KeyPlace = Extract<AuthItem, { type: "apiKey" }>["place"];
-export const AUTH_KINDS = ["inherit", "none", "basic", "bearer", "apiKey"] as const satisfies readonly AuthKind[];
+export type Grant = Extract<AuthItem, { type: "oauth2" }>["grant"];
+export const AUTH_KINDS = ["inherit", "none", "basic", "bearer", "apiKey", "oauth2"] as const satisfies readonly AuthKind[];
 
 /** What is written for each kind of body: changing the kind loses nothing of the others. */
 export type DraftBody = {
@@ -139,7 +148,8 @@ export type Tabs = {
 export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
 const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
-const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header" };
+const NO_OAUTH = { grant: "clientCredentials", authorizationUrl: "", tokenUrl: "", clientId: "", clientSecret: "", scope: "", redirectUrl: "" } as const;
+const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header", ...NO_OAUTH };
 const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", nextRow: 1 };
 
 /** The lowest number that no new request has in its name. */
@@ -236,6 +246,10 @@ function writtenAuth(auth: AuthItem | null): DraftAuth {
       return { ...NO_AUTH, kind: "bearer", token: auth.token };
     case "apiKey":
       return { ...NO_AUTH, kind: "apiKey", keyName: auth.name, keyValue: auth.value, place: auth.place };
+    case "oauth2": {
+      const { type: kind, ...oauth } = auth;
+      return { ...NO_AUTH, ...oauth, kind };
+    }
     default: {
       const unknown: never = auth;
       return unknown;
@@ -603,7 +617,7 @@ function bodyItem({ kind, text, variables, fromFile, file, fields, parts }: Draf
   }
 }
 
-function authItem({ kind, username, password, token, keyName, keyValue, place }: DraftAuth): AuthItem | null {
+function authItem({ kind, username, password, token, keyName, keyValue, place, ...oauth }: DraftAuth): AuthItem | null {
   switch (kind) {
     case "inherit":
       return null;
@@ -615,6 +629,11 @@ function authItem({ kind, username, password, token, keyName, keyValue, place }:
       return { type: "bearer", token };
     case "apiKey":
       return { type: "apiKey", name: keyName, value: keyValue, place };
+    case "oauth2": {
+      const { grant, authorizationUrl, tokenUrl, clientId, clientSecret, scope, redirectUrl } = oauth;
+      const byBrowser = grant === "authorizationCode";
+      return { type: "oauth2", grant, authorizationUrl: byBrowser ? authorizationUrl : "", tokenUrl, clientId, clientSecret, scope, redirectUrl: byBrowser ? redirectUrl : "" };
+    }
     default: {
       const unknown: never = kind;
       return unknown;
@@ -696,8 +715,8 @@ export function isChanged(tab: Draft): boolean {
   if (tab.past !== null && tab.place.kind === "new") return !sameRequest(tab, tab.past.was);
   if (tab.place.kind === "new") {
     const { text, file, fields, parts } = tab.body;
-    const { username, password, token, keyName, keyValue } = tab.auth;
-    if ([username, password, token, keyName, keyValue].some((one) => one !== "")) return true;
+    const { kind: _kind, place: _place, grant: _grant, ...written } = tab.auth;
+    if (Object.values(written).some((one) => one !== "")) return true;
     return tab.redirects !== "inherit" || tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }
   return !sameRequest(tab, tab.place.was);

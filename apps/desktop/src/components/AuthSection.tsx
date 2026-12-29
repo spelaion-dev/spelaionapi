@@ -54,6 +54,43 @@ export function AuthSection({ auth, folder, onChange }: { auth: DraftAuth; folde
             {help}
           </>
         );
+      case "oauth2": {
+        const byBrowser = auth.grant === "authorizationCode";
+        return (
+          <>
+            <div className="field">
+              <span className="field-label" aria-hidden="true">
+                {t("auth.grant")}
+              </span>
+              <Segmented
+                label={t("auth.grant")}
+                value={auth.grant}
+                options={[
+                  ["clientCredentials", t("auth.grants.clientCredentials")],
+                  ["authorizationCode", t("auth.grants.authorizationCode")],
+                ]}
+                describedBy={`${id}-grant-help`}
+                onChange={(grant) => onChange({ grant })}
+              />
+              <p id={`${id}-grant-help`} className="field-help">
+                {t(`auth.tokenHelp.${auth.grant}`)}
+              </p>
+            </div>
+            {byBrowser && <TextField id={`${id}-authorization-url`} label={t("auth.authorizationUrl")} called="authorization_url" value={auth.authorizationUrl} onChange={(authorizationUrl) => onChange({ authorizationUrl })} />}
+            <TextField id={`${id}-token-url`} label={t("auth.tokenUrl")} called="token_url" value={auth.tokenUrl} onChange={(tokenUrl) => onChange({ tokenUrl })} />
+            <TextField id={`${id}-client-id`} label={t("auth.clientId")} called="client_id" value={auth.clientId} onChange={(clientId) => onChange({ clientId })} />
+            <SecretField id={`${id}-client-secret`} label={t("auth.clientSecret")} called="client_secret" value={auth.clientSecret} onChange={(clientSecret) => onChange({ clientSecret })} />
+            <p className="field-help">{t("auth.secretHelp", { example: "{{client_secret}}" })}</p>
+            <TextField id={`${id}-scope`} label={t("auth.scope")} called="scope" value={auth.scope} onChange={(scope) => onChange({ scope })} />
+            {byBrowser && (
+              <>
+                <TextField id={`${id}-redirect-url`} label={t("auth.redirectUrl")} called="" takesVariables={false} value={auth.redirectUrl} onChange={(redirectUrl) => onChange({ redirectUrl })} />
+                <p className="field-help">{t("auth.redirectHelp")}</p>
+              </>
+            )}
+          </>
+        );
+      }
       default: {
         const unknown: never = auth.kind;
         return unknown;

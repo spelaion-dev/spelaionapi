@@ -83,6 +83,7 @@ pub(crate) fn resolve(
     }
     let mut address = with_path(&address, &path)?;
     let mut user = None;
+    let mut needs_token = false;
     match given.auth {
         Auth::None => {}
         Auth::Basic { username, password } => user = Some((username, password)),
@@ -103,8 +104,14 @@ pub(crate) fn resolve(
                 }
             }
         }
+        Auth::Oauth2(_) => needs_token = true,
     }
     let mut body = draft.body.clone();
+    if needs_token {
+        // It is not in what is written, and copying asks for none.
+        headers.push(Row::new("Authorization", format!("Bearer {HIDDEN}")));
+        hiding.hidden.push("Authorization".to_owned());
+    }
     if secrets == Secrets::Hidden {
         address = hiding.address(&address);
         hiding.rows(&mut headers);

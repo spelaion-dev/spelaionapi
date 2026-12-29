@@ -77,7 +77,8 @@ pub(super) fn written(
         }
     };
     match auth {
-        Auth::None => Ok(None),
+        // A token is not in what is written: it is got when the request is sent (`oauth`).
+        Auth::None | Auth::Oauth2(_) => Ok(None),
         Auth::Basic { username, password } => {
             let (user, password) = (replace(username)?, replace(password)?);
             // The server would take what is after it for the start of the password (RFC 7617).
@@ -124,6 +125,15 @@ pub(crate) fn secrets_of(
         }
         Auth::Bearer { token } => vec![of_the_header(replace(token)?)],
         Auth::ApiKey { name, value, .. } => vec![(name.trim().to_owned(), replace(value)?)],
+        // What goes with the request is not known yet: the send says it.
+        Auth::Oauth2(oauth) => {
+            let secret = oauth.client_secret().map(replace).transpose()?;
+            let secret = secret.filter(|secret| !secret.is_empty());
+            secret
+                .map(|secret| ("client_secret".to_owned(), secret))
+                .into_iter()
+                .collect()
+        }
     })
 }
 

@@ -194,6 +194,15 @@ export async function serve() {
         response.writeHead(302, { location: `http://localhost:${server.address().port}/there` });
         response.end();
         return;
+      case "/oauth/token": {
+        // What OAuth 2.0 gives a client that says who it is (RFC 6749, 4.4).
+        const known = request.headers.authorization === `Basic ${Buffer.from("smoke-shop:hunter+secret").toString("base64")}`;
+        const asks = new URLSearchParams(Buffer.concat(body).toString());
+        const isRight = known && asks.get("grant_type") === "client_credentials" && asks.get("scope") === "orders:read";
+        response.writeHead(isRight ? 200 : 401, { "content-type": "application/json", "cache-control": "no-store" });
+        response.end(JSON.stringify(isRight ? { access_token: "hunter-token", token_type: "Bearer", expires_in: 3600 } : { error: "invalid_client", error_description: "Nobody is known by that" }));
+        return;
+      }
       case "/orders":
         response.setHeader("content-type", "application/json");
         response.end(JSON.stringify(ORDERS));

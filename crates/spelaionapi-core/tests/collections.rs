@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Collections, CollectionsFolder, Content,
-    Defaults, Edited, Folder, FolderDefaults, InvalidRequest, Origin, Part, Request,
+    Defaults, Edited, Folder, FolderDefaults, InvalidRequest, Oauth2, Origin, Part, Request,
     RequestProblem, ResolveError, Row, SaveError, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
@@ -119,6 +119,17 @@ fn names(folders: &[Folder]) -> Vec<&str> {
 
 const GET: &str = "schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.example\"\n";
 
+/// All that `[auth]` can say of OAuth 2.0.
+const OAUTH: &str = r#"type = "oauth2"
+token_url = "https://l.example/t"
+authorization_url = "https://l.example/a?audience=a%20b"
+client_id = "us"
+client_secret = "{{shop_secret}}"
+scope = "openid"
+redirect_url = "http://127.0.0.1:8765/callback"
+grant = "authorization_code"
+"#;
+
 /// One of each place of an answer.
 const CAPTURES: &str = r#"
 [capture]
@@ -144,7 +155,7 @@ fn the_example_of_the_decision_loads_whole() {
         panic!("{:?}", shop.defaults)
     };
     assert_eq!(
-        *says,
+        **says,
         FolderDefaults {
             name: Some("Shop".into()),
             base_url: Some("{{base_url}}".into()),
@@ -434,6 +445,59 @@ fn what_a_request_cannot_say_has_its_place_and_its_line() {
             6,
         ),
         (
+            format!(
+                "{get}{url}[auth]\n{}",
+                OAUTH.replace("https://l.example/t", "l.example/t")
+            ),
+            "auth.token_url",
+            P::NotAddress,
+            6,
+        ),
+        (
+            format!(
+                "{get}{url}[auth]\n{}",
+                OAUTH.replace("//l.example/t", "//me:x@l.example/t")
+            ),
+            "auth.token_url",
+            P::CredentialsInUrl,
+            6,
+        ),
+        (
+            format!(
+                "{get}{url}[auth]\n{}",
+                OAUTH.replace("l.example/t", "l.example/t#a")
+            ),
+            "auth.token_url",
+            P::AfterHash,
+            6,
+        ),
+        (
+            format!(
+                "{get}{url}[auth]\n{}",
+                OAUTH.replace("a%20b", "a&st%61te=mine")
+            ),
+            "auth.authorization_url",
+            P::OwnParameter {
+                name: "state".into(),
+            },
+            7,
+        ),
+        (
+            format!("{get}{url}[auth]\n{}", OAUTH.replace("\"us\"", "\" \"")),
+            "auth.client_id",
+            P::NoClient,
+            8,
+        ),
+        (
+            format!(
+                "{get}{url}[auth]\n{}",
+                OAUTH.replace("127.0.0.1", "evil.example")
+            ),
+            "auth.redirect_url",
+            P::NotRedirect,
+            11,
+        ),
+        (
             format!("{get}{url}[body]\ntype = \"json\""),
             "body",
             P::Neither {
@@ -588,6 +652,23 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
             6,
         ),
         ("[auth]\ntoken = \"{{a}}\"\n", missing("type"), 4),
+        ("[auth]\ntype = \"oauth2\"\n", missing("grant"), 4),
+        (
+            "[auth]\ntype = \"oauth2\"\ngrant = \"client_credentials\"\nredirect_url = \"\"\n",
+            unknown("redirect_url"),
+            7,
+        ),
+        (
+            "[auth]\ntype = \"oauth2\"\ngrant = \"client_credentials\"\n\
+             token_url = \"https://a\"\nclient_id = \"c\"\n",
+            missing("client_secret"),
+            4,
+        ),
+        (
+            "[auth]\ntype = \"bearer\"\ntoken = \"{{a}}\"\nscope = \"s\"\n",
+            unknown("scope"),
+            7,
+        ),
         (
             "[body]\ntype = \"form\"\ntext = \"a\"\n",
             unknown("text"),
@@ -616,11 +697,21 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
         assert_eq!(*problem.reason, reason, "{text}");
         assert_eq!(problem.line, Some(line), "{text}");
     }
-    let other = problem_of(&format!("{GET}[auth]\ntype = \"oauth2\"\n")).unwrap();
+    let other = problem_of(&format!("{GET}[auth]\ntype = \"digest\"\n")).unwrap();
     assert_eq!(
         *other.reason,
         ProblemReason::UnknownValue {
-            expected: ["none", "basic", "bearer", "api_key"]
+            expected: ["none", "basic", "bearer", "api_key", "oauth2"]
+                .map(String::from)
+                .into()
+        }
+    );
+    // The ones that a version after this one may know.
+    let other = format!("{GET}[auth]\ntype = \"oauth2\"\ngrant = \"password\"\n");
+    assert_eq!(
+        *problem_of(&other).unwrap().reason,
+        ProblemReason::UnknownValue {
+            expected: ["client_credentials", "authorization_code"]
                 .map(String::from)
                 .into()
         }
@@ -647,6 +738,7 @@ fn what_a_request_can_say_loads() {
         "url = \"/\"\nquery = [{ name = \"a\" }, { name = \"a b\", value = \"{{ no\" }]",
         "url = \"/\"\nheaders = [{ name = \"a\", enabled = false }]",
         "url = \"/\"\nauth = { type = \"basic\", username = \"\", password = \"x{{p}}\" }",
+        "url = \"/\"\nauth = { type = \"oauth2\", grant = \"client_credentials\", token_url = \"{{login}}/t?a={{b}}\", client_id = \"{{c}}\", client_secret = \"{{s}}\" }",
         "url = \"/\"\nbody = { type = \"text\", text = \"{{ $\", variables = false }",
         "url = \"/\"\nbody = { type = \"form\", fields = [] }",
         "url = \"/\"\nbody = { type = \"multipart\", parts = [{ name = \"a\", file = \"b/../c\", content_type = \"image/png\" }, { name = \"b\", enabled = false }] }",
@@ -1149,6 +1241,63 @@ fn a_row_that_moves_or_is_renamed_keeps_its_comment() {
             "{GET}query = [\n  # On C.\n  {{ name = \"c\" }},\n  {{ name = \"a\" }}, # A\n  {{ name = \"renamed\" }} # B\n]\n"
         )
     );
+}
+
+#[test]
+fn oauth_is_saved_as_it_is_written_and_read_the_same() {
+    let team = Team::empty();
+    team.write("c/r.toml", &format!("{GET}[auth]\n{OAUTH}"));
+    let whole = Oauth2::AuthorizationCode {
+        authorization_url: "https://l.example/a?audience=a%20b".into(),
+        token_url: "https://l.example/t".into(),
+        client_id: "us".into(),
+        client_secret: Some("{{shop_secret}}".into()),
+        scope: Some("openid".into()),
+        redirect_url: Some("http://127.0.0.1:8765/callback".into()),
+    };
+    team.change("c/r", |request| {
+        assert_eq!(request.auth, Some(Auth::Oauth2(whole.clone())));
+        request.auth = Some(Auth::Oauth2(Oauth2::ClientCredentials {
+            token_url: "{{login}}/t".into(),
+            client_id: "us".into(),
+            client_secret: "{{shop_secret}}".into(),
+            scope: None,
+        }));
+    })
+    .unwrap();
+    let now = team.read("c/r.toml");
+    let (_, auth) = now.split_once("[auth]\n").unwrap();
+    let mut lines: Vec<_> = auth.lines().collect();
+    lines.sort_unstable();
+    assert_eq!(
+        lines,
+        [
+            "client_id = \"us\"",
+            "client_secret = \"{{shop_secret}}\"",
+            "grant = \"client_credentials\"",
+            "token_url = \"{{login}}/t\"",
+            "type = \"oauth2\"",
+        ]
+    );
+    // And back, with only what has to be said.
+    let least = Oauth2::AuthorizationCode {
+        authorization_url: "https://l.example/a".into(),
+        token_url: "https://l.example/t".into(),
+        client_id: "us".into(),
+        client_secret: None,
+        scope: None,
+        redirect_url: None,
+    };
+    team.change("c/r", |request| {
+        request.auth = Some(Auth::Oauth2(least.clone()));
+    })
+    .unwrap();
+    let now = team.read("c/r.toml");
+    assert!(!now.contains("secret") && !now.contains("scope"), "{now}");
+    team.change("c/r", |request| {
+        assert_eq!(request.auth, Some(Auth::Oauth2(least.clone())));
+    })
+    .unwrap();
 }
 
 /// However the rows are written, they say what was saved, and the file still loads.

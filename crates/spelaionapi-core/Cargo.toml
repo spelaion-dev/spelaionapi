@@ -52,7 +52,8 @@ rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "
 # To count what the database is asked for.
 rusqlite = { workspace = true, features = ["hooks"] }
 time = "0.3"
-tokio = { workspace = true }
+# `test-util`: nobody waits ten minutes for a person that does not come back.
+tokio = { workspace = true, features = ["io-util", "test-util"] }
 
 # It is the `curl` that the real shells run, so it reads its own words.
 [[test]]

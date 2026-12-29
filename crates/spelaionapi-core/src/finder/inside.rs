@@ -115,6 +115,11 @@ impl Inside {
                 };
                 self.add(part, named(part, &name, Some(&value)));
             }
+            Auth::Oauth2(oauth) => {
+                for text in oauth.texts() {
+                    self.add(Part::Auth, text.clone());
+                }
+            }
         }
     }
 }

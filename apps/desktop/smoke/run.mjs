@@ -153,6 +153,20 @@ async function inMenuOf(name, item) {
 /** A field of the request in front, by the name of its row. */
 const rowField = (text, row) => `[aria-label=${JSON.stringify(text.replace("{{row}}", row))}]`;
 
+/** A field of the authentication in front, by its label. */
+const authField = (label) =>
+  page.mark(
+    `the field "${label}" in front`,
+    `(() => { const l = [...document.querySelectorAll('.tab-panel:not([hidden]) .request-auth label')].find((l) => l.textContent.trim() === ${JSON.stringify(label)});
+             return l && document.getElementById(l.htmlFor); })()`,
+  );
+
+async function fillAuth(label, text) {
+  const field = await authField(label);
+  await page.empty(field);
+  await driver.typeInto(field, text);
+}
+
 /** Pastes `text` in the address in front, as the system's clipboard would: the person's own is
  *  never touched. */
 async function pasteInAddress(text) {
@@ -1072,6 +1086,32 @@ const steps = [
       await page.shot("36-unverified-light");
       writeFileSync(file, said);
 
+      // One that a person says yes to says whose page their browser would open, before it does.
+      const { auth } = texts.en;
+      await chooseIn(".request-method", "DELETE");
+      await page.choose(request.sections, "auth");
+      await chooseIn(`[aria-label="${auth.kind}"]`, "oauth2");
+      await page.choose(auth.grant, "authorizationCode");
+      await fillAuth(auth.authorizationUrl, "https://pages.test/authorize?a=b");
+      await fillAuth(auth.tokenUrl, "https://login.test/token");
+      await fillAuth(auth.clientId, "smoke-shop");
+      // Were it sent by mistake, no browser would be opened: this port is taken, and that is seen
+      // before.
+      await fillAuth(auth.redirectUrl, `${server.address}/callback`);
+      await page.sendByCommand();
+      await secret();
+      await page.press("Enter");
+      await page.waitForDialog(ask.tokenInBrowser.replace("{{page}}", "https://pages.test").replace("{{to}}", "https://login.test"));
+      await page.accessible("the question before a page is opened");
+      await page.shot("81-oauth-confirm-light");
+      await driver.evaluate(`document.documentElement.dataset.theme = 'dark'`);
+      await page.accessible("the question before a page is opened, in the dark theme");
+      await page.shot("81-oauth-confirm-dark");
+      await driver.evaluate(`document.documentElement.dataset.theme = 'light'`);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      expect(server.asked("/guarded") === 2, "it was sent without a yes");
+
       await page.press("E", { ctrl: true });
       await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
       await page.accessible("the menu of the environments");
@@ -1747,6 +1787,57 @@ const steps = [
       rmSync(join(apis, "people"), { recursive: true });
       await page.comeBack();
       await page.waitFor("its folder gone", `!${row("People")}`);
+    },
+  ],
+  [
+    "a token of OAuth 2.0 is asked for once, by a send that the person made, and it is said",
+    async () => {
+      const { request, auth, answer, send } = texts.en;
+      const given = answer.tokens.client.replace("{{to}}", server.address);
+      const note = `document.querySelector('.tab-panel:not([hidden]) .answer-note')?.textContent`;
+      await page.press("T", { ctrl: true });
+      await page.replace(".request-address", `${server.address}/private`);
+      await page.choose(request.sections, "auth");
+      await chooseIn(`[aria-label="${auth.kind}"]`, "oauth2");
+      // The one that opens the person's browser is seen here, and never sent.
+      await page.choose(auth.grant, "authorizationCode");
+      await fillAuth(auth.authorizationUrl, "https://login.test/authorize");
+      await fillAuth(auth.redirectUrl, "http://127.0.0.1:8765/callback");
+      await page.accessible("a token that the person says yes to");
+      await page.shot("79-oauth-code-light");
+      await page.choose(auth.grant, "clientCredentials");
+      await page.waitFor("only what it asks with", `document.querySelectorAll('.tab-panel:not([hidden]) .request-auth input').length === 4`);
+      await fillAuth(auth.tokenUrl, `${server.address}/oauth/token`);
+      await fillAuth(auth.clientId, "smoke-nobody");
+      await fillAuth(auth.clientSecret, "hunter secret");
+      await page.waitFor("the secret hidden", `document.querySelector(${JSON.stringify(await authField(auth.clientSecret))}).type === 'password'`);
+      await fillAuth(auth.scope, "orders:read");
+      await page.accessible("a token for a client");
+      expect(server.asked("/oauth/token") === 0, "a token was asked for before anything was sent");
+
+      await page.sendByCommand();
+      await page.waitForAnswer(answer.failedIn.token);
+      const problem = `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent`;
+      await page.waitFor("why there is none", `${problem}?.includes('invalid_client') && ${problem}.includes(${JSON.stringify(send.token.notSent)})`);
+      await page.accessible("a token that was not given");
+      expect(server.asked("/oauth/token") === 1 && server.asked("/private") === 0, "without a token, it was sent or asked again");
+
+      await fillAuth(auth.clientId, "smoke-shop");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      await page.waitFor("that a token was asked for", `${note} === ${JSON.stringify(given)}`);
+      await page.accessible("an answer that a token was asked for");
+      await page.shot("80-oauth-light");
+      const { headers } = await echoed();
+      expect(headers[headers.findIndex((name) => name.toLowerCase() === "authorization") + 1] === "Bearer hunter-token", `the server got ${headers.join(", ")}`);
+      await page.sendByCommand();
+      await page.waitFor("the second answer, with the same token", `${note} === undefined && document.querySelector('.tab-panel:not([hidden]) .answer-status')?.textContent === '200 OK'`);
+      expect(server.asked("/oauth/token") === 2 && server.asked("/private") === 2, `it was asked for ${server.asked("/oauth/token")} times, and sent ${server.asked("/private")}`);
+      // The rest are the ones that say who is using them, which nobody else can read meanwhile.
+      const files = readdirSync(join(personal, "api")).filter((name) => /(\.db|-wal|-journal|\.toml)$/.test(name));
+      const kept = files.map((name) => readFileSync(join(personal, "api", name), "latin1")).join("");
+      expect(kept.includes("/private") && !kept.includes("hunter-token") && !kept.includes("hunter secret"), "the token or the client's secret is in a file");
+      await loseTab();
     },
   ],
   [

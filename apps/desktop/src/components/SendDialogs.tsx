@@ -138,12 +138,14 @@ export function SendAskDialog({ ask, onAnswer }: { ask: Ask; onAnswer: (answer: 
     case "asking":
       return <RouteDialog question={ask.question} onAnswer={(answer) => onAnswer({ kind: "route", number: ask.number, answer })} />;
     case "confirm": {
-      const { method, to, why, environment, unverified } = ask;
+      const { method, to, tokenFrom, loginAt, why, environment, unverified } = ask;
       const type = environment.type === null ? environment.label : typeName(t, environment.type);
+      const asked = t(`ask.why.${why}`, { method, to });
+      const token = tokenFrom === null ? null : loginAt === null ? t("ask.token", { to: tokenFrom }) : t("ask.tokenInBrowser", { to: tokenFrom, page: loginAt });
       return (
         <ConfirmDialog
           title={t("ask.confirmTitle", { name: type === null ? environment.name : t("environment.withType", { name: environment.name, type }) })}
-          text={withUnverified(t, t(`ask.why.${why}`, { method, to }), unverified)}
+          text={withUnverified(t, token === null ? asked : `${asked} ${token}`, unverified)}
           confirm={t("ask.confirm", { method })}
           cancel={t("ask.dismiss")}
           onConfirm={() => onAnswer({ kind: "yes" })}
