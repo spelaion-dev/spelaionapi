@@ -127,7 +127,7 @@ fn without_secrets(clean: &mut Clean, cleaner: &Cleaner, place: &[String], text:
 
 /// Where the comments of a TOML are: what is after a `#` that is in no string, to the end of its
 /// line.
-fn comments(text: &str) -> Vec<(usize, usize)> {
+pub(super) fn comments(text: &str) -> Vec<(usize, usize)> {
     let mut found = Vec::new();
     let mut at = 0;
     while let Some(len) = text[at..].find(['#', '"', '\'']) {

@@ -4,7 +4,8 @@
 //!
 //! It goes over everything twice. What is found the first time, by its name or by its shape, is
 //! known the second one, and is taken out of wherever else it is written too: a password that is
-//! also in a description, or in the address.
+//! also in a description, or in the address. One that is only hidden, or whose file does not go,
+//! is known as any other: whatever takes something out has to `notice` it.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -16,6 +17,7 @@ use regex::Regex;
 use spelaion_files::Secret;
 use url::form_urlencoded;
 
+use super::archive::comments;
 use super::{Clean, Given, LeftOut, NotExported, What, plain};
 use crate::collections::{
     Auth, Body, Capture, CaptureFrom, Collections, Content, Defaults, Folder, FolderDefaults, Part,
@@ -24,12 +26,14 @@ use crate::collections::{
 };
 use crate::environments::{Environment, SecretAt, Value};
 use crate::known_secrets::{KnownSecrets, readings};
-use crate::postman::secret_places::{TakenOut, description, for_people};
+use crate::postman::secret_places::{
+    TakenOut, description, for_people, places_in_description, without_layout,
+};
 use crate::postman::variables::Names;
 use crate::postman::{NewVariable, Worth};
 use crate::secrets::{
-    Found, Hiding, by_shape, in_address, in_order, may_be_secret, places_in_text, places_in_value,
-    replaced,
+    Found, Hiding, by_shape, in_address, in_order, is_scheme, may_be_secret, places_in_text,
+    places_in_value, replaced,
 };
 
 /// A body as large as this is not written by hand, and is not read to look for a secret.
@@ -54,6 +58,11 @@ pub(super) struct Cleaner {
     known: KnownSecrets,
     /// Those of `known` that are found nowhere by chance.
     long: KnownSecrets,
+    /// Every secret that a request, a folder or a text has written, with the name that it is
+    /// told by.
+    learnt: BTreeMap<String, String>,
+    /// All that those can be read as, whole. One that is too short to be looked for is here too.
+    whole: BTreeSet<String>,
     /// The variables that were put where a secret was.
     put: BTreeSet<String>,
     left_out: Vec<LeftOut>,
@@ -68,6 +77,59 @@ fn can_be_looked_for(secret: &str) -> bool {
     let secret = secret.trim();
     let is_a_word = secret.chars().all(char::is_alphabetic);
     secret.len() >= if is_a_word { 12 } else { 6 }
+}
+
+/// What may be the secret in `text`, where others are words around it: after `Password:` it is all
+/// the line that is taken.
+fn pieces(text: &str) -> BTreeSet<&str> {
+    let is_one = |piece: &&str| {
+        let has = |is: fn(char) -> bool| piece.chars().any(is);
+        let is_path = piece.contains('/')
+            && !(piece.len() >= 20
+                && !piece.starts_with('/')
+                && !piece.contains('.')
+                && has(|c| c.is_ascii_uppercase())
+                && has(|c| c.is_ascii_lowercase()));
+        piece.len() >= 4 && !is_path && has(|c| c.is_ascii_digit() || is_a_sign(c))
+    };
+    if text.split_whitespace().nth(1).is_none() && !text.contains([',', ';', '/', '|']) {
+        return BTreeSet::new();
+    }
+    text.split_whitespace()
+        .take(MOST_WORDS)
+        .flat_map(|word| {
+            let inside = word.split([',', ';', '=', '&', '|', '/']);
+            std::iter::once(word).chain(inside)
+        })
+        .flat_map(|piece| [piece, piece.trim_matches(is_around)])
+        .filter(is_one)
+        .collect()
+}
+
+/// The word that is just after the name of a secret, which is likely to be all of it.
+fn first_word(text: &str) -> Option<&str> {
+    let mut words = text.split_whitespace();
+    let word = words.next()?.trim_matches(is_around);
+    (words.next().is_some() && word.len() >= 4 && !is_scheme(word)).then_some(word)
+}
+
+/// What is beside a word in a sentence.
+fn is_around(c: char) -> bool {
+    c.is_whitespace() || "\"'`,;:.()[]{}<>_".contains(c)
+}
+
+/// More than these are no line that somebody wrote a password in.
+const MOST_WORDS: usize = 200;
+
+/// Whether `c` is in passwords, and in no word of a sentence.
+fn is_a_sign(c: char) -> bool {
+    "!#$%^&*+?~\\".contains(c)
+}
+
+/// Whether one of `pieces` is found nowhere by chance: `OAuth2` is.
+fn is_only_a_secret(piece: &str) -> bool {
+    let has = |is: fn(char) -> bool| piece.chars().any(is);
+    has(char::is_alphabetic) && has(|c| c.is_ascii_digit()) && (has(is_a_sign) || piece.len() >= 12)
 }
 
 /// Whether there is something secret in what `look` gives to it.
@@ -144,6 +206,8 @@ impl Cleaner {
             taken: TakenOut::default(),
             known: KnownSecrets::default(),
             long: KnownSecrets::default(),
+            learnt: BTreeMap::new(),
+            whole: BTreeSet::new(),
             put: BTreeSet::new(),
             left_out: Vec::new(),
             place: Vec::new(),
@@ -170,15 +234,110 @@ impl Cleaner {
             .any(|text| !self.known.places(text).is_empty())
     }
 
+    /// The same for one that is written with something around it, as in a sentence.
+    fn learn_written(&mut self, name: &str, secret: &str) {
+        if secret.trim().is_empty() || self.learnt.contains_key(secret) {
+            return;
+        }
+        self.learnt.insert(secret.to_owned(), name.to_owned());
+        self.learn(name, secret);
+        let all = readings(secret);
+        for piece in all.iter().flat_map(|text| pieces(text)) {
+            self.whole.extend(readings(piece));
+            if is_only_a_secret(piece) {
+                self.learn(name, piece);
+            }
+        }
+        let first = all.iter().filter_map(|text| first_word(text));
+        self.whole.extend(first.map(str::to_owned));
+        self.whole.extend(all);
+    }
+
     /// All that was taken out is a secret wherever it is.
     fn learn_taken(&mut self) {
-        let secret = |one: &NewVariable| match &one.worth {
-            Worth::Secret(secret) => Some((one.name.clone(), secret.expose().to_owned())),
-            Worth::Text(_) | Worth::Asked => None,
-        };
-        let all: Vec<_> = self.taken.variables.iter().filter_map(secret).collect();
+        for (name, secret) in secrets_in(&self.taken) {
+            self.learn_written(&name, &secret);
+        }
+    }
+
+    /// The places `found` of `text` have a secret, and no variable will be there: it is learnt
+    /// here or nowhere.
+    fn notice(&mut self, text: &str, found: Vec<Found>) {
+        if found.is_empty() {
+            return;
+        }
+        let mut all: Vec<(String, String)> = found
+            .iter()
+            // What is as a variable can be only a text.
+            .filter(|one| text[one.at.clone()].contains("{{"))
+            .map(|one| ("secret".to_owned(), text[one.at.clone()].to_owned()))
+            .collect();
+        let mut apart = TakenOut::default();
+        apart.cut(&mut Names::default(), text, found, 0);
+        all.extend(secrets_in(&apart));
         for (name, secret) in all {
-            self.learn(&name, &secret);
+            self.learn_written(&name, &secret);
+            self.learn_written(&name, &without_layout(&secret));
+        }
+    }
+
+    /// The same for a text for people: a description or a comment.
+    fn notice_described(&mut self, text: &str) {
+        let mut found = places_in_description(text);
+        found.extend(in_parameters(text));
+        self.notice(text, found);
+    }
+
+    /// The same for what has no variables and is no description: a name.
+    fn notice_shapes(&mut self, text: &str) {
+        let mut found: Vec<Found> = by_shape(text).collect();
+        found.extend(in_parameters(text));
+        self.notice(text, found);
+    }
+
+    /// The secrets of the comments of `file`, one of ours; of all of it when it does not load,
+    /// and does not go.
+    fn notice_file(&mut self, file: &Path, loads: bool) {
+        let Ok(text) = std::fs::read_to_string(file) else {
+            return;
+        };
+        if !loads {
+            return self.notice_described(&text);
+        }
+        for (start, end) in comments(&text) {
+            self.notice_described(&text[start..end]);
+        }
+    }
+
+    fn notice_files(&mut self, folder: &Folder) {
+        match &folder.defaults {
+            Defaults::None => {}
+            Defaults::Loaded { file, .. } => self.notice_file(file, true),
+            Defaults::Broken(problem) => self.notice_file(&problem.file, false),
+        }
+        for entry in &folder.requests {
+            self.notice_file(&entry.file, entry.content.is_ok());
+        }
+        for inside in &folder.folders {
+            self.notice_files(inside);
+        }
+    }
+
+    /// The secrets that an environment has in what is not a variable's value.
+    fn notice_environment(&mut self, given: &Given) {
+        self.notice_file(&given.file, true);
+        let says = &given.says;
+        self.notice_described(says.description.as_deref().unwrap_or_default());
+        let names = [&says.name, &says.env, &says.tunnel].into_iter().flatten();
+        let names = names.chain(says.hosts.iter().flatten());
+        for name in names.chain(says.variables.keys()) {
+            self.notice_shapes(name);
+        }
+        for value in says.variables.values() {
+            if let Value::Secret(at) = value {
+                // A command can have one.
+                self.notice(&at.secret, places_in_text(&at.secret));
+            }
         }
     }
 
@@ -279,6 +438,7 @@ impl Cleaner {
         let mut hiding = Hiding::new(NOTHING);
         let hidden = hiding.text(&now);
         if !hiding.hidden.is_empty() {
+            self.notice(&now, places_in_text(&now));
             return self.hidden(hidden);
         }
         let now = self.put(was, now);
@@ -287,9 +447,14 @@ impl Cleaner {
     }
 
     /// `text` without anything that may be secret, where no variable can be.
-    fn hidden_in(&self, text: &str) -> String {
-        let mut found = places_in_text(text);
-        found.extend(in_parameters(text));
+    fn hidden_in(&mut self, text: &str) -> String {
+        let find = || {
+            let mut found = places_in_text(text);
+            found.extend(in_parameters(text));
+            found
+        };
+        self.notice(text, find());
+        let mut found = find();
         found.extend(self.known.places(text));
         replaced(text, &in_order(found), NOTHING)
     }
@@ -307,12 +472,14 @@ impl Cleaner {
 
     /// A name, which has no variables.
     fn name(&mut self, was: &str) -> String {
+        self.notice_shapes(was);
         let now = for_people(&self.without(was));
         if now == was { now } else { self.hidden(now) }
     }
 
     fn described(&mut self, was: Option<&String>) -> Option<String> {
         let was = was?;
+        self.notice_described(was);
         let now = description(&self.without(was));
         Some(if now == *was { now } else { self.hidden(now) })
     }
@@ -374,6 +541,7 @@ impl Cleaner {
     fn captures(&mut self, was: &BTreeMap<String, Capture>) -> BTreeMap<String, Capture> {
         let mut now = BTreeMap::new();
         for (name, capture) in was {
+            let description = self.described(capture.description.as_ref());
             let mut texts = vec![name];
             texts.extend(&capture.matches);
             texts.extend(match &capture.from {
@@ -383,6 +551,9 @@ impl Cleaner {
                 | CaptureFrom::Cookie { at } => Some(at),
                 CaptureFrom::Body | CaptureFrom::Status => None,
             });
+            for text in &texts {
+                self.notice_shapes(text);
+            }
             if texts
                 .into_iter()
                 .any(|text| by_shape(text).next().is_some() || !self.known.places(text).is_empty())
@@ -391,7 +562,7 @@ impl Cleaner {
                 continue;
             }
             let capture = Capture {
-                description: self.described(capture.description.as_ref()),
+                description,
                 ..capture.clone()
             };
             now.insert(name.clone(), capture);
@@ -400,13 +571,14 @@ impl Cleaner {
     }
 
     /// Whether there is something secret in a file.
-    fn is_secret_in(&self, bytes: &[u8]) -> bool {
+    fn is_secret_in(&mut self, bytes: &[u8]) -> bool {
         match as_text(bytes) {
             Some(text) => {
                 self.hidden_in(&text) != *text || has_secret(|hiding| drop(hiding.text(&text)))
             }
             None => {
                 let text = String::from_utf8_lossy(bytes);
+                self.notice(&text, by_shape(&text).collect());
                 by_shape(&text).next().is_some() || !self.known.places(&text).is_empty()
             }
         }
@@ -511,6 +683,7 @@ impl Cleaner {
         read: &dyn Fn(&str) -> Option<Vec<u8>>,
         files: &mut BTreeMap<String, Vec<u8>>,
     ) -> Request {
+        self.notice_shapes(&was.method);
         let mut url = was.url.clone();
         let mut path = BTreeMap::new();
         for (name, value) in &was.path {
@@ -538,6 +711,7 @@ impl Cleaner {
     /// An id for `was` in the folder `inside`: the name of its file, which can be a secret too.
     fn id(&mut self, was: &str, inside: Option<&str>, taken: &mut BTreeSet<String>) -> String {
         let last = last_of(was);
+        self.notice_shapes(last);
         let now = for_people(&self.without(last));
         let own = if now == last { last } else { "unnamed" };
         let own = super::free(taken, own);
@@ -605,15 +779,10 @@ impl Cleaner {
 
     /// Whether `text`, what the variable `name` is worth, is a secret by itself.
     fn is_secret(&self, name: &str, text: &str) -> bool {
-        // What each person has is as a variable: what is around it is written here.
-        let text = EACH_PERSONS
-            .replace_all(text, "{{each}}")
-            .replace("$$", "$");
+        let text = with_each_persons(text);
         // An address is no secret because of its name, and what it has may be.
         let name = if text.contains("://") { "" } else { name };
-        !places_in_value(name, &text).is_empty()
-            || !in_parameters(&text).is_empty()
-            || !in_address(&text).is_empty()
+        !places_in_variable(name, &text).is_empty()
             || self.is_known_in(&text)
             || self.is_taken(&text)
             || has_secret(|hiding| drop(hiding.value(name, &text)))
@@ -622,16 +791,8 @@ impl Cleaner {
     /// Whether `text` is, whole, a secret that a request has written: one that is too short to be
     /// looked for in any text is one here too.
     fn is_taken(&self, text: &str) -> bool {
-        let own = readings(text);
-        let is_it = |one: &NewVariable| match &one.worth {
-            Worth::Secret(secret) => {
-                let mut both = readings(secret.expose());
-                both.retain(|text| text.len() >= 4 && own.contains(text));
-                !both.is_empty()
-            }
-            Worth::Text(_) | Worth::Asked => false,
-        };
-        self.taken.variables.iter().any(is_it)
+        let mut own = readings(text).into_iter();
+        own.any(|text| text.len() >= 4 && self.whole.contains(&text))
     }
 
     /// Which variables are a secret in one of `environments`, and so in all of them. `secrets`
@@ -655,14 +816,34 @@ impl Cleaner {
             let mut is_new = false;
             for (name, text) in found {
                 is_new |= secrets.insert(name.clone());
-                if let Some(text) = text.as_deref().and_then(plain) {
+                let Some(text) = text else { continue };
+                if let Some(text) = plain(&text) {
                     self.learn(&name, &text);
                 }
+                self.notice_variable(&name, &text);
             }
             if !is_new {
                 return;
             }
         }
+    }
+
+    /// The secrets that are only a part of `text`, what the variable `name` is worth.
+    fn notice_variable(&mut self, name: &str, text: &str) {
+        let has_each = plain(text).is_none();
+        let text = with_each_persons(text);
+        let is_address = text.contains("://");
+        let mut found = places_in_variable(if is_address { "" } else { name }, &text);
+        if found.is_empty() && has_each && !is_address {
+            found.push(Found {
+                name: name.to_owned(),
+                at: 0..text.len(),
+                is_around: false,
+            });
+        }
+        // All of it is learnt already.
+        found.retain(|one| has_each || text[one.at.clone()].trim() != text.trim());
+        self.notice(&text, found);
     }
 
     fn environment(&mut self, was: &Environment, secrets: &BTreeSet<String>) -> Environment {
@@ -736,6 +917,30 @@ impl Cleaner {
     }
 }
 
+/// The secrets of `taken`, with the names of their variables.
+fn secrets_in(taken: &TakenOut) -> Vec<(String, String)> {
+    let secret = |one: &NewVariable| match &one.worth {
+        Worth::Secret(secret) => Some((one.name.clone(), secret.expose().to_owned())),
+        Worth::Text(_) | Worth::Asked => None,
+    };
+    taken.variables.iter().filter_map(secret).collect()
+}
+
+/// `text`, of an environment, with what each person has as a variable: what is around it is
+/// written here.
+fn with_each_persons(text: &str) -> String {
+    let text = EACH_PERSONS.replace_all(text, "{{each}}");
+    text.replace("$$", "$")
+}
+
+/// Where `text`, what the variable `name` is worth, has a secret.
+fn places_in_variable(name: &str, text: &str) -> Vec<Found> {
+    let mut found = places_in_value(name, text);
+    found.extend(in_parameters(text));
+    found.extend(in_address(text));
+    found
+}
+
 /// Whether each person has their own of all that `text` says.
 fn is_only_each_persons(text: &str) -> bool {
     text.contains("${") && EACH_PERSONS.replace_all(text, "").trim().is_empty()
@@ -771,25 +976,29 @@ pub(super) fn clean(folder: &Folder, environments: Vec<Given>) -> (Clean, Cleane
     let (names, mut secrets) = names_of(folder, &environments);
     let root = folder.path.clone();
     let mut first = Cleaner::new(&names);
+    first.notice_files(folder);
+    for given in &environments {
+        first.notice_environment(given);
+    }
     first.secrets_of(&environments, &mut secrets);
     // What a request has written is a secret in an environment too, and the other way round: until
     // neither says more.
+    let mut known = (0, 0);
     loop {
         first.folder(folder, &root, None, &mut BTreeSet::new(), &mut Files::new());
         first.learn_taken();
         secrets.extend(first.taken.credentials.iter().cloned());
-        let known = secrets.len();
         first.secrets_of(&environments, &mut secrets);
-        if secrets.len() == known {
+        let now = (secrets.len(), first.learnt.len());
+        if now == known {
             break;
         }
+        known = now;
     }
 
     let mut cleaner = Cleaner::new(&names);
-    for one in &first.taken.variables {
-        if let Worth::Secret(secret) = &one.worth {
-            cleaner.learn(&one.name, secret.expose());
-        }
+    for (secret, name) in &first.learnt {
+        cleaner.learn_written(name, secret);
     }
     for (name, value) in environments.iter().flat_map(|one| &one.says.variables) {
         if let Value::Text(text) = value

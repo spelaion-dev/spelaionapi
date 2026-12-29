@@ -581,3 +581,239 @@ fn a_variable_never_says_which_file_is_sent() {
         assert!(whats(&export).contains(&&What::FileNotRead("{{which}}".into())));
     }
 }
+
+/// A place where a secret is hidden, or that does not go, with the files that have it.
+type Hidden = (&'static str, &'static [(&'static str, &'static str)]);
+
+const POST: &str = "method = \"POST\"\nurl = \"https://a.example\"\n";
+
+/// Where no variable can be, so that nothing says it but a `…`, or a file that stays.
+const HIDDEN: [Hidden; 23] = [
+    (
+        "a body of no variables",
+        &[(
+            "b",
+            "[body]\ntype = \"text\"\ntext = \"{{#if}} password=Summer2024!\"\nvariables = false",
+        )],
+    ),
+    (
+        "the same, with more after it",
+        &[(
+            "b",
+            "[body]\ntype = \"text\"\ntext = \"{{#if}} password=Summer2024! and more\"\nvariables = false",
+        )],
+    ),
+    (
+        "a description",
+        &[("b", "description = \"Password: Summer2024!\"")],
+    ),
+    (
+        "a description that goes on",
+        &[(
+            "b",
+            "description = \"Password: Summer2024!, for the admin.\"",
+        )],
+    ),
+    (
+        "a description with marks",
+        &[("b", "description = \"**Password**: **Summer2024!**\"")],
+    ),
+    (
+        "a description that has an address",
+        &[(
+            "b",
+            "description = \"See https://a.example/?token=Summer2024%21\"",
+        )],
+    ),
+    (
+        "a name that has an address",
+        &[("b", "name = \"https://a.example/?token=Summer2024!\"")],
+    ),
+    (
+        "a description of a row",
+        &[(
+            "b",
+            "headers = [{ name = \"X-A\", value = \"1\", description = \"token: Summer2024!\" }]",
+        )],
+    ),
+    (
+        "a description of a part",
+        &[(
+            "b",
+            "[body]\ntype = \"multipart\"\nparts = [{ name = \"a\", value = \"1\", description = \"token: Summer2024!\" }]",
+        )],
+    ),
+    (
+        "a description of a capture",
+        &[(
+            "b",
+            "[capture]\na = { on = \"status\", description = \"token: Summer2024!\" }",
+        )],
+    ),
+    ("a comment", &[("b", "# password: Summer2024!")]),
+    (
+        "a file",
+        &[
+            ("b", "[body]\ntype = \"file\"\nfile = \"f.txt\""),
+            ("f.txt", "password=Summer2024!"),
+        ],
+    ),
+    (
+        "a file of a part",
+        &[
+            (
+                "b",
+                "[body]\ntype = \"multipart\"\nparts = [{ name = \"a\", file = \"f.txt\" }]",
+            ),
+            ("f.txt", "password=Summer2024!"),
+        ],
+    ),
+    (
+        "a file of a JSON that has braces",
+        &[
+            ("b", "[body]\ntype = \"json\"\nfile = \"f.json\""),
+            (
+                "f.json",
+                "{\"a\": \"{{b}}\", \"password\": \"Summer2024!\"}",
+            ),
+        ],
+    ),
+    (
+        "a JSON in a JSON of a file",
+        &[
+            ("b", "[body]\ntype = \"file\"\nfile = \"f.json\""),
+            (
+                "f.json",
+                "{\"a\": \"{\\\"password\\\": \\\"Summer2024!\\\"}\"}",
+            ),
+        ],
+    ),
+    (
+        "a request that does not load",
+        &[("b", "nothing = 1\n# password: Summer2024!")],
+    ),
+    (
+        "a text with more after it",
+        &[(
+            "b",
+            "[body]\ntype = \"text\"\ntext = \"password=Summer2024! user=ana\"",
+        )],
+    ),
+    (
+        "a folder",
+        &[("_folder", "description = \"Password: Summer2024!\"")],
+    ),
+    (
+        "a comment of a folder",
+        &[("_folder", "# password: Summer2024!")],
+    ),
+    (
+        "an environment",
+        &[("live", "description = \"Password: Summer2024!\"")],
+    ),
+    (
+        "a comment of an environment",
+        &[("live", "# password: Summer2024!")],
+    ),
+    (
+        "an environment that does not go",
+        &[("test", "description = \"Password: Summer2024!\"")],
+    ),
+    (
+        "an address of an environment, and what each person has",
+        &[(
+            "own",
+            "[variables]\nbase = \"https://${env:USER}:Summer2024!@a.example\"",
+        )],
+    ),
+];
+
+#[test]
+fn a_secret_that_is_only_hidden_is_one_in_an_environment_too() {
+    let mut leaks = Vec::new();
+    for (what, says) in HIDDEN {
+        let mut files = vec![("apis/api/a.toml".to_owned(), POST.to_owned())];
+        let mut live = String::new();
+        for (name, text) in says {
+            match *name {
+                "b" => files.push(("apis/api/b.toml".into(), format!("{POST}{text}"))),
+                "live" => live = format!("{text}\n"),
+                "test" => files.push(("environments/test.toml".into(), (*text).to_owned())),
+                "own" => files.push(("personal/environments/own.toml".into(), (*text).to_owned())),
+                "_folder" => files.push(("apis/api/_folder.toml".into(), (*text).to_owned())),
+                file => files.push((format!("apis/api/{file}"), (*text).to_owned())),
+            }
+        }
+        live.push_str("[variables]\nadmin = \"Summer2024!\"\nplace = \"Madrid\"");
+        files.push(("environments/live.toml".into(), live));
+        let files: Vec<_> = files.iter().map(|(a, b)| (&**a, &**b)).collect();
+        let person = Person::new(&files);
+        for format in ALL {
+            let export = person.export(&["live"], format);
+            for (name, bytes) in files_of(&export) {
+                let text = String::from_utf8_lossy(&bytes);
+                if text.contains("Summer2024") {
+                    leaks.push(format!("{what}: {format:?}, {name}"));
+                }
+            }
+            if format != Format::OpenApi {
+                let admin = ("live".to_owned(), What::Secret("admin".into()));
+                if !told(&export).contains(&admin) || !export.secrets.contains(&"admin".into()) {
+                    leaks.push(format!("{what}: {format:?}, not told"));
+                }
+                assert!(!export.secrets.contains(&"place".to_owned()), "{what}");
+            }
+        }
+    }
+    assert!(leaks.is_empty(), "{leaks:#?}");
+}
+
+#[test]
+fn a_password_that_is_a_word_is_known_in_a_sentence_too() {
+    let person = Person::new(&[
+        (
+            "apis/api/a.toml",
+            "method = \"GET\"\nurl = \"https://a.example\"\ndescription = \"Password: sesame, for the admin\"",
+        ),
+        (
+            "environments/live.toml",
+            "[variables]\nadmin = \"sesame\"\nwho = \"admin\"",
+        ),
+    ]);
+    for format in [Format::Postman, Format::Files] {
+        let export = person.export(&["live"], format);
+        for (name, bytes) in files_of(&export) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("sesame"), "{format:?} {name}: {text}");
+        }
+        assert_eq!(export.secrets, ["admin"], "{format:?}");
+    }
+}
+
+#[test]
+fn a_word_beside_the_name_of_a_secret_stays_wherever_else_it_is() {
+    let person = Person::new(&[
+        (
+            "apis/api/a.toml",
+            "description = \"token: ask OAuth2 for one, at /oauth2/token\"\nmethod = \"POST\"\nurl = \"https://a.example/oauth2/token\"\nquery = [{ name = \"kind\", value = \"OAuth2\" }]",
+        ),
+        (
+            "environments/live.toml",
+            "[variables]\npath = \"/oauth2/token\"",
+        ),
+    ]);
+    for format in ALL {
+        let export = person.export(&["live"], format);
+        let texts: String = files_of(&export)
+            .values()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .collect();
+        assert!(texts.contains("/oauth2/token"), "{format:?}: {texts}");
+        assert!(texts.contains("OAuth2"), "{format:?}: {texts}");
+        assert!(
+            export.secrets.is_empty(),
+            "{format:?}: {:?}",
+            export.secrets
+        );
+    }
+}

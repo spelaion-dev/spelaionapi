@@ -216,9 +216,19 @@ fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>) -> BTreeSet<String> {
 static LAYOUT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[*`]+|</?[A-Za-z][^<>\n]*>").expect("a regular expression"));
 
+/// `text` with nothing that it is laid out with.
+pub(crate) fn without_layout(text: &str) -> Cow<'_, str> {
+    LAYOUT.replace_all(text, "")
+}
+
 /// A description, for people. Somebody writes there who to log in as: what has the name of a
 /// secret is taken out too, and not only what looks like one.
 pub(crate) fn description(text: &str) -> String {
+    replaced(text, &in_order(places_in_description(text)), "…")
+}
+
+/// What `description` takes out of `text`.
+pub(crate) fn places_in_description(text: &str) -> Vec<Found> {
     let mut found = places_in_text(text);
     // `**Password**: x` names it as `Password: x` does. A `\` can be between a name and its `:`,
     // and each place is where it was.
@@ -231,7 +241,7 @@ pub(crate) fn description(text: &str) -> String {
         let place = plain[one.at.clone()].replace('\\', "");
         !variables_in(&place).1.trim().is_empty()
     });
-    replaced(text, &in_order(found), "…")
+    found
 }
 
 /// A name, for people: with no secret that somebody pasted there.
