@@ -1,0 +1,42 @@
+# Installs packages of the system on Linux, from Ubuntu's signed repositories. Its mirror has given
+# 65 MB in half an hour, so the packages are kept between runs, and a download that takes too long
+# is cut and tried again with another mirror (`packages.sh`).
+name: Install system packages
+description: Installs Ubuntu's packages, which are kept between runs
+inputs:
+  packages:
+    description: "Their names, with spaces or lines between them. In `a|b`, the first that the system has."
+    required: true
+  keep:
+    description: "Whether they are kept for the next runs, and taken from the ones before."
+    default: "true"
+runs:
+  using: composite
+  steps:
+    - id: plan
+      shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+      # Without quotes: each name is one.
+      run: |
+        bash "$GITHUB_ACTION_PATH/packages.sh" plan $PACKAGES | tee "$RUNNER_TEMP/packages-plan"
+        cat "$RUNNER_TEMP/packages-plan" >> "$GITHUB_OUTPUT"
+    - id: kept
+      if: inputs.keep == 'true'
+      uses: actions/cache/restore@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/system-packages/${{ steps.plan.outputs.names }}
+        key: system-packages-${{ runner.arch }}-${{ steps.plan.outputs.names }}-${{ steps.plan.outputs.versions }}
+        # Those of another version of some: the rest are still good.
+        restore-keys: system-packages-${{ runner.arch }}-${{ steps.plan.outputs.names }}-
+    - shell: bash
+      env:
+        PACKAGES: ${{ inputs.packages }}
+        FOLDER: ${{ runner.temp }}/system-packages/${{ steps.plan.outputs.names }}
+      run: bash "$GITHUB_ACTION_PATH/packages.sh" install "$FOLDER" $PACKAGES
+    # As the other caches: saved only by pushes to `dev` and `main`, and read by the rest.
+    - if: inputs.keep == 'true' && github.event_name == 'push' && steps.kept.outputs.cache-hit != 'true'
+      uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
+      with:
+        path: ${{ runner.temp }}/system-packages/${{ steps.plan.outputs.names }}
+        key: system-packages-${{ runner.arch }}-${{ steps.plan.outputs.names }}-${{ steps.plan.outputs.versions }}

@@ -44,11 +44,10 @@ jobs:
           persist-credentials: false
       - name: Install the system libraries (Linux)
         if: runner.os == 'Linux'
-        shell: bash
-        run: |
-          sudo apt-get -o Acquire::Retries=5 update
-          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pkg-config rpm \
-            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev \
+        uses: ./.github/actions/system-packages
+        with:
+          packages: >-
+            pkg-config rpm libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev
             libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev xvfb
       - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
         with:
