@@ -155,6 +155,10 @@ pub(super) fn read(personal: &Path, requests: &All<Collections>) -> Vec<Inside> 
         all: Vec::new(),
         left: MOST_OF_FILES,
     };
+    // Its files are read as a team's, whose folder is kept by where it really is: a link on the way
+    // to the person's is theirs, as when `~/.config` is one.
+    let real = personal.canonicalize();
+    let personal = real.as_deref().unwrap_or(personal);
     reader.collections(&requests.own, personal, &str::to_owned);
     for (team, collections) in &requests.teams {
         reader.collections(collections, team.path(), &|id| team.id_of(id));

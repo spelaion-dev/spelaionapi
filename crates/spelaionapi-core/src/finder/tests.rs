@@ -1,5 +1,5 @@
 use std::fs;
-use std::path::PathBuf;
+use std::path::{Path, PathBuf};
 use std::time::{Duration, Instant};
 
 use super::*;
@@ -65,8 +65,13 @@ impl Person {
     }
 
     fn finder(&self) -> Finder {
-        let folders = self.folders();
-        let mut finder = Finder::new(&self.at("me"), folders.load_requests());
+        self.finder_by("me")
+    }
+
+    /// The one of the person whose folder is reached by `me`.
+    fn finder_by(&self, me: &str) -> Finder {
+        let folders = Folders::new(&self.at(me));
+        let mut finder = Finder::new(&self.at(me), folders.load_requests());
         finder.set_environments(&folders.load_environments());
         finder
     }
@@ -79,11 +84,28 @@ impl Person {
 
     /// Where `text` is inside: who has it, in which part and in which line.
     fn inside(&self, text: &str) -> Vec<(String, Part, String)> {
-        let found = self.finder().inside(text, &[]);
+        self.inside_by("me", text)
+    }
+
+    fn inside_by(&self, me: &str, text: &str) -> Vec<(String, Part, String)> {
+        let found = self.finder_by(me).inside(text, &[]);
         assert_eq!(found.total, found.first.len());
         let each = found.first.into_iter();
         each.map(|(seen, place)| (seen.name, place.part, place.line))
             .collect()
+    }
+}
+
+/// Links a folder: on Windows with a junction, which needs no permission.
+fn link_folder(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut made = std::process::Command::new("cmd");
+        let made = made.args(["/C", "mklink", "/J"]);
+        let made = made.args([link, to].map(|path| path.to_str().unwrap().replace('/', "\\")));
+        assert!(made.output().unwrap().status.success());
     }
 }
 
@@ -404,6 +426,10 @@ fn only_the_body_files_of_the_collection_are_read() {
     person.write("home/id_rsa", "needle of a key");
     person.write("me/apis/other/theirs.json", "needle of another collection");
     person.write("me/apis/shop/orders/mine.json", "first\nneedle of mine");
+    person.write("me/apis/shop/orders/files/deep.json", "needle of a folder");
+    // Outside, by a link that is in the collection.
+    let link = person.at("me/apis/shop/orders/linked");
+    link_folder(&link, &person.at("home"));
     person.write("me/apis/shop/orders/big.json", &"needle ".repeat(100_000));
     fs::write(
         person.at("me/apis/shop/orders/no-text.bin"),
@@ -416,6 +442,8 @@ fn only_the_body_files_of_the_collection_are_read() {
         ("up", "../../../../home/id_rsa"),
         ("theirs", "../../other/theirs.json"),
         ("mine", "mine.json"),
+        ("deep", "files/deep.json"),
+        ("linked", "linked/id_rsa"),
         ("big", "big.json"),
         ("no-text", "no-text.bin"),
         ("gone", "gone.json"),
@@ -427,7 +455,17 @@ fn only_the_body_files_of_the_collection_are_read() {
         );
     }
     let of = |name: &str, line: &str| (name.to_owned(), Part::BodyFile, line.to_owned());
-    assert_eq!(person.inside("needle"), [of("mine", "needle of mine")]);
+    let expected = [
+        of("deep", "needle of a folder"),
+        of("mine", "needle of mine"),
+    ];
+    assert_eq!(person.inside("needle"), expected);
+    // Their own folder can be behind a link, itself or one that it is in: `~/.config` often is.
+    link_folder(&person.at("me-too"), &person.at("me"));
+    link_folder(&person.at("above"), person.dir.path());
+    for me in ["me-too", "above/me"] {
+        assert_eq!(person.inside_by(me, "needle"), expected, "{me}");
+    }
     // Its name is written in the request: that is found, wherever the file is.
     assert_eq!(person.inside("theirs.json").len(), 1);
 }
