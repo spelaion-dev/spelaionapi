@@ -88,21 +88,14 @@ impl Outgoing {
         body: impl Into<Payload>,
     ) -> Result<Self, OutgoingProblem> {
         let body = body.into();
-        let method =
-            Method::from_bytes(method.as_bytes()).map_err(|_| OutgoingProblem::NotMethod)?;
+        let method = read_method(method)?;
         let (server, mut authority, target) = read_address(address)?;
         let mut sent = HeaderMap::new();
         for (name, value) in headers {
-            let not_value = || OutgoingProblem::NotHeaderValue { name: name.clone() };
-            let read = HeaderName::from_bytes(name.as_bytes())
-                .map_err(|_| OutgoingProblem::NotHeaderName { name: name.clone() })?;
-            if read == CONTENT_LENGTH || read == TRANSFER_ENCODING {
-                return Err(OutgoingProblem::HeaderOfTheBody { name: name.clone() });
-            }
-            // Bytes and not text: a value outside ASCII goes as UTF-8.
-            let value = HeaderValue::from_bytes(value.as_bytes()).map_err(|_| not_value())?;
+            let (read, value) = read_header(name, value)?;
             if read == HOST {
-                authority = Authority::try_from(value.as_bytes()).map_err(|_| not_value())?;
+                let not_value = |_| OutgoingProblem::NotHeaderValue { name: name.clone() };
+                authority = Authority::try_from(value.as_bytes()).map_err(not_value)?;
             } else {
                 sent.append(read, value);
             }
@@ -190,6 +183,27 @@ impl Outgoing {
             .path_and_query(self.target.clone())
             .build()
     }
+}
+
+pub(crate) fn read_method(method: &str) -> Result<Method, OutgoingProblem> {
+    Method::from_bytes(method.as_bytes()).map_err(|_| OutgoingProblem::NotMethod)
+}
+
+/// A header that a person wrote. None can write another one, nor what says how long the body is.
+pub(crate) fn read_header(
+    name: &str,
+    value: &str,
+) -> Result<(HeaderName, HeaderValue), OutgoingProblem> {
+    let own = || name.to_owned();
+    let read = HeaderName::from_bytes(name.as_bytes())
+        .map_err(|_| OutgoingProblem::NotHeaderName { name: own() })?;
+    if read == CONTENT_LENGTH || read == TRANSFER_ENCODING {
+        return Err(OutgoingProblem::HeaderOfTheBody { name: own() });
+    }
+    // Bytes and not text: a value outside ASCII goes as UTF-8.
+    let value = HeaderValue::from_bytes(value.as_bytes())
+        .map_err(|_| OutgoingProblem::NotHeaderValue { name: own() })?;
+    Ok((read, value))
 }
 
 /// Adds the ones that every request has, when they are not there.

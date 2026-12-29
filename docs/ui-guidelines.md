@@ -139,7 +139,8 @@ a time.
   when it is not. One that is missing is named before anything is sent.
 - **A cURL command** pasted in the address, or in its dialog, becomes a request. What it has that the
   request has not is said over it (`PastedNotice`), one line for each. A copy hides what may be
-  secret and says what it hid: showing it is asked for each time.
+  secret and says what it hid: showing it is asked for each time. A copy as code is the same dialog
+  with the language, and also says what that language cannot send.
 - **An import from Postman** (`PostmanDialog`) says what the files have, where their secrets go and what
   does not arrive, by kind and with its place, before anything is written. It only makes new
   collections and environments.

@@ -316,7 +316,7 @@ fn quoted(name: &str) -> String {
 }
 
 /// What separates the parts. Nobody can put it in a value, or in a file, before it is made.
-fn boundary() -> String {
+pub(crate) fn boundary() -> String {
     // Its keys are the system's, at random, and each is another.
     let random = || RandomState::new().build_hasher().finish();
     format!("----SpelaionAPI{:016x}{:016x}", random(), random())

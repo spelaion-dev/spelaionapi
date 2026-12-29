@@ -113,7 +113,8 @@
     "closeOthers": "Cerrar las demás",
     "actions": "Acciones de {{name}}",
     "changed": "Con cambios sin guardar",
-    "copyCurl": "Copiar como cURL…"
+    "copyCurl": "Copiar como cURL…",
+    "copyCode": "Copiar como código…"
   },
   "request": {
     "method": "Método",
@@ -456,6 +457,7 @@
       "close_folder": "Cerrar la carpeta del equipo",
       "paste_curl": "Pegar un comando de cURL",
       "copy_as_curl": "Copiar como comando de cURL",
+      "copy_as_code": "Copiar como código",
       "choose_environment": "Elegir el entorno",
       "new_environment": "Entorno nuevo",
       "edit_environment": "Editar el entorno elegido",
@@ -656,6 +658,33 @@
     "current match": "coincidencia actual",
     "on line": "en la línea"
   },
+  "code": {
+    "title": "Copiar como código",
+    "language": "Lenguaje",
+    "code": "Código",
+    "languages": {
+      "python": "Python (requests)",
+      "javaScript": "JavaScript (fetch, Node)",
+      "go": "Go (net/http)",
+      "java": "Java (HttpClient)",
+      "cSharp": "C# (HttpClient)",
+      "php": "PHP (cURL)",
+      "ruby": "Ruby (Net::HTTP)",
+      "kotlin": "Kotlin (HttpClient)",
+      "powerShell": "PowerShell 7",
+      "swift": "Swift (URLSession)",
+      "c": "C (libcurl)",
+      "rust": "Rust (reqwest)",
+      "wget": "wget",
+      "http": "HTTP, tal como se envía"
+    },
+    "leftOut": {
+      "header": "No lo lleva: la cabecera «{{name}}». Tiene letras que este lenguaje enviaría como otras.",
+      "body": "No lo lleva: el cuerpo. Lo que usa para enviar no puede mandarlo con esta petición.",
+      "file": "Lleva la ruta de {{path}}, no lo que tiene el fichero.",
+      "noType": "La app envía el fichero sin decir su tipo. Este siempre dice uno: application/octet-stream."
+    }
+  },
   "curl": {
     "pasteTitle": "Pegar un comando de cURL",
     "pasteText": "Se lee como texto: no se ejecuta, y no se envía nada.",
@@ -676,8 +705,8 @@
     "copyText": "Lo que enviará quien lo ejecute, con sus propios ficheros.",
     "withSecrets": "Incluir lo que puede ser secreto",
     "shown": "Lo lleva todo, también contraseñas y tokens.",
-    "hidden": "Oculto: {{names}}. Lo que puede ser secreto se busca por su nombre y por su forma: lee el comando antes de compartirlo.",
-    "nothingHidden": "Nada parece secreto. Se busca por su nombre y por su forma: lee el comando antes de compartirlo.",
+    "hidden": "Oculto: {{names}}. Lo que puede ser secreto se busca por su nombre y por su forma: léelo antes de compartirlo.",
+    "nothingHidden": "Nada parece secreto. Se busca por su nombre y por su forma: léelo antes de compartirlo.",
     "copy": "Copiar",
     "copied": "Copiado",
     "notCopied": "No se ha podido copiar: {{detail}}",

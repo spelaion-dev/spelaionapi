@@ -113,7 +113,8 @@
     "closeOthers": "Close others",
     "actions": "Actions of {{name}}",
     "changed": "With changes that are not saved",
-    "copyCurl": "Copy as cURL…"
+    "copyCurl": "Copy as cURL…",
+    "copyCode": "Copy as code…"
   },
   "request": {
     "method": "Method",
@@ -456,6 +457,7 @@
       "close_folder": "Close the team's folder",
       "paste_curl": "Paste a cURL command",
       "copy_as_curl": "Copy as a cURL command",
+      "copy_as_code": "Copy as code",
       "choose_environment": "Choose the environment",
       "new_environment": "New environment",
       "edit_environment": "Edit the environment that is chosen",
@@ -656,6 +658,33 @@
     "current match": "current match",
     "on line": "on line"
   },
+  "code": {
+    "title": "Copy as code",
+    "language": "Language",
+    "code": "Code",
+    "languages": {
+      "python": "Python (requests)",
+      "javaScript": "JavaScript (fetch, Node)",
+      "go": "Go (net/http)",
+      "java": "Java (HttpClient)",
+      "cSharp": "C# (HttpClient)",
+      "php": "PHP (cURL)",
+      "ruby": "Ruby (Net::HTTP)",
+      "kotlin": "Kotlin (HttpClient)",
+      "powerShell": "PowerShell 7",
+      "swift": "Swift (URLSession)",
+      "c": "C (libcurl)",
+      "rust": "Rust (reqwest)",
+      "wget": "wget",
+      "http": "HTTP, as it is sent"
+    },
+    "leftOut": {
+      "header": "This is not in it: the header “{{name}}”. It has letters that this language would send as others.",
+      "body": "This is not in it: the body. What this uses to send cannot send it with this request.",
+      "file": "It has the path of {{path}}, and not what the file has.",
+      "noType": "The app sends the file with no type. This one always says one: application/octet-stream."
+    }
+  },
   "curl": {
     "pasteTitle": "Paste a cURL command",
     "pasteText": "It is read as text: it is not run, and nothing is sent.",
@@ -676,8 +705,8 @@
     "copyText": "What the person who runs it will send, with their own files.",
     "withSecrets": "Include what may be secret",
     "shown": "It has everything in it, passwords and tokens too.",
-    "hidden": "Hidden: {{names}}. What may be secret is found by its name and by how it looks: read the command before you share it.",
-    "nothingHidden": "Nothing in it looks secret. It is found by its name and by how it looks: read the command before you share it.",
+    "hidden": "Hidden: {{names}}. What may be secret is found by its name and by how it looks: read it before you share it.",
+    "nothingHidden": "Nothing in it looks secret. It is found by its name and by how it looks: read it before you share it.",
     "copy": "Copy",
     "copied": "Copied",
     "notCopied": "It could not be copied: {{detail}}",

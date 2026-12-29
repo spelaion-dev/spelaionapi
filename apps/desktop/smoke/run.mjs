@@ -639,7 +639,7 @@ const steps = [
   [
     "a cURL command is pasted as a request, and a request is copied as one without its secrets",
     async () => {
-      const { request, curl, tabs, palette } = texts.en;
+      const { request, curl, code, tabs, palette } = texts.en;
       const address = (what, expected) => page.waitFor(what, `document.querySelector('.tab-panel:not([hidden]) .request-address').value === ${JSON.stringify(expected)}`);
       await page.press("T", { ctrl: true });
       await page.waitForTabs(["New request 1*"]);
@@ -691,6 +691,32 @@ const steps = [
       expect(command.includes("--header 'Authorization: Bearer HIDDEN'") && command.includes(`"it'\\''s": "ñ"`), `what was copied is\n${command}`);
       await driver.evaluate(`document.querySelector('dialog[open] input[type=checkbox]').click()`);
       await page.waitFor("the command with its secrets", `${shown}.includes('hunter2') && ${shown}.includes('hunter3')`);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.copy_as_code);
+      await page.press("Enter");
+      await page.waitForDialog(code.title);
+      await page.waitFor("the code in Python", `${shown}.startsWith('import requests')`);
+      await page.waitFor("what was hidden from the code", `document.querySelector('dialog[open] .field-help').textContent.includes('Authorization, password')`);
+      expect(!(await driver.evaluate(shown)).includes("hunter"), "a secret is in the code");
+      await page.accessible("the dialog that copies a request as code");
+      await page.shot("30-code-light");
+      for (const [language, start] of [
+        ["go", "package main"],
+        ["http", "POST /echo?page=1 HTTP/1.1"],
+        // Written for this system's shell.
+        ["wget", "--output-document=-"],
+      ]) {
+        await driver.evaluate(`(() => { const e = document.querySelector('dialog[open] select');
+          Object.getOwnPropertyDescriptor(HTMLSelectElement.prototype, 'value').set.call(e, ${JSON.stringify(language)});
+          e.dispatchEvent(new Event('change', { bubbles: true })); })()`);
+        await page.waitFor(`the code for ${language}`, `${shown}.includes(${JSON.stringify(start)})`);
+      }
+      await page.clickButton(curl.copy);
+      await page.waitFor("that the code was copied", `document.querySelector('dialog[open] .dialog-done').textContent === ${JSON.stringify(curl.copied)}`);
+      expect((await driver.evaluate("window.copiedBySmoke")).includes("--output-document=-"), "the code was not copied");
       await page.press("Escape");
       await page.waitForNoDialog();
       await page.choose(request.sections, "headers");

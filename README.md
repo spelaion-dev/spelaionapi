@@ -13,7 +13,7 @@ An open-source desktop HTTP client of the Spelaion family, for teams.
 Just started: there is nothing to install yet. The desktop app sends a request written in a tab,
 with its parameters, its headers and a body: JSON, XML, text, a form, a form with files or a file. It
 shows what it gets: the body, the headers and how long each part took. It makes a request of a cURL
-command, and copies one as a command. It imports Postman's collections (v2.1) and environments, and
+command, and copies one as a command or as code in twelve languages. It imports Postman's collections (v2.1) and environments, and
 lists what does not arrive, scripts included. It saves requests as text files, in collections and folders of
 your own, and what is not saved comes back when it starts again. It sends them in an environment of
 your own: what each variable is worth there, with its secrets in the system's keychain or asked for,

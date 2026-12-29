@@ -6,7 +6,7 @@
 //! - `reading`: what the options ask for, and what there is no place for here.
 //! - `writing`: a request as a command.
 //!
-//! What is hidden from a copy is `crate::secrets`'s.
+//! What a copy has, and what is hidden from it, is `crate::copied`'s.
 
 mod options;
 mod reading;
@@ -14,7 +14,10 @@ mod words;
 mod writing;
 
 pub use reading::{LeftOut, NotCurl, Pasted, Why, read_curl};
-pub use writing::{Copied, Secrets, copy_as_curl};
+pub(crate) use words::write as write_command;
+pub use writing::copy_as_curl;
+
+pub use crate::copied::{Copied, Secrets};
 
 /// Who reads a command: each one has quotes of its own.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
