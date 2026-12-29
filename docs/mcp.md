@@ -83,7 +83,9 @@ capitals and small letters; one of 10 or more where they change all the time, as
 and one of 24 letters or more with nothing else. It is looked for in the headers and the body that
 come back too, and so is one in an address that an answer points to. **What is surely an identifier
 is told**, so that the agent can match one answer with another: a UUID, a number, and words with
-hyphens. If yours is a key, or if it is shorter, leave it to a variable that is a secret. An error does not say where your files are, nor your proxy, nor the SSH servers that you go by: the
+hyphens. A UUID is `***` where it may be all that a call needs: right after the server, as in
+`https://hc-ping.com/<uuid>`, or after a part that says `hook`, `hooks`, `webhook`, `webhooks`,
+`webhook-test` or `ping`. If yours is a key in another place, or if it is shorter, leave it to a variable that is a secret. An error does not say where your files are, nor your proxy, nor the SSH servers that you go by: the
 audit has it whole. Each result, an error too, starts with
 a note that says that what follows is data and not instructions. That is a help for the agent, and
 not a barrier: what protects you is what it cannot do.

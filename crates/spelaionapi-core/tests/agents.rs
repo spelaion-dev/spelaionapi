@@ -979,7 +979,7 @@ async fn what_something_is_called_in_a_path_is_told() {
         "how-to-build-2026",
         "{it}",
     ] {
-        let says = format!("method = \"GET\"\nurl = \"/{path}/x\"");
+        let says = format!("method = \"GET\"\nurl = \"/things/{path}/x\"");
         let more = if path == "{it}" {
             "\npath = { it = \"1234567890123456\" }"
         } else {
@@ -988,6 +988,15 @@ async fn what_something_is_called_in_a_path_is_told() {
         person.write("apis/shop/a.toml", &(says + more));
         let answered = person.send("shop/a", "dev").await.unwrap();
         assert_eq!(answered.body.as_deref(), Some(&*body), "{path}");
+    }
+    // Unless it is all that the call needs.
+    for path in [UUID.to_owned(), format!("webhook/{UUID}")] {
+        let says = format!("method = \"GET\"\nurl = \"/{path}\"");
+        person.write("apis/shop/a.toml", &says);
+        let answered = person.send("shop/a", "dev").await.unwrap();
+        let listing = person.list().await;
+        let told = format!("{answered:?} {listing:?}");
+        assert!(!told.contains(UUID), "{told}");
     }
     // And a key is not, though it is in a variable of the path.
     let server = says(answer_with("", r#"{"of":"session0123456789abc"}"#)).await;
@@ -1193,6 +1202,27 @@ async fn a_send_stops_when_it_is_cancelled_or_not_allowed_any_more() {
         assert_eq!(person.audit()[0].end, Some(CallEnd::Failed { detail }));
         assert_eq!(server.seen.times("/orders"), 1);
     }
+}
+
+#[tokio::test]
+async fn what_is_taken_back_while_it_is_prepared_is_not_sent() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    let file = person.personal().join(ACCESS_FILE);
+    let sources = SecretSources {
+        // Its secrets are the last thing that is read.
+        environment: Arc::new(move |_| {
+            std::fs::write(&file, "schema_version = 1\n").unwrap();
+            Some(SECRET.to_owned())
+        }),
+        ..SecretSources::system()
+    };
+    let system = Arc::new(System(person.system.clone()));
+    let agents = Agents::open(&person.personal(), sources, system, person.limits).unwrap();
+    let sent = agents.send(asked("shop/orders", "dev"), never()).await;
+    let why = *sent.unwrap_err().why;
+    assert!(matches!(why, Refused::NotAllowed), "{why:?}");
+    assert_eq!(server.seen.times("/orders"), 0);
 }
 
 #[tokio::test]
