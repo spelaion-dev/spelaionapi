@@ -539,7 +539,7 @@ fn trials(language: CodeLanguage, root: &Path, codes: &[String]) -> Option<Vec<T
         CodeLanguage::Wget(_) => {
             answers("wget", &["--version"], root)?;
             // The answer goes elsewhere: that is no failure of the command.
-            let script = "bash main.sh; test $? -eq 8 && echo 302";
+            let script = "HOME=$PWD bash main.sh; test $? -eq 8 && echo 302";
             each("main.sh", "bash", &["-c", script])
         }
         CodeLanguage::Http => Some(codes.iter().cloned().map(Trial::Say).collect()),
@@ -564,11 +564,17 @@ fn built(command: &mut Command) {
     );
 }
 
+const NETRC: &str = "machine 127.0.0.1\nlogin of-the-person\npassword of-the-person\n";
+
 /// Runs the program and gives what it printed. One that hangs is stopped.
 fn run(command: &mut Command, dir: &Path) -> Result<String, String> {
     let (out, errors) = (dir.join("out.txt"), dir.join("errors.txt"));
+    // What a person may have for this server, and the app does not send.
+    let of_the_person = dir.join(".netrc");
+    std::fs::write(&of_the_person, NETRC).unwrap();
     let mut running = command
         .current_dir(dir)
+        .env("NETRC", of_the_person)
         .stdin(Stdio::null())
         .stdout(std::fs::File::create(&out).unwrap())
         .stderr(std::fs::File::create(&errors).unwrap())

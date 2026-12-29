@@ -31,7 +31,11 @@ pub(super) fn write(wanted: &Wanted, shell: Shell) -> String {
         option("user", name);
         option("password", password);
         option("auth-no-challenge", "on");
+    } else {
+        // Nor the ones that the person has for that server.
+        groups.push(vec![word("--no-netrc")]);
     }
+    let mut option = |name: &str, value: &str| groups.push(vec![format!("--{name}={value}")]);
     for (name, value) in wanted.joined_headers() {
         option("header", &format!("{name}: {value}"));
     }
