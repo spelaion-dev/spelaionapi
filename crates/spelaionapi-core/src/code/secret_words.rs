@@ -21,8 +21,8 @@ use crate::collections::{
 use crate::environments::Texts;
 use crate::known_secrets::{KnownSecrets, readings};
 use crate::secrets::{
-    Found, Hiding, by_shape, in_address, in_order, is_document, is_scheme, places_in_text,
-    places_in_value, replaced, says_something_of_a_secret,
+    Found, Hiding, USER, by_shape, in_address, in_order, is_document, is_scheme, places_in_text,
+    places_in_value, replaced,
 };
 use crate::send::Parts;
 
@@ -49,20 +49,20 @@ enum Place {
     Credential,
     /// A header or a parameter of an address.
     Named,
-    /// What is sent, and in a list has the names of its fields: `{"key": "status"}`.
+    /// What is sent, whose fields can be called anything: `{"key": "status"}`,
+    /// `{"max_tokens": 1024}`, `{"credentials": {"username": "admin"}}`.
     Data,
 }
 
 impl Place {
-    /// Whether what is called `name` there is a secret in any other place too.
+    /// Whether what is called `name` there is a secret in any other place too. In what is sent a
+    /// name says it only of its own field.
     fn is_sure(self, name: &str) -> bool {
         match self {
             Self::Credential => true,
             Self::Named => !is_name_of_a_field(name),
-            Self::Data => {
-                let is_key = name.trim().eq_ignore_ascii_case("key");
-                !is_key && !is_name_of_a_field(name) && !says_something_of_a_secret(name)
-            }
+            // It has no name: it is one by its shape, or who sends an address.
+            Self::Data => name.is_empty() || name == USER,
         }
     }
 }
@@ -138,7 +138,7 @@ struct Asked {
     /// What it was called where it was found.
     called: String,
     of: Of,
-    /// Some place that had it says that it is a secret, and not only the name of a field.
+    /// Some place that had it says that it is a secret anywhere, and not only the name of a field.
     is_sure: bool,
 }
 
@@ -817,7 +817,7 @@ fn sure_of(all: Vec<Written>) -> (Vec<Called>, Vec<Called>) {
         if is_sure {
             sure.push((called, says));
         } else {
-            let certain = certain_in(says.expose()).into_iter();
+            let certain = certain_however_written(says.expose()).into_iter();
             others.extend(certain.map(|one| (called.clone(), Secret::new(one))));
         }
     }
@@ -839,6 +839,15 @@ fn said_in(text: &str) -> Vec<Called> {
         all.extend(secrets.map(|one| (name.clone(), Secret::new(one))));
     }
     all
+}
+
+/// The same as [`certain_in`], also of what `text` says once it is undone: `hunter&amp;2xy`.
+fn certain_however_written(text: &str) -> BTreeSet<String> {
+    let all = readings(text).into_iter();
+    // What was not written so says any letters once undone.
+    let is_text = |one: &String| !one.chars().any(|c| c.is_control() && !c.is_whitespace());
+    let all = all.filter(|one| one == text || is_text(one));
+    all.flat_map(|one| certain_in(&one)).collect()
 }
 
 /// What of `text`, that may be a secret, can be nothing else.
@@ -1145,7 +1154,8 @@ fn find_used(
             })?;
             let (taken, names) = look(&seen);
             let is_in = |(name, worth): &(String, String)| {
-                let is_certain = || told(name).is_some_and(|own| !certain_in(&own).is_empty());
+                let is_certain =
+                    || told(name).is_some_and(|own| !certain_however_written(&own).is_empty());
                 let mut with = taken.iter().filter(|(text, _)| text.contains(worth));
                 !worth.is_empty() && with.any(|(_, is_sure)| *is_sure || is_certain())
             };

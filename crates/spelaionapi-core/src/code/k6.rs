@@ -1187,18 +1187,18 @@ export default function () {
             format!("[body]\ntype = \"xml\"\ntext = '<a><password>{text}</password></a>'\n")
         };
         for written in [
-            "hunter&amp;2xy",
-            "hunter&#38;2xy",
-            "<![CDATA[hunter&2xy]]>",
-            "aHVudGVyJjJ4eQ==",
+            "hunter2x&amp;y7z",
+            "hunter2x&#38;y7z",
+            "<![CDATA[hunter2x&y7z]]>",
+            "aHVudGVyMngmeTd6",
         ] {
             for shown in [
-                "query = [{ name = \"client\", value = \"hunter&2xy\" }]\n",
-                "headers = [{ name = \"X-Note\", value = \"of hunter&2xy\" }]\n",
-                "[body]\ntype = \"json\"\ntext = '{\"note\": \"hunter&2xy\"}'\n",
-                "[body]\ntype = \"xml\"\ntext = '<note>hunter&amp;2xy</note>'\n",
+                "query = [{ name = \"client\", value = \"hunter2x&y7z\" }]\n",
+                "headers = [{ name = \"X-Note\", value = \"of hunter2x&y7z\" }]\n",
+                "[body]\ntype = \"json\"\ntext = '{\"note\": \"hunter2x&y7z\"}'\n",
+                "[body]\ntype = \"xml\"\ntext = '<note>hunter2x&amp;y7z</note>'\n",
             ] {
-                let script = beside_a_secret(&xml(written), shown, "", &["hunter"]);
+                let script = beside_a_secret(&xml(written), shown, "", &["hunter", "y7z"]);
                 assert_eq!(script.requests, 2, "{written}{shown}{script:?}");
             }
         }
@@ -1474,6 +1474,7 @@ export default function () {
             json("[{\"Key\": \"status\"}, {\"key\": \"by\"}]"),
             json("{\"key\": \"{{field}}\", \"password\": \"{{admin}}\"}"),
             json("{\"sort_key\": \"status\", \"primaryKey\": \"status\"}"),
+            json("{\"api_key\": \"status\", \"private_key\": \"{{field}}\"}"),
             json("{\"partition-key\": \"{{field}}\", \"cache_key\": \"status\"}"),
             form("key", "status"),
             form("key", "{{field}}"),
@@ -1506,8 +1507,7 @@ export default function () {
                 query("key", "hunter22").replace("query", "headers"),
                 "hunter22",
             ),
-            (json("{\"api_key\": \"hunter22\"}"), "hunter22"),
-            (json("{\"private_key\": \"hunter22\"}"), "hunter22"),
+            (json("{\"api_key\": \"hunter2xyz\"}"), "hunter2xyz"),
             (
                 "[auth]\ntype = \"api_key\"\nname = \"key\"\nvalue = \"{{word}}\"\nin = \"header\"\n".to_owned(),
                 "hunter22",
@@ -1535,14 +1535,7 @@ export default function () {
     /// The request `m`, which sends `worth` in all of its places, beside one that says
     /// `says`: before it, after it and in another collection.
     fn beside(says: &str, worth: &str) -> [String; 3] {
-        let request = |more: &str| {
-            let url = match more.starts_with("url") {
-                true => "",
-                false => "url = \"https://a.test/x\"\n",
-            };
-            format!("schema_version = 1\nmethod = \"POST\"\n{url}{more}")
-        };
-        let shown = request(&format!(
+        let shown = request_with(&format!(
             "query = [{{ name = \"by\", value = \"{worth}\" }}, {{ name = \"at\", value = \"2026-07-01T00:00:00Z\" }}, {{ name = \"of\", value = \"{{{{other}}}}\" }}]\n\
              headers = [{{ name = \"X-By\", value = \"{worth}\" }}]\n\
              [body]\ntype = \"json\"\ntext = '{{\"by\": \"{worth}\", \"at\": \"2026-07-01T10:00:00Z\", \"more\": \"a {worth} b\"}}'\n"
@@ -1555,7 +1548,7 @@ export default function () {
             let files = [
                 ("environments/e.toml", &*environment),
                 ("apis/one/m.toml", &shown),
-                (file, &request(says)),
+                (file, &request_with(says)),
             ];
             write(personal.path(), &files);
             let script = script(personal.path(), "one", Some("e"));
@@ -1568,6 +1561,20 @@ export default function () {
             own.to_owned()
         };
         ["apis/one/a.toml", "apis/one/z.toml", "apis/two/z.toml"].map(sent)
+    }
+
+    fn request_with(more: &str) -> String {
+        let url = match more.starts_with("url") {
+            true => "",
+            false => "url = \"https://a.test/x\"\n",
+        };
+        format!("schema_version = 1\nmethod = \"POST\"\n{url}{more}")
+    }
+
+    fn of_files(files: &[(&str, &str)]) -> Script {
+        let personal = tempfile::tempdir().unwrap();
+        write(personal.path(), files);
+        script(personal.path(), "one", None)
     }
 
     fn in_a_body(name: &str, value: &str) -> [String; 4] {
@@ -1586,84 +1593,120 @@ export default function () {
         ]
     }
 
-    /// `name`, which is written with `_`, and the same as many programs write it: `sessionStart`.
-    fn both_ways(name: &str) -> [String; 2] {
-        let mut words = name.split('_');
-        let mut joined = words.next().unwrap().to_owned();
-        for word in words {
-            joined.extend(word[..1].to_uppercase().chars().chain(word[1..].chars()));
-        }
-        [name.to_owned(), joined]
-    }
-
-    /// What says something of a secret.
-    const SAID_OF_ONE: [&str; 20] = [
-        "session_start",
-        "session_end",
-        "token_expires",
-        "token_type",
-        "token_endpoint",
-        "token_id",
-        "password_hint",
-        "password_text",
-        "password_policy",
-        "password_base",
-        "secret_name",
-        "client_secret_type",
-        "cookie_domain",
-        "auth_method",
-        "api_key_name",
-        "key_value",
-        "key_code",
-        "key_id",
-        "signature_method",
-        "credentials_provider",
-    ];
-
-    /// What ends with what a secret is called, or with what says that it is still it.
-    const IS_ONE: [&str; 26] = [
+    /// Fields that are a secret, that say something of one, and that are neither.
+    const FIELDS: [&str; 14] = [
+        "password",
         "access_token",
-        "client_secret",
-        "user_password",
-        "api_key",
-        "sort_token",
+        "clientSecret",
         "session_id",
-        "password_2",
-        "token_v2",
-        "tokens",
-        "password_confirm",
-        "password_confirmation",
-        "password_verify",
-        "password_repeat",
-        "password_again",
-        "password_new",
-        "password_old",
-        "password_current",
-        "clave_nueva",
-        "token_value",
-        "token_raw",
-        "secret_string",
-        "private_key_pem",
-        "private_key_base64",
-        "secret_key_base",
+        "pin",
+        "api_key",
         "authorization_code",
-        "pin_code",
+        "password_confirmation",
+        "session_start",
+        "tokenType",
+        "password_hint",
+        "max_tokens",
+        "sort_key",
+        "key",
     ];
 
-    /// `token_type` says something of a token, and what it says is in other places by chance.
+    /// The name of a field says what is in it, and not that the same is a secret in another place:
+    /// it can be there by chance, and what the person gives to k6 would go there.
     #[test]
-    fn what_a_field_says_of_a_secret_is_looked_for_nowhere_else() {
-        for worth in ["1024", "status", "administrator", "client_secret_post"] {
+    fn what_only_the_name_of_a_field_says_is_looked_for_nowhere_else() {
+        for worth in ["1024", "status", "administrator", "hunter22", "482913"] {
             let [alone, ..] = beside("", worth);
-            for name in SAID_OF_ONE.iter().flat_map(|name| both_ways(name)) {
+            for name in FIELDS {
                 // The other places are read in the same way.
-                let places = if name == "session_start" { 4 } else { 1 };
-                for says in in_a_body(&name, worth).into_iter().take(places) {
-                    let all = beside(&says, worth);
-                    for beside in all {
+                let places = if name == "password" { 4 } else { 1 };
+                for says in in_a_body(name, worth).into_iter().take(places) {
+                    for beside in beside(&says, worth) {
                         assert_eq!(beside, alone, "{says}");
                     }
+                    // It is taken out of its own.
+                    let own = of_files(&[("apis/one/a.toml", &request_with(&says))]);
+                    assert!(!own.text.contains(worth), "{says}{}", own.text);
+                    assert_eq!(own.asked.len(), 1, "{says}");
                 }
+                let [by_variable, ..] = in_a_body(name, "{{word}}");
+                for beside in beside(&by_variable, worth) {
+                    assert_eq!(beside, alone, "{by_variable}");
+                }
+            }
+        }
+        // Nor in the rest of its request.
+        let says =
+            "[body]\ntype = \"json\"\ntext = '{\"password\": \"admin\", \"role\": \"admin\"}'\n";
+        let own = of_files(&[("apis/one/a.toml", &request_with(says))]).text;
+        assert!(own.contains("\", \"role\": \"admin\"}'"), "{own}");
+        // Who sends an address says it by its place, and not by a name.
+        let says = in_a_body("url", "https://ana:hunter22@b.test/");
+        for beside in beside(&says[0], "hunter22") {
+            assert!(!beside.contains("hunter22"), "{beside}");
+        }
+        // What can be nothing else is one wherever it is.
+        for name in ["password", "password_hint", "key"] {
+            for says in in_a_body(name, "hunter2xyz") {
+                for beside in beside(&says, "hunter2xyz") {
+                    assert!(!beside.contains("hunter2xyz"), "{says}{beside}");
+                }
+            }
+        }
+    }
+
+    /// Also a number, and what is in an object that is called as a secret is.
+    #[test]
+    fn a_common_value_of_a_body_is_not_changed_in_another_request() {
+        let json =
+            |text: &str| request_with(&format!("[body]\ntype = \"json\"\ntext = '{text}'\n"));
+        let limit = request_with("query = [{ name = \"limit\", value = \"1000\" }]\n");
+        for (says, other, written, asked) in [
+            (
+                json("{\"max_tokens\": 1024}"),
+                json("{\"size\": \"1024x1024\"}"),
+                "'{\"size\": \"1024x1024\"}'",
+                "API_MAX_TOKENS",
+            ),
+            (
+                json("{\"max_tokens\": 1000}"),
+                limit,
+                "\"https://a.test/x?limit=1000\"",
+                "API_MAX_TOKENS",
+            ),
+            (
+                json("{\"credentials\": {\"username\": \"admin\"}}"),
+                json("{\"role\": \"admin\"}"),
+                "'{\"role\": \"admin\"}'",
+                "API_CREDENTIALS",
+            ),
+            (
+                json("{\"session\": {\"start\": \"10:00\", \"year\": 2026}}"),
+                json("{\"at\": \"2026-05-01T10:00:00Z\"}"),
+                "'{\"at\": \"2026-05-01T10:00:00Z\"}'",
+                "API_SESSION",
+            ),
+            (
+                json("{\"pin\": 2026}"),
+                json("{\"at\": \"2026-05-01T10:00:00Z\"}"),
+                "'{\"at\": \"2026-05-01T10:00:00Z\"}'",
+                "API_PIN",
+            ),
+            (
+                json("{\"password\": \"admin\"}"),
+                json("{\"role\": \"admin\"}"),
+                "'{\"role\": \"admin\"}'",
+                "API_PASSWORD",
+            ),
+        ] {
+            for (one, another) in [("a", "b"), ("b", "a")] {
+                let script = of_files(&[
+                    (&format!("apis/one/{one}.toml"), &says),
+                    (&format!("apis/one/{another}.toml"), &other),
+                ]);
+                assert_eq!((script.requests, script.left_out.len()), (2, 0), "{says}");
+                assert!(script.text.contains(written), "{says}{}", script.text);
+                assert_eq!(script.asked[0], asked, "{says}");
             }
         }
     }
@@ -1671,18 +1714,18 @@ export default function () {
     /// By chance they are anywhere, also when what has them is a secret.
     #[test]
     fn an_ordinary_value_is_looked_for_nowhere_else() {
-        let each = ["true", "128", "2026-05-01T10:00:00Z"];
-        let others = ["false", "null", "Bearer", "7", "42", "2026-05-01"];
-        for worth in each.into_iter().chain(others) {
+        for worth in [
+            "true",
+            "false",
+            "null",
+            "Bearer",
+            "7",
+            "42",
+            "128",
+            "2026-05-01",
+            "2026-05-01T10:00:00Z",
+        ] {
             let [alone, ..] = beside("", worth);
-            let names = IS_ONE.iter().chain(&SAID_OF_ONE);
-            let names = names.filter(|_| each.contains(&worth));
-            for name in names.flat_map(|name| both_ways(name)) {
-                // Before it in the same collection, where it is known by most.
-                let [says, ..] = in_a_body(&name, worth);
-                let [first, ..] = beside(&says, worth);
-                assert_eq!(first, alone, "{says}");
-            }
             let mut credential = in_a_body("password", worth).to_vec();
             credential.push("[auth]\ntype = \"bearer\"\ntoken = \"{{word}}\"\n".to_owned());
             credential.push(format!(
@@ -1758,38 +1801,14 @@ export default function () {
             "hunter2:2026-05-01T10:00:00Z",
             "x2026-05-01",
         ] {
-            for says in in_a_body("password", secret) {
+            for says in [
+                format!("headers = [{{ name = \"X-Token\", value = \"{secret}\" }}]\n"),
+                "[auth]\ntype = \"bearer\"\ntoken = \"{{word}}\"\n".to_owned(),
+            ] {
                 let all = beside(&says, secret);
                 for beside in all {
                     assert!(!beside.contains(secret), "{says}{beside}");
                 }
-            }
-        }
-    }
-
-    #[test]
-    fn a_field_that_has_the_secret_is_looked_for_anywhere() {
-        let others = [
-            "password2",
-            "confirmPassword",
-            "SecretString",
-            "contraseña_nueva",
-        ];
-        let names = IS_ONE.iter().flat_map(|name| both_ways(name));
-        for name in names.chain(others.map(str::to_owned)) {
-            // The other places are read in the same way.
-            let places = if name == "access_token" { 4 } else { 1 };
-            for says in in_a_body(&name, "hunter22").into_iter().take(places) {
-                for beside in beside(&says, "hunter22") {
-                    assert!(!beside.contains("hunter22"), "{says}{beside}");
-                }
-            }
-        }
-        // What can be nothing else is one whatever its field is called.
-        for says in in_a_body("password_hint", "hunter2xyz") {
-            let all = beside(&says, "hunter2xyz");
-            for beside in all {
-                assert!(!beside.contains("hunter2xyz"), "{says}{beside}");
             }
         }
     }

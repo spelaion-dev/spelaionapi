@@ -996,7 +996,7 @@
     "script": "Script",
     "asked": "Taken out: {{names}}. k6 reads them from its environment.",
     "nothingAsked": "Nothing in it looks secret, and nothing was taken out.",
-    "readIt": "What may be secret is found by its name, by how it looks and by where else it is written in your collections and environments: read the script before you share it. The files that it sends are not looked into, and a password that is short or a common word can still be in an address or in a text.",
+    "readIt": "What may be secret is found by its name, by how it looks and by where else it is written in your collections and environments: read the script before you share it. What is a secret only by the name of its field in a body is taken out of that field, and can still be anywhere else. The files that it sends are not looked into, and a password that is short or a common word can still be in an address or in a text.",
     "leftOut": "These requests are not in it:",
     "leftOutOne": "{{name}}: {{why}}",
     "secret": "{{names}} may be a secret, and it could not be taken out.",
