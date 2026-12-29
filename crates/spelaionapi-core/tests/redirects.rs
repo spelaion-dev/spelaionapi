@@ -18,6 +18,7 @@ use spelaionapi_core::collections::{
 };
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, Step, Unsent};
 use spelaionapi_core::history::{History, Past};
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{
     Answer, Arrival, Client, Draft, NotFollowed, Phase, SendProblem, SendState, TlsProblem,
 };
@@ -127,7 +128,7 @@ impl Person {
             given,
             environment: environment.map(|id| folder.open(id).unwrap()),
             request: RequestOf::New,
-            proxy: Default::default(),
+            proxy: PersonsProxy::directly(),
             trusted: None,
         };
         let sources = SecretSources {

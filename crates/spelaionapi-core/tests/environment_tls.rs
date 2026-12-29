@@ -19,6 +19,7 @@ use spelaionapi_core::environments::{
     TlsFileProblem as Problem, Unsent,
 };
 use spelaionapi_core::history::History;
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{
     Client, Draft, IdentityProblem, SendProblem, SendState, Sending, TlsProblem,
 };
@@ -106,7 +107,7 @@ fn prepare_with(
         given: None,
         environment,
         request: RequestOf::New,
-        proxy: Default::default(),
+        proxy: PersonsProxy::directly(),
         trusted: Some(trusted(folder)),
     };
     match unsent.prepare(&sources(client))? {

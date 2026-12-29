@@ -495,7 +495,7 @@ fn all_variables(
         environment: Some(environment),
         request: RequestOf::New,
         // It is never sent.
-        proxy: PersonsProxy::default(),
+        proxy: PersonsProxy::directly(),
         trusted: None,
     };
     told(request, sources)

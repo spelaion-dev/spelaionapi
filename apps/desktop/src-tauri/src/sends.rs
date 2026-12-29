@@ -1285,6 +1285,7 @@ pub async fn forget_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use spelaionapi_core::environments::Unsent;
+    use spelaionapi_core::proxy::PersonsProxy;
 
     use super::*;
 
@@ -1375,7 +1376,7 @@ mod tests {
             given: None,
             environment: None,
             request: spelaionapi_core::environments::RequestOf::New,
-            proxy: Default::default(),
+            proxy: PersonsProxy::directly(),
             trusted: None,
         };
         for state in [One::New, One::Working] {

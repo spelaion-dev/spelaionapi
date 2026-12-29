@@ -206,7 +206,8 @@ pub enum ProxySource {
     Variables,
 }
 
-/// What the person's settings say of the proxy, with who knows the system's. By default, none.
+/// What the person's settings say of the proxy, with who knows the system's. It has no default:
+/// one that was written without thinking would go by no proxy at all.
 #[derive(Clone)]
 pub struct PersonsProxy {
     /// `None`: their file does not load.
@@ -214,17 +215,17 @@ pub struct PersonsProxy {
     system: Arc<dyn SystemProxy>,
 }
 
-impl Default for PersonsProxy {
-    fn default() -> Self {
+impl PersonsProxy {
+    /// Nobody's: it goes directly, whatever the person's settings say. For tests, and for what is
+    /// never sent.
+    pub fn directly() -> Self {
         let says = ProxySettings {
             mode: ProxyMode::None,
             ..ProxySettings::default()
         };
         Self::new(Some(says), Arc::new(NoSystem))
     }
-}
 
-impl PersonsProxy {
     /// `says` is `None` when the settings do not load.
     pub fn new(says: Option<ProxySettings>, system: Arc<dyn SystemProxy>) -> Self {
         Self { says, system }

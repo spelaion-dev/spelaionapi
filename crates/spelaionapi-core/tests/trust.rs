@@ -15,6 +15,7 @@ use spelaionapi_core::collections::{
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, Ready, RequestOf, SavedRequest, Step, Unsent,
 };
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Client, Draft, DraftProblem, SendState};
 use spelaionapi_core::trust::{Review, Said, TrustError, TrustedFolders, visible};
 
@@ -138,7 +139,7 @@ impl Team {
                 id: id.into(),
                 says,
             })),
-            proxy: Default::default(),
+            proxy: PersonsProxy::directly(),
             trusted: Some(self.store()),
         }
     }

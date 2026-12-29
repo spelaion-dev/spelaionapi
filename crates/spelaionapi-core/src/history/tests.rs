@@ -13,6 +13,7 @@ use super::store::{FIND, PART, TAKEN};
 use super::*;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
+use crate::proxy::PersonsProxy;
 use crate::send::{Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, Timings};
 
 fn trace(address: &str) -> Trace {
@@ -31,7 +32,7 @@ fn trace_with(address: &str, body: Option<collections::Body>) -> Trace {
         given: None,
         environment: None,
         request: RequestOf::New,
-        proxy: Default::default(),
+        proxy: PersonsProxy::directly(),
         trusted: None,
     };
     match unsent.prepare(&SecretSources::system()).unwrap() {
