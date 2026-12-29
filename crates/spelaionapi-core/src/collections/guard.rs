@@ -261,7 +261,13 @@ fn with_its_first_link_followed(path: &Path) -> io::Result<Option<PathBuf>> {
         so_far.push(part);
         if matches!(part, Component::Normal(_)) && is_link(&so_far) {
             let to = folder.join(std::fs::read_link(&so_far)?);
-            return Ok(Some(to.join(parts.as_path())));
+            let rest = parts.as_path();
+            // With nothing after it, `join` would leave a `/` at its end, and no file has one.
+            let to = match rest.as_os_str().is_empty() {
+                true => to,
+                false => to.join(rest),
+            };
+            return Ok(Some(to));
         }
     }
     Ok(None)
@@ -563,6 +569,36 @@ mod tests {
             // Only who may make links can try this: GitHub's runners can.
             Err(error) => assert!(std::env::var_os("CI").is_none(), "{error}"),
         }
+    }
+
+    /// The link is the file itself, and nothing goes after it.
+    #[test]
+    fn a_link_to_a_file_of_the_collection_is_that_file() {
+        let made = Made::new();
+        let (link, to) = (
+            made.at("team/apis/shop/linked.json"),
+            made.at("team/apis/shop/b.json"),
+        );
+        #[cfg(unix)]
+        let done = std::os::unix::fs::symlink(&to, &link);
+        #[cfg(windows)]
+        let done = std::os::windows::fs::symlink_file(&to, &link);
+        // Only who may make links can try this: GitHub's runners can.
+        if let Err(error) = done {
+            assert!(std::env::var_os("CI").is_none(), "{error}");
+            return;
+        }
+        let found = without_leaving(&link, None).unwrap().unwrap();
+        let written = found.to_str().unwrap();
+        assert!(written.ends_with("b.json"), "{written}");
+        let beside = Beside {
+            apis: made.at("team/apis"),
+            folder: "shop".into(),
+            of: FileOf::Team,
+            vetted: None,
+        };
+        let (_, len) = see_body_file("linked.json", Some(&beside)).unwrap();
+        assert_eq!(len, Some(17));
     }
 
     #[test]
