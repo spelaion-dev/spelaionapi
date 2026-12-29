@@ -11,6 +11,7 @@ publish = false
 
 [workspace.dependencies]
 spelaionapi-core = { path = "crates/spelaionapi-core" }
+spelaionapi-mcp = { path = "crates/spelaionapi-mcp" }
 spelaionapi-system-proxy = { path = "crates/spelaionapi-system-proxy" }
 
 # What `spelaion-transport` asks of whoever answers its questions.
@@ -46,7 +47,10 @@ psl = "2"
 regex = "1"
 # It draws an SVG, in Rust alone and in that same process. It never reads a compressed one.
 resvg = { version = "0.51", default-features = false, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }
-# The history of what was sent, in the personal folder.
+# MCP over standard input and output, the version that SpelaionSSH uses. Without its default
+# `chrono` (unmaintained, RUSTSEC-2026-0543), and without its macros: there are two tools.
+rmcp = { version = "3.12", default-features = false, features = ["server", "transport-io"] }
+# The history of what was sent, and the audit of agents, in the personal folder.
 rusqlite = { version = "0.41", features = ["bundled"] }
 # TLS (ADR-003): `aws-lc-rs` does the cryptography, and the system says whom to trust.
 rustls = { version = "0.23", default-features = false, features = ["aws-lc-rs", "std", "tls12"] }

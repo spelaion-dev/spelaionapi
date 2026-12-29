@@ -34,9 +34,11 @@ impl Coding {
     }
 
     /// The ones of a `Content-Encoding`, in the order they were put on. `None` if there is one
-    /// that is not known: the body is then kept as it came.
+    /// that is not known, or too many: the body is then kept as it came. Each one takes memory
+    /// before anything is decoded, and a header has room for a hundred thousand.
     pub fn all_of(header: &str) -> Option<Vec<Self>> {
-        header
+        const MOST: usize = 5;
+        let all: Option<Vec<Self>> = header
             .split(',')
             .map(|name| name.trim().to_ascii_lowercase())
             .filter(|name| !name.is_empty() && name != "identity")
@@ -46,7 +48,9 @@ impl Coding {
                 "zstd" => Some(Self::Zstd),
                 _ => None,
             })
-            .collect()
+            .take(MOST + 1)
+            .collect();
+        all.filter(|all| all.len() <= MOST)
     }
 }
 
@@ -56,19 +60,24 @@ pub(crate) enum StoreError {
     NotDecoded(io::Error),
     /// There was nowhere to keep it.
     NotKept(io::Error),
+    /// Once it is decoded it has more bytes than it can.
+    TooLong,
 }
 
 /// Keeps the body that arrives by `pieces`, decoded, and answers by `reply`. It blocks until
 /// they end, or until nobody waits for the answer: a few bytes can decode to a very long body.
+/// One of more than `most` bytes, once it is decoded, is not kept.
 pub(crate) fn store(
     pieces: Receiver<Bytes>,
     codings: &[Coding],
+    most: Option<u64>,
     reply: Sender<Result<Body, StoreError>>,
 ) {
     let mut writer = Writer::new();
     let read = read_all(
         pieces,
         codings,
+        most,
         || reply.is_closed(),
         |piece| writer.write(piece),
     );
@@ -83,6 +92,7 @@ pub(crate) fn store(
 pub(crate) fn store_events(
     pieces: Receiver<Bytes>,
     codings: &[Coding],
+    most: Option<u64>,
     events: &Events,
     came: &watch::Sender<()>,
     reply: Sender<Result<(), StoreError>>,
@@ -90,6 +100,7 @@ pub(crate) fn store_events(
     let read = read_all(
         pieces,
         codings,
+        most,
         || reply.is_closed(),
         |piece| {
             events.write(piece)?;
@@ -106,6 +117,7 @@ pub(crate) fn store_events(
 fn read_all(
     pieces: Receiver<Bytes>,
     codings: &[Coding],
+    most: Option<u64>,
     is_left: impl Fn() -> bool,
     mut keep: impl FnMut(&[u8]) -> io::Result<()>,
 ) -> Option<Result<(), StoreError>> {
@@ -126,10 +138,17 @@ fn read_all(
         };
     }
     let mut piece = vec![0; PIECE];
+    let mut left = most;
     while !is_left() {
         match source.read(&mut piece) {
             Ok(0) => return Some(Ok(())),
             Ok(read) => {
+                if let Some(left) = &mut left {
+                    let Some(now) = left.checked_sub(read as u64) else {
+                        return Some(Err(StoreError::TooLong));
+                    };
+                    *left = now;
+                }
                 if let Err(error) = keep(&piece[..read]) {
                     return Some(Err(StoreError::NotKept(error)));
                 }
@@ -263,7 +282,7 @@ mod tests {
         }
         drop(send);
         let (reply, mut stored) = tokio::sync::oneshot::channel();
-        store(pieces, codings, reply);
+        store(pieces, codings, None, reply);
         let body = stored.try_recv().unwrap()?;
         Ok(body.bytes(0, usize::MAX).unwrap())
     }
@@ -278,6 +297,9 @@ mod tests {
             ("x-gzip, br,,zstd", Some(vec![Gzip, Brotli, Zstd])),
             ("deflate", None),
             ("gzip, aes128gcm", None),
+            ("gzip,gzip,gzip,gzip,gzip", Some(vec![Gzip; 5])),
+            ("gzip,gzip,gzip,gzip,gzip,gzip", None),
+            (&"br,".repeat(100_000), None),
         ] {
             assert_eq!(Coding::all_of(header), expected, "{header}");
         }
@@ -347,7 +369,7 @@ mod tests {
         drop(stored);
         let (say, ended) = std::sync::mpsc::channel();
         std::thread::spawn(move || {
-            store(pieces, &[Coding::Gzip], reply);
+            store(pieces, &[Coding::Gzip], None, reply);
             say.send(()).unwrap();
         });
         // `send` is still open: read to its end, it would wait for ever.

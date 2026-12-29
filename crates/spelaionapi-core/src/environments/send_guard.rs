@@ -9,7 +9,7 @@ use spelaion_files::FileOf;
 use spelaion_files::vars::VariableError;
 
 use super::folder::OpenEnvironment;
-use super::hosts_guard::HostRule;
+use super::hosts_guard::{HostRule, HostRules};
 use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
 use super::types::Asks;
@@ -114,14 +114,14 @@ pub(crate) fn covers(asks: Asks, from: &Outgoing, to: &Outgoing) -> bool {
 }
 
 /// A method that changes nothing. `get` is not `GET`: what a server does with it is not known.
-fn is_read(method: &str) -> bool {
+pub(crate) fn is_read(method: &str) -> bool {
     matches!(method, "GET" | "HEAD" | "OPTIONS")
 }
 
 /// The methods that change something and that a request tells the server it is, whatever it is
 /// sent as. They are looked for in what is sent, with nothing left to replace: a variable cannot
 /// hide one.
-fn other_methods(outgoing: &Outgoing) -> BTreeSet<String> {
+pub(super) fn other_methods(outgoing: &Outgoing) -> BTreeSet<String> {
     const HEADERS: [&str; 6] = [
         "x-http-method-override",
         "x-http-method",
@@ -196,20 +196,10 @@ pub(super) fn check_hosts(
     if secrets.is_empty() && !shows_who {
         return Ok(());
     }
-    let (host, port) = outgoing.sent_to();
     let Some(hosts) = &environment.says.hosts else {
         return Ok(());
     };
-    let mut rules = Vec::new();
-    for text in hosts {
-        let host = variables(text).map_err(|_| NotSent::NotHost { host: text.clone() })?;
-        let rule = HostRule::read(&host).ok_or_else(|| NotSent::NotHost { host: text.clone() })?;
-        rules.push(rule);
-    }
-    let allowed = |host: &url::Host<String>, port| rules.iter().any(|r| r.allows(host, port));
-    let said = outgoing.said_to();
-    let is_said_allowed = said.is_some_and(|(host, port)| allowed(&host, port));
-    if allowed(&host, port) && is_said_allowed {
+    if read_hosts(hosts, variables)?.allow(outgoing) {
         Ok(())
     } else if secrets.is_empty() {
         Err(NotSent::CertificateElsewhere { to: outgoing.to() })
@@ -219,4 +209,18 @@ pub(super) fn check_hosts(
             to: outgoing.to(),
         })
     }
+}
+
+/// The `hosts` of an environment, each with its variables replaced.
+pub(super) fn read_hosts(
+    hosts: &[String],
+    variables: &dyn Fn(&str) -> Result<String, VariableError>,
+) -> Result<HostRules, NotSent> {
+    let read = |text: &String| {
+        let host = variables(text).ok();
+        let rule = host.and_then(|host| HostRule::read(&host));
+        rule.ok_or_else(|| NotSent::NotHost { host: text.clone() })
+    };
+    let rules: Result<Vec<HostRule>, NotSent> = hosts.iter().map(read).collect();
+    Ok(HostRules::new(rules?))
 }

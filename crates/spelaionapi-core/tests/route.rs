@@ -21,12 +21,13 @@ use servers::{Server, parrot, server, text};
 use spelaion_files::Secret;
 use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::agents::{AgentLimits, Agents, Asked as AskedByAgent, Refused, Stopped};
 use spelaionapi_core::collections::Options;
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, RequestOf, Step, TunnelProblem, Unsent,
 };
 use spelaionapi_core::history::{BodyKept, History, Past};
-use spelaionapi_core::proxy::PersonsProxy;
+use spelaionapi_core::proxy::{PersonsProxy, ProxyFor, SystemProxy, SystemProxyError};
 use spelaionapi_core::send::{
     Answer, Arrival, Asked, Client, Draft, Failure, Phase, RouteAnswer, RouteProblem,
     RouteQuestion, RouteStep, SendProblem, SendState, Sending,
@@ -787,6 +788,54 @@ async fn a_yes_after_a_cancel_is_not_taken_and_nothing_is_left_open() {
         bastion.is_left().await;
         assert!(!person.personal().join("known_hosts").exists());
     }
+}
+
+/// A system with no proxy.
+struct NoProxy;
+
+impl SystemProxy for NoProxy {
+    fn proxies(&self, _: &ProxyFor) -> Result<Vec<String>, SystemProxyError> {
+        Ok(Vec::new())
+    }
+}
+
+/// Nobody is there to be asked: neither whether the server is that one nor for a password.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_the_way_would_ask_stops_what_an_agent_sends() {
+    let server = parrot().await;
+    let bastion = Bastion::to(&server).await;
+    for (is_known, why) in [(false, Stopped::UnknownHost), (true, Stopped::RouteSecret)] {
+        let person = bastion.person(is_known);
+        let write = |file: &str, says: &str| person.write(&person.personal(), file, says);
+        write(
+            "environments/e.toml",
+            "tunnel = \"way\"\nhosts = [\"inside.test\"]",
+        );
+        write(
+            "apis/shop/orders.toml",
+            "method = \"GET\"\nurl = \"http://inside.test/\"",
+        );
+        write(
+            "api/agents.toml",
+            "[[access]]\ncollection = \"shop\"\nenvironment = \"e\"",
+        );
+        let limits = AgentLimits::default();
+        let system = Arc::new(NoProxy);
+        let agents = Agents::open(&person.personal(), person.sources(), system, limits).unwrap();
+        let asked = AskedByAgent {
+            request: Some("shop/orders".into()),
+            environment: Some("e".into()),
+            ..AskedByAgent::default()
+        };
+        let refused = agents.send(asked).await.unwrap_err();
+        assert!(
+            matches!(refused, Refused::Stopped(stopped) if stopped == why),
+            "{refused:?}"
+        );
+        assert_eq!(person.personal().join("known_hosts").exists(), is_known);
+        bastion.is_left().await;
+    }
+    assert_eq!(server.seen.connections(), 0);
 }
 
 #[tokio::test(flavor = "multi_thread")]

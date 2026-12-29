@@ -1,0 +1,25 @@
+[package]
+name = "spelaionapi-mcp"
+description = "SpelaionAPI's MCP server: what the core lets an agent do, over standard input and output"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+rmcp = { workspace = true }
+serde = { workspace = true }
+serde_json = { workspace = true }
+spelaion-files = { workspace = true }
+spelaionapi-core = { workspace = true }
+spelaionapi-system-proxy = { workspace = true }
+thiserror = { workspace = true }
+tokio = { workspace = true }
+
+[dev-dependencies]
+rmcp = { workspace = true, features = ["client"] }
+tempfile = { workspace = true }
+
+[lints]
+workspace = true

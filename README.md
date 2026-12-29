@@ -27,7 +27,9 @@ another server; each environment has its own cookies, until the app closes. What
 again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
 refuses secrets, servers that are not verified and agent access. The app opens a repository's
 `.spelaion/` beside what is yours, and sends nothing of it until you have seen what it says and
-trusted it, nor after it changes.
+trusted it, nor after it changes. `spelaionapi mcp` is an MCP server: an AI agent sees and sends the
+saved requests that you let it use, only the ones that read, and every call is recorded
+([how](docs/mcp.md)).
 The first release will be v0.1.
 
 ## Out of scope

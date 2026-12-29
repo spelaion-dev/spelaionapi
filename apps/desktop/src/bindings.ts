@@ -1502,7 +1502,7 @@ export type NoTableItem =
 /**  Why a text is no command to paste. */
 export type NotCurlItem = "anotherCommand" | "noAddress";
 
-export type NotFollowedItem = "notAddress" | "tooMany" | "bodyElsewhere" | "bodyUnfinished" | "secretElsewhere" | "asks";
+export type NotFollowedItem = "notAddress" | "tooMany" | "bodyElsewhere" | "bodyUnfinished" | "secretElsewhere" | "asks" | "notInHosts";
 
 /**  Why an answer is not laid out to be read. */
 export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "notKept"; detail: string };
@@ -2186,7 +2186,7 @@ hop?: number | null; host: string; problem: RouteProblemItem } |
 /**  The person's proxy did not get to the server. */
 { kind: "notReachedFromProxy"; proxy: string; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
 /**  A file of the body got shorter while it was sent. */
-{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
+{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
 /**  What failed. `detail` is what the system or a library said. */
 export type SendProblemItem_Serialize = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | 
@@ -2201,7 +2201,7 @@ hop: number | null; host: string; problem: RouteProblemItem } |
 /**  The person's proxy did not get to the server. */
 { kind: "notReachedFromProxy"; proxy: string; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
 /**  A file of the body got shorter while it was sent. */
-{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
+{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
 
 /**  Where a send is: the core's own state, whole each time. */
 export type SendStateItem = SendStateItem_Serialize | SendStateItem_Deserialize;

@@ -446,7 +446,7 @@ impl History {
 }
 
 /// `file` is there, and nobody else reads it. What SQLite writes beside it is as it is.
-fn make_private(file: &Path) -> io::Result<()> {
+pub(crate) fn make_private(file: &Path) -> io::Result<()> {
     let mut options = File::options();
     options.create(true).truncate(false).write(true);
     #[cfg(unix)]

@@ -460,7 +460,8 @@
       "bodyElsewhere": "Esta redirección no se ha seguido: el cuerpo habría ido a otro servidor.",
       "bodyUnfinished": "Esta redirección no se ha seguido: llegó antes de enviar todo el cuerpo.",
       "secretElsewhere": "Esta redirección no se ha seguido: su dirección llevaría un secreto a otro servidor.",
-      "asks": "Esta redirección no se ha seguido: el entorno pregunta antes de esa petición. Envíala tú si quieres."
+      "asks": "Esta redirección no se ha seguido: el entorno pregunta antes de esa petición. Envíala tú si quieres.",
+      "notInHosts": "Esta redirección no se ha seguido: su servidor no está en los hosts del entorno."
     },
     "asking": "Esperándote",
     "way": {
@@ -503,6 +504,7 @@
     "headersTooLarge": "La respuesta tiene más cabeceras de las que acepta esta aplicación.",
     "notDecoded": "La respuesta dice que está comprimida como «{{encoding}}», y no se ha podido leer.",
     "notKept": "No se ha podido guardar la respuesta en este equipo.",
+    "tooLong": "La respuesta es demasiado larga.",
     "timedOut": {
       "connect": "El servidor no ha aceptado la conexión en {{seconds}} s.",
       "whole": "La respuesta no ha llegado entera en {{seconds}} s."

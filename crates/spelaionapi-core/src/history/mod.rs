@@ -16,6 +16,7 @@ use crate::send::{Answer, Failure, SendState};
 use redacted::{End, KeptBody};
 
 pub use redacted::{BodyKept, KeptRequest, Trace};
+pub(crate) use store::make_private;
 pub use store::{Beside, History, HistoryError, Listed, MOST_ENTRIES, Outcome, Sought};
 
 /// A send of the history, as it can be seen again.
@@ -33,6 +34,23 @@ pub struct Past {
     pub state: SendState,
     /// How much of the body that is.
     pub body: BodyKept,
+}
+
+impl Trace {
+    /// How the send ended, as `state` says, with what the history would keep of it: nothing that
+    /// was secret. `None`: it has not ended. It reads and writes files.
+    pub(crate) fn told(&self, state: &SendState) -> std::io::Result<Option<(SendState, BodyKept)>> {
+        let Some((end, body)) = self.end(state, true) else {
+            return Ok(None);
+        };
+        let kept = body.kept;
+        Ok(Some((state_of(end, body)?, kept)))
+    }
+
+    /// What was asked for, with no secret: as it was written, after its folder's `base_url`.
+    pub(crate) fn address(&self) -> &str {
+        &self.address
+    }
 }
 
 fn state_of(end: End, body: KeptBody) -> std::io::Result<SendState> {

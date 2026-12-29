@@ -13,6 +13,8 @@ path = "src/main.rs"
 
 [dependencies]
 spelaionapi-core.workspace = true
+spelaionapi-mcp.workspace = true
+tokio.workspace = true
 
 # Only for Windows, and already there: Tauri uses it (build.rs).
 [build-dependencies]

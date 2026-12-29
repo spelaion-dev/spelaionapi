@@ -372,7 +372,8 @@ mirror!(
         BodyElsewhere,
         BodyUnfinished,
         SecretElsewhere,
-        Asks
+        Asks,
+        NotInHosts
     }
 );
 mirror!(LimitItem = Limit { Connect, Whole });
@@ -784,6 +785,7 @@ pub enum SendProblemItem {
     NotKept {
         detail: String,
     },
+    TooLong,
     TimedOut {
         limit: LimitItem,
         #[specta(type = Number)]
@@ -857,6 +859,7 @@ impl From<&SendProblem> for SendProblemItem {
             SendProblem::HeadersTooLarge => Self::HeadersTooLarge,
             SendProblem::NotDecoded { encoding, detail } => Self::NotDecoded { encoding, detail },
             SendProblem::NotKept { detail } => Self::NotKept { detail },
+            SendProblem::TooLong => Self::TooLong,
             SendProblem::TimedOut { limit, after } => Self::TimedOut {
                 limit: limit.into(),
                 seconds: after.as_secs_f64(),

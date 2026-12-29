@@ -3,6 +3,7 @@
 //!
 //! What goes where is in `docs/architecture.md`.
 
+pub mod agents;
 pub mod auto_save;
 pub mod body;
 mod bruno;

@@ -460,7 +460,8 @@
       "bodyElsewhere": "This redirect was not followed: the body would have gone to another server.",
       "bodyUnfinished": "This redirect was not followed: it came before the whole body was sent.",
       "secretElsewhere": "This redirect was not followed: its address would take a secret to another server.",
-      "asks": "This redirect was not followed: the environment asks before that request. Send it yourself if you want to."
+      "asks": "This redirect was not followed: the environment asks before that request. Send it yourself if you want to.",
+      "notInHosts": "This redirect was not followed: its server is not in the environment's hosts."
     },
     "asking": "Waiting for you",
     "way": {
@@ -503,6 +504,7 @@
     "headersTooLarge": "The response has more headers than this app accepts.",
     "notDecoded": "The response says that it is compressed as “{{encoding}}”, and it could not be read.",
     "notKept": "The response could not be kept on this computer.",
+    "tooLong": "The response is too long.",
     "timedOut": {
       "connect": "The server did not take the connection in {{seconds}} s.",
       "whole": "The whole response did not arrive in {{seconds}} s."
