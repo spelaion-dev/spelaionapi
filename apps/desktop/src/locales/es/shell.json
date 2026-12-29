@@ -996,7 +996,7 @@
     "script": "Script",
     "asked": "Se ha quitado: {{names}}. k6 lo lee de su entorno.",
     "nothingAsked": "Nada parece secreto, y no se ha quitado nada.",
-    "readIt": "Lo que puede ser secreto se busca por su nombre, por su forma y por dónde más está escrito en tus colecciones y entornos: lee el script antes de compartirlo. No se mira dentro de los archivos que envía, y una contraseña corta o que sea una palabra corriente puede seguir en una dirección o en un texto.",
+    "readIt": "Lo que puede ser secreto se busca por su nombre, por su forma y por dónde más está escrito en tus colecciones y entornos: lee el script antes de compartirlo. Lo que solo es secreto por el nombre de su campo en un cuerpo se quita de ese campo, y puede seguir en cualquier otro sitio. No se mira dentro de los archivos que envía, y una contraseña corta o que sea una palabra corriente puede seguir en una dirección o en un texto.",
     "leftOut": "No lleva estas peticiones:",
     "leftOutOne": "{{name}}: {{why}}",
     "secret": "{{names}} puede ser un secreto, y no se ha podido quitar.",

@@ -123,35 +123,33 @@ fn words_of(name: &str) -> Vec<String> {
     words
 }
 
-/// What a secret is called, anywhere in a name: no other word has them.
-const PARTS: [&str; 17] = [
-    "password",
-    "passwd",
-    "passphrase",
-    "contraseña",
-    "contrasena",
-    "secret",
-    "token",
-    "apikey",
-    "accesskey",
-    "privatekey",
-    "credential",
-    "authorization",
-    "signature",
-    "cookie",
-    "sessionid",
-    "bearer",
-    "jwt",
-];
-
-/// The same, only as a whole word: `author` and `passenger` have them too.
-const WORDS: [&str; 14] = [
-    "auth", "key", "pass", "pwd", "pw", "pin", "otp", "sid", "sig", "session", "cvv", "cvc", "ssn",
-    "clave",
-];
-
 /// Whether what is called `name` may be secret: a header, a parameter, a field or a key.
 pub(crate) fn is_secret_name(name: &str) -> bool {
+    /// Anywhere in the name: no other word has them.
+    const PARTS: [&str; 17] = [
+        "password",
+        "passwd",
+        "passphrase",
+        "contraseña",
+        "contrasena",
+        "secret",
+        "token",
+        "apikey",
+        "accesskey",
+        "privatekey",
+        "credential",
+        "authorization",
+        "signature",
+        "cookie",
+        "sessionid",
+        "bearer",
+        "jwt",
+    ];
+    /// Only as a whole word: `author` and `passenger` have them too.
+    const WORDS: [&str; 14] = [
+        "auth", "key", "pass", "pwd", "pw", "pin", "otp", "sid", "sig", "session", "cvv", "cvc",
+        "ssn", "clave",
+    ];
     let words = words_of(name);
     let whole = words.concat();
     PARTS.iter().any(|part| whole.contains(part))
@@ -188,83 +186,6 @@ impl<'s> FromIterator<&'s String> for Said {
 
 fn is_one(name: &str, said: &Said) -> bool {
     is_secret_name(name) || said.contains(name)
-}
-
-/// Whether `name` ends with something that a secret has, and so is not what the secret is called:
-/// `session_start`, `token_type`. In `password_confirmation`, `token_value` and `password2` it is
-/// still the secret.
-pub(crate) fn says_something_of_a_secret(name: &str) -> bool {
-    /// What can be after what a secret is called.
-    const STILL_IT: [&str; 29] = [
-        "s",
-        "actual",
-        "again",
-        "anterior",
-        "b64",
-        "base64",
-        "confirm",
-        "confirmacion",
-        "confirmación",
-        "confirmation",
-        "current",
-        "encoded",
-        "new",
-        "nueva",
-        "old",
-        "pem",
-        "plain",
-        "previous",
-        "raw",
-        "repeat",
-        "repeated",
-        "repetida",
-        "repetir",
-        "str",
-        "string",
-        "v",
-        "value",
-        "verification",
-        "verify",
-    ];
-    /// What is still it only after some: `key_code` is a key of a keyboard, and `token_id` is told.
-    /// `session_id` is one by itself.
-    const ONLY_AFTER: [(&str, &[&str]); 2] = [
-        ("code", &["auth", "authorization", "pin", "otp", "pass"]),
-        ("base", &["key"]),
-    ];
-    let words = words_of(name);
-    let whole = words.concat();
-    let parts = PARTS.iter();
-    let mut end = parts
-        .filter_map(|part| Some(whole.rfind(part)? + part.len()))
-        .max();
-    let mut at = 0;
-    for word in &words {
-        at += word.len();
-        if WORDS.contains(&word.as_str()) {
-            end = end.max(Some(at));
-        }
-    }
-    let Some(end) = end else {
-        return false;
-    };
-    let secret = &whole[..end];
-    // `key` alone says the least of all.
-    if secret == "key" && end < whole.len() {
-        return true;
-    }
-    let mut at = 0;
-    words.iter().any(|word| {
-        let from = at.max(end);
-        at += word.len();
-        let after = whole.get(from..at).unwrap_or_default();
-        // `password2`, `token_v2`.
-        let bare = after.trim_end_matches(|c: char| c.is_ascii_digit());
-        let mut only = ONLY_AFTER.iter().filter(|(own, _)| *own == after);
-        let is_after = only.any(|(_, all)| all.iter().any(|one| secret.ends_with(one)));
-        let is_still_it = bare.is_empty() || STILL_IT.contains(&after) || STILL_IT.contains(&bare);
-        !is_still_it && !is_after
-    })
 }
 
 /// What is before a credential, and is none.
