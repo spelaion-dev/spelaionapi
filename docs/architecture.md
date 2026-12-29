@@ -17,9 +17,10 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | Where | What |
 |---|---|
 | `crates/spelaionapi-core` | The core: everything the adapters share, with requests and folders as files. See [below](#the-core). |
+| `crates/spelaionapi-mcp` | The MCP server ([`mcp.md`](mcp.md)): two tools, `list_requests` and `send_request`, over what the core's `agents` says. It decides nothing: it reads the arguments, refuses the ones that it does not know, which go to the audit too, and marks each result as data. |
 | `crates/spelaionapi-system-proxy` | Which proxy the system says for a server, for the core to go by. It only reads. Windows and GLib run the automatic file (PAC) in their own services; macOS does only through an interface that needs `unsafe`, so there it is told that there is one and it is not run. No script is ever run in this process. |
 | `schema` | The JSON Schemas of those files, for editors. Generated from the core's types: a test fails when they are not up to date, and says how to write them. |
-| `apps/cli` | The `spelaionapi` command. Today, `--version` and `check`, which looks at a repository's `.spelaion/` for its CI or a pre-commit hook: it writes each problem as `file:line:column: error: …` and ends with 0 when the folder is well, 1 when it is not (with `--strict`, for a warning too) and 2 when it could not look. |
+| `apps/cli` | The `spelaionapi` command. Today, `--version` and `check`, which looks at a repository's `.spelaion/` for its CI or a pre-commit hook: it writes each problem as `file:line:column: error: …` and ends with 0 when the folder is well, 1 when it is not (with `--strict`, for a warning too) and 2 when it could not look; and `mcp`, which attends one agent's program on standard input and output, where nothing else is written. |
 | `apps/desktop` | The page of the app, in React. Its `README.md` says how to run it; [`ui-guidelines.md`](ui-guidelines.md), how it looks. |
 | `apps/desktop/src-tauri` | The app itself, in Tauri 2. See [below](#the-app). |
 | `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
@@ -117,6 +118,19 @@ A review of a team's folder is kept here under a number (`folders.rs`): the page
 What is looked for in the palette is found over the requests as the tree last read them (`finder.rs`).
 The page gives it the open tabs a second after they change at the most, and gets them back when the app starts (`open_tabs.rs`): that sends nothing.
 A send that ends goes to the history, though its tab was closed; one that is opened again (`history.rs`) is read by the page as any other answer.
+
+### What an agent can do
+All of it is in the core (`agents`), and [`mcp.md`](mcp.md) says it for whoever uses it. What agents
+may use is in `api/agents.toml` of the personal folder (`agents/access.rs`), a collection in an
+environment each time, and is read at every call. A request is looked for among the ones that there
+are, never by a path that the agent wrote. It is prepared as a person's is, with the same trust and
+the same guards, and then `environments/agent_guard.rs` allows less: what would be a question is a
+no, only what reads is sent, and it goes only to the environment's `hosts`, whether it has a secret
+or not. Those go with the send, so each redirect is looked at too (`send/redirects.rs`). Nobody
+looks at the send (`agents/sending.rs`): what the way would ask stops it, and so does taking too
+long or bringing too much; what is told is what the history would keep. Every call is in
+`api/audit.db` (`agents/audit.rs`) before it is looked at, and its end before its result is given:
+with no audit nothing is sent, or nothing is told.
 
 ### A response that is a stream
 A stream of events, or of a JSON on each line, is read while it comes (`body/events`): the list of

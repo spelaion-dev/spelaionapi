@@ -107,6 +107,16 @@ impl Ready {
         &self.outgoing
     }
 
+    /// How it is sent, for `agent_guard` to allow less.
+    pub(super) fn terms(&mut self) -> &mut Terms {
+        &mut self.terms
+    }
+
+    /// Where it goes, whole.
+    pub(crate) fn address(&self) -> String {
+        self.outgoing.address()
+    }
+
     /// Whether its server is not verified.
     pub(super) fn is_unverified(&self) -> bool {
         self.terms.is_unverified(&self.outgoing)
@@ -326,7 +336,11 @@ impl Unsent {
 fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {
     if follows {
         let known = trace.known().clone();
-        Redirects::Follow(Following { known, asks })
+        Redirects::Follow(Following {
+            known,
+            asks,
+            only: None,
+        })
     } else {
         Redirects::Stay
     }

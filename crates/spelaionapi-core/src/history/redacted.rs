@@ -277,6 +277,11 @@ impl Trace {
         }
     }
 
+    /// `secret`, called `name`, is looked for in what comes back too.
+    pub(crate) fn also_hides(&mut self, name: &str, secret: &str) {
+        self.known.add(name, secret);
+    }
+
     /// How it ended, without its secrets. `None` when it has not.
     pub(super) fn end(&self, state: &SendState, responses: bool) -> Option<(End, KeptBody)> {
         let mut known = self.known.clone();

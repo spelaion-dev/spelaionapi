@@ -55,6 +55,7 @@
 # Agent access, the audit and the MCP server.
 /crates/spelaionapi-mcp/    @petilolz @frglez
 /crates/**/*agent*          @petilolz @frglez
+/crates/spelaionapi-core/src/agents/  @petilolz @frglez
 /crates/**/*audit*          @petilolz @frglez
 /docs/mcp-security.md       @petilolz @frglez
 

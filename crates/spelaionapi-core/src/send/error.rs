@@ -84,6 +84,9 @@ pub enum SendProblem {
     NotDecoded { encoding: String, detail: String },
     #[error("there was nowhere to keep the answer: {detail}")]
     NotKept { detail: String },
+    /// Only for a send that has a limit: an agent's.
+    #[error("the answer is too long")]
+    TooLong,
     #[error("{} s passed, the limit {limit}", after.as_secs_f64())]
     TimedOut { limit: Limit, after: Duration },
     /// A bug of ours.
@@ -186,7 +189,7 @@ impl SendProblem {
                 change(encoding);
                 change(detail);
             }
-            Self::HeadersTooLarge | Self::TimedOut { .. } | Self::Internal => {}
+            Self::HeadersTooLarge | Self::TooLong | Self::TimedOut { .. } | Self::Internal => {}
         }
     }
 }

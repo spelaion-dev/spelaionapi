@@ -90,6 +90,15 @@ pub(crate) fn id_in_team(folder: &Path, id: &str) -> String {
     .to_string()
 }
 
+/// The team's folder of the repository in `path`, or the `.spelaion/` that `path` is.
+pub(crate) fn team_folder_in(path: &Path) -> PathBuf {
+    if path.file_name().is_some_and(|name| name == TEAM_DIR) {
+        path.to_path_buf()
+    } else {
+        path.join(TEAM_DIR)
+    }
+}
+
 /// The name of the repository of the team's folder `folder`.
 pub(crate) fn name_of_team(folder: &Path) -> String {
     let repository = folder.parent().unwrap_or(folder);
@@ -277,12 +286,7 @@ impl Folders {
     /// Opens the team's folder of the repository in `path`, or the `.spelaion/` that `path` is.
     /// Nothing of it is trusted for that.
     pub fn open(&self, path: &Path) -> Result<TeamFolder, FoldersError> {
-        let is_own = path.file_name().is_some_and(|name| name == TEAM_DIR);
-        let folder = if is_own {
-            path.to_path_buf()
-        } else {
-            path.join(TEAM_DIR)
-        };
+        let folder = team_folder_in(path);
         if is_link(&folder) {
             return Err(FoldersError::Link { folder });
         }

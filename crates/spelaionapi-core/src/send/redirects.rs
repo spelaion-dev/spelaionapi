@@ -22,7 +22,7 @@ use super::outgoing::{Outgoing, read_address, usual_headers};
 use super::payload::Payload;
 use super::sent_secrets::SentSecrets;
 use super::tls::TlsSettings;
-use crate::environments::{Asks, covers};
+use crate::environments::{Asks, HostRules, covers};
 use crate::known_secrets::KnownSecrets;
 use crate::secrets::may_have_secret;
 
@@ -45,6 +45,8 @@ pub struct Following {
     pub(crate) known: KnownSecrets,
     /// What the environment asks about.
     pub(crate) asks: Asks,
+    /// The only servers that it goes to, whatever it has. `None`: any.
+    pub(crate) only: Option<HostRules>,
 }
 
 impl fmt::Debug for Following {
@@ -91,6 +93,8 @@ pub enum NotFollowed {
     SecretElsewhere,
     /// The environment asks before that request, and nobody was asked about it.
     Asks,
+    /// It is of a server that is not in the environment's `hosts`, and an agent asked for it.
+    NotInHosts,
 }
 
 /// What comes after an answer.
@@ -134,7 +138,7 @@ pub(super) fn after(
 }
 
 fn follow(
-    Following { known, asks }: &Following,
+    Following { known, asks, only }: &Following,
     from: &Outgoing,
     status: u16,
     headers: &HeaderMap,
@@ -205,6 +209,9 @@ fn follow(
         headers: kept,
         body,
     };
+    if only.as_ref().is_some_and(|only| !only.allow(&outgoing)) {
+        return Err(NotFollowed::NotInHosts);
+    }
     if !covers(*asks, from, &outgoing) {
         return Err(NotFollowed::Asks);
     }
@@ -291,6 +298,7 @@ mod tests {
         Redirects::Follow(Following {
             known,
             asks: Asks::default(),
+            only: None,
         })
     }
 
@@ -537,6 +545,7 @@ mod tests {
             let redirects = Redirects::Follow(Following {
                 known,
                 asks: Asks::default(),
+                only: None,
             });
             let from = asked("GET", FROM, &[("User-Agent", "me/907")], "");
             next_with(&redirects, &from, 302, &[to])
@@ -585,6 +594,7 @@ mod tests {
                     before_changes: true,
                     before_every_send,
                 },
+                only: None,
             });
             let patch = "https://api.test/a?_method=PATCH";
             for (method, address, headers, status, to, goes) in [
@@ -612,6 +622,7 @@ mod tests {
                     before_changes,
                     before_every_send,
                 },
+                only: None,
             })
         };
         let there = "https://other.test/";

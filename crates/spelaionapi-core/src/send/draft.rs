@@ -10,9 +10,9 @@ use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Row, Together,
-    encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced, start_of_address,
-    variable_names,
+    Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Request, Row,
+    Together, encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced,
+    start_of_address, variable_names,
 };
 use crate::environments::Values;
 use crate::trust::FileNow;
@@ -127,6 +127,60 @@ impl Uses {
         self.has_mistyped |= has_mistyped(text);
         names
     }
+}
+
+impl Draft {
+    /// What the saved request `says`, as a tab that has just opened it would send it.
+    pub fn of(says: &Request) -> Self {
+        Self {
+            method: says.method.clone(),
+            address: address_with(&says.url, &says.query),
+            path: says.path.clone(),
+            headers: says.headers.clone(),
+            body: says.body.clone(),
+            auth: says.auth.clone(),
+            options: says.options.clone(),
+        }
+    }
+}
+
+/// `url` with the rows of its query that are turned on, as the page writes them (`address.ts`):
+/// they are all of its query.
+pub(crate) fn address_with(url: &str, query: &[Row]) -> String {
+    let text = url.trim_end();
+    let (whole, after) = text.split_at(text.find('#').unwrap_or(text.len()));
+    let (before, _) = whole.split_at(whole.find('?').unwrap_or(whole.len()));
+    let written = |row: &Row| {
+        let name = encoded_in_query(&row.name, true);
+        match &row.value {
+            None => name,
+            Some(value) => format!("{name}={}", encoded_in_query(value, false)),
+        }
+    };
+    let rows = query.iter().filter(|row| row.enabled).map(written);
+    let rows: Vec<String> = rows.filter(|one| !one.is_empty()).collect();
+    let sign = if rows.is_empty() { "" } else { "?" };
+    format!("{before}{sign}{}{after}", rows.join("&"))
+}
+
+/// `text` as a part of a query: only what would mean something else is encoded.
+fn encoded_in_query(text: &str, is_name: bool) -> String {
+    let mut whole = String::with_capacity(text.len());
+    for letter in text.chars() {
+        let means = matches!(letter, '%' | '&' | '#' | '+' | '\u{feff}')
+            || (is_name && letter == '=')
+            || letter.is_whitespace()
+            || letter.is_control();
+        if means {
+            let mut bytes = [0; 4];
+            for byte in letter.encode_utf8(&mut bytes).bytes() {
+                whole.push_str(&format!("%{byte:02X}"));
+            }
+        } else {
+            whole.push(letter);
+        }
+    }
+    whole
 }
 
 impl Draft {
@@ -1045,6 +1099,17 @@ mod tests {
         let cases: Vec<Case> = serde_json::from_str(cases).unwrap();
         assert!(cases.len() > 15);
         for case in cases {
+            // As its file has them: apart.
+            let row = |(name, value): &(String, Option<String>)| Row {
+                value: value.clone(),
+                ..Row::new(name, "")
+            };
+            let mut rows: Vec<Row> = case.query.iter().map(row).collect();
+            rows.push(Row {
+                enabled: false,
+                ..Row::new("off", "1")
+            });
+            assert_eq!(address_with(&case.typed, &rows), case.written);
             for (address, exact) in [(&case.typed, true), (&case.written, false)] {
                 let mut draft = draft(address);
                 draft.path = case.path.clone();

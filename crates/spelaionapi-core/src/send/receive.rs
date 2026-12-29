@@ -270,6 +270,7 @@ fn not_stored(error: &StoreError, codings: &[Coding]) -> SendError {
         StoreError::NotKept(error) => SendProblem::NotKept {
             detail: chain(error),
         },
+        StoreError::TooLong => SendProblem::TooLong,
     })
 }
 
@@ -281,13 +282,14 @@ pub(super) async fn follow(
     head: &Head,
     events: &Events,
     lifecycle: &Lifecycle,
+    most: Option<u64>,
 ) -> Result<(), SendError> {
     let codings = codings_of(head);
     let (send, pieces) = mpsc::channel(WAITING);
     let (reply, kept) = oneshot::channel();
     let (came, mut comes) = watch::channel(());
     let (ours, theirs) = (codings.clone(), events.clone());
-    tokio::task::spawn_blocking(move || store_events(pieces, &ours, &theirs, &came, reply));
+    tokio::task::spawn_blocking(move || store_events(pieces, &ours, most, &theirs, &came, reply));
     let mut received = 0;
     // The first one is told at once. After it, all that comes in a while is told together, and
     // the last one never waits for another to come.
@@ -335,6 +337,7 @@ pub(super) async fn receive(
     head: &Arc<Head>,
     lifecycle: &Lifecycle,
     whole: Option<Deadline>,
+    most: Option<u64>,
 ) -> Result<(Body, u64), SendError> {
     let codings = codings_of(head);
     // Decoding and writing block, so they have a thread of their own. It ends by itself when
@@ -342,7 +345,7 @@ pub(super) async fn receive(
     let (send, pieces) = mpsc::channel(WAITING);
     let (reply, kept) = oneshot::channel();
     let ours = codings.clone();
-    tokio::task::spawn_blocking(move || store(pieces, &ours, reply));
+    tokio::task::spawn_blocking(move || store(pieces, &ours, most, reply));
     let mut received = 0;
     loop {
         let piece = Deadline::hold(whole, lifecycle, next(&mut incoming))

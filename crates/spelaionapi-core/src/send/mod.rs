@@ -59,7 +59,7 @@ pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{boundary, files_of, sent_parts, written_form};
 pub use cookies::CookieShown;
 pub use draft::{Draft, DraftProblem};
-pub(crate) use draft::{Made, Uses, as_it_reads};
+pub(crate) use draft::{Made, Uses, address_with, as_it_reads};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
@@ -124,6 +124,8 @@ struct Shared {
     routes: Arc<Routes>,
     tls: Arc<TlsConfigs>,
     cookies: Cookies,
+    /// The bytes that a body can have, once it is decoded.
+    most: Option<u64>,
 }
 
 /// A send under way. Dropping it cancels it.
@@ -140,6 +142,17 @@ pub struct Sending {
 impl Client {
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One that keeps no body of more than `most` bytes, once it is decoded: the send fails.
+    pub fn keeping_at_most(most: u64) -> Self {
+        let shared = Shared {
+            most: Some(most),
+            ..Shared::default()
+        };
+        Self {
+            shared: Arc::new(shared),
+        }
     }
 
     /// Sends `outgoing`, once. It needs a tokio runtime.
@@ -402,12 +415,14 @@ async fn exchange(
                 not_followed,
                 received: 0,
             });
-            let followed = follow(response.into_body(), &head, &events, lifecycle).await;
+            let followed =
+                follow(response.into_body(), &head, &events, lifecycle, shared.most).await;
             followed.map_err(unread)?;
             Ended::Stream
         } else {
             lifecycle.answered(head.clone());
-            let received = receive(response.into_body(), &head, lifecycle, whole).await;
+            let received =
+                receive(response.into_body(), &head, lifecycle, whole, shared.most).await;
             let (body, received) = received.map_err(unread)?;
             Ended::Whole {
                 head,

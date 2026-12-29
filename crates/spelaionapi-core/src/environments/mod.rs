@@ -12,9 +12,11 @@
 //! - `hosts_guard`: where its secrets may go.
 //! - `send_guard`: what a send has to pass, and the question of a guarded environment.
 //! - `preparing`: from what a tab has to what is sent.
+//! - `agent_guard`: what a send that an agent asks for has to pass besides.
 //! - `active`: the one that was chosen last.
 
 mod active;
+mod agent_guard;
 mod folder;
 mod hosts_guard;
 mod model;
@@ -31,9 +33,11 @@ mod types;
 use schemars::Schema;
 
 pub use active::{active_environment, set_active_environment};
+pub use agent_guard::NotForAgent;
 pub use folder::{
     ChangeError, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
 };
+pub(crate) use hosts_guard::HostRules;
 pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
 pub use preparing::{
     NotSent, Ready, RequestOf, SavedRequest, SecretsAsked, Step, TypedSecret, Unsent,
@@ -42,6 +46,7 @@ pub use reading::{EnvironmentProblem, InvalidEnvironment};
 pub(crate) use secret_values::Values;
 pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
 pub(crate) use send_guard::covers;
+pub(crate) use send_guard::is_read;
 pub use send_guard::{Question, Why};
 pub use tls_files::TlsFileProblem;
 pub use tunnel::TunnelProblem;

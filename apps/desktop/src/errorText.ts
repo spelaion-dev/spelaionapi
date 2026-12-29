@@ -639,6 +639,8 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t("send.notDecoded", { encoding: problem.encoding }), detail: problem.detail };
     case "notKept":
       return { text: t("send.notKept"), detail: problem.detail };
+    case "tooLong":
+      return { text: t("send.tooLong"), detail: null };
     case "timedOut":
       return { text: t(`send.timedOut.${problem.limit}`, { seconds: problem.seconds }), detail: null };
     case "internal":

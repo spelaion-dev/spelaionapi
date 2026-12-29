@@ -3,6 +3,8 @@
 
 use url::Host;
 
+use crate::send::Outgoing;
+
 /// One of `hosts`.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub(super) enum HostRule {
@@ -50,6 +52,26 @@ impl HostRule {
                 Host::Ipv4(_) | Host::Ipv6(_) => false,
             },
         }
+    }
+}
+
+/// All the `hosts` of an environment, with nothing left to replace.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub(crate) struct HostRules(Vec<HostRule>);
+
+impl HostRules {
+    pub(super) fn new(rules: Vec<HostRule>) -> Self {
+        Self(rules)
+    }
+
+    /// Whether both the server that `outgoing` is sent to and the one that its `Host` names are
+    /// one of them.
+    pub fn allow(&self, outgoing: &Outgoing) -> bool {
+        let allowed = |(host, port): (Host<String>, u16)| {
+            let mut rules = self.0.iter();
+            rules.any(|rule| rule.allows(&host, port))
+        };
+        allowed(outgoing.sent_to()) && outgoing.said_to().is_some_and(allowed)
     }
 }
 

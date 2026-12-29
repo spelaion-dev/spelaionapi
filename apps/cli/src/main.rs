@@ -1,7 +1,8 @@
 //! `spelaionapi`: the command line. It reads its arguments and writes what the core answers.
 //!
 //! `spelaionapi check` ends with 0 when the folder is well, 1 when it is not, and 2 when it could
-//! not be looked at.
+//! not be looked at. `spelaionapi mcp` ends with 0 when its client goes away. Only what a command
+//! answers goes to the standard output: with `mcp` it is the conversation.
 
 use std::ffi::OsString;
 use std::path::PathBuf;
@@ -11,12 +12,16 @@ use spelaionapi_core::check::{Report, Severity, check_team_folder};
 
 const USAGE: &str = "\
 Usage: spelaionapi check [--strict] [<repository>]
+       spelaionapi mcp
        spelaionapi --version
 
 `check` looks at the team's folder (.spelaion/) of a repository, by default the one in the current
 folder, as its CI would: it reads nothing of yours and sends nothing.
 
-  --strict    a warning fails it too";
+  --strict    a warning fails it too
+
+`mcp` is an MCP server on standard input and output, which an agent's program starts. Agents can
+use nothing until you say what, in api/agents.toml of your personal folder (docs/mcp.md).";
 
 /// What is asked for.
 #[derive(Debug, PartialEq, Eq)]
@@ -24,6 +29,7 @@ enum Asked {
     Help,
     Version,
     Check { strict: bool, root: PathBuf },
+    Mcp,
 }
 
 fn main() -> ExitCode {
@@ -49,9 +55,30 @@ fn main() -> ExitCode {
                 ExitCode::from(2)
             }
         },
+        Ok(Asked::Mcp) => mcp(),
         Err(problem) => {
             eprintln!("{problem}\n\n{USAGE}");
             ExitCode::from(2)
+        }
+    }
+}
+
+fn mcp() -> ExitCode {
+    let runtime = match tokio::runtime::Runtime::new() {
+        Ok(runtime) => runtime,
+        Err(error) => {
+            eprintln!("spelaionapi mcp: {error}");
+            return ExitCode::FAILURE;
+        }
+    };
+    let ended = runtime.block_on(spelaionapi_mcp::serve_stdio());
+    // With its client gone there is nobody to wait for: what is on its way is dropped.
+    runtime.shutdown_background();
+    match ended {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            eprintln!("spelaionapi mcp: {error}");
+            ExitCode::FAILURE
         }
     }
 }
@@ -62,11 +89,17 @@ fn read(arguments: impl Iterator<Item = OsString>) -> Result<Asked, String> {
     let Some((command, rest)) = arguments.split_first() else {
         return Err("Say what to do".into());
     };
-    if is_help(command) || (command == "check" && rest.iter().any(is_help)) {
+    if is_help(command) || (command == "check" || command == "mcp") && rest.iter().any(is_help) {
         return Ok(Asked::Help);
     }
     if (command == "--version" || command == "-V") && rest.is_empty() {
         return Ok(Asked::Version);
+    }
+    if command == "mcp" {
+        return match rest.first() {
+            None => Ok(Asked::Mcp),
+            Some(one) => Err(format!("mcp takes nothing, and got {}", one.display())),
+        };
     }
     if command != "check" {
         return Err(format!("{} is not a command", command.display()));
