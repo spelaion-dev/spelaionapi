@@ -11,6 +11,7 @@ pub mod captures;
 pub mod check;
 pub mod code;
 pub mod collections;
+pub mod conversation;
 mod copied;
 pub mod curl;
 pub mod drawer;

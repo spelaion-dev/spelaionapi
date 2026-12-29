@@ -20,6 +20,7 @@ use super::error::{SendError, SendProblem, Unreached, chain};
 use super::idle::Key;
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
+use super::overheard::{Listening, Reached, Tap, Tapped};
 use super::payload::Upload;
 use super::pulse::{ASKED_AFTER, Heard, Pulse};
 use super::route::{Opened, Routes};
@@ -63,6 +64,10 @@ pub(super) struct Connection {
     pub way: Option<Opened>,
     /// Whether it is to the proxy of `way`, which is asked for what is asked of the server.
     pub forwards: bool,
+    /// How it was opened.
+    pub reached: Reached,
+    /// Hears what goes and comes by it. By HTTP/2 it is not text, and nobody opens it.
+    pub tap: Tap,
 }
 
 impl Connection {
@@ -86,20 +91,21 @@ impl Connection {
     }
 }
 
-/// Opens a connection to the server of `key`, by its route if there is one. What whoever is on the
-/// way is told is noted in `secrets` before it is, and is not in the error: they may repeat it as
-/// they say why it failed.
+/// Opens a connection to the server of `key`, by its route if there is one. How far it gets is told
+/// to `listening` as it does. What whoever is on the way is told is noted in `secrets` before it is,
+/// and is not in the error: they may repeat it as they say why it failed.
 pub(super) async fn open(
     key: Key,
     routes: Arc<Routes>,
     configs: Arc<TlsConfigs>,
     secrets: SentSecrets,
     lifecycle: Arc<Lifecycle>,
+    listening: Listening,
 ) -> Result<Connection, SendError> {
     // Apart from the ones of the request, of which nothing goes yet.
     let told = SentSecrets::default();
     secrets.note_way(&told);
-    let opened = open_noting(key, &routes, &configs, &told, &lifecycle).await;
+    let opened = open_noting(key, &routes, &configs, &told, &lifecycle, &listening).await;
     opened.map_err(|error| told.out_of(error))
 }
 
@@ -109,6 +115,7 @@ async fn open_noting(
     configs: &TlsConfigs,
     told: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
+    listening: &Listening,
 ) -> Result<Connection, SendError> {
     let Key {
         environment,
@@ -118,9 +125,10 @@ async fn open_noting(
         tls,
     } = key;
     let Some(route) = route else {
-        let stream = directly(&server, lifecycle).await?;
-        return speak(stream, &server, &tls, configs, lifecycle).await;
+        let stream = directly(&server, lifecycle, listening).await?;
+        return speak(stream, &server, &tls, configs, lifecycle, listening).await;
     };
+    listening.reached(|reached| reached.by_route = true);
     let way = routes
         .way_to(&environment, &route, &server, forwards, told, lifecycle)
         .await?;
@@ -130,11 +138,11 @@ async fn open_noting(
         // All that is opened is the way: whether the server is reached is the proxy's to say.
         lifecycle.connecting(ConnectPhase::Route);
         let stream = routes.to_proxy(&way).await?;
-        http1(stream, Refusal::default(), Phase::Route).await?
+        http1(stream, Refusal::default(), Phase::Route, listening).await?
     } else {
         lifecycle.connecting(ConnectPhase::Tcp);
         let stream = routes.stream(&way, &server).await?;
-        speak(stream, &server, &tls, configs, lifecycle).await?
+        speak(stream, &server, &tls, configs, lifecycle, listening).await?
     };
     Ok(Connection {
         way: Some(way),
@@ -143,10 +151,18 @@ async fn open_noting(
     })
 }
 
-async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, SendError> {
+async fn directly(
+    server: &Server,
+    lifecycle: &Lifecycle,
+    listening: &Listening,
+) -> Result<TcpStream, SendError> {
+    if let Host::Domain(name) = &server.host {
+        listening.reached(|reached| reached.name = Some(name.clone()));
+    }
     let addresses = find(server, lifecycle).await?;
+    listening.reached(|reached| reached.addresses.clone_from(&addresses));
     lifecycle.connecting(ConnectPhase::Tcp);
-    connect(addresses).await.map_err(|error| {
+    let stream = connect(addresses).await.map_err(|error| {
         let problem = SendProblem::NotReached {
             host: server.name(),
             port: server.port,
@@ -154,7 +170,9 @@ async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, S
             detail: chain(&error),
         };
         SendError::new(Phase::Tcp, problem)
-    })
+    })?;
+    listening.reached(|reached| reached.connected = stream.peer_addr().ok());
+    Ok(stream)
 }
 
 /// HTTP over `stream`, which goes to `server`, inside TLS if it is so.
@@ -164,20 +182,21 @@ async fn speak<S>(
     tls: &TlsSettings,
     configs: &TlsConfigs,
     lifecycle: &Lifecycle,
+    listening: &Listening,
 ) -> Result<Connection, SendError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     if !server.secure {
-        return http1(stream, Refusal::default(), Phase::Tcp).await;
+        return http1(stream, Refusal::default(), Phase::Tcp, listening).await;
     }
     lifecycle.connecting(ConnectPhase::Tls);
-    let stream = aside(secure(configs, tls, &server.name(), stream))
+    let stream = aside(secure(configs, tls, &server.name(), stream, listening))
         .await
         .map_err(|problem| SendError::new(Phase::Tls, problem))?;
     let refusal = stream.refusal.clone();
     if !stream.speaks_http2() {
-        return http1(stream, refusal, Phase::Tls).await;
+        return http1(stream, refusal, Phase::Tls, listening).await;
     }
     let (stream, pulse) = Heard::new(stream);
     let (sender, connection) = http2::Builder::new(TokioExecutor::new())
@@ -198,6 +217,8 @@ where
         refusal,
         way: None,
         forwards: false,
+        reached: listening.how(),
+        tap: Tap::default(),
     })
 }
 
@@ -218,10 +239,12 @@ pub(super) async fn http1<S>(
     stream: S,
     refusal: Refusal,
     phase: Phase,
+    listening: &Listening,
 ) -> Result<Connection, SendError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    let (stream, tap) = Tapped::new(stream);
     let (sender, connection) = http1::Builder::new()
         // hyper keeps names in lower case, and old servers expect `Content-Type`.
         .title_case_headers(true)
@@ -236,6 +259,8 @@ where
         refusal,
         way: None,
         forwards: false,
+        reached: listening.how(),
+        tap,
     })
 }
 

@@ -267,8 +267,14 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   must not cancel.
 - **No response.** The state says in which part it failed. Under it, why, whether the server
   received the request, what the system said, and how long each part took.
-- **Its parts**: the body, the headers and the timings. The one chosen stays from one answer to the
-  next, and so does how the body is shown.
+- **Its parts**: the body, the headers, the timings and the conversation. The one chosen stays from
+  one answer to the next, and so does how the body is shown. With no response there are two: why,
+  and the conversation.
+- **The conversation** (`ConversationView`) is what went and came by the network, for each request of
+  the send: how its connection was opened, with the certificates, then what was sent and what came,
+  line by line. What may be secret is a `***` that is a button: it shows that one, and hides it
+  again. Copy takes all of it as `curl -v` would say it, never with a secret, not even one in sight.
+  A send of the history has none: it is not kept.
 - **The body** (`BodyView`) is shown laid out when it is JSON or XML, drawn when it is a picture,
   and always as it came too. One that cannot be laid out says why and is shown as it came. Any
   body is seen as bytes too, sixteen in each row beside what they say.

@@ -1553,7 +1553,7 @@ summary:focus-visible {
   padding: var(--space-2xs) var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
 }
-.request-bar > .segment-control {
+:is(.request-bar, .answer-bar) > .segment-control {
   flex-wrap: wrap;
   align-self: center;
 }
@@ -2350,6 +2350,56 @@ select.rows-field {
 .facts dd {
   margin: 0;
   font-variant-numeric: tabular-nums;
+}
+/* What went and came by the network (`ConversationView`). */
+.said + .said {
+  border-top: var(--hairline) solid var(--line);
+}
+.said-request,
+.said-title {
+  margin: 0;
+  padding: var(--space-lg) var(--space-lg) 0;
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: var(--leading-sm);
+}
+.said-request {
+  font-size: var(--text-lg);
+}
+.said > .facts {
+  padding-block: var(--space-sm);
+  overflow-wrap: anywhere;
+}
+.said-lines {
+  margin: 0;
+  padding: var(--space-sm) var(--space-lg);
+  font-family: var(--font-code);
+  line-height: var(--leading-prose);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.said-file {
+  color: var(--muted);
+}
+.said-hidden {
+  max-width: 100%;
+  padding: 0 var(--space-2xs);
+  border: 0;
+  border-radius: var(--radius-sm);
+  color: inherit;
+  background: var(--accent-soft);
+  font: inherit;
+  text-align: start;
+  white-space: inherit;
+  overflow-wrap: inherit;
+  cursor: pointer;
+}
+/* One that is in sight is not taken with what is around it when that is selected and copied. */
+.said-hidden[data-shown] {
+  user-select: none;
+}
+.said-hidden:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
 }
 .answer-empty {
   margin: 0;

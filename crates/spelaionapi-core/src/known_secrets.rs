@@ -14,6 +14,9 @@ use crate::secrets::{Found, in_order, is_scheme, replaced};
 /// Shorter than this it is anywhere by chance, and where it was would say it.
 pub(crate) const SHORTEST: usize = 4;
 
+/// What a server gives and is longer than this is looked for whole, and not each of its words.
+const LONG: usize = 256;
+
 /// What goes in the place of a secret. No longer than any that is taken out.
 pub(crate) const HIDDEN: &str = "***";
 
@@ -111,6 +114,34 @@ impl KnownSecrets {
         self.add_written("", &format!("Basic {pair}"));
     }
 
+    /// One that a server gave, as a cookie or the code of a redirect: whole, and each of its words.
+    /// It can give one that any text has, as `code`, `https` or its own name, and those stay: the
+    /// ones that are short, the words with no number, and what `is_said` finds.
+    pub fn add_given(&mut self, given: &str, is_said: impl Fn(&str) -> bool) {
+        let has_number = |word: &str| word.bytes().any(|byte| byte.is_ascii_digit());
+        let has_letter = |word: &str| word.bytes().any(|byte| byte.is_ascii_alphabetic());
+        each_undone(given, |written| {
+            let Ok(text) = std::str::from_utf8(&written.bytes) else {
+                return;
+            };
+            let whole = text.trim_matches(is_around);
+            let is_one = whole.len() >= 8 || (whole.len() >= 6 && has_number(whole));
+            if is_one && !is_said(whole) {
+                add_word(&mut self.whole, "", whole);
+            }
+            if given.len() > LONG {
+                return;
+            }
+            for word in text.split(is_around).chain(text.split(may_join)) {
+                let is_one =
+                    word.len() >= 20 || (word.len() >= 8 && has_number(word) && has_letter(word));
+                if is_one && !is_said(word) {
+                    add_word(&mut self.parts, "", word);
+                }
+            }
+        });
+    }
+
     /// Whether every one can be found: one that is too short cannot, and then nothing that came
     /// back is kept.
     pub fn can_be_found(&self) -> bool {
@@ -119,8 +150,24 @@ impl KnownSecrets {
 
     /// `text`, which came back, without them.
     pub fn out_of(&self, text: &str) -> String {
-        let found = found_in(text, self.whole.iter().chain(&self.parts));
-        replaced(text, &found, HIDDEN)
+        replaced(text, &self.places_in(text), HIDDEN)
+    }
+
+    /// Where `text`, which went or came, has them.
+    pub fn places_in(&self, text: &str) -> Vec<Found> {
+        found_in(text, self.whole.iter().chain(&self.parts))
+    }
+
+    /// How many texts are looked for.
+    pub fn len(&self) -> usize {
+        self.whole.len() + self.parts.len()
+    }
+
+    /// All of them in lower case, to look for them in the names of headers: by the network those
+    /// are not written as they were. hyper changes their capitals, and so may a server.
+    pub fn in_lower(&self) -> BTreeSet<String> {
+        let all = self.whole.iter().chain(&self.parts);
+        all.map(|(_, form)| form.to_ascii_lowercase()).collect()
     }
 
     /// Whether `text`, which would go to another server, has one: also one that is short, or the
@@ -539,6 +586,36 @@ mod tests {
             assert_eq!(known.out_of(&answer(secret)), answer(HIDDEN), "{written}");
             // It changes nothing of the request that is kept.
             assert_eq!(known.out_of_written(secret).0, secret, "{written}");
+        }
+    }
+
+    #[test]
+    fn of_what_a_server_gives_the_words_of_any_text_stay() {
+        let long = "ana01234 ".repeat(40).trim().to_owned();
+        for (given, secrets, words) in [
+            (
+                "https%3A%2F%2Fapp.a.test%2Fcallback%3Fs%3Dana0123456",
+                &["ana0123456", "https://app.a.test/callback?s=ana0123456"][..],
+                &["https", "app.a.test", "callback"][..],
+            ),
+            ("\"abcdefgh\"", &["abcdefgh"], &[]),
+            ("ana:sek-9f8e7d6c5b", &["sek-9f8e7d6c5b"], &["ana"]),
+            ("123456", &["123456"], &[]),
+            ("code", &[], &["code"]),
+            ("2026", &[], &["2026"]),
+            ("www.a.test", &[], &["www.a.test"]),
+            // One that is long is looked for whole.
+            (&*long, &[&*long], &["ana01234"]),
+        ] {
+            let mut known = KnownSecrets::default();
+            known.add_given(given, |word| "https://www.a.test:80".contains(word));
+            for secret in secrets {
+                assert_eq!(known.out_of(secret), HIDDEN, "{given}");
+            }
+            for word in words {
+                assert_eq!(known.out_of(word), *word, "{given}");
+            }
+            assert!(known.can_be_found());
         }
     }
 

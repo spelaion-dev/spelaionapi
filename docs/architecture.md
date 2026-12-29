@@ -169,3 +169,17 @@ send is over once a stream starts; one that is cut, or that the person stops, is
 what had come, and says so. It is never opened again on its own, with `Last-Event-ID` or without
 it. In the history a stream has no times, and its text is not joined: it could put back together a
 secret that was taken out of it in pieces.
+
+### What went and came by the network
+What goes and comes by the network in a send is noted as it does (`send/overheard.rs`): by
+HTTP/1.1, the bytes of each head on the connection itself; by HTTP/2, where they are no text, what
+is given to the library and taken from it. The certificates are noted as the verifier is given
+them, so one that is refused is told too.
+
+Once the send ends, `conversation/redacted.rs` makes of it what can be seen and copied, without
+what may be secret: the ones that the send had, however they are written, what has the name or the
+shape of one, and all that an address has after its path when a server says it. What a server
+gives, as a cookie or the code of a redirect, is looked for in the rest too, and when it gives too
+much to look for, none of its values is told. Each one is given apart, by its number, when the
+person asks for that one. With a secret that is too short to be looked for, no value is told. None
+of this is kept in the history.

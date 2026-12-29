@@ -1136,6 +1136,67 @@ const steps = [
     },
   ],
   [
+    "what went and came by the network is told and copied without its secrets, and each one is shown when it is asked for",
+    async () => {
+      const { answer, conversation, request } = texts.en;
+      await page.press("T", { ctrl: true });
+      await page.waitForTabs(["New request 1*"]);
+      await pasteInAddress(`curl '${server.address}/echo?page=1&token=hunter1' -H 'Authorization: Bearer hunter2' -H 'Content-Type: application/json' --data-raw '{"password": "hunter3", "a": 1}'`);
+      await page.waitFor("the command as a request", `document.querySelector('.tab-panel:not([hidden]) .request-address').value.endsWith('hunter1')`);
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { headers } = await echoed();
+      await page.choose(answer.sections, "conversation");
+      const told = "(document.querySelector('.tab-panel:not([hidden]) .said')?.innerText ?? '')";
+      await page.waitFor("the end of the conversation", `${told}.includes('HTTP/1.1 200 OK')`);
+      const lines = (await driver.evaluate(told)).split("\n");
+      // As the server got it, but for its secrets.
+      const got = headers.flatMap((name, at) => (at % 2 === 1 ? [] : [`${name}: ${headers[at + 1]}`])).map((line) => line.replace("hunter2", "***"));
+      for (const line of ["POST /echo?page=1&token=*** HTTP/1.1", ...got, '{"password": ***, "a": 1}']) expect(lines.includes(line), `"${line}" is not in\n${lines.join("\n")}`);
+      expect(!(await driver.evaluate("document.querySelector('.tab-panel:not([hidden]) .answer').outerHTML")).includes("hunter"), "a secret is in the page before it is asked for");
+      await page.accessible("what went and came");
+      await page.shot("79-conversation-light");
+      // Each one is a stop of Tab. The editor keeps Tab, so another part of the request is in sight.
+      await page.choose(request.sections, "parameters");
+      await page.walk("what went and came");
+      if (driver.resize) {
+        // The smallest window, at 150 %.
+        await driver.resize({ width: 600, height: 400 });
+        await page.waitFor("nothing out of the tab", `(() => { const tab = document.querySelector('.tab-panel:not([hidden])').getBoundingClientRect(); return [...document.querySelectorAll('.tab-panel:not([hidden]) .answer :is(button, .said-lines, .facts)')].every((one) => { const { left, right } = one.getBoundingClientRect(); return left >= tab.left - 1 && right <= tab.right + 1; }); })()`);
+        await page.shot("79-conversation-600-light");
+        await driver.resize(null);
+      }
+
+      await page.clickButton(conversation.showNamed.replace("{{name}}", "Authorization"), { label: true });
+      await page.waitFor("that one, and no other", `${told}.includes('Authorization: Bearer hunter2') && !/hunter[13]/.test(${told})`);
+      await page.accessible("a secret that was asked for");
+      const selected = await driver.evaluate(`(() => { getSelection().selectAllChildren(document.querySelector('.tab-panel:not([hidden]) .said')); const text = getSelection().toString(); getSelection().removeAllRanges(); return text; })()`);
+      expect(selected.includes("Authorization: Bearer") && !selected.includes("hunter"), `what is selected is\n${selected}`);
+      // What the person has in the clipboard is not the test's to change.
+      await driver.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.copiedBySmoke = text; } })`);
+      await page.clickButton(conversation.copy);
+      await page.waitFor("that it was copied", `document.querySelector('.tab-panel:not([hidden]) .body-bar [role=status]').textContent === ${JSON.stringify(conversation.copied)}`);
+      const copied = await driver.evaluate("window.copiedBySmoke");
+      expect(copied.includes("\n> Authorization: Bearer ***\n") && copied.includes("\n< HTTP/1.1 200 OK\n") && !copied.includes("hunter"), `what was copied is\n${copied}`);
+      await driver.evaluate(`document.querySelector('.tab-panel:not([hidden]) .said-hidden[data-shown]').click()`);
+      await page.waitFor("it hidden again", `!${told}.includes('hunter')`);
+
+      // Each redirect has its own, and one that failed says how far it got.
+      await page.sendTo(`${server.address}/login`);
+      await page.waitFor("both requests", `[...document.querySelectorAll('.tab-panel:not([hidden]) .said')].length === 2 && document.querySelectorAll('.tab-panel:not([hidden]) .said')[1].innerText.includes('/home?***')`);
+      expect(!(await driver.evaluate("document.querySelector('.tab-panel:not([hidden]) .answer').outerHTML")).includes("minted"), "what the server gave is in the page");
+      await page.sendTo("http://127.0.0.1:1/");
+      await page.waitForAnswer(answer.failedIn.tcp);
+      await page.waitFor("how far it got", `${told}.includes(${JSON.stringify(conversation.nothingSent)})`);
+      await page.accessible("how far a send got");
+      await page.shot("80-conversation-failed-light");
+      await page.choose(answer.sections, "why");
+      await page.waitFor("why it failed", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes('port 1.')`);
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "a request is sent in an environment, which asks for its secret and before a change",
     async () => {
       const { request, environment, variables, ask, dialog, inEnvironment, palette, tree } = texts.en;
@@ -2230,6 +2291,7 @@ const steps = [
       await page.accessible("a send of the history in a tab");
       await page.shot("42-past-light");
       expect(server.asked("/key") === 1, "opening it sent it again");
+      expect(await driver.evaluate(`document.querySelector('.tab-panel:not([hidden]) .answer [data-value=timings]') !== null && document.querySelector('.tab-panel:not([hidden]) .answer [data-value=conversation]') === null`), "what went by the network is offered, and is not kept");
       // Nothing was written in it: it closes without asking.
       await page.press("W", { ctrl: true });
       await page.waitFor("one tab", `document.querySelectorAll('[role=tab][id^=tab-]').length === 1`);

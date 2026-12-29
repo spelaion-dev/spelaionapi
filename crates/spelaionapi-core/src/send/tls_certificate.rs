@@ -6,10 +6,10 @@ use rustls::crypto::{WebPkiSupportedAlgorithms, verify_tls13_signature_with_raw_
 use rustls::pki_types::SubjectPublicKeyInfoDer;
 use rustls::{CertificateError, DigitallySignedStruct, Error, PeerMisbehaved};
 
-const SEQUENCE: u8 = 0x30;
+pub(super) const SEQUENCE: u8 = 0x30;
 const BIT_STRING: u8 = 0x03;
 /// The version, which one of version 1 does not say.
-const VERSION: u8 = 0xA0;
+pub(super) const VERSION: u8 = 0xA0;
 
 /// The `SubjectPublicKeyInfo` of a certificate (RFC 5280).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -91,20 +91,20 @@ fn read(certificate: &[u8]) -> Option<PublicKey<'_>> {
 }
 
 /// A value of a DER.
-struct Value<'a> {
-    tag: u8,
+pub(super) struct Value<'a> {
+    pub tag: u8,
     whole: &'a [u8],
-    inside: &'a [u8],
+    pub inside: &'a [u8],
 }
 
 impl<'a> Value<'a> {
-    fn of(&self, tag: u8) -> Option<&'a [u8]> {
+    pub fn of(&self, tag: u8) -> Option<&'a [u8]> {
         (self.tag == tag).then_some(self.inside)
     }
 }
 
 /// Takes the value that `from` starts with.
-fn next<'a>(from: &mut &'a [u8]) -> Option<Value<'a>> {
+pub(super) fn next<'a>(from: &mut &'a [u8]) -> Option<Value<'a>> {
     let all = *from;
     let (&tag, after) = all.split_first()?;
     let (&first, after) = after.split_first()?;

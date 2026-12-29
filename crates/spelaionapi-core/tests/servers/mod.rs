@@ -35,6 +35,7 @@ use tokio_rustls::TlsAcceptor;
 pub struct Seen {
     requests: Arc<Mutex<Vec<String>>>,
     connections: Arc<AtomicUsize>,
+    agreed: Arc<Mutex<Vec<(String, String)>>>,
 }
 
 impl Seen {
@@ -51,11 +52,19 @@ impl Seen {
     pub fn connections(&self) -> usize {
         self.connections.load(Ordering::SeqCst)
     }
+
+    /// The version and the cipher of TLS of each connection, as `TLSv1_3` and
+    /// `TLS13_AES_256_GCM_SHA384`.
+    pub fn agreed(&self) -> Vec<(String, String)> {
+        self.agreed.lock().unwrap().clone()
+    }
 }
 
 pub struct Server {
     pub port: u16,
     pub seen: Seen,
+    /// The certificates that it shows, its own first. Empty in clear.
+    pub shows: Vec<CertificateDer<'static>>,
 }
 
 /// A connection that a test's server is attending.
@@ -127,7 +136,11 @@ where
             }));
         }
     });
-    Server { port, seen }
+    Server {
+        port,
+        seen,
+        shows: Vec::new(),
+    }
 }
 
 /// A server that answers every request with its own first line.
@@ -254,6 +267,8 @@ pub struct Authority {
     pub old: bool,
     /// Whether its servers show a certificate whose key they do not have.
     pub lies: bool,
+    /// Whether its servers show its own certificate after theirs.
+    pub shows_itself: bool,
     /// The version of TLS that its servers speak, when it is only one.
     pub only: Option<&'static rustls::SupportedProtocolVersion>,
 }
@@ -313,6 +328,7 @@ impl Authority {
             asks_who: false,
             old: false,
             lies: false,
+            shows_itself: false,
             only: None,
         }
     }
@@ -344,7 +360,13 @@ impl Authority {
         pem("CERTIFICATE", &self.certificate)
     }
 
-    fn server(&self, names: &[&str], valid: (i64, i64), alpn: &[&str]) -> Arc<ServerConfig> {
+    /// And the certificates that it shows.
+    fn server(
+        &self,
+        names: &[&str],
+        valid: (i64, i64),
+        alpn: &[&str],
+    ) -> (Arc<ServerConfig>, Vec<CertificateDer<'static>>) {
         let key = KeyPair::generate().unwrap();
         let names: Vec<String> = names.iter().map(|name| (*name).to_owned()).collect();
         let mut params = CertificateParams::new(names).unwrap();
@@ -376,10 +398,14 @@ impl Authority {
             config.with_no_client_auth()
         };
         // Not `with_single_cert`, which takes neither an old one nor another's.
-        let shown = SingleCertAndKey::from(CertifiedKey::new(vec![certificate], own));
+        let mut shows = vec![certificate];
+        if self.shows_itself {
+            shows.push(self.certificate.clone());
+        }
+        let shown = SingleCertAndKey::from(CertifiedKey::new(shows.clone(), own));
         let mut config = config.with_cert_resolver(Arc::new(shown));
         config.alpn_protocols = alpn.iter().map(|name| name.as_bytes().to_vec()).collect();
-        Arc::new(config)
+        (Arc::new(config), shows)
     }
 
     /// The terms of a send that trusts it.
@@ -430,7 +456,8 @@ where
 {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
-    let acceptor = TlsAcceptor::from(authority.server(names, valid, alpn));
+    let (config, shows) = authority.server(names, valid, alpn);
+    let acceptor = TlsAcceptor::from(config);
     let seen = Seen::default();
     let ours = seen.clone();
     let attend = Arc::new(attend);
@@ -449,7 +476,12 @@ where
                         return;
                     }
                 };
-                let http2 = stream.get_ref().1.alpn_protocol() == Some(b"h2");
+                let tls = stream.get_ref().1;
+                let http2 = tls.alpn_protocol() == Some(b"h2");
+                ours.agreed.lock().unwrap().push((
+                    format!("{:?}", tls.protocol_version().unwrap()),
+                    format!("{:?}", tls.negotiated_cipher_suite().unwrap().suite()),
+                ));
                 let service = service_fn(move |request: Request<Incoming>| {
                     ours.note(&format!(
                         "{} {} {:?}",
@@ -470,7 +502,7 @@ where
             });
         }
     });
-    Server { port, seen }
+    Server { port, seen, shows }
 }
 
 pub fn get(address: impl AsRef<str>) -> Outgoing {
