@@ -1,7 +1,7 @@
 //! What only shows with a piece of the client replaced.
 
-use std::sync::Arc;
-use std::time::{Duration, Instant};
+use std::sync::{Arc, Condvar, Mutex};
+use std::time::Duration;
 
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
@@ -11,11 +11,54 @@ use tokio::net::TcpListener;
 use super::tls::TlsConfigs;
 use super::*;
 
-const BLOCKED: Duration = Duration::from_secs(3);
+/// How long a verification blocks when nobody lets it go. Far more than a slow machine takes to
+/// end a send: one that ends later was waiting for it.
+const AT_MOST: Duration = Duration::from_secs(30);
 
-/// Takes its time and its thread, as Windows does to ask whether a certificate was revoked.
-#[derive(Debug)]
-struct Blocking;
+#[derive(Debug, Default, PartialEq, Eq)]
+enum Verification {
+    #[default]
+    NotAsked,
+    Blocked,
+    LetGo,
+    /// Nobody let it go in `AT_MOST`.
+    WaitedFor,
+}
+
+/// Keeps its thread until it is let go, as Windows does to ask whether a certificate was revoked.
+#[derive(Debug, Default)]
+struct Blocking {
+    now: Mutex<Verification>,
+    changed: Condvar,
+}
+
+impl Blocking {
+    fn block(&self) {
+        let mut now = self.now.lock().unwrap();
+        if *now != Verification::NotAsked {
+            return;
+        }
+        *now = Verification::Blocked;
+        let is_blocked = |now: &mut Verification| *now == Verification::Blocked;
+        let (mut now, waited) = self
+            .changed
+            .wait_timeout_while(now, AT_MOST, is_blocked)
+            .unwrap();
+        if waited.timed_out() {
+            *now = Verification::WaitedFor;
+        }
+    }
+
+    /// Lets it go once a send has ended, which has to be while it blocks. `false`: it had not
+    /// begun, so that end says nothing.
+    #[track_caller]
+    fn let_go(&self) -> bool {
+        let was = std::mem::replace(&mut *self.now.lock().unwrap(), Verification::LetGo);
+        self.changed.notify_all();
+        assert_ne!(was, Verification::WaitedFor, "the send waited for it");
+        was == Verification::Blocked
+    }
+}
 
 impl ServerCertVerifier for Blocking {
     fn verify_server_cert(
@@ -26,7 +69,7 @@ impl ServerCertVerifier for Blocking {
         _: &[u8],
         _: UnixTime,
     ) -> Result<ServerCertVerified, Error> {
-        std::thread::sleep(BLOCKED);
+        self.block();
         Err(Error::General("too late".into()))
     }
 
@@ -77,10 +120,11 @@ async fn server() -> u16 {
     port
 }
 
-async fn client_that_blocks() -> (Client, Outgoing) {
+async fn client_that_blocks() -> (Client, Outgoing, Arc<Blocking>) {
+    let verification = Arc::new(Blocking::default());
     let shared = Shared {
         idle: Arc::default(),
-        tls: Arc::new(TlsConfigs::verified_by(Arc::new(Blocking))),
+        tls: Arc::new(TlsConfigs::verified_by(verification.clone())),
         ..Shared::default()
     };
     let client = Client {
@@ -88,38 +132,52 @@ async fn client_that_blocks() -> (Client, Outgoing) {
     };
     // In numbers: with all of them at once, looking up a name takes most of the limit.
     let address = format!("https://127.0.0.1:{}/", server().await);
-    (client, Outgoing::new("GET", &address, &[], "").unwrap())
+    let outgoing = Outgoing::new("GET", &address, &[], "").unwrap();
+    (client, outgoing, verification)
 }
 
-async fn a_limit_passes() {
-    let (client, outgoing) = client_that_blocks().await;
+/// Whether the verification blocked when the limit passed.
+async fn a_limit_passes(after: Duration) -> bool {
+    let (client, outgoing, verification) = client_that_blocks().await;
     let limits = Limits {
-        connect: Duration::from_millis(600),
+        connect: after,
         whole: None,
     };
     let terms = Terms {
         limits,
         ..Terms::default()
     };
-    let started = Instant::now();
     let state = client.send(outgoing, terms).ended().await;
-    assert!(started.elapsed() < BLOCKED / 2, "{:?}", started.elapsed());
+    let blocked = verification.let_go();
     assert!(
         matches!(&state, SendState::Failed(failure)
-            if failure.error.phase == Phase::Tls
+            if (failure.error.phase == Phase::Tls || !blocked)
                 && matches!(failure.error.problem, SendProblem::TimedOut { .. })),
         "{state:?}"
     );
+    blocked
 }
 
-async fn a_cancel_is_heard() {
-    let (client, outgoing) = client_that_blocks().await;
-    let started = Instant::now();
+/// Whether the verification blocked when it was cancelled.
+async fn a_cancel_is_heard(after: Duration) -> bool {
+    let (client, outgoing, verification) = client_that_blocks().await;
     let mut sending = client.send(outgoing, Terms::default());
-    tokio::time::sleep(Duration::from_millis(300)).await;
+    tokio::time::sleep(after).await;
     sending.cancel();
-    assert!(matches!(sending.ended().await, SendState::Cancelled));
-    assert!(started.elapsed() < BLOCKED / 2, "{:?}", started.elapsed());
+    let state = sending.ended().await;
+    let blocked = verification.let_go();
+    assert!(matches!(state, SendState::Cancelled), "{state:?}");
+    blocked
+}
+
+/// Ends a send while its certificate is verified. On a slow machine that may not have begun in
+/// the time it is given, and then it is given twice as much.
+async fn while_it_blocks<T: Future<Output = bool>>(end: impl Fn(Duration) -> T) {
+    let mut after = Duration::from_millis(300);
+    while !end(after).await {
+        after *= 2;
+        assert!(after < AT_MOST, "no certificate was verified");
+    }
 }
 
 /// A blocked thread only holds the rest up when it was the one looking after the timers, about
@@ -132,9 +190,9 @@ fn neither_a_limit_nor_a_cancel_waits_for_a_verification_that_blocks() {
                 let mut runtime = tokio::runtime::Builder::new_multi_thread();
                 let runtime = runtime.worker_threads(2).enable_all().build().unwrap();
                 if at % 2 == 0 {
-                    runtime.block_on(a_limit_passes());
+                    runtime.block_on(while_it_blocks(a_limit_passes));
                 } else {
-                    runtime.block_on(a_cancel_is_heard());
+                    runtime.block_on(while_it_blocks(a_cancel_is_heard));
                 }
             });
         }
