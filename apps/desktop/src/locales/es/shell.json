@@ -434,6 +434,8 @@
       "send_request": "Enviar la petición",
       "cancel_request": "Cancelar la petición",
       "save_response": "Guardar el cuerpo de la respuesta en un archivo",
+      "show_variable": "Ver la variable donde está el cursor",
+      "make_variable": "Convertir en variable lo seleccionado",
       "command_palette": "Mostrar todos los comandos",
       "toggle_side_panel": "Ocultar o mostrar el panel lateral",
       "open_settings": "Ajustes",
@@ -471,7 +473,11 @@
     },
     "unselected": "Necesita algo seleccionado en Peticiones",
     "noTeam": "Necesita algo de un equipo seleccionado en Peticiones",
-    "noEnvironment": "Necesita un entorno elegido"
+    "noEnvironment": "Necesita un entorno elegido",
+    "not": {
+      "show_variable": "Necesita el cursor en una variable",
+      "make_variable": "Necesita texto seleccionado en una petición y un entorno elegido"
+    }
   },
   "finder": {
     "mode": "Qué buscar",
@@ -656,7 +662,8 @@
     "replace": "Reemplazar",
     "replace all": "Reemplazar todo",
     "current match": "coincidencia actual",
-    "on line": "en la línea"
+    "on line": "en la línea",
+    "Completions": "Sugerencias"
   },
   "code": {
     "title": "Copiar como código",
@@ -797,7 +804,29 @@
     "hidden": "Oculto: puede ser un secreto",
     "secret": "Secreto ({{reference}})",
     "none": "Aquí no tiene valor",
-    "missing": "Necesita {{names}}, que no tiene valor"
+    "missing": "Necesita {{names}}, que no tiene valor",
+    "without": "Aquí sin valor: {{names}}",
+    "see": "Ver «{{name}}»",
+    "make": "Convertir en variable…",
+    "noEnvironment": "No hay ningún entorno elegido",
+    "hasVariables": "Ya tiene una variable dentro",
+    "cut": "Cortar",
+    "copy": "Copiar",
+    "paste": "Pegar",
+    "menu": "Qué hacer con el texto",
+    "card": "Variable {{name}}",
+    "from": "Del entorno «{{environment}}»",
+    "fromTeam": "Del entorno «{{environment}}», del equipo «{{team}}»",
+    "newValue": "Valor de {{name}}",
+    "inTeam": "Se escribe en el archivo del equipo «{{team}}» y se revisa como cualquier otro cambio.",
+    "editEnvironment": "Editar el entorno",
+    "change": "Cambiar",
+    "give": "Darle un valor",
+    "makeTitle": "Convertir en variable",
+    "makeText": "Se escribe en el entorno «{{environment}}» y su nombre ocupa su sitio en la petición.",
+    "makeConfirm": "Crear la variable",
+    "badName": "Solo letras, números, «_», «-» y «.».",
+    "exists": "El entorno ya tiene «{{name}}»."
   },
   "ask": {
     "secretsTitle": "Hace falta un secreto",

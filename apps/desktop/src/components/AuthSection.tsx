@@ -4,6 +4,7 @@ import { type CommandError_Serialize as CommandError, commands, type InheritedAu
 import type { DraftAuth } from "../drafts";
 import { errorText } from "../errorText";
 import { Segmented } from "./Segmented";
+import { VariableField } from "./VariableField";
 
 /** Who sends a request, for the kind that is chosen. What each folder gives is said by the core. */
 export function AuthSection({ auth, folder, onChange }: { auth: DraftAuth; folder: string | null; onChange: (change: Partial<DraftAuth>) => void }) {
@@ -19,23 +20,23 @@ export function AuthSection({ auth, folder, onChange }: { auth: DraftAuth; folde
       case "basic":
         return (
           <>
-            <TextField id={`${id}-user`} label={t("auth.username")} value={auth.username} onChange={(username) => onChange({ username })} />
-            <SecretField id={`${id}-password`} label={t("auth.password")} value={auth.password} onChange={(password) => onChange({ password })} />
+            <TextField id={`${id}-user`} label={t("auth.username")} called="user" value={auth.username} onChange={(username) => onChange({ username })} />
+            <SecretField id={`${id}-password`} label={t("auth.password")} called="password" value={auth.password} onChange={(password) => onChange({ password })} />
             {help}
           </>
         );
       case "bearer":
         return (
           <>
-            <SecretField id={`${id}-token`} label={t("auth.token")} value={auth.token} onChange={(token) => onChange({ token })} />
+            <SecretField id={`${id}-token`} label={t("auth.token")} called="token" value={auth.token} onChange={(token) => onChange({ token })} />
             {help}
           </>
         );
       case "apiKey":
         return (
           <>
-            <TextField id={`${id}-name`} label={t("auth.keyName")} value={auth.keyName} onChange={(keyName) => onChange({ keyName })} />
-            <SecretField id={`${id}-value`} label={t("auth.keyValue")} value={auth.keyValue} onChange={(keyValue) => onChange({ keyValue })} />
+            <TextField id={`${id}-name`} label={t("auth.keyName")} called="" takesVariables={false} value={auth.keyName} onChange={(keyName) => onChange({ keyName })} />
+            <SecretField id={`${id}-value`} label={t("auth.keyValue")} called="api_key" value={auth.keyValue} onChange={(keyValue) => onChange({ keyValue })} />
             <div className="field">
               <span className="field-label" aria-hidden="true">
                 {t("auth.place")}
@@ -100,18 +101,20 @@ function Inherited({ folder }: { folder: string }) {
   }
 }
 
-type FieldProps = { readonly id: string; readonly label: string; readonly value: string; readonly onChange: (value: string) => void };
+/** `called`: the name that a variable made of it is offered. */
+type FieldProps = { readonly id: string; readonly label: string; readonly called: string; readonly value: string; readonly onChange: (value: string) => void };
 
-function TextField({ id, label, value, type = "text", onChange }: FieldProps & { readonly type?: "text" | "password" }) {
+function TextField({ id, label, called, value, isSecret = false, takesVariables = true, onChange }: FieldProps & { readonly isSecret?: boolean; readonly takesVariables?: boolean }) {
+  // What is a secret is not seen, and which variable has it is.
+  const type = isSecret && value !== "" && !value.includes("{{") ? "password" : "text";
   return (
     <div className="field">
       <label htmlFor={id}>{label}</label>
-      <input id={id} type={type} className="input input-code" spellCheck={false} autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
+      <VariableField id={id} type={type} className="input input-code" called={called} isSecret={isSecret} takesVariables={takesVariables} value={value} onChange={onChange} />
     </div>
   );
 }
 
-/** What is a secret is not seen, and which variable has it is. */
 function SecretField(props: FieldProps) {
-  return <TextField {...props} type={props.value === "" || props.value.includes("{{") ? "text" : "password"} />;
+  return <TextField {...props} isSecret />;
 }

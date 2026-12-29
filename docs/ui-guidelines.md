@@ -48,7 +48,9 @@ same change. Percentages, `fr`, the viewport's units, `0` and `auto` are layout 
   `--warning-fg` for 4xx, `--danger-fg` for 5xx and for no response, and `--fg` for the rest. A
   method is plain monospace text: color is kept for the status code and the environment's type.
 - **The editor's colors.** `--code-name`, `--code-string` and `--code-literal` color a body's
-  JSON or XML on `--editor-bg`, at 4.5:1 there and on a selection.
+  JSON or XML on `--editor-bg`, at 4.5:1 there and on a selection. `--code-variable` colors a
+  `{{name}}`, in the editor and in every field that takes one; without a value it is `--danger-fg`
+  with a wavy line under it, and who hears the page is told.
 - **Shape.** `--radius-sm` for badges, `--radius-md` for controls and list items,
   `--radius-panel` for the workspace's panels, `--radius-lg` for menus and dialogs. Only a menu,
   a dialog and a chosen segment cast a shadow.
@@ -158,6 +160,15 @@ a time.
   for every tab. One that is gone or does not load stays there and says so, and nothing is sent.
 - **The variables** that the request uses are one of its parts (`UsedVariables`), each with its value
   there or why it has none. A secret says where it is read, never its value.
+- **What is being written is completed** (`VariableField`, and `editorVariables` in the body): `{{`
+  offers the environment's variables, and a header its name and what it usually says. The keys are
+  the same everywhere: the arrows, Enter or Tab to take one, Escape to close the list and
+  Ctrl+Space to ask for it. At most 50 are shown, with how many there are.
+- **A variable is seen in its place**: the pointer on it, or Ctrl+. with the cursor in it, shows its
+  value and its environment, with a way to change it. A secret is only named, and is changed in the
+  environment's dialog. In a team's environment the card says that its file is what changes.
+- **What is selected becomes a variable** from the field's menu or by a command
+  (`MakeVariableDialog`). In a field that hides what is typed, the keychain is offered first.
 - **An environment is edited** in a dialog (`EnvironmentDialog`), saved whole with Save. A secret that
   is kept is never shown: writing another replaces it.
 - **What a send asks** (`SendAskDialog`) comes from the core: the secrets that only the person has, and

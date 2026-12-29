@@ -16,7 +16,7 @@ use spelaion_files::reference::ReferenceProblem;
 use spelaion_files::secret_programs::ProgramHow;
 use spelaion_files::secret_reading::{SecretError, SecretSources};
 use spelaion_files::types::Tone;
-use spelaionapi_core::collections::SaveError;
+use spelaionapi_core::collections::{Row, SaveError};
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
     NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt, Shown, Tls,
@@ -25,7 +25,7 @@ use spelaionapi_core::environments::{
 };
 use spelaionapi_core::folders::{Placed, TeamFolder};
 use spelaionapi_core::personal_folder;
-use spelaionapi_core::send::IdentityProblem;
+use spelaionapi_core::send::{Draft, IdentityProblem};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 
@@ -462,19 +462,48 @@ pub async fn variables_used(
     requests: State<'_, Requests>,
 ) -> CmdResult<Vec<UsedVariableItem>> {
     let unsent = unsent(draft, &requests).await?;
-    blocking(move || {
-        let used = unsent
-            .variables(&SecretSources::system())
-            .map_err(NotSent::Draft)?;
-        Ok(used
-            .into_iter()
-            .map(|(name, shown)| UsedVariableItem {
-                name,
-                worth: shown.into(),
-            })
-            .collect())
+    blocking(move || told(unsent, &SecretSources::system())).await
+}
+
+/// Every variable that a request can use where it would be sent, in order, and what each one is
+/// worth there. Reads no secret.
+#[command]
+pub async fn variables_of(environment: Option<String>) -> CmdResult<Vec<UsedVariableItem>> {
+    blocking(move || match opened(environment.as_deref())? {
+        Some(environment) => all_variables(environment, &SecretSources::system()),
+        None => Ok(Vec::new()),
     })
     .await
+}
+
+/// What can be told of a variable is the core's to say, of those that a request uses: this one
+/// uses them all, and is never sent.
+fn all_variables(
+    environment: OpenEnvironment,
+    sources: &SecretSources,
+) -> CmdResult<Vec<UsedVariableItem>> {
+    let names = environment.says.variables.keys();
+    let all: String = names.map(|name| format!("{{{{{name}}}}}")).collect();
+    let request = Unsent {
+        draft: Draft {
+            headers: vec![Row::new("all", all)],
+            ..Draft::default()
+        },
+        given: None,
+        environment: Some(environment),
+        request: RequestOf::New,
+        trusted: None,
+    };
+    told(request, sources)
+}
+
+fn told(unsent: Unsent, sources: &SecretSources) -> CmdResult<Vec<UsedVariableItem>> {
+    let used = unsent.variables(sources).map_err(NotSent::Draft)?;
+    let item = |(name, shown): (String, Shown)| UsedVariableItem {
+        name,
+        worth: shown.into(),
+    };
+    Ok(used.into_iter().map(item).collect())
 }
 
 /// What a tab has, with what its file and its folders say, and the environment that it names.
@@ -865,5 +894,34 @@ impl From<ChangeError> for CommandError {
                 problem: error.into(),
             },
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use spelaionapi_core::environments::EnvironmentsFolder;
+
+    #[test]
+    fn every_variable_of_an_environment_is_told_without_its_secrets() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("environments")).unwrap();
+        let plain: String = (0..1_000)
+            .map(|at| format!("v{at:04} = \"{at}\"\n"))
+            .collect();
+        let text = format!(
+            "schema_version = 1\n[variables]\n{plain}password = \"hunter2\"\ntoken = {{ secret = \"keychain\" }}\n"
+        );
+        std::fs::write(dir.path().join("environments/e.toml"), text).unwrap();
+        let folder = EnvironmentsFolder::personal(dir.path());
+        let told = all_variables(folder.open("e").unwrap(), &SecretSources::system()).unwrap();
+        assert_eq!(told.len(), 1_002);
+        let worth = |name: &str| &told.iter().find(|one| one.name == name).unwrap().worth;
+        let text = "7".to_owned();
+        assert_eq!(worth("v0007"), &WorthItem::Text { text });
+        assert_eq!(worth("password"), &WorthItem::Hidden);
+        let reference = "keychain".to_owned();
+        assert_eq!(worth("token"), &WorthItem::Secret { reference });
+        assert!(!format!("{told:?}").contains("hunter2"));
     }
 }

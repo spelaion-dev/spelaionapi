@@ -21,6 +21,9 @@ import { useTranslation } from "react-i18next";
 import type { TextKindItem } from "../bindings";
 import { occurrenceOrigin, selectNextOccurrence } from "../editorOccurrences";
 import { rectangleGesture } from "../editorRectangle";
+import { type EditorBridge, editorVariables, variablesChanged } from "../editorVariables";
+import { worthText } from "../environmentTexts";
+import { useKnownVariables, useVariableActions } from "./Variables";
 
 // SpelaionDB's editor (`1057086c`, `apps/desktop/src/components/SqlEditor.tsx`) without what is
 // SQL's: its colors are tokens, so a change of theme never rebuilds the editor.
@@ -43,6 +46,15 @@ const theme = EditorView.theme({
   ".cm-foldPlaceholder": { backgroundColor: "var(--bg)", borderColor: "var(--line-strong)", color: "var(--muted)" },
   ".cm-panels": { backgroundColor: "var(--panel)", color: "var(--fg)" },
   ".cm-panels.cm-panels-bottom": { borderTop: "var(--hairline) solid var(--line)" },
+  // The list of what completes a name, as SpelaionDB's.
+  ".cm-tooltip.cm-tooltip-autocomplete": { border: "var(--hairline) solid var(--line)", borderRadius: "var(--radius-md)", backgroundColor: "var(--panel)", color: "var(--fg)", boxShadow: "var(--shadow-popover)", overflow: "hidden" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul": { maxWidth: "var(--completions-max-w)", maxHeight: "var(--completions-max-h)", fontFamily: "var(--font-code)", fontSize: "var(--text-md)" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li": { display: "flex", alignItems: "center", gap: "var(--space-lg)", minHeight: "var(--row-h)", padding: "0 var(--space-md)" },
+  ".cm-tooltip.cm-tooltip-autocomplete > ul > li[aria-selected]": { backgroundColor: "var(--accent-soft)", color: "var(--fg)" },
+  ".cm-completionLabel": { flex: "none" },
+  ".cm-completionMatchedText": { textDecoration: "none", fontWeight: "600" },
+  ".cm-completionDetail": { overflow: "hidden", marginInlineStart: "auto", color: "var(--muted)", fontFamily: "var(--font-ui)", fontSize: "var(--text-sm)", fontStyle: "normal", textOverflow: "ellipsis", whiteSpace: "nowrap" },
+  ".cm-tooltip-autocomplete > ul > li[aria-selected] .cm-completionDetail": { color: "var(--fg)" },
   ".cm-searchMatch": { backgroundColor: "var(--warning-soft)" },
   ".cm-searchMatch-selected": { backgroundColor: "var(--accent-soft)" },
   ".cm-panel.cm-search": { padding: "var(--space-md)", fontFamily: "var(--font-ui)", fontSize: "var(--text-md)" },
@@ -133,6 +145,7 @@ function languageOf(kind: TextKindItem): Extension {
 export function CodeEditor({
   label,
   language,
+  takesVariables,
   initial,
   preferences,
   onChange,
@@ -140,6 +153,8 @@ export function CodeEditor({
   /** Its accessible name. */
   label: string;
   language: TextKindItem;
+  /** Whether a `{{name}}` in it is a variable. */
+  takesVariables: boolean;
   initial: string;
   preferences: EditorPreferences;
   onChange: (text: string) => void;
@@ -152,6 +167,12 @@ export function CodeEditor({
   const written = useRef(new Compartment());
   const change = useRef(onChange);
   change.current = onChange;
+  const variables = useKnownVariables();
+  const actions = useVariableActions();
+  const taken = useRef(new Compartment());
+  const bridge = useRef<EditorBridge>({ ...actions, variables, worthText: (worth) => worthText(t, worth) });
+  bridge.current = { ...actions, variables, worthText: (worth) => worthText(t, worth) };
+  const withVariables = (): Extension => (takesVariables ? editorVariables(bridge) : []);
 
   // CodeMirror's own texts (its search, its folds) are the app's too.
   const spoken = (): Extension => [
@@ -170,6 +191,7 @@ export function CodeEditor({
           settings.current.of(preferred(preferences)),
           texts.current.of(spoken()),
           written.current.of(languageOf(language)),
+          taken.current.of(withVariables()),
           setup,
           EditorView.updateListener.of((update) => {
             if (update.docChanged) change.current(update.state.doc.toString());
@@ -192,6 +214,14 @@ export function CodeEditor({
   useEffect(() => {
     view.current?.dispatch({ effects: written.current.reconfigure(languageOf(language)) });
   }, [language]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: taken.current.reconfigure(withVariables()) });
+  }, [takesVariables, i18n.language]);
+
+  useEffect(() => {
+    view.current?.dispatch({ effects: variablesChanged.of(null) });
+  }, [variables]);
 
   useEffect(() => {
     const editor = view.current;

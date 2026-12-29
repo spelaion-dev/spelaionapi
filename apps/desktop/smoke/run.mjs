@@ -856,6 +856,205 @@ const steps = [
     },
   ],
   [
+    "variables and headers are completed while they are written, and one is seen and changed in its place, among 1,000",
+    async () => {
+      const { request, environment, variables, dialog, palette, rows, auth, codeMirror, ask } = texts.en;
+      const file = join(personal, "environments/thousand.toml");
+      const many = Array.from({ length: 1_000 }, (_, n) => `var-${String(n).padStart(4, "0")} = "value ${n}"\n`).join("");
+      mkdirSync(join(personal, "environments"), { recursive: true });
+      writeFileSync(file, `schema_version = 1\nname = "Thousand"\n[variables]\nhost = "${server.address}"\npassword = "hunter3"\ntoken = { secret = "prompt" }\n${many}`);
+      const front = (selector) => `document.querySelector(${JSON.stringify(`.tab-panel:not([hidden]) ${selector}`)})`;
+      const choices = "[...document.querySelectorAll('.completions [role=option]')]";
+      const offered = (what, count) => page.waitFor(what, `${choices}.length === ${count} && ${choices}[0].ariaSelected === 'true'`);
+      const holds = (selector, text) => page.waitFor(`${text} in ${selector}`, `${front(selector)}?.value === ${JSON.stringify(text)} && !document.querySelector('.completions')`);
+      const type = async (selector, text) => driver.typeInto(await page.inFront(selector), text);
+      const runCommand = async (title) => {
+        await page.press("P", { ctrl: true, shift: true });
+        await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), title);
+        await page.press("Enter");
+      };
+      const card = (text) => page.waitFor(`the card saying ${text}`, `document.querySelector('.variable-card')?.textContent.includes(${JSON.stringify(text)})`);
+      const noCard = () => page.waitFor("no card", "!document.querySelector('.variable-card')");
+
+      await page.comeBack();
+      await page.press("T", { ctrl: true });
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the environment in the menu", `[...document.querySelectorAll('[role=menuitemradio]')].some((one) => one.textContent.includes('Thousand'))`);
+      await driver.evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].find((one) => one.textContent.includes('Thousand')).click()`);
+      await page.waitFor("the environment", `${front(".environment-name")}?.textContent === 'Thousand'`);
+
+      // The address, from the keyboard. What is not in sight is counted.
+      await page.replace(".request-address", "{{");
+      await offered("the first ones", 50);
+      await page.waitFor("how many there are", `document.querySelector('.completions-more')?.textContent.includes('1003')`);
+      await page.accessible("the list of variables");
+      await type(".request-address", "ho");
+      await offered("the one with that name", 1);
+      await page.shot("55-variables-light");
+      await page.press("Enter");
+      await holds(".request-address", "{{host}}");
+      await type(".request-address", "/echo?p={{pass");
+      await offered("a variable that may be a secret", 1);
+      expect(!(await driver.evaluate("document.querySelector('.completions').textContent")).includes("hunter"), "the list shows what may be a secret");
+      await page.press("Escape");
+      await page.waitFor("the list closed", "!document.querySelector('.completions')");
+      await page.replace(".request-address", "{{host}}/{{nobody}}");
+      await page.waitFor("the one without a value, in another color", `document.querySelectorAll('.tab-panel:not([hidden]) .code-variable').length === 2 && ${front(".code-variable-without")}?.textContent === '{{nobody}}'`);
+      await page.waitFor("the same, said", `(${front(".request-address")}.getAttribute('aria-describedby') ?? '').split(' ').some((id) => document.getElementById(id)?.textContent === ${JSON.stringify(variables.without.replace("{{names}}", "nobody"))})`);
+      // What is colored is over what is written, letter over letter.
+      const apart = await driver.evaluate(`(() => { const field = ${front(".request-address")}; const drawn = ${front(".variable-field-text")};
+        const canvas = document.createElement('canvas').getContext('2d'); const style = getComputedStyle(field); canvas.font = style.font;
+        const left = field.getBoundingClientRect().left + parseFloat(style.borderLeftWidth) + parseFloat(style.paddingLeft);
+        const box = drawn.getBoundingClientRect();
+        return Math.max(Math.abs(box.left - left), Math.abs(box.width - canvas.measureText(field.value).width)); })()`);
+      expect(apart < 1, `the colors are ${apart} px away from what is written`);
+      await page.accessible("an address with variables");
+      await page.shot("56-variable-colors-light");
+
+      // One without a value is given one from its card, without leaving the address.
+      await driver.evaluate(`(() => { const field = ${front(".request-address")}; field.focus(); field.setSelectionRange(12, 12); })()`);
+      await page.press(".", { ctrl: true });
+      await card(variables.none);
+      await page.waitFor("the focus in the card", `document.activeElement?.closest('.variable-card')`);
+      await page.accessible("the card of a variable");
+      await page.shot("57-variable-card-light");
+      await page.press("Escape");
+      await noCard();
+      await page.waitFor("the focus back in the address", `document.activeElement === ${front(".request-address")}`);
+      await page.press(".", { ctrl: true });
+      await page.clickButton(variables.give);
+      await driver.typeInto(await page.mark("the value's field", "document.querySelector('.variable-card input')"), "echo");
+      await page.press("Enter");
+      await noCard();
+      expect(readFileSync(file, "utf8").includes('nobody = "echo"'), "the value is not in the environment's file");
+      await page.waitFor("every variable with a value", `!${front(".code-variable-without")}`);
+
+      // The pointer on one shows it, and leaving takes it away.
+      const point = (name) => driver.evaluate(`(() => { const box = [...document.querySelectorAll('.tab-panel:not([hidden]) .code-variable')].find((one) => one.textContent === ${JSON.stringify(name)})?.getBoundingClientRect();
+        ${front(".request-address")}.dispatchEvent(new MouseEvent('mousemove', { bubbles: true, clientX: box ? box.left + 5 : 0, clientY: box ? box.top + 5 : 0 })); })()`);
+      await point("{{host}}");
+      await card(server.address);
+      await point("");
+      await noCard();
+      await driver.evaluate(`(() => { const field = ${front(".request-address")}; const box = field.getBoundingClientRect(); field.setSelectionRange(0, 4); field.dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: box.left + 20, clientY: box.top + 5 })); })()`);
+      await page.waitFor("the menu of the field", `document.querySelector('[role=menu]')?.textContent.includes(${JSON.stringify(variables.see.replace("{{name}}", "host"))})`);
+      await page.accessible("the menu of a field");
+      await page.press("Escape");
+
+      // A header, by its name and by what it usually says.
+      await page.choose(request.sections, "headers");
+      const [name, value] = [rowField(rows.header.nameOf, 1), rowField(rows.header.valueOf, 1)];
+      await type(name, "content-ty");
+      await offered("the header with that name", 1);
+      await page.press("Tab");
+      await holds(name, "Content-Type");
+      await type(value, "text/pl");
+      await offered("what it usually says", 1);
+      await page.shot("58-headers-light");
+      await page.press("Enter");
+      await holds(value, "text/plain");
+      await type(rowField(rows.header.nameOf, 2), "X-Trace");
+      await type(rowField(rows.header.valueOf, 2), "trace-{{var-0999");
+      await offered("a variable in a header", 1);
+      await page.press("Enter");
+      await holds(rowField(rows.header.valueOf, 2), "trace-{{var-0999}}");
+
+      // What is written becomes a variable, and its name takes its place.
+      await type(rowField(rows.header.nameOf, 3), "X-Team");
+      const third = rowField(rows.header.valueOf, 3);
+      await type(third, "red $5 team");
+      await driver.evaluate(`(() => { const field = ${front(third)}; field.focus(); field.setSelectionRange(0, 6); })()`);
+      await runCommand(palette.commands.make_variable);
+      await page.waitForDialog(variables.makeTitle);
+      await page.waitFor("the name it is offered", "document.activeElement?.value === 'x-team'");
+      await page.accessible("the dialog that makes a variable");
+      await page.shot("59-make-variable-light");
+      await page.fill(dialog.name, "host");
+      await page.waitFor("that the name is taken", `document.querySelector('dialog[open] .field-error')?.textContent === ${JSON.stringify(variables.exists.replace("{{name}}", "host"))}`);
+      await page.fill(dialog.name, "color");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await holds(third, "{{color}} team");
+
+      // The authentication: which variable has the secret is seen, and what it is, never.
+      await page.choose(request.sections, "auth");
+      await chooseIn(`[aria-label="${auth.kind}"]`, "bearer");
+      await type(".request-auth .field input", "{{tok");
+      await offered("the secret, by its name", 1);
+      await page.press("Enter");
+      await holds(".request-auth .field input", "{{token}}");
+      await page.press(".", { ctrl: true });
+      await card(variables.secret.replace("{{reference}}", "prompt"));
+      await page.waitFor("the way to where it is", `document.querySelector('.variable-card button')?.textContent === ${JSON.stringify(variables.editEnvironment)}`);
+      await page.press("Escape");
+
+      // The parameters, and the body.
+      await page.choose(request.sections, "parameters");
+      await type(rowField(rows.parameter.nameOf, 1), "page");
+      await type(rowField(rows.parameter.valueOf, 1), "{{var-0007");
+      await offered("a variable in a parameter", 1);
+      await page.press("Enter");
+      await holds(rowField(rows.parameter.valueOf, 1), "{{var-0007}}");
+      await chooseIn(".request-method", "POST");
+      await page.choose(request.sections, "body");
+      await page.write('{"id": {{var-0042');
+      await page.waitFor("the editor's list", `document.querySelector('.cm-tooltip-autocomplete li[aria-selected]')?.textContent.startsWith('var-0042')`);
+      expect((await driver.evaluate("document.querySelector('.cm-tooltip-autocomplete ul').ariaLabel")) === codeMirror.Completions, "the editor's list has not its name");
+      await page.accessible("the editor's list of variables");
+      await page.shot("60-editor-variables-light");
+      await page.press("Enter");
+      await page.write("}");
+      await page.waitForEditor('{"id": {{var-0042}}}');
+      await page.waitFor("the variable colored in the editor", `${front(".cm-content .code-variable")}?.textContent === '{{var-0042}}'`);
+      await page.sendByCommand();
+      await page.waitForDialog(ask.secretsTitle);
+      await page.fill("token", "hunter2");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForAnswer("200 OK");
+      const sent = await echoed();
+      const header = (name) => sent.headers[sent.headers.findIndex((one) => one.toLowerCase() === name) + 1];
+      expect(sent.url === "/echo?page=value%207" && sent.body === '{"id": value 42}', `the server got ${sent.url} ${sent.body}`);
+      expect(header("x-trace") === "trace-value 999" && header("x-team") === "red $5 team" && header("content-type") === "text/plain", `the server got ${sent.headers.join(", ")}`);
+
+      // Writing is as quick with them all: from the letter to what it draws, the list too.
+      const typed = () => driver.evaluate(`(async () => {
+        const field = ${front(".request-address")};
+        const times = [];
+        field.focus();
+        for (const text of ['{{', 'v', 'a', 'r', '-', '0', '1', '2', '3']) {
+          await new Promise((next) => requestAnimationFrame(() => setTimeout(next)));
+          field.setSelectionRange(field.value.length, field.value.length);
+          const start = performance.now();
+          document.execCommand('insertText', false, text);
+          field.getBoundingClientRect();
+          times.push(performance.now() - start);
+        }
+        return times;
+      })()`);
+      const { middle, times } = await quickest(
+        async () => {
+          await page.replace(".request-address", "{{host}}/echo?q=");
+          return typed();
+        },
+        { limit: 16, rounds: 5 },
+      );
+      const said = times.map((round) => round.map((time) => time.toFixed(1)).join(", ")).join(" | ");
+      log(`a letter took ${middle.toFixed(1)} ms among 1,000 variables: ${said}`);
+      expect(middle < 16, `a letter took ${middle.toFixed(1)} ms among 1,000 variables: ${said}`);
+      await offered("what is left after so many letters", 1);
+      await page.press("Escape");
+
+      rmSync(file);
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
+      await page.clickButton(environment.none);
+      await page.waitFor("no environment", `${front(".environment-name")}?.textContent === ${JSON.stringify(environment.none)}`);
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "a request goes through a network profile, which asks for its password, and an error says which step failed",
     async () => {
       const { ask, environment, answer, send } = texts.en;
@@ -1353,11 +1552,22 @@ const steps = [
       await page.sendByCommand();
       await page.waitForAnswer("200 OK");
 
-      // What the person saves is trusted as they saved it.
-      await page.replace(".request-address", "{{base}}/echo?of=me");
+      // What the person saves is trusted as they saved it, a value that they give from the address too.
+      const { variables } = texts.en;
+      const address = await page.replace(".request-address", "{{base}}/echo?of={{who}}");
+      await page.waitFor("the variable without a value", `document.querySelector('.tab-panel:not([hidden]) .code-variable-without')?.textContent === '{{who}}'`);
+      await driver.pressKey(address, ".", { ctrl: true });
+      await page.waitFor("whose it is", `document.querySelector('.variable-card')?.textContent.includes(${JSON.stringify(variables.fromTeam.replace("{{environment}}", "Shared").replace("{{team}}", "orders-team"))})`);
+      await page.clickButton(variables.give);
+      await page.waitFor("that the team's file changes", `document.querySelector('.variable-card')?.textContent.includes(${JSON.stringify(variables.inTeam.replace("{{team}}", "orders-team"))})`);
+      await driver.typeInto(await page.mark("the value's field", "document.querySelector('.variable-card input')"), "me");
+      await page.accessible("the value of a team's variable");
+      await page.press("Enter");
+      await page.waitFor("no card", "!document.querySelector('.variable-card')");
+      expect(readFileSync(ofTeam("environments/shared.toml"), "utf8").includes('who = "me"'), "the value is not in the team's file");
       await page.press("S", { ctrl: true });
       await page.waitFor("nothing to save", `!document.querySelector('.tab-changed')`);
-      expect(readFileSync(request, "utf8").includes('"me"'), "the team's file was not saved");
+      expect(readFileSync(request, "utf8").includes("{{who}}"), "the team's file was not saved");
       await page.sendByCommand();
       for (const deadline = Date.now() + 10_000; asked() < before + 2; await sleep(50)) expect(Date.now() < deadline, "what the person saved was not sent");
       await page.waitForAnswer("200 OK");
