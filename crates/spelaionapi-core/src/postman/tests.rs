@@ -1591,6 +1591,26 @@ fn what_a_collection_marks_is_a_secret_in_each_environment() {
     assert_eq!(arrived.worth("Local", "plain"), Some(("x3".into(), false)));
 }
 
+/// The address of a server with a secret in its query stays as text, but not where somebody marks
+/// it: nor where an environment says it again and does not.
+#[test]
+fn a_link_that_a_collection_marks_is_a_secret_in_each_environment() {
+    let link = |host: &str| format!("https://{host}/hook?token={SECRET}");
+    let local = json!({ "name": "Local", "values": [{ "key": "it", "value": link("b.example") }] });
+    let read_with = |kind: &str| {
+        let own = collection(json!({
+            "variable": [{ "key": "it", "value": link("a.example"), "type": kind }],
+            "item": [{ "name": "a", "request": "{{it}}" }],
+        }));
+        Arrived::of(&[&own.to_string(), &local.to_string()])
+    };
+    let told = What::SecretOfServer("it".into());
+    let marked = read_with("secret");
+    marked.keeps(SECRET);
+    assert!(!whats(&marked.import).contains(&&told));
+    assert!(whats(&read_with("default").import).contains(&&told));
+}
+
 /// What a variable is worth is more than one part of a path there, and one here.
 #[test]
 fn a_variable_with_a_path_in_it_is_sent_as_it_was() {
