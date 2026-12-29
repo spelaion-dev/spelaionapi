@@ -9,8 +9,8 @@ use crate::known_secrets::HIDDEN;
 
 /// `address` without what may be a key in its path.
 pub(super) fn without_keys(address: &str) -> String {
-    in_path(address, |text| {
-        let is_key = is_a_key(&percent_decode_str(text).decode_utf8_lossy());
+    in_path(address, |text, place| {
+        let is_key = is_a_key(&percent_decode_str(text).decode_utf8_lossy(), place);
         if is_key { HIDDEN } else { text }.to_owned()
     })
 }
@@ -37,14 +37,14 @@ pub(super) fn keys_in_header(value: &str) -> Vec<String> {
 /// made of: a server can say `bot123:x` or only `x`, and `x.json` or only `x`.
 pub(super) fn keys_in(address: &str) -> Vec<String> {
     let mut keys = Vec::new();
-    in_path(address, |text| {
+    in_path(address, |text, place| {
         let says = percent_decode_str(text).decode_utf8_lossy();
-        if is_a_key(&says) {
+        if is_a_key(&says, place) {
             keys.push(text.to_owned());
             keys.push(says.clone().into_owned());
             keys.extend(says.rsplit_once('.').map(|(stem, _)| stem.to_owned()));
             let parts = says.split([':', '=', ';', ',', '.']);
-            keys.extend(parts.filter(|one| is_a_key(one)).map(str::to_owned));
+            keys.extend(parts.filter(|one| is_a_key(one, place)).map(str::to_owned));
         }
         String::new()
     });
@@ -59,16 +59,37 @@ const LONG: usize = 16;
 /// No word has as many letters together.
 const NO_WORD: usize = 24;
 
-fn is_a_key(text: &str) -> bool {
+/// Where a part of a path is, for what an identifier is worth there.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Right after the server, or after a part that says that what follows is called by whoever
+    /// knows it: an identifier may be the only key that there is.
+    MayBeCalled,
+    Other,
+}
+
+/// The parts of a path that say so.
+const CALLED: [&str; 6] = [
+    "hook",
+    "hooks",
+    "webhook",
+    "webhooks",
+    "webhook-test",
+    "ping",
+];
+
+fn is_a_key(text: &str, place: Place) -> bool {
     // `<id>.json`: what it is, is what is before.
     if let Some((stem, kind)) = text.rsplit_once('.')
         && (1..=5).contains(&kind.len())
         && kind.chars().all(|c| c.is_ascii_lowercase())
     {
-        return is_a_key(stem);
+        return is_a_key(stem, place);
     }
     let has = |is_one: fn(&char) -> bool| text.chars().any(|c| is_one(&c));
-    if text.chars().all(|c| c.is_ascii_digit()) || is_uuid(text) || is_of_words(text) {
+    if is_uuid(text) {
+        place == Place::MayBeCalled
+    } else if text.chars().all(|c| c.is_ascii_digit()) || is_of_words(text) {
         false
     } else if text.chars().count() >= LONG {
         has(char::is_ascii_digit)
@@ -80,7 +101,7 @@ fn is_a_key(text: &str) -> bool {
 }
 
 /// `123e4567-e89b-12d3-a456-426614174000`. Nearly always what something is called. One that is a
-/// key goes in a variable that is a secret.
+/// key in another place goes in a variable that is a secret.
 fn is_uuid(text: &str) -> bool {
     let parts: Vec<&str> = text.split('-').collect();
     parts.iter().map(|part| part.len()).eq([8, 4, 4, 4, 12])
@@ -128,7 +149,7 @@ fn start_of_server(address: &str) -> usize {
 }
 
 /// `address` with each part of its path, but its variables, as `write` leaves it.
-fn in_path(address: &str, mut write: impl FnMut(&str) -> String) -> String {
+fn in_path(address: &str, mut write: impl FnMut(&str, Place) -> String) -> String {
     let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
     // Its server is no secret.
     let start = start_of_server(path);
@@ -136,10 +157,22 @@ fn in_path(address: &str, mut write: impl FnMut(&str) -> String) -> String {
         .find(['/', '\\'])
         .map_or(path.len(), |at| start + at);
     let mut now = path[..start].to_owned();
+    let mut place = Place::MayBeCalled;
+    let mut is_called = false;
     for part in path[start..].split_inclusive(['/', '\\']) {
         let own = part.trim_end_matches(['/', '\\']);
-        now.push_str(&around_variables(own, &mut write));
+        now.push_str(&around_variables(own, |text| write(text, place)));
         now.push_str(&part[own.len()..]);
+        let says = percent_decode_str(own).decode_utf8_lossy();
+        if CALLED.iter().any(|one| says.eq_ignore_ascii_case(one)) {
+            is_called = true;
+        }
+        // Of `//x`, `x` is the first.
+        place = if is_called || own.is_empty() && place == Place::MayBeCalled {
+            Place::MayBeCalled
+        } else {
+            Place::Other
+        };
     }
     now + query
 }
@@ -167,7 +200,7 @@ mod tests {
             "123e4567e89b12d3a456426614174000",
             "0123456789abcdef.json",
         ] {
-            assert!(is_a_key(key), "{key}");
+            assert!(is_a_key(key, Place::Other), "{key}");
         }
         for name in [
             "123e4567-e89b-12d3-a456-426614174000",
@@ -183,7 +216,7 @@ mod tests {
             "getMe",
             "",
         ] {
-            assert!(!is_a_key(name), "{name}");
+            assert!(!is_a_key(name, Place::Other), "{name}");
         }
     }
 
@@ -192,12 +225,49 @@ mod tests {
         for address in [
             "https://a.test/Administraci%C3%B3n/x",
             "/Administraci%C3%B3n",
-            "{{base}}/123e4567%2De89b%2D12d3%2Da456%2D426614174000",
+            "{{base}}/users/123e4567%2De89b%2D12d3%2Da456%2D426614174000",
         ] {
             assert_eq!(without_keys(address), address);
             assert!(keys_in(address).is_empty(), "{address}");
         }
         assert_eq!(without_keys("/%61Bc4eFgH9jKl/x"), "/***/x");
+    }
+
+    #[test]
+    fn an_identifier_that_is_all_that_a_call_needs_is_a_key() {
+        let id = "123e4567-e89b-12d3-a456-426614174000";
+        for start in [
+            "https://hc-ping.com/",
+            "https://hc-ping.com//",
+            "{{base}}/",
+            "/",
+            "https://a.test/webhook/",
+            "https://a.test/v1/Hooks/",
+            "https://a.test/hooks/catch/12/",
+            "https://a.test/web%68ook-test/",
+            "https://a.test/ping/",
+        ] {
+            for end in ["", "/fail", ".json", "?x=1"] {
+                let address = format!("{start}{id}{end}");
+                assert!(!without_keys(&address).contains(id), "{address}");
+                assert!(keys_in(&address).contains(&id.to_owned()), "{address}");
+            }
+        }
+        for start in [
+            "https://a.test/users/",
+            "{{base}}/orders/12/",
+            "/hooked/",
+            "/shipping/",
+            "https://ping.test/a/",
+        ] {
+            let address = format!("{start}{id}");
+            assert_eq!(without_keys(&address), address);
+            assert!(keys_in(&address).is_empty(), "{address}");
+        }
+        assert_eq!(
+            without_keys("https://a.test/hooks/list"),
+            "https://a.test/hooks/list"
+        );
     }
 
     #[test]

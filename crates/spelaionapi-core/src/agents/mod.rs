@@ -285,6 +285,10 @@ impl Agents {
             // What is ready late is dropped, and nothing of it is sent.
             let ready = tokio::time::timeout(self.limits.preparing, preparing).await;
             let ready = ready.map_err(|_| Refused::SlowToPrepare)???;
+            // It can have been taken back while it was prepared: nothing has gone yet.
+            if !self.is_allowed(&ids).await {
+                return Err(Refused::NotAllowed);
+            }
             // What is dropped is cut.
             let answered = tokio::select! {
                 () = self.taken_back(&ids) => return Err(Refused::Stopped(Stopped::TakenBack)),
