@@ -165,7 +165,19 @@
     "variables": "Variables",
     "auth": "Autenticación",
     "authWith": "Autenticación ({{kind}})",
-    "options": "Opciones"
+    "options": "Opciones",
+    "wrongJson": {
+      "place": "Línea {{line}}, columna {{column}}: {{what}}",
+      "value": "aquí falta un valor.",
+      "name": "aquí va un nombre entre comillas dobles.",
+      "colon": "faltan los dos puntos después del nombre.",
+      "commaOrEnd": "falta una coma, o cerrar lo que está abierto.",
+      "word": "esto no es un número, ni true, false o null. Un texto va entre comillas dobles.",
+      "text": "un texto no puede tener un salto de línea, ni esto después de una «\\».",
+      "lastComma": "no hay nada después de la última coma.",
+      "comment": "JSON no tiene comentarios, y esto se enviaría.",
+      "notEnded": "queda algo abierto sin cerrar."
+    }
   },
   "rows": {
     "enabled": "Se envía",
@@ -507,6 +519,7 @@
       "send_request": "Enviar la petición",
       "cancel_request": "Cancelar la petición",
       "save_response": "Guardar el cuerpo de la respuesta en un archivo",
+      "format_body": "Dar formato al cuerpo",
       "show_variable": "Ver la variable donde está el cursor",
       "make_variable": "Convertir en variable lo seleccionado",
       "move_response": "Poner la respuesta al lado de la petición, o debajo",

@@ -15,6 +15,7 @@ export type CommandId =
   | "send_request"
   | "cancel_request"
   | "save_response"
+  | "format_body"
   | "show_variable"
   | "make_variable"
   | "move_response"
@@ -73,6 +74,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "send_request", keys: "Ctrl+Enter" },
   { id: "cancel_request", keys: "" },
   { id: "save_response", keys: "" },
+  { id: "format_body", keys: "Shift+Alt+F" },
   { id: "show_variable", keys: "Ctrl+." },
   { id: "make_variable", keys: "" },
   { id: "move_response", keys: "Ctrl+Alt+L" },
@@ -244,10 +246,10 @@ export function shownKeys(id: CommandId): string {
 }
 
 /** A command of the request in front, which it carries out itself. */
-export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "only_request" | "only_response" | "choose_environment";
+export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "format_body" | "only_request" | "only_response" | "choose_environment";
 
 export function isRequestCommand(id: CommandId): id is RequestCommand {
-  return id === "send_request" || id === "cancel_request" || id === "save_response" || id === "only_request" || id === "only_response" || id === "choose_environment";
+  return id === "send_request" || id === "cancel_request" || id === "save_response" || id === "format_body" || id === "only_request" || id === "only_response" || id === "choose_environment";
 }
 
 /** A command of the field that has the focus, about what is written there. */
@@ -284,6 +286,7 @@ export function needsTab(id: CommandId): boolean {
     case "send_request":
     case "cancel_request":
     case "save_response":
+    case "format_body":
     case "show_variable":
     case "make_variable":
     case "only_request":

@@ -20,7 +20,7 @@ use std::sync::Arc;
 pub(crate) use decode::{Coding, StoreError, store, store_events};
 pub(crate) use events::Kind;
 pub use events::{EventRow, Events, Size, Sizes};
-pub use format::{Format, NotFormatted};
+pub use format::{Format, NotFormatted, WrongJson, WrongPlace, lay_out_written, wrong_json};
 pub(crate) use format::{Joining, is_json_word};
 use look::START;
 pub(crate) use look::extension;

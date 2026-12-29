@@ -165,7 +165,19 @@
     "variables": "Variables",
     "auth": "Authentication",
     "authWith": "Authentication ({{kind}})",
-    "options": "Options"
+    "options": "Options",
+    "wrongJson": {
+      "place": "Line {{line}}, column {{column}}: {{what}}",
+      "value": "a value is missing here.",
+      "name": "a name in double quotes goes here.",
+      "colon": "a colon is missing after the name.",
+      "commaOrEnd": "a comma is missing, or the end of what is open.",
+      "word": "this is neither a number, nor true, false or null. A text goes in double quotes.",
+      "text": "a text cannot have a line break or this after a “\\”.",
+      "lastComma": "there is nothing after the last comma.",
+      "comment": "JSON has no comments, and this would be sent.",
+      "notEnded": "something that was opened is not closed."
+    }
   },
   "rows": {
     "enabled": "Sent",
@@ -507,6 +519,7 @@
       "send_request": "Send the request",
       "cancel_request": "Cancel the request",
       "save_response": "Save the response's body to a file",
+      "format_body": "Format the body",
       "show_variable": "Show the variable under the cursor",
       "make_variable": "Make a variable of what is selected",
       "move_response": "Put the response beside the request, or below it",

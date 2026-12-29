@@ -3,7 +3,7 @@
 
 /// A stretch of a value.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Piece<'a> {
+pub(crate) enum Piece<'a> {
     Text(&'a str),
     /// `{{name}}`, without its braces.
     Variable(&'a str),
@@ -13,7 +13,7 @@ pub(super) enum Piece<'a> {
 }
 
 /// The pieces of `value`, in order.
-pub(super) fn pieces(value: &str) -> Vec<Piece<'_>> {
+pub(crate) fn pieces(value: &str) -> Vec<Piece<'_>> {
     let mut found = Vec::new();
     let mut rest = value;
     while let Some(start) = rest.find("{{") {

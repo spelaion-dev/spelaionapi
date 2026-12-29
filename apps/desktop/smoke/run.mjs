@@ -1171,6 +1171,90 @@ const steps = [
     },
   ],
   [
+    "a body is laid out with its variables, and what is wrong in its JSON is marked before it is sent",
+    async () => {
+      const { request, palette } = texts.en;
+      const front = (selector) => `document.querySelector(${JSON.stringify(`.tab-panel:not([hidden]) ${selector}`)})`;
+      const said = (line, column, what) => request.wrongJson.place.replace("{{line}}", line).replace("{{column}}", column).replace("{{what}}", request.wrongJson[what]);
+      const marked = (text, what) => page.waitFor(`${text} marked`, `${front(".code-wrong")}?.textContent === ${JSON.stringify(text)} && ${front(".code-editor-note")}?.textContent === ${JSON.stringify(what)}`);
+      const clear = async () => {
+        await driver.evaluate(`${front(".cm-content")}.focus()`);
+        await page.press("A", { ctrl: true });
+        await page.press("Delete");
+        await page.waitForEditor("");
+      };
+      // Whole, as a person puts a long text: a driver may write it letter by letter, and the editor
+      // closes a tag that is typed. The clipboard is not touched.
+      const paste = (text) => driver.evaluate(`(() => { const data = new DataTransfer(); data.setData('text/plain', ${JSON.stringify(text)});
+        ${front(".cm-content")}.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); })()`);
+      // The keys of the command, to what has the focus.
+      const layOut = () => driver.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', shiftKey: true, altKey: true, bubbles: true, cancelable: true }))`);
+
+      await page.press("T", { ctrl: true });
+      await chooseIn(".request-method", "POST");
+      await page.choose(request.sections, "body");
+      await page.write('{"id":{{id}},"n":12345678901234567890.10,"a":[1,2]}');
+      const laidOut = '{\n  "id": {{id}},\n  "n": 12345678901234567890.10,\n  "a": [\n    1,\n    2\n  ]\n}';
+      await layOut();
+      await page.waitForEditor(laidOut);
+      await sleep(700);
+      expect(!(await driver.evaluate(`Boolean(${front(".code-wrong")} ?? ${front(".code-editor-note")})`)), "a variable without quotes is marked");
+      await page.shot("61-laid-out-light");
+      await page.press("Z", { ctrl: true });
+      await page.waitForEditor('{"id":{{id}},"n":12345678901234567890.10,"a":[1,2]}');
+
+      await clear();
+      await page.write('{"a": 1,}');
+      await marked("}", said(1, 9, "lastComma"));
+      const described = `document.getElementById(${front(".cm-content")}.getAttribute('aria-describedby'))?.textContent`;
+      await page.waitFor("the same, said", `${front(".cm-content")}.getAttribute('aria-invalid') === 'true' && ${described} === ${JSON.stringify(said(1, 9, "lastComma"))}`);
+      await page.accessible("a body that is wrong");
+      await page.shot("62-wrong-json-light");
+      // The command says it at once, and goes there.
+      await layOut();
+      await page.waitFor("what is wrong, said at once", `${front(".code-editor-note")}?.getAttribute('role') === 'alert'`);
+      await page.write("0");
+      await page.waitForEditor('{"a": 1,0}');
+      await clear();
+      await page.waitFor("nothing wrong with nothing", `!${front(".code-editor-note")} && !${front(".code-wrong")}`);
+
+      // One of 1 MB, from the palette. The window answers meanwhile.
+      const rows = 20_000;
+      await paste(`[${Array(rows).fill('{"id":{{id}},"text":"one, two {three} and four"}').join(",")}]`);
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.format_body);
+      const from = Date.now();
+      await page.press("Enter");
+      await page.waitFor("1 MB laid out", `${front(".cm-content")}.textContent.includes('"text": "one, two {three} and four"')`);
+      log(`1 MB was laid out in ${Date.now() - from} ms`);
+      await sleep(700);
+      expect(!(await driver.evaluate(`Boolean(${front(".code-editor-note")})`)), "a body of 1 MB with variables is marked");
+
+      await clear();
+      await page.choose(request.sections, "body");
+      await chooseIn(".request-kind", "xml");
+      await paste('<a id="{{id}}"><b>{{name}}</b></a>');
+      await layOut();
+      await page.waitForEditor('<a id="{{id}}">\n  <b>{{name}}</b>\n</a>');
+      await paste("<c>");
+      await layOut();
+      await page.waitFor("that the XML is wrong", `${front(".code-editor-note")}?.textContent === ${JSON.stringify(texts.en.answer.notFormatted.malformed)}`);
+
+      // With only the response in sight, the editor comes back to be laid out.
+      await clear();
+      await paste("<a><b>1</b></a>");
+      await page.sendTo(`${server.address}/echo`);
+      await page.waitFor("the response", `Boolean(${front(".answer-part")})`);
+      await page.press("M", { ctrl: true, alt: true });
+      await page.waitFor("only the response", `${front(".request-parts")}.hidden`);
+      await layOut();
+      await page.waitFor("the editor in sight", `!${front(".request-parts")}.hidden`);
+      await page.waitForEditor("<a>\n  <b>1</b>\n</a>");
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "a request goes through a network profile, which asks for its password, and an error says which step failed",
     async () => {
       const { ask, environment, answer, send } = texts.en;
