@@ -108,6 +108,11 @@ export const commands = {
 	 *  SVG itself never gets to a window.
 	 */
 	readSvg: (send: number, density: number | null) => typedError<SvgItem, CommandError_Serialize>(__TAURI_INVOKE("read_svg", { send, density })),
+	/**
+	 *  An answer's sound or video as a `data:` address, the only kind that the page's policy lets it
+	 *  play. Its type is what its bytes are, never what the server says.
+	 */
+	readMedia: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_media", { send })),
 	/**  The page `page`, from 0, of an answer's PDF, as wide as `width` pixels if it can be. */
 	readPdfPage: (send: number, page: number, width: number) => typedError<PdfPageItem, CommandError_Serialize>(__TAURI_INVOKE("read_pdf_page", { send, page, width })),
 	/**
@@ -893,7 +898,7 @@ export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | 
 /**  A folder's credential, that `file` gives for another server. */
 { kind: "credentialElsewhere"; name: string; file: string };
 
-export type DrawingItem = "page" | "svg" | "pdf";
+export type DrawingItem = "page" | "svg" | "pdf" | "sound" | "video";
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
 export type EditedItem = EditedItem_Serialize | EditedItem_Deserialize;

@@ -8,7 +8,7 @@ import { Icon } from "./Icons";
 const SAID_AFTER_MS = 300;
 
 /** Whether what is drawn is on its way, and since long; or why there is none. */
-type Drawing = { readonly kind: "making"; readonly long: boolean } | { readonly kind: "drawn" } | { readonly kind: "failed"; readonly error: CommandError };
+type Drawing = { readonly kind: "making"; readonly long: boolean } | { readonly kind: "drawn" } | { readonly kind: "notPlayed" } | { readonly kind: "failed"; readonly error: CommandError };
 const MAKING: Drawing = { kind: "making", long: false };
 
 type Result<T> = { readonly status: "ok"; readonly data: T } | { readonly status: "error"; readonly error: CommandError };
@@ -39,6 +39,13 @@ function Said({ drawing }: { drawing: Drawing }) {
     return (
       <p className="answer-problem" role="alert">
         {errorText(t, drawing.error)}
+      </p>
+    );
+  }
+  if (drawing.kind === "notPlayed") {
+    return (
+      <p className="answer-problem" role="alert">
+        {t("answer.notPlayed")}
       </p>
     );
   }
@@ -88,6 +95,28 @@ function Svg({ send }: { send: number }) {
       <Said drawing={drawing} />
       <div className="body-picture" hidden={drawing.kind !== "drawn"}>
         <img ref={image} className="body-paper" alt={t("answer.pictureAlt")} />
+      </div>
+    </>
+  );
+}
+
+/** A sound or a video. It plays when the person says so. */
+function Media({ send, isVideo }: { send: number; isVideo: boolean }) {
+  const { t } = useTranslation("shell");
+  const player = useRef<HTMLVideoElement & HTMLAudioElement>(null);
+  const [drawing, setDrawing] = useDrawing(
+    () => commands.readMedia(send),
+    (address) => {
+      if (player.current) player.current.src = address;
+    },
+    [send],
+  );
+  const Player = isVideo ? "video" : "audio";
+  return (
+    <>
+      <Said drawing={drawing} />
+      <div className="body-picture" hidden={drawing.kind !== "drawn"}>
+        <Player ref={player} controls preload="metadata" aria-label={t(isVideo ? "answer.videoAlt" : "answer.soundAlt")} onError={() => setDrawing({ kind: "notPlayed" })} />
       </div>
     </>
   );
@@ -147,6 +176,9 @@ export function DrawnBody({ send, drawing, views }: { send: number; drawing: Dra
         return <Svg key={send} send={send} />;
       case "pdf":
         return <Pdf key={send} send={send} />;
+      case "sound":
+      case "video":
+        return <Media key={send} send={send} isVideo={drawing === "video"} />;
       default: {
         const unknown: never = drawing;
         return unknown;

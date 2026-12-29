@@ -63,6 +63,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             answers::read_picture,
             drawings::read_page,
             drawings::read_svg,
+            drawings::read_media,
             drawings::read_pdf_page,
             answers::save_body,
             folders::choose_folder,

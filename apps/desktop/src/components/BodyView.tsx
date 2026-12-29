@@ -38,7 +38,7 @@ export const sizeInBytes = (length: number): SizeItem => ({ rows: Math.ceil(leng
  *  is drawn. */
 function viewsOf(answer: AnswerItem): readonly [Shown, ...Shown[]] {
   const [best, ...others] = textViewsOf(answer);
-  if (answer.drawing === "pdf") return ["drawn", best, ...others, "bytes"];
+  if (answer.drawing === "pdf" || answer.drawing === "sound" || answer.drawing === "video") return ["drawn", best, ...others, "bytes"];
   return [best, ...(answer.drawing ? (["drawn"] as const) : []), ...others, "bytes"];
 }
 

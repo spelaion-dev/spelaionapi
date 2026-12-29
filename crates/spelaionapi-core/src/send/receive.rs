@@ -18,8 +18,8 @@ use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, PROGRESS, Phase, Timings};
 use super::redirects::{Hop, NotFollowed};
 use crate::body::{
-    Body, Coding, Drawing, Events, Kind, Look, NotFormatted, StoreError, extension, store,
-    store_events,
+    Body, Coding, Drawing, Events, Kind, Look, Media, NotFormatted, NotShown, StoreError,
+    extension, store, store_events,
 };
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -144,6 +144,11 @@ impl Answer {
         self.body.drawing(self.head.content_type())
     }
 
+    /// The whole of its body when it is a sound or a video, and what it is.
+    pub fn media(&self) -> Result<(Media, Vec<u8>), NotShown> {
+        self.body.media(self.head.content_type())
+    }
+
     /// Its body laid out to be read, as another one. The first time it takes a while: call it
     /// where blocking is allowed. Whoever asks meanwhile waits for the same one.
     pub fn formatted(&self) -> Result<Body, NotFormatted> {
@@ -157,10 +162,15 @@ impl Answer {
     /// A name for a file with its body. Nothing of it is the server's: only its end, among the
     /// ones that are known here.
     pub fn file_name(&self) -> String {
-        format!(
-            "response{}",
-            extension(self.head.content_type(), self.look())
-        )
+        match self.drawing() {
+            Some(Drawing::Media(media)) => format!("response.{}", media.extension()),
+            Some(Drawing::Page | Drawing::Svg | Drawing::Pdf) | None => {
+                format!(
+                    "response{}",
+                    extension(self.head.content_type(), self.look())
+                )
+            }
+        }
     }
 }
 

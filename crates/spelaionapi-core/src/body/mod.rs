@@ -19,8 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) use decode::{Coding, StoreError, store, store_events};
-pub use drawing::Drawing;
 pub(crate) use drawing::clean;
+pub use drawing::{Drawing, Media};
 pub(crate) use events::Kind;
 pub use events::{EventRow, Events, Size, Sizes};
 pub use format::{Format, NotFormatted, WrongJson, WrongPlace, lay_out_written, wrong_json};

@@ -1,4 +1,4 @@
-//! An answer as it is drawn: a page, an SVG or a page of a PDF. What a server sends is hostile:
+//! An answer as it is drawn: a page, an SVG, a page of a PDF, a sound or a video. What a server sends is hostile:
 //! the core says what may be drawn of it, and another process reads what is not safe to read
 //! here (`spelaionapi_core::drawer`).
 
@@ -22,6 +22,8 @@ pub enum DrawingItem {
     Page,
     Svg,
     Pdf,
+    Sound,
+    Video,
 }
 
 impl From<Drawing> for DrawingItem {
@@ -30,6 +32,8 @@ impl From<Drawing> for DrawingItem {
             Drawing::Page => Self::Page,
             Drawing::Svg => Self::Svg,
             Drawing::Pdf => Self::Pdf,
+            Drawing::Media(media) if media.is_video() => Self::Video,
+            Drawing::Media(_) => Self::Sound,
         }
     }
 }
@@ -87,6 +91,18 @@ pub async fn read_svg(send: u32, density: f32, sends: State<'_, Sends>) -> CmdRe
         height: pixels(drawn.height),
         address: address("image/png", &drawn.png),
     })
+}
+
+/// An answer's sound or video as a `data:` address, the only kind that the page's policy lets it
+/// play. Its type is what its bytes are, never what the server says.
+#[command]
+pub async fn read_media(send: u32, sends: State<'_, Sends>) -> CmdResult<String> {
+    let answer = sends.answer(send)?;
+    blocking(move || {
+        let (media, bytes) = answer.media().map_err(not_shown)?;
+        Ok(address(media.media_type(), &bytes))
+    })
+    .await
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
