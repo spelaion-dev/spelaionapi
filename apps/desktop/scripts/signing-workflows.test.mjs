@@ -125,7 +125,7 @@ const REVIEWERS = { type: "required_reviewers", reviewers: [{ type: "User", revi
 const BRANCHES = { type: "branch_policy" };
 const SELECTED = { protected_branches: false, custom_branch_policies: true };
 const MAIN = { name: "main", type: "branch" };
-const ready = { name: "release-signing", protection_rules: [REVIEWERS, BRANCHES], deployment_branch_policy: SELECTED };
+const ready = { name: "release-signing", protection_rules: [REVIEWERS, BRANCHES], deployment_branch_policy: SELECTED, can_admins_bypass: false };
 
 test("the signing environment must exist, be only for main and wait for a person", () => {
   assert.deepEqual(missingRules(ready, [MAIN]), []);
@@ -150,8 +150,14 @@ test("the signing environment must exist, be only for main and wait for a person
     assert.equal(missing.length, 1, JSON.stringify([policy, branches]));
     assert.match(missing[0], branch);
   }
+  // What GitHub does not say is not taken for a no.
+  for (const can_admins_bypass of [true, undefined, null]) {
+    const missing = missingRules({ ...ready, can_admins_bypass }, [MAIN]);
+    assert.equal(missing.length, 1, String(can_admins_bypass));
+    assert.match(missing[0], /^release-signing must not let administrators bypass/);
+  }
   // As GitHub makes it when a job names one that does not exist.
-  assert.equal(missingRules({ name: "release-signing", protection_rules: [], deployment_branch_policy: null }, []).length, 2);
+  assert.equal(missingRules({ name: "release-signing", protection_rules: [], deployment_branch_policy: null, can_admins_bypass: true }, []).length, 3);
 });
 
 test("a release stops at an environment that is not ready or cannot be read, and a rehearsal says it", async (t) => {
@@ -188,6 +194,9 @@ test("a release stops at an environment that is not ready or cannot be read, and
   const open = await run([], { ...good, [policies]: [200, { branch_policies: [MAIN, { name: "dev", type: "branch" }] }] });
   assert.equal(open.code, 1);
   assert.match(open.stderr, /one deployment rule/);
+  const bypassed = await run([], { ...good, [list]: [200, { environments: [{ ...ready, can_admins_bypass: true }] }] });
+  assert.equal(bypassed.code, 1);
+  assert.match(bypassed.stderr, /administrators bypass/);
 
   // What cannot be read is not taken for something that is not there, nor for something that is right.
   for (const args of [[], ["--report"]]) {
