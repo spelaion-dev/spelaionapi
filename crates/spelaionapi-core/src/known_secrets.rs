@@ -110,6 +110,11 @@ impl KnownSecrets {
         self.short.is_empty()
     }
 
+    /// Where `text` has a whole one, in any of the ways that it can be written, by its name.
+    pub fn places(&self, text: &str) -> Vec<Found> {
+        found_in(text, self.whole.iter())
+    }
+
     /// `text`, which came back, without them.
     pub fn out_of(&self, text: &str) -> String {
         let found = found_in(text, self.whole.iter().chain(&self.parts));

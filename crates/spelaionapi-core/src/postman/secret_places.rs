@@ -18,7 +18,7 @@ use crate::secrets::{
 
 /// The secrets taken out so far. No `Debug`.
 #[derive(Default)]
-pub(super) struct TakenOut {
+pub(crate) struct TakenOut {
     pub variables: Vec<NewVariable>,
     /// The variables that a credential is left to: what they are worth is a secret, whatever
     /// their name says.
@@ -49,7 +49,13 @@ impl TakenOut {
 
     /// `text` with a variable in each of the places `found`, and what they have of variables. It
     /// is in so many strings of a JSON, one in another: all that is given is written for them.
-    fn cut(&mut self, names: &mut Names, text: &str, found: Vec<Found>, strings: usize) -> String {
+    pub fn cut(
+        &mut self,
+        names: &mut Names,
+        text: &str,
+        found: Vec<Found>,
+        strings: usize,
+    ) -> String {
         let mut now = String::with_capacity(text.len());
         let mut from = 0;
         for one in in_order(found) {
@@ -212,7 +218,7 @@ static LAYOUT: LazyLock<Regex> =
 
 /// A description, for people. Somebody writes there who to log in as: what has the name of a
 /// secret is taken out too, and not only what looks like one.
-pub(super) fn description(text: &str) -> String {
+pub(crate) fn description(text: &str) -> String {
     let mut found = places_in_text(text);
     // `**Password**: x` names it as `Password: x` does. A `\` can be between a name and its `:`,
     // and each place is where it was.
@@ -229,7 +235,7 @@ pub(super) fn description(text: &str) -> String {
 }
 
 /// A name, for people: with no secret that somebody pasted there.
-pub(super) fn for_people(text: &str) -> String {
+pub(crate) fn for_people(text: &str) -> String {
     let found: Vec<Found> = in_order(by_shape(text).collect());
     replaced(text, &found, "…")
 }

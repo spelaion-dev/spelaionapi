@@ -31,6 +31,7 @@ mod types;
 use schemars::Schema;
 
 pub use active::{active_environment, set_active_environment};
+pub(crate) use folder::team_text;
 pub use folder::{
     ChangeError, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
 };
@@ -44,6 +45,7 @@ pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
 pub(crate) use send_guard::covers;
 pub use send_guard::{Question, Why};
 pub use tls_files::TlsFileProblem;
+pub(crate) use tls_files::{authority_to_share, is_a_teams};
 pub use tunnel::TunnelProblem;
 pub(crate) use tunnel::{KNOWN_HOSTS_FILE, TeamsTunnel, team_known_hosts, team_profiles};
 pub use types::{Asks, EnvironmentType};

@@ -12,7 +12,7 @@ use crate::collections::{is_variable_name, variable_names};
 /// The name of each variable here. Two of them never differ only in their case: a keychain may
 /// ignore it.
 #[derive(Default)]
-pub(super) struct Names {
+pub(crate) struct Names {
     /// By the name that it has in Postman, and by the collection when each has its own.
     ours: BTreeMap<(Option<usize>, String), String>,
     /// The names, in Postman, of what is not the same in two collections.
@@ -40,6 +40,11 @@ impl Names {
             n += 1;
         }
         name
+    }
+
+    /// No new one is called `name`, which is one already.
+    pub fn reserve(&mut self, name: &str) {
+        self.taken.insert(name.to_lowercase());
     }
 
     /// One that Postman does not have, after what it is.
@@ -98,7 +103,7 @@ impl Names {
 }
 
 /// The variables of `text`, by the name that each has in Postman, and where they are.
-pub(super) fn named_in(text: &str) -> Vec<(Range<usize>, &str)> {
+pub(crate) fn named_in(text: &str) -> Vec<(Range<usize>, &str)> {
     let mut found = Vec::new();
     let mut from = 0;
     while let Some(len) = text[from..].find("{{") {

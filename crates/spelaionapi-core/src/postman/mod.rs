@@ -12,10 +12,10 @@
 mod address;
 mod reading;
 mod requests;
-mod secret_places;
+pub(crate) mod secret_places;
 #[cfg(test)]
 mod tests;
-mod variables;
+pub(crate) mod variables;
 mod writing;
 
 use spelaion_files::Secret;

@@ -1,0 +1,425 @@
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+
+use super::*;
+
+/// One in each place that a secret can be written in.
+const WRITTEN: [&str; 24] = [
+    "in-a-header-1111",
+    "in-a-turned-off-header-2222",
+    "in-a-folders-header-3333",
+    "in-the-query-4444",
+    "in-the-path-5555",
+    "in-a-json-6666",
+    "in-an-xml-7777",
+    "in-a-form-8888",
+    "in-a-part-9999",
+    "in-a-text-1010",
+    "in-an-environment-1212",
+    "in-a-referer-1313",
+    "in-a-description-1414",
+    "in-a-comment-1515",
+    "in-a-cookie-1616",
+    "beside-a-variable-1717",
+    "in-a-file-1818",
+    "in-a-json-of-a-json-1919",
+    "in-an-address-of-a-json-2020",
+    "in-a-row-description-2121",
+    "in-another-environment-2323",
+    "in-a-base-address-2424",
+    "in-a-field-of-no-variables-2525",
+    "in-a-folder-description-2626",
+];
+
+/// With the shape of one, wherever they are.
+const SHAPED: [&str; 3] = [
+    "ghp_abcdefghijklmnop0123456789",
+    "sk_live_abcdefghijklmnop",
+    "AKIAABCDEFGHIJKLMNOP",
+];
+
+pub(super) fn person() -> Person {
+    Person::new(&[
+        (
+            "apis/api/_folder.toml",
+            r##"
+name = "Shop ghp_abcdefghijklmnop0123456789"
+description = "Password: in-a-folder-description-2626"
+base_url = "{{base}}"
+headers = [{ name = "X-Api-Key", value = "in-a-folders-header-3333" }]
+[auth]
+type = "basic"
+username = "ana"
+password = "beside-a-variable-1717{{suffix}}"
+"##,
+        ),
+        (
+            "apis/api/json.toml",
+            r#"
+# password: in-a-comment-1515
+name = "Json"
+description = """
+Log in with **password**: in-a-description-1414
+or with in-the-query-4444."""
+method = "POST"
+url = "/a/in-the-query-4444/{password}"
+query = [
+    { name = "api_key", value = "in-the-query-4444" },
+    { name = "q", value = "sk_live_abcdefghijklmnop" },
+]
+headers = [
+    { name = "Authorization", value = "Bearer in-a-header-1111" },
+    { name = "X-Token", value = "in-a-turned-off-header-2222", enabled = false },
+    { name = "Referer", value = "https://a.example/?token=in-a-referer-1313&b=1" },
+    { name = "Cookie", value = "session=in-a-cookie-1616; theme=dark" },
+    { name = "X-Note", value = "1", description = "token: in-a-row-description-2121" },
+]
+[path]
+password = "in-the-path-5555"
+[auth]
+type = "none"
+[body]
+type = "json"
+text = '''
+{
+  "password": "in-a-json-6666",
+  "inside": "{\"token\": \"in-a-json-of-a-json-1919\"}",
+  "back": "https://a.example/?access_token=in-an-address-of-a-json-2020",
+  "user": "ana",
+  "again": "in-a-header-1111"
+}'''
+"#,
+        ),
+        (
+            "apis/api/xml.toml",
+            r#"
+method = "POST"
+url = "/xml"
+[body]
+type = "xml"
+text = "<a><password>in-an-xml-7777</password></a>"
+"#,
+        ),
+        (
+            "apis/api/form.toml",
+            r#"
+method = "POST"
+url = "/form"
+[body]
+type = "form"
+fields = [
+    { name = "user", value = "ana" },
+    { name = "password", value = "in-a-form-8888" },
+]
+"#,
+        ),
+        (
+            "apis/api/parts.toml",
+            r#"
+method = "POST"
+url = "/parts"
+[body]
+type = "multipart"
+parts = [
+    { name = "client_secret", value = "in-a-part-9999" },
+    { name = "file", file = "key.pem" },
+]
+"#,
+        ),
+        ("apis/api/key.pem", "password=in-a-file-1818"),
+        (
+            "apis/api/text.toml",
+            r#"
+method = "POST"
+url = "/text"
+[body]
+type = "text"
+text = "token = in-a-text-1010"
+"#,
+        ),
+        (
+            "apis/api/template.toml",
+            r#"
+method = "POST"
+url = "/template"
+[body]
+type = "text"
+text = "{{#if}} password=in-a-field-of-no-variables-2525"
+variables = false
+"#,
+        ),
+        (
+            "apis/api/from-a-file.toml",
+            r#"
+method = "POST"
+url = "/file"
+[body]
+type = "json"
+file = "body.json"
+"#,
+        ),
+        (
+            "apis/api/body.json",
+            r#"{"a": 1, "password": "in-a-file-1818"}"#,
+        ),
+        (
+            "environments/live.toml",
+            r#"
+description = "The key is AKIAABCDEFGHIJKLMNOP"
+[variables]
+base = "https://ana:in-a-base-address-2424@api.example"
+password = "in-an-environment-1212"
+session = "in-another-environment-2323"
+user = "ana"
+suffix = "1"
+"#,
+        ),
+        (
+            "environments/test.toml",
+            r#"
+[variables]
+base = "https://test.example"
+session = { secret = "prompt" }
+"#,
+        ),
+    ])
+}
+
+/// Each way that `secret` could be read in a file.
+fn forms(secret: &str) -> Vec<String> {
+    let encoded = STANDARD.encode(secret);
+    // Whatever is before it moves what base64 says.
+    vec![
+        secret.to_owned(),
+        encoded.trim_end_matches('=').to_owned(),
+        STANDARD.encode(format!("ana:{secret}")),
+        secret.replace('-', "%2D"),
+    ]
+}
+
+#[test]
+fn no_secret_goes_out_in_any_format() {
+    let person = person();
+    for format in ALL {
+        for chosen in [&[][..], &["live"], &["live", "test"]] {
+            let export = person.export(chosen, format);
+            let report = format!("{:?} {:?}", export.left_out, export.secrets);
+            for secret in WRITTEN.iter().chain(&SHAPED) {
+                for form in forms(secret) {
+                    for (name, bytes) in files_of(&export) {
+                        let text = String::from_utf8_lossy(&bytes);
+                        assert!(!text.contains(&form), "{format:?} {name}: {form}\n{text}");
+                        assert!(!name.contains(&form), "{format:?} {name}");
+                    }
+                    assert!(!report.contains(&form), "{format:?}: {form}\n{report}");
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn where_a_secret_was_its_variable_is_and_the_person_is_told() {
+    let person = person();
+    for format in ALL {
+        let export = person.export(&["live"], format);
+        let texts: Vec<_> = files_of(&export).into_values().collect();
+        let texts: Vec<_> = texts
+            .iter()
+            .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+            .collect();
+        let all = texts.join("\n");
+        let variables: Vec<&String> = export
+            .left_out
+            .iter()
+            .filter_map(|one| match &one.what {
+                What::Secret(name) => Some(name),
+                _ => None,
+            })
+            .collect();
+        assert!(!variables.is_empty());
+        for name in variables {
+            assert!(
+                export.secrets.contains(name) || format == Format::OpenApi,
+                "{name}"
+            );
+        }
+        for name in &export.secrets {
+            assert!(all.contains(name.as_str()), "{format:?}: {name}\n{all}");
+        }
+        // What is no secret stays.
+        for own in ["theme", "\"user\"", "/template"] {
+            assert!(all.contains(own), "{format:?}: {own}\n{all}");
+        }
+    }
+}
+
+#[test]
+fn a_secret_has_one_variable_wherever_it_is() {
+    let export = person().export(&[], Format::Http);
+    let text = text_of(&export, &export.files()[0]);
+    // The one of the header is in the body too, and the one of the query in the path.
+    assert!(
+        text.contains("Authorization: Bearer {{Authorization}}"),
+        "{text}"
+    );
+    assert!(text.contains("\"again\": \"{{Authorization}}\""), "{text}");
+    assert!(text.contains("/a/{{api_key}}/"), "{text}");
+    assert!(text.contains("api_key={{api_key}}"), "{text}");
+    assert!(
+        text.contains("session={{session_2}}; theme={{theme}}"),
+        "{text}"
+    );
+}
+
+#[test]
+fn a_file_that_the_request_does_not_have_beside_it_is_not_read() {
+    let person = Person::new(&[
+        (
+            "apis/api/a.toml",
+            "method = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"file\"\nfile = \"big.bin\"",
+        ),
+        (
+            "apis/api/b.toml",
+            "method = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"file\"\nfile = \"none.bin\"",
+        ),
+        (
+            "personal/apis/own/c.toml",
+            "method = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"file\"\nfile = \"C:/Users/ana/.ssh/id_ed25519\"",
+        ),
+        (
+            "personal/apis/own/d.toml",
+            "method = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"text\"\nfile = \"../other/e.txt\"",
+        ),
+        ("personal/apis/other/e.txt", "of another collection"),
+    ]);
+    person.write_bytes("apis/api/big.bin", &vec![b'a'; 16 * 1024 * 1024 + 1]);
+    let export = person.export(&[], Format::Files);
+    assert_eq!(files_of(&export).len(), 2, "{:?}", files_of(&export).keys());
+    assert_eq!(
+        whats(&export),
+        [
+            &What::FileNotRead("big.bin".into()),
+            &What::FileNotRead("none.bin".into())
+        ]
+    );
+    for format in ALL {
+        let export = person.folders().export("own", &[], format).unwrap();
+        for (name, bytes) in files_of(&export) {
+            let text = String::from_utf8_lossy(&bytes);
+            for own in ["Users", "ana", ".ssh", "of another collection"] {
+                assert!(!text.contains(own), "{format:?} {name}: {text}");
+            }
+        }
+        let told = What::FileNotRead("id_ed25519".into());
+        assert!(whats(&export).contains(&&told), "{:?}", export.left_out);
+    }
+}
+
+#[cfg(unix)]
+#[test]
+fn a_link_to_a_file_of_the_persons_is_not_followed() {
+    let person = Person::new(&[(
+        "apis/api/a.toml",
+        "method = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"text\"\nfile = \"link.txt\"",
+    )]);
+    std::fs::write(person.at("private.txt"), "of the person").unwrap();
+    let link = person.at("shop/.spelaion/apis/api/link.txt");
+    std::os::unix::fs::symlink(person.at("private.txt"), link).unwrap();
+    for format in ALL {
+        let export = person.export(&[], format);
+        for (name, bytes) in files_of(&export) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("of the person"), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn a_value_that_is_secret_in_one_environment_is_so_in_all() {
+    let person = Person::new(&[
+        (
+            "apis/api/a.toml",
+            "method = \"GET\"\nurl = \"https://a.example\"\nquery = [{ name = \"q\", value = \"{{word}}\" }]\n[auth]\ntype = \"bearer\"\ntoken = \"{{pass}}\"",
+        ),
+        (
+            "environments/one.toml",
+            "[variables]\nword = \"plain-value-1\"\npass = \"only-the-use-says-it\"\nrepeated = \"only-the-use-says-it\"",
+        ),
+        (
+            "environments/two.toml",
+            "[variables]\nword = { secret = \"prompt\" }",
+        ),
+    ]);
+    for format in ALL {
+        let export = person.export(&["one"], format);
+        for (name, bytes) in files_of(&export) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("plain-value-1"), "{name}: {text}");
+            assert!(!text.contains("only-the-use-says-it"), "{name}: {text}");
+        }
+    }
+}
+
+#[test]
+fn what_would_still_have_a_secret_is_not_written() {
+    // A method is not looked at: nothing can be in its place.
+    let person = Person::new(&[(
+        "apis/api/a.toml",
+        "method = \"ghp_abcdefghijklmnop0123456789\"\nurl = \"https://a.example/a\"",
+    )]);
+    // These have no such method: neither they nor what is told of it have the secret.
+    for format in [Format::OpenApi, Format::Http] {
+        let export = person.export(&[], format);
+        for (name, bytes) in files_of(&export) {
+            assert!(!String::from_utf8_lossy(&bytes).contains("ghp_"), "{name}");
+        }
+        assert!(
+            whats(&export)
+                .iter()
+                .any(|one| matches!(one, What::Method(_)))
+        );
+        assert!(!format!("{:?}", export.left_out).contains("ghp_"));
+    }
+    for format in [Format::Postman, Format::Files] {
+        let done = person.folders().export(&person.id("api"), &[], format);
+        assert!(
+            matches!(done, Err(NotExported::StillSecret { .. })),
+            "{format:?}"
+        );
+    }
+}
+
+#[test]
+fn a_secret_that_is_the_name_of_something_goes_out_in_none() {
+    const TOKEN: &str = "ghp_abcdefghijklmnop0123456789";
+    let request = format!(
+        r#"
+method = "GET"
+url = "https://a.example/{{{{{TOKEN}}}}}/{{{TOKEN}}}"
+query = [{{ name = "{TOKEN}", value = "1" }}]
+headers = [{{ name = "{TOKEN}", value = "1" }}]
+[path]
+{TOKEN} = "{{{{{TOKEN}}}}}"
+[capture]
+{TOKEN} = {{ on = "status" }}
+"#
+    );
+    let environment = format!("[variables]\n{TOKEN} = \"1\"");
+    let person = Person::new(&[
+        (&*format!("apis/api/{TOKEN}/{TOKEN}.toml"), &*request),
+        ("environments/live.toml", &*environment),
+        (&*format!("environments/{TOKEN}.toml"), &*environment),
+    ]);
+    for format in ALL {
+        let export = person.export(&["live", TOKEN], format);
+        for (name, bytes) in files_of(&export) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("ghp_"), "{format:?} {name}: {text}");
+            assert!(!text.contains("{{{{"), "{format:?} {name}: {text}");
+            assert!(!name.contains("ghp_"), "{format:?} {name}");
+        }
+        assert!(!format!("{:?}", export.left_out).contains("ghp_"));
+        assert!(!format!("{:?}", (&export.secrets, &export.no_value)).contains("ghp_"));
+    }
+}

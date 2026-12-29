@@ -11,6 +11,7 @@
 //! - `saving`: only the lines that change.
 //! - `editing`: what a person does with the tree.
 //! - `tab`: what a person changes of a request.
+//! - `taken_out`: a file, to be put in somebody else's folder.
 //!
 //! Nothing here sends, expands a variable or reads a secret.
 
@@ -24,6 +25,7 @@ mod rows;
 mod saving;
 mod schemas;
 mod tab;
+mod taken_out;
 mod template;
 mod tree;
 
@@ -44,10 +46,11 @@ pub(crate) use path::{NotReplaced, encoded_in_path, fill_path, replace_in_addres
 pub use reading::{InvalidRequest, RequestProblem};
 pub(crate) use reading::{could_be_a_teams, is_reserved, is_token, split_address, with_lf};
 pub use saving::SaveError;
-pub(crate) use saving::save;
+pub(crate) use saving::{as_text, save};
 pub(crate) use schemas::schema;
 pub use schemas::{folder_schema, request_schema};
 pub use tab::Edited;
+pub(crate) use taken_out::{folder_text, request_text};
 pub(crate) use template::{
     Unreplaced, around_variables, has_mistyped, is_variable_name, replaced, variable_names,
     variables_in,

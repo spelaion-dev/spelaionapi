@@ -39,10 +39,13 @@ toml = { workspace = true }
 toml_edit = { workspace = true }
 uppsala = { workspace = true }
 url = { workspace = true }
+zip = { workspace = true }
 
 [dev-dependencies]
 # The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.
 h2 = "0.4"
+# Whether an exported OpenAPI is one, by its own schema. It asks nobody for it.
+jsonschema = { version = "0.68", default-features = false }
 # An SSH server for the network profiles, with the features that spelaion-transport gives it.
 russh = { version = "0.66", default-features = false, features = ["ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
