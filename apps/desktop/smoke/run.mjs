@@ -202,12 +202,12 @@ async function exportedCollection(texts) {
   const environment = join(personal, "environments/smoke-export.toml");
   mkdirSync(folder, { recursive: true });
   mkdirSync(join(personal, "environments"), { recursive: true });
-  writeFileSync(join(folder, "_folder.toml"), 'name = "Smoke export"\nbase_url = "{{export-base}}"\n');
+  writeFileSync(join(folder, "_folder.toml"), 'schema_version = 1\nname = "Smoke export"\nbase_url = "{{export-base}}"\n');
   writeFileSync(
     join(folder, "create.toml"),
-    'name = "Create"\nmethod = "POST"\nurl = "/orders"\nheaders = [{ name = "X-Api-Key", value = "hunter-in-a-header" }, { name = "X-Trace", value = "{{export-token}}" }]\n[options]\nfollow_redirects = false\n',
+    'schema_version = 1\nname = "Create"\nmethod = "POST"\nurl = "/orders"\nheaders = [{ name = "X-Api-Key", value = "hunter-in-a-header" }, { name = "X-Trace", value = "{{export-token}}" }]\n[options]\nfollow_redirects = false\n',
   );
-  writeFileSync(environment, 'name = "Smoke staging"\n[variables]\nexport-base = "https://api.example.com"\nexport-token = { secret = "prompt" }\n');
+  writeFileSync(environment, 'schema_version = 1\nname = "Smoke staging"\n[variables]\nexport-base = "https://api.example.com"\nexport-token = { secret = "prompt" }\n');
   await page.comeBack();
   await openExport(texts);
   await page.waitFor("its environment, chosen", `[...document.querySelectorAll('dialog[open] .check-field')].find((one) => one.textContent === 'Smoke staging')?.querySelector('input').checked`);
