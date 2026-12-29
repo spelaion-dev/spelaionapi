@@ -79,6 +79,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             environments::save_environment,
             environments::delete_environment,
             environments::variables_used,
+            environments::variables_of,
             cookies::list_cookies,
             cookies::read_cookie,
             cookies::delete_cookie,

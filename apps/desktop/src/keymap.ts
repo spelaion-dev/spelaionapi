@@ -10,6 +10,8 @@ export type CommandId =
   | "send_request"
   | "cancel_request"
   | "save_response"
+  | "show_variable"
+  | "make_variable"
   | "paste_curl"
   | "copy_as_curl"
   | "copy_as_code"
@@ -54,6 +56,8 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "send_request", keys: "Ctrl+Enter" },
   { id: "cancel_request", keys: "" },
   { id: "save_response", keys: "" },
+  { id: "show_variable", keys: "Ctrl+." },
+  { id: "make_variable", keys: "" },
   { id: "paste_curl", keys: "" },
   { id: "copy_as_curl", keys: "" },
   { id: "copy_as_code", keys: "" },
@@ -212,6 +216,13 @@ export function isRequestCommand(id: CommandId): id is RequestCommand {
   return id === "send_request" || id === "cancel_request" || id === "save_response" || id === "choose_environment";
 }
 
+/** A command of the field that has the focus, about what is written there. */
+export type VariableCommand = "show_variable" | "make_variable";
+
+export function isVariableCommand(id: CommandId): id is VariableCommand {
+  return id === "show_variable" || id === "make_variable";
+}
+
 /** A command of what is selected in the tree of requests. */
 export type TreeCommand = "new_folder" | "rename_item" | "duplicate_item" | "move_item" | "delete_item";
 
@@ -233,6 +244,8 @@ export function needsTab(id: CommandId): boolean {
     case "send_request":
     case "cancel_request":
     case "save_response":
+    case "show_variable":
+    case "make_variable":
     case "copy_as_curl":
     case "copy_as_code":
     case "choose_environment":

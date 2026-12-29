@@ -46,7 +46,7 @@ function split(address: string): { readonly before: string; readonly query: stri
 }
 
 /** What a part says. A `%` that encodes nothing is a `%`. */
-function decoded(part: string): string {
+export function decoded(part: string): string {
   return part.replaceAll("+", " ").replace(/(?:%[\da-f]{2})+/gi, (run) => {
     try {
       return decodeURIComponent(run);

@@ -1,8 +1,10 @@
 import { useTranslation } from "react-i18next";
 import type { Row } from "../address";
 import { BLANK_PART, type PartRow } from "../drafts";
+import { CONTENT_TYPES, HEADER_NAMES, valuesOf } from "../headers";
 import { FileField } from "./FileField";
 import { Icon } from "./Icons";
+import { VariableField } from "./VariableField";
 
 /** What each row of a table is. */
 type RowKind = "parameter" | "header" | "field" | "part";
@@ -16,10 +18,25 @@ function EnabledCell({ kind, row, enabled, onChange }: { kind: RowKind; row: num
   );
 }
 
-function TextCell({ label, value, className = "rows-field", onChange }: { label: string; value: string; className?: string; onChange: (value: string) => void }) {
+/** The name of a row, which no variable can be in. */
+function NameCell({ label, value, suggestions, onChange }: { label: string; value: string; suggestions?: readonly string[]; onChange: (value: string) => void }) {
   return (
     <td>
-      <input type="text" className={className} aria-label={label} spellCheck={false} autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
+      {suggestions === undefined ? (
+        <input type="text" className={NAME_FIELD} aria-label={label} spellCheck={false} autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
+      ) : (
+        <VariableField className={NAME_FIELD} aria-label={label} value={value} takesVariables={false} suggestions={suggestions} onChange={onChange} />
+      )}
+    </td>
+  );
+}
+
+const NAME_FIELD = "rows-field rows-field-name";
+
+function ValueCell({ label, called, value, suggestions, onChange }: { label: string; called: string; value: string; suggestions?: readonly string[]; onChange: (value: string) => void }) {
+  return (
+    <td>
+      <VariableField className="rows-field" aria-label={label} called={called} value={value} suggestions={suggestions ?? []} onChange={onChange} />
     </td>
   );
 }
@@ -74,6 +91,7 @@ export function RowsTable({
   onRemove: (id: number) => void;
 }) {
   const { t } = useTranslation("shell");
+  const isHeader = kind === "header";
   const blank: Row = { id: nextRow, name: "", value: "", enabled: true, description: null };
   return (
     <table className="rows">
@@ -95,8 +113,8 @@ export function RowsTable({
           return (
             <tr key={id} data-enabled={enabled} title={description ?? undefined}>
               <EnabledCell kind={kind} row={row} enabled={isBlank ? null : enabled} onChange={(enabled) => onChange(id, { enabled })} />
-              <TextCell label={t(`rows.${kind}.nameOf`, { row })} className="rows-field rows-field-name" value={name} onChange={(name) => onChange(id, { name })} />
-              <TextCell label={t(`rows.${kind}.valueOf`, { row })} value={value} onChange={(value) => onChange(id, { value })} />
+              <NameCell label={t(`rows.${kind}.nameOf`, { row })} value={name} {...(isHeader ? { suggestions: HEADER_NAMES } : {})} onChange={(name) => onChange(id, { name })} />
+              <ValueCell label={t(`rows.${kind}.valueOf`, { row })} called={name} value={value} {...(isHeader ? { suggestions: valuesOf(name) } : {})} onChange={(value) => onChange(id, { value })} />
               <RemoveCell kind={kind} row={row} isBlank={isBlank} onRemove={() => onRemove(id)} />
             </tr>
           );
@@ -148,7 +166,7 @@ export function PartsTable({
           return (
             <tr key={id} data-enabled={enabled} title={description ?? undefined}>
               <EnabledCell kind="part" row={row} enabled={isBlank ? null : enabled} onChange={(enabled) => onChange(id, { enabled })} />
-              <TextCell label={t("rows.part.nameOf", { row })} className="rows-field rows-field-name" value={name} onChange={(name) => onChange(id, { name })} />
+              <NameCell label={t("rows.part.nameOf", { row })} value={name} onChange={(name) => onChange(id, { name })} />
               <td>
                 <select className="rows-field" aria-label={t("rows.part.kindOf", { row })} value={isFile ? "file" : "value"} onChange={(event) => onChange(id, { isFile: event.target.value === "file" })}>
                   <option value="value">{t("rows.part.isValue")}</option>
@@ -157,12 +175,12 @@ export function PartsTable({
               </td>
               {isFile ? (
                 <td>
-                  <FileField label={t("rows.part.fileOf", { row })} choose={t("rows.part.chooseOf", { row })} inTable value={file} onChange={(file) => onChange(id, { file })} onChoose={() => onChoose(id)} />
+                  <FileField label={t("rows.part.fileOf", { row })} choose={t("rows.part.chooseOf", { row })} inTable takesVariables value={file} onChange={(file) => onChange(id, { file })} onChoose={() => onChoose(id)} />
                 </td>
               ) : (
-                <TextCell label={t("rows.part.valueOf", { row })} value={value} onChange={(value) => onChange(id, { value })} />
+                <ValueCell label={t("rows.part.valueOf", { row })} called={name} value={value} onChange={(value) => onChange(id, { value })} />
               )}
-              <TextCell label={t("rows.part.typeOf", { row })} value={contentType} onChange={(contentType) => onChange(id, { contentType })} />
+              <ValueCell label={t("rows.part.typeOf", { row })} called="content_type" value={contentType} suggestions={CONTENT_TYPES} onChange={(contentType) => onChange(id, { contentType })} />
               <RemoveCell kind="part" row={row} isBlank={isBlank} onRemove={() => onRemove(id)} />
             </tr>
           );
@@ -193,15 +211,7 @@ export function PathTable({ names, values, onChange }: { names: readonly string[
               {name}
             </th>
             <td>
-              <input
-                type="text"
-                className="rows-field"
-                aria-label={t("rows.path.valueOf", { name })}
-                spellCheck={false}
-                autoComplete="off"
-                value={values[name] ?? ""}
-                onChange={(event) => onChange(name, event.target.value)}
-              />
+              <VariableField className="rows-field" aria-label={t("rows.path.valueOf", { name })} called={name} value={values[name] ?? ""} onChange={(value) => onChange(name, value)} />
             </td>
           </tr>
         ))}

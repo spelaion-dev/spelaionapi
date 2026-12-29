@@ -1,7 +1,7 @@
 import { Channel } from "@tauri-apps/api/core";
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
+import { decoded, pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
 import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem } from "../bindings";
 import {
   AUTH_KINDS,
@@ -42,6 +42,7 @@ import { PartsTable, PathTable, RowsTable } from "./RowsTable";
 import { Segmented } from "./Segmented";
 import type { SendAnswer } from "./SendDialogs";
 import { UsedVariables } from "./UsedVariables";
+import { VariableField } from "./VariableField";
 
 type Answered = { readonly status: "ok"; readonly data: AskedSendItem } | { readonly status: "error"; readonly error: CommandError };
 const answered = (result: Answered) => (result.status === "ok" ? result.data : { error: result.error });
@@ -357,21 +358,16 @@ export const RequestTab = memo(function RequestTab({
             </option>
           ))}
         </select>
-        <input
-          type="text"
+        <VariableField
           inputMode="url"
           className="input request-address"
           aria-label={t("request.address")}
           aria-invalid={wrongAddress}
           aria-describedby={wrongAddress ? `refused-${id}` : undefined}
           placeholder={t("request.addressExample")}
-          spellCheck={false}
-          autoComplete="off"
           value={address}
-          onChange={(event) => {
-            const { value } = event.target;
-            write((now) => withAddress(now, value));
-          }}
+          read={decoded}
+          onChange={(value) => write((now) => withAddress(now, value))}
           onPaste={(event) => {
             const text = event.clipboardData.getData("text/plain");
             if (!isCurl(text)) return;
@@ -493,6 +489,7 @@ export const RequestTab = memo(function RequestTab({
           <FileField
             label={t("request.bodyFile")}
             choose={t("request.chooseFile")}
+            takesVariables
             value={body.file}
             describedBy={`body-file-${id}`}
             onChange={(file) => writeBody({ file })}
@@ -508,6 +505,7 @@ export const RequestTab = memo(function RequestTab({
           key={draft.reading}
           label={t("request.bodyEditor", { kind })}
           language={isText(body.kind) ? body.kind : "text"}
+          takesVariables={body.variables}
           initial={body.text}
           preferences={preferences}
           onChange={(text) => writeBody({ text })}

@@ -166,6 +166,11 @@ export const commands = {
 	 *  worth where it would be sent. Reads no secret.
 	 */
 	variablesUsed: (draft: DraftItem_Deserialize) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_used", { draft })),
+	/**
+	 *  Every variable that a request can use where it would be sent, in order, and what each one is
+	 *  worth there. Reads no secret.
+	 */
+	variablesOf: (environment: string | null) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_of", { environment })),
 	/**  The cookies of an environment; with `null`, the ones of what is sent in none. */
 	listCookies: (environment: string | null) => typedError<CookieItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_cookies", { environment })),
 	/**  What one of them is worth; `null` when it is not there any more. */

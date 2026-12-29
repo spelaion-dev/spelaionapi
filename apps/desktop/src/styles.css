@@ -31,6 +31,7 @@
   --code-name: #2856b0;
   --code-string: #a4251e;
   --code-literal: #14612a;
+  --code-variable: #6b3fa0;
   /* Status, each with a soft background and the text that reads on it. */
   --success-soft: #e3f4e7;
   --success-fg: #14612a;
@@ -144,6 +145,10 @@
   --dialog-sm: 400px;
   --dialog-md: 560px;
   --menu-min-w: 180px;
+  /* The list of what completes a name, and the card of a variable. */
+  --completions-max-w: 480px;
+  --completions-max-h: 220px;
+  --variable-card-w: 320px;
   /* A primary or danger button while it waits. */
   --disabled-opacity: 0.6;
   /* The Settings dialog: its height, its list of categories, and its fields. */
@@ -188,6 +193,7 @@
   --code-name: #94b8ff;
   --code-string: #e6a19b;
   --code-literal: #83c995;
+  --code-variable: #c9a7ff;
   --success-soft: #1e3526;
   --success-fg: #6bd47b;
   --info-soft: #22304c;
@@ -1570,6 +1576,157 @@ select.rows-field {
 }
 .code-literal {
   color: var(--code-literal);
+}
+/* A `{{name}}`, in the editor and in a field of one line. One without a value has more than a
+   color of its own. */
+.code-variable {
+  color: var(--code-variable);
+}
+.code-variable-without {
+  color: var(--danger-fg);
+  text-decoration: underline wavy;
+  text-decoration-thickness: var(--hairline);
+}
+/* A field of one line that takes variables (`VariableField`). What is colored is drawn over the
+   browser's own field, which keeps the cursor and the selection and shows no letters. */
+.variable-field {
+  position: relative;
+  display: flex;
+  flex: 1 1 auto;
+  min-width: 0;
+}
+.variable-field-under {
+  caret-color: var(--fg);
+  -webkit-text-fill-color: transparent;
+}
+.variable-field-under::selection {
+  background: var(--accent-soft);
+}
+.variable-field-over {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  align-items: center;
+  height: 100%;
+  border-color: transparent;
+  background: transparent;
+  pointer-events: none;
+}
+.variable-field-clip {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+}
+.variable-field-text {
+  display: inline-block;
+  white-space: pre;
+}
+/* With the system's own colors, the field shows its own letters. */
+@media (forced-colors: active) {
+  .variable-field-under {
+    -webkit-text-fill-color: currentColor;
+  }
+  .variable-field-over {
+    visibility: hidden;
+  }
+}
+/* What completes what is being written in one. The editor's list looks the same. */
+.completions {
+  position: fixed;
+  z-index: var(--z-popover);
+  max-width: var(--completions-max-w);
+  overflow: hidden;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-md);
+  background: var(--panel);
+  box-shadow: var(--shadow-popover);
+}
+.completions-list {
+  max-height: var(--completions-max-h);
+  margin: 0;
+  padding: 0;
+  overflow-y: auto;
+  list-style: none;
+}
+.completion {
+  display: flex;
+  align-items: center;
+  gap: var(--space-lg);
+  min-height: var(--row-h);
+  padding: 0 var(--space-md);
+  cursor: pointer;
+}
+.completion[aria-selected="true"] {
+  background: var(--accent-soft);
+}
+.completion-name {
+  flex: none;
+  max-width: 100%;
+  overflow: hidden;
+  font-family: var(--font-code);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.completion-detail {
+  min-width: 0;
+  margin-inline-start: auto;
+  overflow: hidden;
+  color: var(--muted);
+  font-size: var(--text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.completion[aria-selected="true"] > .completion-detail {
+  color: var(--fg);
+}
+.completions-more {
+  margin: 0;
+  padding: var(--space-xs) var(--space-md);
+  border-top: var(--hairline) solid var(--line);
+  color: var(--muted);
+  font-size: var(--text-sm);
+}
+/* What a variable is worth, beside it. */
+.variable-card {
+  position: fixed;
+  z-index: var(--z-popover);
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  width: max-content;
+  max-width: var(--variable-card-w);
+  padding: var(--space-lg);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-lg);
+  background: var(--panel);
+  box-shadow: var(--shadow-popover);
+}
+.variable-card:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+}
+.variable-card-name,
+.variable-card-worth {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.variable-card-name {
+  font-weight: 600;
+}
+.variable-card-worth {
+  max-height: var(--completions-max-h);
+  overflow-y: auto;
+  font-family: var(--font-code);
+  white-space: pre-wrap;
+}
+.variable-card-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+}
+.variable-card-actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--space-md);
 }
 /* A request's method, address and Send. */
 .request-line {

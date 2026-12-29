@@ -91,7 +91,7 @@ for (const [name, theme] of THEMES) {
     // The focus outline and the editor's cursor.
     atLeast(theme, "--accent", "--bg", 3, "the focus outline on the window");
     // What is written in the editor, on its surface and on what is selected in it.
-    for (const text of ["--fg", "--muted", "--code-name", "--code-string", "--code-literal"]) {
+    for (const text of ["--fg", "--muted", "--code-name", "--code-string", "--code-literal", "--code-variable", "--danger-fg"]) {
       atLeast(theme, text, "--editor-bg", 4.5, `${text} in the editor`);
     }
     // What a status is, in the answer's bar.
@@ -103,7 +103,7 @@ for (const [name, theme] of THEMES) {
     atLeast(theme, "--fg", "--warning-soft", 4.5, "a match in a body");
     atLeast(theme, "--accent", "--editor-bg", 3, "the line around a match");
     const selection = over(theme, "--accent-soft", "--panel");
-    for (const text of ["--fg", "--code-name", "--code-string", "--code-literal"]) atLeast(theme, text, selection, 4.5, `${text} selected in the editor`);
+    for (const text of ["--fg", "--code-name", "--code-string", "--code-literal", "--code-variable", "--danger-fg"]) atLeast(theme, text, selection, 4.5, `${text} selected in the editor`);
   });
 }
 

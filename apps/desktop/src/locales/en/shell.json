@@ -434,6 +434,8 @@
       "send_request": "Send the request",
       "cancel_request": "Cancel the request",
       "save_response": "Save the response's body to a file",
+      "show_variable": "Show the variable under the cursor",
+      "make_variable": "Make a variable of what is selected",
       "command_palette": "Show every command",
       "toggle_side_panel": "Hide or show the side panel",
       "open_settings": "Settings",
@@ -471,7 +473,11 @@
     },
     "unselected": "Needs something selected in Requests",
     "noTeam": "Needs something of a team selected in Requests",
-    "noEnvironment": "Needs an environment that is chosen"
+    "noEnvironment": "Needs an environment that is chosen",
+    "not": {
+      "show_variable": "Needs the cursor on a variable",
+      "make_variable": "Needs text selected in a request, and an environment that is chosen"
+    }
   },
   "finder": {
     "mode": "What to look for",
@@ -656,7 +662,8 @@
     "replace": "Replace",
     "replace all": "Replace all",
     "current match": "current match",
-    "on line": "on line"
+    "on line": "on line",
+    "Completions": "Completions"
   },
   "code": {
     "title": "Copy as code",
@@ -797,7 +804,29 @@
     "hidden": "Hidden: it may be a secret",
     "secret": "Secret ({{reference}})",
     "none": "It has no value here",
-    "missing": "It needs {{names}}, which has no value"
+    "missing": "It needs {{names}}, which has no value",
+    "without": "With no value here: {{names}}",
+    "see": "See “{{name}}”",
+    "make": "Make a variable…",
+    "noEnvironment": "No environment is chosen",
+    "hasVariables": "It has a variable inside already",
+    "cut": "Cut",
+    "copy": "Copy",
+    "paste": "Paste",
+    "menu": "What to do with the text",
+    "card": "Variable {{name}}",
+    "from": "From the environment “{{environment}}”",
+    "fromTeam": "From the environment “{{environment}}”, of the team “{{team}}”",
+    "newValue": "Value of {{name}}",
+    "inTeam": "It is written in the file of the team “{{team}}”, and it is reviewed as any other change.",
+    "editEnvironment": "Edit the environment",
+    "change": "Change",
+    "give": "Give it a value",
+    "makeTitle": "Make a variable",
+    "makeText": "It is written in the environment “{{environment}}”, and its name takes its place in the request.",
+    "makeConfirm": "Make the variable",
+    "badName": "Only letters, digits, “_”, “-” and “.”.",
+    "exists": "The environment already has “{{name}}”."
   },
   "ask": {
     "secretsTitle": "A secret is needed",

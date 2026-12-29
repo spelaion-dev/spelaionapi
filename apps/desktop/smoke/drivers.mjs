@@ -33,6 +33,7 @@ const KEYS = {
   ArrowUp: { code: 38, webdriver: "\uE013" },
   ArrowDown: { code: 40, webdriver: "\uE015" },
   ArrowRight: { code: 39, webdriver: "\uE014" },
+  ".": { code: 190, webdriver: "." },
   Delete: { code: 46, webdriver: "\uE017" },
   F2: { code: 113, webdriver: "\uE032" },
   F5: { code: 116, webdriver: "\uE035" },

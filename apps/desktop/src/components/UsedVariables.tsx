@@ -1,34 +1,22 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type DraftItem, type UsedVariableItem_Serialize as UsedVariableItem } from "../bindings";
-import { errorText, fileProblemText } from "../errorText";
+import { worthText } from "../environmentTexts";
+import { errorText } from "../errorText";
 import type { Environments } from "../useEnvironments";
+import { hasValue, type Worth } from "../useVariables";
 
 /** How long the person stops writing before the core is asked again, in milliseconds. */
 const WAIT = 200;
 
 type Used = { readonly kind: "asking" } | { readonly kind: "failed"; readonly error: CommandError } | { readonly kind: "known"; readonly variables: readonly UsedVariableItem[] };
 
-function Worth({ worth }: { worth: UsedVariableItem["worth"] }) {
+/** What a variable is worth, or what is said of that: only a value looks like one. */
+export function WorthText({ worth }: { worth: Worth }) {
   const { t } = useTranslation("shell");
-  switch (worth.kind) {
-    case "text":
-      return worth.text === "" ? <span className="variable-note">{t("variables.empty")}</span> : worth.text;
-    case "hidden":
-      return <span className="variable-note">{t("variables.hidden")}</span>;
-    case "secret":
-      return <span className="variable-note">{t("variables.secret", { reference: worth.reference })}</span>;
-    case "none":
-      return <span className="variable-problem">{t("variables.none")}</span>;
-    case "missing":
-      return <span className="variable-problem">{t("variables.missing", { names: worth.missing.join(", ") })}</span>;
-    case "userFile":
-      return <span className="variable-problem">{fileProblemText(t, worth.problem)}</span>;
-    default: {
-      const unknown: never = worth;
-      return unknown;
-    }
-  }
+  const text = worthText(t, worth);
+  if (worth.kind === "text" && worth.text !== "") return text;
+  return <span className={hasValue(worth) ? "variable-note" : "variable-problem"}>{text}</span>;
 }
 
 /** The variables that the request uses and what each one is worth where it would be sent. The
@@ -79,7 +67,7 @@ export function UsedVariables({ draft, environments }: { draft: DraftItem; envir
                     {name}
                   </th>
                   <td className="rows-fixed">
-                    <Worth worth={worth} />
+                    <WorthText worth={worth} />
                   </td>
                 </tr>
               ))}

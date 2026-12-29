@@ -1,5 +1,6 @@
 import { useTranslation } from "react-i18next";
 import { Icon } from "./Icons";
+import { VariableField } from "./VariableField";
 
 /** The name of a file, that can be written or chosen in the system's own dialog. */
 export function FileField({
@@ -8,6 +9,7 @@ export function FileField({
   button,
   value,
   inTable = false,
+  takesVariables = false,
   describedBy,
   onChange,
   onChoose,
@@ -19,23 +21,21 @@ export function FileField({
   button?: string;
   value: string;
   inTable?: boolean;
+  /** Whether it is of a request, whose files can be named with variables. */
+  takesVariables?: boolean;
   describedBy?: string;
   onChange: (file: string) => void;
   onChoose: () => void;
 }) {
   const { t } = useTranslation("shell");
+  const className = inTable ? "rows-field" : "input file-field-name";
   return (
     <div className="file-field">
-      <input
-        type="text"
-        className={inTable ? "rows-field" : "input file-field-name"}
-        aria-label={label}
-        aria-describedby={describedBy}
-        spellCheck={false}
-        autoComplete="off"
-        value={value}
-        onChange={(event) => onChange(event.target.value)}
-      />
+      {takesVariables ? (
+        <VariableField className={className} aria-label={label} aria-describedby={describedBy} called="file" value={value} onChange={onChange} />
+      ) : (
+        <input type="text" className={className} aria-label={label} aria-describedby={describedBy} spellCheck={false} autoComplete="off" value={value} onChange={(event) => onChange(event.target.value)} />
+      )}
       {inTable ? (
         <button type="button" className="icon-button" aria-label={choose} title={t("request.chooseFile")} onClick={onChoose}>
           <Icon name="chooseFile" />

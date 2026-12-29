@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
@@ -12,6 +12,7 @@ import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
 import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
 import { HistoryPanel } from "./components/HistoryPanel";
+import { MakeVariableDialog } from "./components/MakeVariableDialog";
 import { PostmanDialog } from "./components/PostmanDialog";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
@@ -21,12 +22,13 @@ import { SendAskDialog } from "./components/SendDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
+import { VariablesProvider, type VariablesHandle } from "./components/Variables";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, pasted, restored, unsaved, type Written } from "./drafts";
-import { savedOf, tunnelsOf, typesOf } from "./environments";
+import { asWritten, savedOf, tunnelsOf, typesOf } from "./environments";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
-import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, keysOf, needsTab, setKeysInForce, type TeamCommand, type TreeCommand } from "./keymap";
+import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, type TeamCommand, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
 import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
@@ -39,6 +41,8 @@ import { useHistory } from "./useHistory";
 import { type Forgotten, useKeeping } from "./useKeeping";
 import { useRequests } from "./useRequests";
 import { useTabs } from "./useTabs";
+import { useVariables } from "./useVariables";
+import type { Selected } from "./variableTarget";
 
 /** What closing was asked for: some tabs, or the window. */
 type Closing = readonly number[] | "window";
@@ -70,6 +74,8 @@ type Open =
   | { readonly kind: "cookies"; readonly id: string | null; readonly name: string | null }
   /** `says`: what its file said when the dialog opened. */
   | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem }
+  /** A text of a request, to be a variable of the environment `id`. */
+  | { readonly kind: "makeVariable"; readonly selected: Selected; readonly environment: EnvironmentItem }
   | { readonly kind: "deleteEnvironment"; readonly id: string; readonly name: string }
   /** A new folder, or a collection when it is inside none. */
   | { readonly kind: "folder"; readonly inside: string | null }
@@ -115,6 +121,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   }, []);
   const blocked = dialog !== null || asks.length > 0;
   const { environments, problem: environmentsProblem, refresh: refreshEnvironments, choose: chooseEnvironment } = useEnvironments();
+  const variables = useVariables(environments);
+  /** The field where variables are written that had the focus last. */
+  const inField = useRef<VariablesHandle>(null);
   /** What could not be done with an environment, in words. */
   const [notDone, setNotDone] = useState<string | null>(null);
   const [failure, setFailure] = useState<CommandError | null>(null);
@@ -215,6 +224,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
     if (isTreeCommand(id) && id !== "new_folder" && selected !== null && isTeam(selected.id)) return t("palette.notNow");
     if (isTeamCommand(id) && teamSelected === null) return t("palette.noTeam");
+    if (isVariableCommand(id) && inField.current?.can(id) !== true) return t(`palette.not.${id}`);
     if (id === "filter_requests" && (requests.tree?.count ?? 0) === 0) return t("palette.notNow");
     return isRequestCommand(id) && handleInFront()?.can(id) !== true ? t("palette.notNow") : null;
   };
@@ -444,6 +454,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "choose_environment":
         handleInFront()?.run(id);
         return;
+      case "show_variable":
+      case "make_variable":
+        inField.current?.run(id);
+        return;
       case "show_history":
         flushSync(() => {
           setPanel(HISTORY);
@@ -558,6 +572,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       setDialog((now) => now ?? { kind: "review", review, tab });
     });
   }, []);
+  const onMakeVariable = (selected: Selected) => {
+    const environment = variables?.environment ?? null;
+    if (environment !== null) setDialog({ kind: "makeVariable", selected, environment });
+  };
   const onCloseNotice = useCallback((id: number, notice: "pasted" | "missing") => setTabs((now) => noticeClosed(now, id, notice)), [setTabs]);
 
   /** Closes the dialog once what it asked for is done. */
@@ -844,6 +862,33 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           />
         );
       }
+      case "makeVariable": {
+        const { selected, environment } = dialog;
+        return (
+          <MakeVariableDialog
+            selected={selected}
+            environment={environment.name}
+            taken={variables?.all.map(({ name }) => name) ?? []}
+            onMake={async (name, place) => {
+              const opened = await commands.openEnvironment(environment.id);
+              if (opened.status === "error") return errorText(t, opened.error);
+              const says = opened.data;
+              // Somebody else may have written it since.
+              if (Object.keys(says.variables).some((one) => one.toLowerCase() === name.toLowerCase())) return t("variables.exists", { name });
+              const isKept = place === "keychain";
+              const value: ValueItem = isKept ? { kind: "secret", value: place } : { kind: "text", value: asWritten(selected.text) };
+              const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: value } }, isKept ? [{ name, secret: selected.text }] : [], []);
+              await refreshEnvironments();
+              if (result.status === "error") return errorText(t, result.error);
+              setDialog(null);
+              // Once the dialog has gone and given the focus back.
+              requestAnimationFrame(() => selected.replace(`{{${name}}}`));
+              return null;
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
       case "cookies":
         return <CookiesDialog environment={dialog.id} name={dialog.name} onClose={() => setDialog(null)} />;
       case "deleteEnvironment": {
@@ -982,25 +1027,27 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           )}
           <div className="workspace">
             {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
-            {tabs.tabs.map((tab) => (
-              <RequestTab
-                key={tab.id}
-                draft={tab}
-                active={tab.id === tabs.active}
-                preferences={preferences}
-                environments={environments}
-                environmentActions={environmentActions}
-                change={changeOf(tab, changed)}
-                notSaved={requests.notSaved?.tab === tab.id ? requests.notSaved.reason : null}
-                onReload={onReload}
-                onWrite={onWrite}
-                onHandle={onHandle}
-                onAsk={onAsk}
-                onReview={onReview}
-                onPasteCurl={onPasteCurl}
-                onCloseNotice={onCloseNotice}
-              />
-            ))}
+            <VariablesProvider variables={variables} handle={inField} onEditEnvironment={environmentActions.edit} onChanged={refreshEnvironments} onMake={onMakeVariable}>
+              {tabs.tabs.map((tab) => (
+                <RequestTab
+                  key={tab.id}
+                  draft={tab}
+                  active={tab.id === tabs.active}
+                  preferences={preferences}
+                  environments={environments}
+                  environmentActions={environmentActions}
+                  change={changeOf(tab, changed)}
+                  notSaved={requests.notSaved?.tab === tab.id ? requests.notSaved.reason : null}
+                  onReload={onReload}
+                  onWrite={onWrite}
+                  onHandle={onHandle}
+                  onAsk={onAsk}
+                  onReview={onReview}
+                  onPasteCurl={onPasteCurl}
+                  onCloseNotice={onCloseNotice}
+                />
+              ))}
+            </VariablesProvider>
           </div>
         </main>
       </div>
