@@ -22,7 +22,7 @@ use super::model::{SecretAt, Value};
 use crate::collections::variable_names;
 use crate::known_secrets::KnownSecrets;
 use crate::problem::FileProblem;
-use crate::secrets::{is_secret_name, may_be_secret, places_in_value};
+use crate::secrets::{is_secret_name, may_be_secret, places_in_variable, secrets_of};
 use crate::send::Uses;
 
 /// What each variable of a send is worth. It may hold secrets: it has no `Debug`.
@@ -223,8 +223,8 @@ pub(super) fn read_values(
                     values.may_be.push((name.clone(), text.clone()));
                 } else {
                     // Without the rest: the server of an address is in any answer.
-                    let places = places_in_value(name, &text).into_iter();
-                    let secrets = places.map(|one| (name.clone(), text[one.at].to_owned()));
+                    let secrets = secrets_of(&text, &places_in_variable(name, &text)).into_iter();
+                    let secrets = secrets.map(|secret| (name.clone(), secret));
                     values.may_be.extend(secrets);
                 }
                 values.by_name.insert(name.clone(), Worth::Text(text));
@@ -330,7 +330,7 @@ pub enum Shown {
 /// Whether `worth`, which the text of the variable `name` is worth, can be shown: it is no secret,
 /// nor has one inside.
 fn may_be_told(name: &str, text: &str, worth: &str) -> bool {
-    !is_whole_secret(name, text, worth) && places_in_value(name, worth).is_empty()
+    !is_whole_secret(name, text, worth) && places_in_variable(name, worth).is_empty()
 }
 
 /// Whether the name of a variable, those of what it takes from the person or the shape of what it

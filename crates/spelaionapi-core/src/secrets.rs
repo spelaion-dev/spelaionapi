@@ -233,12 +233,19 @@ fn who_sends(text: &str, kind: Kind) -> Option<Found> {
     let user = &text[at.clone()];
     let is_left = is_left_to_variables(&user.replace(':', ""));
     let after = text.get(at.end + 1..).unwrap_or_default();
-    let is_none = is_left || (kind == Kind::Any && is_for_people(user, after));
+    let is_none =
+        is_left || (matches!(kind, Kind::Any | Kind::Variable) && is_for_people(user, after));
     (!is_none).then(|| Found {
         name: USER.to_owned(),
         at,
         is_around: false,
     })
+}
+
+/// The same, when it has a password. Without one, a text with an address and an email in it reads
+/// the same.
+fn who_sends_with_password(text: &str, kind: Kind) -> Option<Found> {
+    who_sends(text, kind).filter(|user| text[user.at.clone()].contains(':'))
 }
 
 /// Whether `user`, which is what is before an `@` in a text that starts with an address, are
@@ -349,7 +356,9 @@ fn secret_inside(text: &str, depth: usize) -> Option<String> {
         return Some(String::new());
     }
     let (found, _) = found_at(text, depth);
-    found.into_iter().next().map(|found| found.name)
+    let found = found.into_iter().next();
+    let found = found.or_else(|| who_sends_with_password(text, Kind::Any));
+    found.map(|found| found.name)
 }
 
 /// How a text that has names, values and brackets is written.
@@ -830,9 +839,34 @@ fn end_in_value(line: &str, before: &str, is_first: bool) -> usize {
     braces + end_of_pair(&line[braces..], &NEXT_IN_LIST)
 }
 
+/// In the value of a parameter of an address, as it is `written` and as it `says` once decoded: an
+/// address too, with who sends it or with a secret of its own. One that is encoded goes whole, and
+/// so does what is inside too many others.
+fn in_parameter(written: &str, says: &str, depth: usize) -> Option<Found> {
+    if let Some(user) = who_sends_with_password(written, Kind::Any) {
+        return Some(user);
+    }
+    if written == says || !written.contains('%') {
+        return None;
+    }
+    let name = if depth >= DEEPEST {
+        String::new()
+    } else {
+        let found = in_plain_value(says, depth + 1).into_iter().next();
+        found
+            .or_else(|| who_sends_with_password(says, Kind::Any))?
+            .name
+    };
+    Some(Found {
+        name,
+        at: 0..written.len(),
+        is_around: true,
+    })
+}
+
 /// In `value`, which has a plain name: a secret with its own name, and one in a JSON that is a
-/// parameter of an address.
-fn in_plain_value(value: &str) -> Vec<Found> {
+/// parameter of an address. It is inside `depth` others.
+fn in_plain_value(value: &str, depth: usize) -> Vec<Found> {
     let mut found = after_names(value, Reading::Value);
     let query = value.find('?').map_or(value.len(), |at| at + 1);
     let mut from = query;
@@ -840,14 +874,21 @@ fn in_plain_value(value: &str) -> Vec<Found> {
         let part = piece.trim_end_matches(['&', '#']);
         if let Some(equals) = part.find('=')
             && let Some((name, says)) = form_urlencoded::parse(part.as_bytes()).next()
-            && is_document(&says)
-            && !places_in_text(&says).is_empty()
         {
-            found.push(Found {
-                name: name.into_owned(),
-                at: from + equals + 1..from + part.len(),
-                is_around: false,
-            });
+            let start = from + equals + 1;
+            if is_document(&says) && !places_in_text(&says).is_empty() {
+                found.push(Found {
+                    name: name.into_owned(),
+                    at: start..from + part.len(),
+                    is_around: false,
+                });
+            } else {
+                let inside = in_parameter(&part[equals + 1..], &says, depth).into_iter();
+                found.extend(inside.map(|one| Found {
+                    at: start + one.at.start..start + one.at.end,
+                    ..one
+                }));
+            }
         }
         from += piece.len();
     }
@@ -894,16 +935,68 @@ pub(crate) fn places_in_text(text: &str) -> Vec<Found> {
     found_in(text).0
 }
 
+/// What there is to look for elsewhere of the places `found` in `text`: of one that only has a
+/// secret inside, as `"https://ana:x@a.test"`, what is secret in it. The server is in any answer.
+pub(crate) fn secrets_of(text: &str, found: &[Found]) -> Vec<String> {
+    let mut secrets = Vec::new();
+    for one in found {
+        add_secrets(&text[one.at.clone()], one.is_around, 0, &mut secrets);
+    }
+    secrets
+}
+
+fn add_secrets(place: &str, is_around: bool, depth: usize, secrets: &mut Vec<String>) {
+    let says = if !is_around || depth >= DEEPEST {
+        Cow::Borrowed("")
+    } else if is_one_string(place) {
+        let place = place.trim();
+        unescaped(&place[1..place.len() - 1])
+    } else {
+        // It is the value of a parameter.
+        let parameter = format!("x={place}");
+        let decoded = form_urlencoded::parse(parameter.as_bytes()).next();
+        Cow::Owned(decoded.map_or_else(String::new, |(_, says)| says.into_owned()))
+    };
+    let mut inside = places_in_body(&says);
+    if !is_document(&says) {
+        inside.extend(in_plain_value(&says, 0));
+        inside = in_order(inside);
+    }
+    if inside.is_empty() {
+        secrets.push(place.to_owned());
+    }
+    for one in inside {
+        add_secrets(&says[one.at], one.is_around, depth + 1, secrets);
+    }
+}
+
+/// The same in `text`, a whole body: it can be an address, and nothing else.
+pub(crate) fn places_in_body(text: &str) -> Vec<Found> {
+    let mut found = places_in_text(text);
+    if !is_document(text) {
+        found.extend(who_sends_with_password(text, Kind::Any));
+    }
+    in_order(found)
+}
+
 /// What may be secret in `value`, which is called `name`: each place without what is before a
 /// credential and is none (`Bearer `), and with its quotes when it is a string of a JSON.
 pub(crate) fn places_in_value(name: &str, value: &str) -> Vec<Found> {
+    places_of_kind(name, value, Kind::Any)
+}
+
+/// The same, of what the variable `name` of an environment is worth.
+pub(crate) fn places_in_variable(name: &str, value: &str) -> Vec<Found> {
+    places_of_kind(name, value, Kind::Variable)
+}
+
+fn places_of_kind(name: &str, value: &str, kind: Kind) -> Vec<Found> {
     if !may_be_secret(name, value) {
         if is_document(value) {
             return places_in_text(value);
         }
-        // With no password, a text with an address and an email in it reads the same.
-        let user = who_sends(value, Kind::Any).filter(|user| value[user.at.clone()].contains(':'));
-        return in_order(in_plain_value(value).into_iter().chain(user).collect());
+        let user = who_sends_with_password(value, kind);
+        return in_order(in_plain_value(value, 0).into_iter().chain(user).collect());
     }
     if name.eq_ignore_ascii_case("cookie") {
         let mut found = Vec::new();
@@ -995,8 +1088,8 @@ impl Hiding {
     }
 
     fn told_all(&mut self, text: &str, found: &[Found]) {
+        self.taken.extend(secrets_of(text, found));
         for Found { name, at, .. } in found {
-            self.taken.push(text[at.clone()].to_owned());
             if name.is_empty() {
                 self.told(&start_of_secret(&text[at.clone()]));
             } else {
@@ -1007,6 +1100,15 @@ impl Hiding {
 
     /// The value of what is called `name`: a header, a parameter or a field.
     pub fn value(&mut self, name: &str, value: &str) -> String {
+        self.value_of_kind(name, value, Kind::Any)
+    }
+
+    /// What the variable `name` of an environment is worth.
+    pub fn variable(&mut self, name: &str, value: &str) -> String {
+        self.value_of_kind(name, value, Kind::Variable)
+    }
+
+    fn value_of_kind(&mut self, name: &str, value: &str, kind: Kind) -> String {
         if !may_be_secret(name, value) {
             // A field can be a whole JSON.
             let is_document = is_document(value);
@@ -1017,8 +1119,8 @@ impl Hiding {
             };
             // Where somebody comes from: `Referer: https://a/?token=…`.
             let is_address = value.contains("://") && !start_of(value).starts_with(['{', '[']);
-            let now = if now == value && (is_address || user_read_in(value, Kind::Any).is_some()) {
-                self.address_in(value, Kind::Any)
+            let now = if now == value && (is_address || user_read_in(value, kind).is_some()) {
+                self.address_in(value, kind)
             } else {
                 now
             };
@@ -1046,7 +1148,7 @@ impl Hiding {
 
     /// `value`, which has a plain name, without the secrets that it still has inside.
     fn plain(&mut self, value: String) -> String {
-        let mut found = in_plain_value(&value);
+        let mut found = in_plain_value(&value, 0);
         found.retain(|one| value[one.at.clone()] != *self.instead);
         self.told_all(&value, &found);
         replaced(&value, &found, self.instead)
@@ -1104,7 +1206,14 @@ impl Hiding {
             let mut found = in_address(text).into_iter();
             !found.any(|one| one.at.start <= user.at.start && user.at.end <= one.at.end)
         };
-        match who_sends(text, kind).filter(is_missed) {
+        // `sqlserver://a.test\db;pass=p@b` has a password, and `url` takes its end for a server.
+        let goes_on = |user: &Found| {
+            text[user.at.clone()].contains(';')
+                && places_in_text(text)
+                    .iter()
+                    .any(|one| one.at.start < user.at.end && one.at.end > user.at.end + 1)
+        };
+        match who_sends(text, kind).filter(|user| is_missed(user) || goes_on(user)) {
             Some(user) => {
                 let now = self.without(text, user);
                 self.address_as_written(&now)
@@ -1157,8 +1266,17 @@ impl Hiding {
                     now.push_str(&self.name(&name, &name));
                     now.push_str(equals.map_or("", |equals| &part[equals..]));
                 }
-                _ => {
-                    let found: Vec<Found> = by_shape(part).collect();
+                (equals, decoded) => {
+                    let mut found: Vec<Found> = by_shape(part).collect();
+                    if let (Some(equals), Some((_, value))) = (equals, decoded) {
+                        let start = equals + 1;
+                        let inside = in_parameter(&part[start..], &value, 0).into_iter();
+                        found.extend(inside.map(|one| Found {
+                            at: start + one.at.start..start + one.at.end,
+                            ..one
+                        }));
+                    }
+                    let found = in_order(found);
                     self.told_all(part, &found);
                     now.push_str(&replaced(part, &found, self.instead));
                 }
@@ -1204,11 +1322,19 @@ impl Hiding {
         replaced(text, &found, self.instead)
     }
 
+    /// `text`, a whole body.
+    pub fn whole_body(&mut self, text: &str) -> String {
+        match who_sends_with_password(text, Kind::Any).filter(|_| !is_document(text)) {
+            Some(user) => self.without(text, user),
+            None => self.text(text),
+        }
+    }
+
     /// A file that it names stays: what is in it is not in the request.
     pub fn body(&mut self, body: &mut Body) {
         match body {
             Body::Json(content) | Body::Xml(content) | Body::Text(content) => match content {
-                Content::Text { text, .. } => *text = self.text(text),
+                Content::Text { text, .. } => *text = self.whole_body(text),
                 Content::File { .. } => {}
             },
             Body::Form { fields } => self.rows(fields),
@@ -1728,6 +1854,13 @@ pub(crate) mod tests {
         left
     }
 
+    /// The same, of a variable.
+    fn variable_without_secrets(value: &str) -> String {
+        let left = replaced(value, &places_in_variable("note", value), "~");
+        assert_eq!(Hiding::new("~").variable("note", value), left, "{value}");
+        left
+    }
+
     /// `john.doe` can be a server, and `1234` its port.
     #[test]
     fn a_password_with_spaces_is_no_sentence() {
@@ -1846,6 +1979,152 @@ pub(crate) mod tests {
         assert_eq!(literal_credentials([&row]), ["X-From"]);
     }
 
+    #[test]
+    fn who_sends_an_address_inside_a_body_is_hidden() {
+        for text in [
+            r#"{"a": "https://ana:my hunter2@a.test/x"}"#,
+            r#"{"a": ["https:ana:hunter2@a.test"]}"#,
+            r#"{"a": "{\"b\": \"https://ana:my hunter2@a.test/x\"}"}"#,
+            "<a>https://ana:my hunter2@a.test/x</a>",
+            "<a b='https://ana:my hunter2@a.test/x'/>",
+            "https://ana:my hunter2@a.test/x",
+        ] {
+            let left = replaced(text, &places_in_body(text), "");
+            assert!(!left.contains("hunter2"), "{text}: {left}");
+            let mut body = Body::Json(Content::Text {
+                text: text.to_owned(),
+                variables: false,
+            });
+            Hiding::new("").body(&mut body);
+            assert!(!format!("{body:?}").contains("hunter2"), "{text}: {body:?}");
+        }
+        for text in [
+            r#"{"a": "https://a.test is down: tell ana@b.test", "b": "at 10:30, ana@b.test"}"#,
+            r#"{"a": "mailto:ana@b.test", "b": "https://ana@a.test/x"}"#,
+            "<a>https://a.test:80 is down, tell ana@b.test</a>",
+        ] {
+            assert_eq!(places_in_body(text), [], "{text}");
+        }
+    }
+
+    /// What a variable gives to the server of an address.
+    #[test]
+    fn who_sends_to_a_server_with_no_scheme_is_hidden() {
+        for (value, expected) in [
+            ("ana:hunter2@a.test", "~@a.test"),
+            (" ana:hunter2@a.test:80/x", " ~@a.test:80/x"),
+            ("ana:hunter2@${env:HOST}", "~@${env:HOST}"),
+            ("ana:p@ss@[::1]:80", "~@[::1]:80"),
+            ("//ana:my pw@a.test/x", "//~@a.test/x"),
+        ] {
+            assert_eq!(variable_without_secrets(value), expected);
+        }
+        assert_eq!(without_secrets("//ana:my pw@a.test/x"), "//~@a.test/x");
+        for value in [
+            "{{user}}:{{password}}@a.test",
+            "mailto:ana@b.test",
+            "sip:ana@b.test:5060",
+            "ana@b.test",
+            "git@a.test:ana/x.git",
+            "a.test:80",
+            "note: ana@b.test",
+            "//a.test/ana:x@b",
+            "nginx:1.25@sha256:0123abcd",
+            "a/nginx:1.25@b",
+        ] {
+            assert_eq!(variable_without_secrets(value), value);
+            assert_eq!(without_secrets(value), value);
+        }
+    }
+
+    /// Many services write what an email is of before it.
+    #[test]
+    fn an_email_with_what_it_is_of_is_no_user() {
+        for text in [
+            "user:ana@example.com",
+            "serviceAccount:x@p.iam.gserviceaccount.com",
+            "serviceAccount:{{sa}}@p.iam.gserviceaccount.com",
+            "SMTP:ana@contoso.com",
+            "AROAEXAMPLE:ana@empresa.com",
+            "accounts.google.com:ana@example.com",
+            "time=10:30&to=ana@b.test",
+        ] {
+            assert_eq!(without_secrets(text), text);
+            let encoded: String = form_urlencoded::byte_serialize(text.as_bytes()).collect();
+            for address in [text, &encoded].map(|one| format!("https://a.test/?q={one}&b=1")) {
+                assert_eq!(Hiding::new("~").address(&address), address);
+                assert_eq!(without_secrets(&address), address);
+            }
+            let json = serde_json::json!({ "members": [text, text], "a": text }).to_string();
+            for body in [text.to_owned(), json, format!("<a b='{text}'>{text}</a>")] {
+                assert_eq!(places_in_body(&body), [], "{body}");
+                let mut hiding = Hiding::new("");
+                assert_eq!(hiding.whole_body(&body), body);
+                assert!(hiding.taken().is_empty(), "{body}");
+            }
+        }
+    }
+
+    /// Of a string with an address, each secret of it is looked for in what comes back.
+    #[test]
+    fn each_secret_of_an_address_inside_a_body_is_known() {
+        let text = concat!(
+            r#"{"a": "https://b.test/?token=abc12345"#,
+            r#"&next=https%3A%2F%2Fc.test%2F%3Fsig%3Dhunter2xyz"}"#
+        );
+        let secrets = secrets_of(text, &places_in_body(text));
+        assert_eq!(secrets, ["abc12345", "hunter2xyz"]);
+    }
+
+    #[test]
+    fn who_sends_an_address_inside_a_query_is_hidden() {
+        for (address, expected) in [
+            (
+                "https://a.test/?next=https:ana:hunter2@b.test/x&b=1",
+                "https://a.test/?next=https:~@b.test/x&b=1",
+            ),
+            (
+                "https://a.test/?next=https%3Aana%3Ahunter2%40b.test%2Fx&b=1",
+                "https://a.test/?next=~&b=1",
+            ),
+            (
+                "https://a.test/?next=https%3A%2F%2Fana%3Amy+hunter2%40b.test&b=1",
+                "https://a.test/?next=~&b=1",
+            ),
+            (
+                "https://a.test/?next=https%3A%2F%2Fb.test%2F%3Ftoken%3Dhunter2&b=1",
+                "https://a.test/?next=~&b=1",
+            ),
+        ] {
+            assert_eq!(Hiding::new("~").address(address), expected);
+            assert_eq!(without_secrets(address), expected);
+        }
+        for address in [
+            "https://a.test/?next=https%3A%2F%2Fb.test%2Fx%3Fpage%3D2",
+            "https://a.test/?to=mailto%3Aana%40b.test",
+            "https://a.test/?at=10:30&to=ana@b.test",
+        ] {
+            assert_eq!(Hiding::new("~").address(address), address);
+            assert_eq!(without_secrets(address), address);
+        }
+    }
+
+    /// `url` takes `7hunt` for a server, and it is the end of the password.
+    #[test]
+    fn a_password_of_a_list_that_has_an_at_sign_is_hidden_whole() {
+        let address = "sqlserver://a.test\\db;pass=p@7hunt";
+        assert!(
+            !Hiding::new("~")
+                .address_in(address, Kind::Any)
+                .contains("hunt")
+        );
+        let places = places_in_value("note", address);
+        assert!(!replaced(address, &places, "").contains("hunt"));
+        // This one has a user, whatever it is called.
+        let address = "https://token=x@a.test/y";
+        assert_eq!(Hiding::new("~").address(address), "https://~@a.test/y");
+    }
+
     /// Whoever writes a value decides how long it is and what it has.
     #[test]
     fn a_long_value_is_read_in_the_time_of_reading_it() {
@@ -1870,6 +2149,18 @@ pub(crate) mod tests {
                 places_in_value("note", &value);
                 Hiding::new("~").value("note", &value);
             }
+        }
+        // One that is encoded inside another, and so on.
+        let deep = (0..200).fold("https://a.test/?a=1".to_owned(), |inside, _| {
+            format!(
+                "https://a.test/?next={}",
+                inside.replace('%', "%25").replace('?', "%3F")
+            )
+        });
+        let deepest = format!("https://a.test/?a=%{}", "25".repeat(50_000));
+        assert!(may_have_secret("note", &deep));
+        for value in [deep, deepest] {
+            Hiding::new("~").value("note", &value);
         }
         // It takes about two seconds in a debug build; each one again from its start, minutes.
         assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
@@ -1911,7 +2202,7 @@ pub(crate) mod tests {
             "7hunt", "pass: ", "token=",
         ];
         let times = |text: &str| text.matches("7hunt").count();
-        let mut hidden = 0;
+        let (mut hidden, mut inside) = (0, 0);
         for start in ["", "https:", "https://7hunt", "https://a.test "] {
             for text in random_texts(&PIECES, 7, 3_000) {
                 let text = format!("{start}{text}");
@@ -1937,9 +2228,69 @@ pub(crate) mod tests {
                     times(&left) + password <= times(&text),
                     "{text:?}: {left:?}"
                 );
+                // And inside another text.
+                if password == 0 {
+                    continue;
+                }
+                let encoded: String = form_urlencoded::byte_serialize(text.as_bytes()).collect();
+                let of_an_address = format!("https://b.test/?next={encoded}&b=1");
+                let json = serde_json::json!({ "a": [text] }).to_string();
+                for (left, whole) in [
+                    (Hiding::new("").address(&of_an_address), &of_an_address),
+                    (Hiding::new("").value("a", &of_an_address), &of_an_address),
+                    (Hiding::new("").text(&json), &json),
+                    (Hiding::new("").whole_body(&text), &text),
+                    (replaced(&json, &places_in_body(&json), ""), &json),
+                    (replaced(&text, &places_in_body(&text), ""), &text),
+                ] {
+                    assert!(
+                        times(&left) + password <= times(whole),
+                        "{whole:?}: {left:?}"
+                    );
+                    inside += 1;
+                }
             }
         }
-        assert!(hidden > 500, "{hidden}");
+        assert!(hidden > 500 && inside > 300, "{hidden} {inside}");
+    }
+
+    /// What a variable is worth, when `https:` or `https://` is before it.
+    #[test]
+    fn who_sends_to_a_server_of_a_variable_is_never_written() {
+        const PIECES: [&str; 13] = [
+            ":", ":", "@", "@a.test", "@a.test", "/", "?", "#", " ", "a.test", ":80", "7hunt",
+            "7hunt",
+        ];
+        let times = |text: &str| text.matches("7hunt").count();
+        let mut hidden = 0;
+        for (before, start) in [
+            ("https:", "//"),
+            ("https://", "ana:7hunt"),
+            ("https://", ""),
+        ] {
+            for text in random_texts(&PIECES, 7, 4_000) {
+                let text = format!("{start}{text}");
+                let Ok(read) = url::Url::parse(&format!("{before}{text}")) else {
+                    continue;
+                };
+                let password = times(read.password().unwrap_or_default());
+                // With spaces and no `//` it is a text as any other, and with one `/` a path.
+                let is_text = start != "//" && (text.contains(' ') || text.starts_with('/'));
+                if password == 0 || read.username().is_empty() || is_text {
+                    continue;
+                }
+                hidden += password;
+                let value = Hiding::new("").variable("host", &text);
+                let left = replaced(&text, &places_in_variable("host", &text), "");
+                for left in [value, left] {
+                    assert!(
+                        times(&left) + password <= times(&text),
+                        "{text:?}: {left:?}"
+                    );
+                }
+            }
+        }
+        assert!(hidden > 300, "{hidden}");
     }
 
     #[test]

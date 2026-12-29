@@ -301,6 +301,8 @@ fn a_secret_goes_to_the_keychain_and_to_no_file() {
             [{ "key": "Authorization", "value": format!("Bearer {SECRET}") }] }),
         json!({ "url": "http://a", "header": [{ "key": "Cookie", "value": format!("a=1; s={SECRET}") }] }),
         json!({ "url": "http://a", "header": format!("X-Api-Key: {SECRET}") }),
+        json!({ "url": "http://a", "method": "POST", "body": { "mode": "raw",
+            "raw": format!("{{\"a\": \"https://ana maria: {SECRET}@a.test\"}}") } }),
         // Inside a value that has a plain name.
         json!({ "url": "http://a", "header":
             [{ "key": "X-From", "value": format!("https://a/?token={SECRET}&b=1") }] }),
@@ -953,6 +955,19 @@ fn prepared(import: &Import) -> Ready {
         Ok(Step::Ready(ready)) => *ready,
         other => panic!("{:?}", other.map(|_| ())),
     }
+}
+
+/// `user:ana@example.com` says whose email it is, and `sa` is a name and no password.
+#[test]
+fn an_email_with_what_it_is_of_is_no_secret() {
+    let raw = r#"{"members": ["user:ana@example.com", "serviceAccount:{{sa}}@p.example"]}"#;
+    let import = read(&[collection(json!({
+        "variable": [{ "key": "sa", "value": "robot" }],
+        "item": [{ "name": "a", "request": { "method": "POST", "url": "https://a.example",
+            "header": [{ "key": "X-User-Email", "value": "accounts.google.com:ana@example.com" }],
+            "body": { "mode": "raw", "raw": raw } } }],
+    }))]);
+    assert!(secrets(&import).is_empty(), "{:?}", secrets(&import));
 }
 
 /// The path of a link of Power Automate: its id is as long as a key.

@@ -553,6 +553,11 @@ fn a_secret_inside_a_variable_with_a_plain_name_is_not_kept() {
         "https://ana maria: hunter2@a.test",
         "https://a.test/?token=hunter2&b=1",
         "Server=a.test;Password=hunter2;b=1",
+        // What it gives to the server of an address.
+        "ana:hunter2@a.test",
+        "//ana:my hunter2@a.test/x",
+        "https://a.test/?next=https%3Aana%3Ahunter2%40b.test",
+        "sqlserver://a.test/db;pass=p@hunter2",
     ] {
         let team = Team::new();
         team.write(LIVE, &format!("[variables]\nnote = \"{value}\""));

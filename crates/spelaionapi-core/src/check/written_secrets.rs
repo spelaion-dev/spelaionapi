@@ -127,7 +127,7 @@ pub(super) fn in_environment(says: &Environment) -> Vec<String> {
             match value {
                 Value::Text(text) if text.is_empty() || text.contains("${") || has_shape(text) => {}
                 Value::Text(text) => {
-                    hiding.value(name, text);
+                    hiding.variable(name, text);
                 }
                 Value::Secret(_) => {}
             }

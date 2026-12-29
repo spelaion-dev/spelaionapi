@@ -548,6 +548,28 @@ mod tests {
 
     /// `again` fails when the file that is written has `hunter2`.
     #[test]
+    fn an_email_with_what_it_is_of_comes_back() {
+        let person = Person::new();
+        let body = Body::Json(text(
+            r#"{"members": ["user:ana@example.com", "SMTP:a@b.test"]}"#,
+        ));
+        let email = Row::new("X-User-Email", "accounts.google.com:ana@example.com");
+        let edited = Edited {
+            url: "https://a.test/?q=from:ana@b.test".into(),
+            headers: vec![email.clone()],
+            body: Some(body.clone()),
+            ..blank()
+        };
+        let (back, lost) = person.again(&[new_tab(edited, Vec::new())]);
+        assert_eq!(lost, [Vec::<String>::new()]);
+        let Some(Written { edited, .. }) = &back[0].written else {
+            panic!("nothing came back");
+        };
+        assert_eq!(edited.url, "https://a.test/?q=from:ana@b.test");
+        assert!(edited.headers == [email] && edited.body == Some(body));
+    }
+
+    #[test]
     fn the_credential_of_a_tab_is_not_written_and_its_variables_are() {
         let person = Person::new();
         let key = |value: &str, place| Auth::ApiKey {

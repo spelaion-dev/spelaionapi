@@ -434,12 +434,19 @@ async fn a_secret_inside_a_value_with_a_plain_name_is_not_kept() {
         format!("https://ana maria: {PART}@a.test"),
         format!("https://a.test/?token={PART}&b=1"),
         format!("Server=a.test;Password={PART};b=1"),
+        format!("ana:{PART}@a.test"),
+        format!("https://a.test/?next=https%3Aana%3A{PART}%40b.test"),
+        format!("{{\"a\": \"https://ana:my {PART}@a.test/x\"}}"),
     ] {
         for sent in [value.as_str(), "{{note}}"] {
+            // Only a variable gives a server with no scheme: in a header it is an email.
+            if sent.starts_with("ana:") {
+                continue;
+            }
             let person = Person::new();
             let environment = person.dir.path().join("environments/e.toml");
             let mut says = std::fs::read_to_string(&environment).unwrap();
-            says.push_str(&format!("\nnote = \"{value}\""));
+            says.push_str(&format!("\nnote = '{value}'"));
             std::fs::write(&environment, says).unwrap();
             let mut draft = to(&server, "/a");
             draft.headers.push(Row::new("X-Note", sent));
