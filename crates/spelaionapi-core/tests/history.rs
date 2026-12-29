@@ -760,3 +760,41 @@ async fn what_a_variable_has_is_not_kept_when_it_is_used_as_a_secret() {
         }
     }
 }
+
+/// The same of a variable that is the whole address, or all its query, with a secret in it.
+#[tokio::test]
+async fn a_secret_in_an_address_that_a_variable_has_is_not_kept() {
+    const USED: &str = "us3d+in/the=address";
+    let server = server(move |mut talk| async move {
+        talk.head().await.unwrap();
+        talk.answer(&format!("{USED} is not the one")).await;
+    })
+    .await;
+    let start = to(&server, "").address;
+    for (value, address) in [
+        (format!("{start}/a?token={USED}"), "{{whole}}".to_owned()),
+        (
+            format!("{start}/a?b=c&token={USED}#d"),
+            "{{whole}}".to_owned(),
+        ),
+        (format!("token={USED}"), format!("{start}/a?{{{{whole}}}}")),
+        (format!("a?token={USED}"), format!("{start}/{{{{whole}}}}")),
+    ] {
+        let person = Person::new();
+        let file = person.dir.path().join("environments/e.toml");
+        let said = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, format!("{said}\nwhole = \"{value}\"")).unwrap();
+        let draft = Draft {
+            address: address.clone(),
+            ..to(&server, "/")
+        };
+        let (past, came) = person.send(draft, "", true).await;
+        assert!(came.contains(USED), "{came}");
+        assert_eq!(past.body, BodyKept::Whole);
+        for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            let there = has(&bytes, USED);
+            assert!(!there, "{value} in {address} is there");
+        }
+    }
+}

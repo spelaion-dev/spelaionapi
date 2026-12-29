@@ -251,3 +251,95 @@ async fn a_client_that_says_who_it_is_in_its_call_is_in_the_audit() {
     assert_eq!(audit.len(), 1);
     assert_eq!(audit[0].asked.client, "a-new-one 3");
 }
+
+/// Says `answer` to whoever comes, once it has read what they ask.
+async fn says(answer: &'static str) -> u16 {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            let mut stream = BufReader::new(stream);
+            let mut line = String::new();
+            while stream.read_line(&mut line).await.is_ok_and(|read| read > 2) {
+                line.clear();
+            }
+            let _ = stream.write_all(answer.as_bytes()).await;
+        }
+    });
+    port
+}
+
+/// What went and came by the network is for the person, who sees it in the app: it has what the app
+/// adds to a request, and how each connection was opened. An agent is told the answer alone.
+#[tokio::test]
+async fn an_agent_is_never_told_the_conversation() {
+    let dir = tempfile::tempdir().unwrap();
+    let personal = dir.path();
+    let fine = says("HTTP/1.1 200 OK\r\nX-Of: the-answer\r\nContent-Length: 2\r\n\r\nhi").await;
+    let no_http = says("220 a-server-of-mail\r\n").await;
+    for (name, port) in [("fine", fine), ("no-http", no_http)] {
+        let says = format!(
+            "method = \"GET\"\nurl = \"http://127.0.0.1:{port}/\"\n\
+             headers = [{{ name = \"X-Went\", value = \"only-in-what-went\" }}]"
+        );
+        write(personal, &format!("apis/shop/{name}.toml"), &says);
+    }
+    write(personal, "environments/dev.toml", "hosts = [\"127.0.0.1\"]");
+    let access = "[[access]]\ncollection = \"shop\"\nenvironment = \"dev\"";
+    write(personal, ACCESS_FILE, access);
+
+    let client = connect(personal, &Offering::default()).await;
+    let send = async |name: &str| {
+        let sends = json!({ "request": format!("shop/{name}"), "environment": "dev" });
+        let (is_fine, text) = call(&client, "send_request", sends).await;
+        let lower = text.to_lowercase();
+        // A header that the person wrote, the ones that the app adds, and what came as it came.
+        for only_there in [
+            "only-in-what-went",
+            "x-went",
+            "user-agent",
+            "accept-encoding",
+            "http/1.1",
+            "a-server-of-mail",
+        ] {
+            assert!(!lower.contains(only_there), "{only_there}: {text}");
+        }
+        let says: Value = serde_json::from_str(&text).unwrap();
+        (is_fine, says)
+    };
+    let (is_fine, answer) = send("fine").await;
+    assert!(is_fine && answer["headers"][0] == json!(["x-of", "the-answer"]));
+    let said: Vec<&str> = answer
+        .as_object()
+        .unwrap()
+        .keys()
+        .map(String::as_str)
+        .collect();
+    // Whatever is added here is told to agents: the conversation, or a part of it, is not.
+    assert_eq!(
+        said,
+        [
+            "address",
+            "body",
+            "body_told",
+            "followed",
+            "headers",
+            "headers_cut",
+            "milliseconds",
+            "note",
+            "reason",
+            "received",
+            "server_not_verified",
+            "status",
+        ]
+    );
+    let (is_fine, refused) = send("no-http").await;
+    assert!(!is_fine);
+    let said: Vec<&String> = refused.as_object().unwrap().keys().collect();
+    assert_eq!(said, ["error", "note"]);
+
+    let audit = Audit::open(personal).unwrap().list(None, 100).unwrap();
+    assert_eq!(audit.len(), 2);
+    let kept = format!("{audit:?}").to_lowercase();
+    assert!(!kept.contains("only-in-what-went") && !kept.contains("user-agent"));
+}
