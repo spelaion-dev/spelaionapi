@@ -1,16 +1,24 @@
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ChangeEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type FileProblemItem_Serialize as FileProblemItem, type SettingsLimits } from "../bindings";
 import { errorText, fileProblemText } from "../errorText";
 import { keysNow, keysOf } from "../keymap";
 import { rovingTarget } from "../roving";
-import { fieldOf, SETTINGS_CATEGORIES, type SettingChange, type Settings, type SettingsCategory, wholeNumber } from "../settings";
+import { fieldOf, hostsOf, isAtItsControl, SETTINGS_CATEGORIES, type SettingChange, type Settings, type SettingsCategory, wholeNumber } from "../settings";
 import type { Offer, UpdateState } from "../updates";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
 import { Segmented } from "./Segmented";
 import { ShortcutsPage } from "./ShortcutsPage";
 import { UpdateStatus } from "./Updates";
+
+const PORTS = { min: 1, max: 65535 };
+
+const PROXY_HELP = {
+  system: "settings.proxySystemHelp",
+  own: "settings.proxyOwnHelp",
+  none: "settings.proxyNoneHelp",
+} as const;
 
 /** Settings: its categories on the left and the chosen one on the right. Each change is saved as
  *  it is made; one the core refuses is said at its control, and what is shown goes back to what
@@ -58,6 +66,11 @@ export function SettingsDialog({
   };
   const set = (change: SettingChange) => void save(change);
   const failedField = failure?.kind === "invalidSetting" ? fieldOf(failure.field) : null;
+  // What was refused is not said again at a control that has gone back to what is saved.
+  const choose = (to: SettingsCategory) => {
+    setFailure(null);
+    onCategory(to);
+  };
   const errorOf = (field: keyof Settings) => (failure !== null && failedField === field ? errorText(t, failure) : null);
 
   const page = (): ReactNode => {
@@ -169,6 +182,76 @@ export function SettingsDialog({
             </Field>
           </div>
         );
+      case "proxy":
+        return (
+          <div className="form">
+            <Field label={t("settings.proxyMode")}>
+              <Segmented
+                label={t("settings.proxyMode")}
+                value={settings.proxyMode}
+                options={[
+                  ["system", t("settings.proxyModeSystem")],
+                  ["own", t("settings.proxyModeOwn")],
+                  ["none", t("settings.proxyModeNone")],
+                ]}
+                onChange={(value) => set({ kind: "proxyMode", value })}
+                describedBy={`${id}-proxy`}
+              />
+              <p id={`${id}-proxy`} className="field-help">
+                {t(PROXY_HELP[settings.proxyMode])} {t("settings.proxyProfileHelp")}
+              </p>
+            </Field>
+            {settings.proxyMode === "own" && (
+              <>
+                <Choice
+                  id={`${id}-proxy-type`}
+                  label={t("settings.proxyType")}
+                  value={settings.proxyType}
+                  options={[
+                    ["http", t("settings.proxyTypeHttp")],
+                    ["socks5", t("settings.proxyTypeSocks5")],
+                    ["socks4", t("settings.proxyTypeSocks4")],
+                  ]}
+                  onChange={(value) => set({ kind: "proxyType", value })}
+                />
+                <TypedText
+                  id={`${id}-proxy-host`}
+                  label={t("settings.proxyHost")}
+                  value={settings.proxyHost}
+                  error={errorOf("proxyHost")}
+                  onCommit={(value) => set({ kind: "proxyHost", value })}
+                />
+                <TypedNumber
+                  id={`${id}-proxy-port`}
+                  label={t("settings.proxyPort")}
+                  value={settings.proxyPort}
+                  range={PORTS}
+                  error={errorOf("proxyPort")}
+                  onCommit={(value) => set({ kind: "proxyPort", value })}
+                />
+                <TypedText
+                  id={`${id}-proxy-skip`}
+                  label={t("settings.proxySkip")}
+                  help={t("settings.proxySkipHelp")}
+                  value={settings.proxySkip.join("\n")}
+                  lines
+                  error={errorOf("proxySkip")}
+                  onCommit={(value) => set({ kind: "proxySkip", value: hostsOf(value) })}
+                />
+              </>
+            )}
+            {settings.proxyMode !== "none" && (
+              <TypedText
+                id={`${id}-proxy-user`}
+                label={t("settings.proxyUser")}
+                help={t("settings.proxyUserHelp")}
+                value={settings.proxyUser}
+                error={errorOf("proxyUser")}
+                onCommit={(value) => set({ kind: "proxyUser", value })}
+              />
+            )}
+          </div>
+        );
       case "shortcuts":
         return <ShortcutsPage settings={settings} onSave={set} />;
       case "updates":
@@ -215,7 +298,7 @@ export function SettingsDialog({
             if (which === undefined) return;
             event.preventDefault();
             document.getElementById(`${id}-tab-${which}`)?.focus();
-            onCategory(which);
+            choose(which);
           }}
         >
           {SETTINGS_CATEGORIES.map((which) => (
@@ -230,7 +313,7 @@ export function SettingsDialog({
               aria-controls={`${id}-panel`}
               tabIndex={which === category ? 0 : -1}
               data-autofocus={which === category ? true : undefined}
-              onClick={() => onCategory(which)}
+              onClick={() => choose(which)}
             >
               {t(`settings.category.${which}`)}
             </button>
@@ -239,7 +322,7 @@ export function SettingsDialog({
         <section id={`${id}-panel`} className="settings-content" role="tabpanel" aria-labelledby={`${id}-tab-${category}`}>
           <h3 className="settings-heading">{t(`settings.category.${category}`)}</h3>
           {problem !== null && <Banner text={t("settings.fileProblem", { detail: fileProblemText(t, problem) })} />}
-          {failure !== null && failedField !== "editorFontSize" && <Banner text={t("errors.saveSettings", { detail: errorText(t, failure) })} />}
+          {failure !== null && !isAtItsControl(category, failedField) && <Banner text={t("errors.saveSettings", { detail: errorText(t, failure) })} />}
           {page()}
         </section>
       </div>
@@ -310,6 +393,69 @@ function Check({ id, label, checked, onChange }: { id: string; label: string; ch
     <div className="check-field">
       <input id={id} type="checkbox" className="checkbox" checked={checked} onChange={(event) => onChange(event.target.checked)} />
       <label htmlFor={id}>{label}</label>
+    </div>
+  );
+}
+
+/** A typed text, saved when the person leaves the field or, if it is of one line, presses Enter;
+ *  Escape puts back what is saved. One that the core refuses stays, to be put right. */
+function TypedText({
+  id,
+  label,
+  help,
+  value,
+  lines = false,
+  error,
+  onCommit,
+}: {
+  id: string;
+  label: string;
+  help?: string;
+  value: string;
+  /** Whether it has several. */
+  lines?: boolean;
+  error: string | null;
+  onCommit: (value: string) => void;
+}) {
+  const [draft, setDraft] = useState(value);
+  useEffect(() => setDraft(value), [value]);
+  const commit = () => {
+    if (draft !== value || error !== null) onCommit(draft);
+  };
+  const described = [help === undefined ? [] : [`${id}-help`], error === null ? [] : [`${id}-error`]].flat().join(" ");
+  const field = {
+    id,
+    autoComplete: "off",
+    spellCheck: false,
+    value: draft,
+    "aria-invalid": error !== null,
+    "aria-describedby": described === "" ? undefined : described,
+    onChange: (event: ChangeEvent<HTMLInputElement | HTMLTextAreaElement>) => setDraft(event.target.value),
+    onBlur: commit,
+    onKeyDown: (event: KeyboardEvent) => {
+      if (event.key === "Enter" && !lines) commit();
+      if (event.key === "Escape" && draft !== value) {
+        event.preventDefault();
+        event.stopPropagation();
+        setDraft(value);
+      }
+    },
+  };
+  return (
+    <div className="field settings-field">
+      <label htmlFor={id}>{label}</label>
+      {lines ? <textarea className="input input-code" rows={4} {...field} /> : <input className="input" {...field} />}
+      {help !== undefined && (
+        <p id={`${id}-help`} className="field-help">
+          {help}
+        </p>
+      )}
+      {error !== null && (
+        <p id={`${id}-error`} className="field-error" role="alert">
+          <Icon name="error" />
+          <span>{error}</span>
+        </p>
+      )}
     </div>
   );
 }

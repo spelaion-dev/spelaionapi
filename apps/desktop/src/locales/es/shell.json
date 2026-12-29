@@ -300,7 +300,7 @@
     "label": "Respuesta",
     "preparing": "Preparando",
     "phases": {
-      "route": "Pasando por el perfil de red",
+      "route": "Pasando por el proxy o el perfil de red",
       "dns": "Buscando el servidor",
       "tcp": "Conectando",
       "tls": "Asegurando la conexión",
@@ -309,7 +309,7 @@
       "download": "Descargando la respuesta"
     },
     "failedIn": {
-      "route": "Ha fallado al pasar por el perfil de red",
+      "route": "Ha fallado al pasar por el proxy o el perfil de red",
       "dns": "Ha fallado al buscar el servidor",
       "tcp": "Ha fallado al conectar",
       "tls": "Ha fallado al asegurar la conexión",
@@ -462,7 +462,15 @@
       "secretElsewhere": "Esta redirección no se ha seguido: su dirección llevaría un secreto a otro servidor.",
       "asks": "Esta redirección no se ha seguido: el entorno pregunta antes de esa petición. Envíala tú si quieres."
     },
-    "asking": "Esperándote"
+    "asking": "Esperándote",
+    "way": {
+      "label": "Fue por",
+      "directly": "Ningún proxy, directamente",
+      "profile": "El perfil de red «{{name}}»",
+      "own": "{{address}}, tu proxy",
+      "system": "{{address}}, el proxy del sistema",
+      "variables": "{{address}}, el proxy de HTTPS_PROXY y similares"
+    }
   },
   "send": {
     "arrival": {
@@ -513,6 +521,17 @@
       "notLetIn": "{{step}} no ha dejado entrar a «{{user}}». Se ha probado: {{tried}}.",
       "noAnswer": "{{step}} no ha respondido en {{seconds}} s.",
       "other": "{{step}} ha fallado."
+    },
+    "notReachedFromProxy": "El proxy «{{proxy}}» no llega a «{{host}}», puerto {{port}}.",
+    "proxy": {
+      "settingsNotRead": "El archivo de ajustes no se puede cargar, así que no se sabe si vas por un proxy. Abre los ajustes para ver qué le pasa.",
+      "noHost": "Has elegido un proxy propio y su servidor no está escrito. Escríbelo en los ajustes, en Proxy.",
+      "automatic": "Este sistema elige su proxy con una configuración automática (PAC), que esta aplicación no puede ejecutar aquí. Pide a quien lleve tu red la dirección del proxy y escríbela en los ajustes, en Proxy.",
+      "notRead": "El sistema no dice por qué proxy hay que ir.",
+      "notSpoken": "El proxy es del tipo «{{scheme}}», que esta aplicación no habla.",
+      "badVariable": "La variable {{name}} no tiene la dirección de un proxy.",
+      "asksWho": "El proxy «{{proxy}}» pide un usuario. Escríbelo en los ajustes, en Proxy.",
+      "notLetIn": "El proxy «{{proxy}}» no ha dejado entrar a «{{user}}»: comprueba el usuario y la contraseña."
     }
   },
   "discard": {
@@ -681,6 +700,7 @@
       "editor": "Editor",
       "shortcuts": "Atajos",
       "history": "Historial",
+      "proxy": "Proxy",
       "updates": "Actualizaciones"
     },
     "language": "Idioma",
@@ -714,7 +734,25 @@
     "historyAlways": "Siempre",
     "historyKeepForHelp": "Lo más antiguo se elimina la próxima vez que se envíe algo o se abra la aplicación. Se guardan como mucho los últimos 100.000 envíos.",
     "editorAutoSave": "Guardar las peticiones automáticamente",
-    "autoSaveHelp": "Un segundo después de dejar de escribir, en las peticiones que ya tienen archivo. Nunca escribe encima de un archivo que cambió fuera de la aplicación, ni guarda lo que puede ser secreto: eso espera a que lo guardes tú."
+    "autoSaveHelp": "Un segundo después de dejar de escribir, en las peticiones que ya tienen archivo. Nunca escribe encima de un archivo que cambió fuera de la aplicación, ni guarda lo que puede ser secreto: eso espera a que lo guardes tú.",
+    "proxyMode": "Proxy",
+    "proxyModeSystem": "El del sistema",
+    "proxyModeOwn": "Uno propio",
+    "proxyModeNone": "Ninguno",
+    "proxySystemHelp": "El que usan los navegadores de este equipo, con sus excepciones. Las variables HTTPS_PROXY, HTTP_PROXY, ALL_PROXY y NO_PROXY van antes.",
+    "proxyOwnHelp": "Todo pasa por él, menos los servidores de abajo.",
+    "proxyNoneHelp": "Todo va directamente.",
+    "proxyProfileHelp": "Un entorno con perfil de red va por su perfil.",
+    "proxyType": "Tipo",
+    "proxyTypeHttp": "HTTP",
+    "proxyTypeSocks5": "SOCKS5",
+    "proxyTypeSocks4": "SOCKS4",
+    "proxyHost": "Servidor",
+    "proxyPort": "Puerto",
+    "proxyUser": "Usuario, si lo pide",
+    "proxyUserHelp": "Su contraseña se pide al enviar, y se puede guardar en el llavero del sistema.",
+    "proxySkip": "Servidores que van sin él, uno por línea",
+    "proxySkipHelp": "Un nombre, que vale también para lo que hay debajo, una dirección, una red como 10.0.0.0/8 o un patrón como *.corp."
   },
   "updates": {
     "notice": "Está disponible SpelaionAPI {{version}}.",
@@ -838,7 +876,11 @@
     "fileNotBeside": "las autoridades de un equipo están junto al archivo del entorno, o por debajo",
     "notEachPersons": "cada persona tiene lo suyo: el archivo de un equipo tiene un ${user.nombre} o un ${env:NOMBRE}, y nada más",
     "halfIdentity": "un certificado de cliente necesita su clave, y una clave su certificado",
-    "unverified": "la carpeta de un equipo no puede desactivar la verificación de un servidor"
+    "unverified": "la carpeta de un equipo no puede desactivar la verificación de un servidor",
+    "notProxyHost": "Escribe solo el nombre o la dirección del servidor. El puerto y el usuario tienen su propio campo.",
+    "notProxyPort": "0 no es un puerto.",
+    "notProxyUser": "Un usuario no lleva «:», y tiene hasta 255 caracteres. La contraseña se pide al enviar.",
+    "notProxySkip": "La línea {{number}} no es un servidor, una red ni un patrón."
   },
   "crash": {
     "title": "SpelaionAPI ha dejado de funcionar",

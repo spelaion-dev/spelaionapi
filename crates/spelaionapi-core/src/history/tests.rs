@@ -31,6 +31,7 @@ fn trace_with(address: &str, body: Option<collections::Body>) -> Trace {
         given: None,
         environment: None,
         request: RequestOf::New,
+        proxy: Default::default(),
         trusted: None,
     };
     match unsent.prepare(&SecretSources::system()).unwrap() {
@@ -177,6 +178,7 @@ fn what_the_system_says_of_a_failure_has_no_secret() {
         },
         timings: timings(),
         hops: Vec::new(),
+        way: None,
     }));
     history.keep(&trace("http://a"), &state, true).unwrap();
     let SendState::Failed(failure) = history.past(1).unwrap().unwrap().state else {

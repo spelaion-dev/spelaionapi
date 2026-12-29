@@ -127,6 +127,7 @@ impl Person {
             given,
             environment: environment.map(|id| folder.open(id).unwrap()),
             request: RequestOf::New,
+            proxy: Default::default(),
             trusted: None,
         };
         let sources = SecretSources {

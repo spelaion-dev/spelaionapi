@@ -123,6 +123,7 @@ impl Person {
             given: None,
             environment: Some(folder.open(id).unwrap()),
             request: RequestOf::New,
+            proxy: Default::default(),
             trusted: Some(self.trusted()),
         };
         unsent.prepare(&self.sources())
@@ -539,9 +540,8 @@ async fn a_kept_password_that_a_proxy_refuses_now_is_asked_for() {
     let ended = person.sends_with(PASSWORD).await;
     assert!(matches!(ended, SendState::Done(_)), "{ended:?}");
     *password.lock().unwrap() = "the-next-one".into();
-    // By the way that is open, and by one that takes the old one from the keychain.
+    // The old one is in the keychain still, and is not tried again.
     let to = "http://another.test/";
-    failed(&person.send("e", to)).await;
     failed(&person.send("e", to)).await;
     let ended = person.sends_to_with(to, "the-next-one").await;
     assert!(matches!(ended, SendState::Done(_)), "{ended:?}");

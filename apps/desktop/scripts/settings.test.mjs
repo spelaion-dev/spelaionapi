@@ -1,7 +1,7 @@
 // The settings' logic that needs no window (src/settings.ts, src/theme.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { fieldOf, followSettings, wholeNumber } from "../src/settings.ts";
+import { fieldOf, followSettings, hostsOf, isAtItsControl, SETTINGS_CATEGORIES, wholeNumber } from "../src/settings.ts";
 
 // theme.ts reads the system's scheme when it loads: Node has no window.
 globalThis.window = { matchMedia: () => ({ matches: false, addEventListener() {} }) };
@@ -12,6 +12,22 @@ test("a refused setting is shown at its control", () => {
   assert.equal(fieldOf("appearance.interface_size"), "interfaceSize");
   assert.equal(fieldOf("response.size_beside"), "responseSizeBeside");
   assert.equal(fieldOf("something.else"), null);
+});
+
+test("a refused setting is said once: at its control, or above any other page", () => {
+  for (const place of ["proxy.host", "proxy.port", "proxy.user", "proxy.skip"]) {
+    const field = fieldOf(place);
+    assert.notEqual(field, null, place);
+    assert.deepEqual(SETTINGS_CATEGORIES.filter((category) => isAtItsControl(category, field)), ["proxy"], place);
+  }
+  assert.equal(isAtItsControl("editor", "editorFontSize"), true);
+  assert.equal(isAtItsControl("editor", null), false);
+});
+
+test("the hosts that go without a proxy are read as people write them", () => {
+  assert.deepEqual(hostsOf("localhost\n *.corp \r\n\n10.0.0.0/8\n"), ["localhost", "*.corp", "10.0.0.0/8"]);
+  assert.deepEqual(hostsOf("a.test, b.test;<local>"), ["a.test", "b.test", "<local>"]);
+  assert.deepEqual(hostsOf(" \n"), []);
 });
 
 test("a typed number is a whole number inside its range", () => {

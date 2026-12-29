@@ -112,6 +112,12 @@ const DEFAULTS: Settings = {
   responsePlace: "below",
   responseSizeBelow: USUAL_SIZE,
   responseSizeBeside: USUAL_SIZE,
+  proxyMode: "system",
+  proxyType: "http",
+  proxyHost: "",
+  proxyPort: 8080,
+  proxySkip: [],
+  proxyUser: "",
   updatesCheckOnStart: true,
   shortcuts: {},
 };

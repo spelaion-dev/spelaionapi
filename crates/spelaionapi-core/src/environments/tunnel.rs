@@ -27,7 +27,7 @@ use super::preparing::{NotSent, persons_variables};
 use super::secret_values::references_in;
 use crate::collections::is_link;
 use crate::problem::FileProblem;
-use crate::send::{Route, RouteParts};
+use crate::send::{Route, RouteParts, Way};
 
 /// The file of the keys of SSH servers, in a team's folder and in the person's.
 pub(crate) const KNOWN_HOSTS_FILE: &str = "known_hosts";
@@ -393,6 +393,7 @@ impl Usable {
         };
         Ok(Route::from(RouteParts {
             id: file.display().to_string(),
+            way: Way::Profile { name },
             spec: RouteSpec {
                 proxy,
                 hops,
@@ -400,7 +401,7 @@ impl Usable {
                 knock: None,
                 legacy_algorithms: false,
             },
-            says,
+            says: Some(says),
             revoked: revoked(&known_hosts),
             known_hosts,
             proxy_entry,

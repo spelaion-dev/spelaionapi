@@ -17,12 +17,14 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | Where | What |
 |---|---|
 | `crates/spelaionapi-core` | The core: everything the adapters share, with requests and folders as files. See [below](#the-core). |
+| `crates/spelaionapi-system-proxy` | Which proxy the system says for a server, for the core to go by. It only reads. Windows and GLib run the automatic file (PAC) in their own services; macOS does only through an interface that needs `unsafe`, so there it is told that there is one and it is not run. No script is ever run in this process. |
 | `schema` | The JSON Schemas of those files, for editors. Generated from the core's types: a test fails when they are not up to date, and says how to write them. |
 | `apps/cli` | The `spelaionapi` command. Today, `--version` and `check`, which looks at a repository's `.spelaion/` for its CI or a pre-commit hook: it writes each problem as `file:line:column: error: …` and ends with 0 when the folder is well, 1 when it is not (with `--strict`, for a warning too) and 2 when it could not look. |
 | `apps/desktop` | The page of the app, in React. Its `README.md` says how to run it; [`ui-guidelines.md`](ui-guidelines.md), how it looks. |
 | `apps/desktop/src-tauri` | The app itself, in Tauri 2. See [below](#the-app). |
 | `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
 | `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
+| `testing/system-proxy` | The script that sets the proxy of CI's machines in each way that a person can, and checks what the app reads. It refuses to run anywhere else. |
 | `spikes` | Throwaway code behind an ADR's evidence. Each is its own Cargo workspace: the product never depends on one, and CI does not build them. |
 
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
@@ -76,6 +78,14 @@ An environment can name a network profile (`tunnel.rs`), a file of `tunnels/` sh
 The team's profile and its `known_hosts` are compared as the rest is, and a team's never chooses a program.
 The way (`send/route.rs`) is opened by `spelaion-transport`, which looks up the server's name at the far end and refuses a changed or revoked key, with no question that accepts it; what it has to ask, whether an unknown SSH server is the one that is meant or a password, is a state of the send, answered by its number, and the time that the person takes counts for no limit.
 It is kept open five minutes, for the same environment and profile alone.
+
+What goes by no network profile goes by the proxy that the person's settings say (`proxy`): the system's, which is the usual, one of their own with the hosts that skip it, or none.
+No file of a team's has a word in it.
+In the system's place go first the variables that every tool reads (`HTTPS_PROXY`, `NO_PROXY`), and nothing for this machine goes by one.
+Which proxy it is is found for each server, also for the one of a redirect, and what is not known is an error: settings that do not load, a system that does not answer, an automatic file that nobody here can run or a kind of proxy that is not spoken never end in going directly.
+Its password is asked for, and kept in the keychain by the type, the host, the port and the user of that proxy, so another one asks again; it goes in what is said to the proxy and nowhere else, and is hidden from what the proxy says back.
+What goes in the clear is asked of an HTTP proxy itself, as browsers do.
+Every answer and every failure says which way it went (`send/way.rs`).
 
 What a team shares is looked at whole by `check`, which reads the repository and nothing of the person's.
 

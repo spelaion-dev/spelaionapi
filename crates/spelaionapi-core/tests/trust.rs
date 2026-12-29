@@ -138,6 +138,7 @@ impl Team {
                 id: id.into(),
                 says,
             })),
+            proxy: Default::default(),
             trusted: Some(self.store()),
         }
     }

@@ -1,0 +1,33 @@
+[package]
+name = "spelaionapi-system-proxy"
+description = "Which proxy the system says to go by, with its exceptions and its automatic file"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+repository.workspace = true
+publish.workspace = true
+
+[dependencies]
+spelaionapi-core = { workspace = true }
+
+# Windows says it whole: it runs the automatic file itself, out of this process.
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = ["Foundation", "Foundation_Collections", "Networking_Connectivity"] }
+
+# The settings alone, since Apple's own answer to the question has no safe binding.
+[target.'cfg(target_os = "macos")'.dependencies]
+core-foundation = "0.10"
+plist = "1"
+system-configuration = "0.8"
+
+# GLib asks GNOME's settings, or the desktop's own, and has its own service run the automatic
+# file. It is the one that the app's window has.
+[target.'cfg(not(any(windows, target_os = "macos")))'.dependencies]
+gio = "0.22"
+
+[dev-dependencies]
+# What macOS says is read on every system.
+plist = "1"
+
+[lints]
+workspace = true

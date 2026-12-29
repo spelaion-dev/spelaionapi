@@ -25,6 +25,7 @@ use spelaionapi_core::environments::{
 };
 use spelaionapi_core::folders::{Placed, TeamFolder};
 use spelaionapi_core::personal_folder;
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Draft, IdentityProblem};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
@@ -33,6 +34,7 @@ use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
 use crate::folders::{folders, trusted};
 use crate::problems::FileProblemItem;
+use crate::proxy;
 use crate::requests::{Requests, chosen_file};
 use crate::sends::{DraftItem, Sends};
 
@@ -492,6 +494,8 @@ fn all_variables(
         given: None,
         environment: Some(environment),
         request: RequestOf::New,
+        // It is never sent.
+        proxy: PersonsProxy::default(),
         trusted: None,
     };
     told(request, sources)
@@ -531,6 +535,7 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
                     return Err(SaveError::Changed { file }.into());
                 }
             },
+            proxy: proxy::persons()?,
             trusted: Some(trusted()?),
             draft: draft.with(says),
             given,

@@ -1,7 +1,8 @@
+import type { TFunction } from "i18next";
 import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
-import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
+import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem, WayItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
 import { type Tone, toneOf } from "../sends";
@@ -239,7 +240,7 @@ function CutShort({ cut }: { cut: CutItem }) {
   );
 }
 
-function Failed({ state: { error, timings, hops, took } }: { state: Extract<SendStateItem, { kind: "failed" }> }) {
+function Failed({ state: { error, timings, hops, way, took } }: { state: Extract<SendStateItem, { kind: "failed" }> }) {
   const { t } = useTranslation("shell");
   const { text, detail } = sendErrorText(t, error);
   return (
@@ -250,6 +251,7 @@ function Failed({ state: { error, timings, hops, took } }: { state: Extract<Send
       </div>
       <Hops hops={hops} took={took} />
       {timings.parts.length > 0 && <Times timings={timings} />}
+      {way !== null && <Facts facts={[[t("answer.way.label"), wayText(t, way)]]} />}
     </Page>
   );
 }
@@ -372,6 +374,22 @@ function Facts({ facts }: { facts: readonly Fact[] }) {
   );
 }
 
+/** Which way a request went, and who said so. */
+function wayText(t: TFunction<"shell">, way: WayItem): string {
+  switch (way.kind) {
+    case "directly":
+      return t("answer.way.directly");
+    case "profile":
+      return t("answer.way.profile", { name: way.name });
+    case "proxy":
+      return t(`answer.way.${way.from}`, { address: way.address });
+    default: {
+      const unknown: never = way;
+      return unknown;
+    }
+  }
+}
+
 /** What was followed until the last request, which the parts below are of. */
 function Hops({ hops, took }: { hops: readonly HopItem[]; took: number }) {
   const { t, i18n } = useTranslation("shell");
@@ -418,7 +436,7 @@ function Times({ timings: { parts, total } }: { timings: TimingsItem }) {
   return <Facts facts={[...parts.map(({ phase, milliseconds }): Fact => [t(`answer.phases.${phase}`), time(milliseconds)]), [t("answer.total"), time(total)]]} />;
 }
 
-function Timings({ answer: { timings, hops, took, version, received, length } }: { answer: AnswerItem }) {
+function Timings({ answer: { timings, hops, way, took, version, received, length } }: { answer: AnswerItem }) {
   const { t, i18n } = useTranslation("shell");
   const reused = !timings.parts.some(({ phase }) => phase === "tcp");
   return (
@@ -428,6 +446,7 @@ function Timings({ answer: { timings, hops, took, version, received, length } }:
       {reused && <p className="answer-note">{t("answer.reused")}</p>}
       <Facts
         facts={[
+          ...(way === null ? [] : [[t("answer.way.label"), wayText(t, way)] as const]),
           [t("answer.version"), t("answer.versionOf", { version })],
           [t("answer.received"), sizeText(received, i18n.language)],
           [t("answer.length"), sizeText(length, i18n.language)],

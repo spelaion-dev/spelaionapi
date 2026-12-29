@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::connect::{MOST_HEADER_BYTES, MOST_HEADERS};
 use super::lifecycle::Phase;
 use super::route_error::RouteError;
+use crate::proxy::ProxyProblem;
 
 /// A send that failed. It is never tried again: whoever asked for it decides, knowing `arrival`.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -46,6 +47,17 @@ pub enum SendProblem {
     /// The far end of the way did not get to the server.
     #[error("the network profile's last step could not reach {host}:{port}: {detail}")]
     NotReachedFromRoute {
+        host: String,
+        port: u16,
+        detail: String,
+    },
+    /// The person's proxy, or whether there is one: nothing was asked of the server.
+    #[error("{0}")]
+    Proxy(ProxyProblem),
+    /// The person's proxy did not get to the server.
+    #[error("the proxy {proxy} could not reach {host}:{port}: {detail}")]
+    NotReachedFromProxy {
+        proxy: String,
         host: String,
         port: u16,
         detail: String,
@@ -138,6 +150,17 @@ impl SendProblem {
     pub(crate) fn each_text(&mut self, change: &mut dyn FnMut(&mut String)) {
         match self {
             Self::Route(error) => error.each_text(change),
+            Self::Proxy(problem) => problem.each_text(change),
+            Self::NotReachedFromProxy {
+                proxy,
+                host,
+                detail,
+                ..
+            } => {
+                change(proxy);
+                change(host);
+                change(detail);
+            }
             Self::NameNotFound { host, detail }
             | Self::NotReachedFromRoute { host, detail, .. }
             | Self::NotReached { host, detail, .. }
@@ -208,7 +231,7 @@ impl std::error::Error for SendError {
 impl fmt::Display for SendError {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let during = match self.phase {
-            Phase::Route => "going through the network profile",
+            Phase::Route => "going through the proxy or the network profile",
             Phase::Dns => "looking up the name",
             Phase::Tcp => "connecting",
             Phase::Tls => "securing the connection",

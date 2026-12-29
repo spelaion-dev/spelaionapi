@@ -17,6 +17,7 @@ use super::Deadline;
 use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{Lifecycle, PROGRESS, Phase, Timings};
 use super::redirects::{Hop, NotFollowed};
+use super::way::Way;
 use crate::body::{
     Body, Coding, Drawing, Events, Kind, Look, Media, NotFormatted, NotShown, StoreError,
     extension, store, store_events,
@@ -89,6 +90,8 @@ pub struct Answer {
     /// The body as the events that it is, if it came as a stream.
     pub events: Option<Events>,
     pub cut: Option<Cut>,
+    /// Which way its request went. `None`: it was not kept.
+    pub way: Option<Way>,
     /// The body laid out to be read, once somebody has asked for it.
     formatted: OnceLock<Result<Body, NotFormatted>>,
 }
@@ -104,6 +107,7 @@ impl Answer {
             not_followed: None,
             events: None,
             cut: None,
+            way: None,
             formatted: OnceLock::new(),
         }
     }
@@ -115,6 +119,10 @@ impl Answer {
             not_followed,
             ..self
         }
+    }
+
+    pub(crate) fn by(self, way: Option<Way>) -> Self {
+        Self { way, ..self }
     }
 
     /// One that came as a stream, and `cut` if it was not to its end.

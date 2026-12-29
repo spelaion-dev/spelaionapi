@@ -24,6 +24,7 @@ mod panics;
 mod paths;
 mod postman;
 mod problems;
+mod proxy;
 mod requests;
 mod sends;
 mod settings;

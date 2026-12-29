@@ -11,10 +11,14 @@ use super::error::{Arrival, SendError, SendProblem};
 use super::receive::{Answer, Cut, Head};
 use super::redirects::{Hop, NotFollowed};
 use super::route_questions::{Asked, RouteAnswer, RouteQuestion, Waiting};
+use super::way::Way;
 use crate::body::Events;
 
 /// How often a download says how much has arrived.
 pub(super) const PROGRESS: Duration = Duration::from_millis(100);
+
+/// How long it takes to find the person's proxy for its time to be told.
+const NOTICED: Duration = Duration::from_millis(100);
 
 /// Where a send is. It only moves forward, and the last three are its end.
 #[derive(Debug, Clone)]
@@ -51,6 +55,8 @@ pub struct Failure {
     pub timings: Timings,
     /// The answers that were followed before: it is what the last one pointed to that failed.
     pub hops: Vec<Hop>,
+    /// Which way it was going. `None`: it was not known yet.
+    pub way: Option<Way>,
 }
 
 /// A part of opening a connection.
@@ -65,7 +71,8 @@ pub enum ConnectPhase {
 /// A part of a send (ADR-003).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
-    /// Going through the proxy and the SSH hops of a network profile.
+    /// Going through the proxy and the SSH hops of a network profile, or finding the person's
+    /// proxy and going through it.
     Route,
     /// Looking up the host's addresses.
     Dns,
@@ -211,6 +218,8 @@ struct Clock {
     answering: Duration,
     /// The answer that is coming, if it is a stream: whatever ends it, what came is kept.
     stream: Option<Stream>,
+    /// Which way the request goes, once it is known.
+    way: Option<Way>,
 }
 
 /// An answer that comes one event at a time.
@@ -239,6 +248,7 @@ impl Clock {
         *self = Self {
             hops,
             answering: self.answering,
+            way: self.way.take(),
             ..Self::default()
         };
     }
@@ -247,7 +257,9 @@ impl Clock {
     fn stop(&mut self, at: Instant) {
         self.answered(at);
         if let Some((phase, since)) = self.now.take() {
-            *self.timings.of(phase) = Some(at.saturating_duration_since(since));
+            // A way that was looked for and then opened is one part.
+            let time = self.timings.of(phase);
+            *time = Some(time.unwrap_or_default() + at.saturating_duration_since(since));
         }
     }
 
@@ -365,6 +377,21 @@ impl Lifecycle {
         self.clock().now.map_or(Phase::Dns, |(phase, _)| phase)
     }
 
+    /// Which way the request goes. `None`: it is not known yet.
+    pub fn goes(&self, way: Option<Way>) {
+        self.clock().way = way;
+    }
+
+    /// The person's proxy was looked for. When it took no time to speak of, it is no part of the
+    /// send: a connection already open has none, and what goes directly goes through nothing.
+    pub fn looked(&self) {
+        let mut clock = self.clock();
+        clock.stop(Instant::now());
+        if clock.timings.route.is_some_and(|took| took < NOTICED) {
+            clock.timings.route = None;
+        }
+    }
+
     pub fn connecting(&self, phase: ConnectPhase) {
         {
             let mut clock = self.clock();
@@ -454,10 +481,10 @@ impl Lifecycle {
         });
     }
 
-    fn stopped(&self) -> (Timings, Vec<Hop>) {
+    fn stopped(&self) -> (Timings, Vec<Hop>, Option<Way>) {
         let mut clock = self.clock();
         clock.stop(Instant::now());
-        (clock.timings, clock.hops.clone())
+        (clock.timings, clock.hops.clone(), clock.way.clone())
     }
 
     /// The answer points somewhere else, and another request goes there: `hop` is made with the
@@ -473,8 +500,9 @@ impl Lifecycle {
     /// The whole answer is here: `answer` is made with the times of every part, and with what
     /// was followed until it.
     pub fn done(&self, answer: impl FnOnce(Timings, Vec<Hop>) -> Answer) {
-        let (timings, hops) = self.stopped();
-        self.go(SendState::Done(Arc::new(answer(timings, hops))));
+        let (timings, hops, way) = self.stopped();
+        let answer = answer(timings, hops).by(way);
+        self.go(SendState::Done(Arc::new(answer)));
     }
 
     /// One whose answer is a stream has what had come: nothing is asked for again.
@@ -483,7 +511,7 @@ impl Lifecycle {
         if self.stream_ended(Some(Cut::Failed(error.clone()))) {
             return;
         }
-        let (timings, hops) = self.stopped();
+        let (timings, hops, way) = self.stopped();
         // The first server had answered, though this one was not reached.
         if !hops.is_empty() && error.arrival == Arrival::No {
             error.arrival = Arrival::Yes;
@@ -492,6 +520,7 @@ impl Lifecycle {
             error,
             timings,
             hops,
+            way,
         })));
     }
 

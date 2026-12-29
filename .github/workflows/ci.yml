@@ -163,6 +163,21 @@ jobs:
       - name: The Rust that a request is copied as (Linux)
         if: runner.os == 'Linux'
         run: cargo test --locked -p spelaionapi-core --test code_languages -- --ignored
+      # The settings of the runner are changed, which only these machines can have done to them.
+      - name: The system's proxy, set in each way (Windows and macOS)
+        if: runner.os != 'Linux'
+        shell: bash
+        run: bash testing/system-proxy/run.sh
+      # GNOME's settings, kept in a file, and the service that runs the automatic one.
+      - name: The system's proxy, set in each way (Linux)
+        if: runner.os == 'Linux'
+        env:
+          XDG_CURRENT_DESKTOP: GNOME
+          GSETTINGS_BACKEND: keyfile
+        run: |
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends dbus-daemon \
+            glib-networking glib-networking-services gsettings-desktop-schemas libglib2.0-bin
+          dbus-run-session -- bash testing/system-proxy/run.sh
       # Its library says `test = false`, because a Tauri test executable does not start on
       # Windows, so `--workspace` skips them. On Linux it starts: named, they run.
       - name: The desktop app's own tests (Linux)

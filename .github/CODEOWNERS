@@ -40,6 +40,13 @@
 # The way to a server through SSH: whose keys are taken, and where a password goes.
 /crates/**/*route*          @petilolz @frglez
 
+# Which proxy a request goes by, never directly instead, and who is told its password.
+/crates/**/*proxy*          @petilolz @frglez
+/crates/spelaionapi-core/src/proxy/  @petilolz @frglez
+/crates/spelaionapi-core/src/send/way.rs  @petilolz @frglez
+/crates/spelaionapi-system-proxy/    @petilolz @frglez
+/apps/desktop/src-tauri/src/proxy.rs @petilolz @frglez
+
 # Agent access, the audit and the MCP server.
 /crates/spelaionapi-mcp/    @petilolz @frglez
 /crates/**/*agent*          @petilolz @frglez
