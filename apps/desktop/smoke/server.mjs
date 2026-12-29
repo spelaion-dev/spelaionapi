@@ -129,6 +129,58 @@ function sound() {
   return Buffer.concat([head, samples]);
 }
 
+/** A box of an MP4: how long it is, its name and what it has. */
+function box(name, ...parts) {
+  const inside = Buffer.concat(parts);
+  const head = Buffer.alloc(8);
+  head.writeUInt32BE(8 + inside.length);
+  head.write(name, 4, "latin1");
+  return Buffer.concat([head, inside]);
+}
+const numbers = (...all) => Buffer.concat(all.map((one) => (Buffer.isBuffer(one) ? one : Buffer.from([one >>> 24, one >>> 16, one >>> 8, one]))));
+const QUICKTIME = box("ftyp", Buffer.from("qt  "), numbers(0), Buffer.from("qt  "));
+const MATRIX = numbers(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000);
+
+/** Answers that start as a sound or a video and say that what they play is at `far`. */
+export const ELSEWHERE = {
+  /** A list of what to play behind the start of an MP3. */
+  "a list after the tag of an MP3": (far) => Buffer.concat([Buffer.from("ID3\x04\0\0\0\0\0\0", "latin1"), Buffer.from(`#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n${far}/piece.mp3\n#EXT-X-ENDLIST\n`)]),
+  /** Half a second of sound whose samples are in another file. */
+  "a video with its data in another place": (far) =>
+    Buffer.concat([
+      QUICKTIME,
+      box(
+        "moov",
+        box("mvhd", numbers(0, 0, 0, 1000, 500, 0x10000, 0x1000000, 0, 0), MATRIX, numbers(0, 0, 0, 0, 0, 0, 2)),
+        box(
+          "trak",
+          box("tkhd", numbers(7, 0, 0, 1, 0, 500, 0, 0, 0, 0x1000000), MATRIX, numbers(0, 0)),
+          box(
+            "mdia",
+            box("mdhd", numbers(0, 0, 0, 8000, 4000, 0)),
+            box("hdlr", numbers(0), Buffer.from("mhlrsoun"), numbers(0, 0, 0, 0)),
+            box(
+              "minf",
+              box("smhd", numbers(0, 0)),
+              // With no flag, the data is not in this file but where it says.
+              box("dinf", box("dref", numbers(0, 1), box("url ", numbers(0), Buffer.from(`${far}/data.mov\0`)))),
+              box(
+                "stbl",
+                box("stsd", numbers(0, 1), box("sowt", numbers(0, 1, 0, 0, 0x10010, 0, 8000 * 0x10000))),
+                box("stts", numbers(0, 1, 4000, 1)),
+                box("stsc", numbers(0, 1, 1, 4000, 1)),
+                box("stsz", numbers(0, 2, 4000)),
+                box("stco", numbers(0, 1, 0)),
+              ),
+            ),
+          ),
+        ),
+      ),
+    ]),
+  /** A film of QuickTime that is only where the film is. */
+  "a video that is only the address of another": (far) => Buffer.concat([QUICKTIME, box("moov", box("rmra", box("rmda", box("rdrf", numbers(0), Buffer.from("url "), numbers(far.length + 11), Buffer.from(`${far}/movie.mov\0`)))))]),
+};
+
 /** A server that nobody should reach: it counts who connects, and what they ask for. */
 export async function forbidden() {
   let connections = 0;
@@ -212,6 +264,11 @@ export async function serve() {
         response.setHeader("content-type", "application/vnd.apple.mpegurl");
         response.end(`#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n${new URL(request.url, "http://localhost").searchParams.get("far")}/piece.ts\n#EXT-X-ENDLIST\n`);
         return;
+      case "/elsewhere": {
+        const { searchParams } = new URL(request.url, "http://localhost");
+        response.end(ELSEWHERE[searchParams.get("what")](searchParams.get("far")));
+        return;
+      }
       case "/pdf":
         response.setHeader("content-type", "application/pdf");
         response.end(pdf());
