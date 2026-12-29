@@ -698,7 +698,15 @@ const steps = [
       await page.waitForTabs(["Tab one*", "New request 1"]);
       await loseTab();
       await page.waitForTabs(["New request 1*"]);
+      // The last one leaves the focus in what takes its place, asked about or not.
+      const inWelcome = () => page.waitForFocus("the welcome screen", "e.closest('.welcome') !== null && e.getClientRects().length > 0");
       await loseTab();
+      await inWelcome();
+      await page.press("T", { ctrl: true });
+      await page.waitForTabs(["New request 1*"]);
+      await page.waitForFocus("the new request's address", "e.matches('.request-address')");
+      await page.press("W", { ctrl: true });
+      await inWelcome();
       for (const name of ["one", "two"]) rmSync(fileOf(name));
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one"]);
@@ -709,7 +717,7 @@ const steps = [
     async () => {
       const { request, rows, draft } = texts.en;
       writeFileSync(join(apis, "shop/orders/photo.png"), "not really a picture");
-      // A click gives the focus to the tree. With it on nothing, the address takes it a moment after the tab is there, and the key can come before.
+      // A click gives the focus to the tree. With it somewhere else, the address takes it a moment after the tab is there, and the key can come before.
       await driver.evaluate(`(() => { document.querySelector('.request-tree').focus(); [...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click(); })()`);
       await page.waitForTabs(["First one*"]);
       expect(await driver.evaluate(`document.activeElement.matches('.request-tree')`), "a click took the focus from the tree");
