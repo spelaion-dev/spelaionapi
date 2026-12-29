@@ -1,6 +1,8 @@
 //! Requests and folders as files: ADR-002's example (`fixtures/apis`), what a file cannot say,
 //! what a folder gives, and that saving changes only what changed.
 
+mod real_folder;
+
 use std::fs;
 use std::path::{Path, PathBuf};
 
@@ -19,7 +21,7 @@ struct Team {
 
 impl Team {
     fn empty() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = real_folder::real_folder();
         Self { dir }
     }
 

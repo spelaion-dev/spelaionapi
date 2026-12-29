@@ -115,7 +115,7 @@ struct Person {
 impl Person {
     fn new() -> Self {
         Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: crate::real_folder::real_folder(),
             keychain: Arc::default(),
             programs: Arc::default(),
         }

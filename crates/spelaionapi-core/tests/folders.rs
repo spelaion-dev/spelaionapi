@@ -10,6 +10,8 @@ use spelaionapi_core::environments::OpenError;
 use spelaionapi_core::folders::{Folders, FoldersError, Placed, TeamFolder};
 use spelaionapi_core::trust::TrustedFolders;
 
+const HOP: &str = "[[hops]]\nhost = \"bastion.test\"\nuser = \"ada\"\n";
+
 struct Person {
     dir: tempfile::TempDir,
 }
@@ -169,23 +171,147 @@ fn a_linked_folder_is_not_opened() {
 fn a_folder_that_becomes_a_link_is_told_to_be_one() {
     let person = Person::new();
     let one = person.open("one");
-    let two = person.at("two/.spelaion");
     std::fs::remove_dir_all(one.path()).unwrap();
+    link_folder(&person.at("one/.spelaion"), &person.at("two/.spelaion"));
+    let told = one.problem().unwrap().to_string();
+    assert!(told.contains("link"), "{told}");
+}
+
+/// Links a folder: on Windows with a junction, which needs no permission.
+fn link_folder(link: &Path, to: &Path) {
     #[cfg(unix)]
-    std::os::unix::fs::symlink(&two, one.path()).unwrap();
-    // A junction, which needs no permission.
+    std::os::unix::fs::symlink(to, link).unwrap();
     #[cfg(windows)]
     {
-        let link = person.at("one/.spelaion");
         let made = std::process::Command::new("cmd")
             .args(["/C", "mklink", "/J"])
-            .args([&link, &two].map(|path| path.to_str().unwrap().replace('/', "\\")))
+            .args([link, to].map(|path| path.to_str().unwrap().replace('/', "\\")))
             .output()
             .unwrap();
         assert!(made.status.success(), "{made:?}");
     }
-    let told = one.problem().unwrap().to_string();
-    assert!(told.contains("link"), "{told}");
+}
+
+/// A pull puts a link in the place of a folder that has the team's. All of it is still there, so
+/// whatever goes through the link is seen to.
+#[test]
+fn nothing_goes_through_a_link_that_is_above_a_teams_folder() {
+    let person = Person::new();
+    let repository = person.at("repo/services/api");
+    std::fs::create_dir_all(&repository).unwrap();
+    std::fs::rename(person.at("one/.spelaion"), repository.join(".spelaion")).unwrap();
+    let team = person.open("repo/services/api");
+    let folders = person.folders();
+    let apis = person.at("repo/services/api/.spelaion/apis/c");
+    std::fs::write(apis.join("a.bin"), "a").unwrap();
+    std::fs::create_dir(repository.join(".spelaion/tunnels")).unwrap();
+    write(&repository.join(".spelaion/tunnels/x.toml"), HOP);
+    person.trust(&team);
+    let (request, live) = (team.id_of("c/r"), team.id_of("live"));
+    let was = folders.read_request(&request).unwrap().unwrap();
+    let says = folders.read_environment(&live).unwrap();
+    let whole = apis.join("a.bin");
+    assert_eq!(folders.load_requests().teams[0].1.collections.len(), 1);
+    assert_eq!(folders.tunnels(&team.id()), ["x"]);
+
+    std::fs::rename(person.at("repo/services"), person.at("away")).unwrap();
+    link_folder(&person.at("repo/services"), &person.at("away"));
+    let away = |path: &str| person.at("away/api/.spelaion").join(path);
+    let before = std::fs::read(away("apis/c/r.toml")).unwrap();
+
+    let is_link = |told: &dyn std::fmt::Display| {
+        let told = told.to_string();
+        assert!(told.contains("link"), "{told}");
+    };
+    // What is listed.
+    is_link(&team.problem().unwrap());
+    let requests = folders.load_requests().teams.remove(0).1;
+    assert_eq!(requests.collections.len(), 0);
+    is_link(&requests.problems[0]);
+    let environments = folders.load_environments().teams.remove(0).1;
+    assert_eq!(environments.environments.len(), 0);
+    for problem in &environments.problems {
+        is_link(problem);
+    }
+    assert_eq!(environments.problems.len(), 2);
+    assert!(folders.tunnels(&team.id()).is_empty());
+    is_link(
+        &TrustedFolders::new(&person.at("personal"))
+            .review(team.path())
+            .unwrap_err(),
+    );
+
+    // What is opened.
+    is_link(&folders.read_request(&request).unwrap_err());
+    folders.given_in(&team.id_of("c")).unwrap_err();
+    folders.open_environment(&live).unwrap_err();
+    folders.read_environment(&live).unwrap_err();
+
+    // What is saved.
+    let mut now = was.clone();
+    now.url = "https://new.test".into();
+    is_link(
+        &folders
+            .save_request(&request, Some(&was), Some(&was), &now)
+            .unwrap_err(),
+    );
+    let put = put("a.bin");
+    let create = |inside: &str| folders.create_request(inside, "New", &put, None, &mut []);
+    is_link(&create(&team.id_of("c")).unwrap_err());
+    is_link(&folders.create_folder(Some(&team.id()), "New").unwrap_err());
+    let item = TreeItem::Request(request.clone());
+    is_link(&folders.rename(&item, "x").unwrap_err());
+    is_link(&folders.duplicate(&item, "x").unwrap_err());
+    is_link(&folders.delete(&item).unwrap_err());
+    is_link(
+        &folders
+            .create_environment(Some(&team.id()), "New")
+            .unwrap_err(),
+    );
+    let keychain = SecretSources::system().keychain;
+    let (typed, keychain) = (BTreeMap::new(), keychain.as_ref());
+    let saved = folders.save_environment(&live, &says, &says, &typed, &[], keychain);
+    is_link(&saved.unwrap_err());
+    is_link(&folders.delete_environment(&live, keychain).unwrap_err());
+    assert_eq!(std::fs::read(away("apis/c/r.toml")).unwrap(), before);
+    assert_eq!(std::fs::read_dir(away("apis/c")).unwrap().count(), 2);
+    assert_eq!(std::fs::read_dir(away("environments")).unwrap().count(), 1);
+
+    // What is copied from it, by any path: it would stay as the person's own file.
+    for file in ["a.bin", whole.to_str().unwrap()] {
+        let copied = folders.create_request("c", "New", &self::put(file), Some(&request), &mut []);
+        is_link(&copied.unwrap_err());
+    }
+}
+
+/// Windows writes a share in two ways, `\\server\share` and `\\?\UNC\server\share`, and in any case.
+#[cfg(windows)]
+#[test]
+fn a_teams_body_file_in_a_share_is_copied_however_it_is_named() {
+    let person = Person::new();
+    let shared = |path: &str, share: &str| {
+        let path = person.at(path).to_str().unwrap().replace('/', "\\");
+        let (disk, rest) = path.split_at(2);
+        PathBuf::from(format!(r"\\{share}\{}${rest}", &disk[..1]))
+    };
+    let repository = shared("one", "localhost");
+    // Only an administrator can use it: GitHub's runners are.
+    if !repository.is_dir() {
+        assert!(std::env::var_os("CI").is_none());
+        return;
+    }
+    let folders = person.folders();
+    person.trusted_with_a_file();
+    let team = folders.open(&repository).unwrap();
+    person.trust(&team);
+    let from = team.id_of("c/r");
+    for share in ["localhost", "LOCALHOST"] {
+        let whole = shared("one/.spelaion/apis/c/a.bin", share);
+        let request = put(whole.to_str().unwrap());
+        let id = folders.create_request("c", "New", &request, Some(&from), &mut []);
+        let request = folders.read_request(&id.unwrap()).unwrap().unwrap();
+        assert!(!file_of(&request).contains(['/', '\\']), "{request:?}");
+    }
 }
 
 #[test]

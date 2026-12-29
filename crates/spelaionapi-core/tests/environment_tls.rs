@@ -3,6 +3,7 @@
 //! turns the verification off or names a file of the person's, and a certificate shown to
 //! another server than the environment's.
 
+mod real_folder;
 mod servers;
 
 use std::path::{Path, PathBuf};
@@ -33,7 +34,7 @@ struct Made {
 
 impl Made {
     fn new() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = real_folder::real_folder();
         for folder in ["personal/environments", "repo/.spelaion/environments"] {
             std::fs::create_dir_all(dir.path().join(folder)).unwrap();
         }

@@ -66,3 +66,52 @@ fn what_cannot_be_looked_at_ends_apart() {
         assert_eq!(run(arguments, dir.path()).status.code(), Some(0));
     }
 }
+
+/// Whoever runs it chooses the way to the repository, links too. What it says is by that way.
+#[test]
+fn it_looks_at_a_repository_wherever_it_is_reached_from() {
+    let dir = with("[variables]\npassword = \"hunter2\"");
+    let request = "schema_version = 1\nmethod = \"POST\"\nurl = \"https://a.test\"\n\
+                   [body]\ntype = \"file\"\nfile = \"a.bin\"";
+    let collection = dir.path().join(".spelaion/apis/c");
+    std::fs::create_dir_all(&collection).unwrap();
+    std::fs::write(collection.join("r.toml"), request).unwrap();
+    std::fs::write(collection.join("a.bin"), "a").unwrap();
+    let other = tempfile::tempdir().unwrap();
+    let link = other.path().join("linked");
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(dir.path(), &link).unwrap();
+    // A junction, which needs no permission.
+    #[cfg(windows)]
+    {
+        let mut made = Command::new("cmd");
+        made.args(["/C", "mklink", "/J"]).args([&link, dir.path()]);
+        assert!(made.output().unwrap().status.success());
+    }
+    let mut from = vec![dir.path().to_path_buf(), link];
+    if cfg!(windows) {
+        let path = dir.path().to_str().unwrap();
+        let shared = format!(r"\\localhost\{}${}", &path[..1], &path[2..]);
+        // Only an administrator can use it: GitHub's runners are.
+        match Path::new(&shared).is_dir() {
+            true => from.push(shared.into()),
+            false => assert!(std::env::var_os("CI").is_none()),
+        }
+    }
+    for from in from {
+        for (arguments, at) in [
+            (vec!["check"], from.as_path()),
+            (vec!["check", "."], &from),
+            (vec!["check", from.to_str().unwrap()], other.path()),
+        ] {
+            let ended = run(&arguments, at);
+            let said = String::from_utf8(ended.stdout).unwrap();
+            assert_eq!(ended.status.code(), Some(0), "{arguments:?} {at:?}: {said}");
+            assert!(said.contains("1 request and 1 environment in"), "{said}");
+            // Where the system says that it really is, on Windows.
+            assert!(!said.contains(r"\\?\"), "{said}");
+            let given = arguments.get(1).copied().unwrap_or_default();
+            assert!(said.starts_with(given), "{said}");
+        }
+    }
+}

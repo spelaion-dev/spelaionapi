@@ -1,6 +1,8 @@
 //! What a request cannot do, whoever wrote it, and the ways around it: a body file from outside
 //! its collection, a secret written in a file, a link to somewhere else.
 
+mod real_folder;
+
 use std::fs;
 use std::path::PathBuf;
 
@@ -19,7 +21,7 @@ struct Place {
 
 impl Place {
     fn empty() -> Self {
-        let dir = tempfile::tempdir().unwrap();
+        let dir = real_folder::real_folder();
         Self { dir }
     }
 

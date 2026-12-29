@@ -19,7 +19,7 @@ use super::tunnel;
 use super::types::{EnvironmentType, Types};
 use crate::collections::{
     SaveError, as_file_name, given, is_folder, is_link, is_read, is_reserved, is_variable_name,
-    save, works_everywhere, written_name,
+    link_on_the_way, save, works_everywhere, written_name,
 };
 use crate::folders::{id_in_team, name_of_team};
 use crate::problem::FileProblem;
@@ -213,10 +213,8 @@ impl EnvironmentsFolder {
     /// The link that every one of them would be read through: a pull can bring a folder as a
     /// link to anywhere.
     fn link(&self) -> Option<PathBuf> {
-        let team = self.is_of_a_team()?;
-        [team.to_path_buf(), self.all()]
-            .into_iter()
-            .find(|path| is_link(path))
+        self.is_of_a_team()?;
+        link_on_the_way(&self.all())
     }
 
     /// The network profiles that one of these can name, in alphabetical order.
@@ -403,29 +401,32 @@ impl EnvironmentsFolder {
         Ok(file)
     }
 
-    /// Makes a new one called `name`, and says its id.
-    pub fn create(&self, name: &str) -> Result<String, SaveError> {
-        let name = given(name)?;
-        // First: whether a name is taken would be asked to where it goes.
+    /// Whether there is something called as the file of `id`. It is not asked where a link goes.
+    pub(super) fn is_taken(&self, id: &str) -> Result<bool, SaveError> {
         if let Some(file) = self.link() {
             return Err(SaveError::Link { file });
         }
+        let file = self.all().join(format!("{id}{EXTENSION}"));
+        Ok(is_link(&file) || file.exists())
+    }
+
+    /// Makes a new one called `name`, and says its id.
+    pub fn create(&self, name: &str) -> Result<String, SaveError> {
+        let name = given(name)?;
         let base = as_file_name(name);
-        let taken = |id: &str| {
-            let file = self.all().join(format!("{id}{EXTENSION}"));
-            is_link(&file) || file.exists()
-        };
-        let can_be = |id: &String| {
-            works_everywhere(id) && !is_reserved(&format!("{id}{EXTENSION}")) && !taken(id)
-        };
-        let id = (1..)
-            .map(|n| match n {
+        let mut free = None;
+        for n in 1..=10_000 {
+            let id = match n {
                 1 => base.clone(),
                 n => format!("{base}-{n}"),
-            })
-            .take(10_000)
-            .find(can_be)
-            .ok_or_else(|| SaveError::BadName { name: base.clone() })?;
+            };
+            let can_be = works_everywhere(&id) && !is_reserved(&format!("{id}{EXTENSION}"));
+            if can_be && !self.is_taken(&id)? {
+                free = Some(id);
+                break;
+            }
+        }
+        let id = free.ok_or(SaveError::BadName { name: base })?;
         let says = Environment {
             name: written_name(name, &id),
             ..Environment::default()

@@ -3,7 +3,6 @@
 //! only a yes takes it out: no adapter can send it without asking, nor send another instead.
 
 use std::collections::BTreeSet;
-use std::path::Path;
 
 use spelaion_files::FileOf;
 use spelaion_files::vars::VariableError;
@@ -13,7 +12,7 @@ use super::hosts_guard::{HostRule, HostRules};
 use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
 use super::types::Asks;
-use crate::collections::{Beside, is_link};
+use crate::collections::Beside;
 use crate::send::{Draft, Outgoing, Uses};
 
 /// Why a send is asked about.
@@ -164,15 +163,8 @@ pub(super) fn can_use(beside: Option<&Beside>, environment: &OpenEnvironment) ->
         (_, FileOf::Person) | (None, FileOf::Team) => true,
         (Some(beside), FileOf::Team) => match beside.of {
             FileOf::Person => true,
-            FileOf::Team => {
-                // One that is a link now is nobody's: where it goes is not asked.
-                let real = |path: &Path| match is_link(path) {
-                    true => None,
-                    false => path.canonicalize().ok(),
-                };
-                let own = beside.apis.parent().and_then(real);
-                own.is_some() && own == real(environment.folder())
-            }
+            // Both are where the folder really is: neither is looked for.
+            FileOf::Team => beside.apis.parent() == Some(environment.folder()),
         },
     }
 }

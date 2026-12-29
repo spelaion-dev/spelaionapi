@@ -35,8 +35,10 @@ where each is and its size, and on Windows not even that of one in another machi
 for it would offer that machine the person's session. A pull can bring a link in a team's folder:
 what a team's request or environment names through one is neither seen nor sent when it is outside
 that folder, and each link is looked at before it is followed, so one that names another machine is
-refused with nothing asked of it. Each secret, and what may be one, is told by the name of its
-variable. A test compares what is shown with what arrives, header by header.
+refused with nothing asked of it. The folder itself is kept by where it really is, so a link that is
+above it was put there later: nothing in it is read or written then. Each secret, and what may be
+one, is told by the name of its variable. A test compares what is shown with what arrives, header by
+header.
 
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
 ([ADR-001](adr/0001-shared-code.md)): `spelaion-transport`, the proxies and SSH hops, and

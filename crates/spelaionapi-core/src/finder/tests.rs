@@ -17,7 +17,7 @@ const TOKEN: &str = "ghp_abcdefghijklmnopqrstuvwxyz0123456789";
 impl Person {
     fn new() -> Self {
         let person = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: crate::real_folder::real_folder(),
         };
         for (file, text) in [
             (

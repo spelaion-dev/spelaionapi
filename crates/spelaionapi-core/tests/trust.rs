@@ -1,6 +1,7 @@
 //! The trust of team folders, from their files to what is sent; and what tries to have something
 //! sent that the person has not reviewed.
 
+mod real_folder;
 mod servers;
 
 use std::path::PathBuf;
@@ -35,7 +36,7 @@ struct Team {
 impl Team {
     fn new() -> Self {
         let team = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: real_folder::real_folder(),
         };
         std::fs::create_dir(team.dir.path().join("personal")).unwrap();
         team.write(

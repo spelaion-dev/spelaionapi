@@ -31,6 +31,9 @@ mod problem;
 pub mod proxy;
 #[cfg(test)]
 mod random_texts;
+#[cfg(test)]
+#[path = "../tests/real_folder/mod.rs"]
+mod real_folder;
 pub mod running;
 mod secrets;
 pub mod send;
