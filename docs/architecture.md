@@ -183,3 +183,10 @@ gives, as a cookie or the code of a redirect, is looked for in the rest too, and
 much to look for, none of its values is told. Each one is given apart, by its number, when the
 person asks for that one. With a secret that is too short to be looked for, no value is told. None
 of this is kept in the history.
+
+### How the secrets of a send are looked for
+What a send must not tell is looked for in what went and came, however it is written there, in one
+search for all of it (`known_secrets.rs`): it takes about the same with ten texts as with ten
+thousand. One of several lines is looked for with LF and with CRLF: a body is sent with LF. When only
+the start of a text is kept, what is at its end is hidden if a secret starts so. A server can write
+what makes the search stop in millions of places: past ten million, all that is left is hidden.

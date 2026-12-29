@@ -1574,3 +1574,78 @@ async fn a_secret_that_goes_past_what_is_kept_of_a_body_shows_none_of_it() {
     assert!(body(&conversation.exchanges[0]).contains("\"ana\""));
     has_none(&conversation, &["typed-0ne"]);
 }
+
+/// Ten answers as long as they can be, with as much to look for as there can be. One text after
+/// another, it took more than 10 GB of memory.
+#[tokio::test]
+async fn a_server_cannot_keep_it_busy_with_what_it_writes() {
+    const NESTED: &str = "%25252561 \\\\\\\\n &amp;amp;amp; %255c%2526amp; ";
+    type Word = fn(usize, usize) -> String;
+    let person = Person::new();
+    let other: Word = |at, word| format!("w{at}{word:03}x{word:03}");
+    // Each one is the start of the next one.
+    let longer: Word = |at, word| "a1".repeat(4 + at * 14 + word);
+    let longest: Word = |at, word| match word {
+        0 => format!("{at}{}", NESTED.replace(' ', "").repeat(1_300)),
+        _ => format!("w{at}{word:03}"),
+    };
+    let all = "a1".repeat(200);
+    let names = |at: usize| format!("\r\nx{at:05}-a1a1a:");
+    let long_body = format!("{all}{NESTED}").repeat(300);
+    for (what, word, filler, body, is_told) in [
+        ("a long body", other, "a ".to_owned(), &*long_body, true),
+        ("read in every way", other, NESTED.repeat(20), "", true),
+        (
+            "one inside another",
+            longer,
+            format!("{all}{NESTED}"),
+            "",
+            false,
+        ),
+        (
+            "in many names",
+            longer,
+            (0..100).map(names).collect(),
+            "",
+            false,
+        ),
+        ("as long as an answer", longest, "a ".to_owned(), "", false),
+    ] {
+        let (server, _) = noting(move |head, _| {
+            let at: usize = head[0].split(['/', ' ']).nth(2).unwrap().parse().unwrap();
+            let given: String = (0..14)
+                .map(|one| format!("\r\nSet-Cookie: c{at}x{one}={}", word(at, one)))
+                .collect();
+            let filled = filler.repeat((60 * 1024 - given.len()) / filler.len());
+            let next = at + 1;
+            let says =
+                format!("HTTP/1.1 307 Again\r\nLocation: /{next}{given}\r\nX-Said: {filled}\r\nX-Last: hello");
+            (says, String::new())
+        })
+        .await;
+        let draft = Draft {
+            options: Options {
+                follow_redirects: Some(true),
+                ..Options::default()
+            },
+            body: Some(Body::Text(text(body))),
+            ..to(&server, "/0")
+        };
+        let from = std::time::Instant::now();
+        let conversation = person.send(draft).await;
+        println!("{what}: {:?}", from.elapsed());
+        assert!(conversation.exchanges.len() > 10, "{what}");
+        // What it makes to take long is hidden, and all that comes after it.
+        let last = lines(&conversation.exchanges[10].came);
+        assert_eq!(
+            last.contains(&"X-Last: hello".to_owned()),
+            is_told,
+            "{what}"
+        );
+        assert!(
+            from.elapsed().as_secs() < 60,
+            "{what}: {:?}",
+            from.elapsed()
+        );
+    }
+}

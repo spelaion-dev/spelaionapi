@@ -11,7 +11,7 @@ use url::form_urlencoded;
 use super::{
     Certificate, CertificateSays, Conversation, Exchange, Head, Opened, Piece, SentBody, Text, Tls,
 };
-use crate::known_secrets::KnownSecrets;
+use crate::known_secrets::{KnownSecrets, MOST_PLACES};
 use crate::secrets::{
     Found, by_shape, in_address, in_order, may_be_secret, pairs_of, places_in_text,
     places_in_value, said_alone, value_of_cookie,
@@ -51,6 +51,7 @@ impl Conversation {
             can_tell: are_all && known.can_be_found(),
             lower: known.in_lower(),
             known,
+            left: MOST_PLACES,
             is_theirs: false,
             names: HashMap::new(),
             secrets: Vec::new(),
@@ -117,6 +118,8 @@ struct Hiding {
     /// Whether every secret can be looked for. One that is too short can be anywhere: then no text
     /// that has a value is told.
     can_tell: bool,
+    /// In how many places more it is looked for: a server can make a text that has millions.
+    left: usize,
     /// Whether what is read now was said by the server.
     is_theirs: bool,
     /// How each name is told, once it is known.
@@ -338,6 +341,11 @@ fn in_parts(text: &str, content_type: &str) -> Vec<Found> {
 }
 
 impl Hiding {
+    /// Where `text` has one that is known.
+    fn known_in(&mut self, text: &str) -> Vec<Found> {
+        self.known.places_within(text, &mut self.left)
+    }
+
     /// What it is called, if that says nothing itself.
     fn called(&mut self, name: &str) -> String {
         if name.len() > LONGEST_NAME || (!self.can_tell && !is_common(name)) {
@@ -346,7 +354,7 @@ impl Hiding {
         if let Some(told) = self.names.get(name) {
             return told.clone();
         }
-        let is_one = says_one(&self.lower, name) || !self.known.places_in(name).is_empty();
+        let is_one = says_one(&self.lower, name) || !self.known_in(name).is_empty();
         let told = if is_one { "" } else { name };
         self.names.insert(name.to_owned(), told.to_owned());
         told.to_owned()
@@ -367,7 +375,7 @@ impl Hiding {
     fn place(&mut self, text: &str) -> Text {
         let mut found = places_in_text(text);
         found.extend(in_target(text));
-        found.extend(self.known.places_in(text));
+        found.extend(self.known_in(text));
         self.taken_out(text, found, "")
     }
 
@@ -375,7 +383,7 @@ impl Hiding {
     /// called when nothing else says it.
     fn without(&mut self, text: &str, mut found: Vec<Found>, called: &str) -> Text {
         if self.can_tell {
-            found.extend(self.known.places_in(text));
+            found.extend(self.known_in(text));
             if self.is_theirs {
                 found.extend(in_queries(text).into_iter().map(|at| whole("", at)));
             }
@@ -623,13 +631,13 @@ impl Hiding {
             let name = &written[..value_of_cookie(written).saturating_sub(1)];
             let start = from + name.len() - name.trim_start().len();
             let name = name.trim();
-            if says_one(&self.lower, name) || !self.known.places_in(name).is_empty() {
+            if says_one(&self.lower, name) || !self.known_in(name).is_empty() {
                 found.push(whole("", start..start + name.len()));
             }
             from += pair.len();
         }
         // One of the environment can be several of them.
-        let known = self.known.places_in(value).into_iter();
+        let known = self.known_in(value).into_iter();
         found.extend(known.filter(|one| !one.name.is_empty()));
         self.taken_out(value, found, "Cookie")
     }
