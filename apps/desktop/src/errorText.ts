@@ -157,7 +157,8 @@ function secretProblemText(t: Say, problem: SecretProblemItem): string {
         ? t("secret.exited", { program: problem.program, status: problem.status })
         : t("secret.exitedSaying", { program: problem.program, status: problem.status, said: problem.said });
     case "timedOut":
-      return t("secret.timedOut", { program: problem.program, seconds: problem.seconds });
+    case "partlyStopped":
+      return t(`secret.${problem.kind}`, { program: problem.program, seconds: problem.seconds });
     case "notText":
       return t("secret.notText", { program: problem.program });
     default: {

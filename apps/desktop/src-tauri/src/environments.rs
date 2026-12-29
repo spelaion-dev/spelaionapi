@@ -589,7 +589,14 @@ pub enum SecretProblemItem {
         /// The start of what it said, for the person only.
         said: Option<String>,
     },
+    /// It was stopped, and nothing of it is left.
     TimedOut {
+        program: String,
+        seconds: u32,
+    },
+    /// Not said to be stopped: it, or something it started, may still be running (`sudo` runs a
+    /// program as another user, which is not ours to stop).
+    PartlyStopped {
         program: String,
         seconds: u32,
     },
@@ -622,6 +629,10 @@ impl From<SecretError> for SecretProblemItem {
                     said: failure.error_output,
                 },
                 ProgramHow::TimedOut { program, limit } => Self::TimedOut {
+                    program,
+                    seconds: u32::try_from(limit.as_secs()).unwrap_or(u32::MAX),
+                },
+                ProgramHow::PartlyStopped { program, limit } => Self::PartlyStopped {
                     program,
                     seconds: u32::try_from(limit.as_secs()).unwrap_or(u32::MAX),
                 },
@@ -905,7 +916,24 @@ impl From<ChangeError> for CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spelaion_files::secret_programs::ProgramFailure;
     use spelaionapi_core::environments::EnvironmentsFolder;
+
+    /// Its text says that something may still be running, never that all of it was stopped.
+    #[test]
+    fn a_program_that_may_still_be_running_is_not_told_as_stopped() {
+        let problem = SecretProblemItem::from(SecretError::Program(ProgramFailure::new(
+            ProgramHow::PartlyStopped {
+                program: "sh".into(),
+                limit: std::time::Duration::from_secs(30),
+            },
+        )));
+        let expected = SecretProblemItem::PartlyStopped {
+            program: "sh".into(),
+            seconds: 30,
+        };
+        assert_eq!(problem, expected);
+    }
 
     #[test]
     fn every_variable_of_an_environment_is_told_without_its_secrets() {
