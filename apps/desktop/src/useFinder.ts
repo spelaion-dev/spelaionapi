@@ -23,10 +23,13 @@ export function useFinder(text: string, lookIn: FindIn | null) {
   const turn = useRef(0);
   const ready = useRef<ReturnType<typeof commands.openFinder> | null>(null);
   const waiting = useRef<((found: Found) => void) | null>(null);
+  /** The answer to what is written now, from when it comes: it is drawn a moment later. */
+  const come = useRef<Found | null>(null);
 
   useEffect(() => {
     const mine = (turn.current += 1);
     waiting.current = null;
+    come.current = null;
     if (lookIn === null) return;
     void (async () => {
       const opened = await (ready.current ??= commands.openFinder());
@@ -39,6 +42,7 @@ export function useFinder(text: string, lookIn: FindIn | null) {
         return;
       }
       const now = { text, lookIn, hits: result.data };
+      come.current = now;
       setProblem(null);
       setFound(now);
       waiting.current?.(now);
@@ -51,7 +55,8 @@ export function useFinder(text: string, lookIn: FindIn | null) {
 
   const isOfNow = found !== null && found.text === text && found.lookIn === lookIn;
   const once = useCallback((then: (found: Found) => void) => {
-    waiting.current = then;
+    if (come.current !== null) then(come.current);
+    else waiting.current = then;
   }, []);
   // What was found in one place says nothing of the other.
   return { found: found?.lookIn === lookIn ? found : null, isOfNow, problem, once };
