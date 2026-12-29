@@ -1729,7 +1729,10 @@ const steps = [
       await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".request-address"))}).focus()`);
       await page.sendByCommand();
       for (const deadline = Date.now() + 20_000; counted(old) > 0; await sleep(100)) expect(Date.now() < deadline, "what is too old is still there");
-      expect(counted("address like '%/people?page=3'") === 2, "the send was not kept");
+      // The app deletes first and keeps the send after, so for a moment there is neither.
+      const again = "address like '%/people?page=3'";
+      for (const deadline = Date.now() + 10_000; counted(again) < 2; await sleep(50)) expect(Date.now() < deadline, "the send was not kept");
+      expect(counted(again) === 2, "the send was kept more than once");
       await keepFor(settings.historyAlways, 'keep_for = "always"');
       await page.press("Escape");
       await page.waitForNoDialog();

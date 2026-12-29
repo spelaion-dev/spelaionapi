@@ -219,6 +219,9 @@ export async function serve() {
         response.end(JSON.stringify({ method: request.method, url: request.url, headers: request.rawHeaders, body: Buffer.concat(body).toString() }));
     }
   });
+  // A connection that is open stays so until the next send, however slow the machine is: Node's
+  // own limit is 5 seconds.
+  server.keepAliveTimeout = 10 * 60_000;
   server.listen(0, "127.0.0.1");
   await once(server, "listening");
   return {
