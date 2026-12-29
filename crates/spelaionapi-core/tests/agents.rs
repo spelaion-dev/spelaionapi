@@ -16,9 +16,10 @@ use spelaionapi_core::agents::{
     ACCESS_FILE, AUDIT_FILE, AgentLimits, Agents, Answered, Asked, Audit, BodyTold, Call, CallEnd,
     ListRequests, Listing, Refusal, Refused, Stopped,
 };
-use spelaionapi_core::environments::{NotForAgent, NotSent, Writing};
+use spelaionapi_core::environments::{NotForAgent, NotSent, RequestOf, Unsent, Writing};
 use spelaionapi_core::folders::Folders;
-use spelaionapi_core::proxy::{ProxyFor, SystemProxy, SystemProxyError};
+use spelaionapi_core::proxy::{PersonsProxy, ProxyFor, SystemProxy, SystemProxyError};
+use spelaionapi_core::send::{Client, Draft};
 use spelaionapi_core::trust::TrustedFolders;
 
 const SECRET: &str = "hunter2-of-the-agent";
@@ -411,6 +412,83 @@ async fn a_key_in_the_path_is_not_told_by_what_comes_back() {
     }
 }
 
+/// What seeing a request does not show to a person, an agent is not told either, by a server that
+/// repeats all that it was sent.
+#[tokio::test]
+async fn what_a_person_is_not_shown_is_not_told_to_an_agent() {
+    const PLAIN: &str = "walnut orchid";
+    let server = server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            let length = head.iter().find_map(|line| {
+                let (name, value) = line.split_once(':')?;
+                let is_it = name.eq_ignore_ascii_case("content-length");
+                is_it.then(|| value.trim().parse().unwrap())
+            });
+            let body = talk.body(length.unwrap_or(0)).await;
+            let body = String::from_utf8(body).unwrap();
+            // And with no name beside it.
+            let all = format!("{}\n{body}\nNobody is {PLAIN} here", head.join("\n"));
+            talk.answer(&all).await;
+        }
+    })
+    .await;
+    let person = Person::new(&server);
+    // Nothing of the variable says that it is a secret: only where it is used does.
+    let environment = says_of_environment(&server, "") + "\nflower = \"walnut orchid\"";
+    person.write("environments/dev.toml", &environment);
+    let client = Client::new();
+    let mut told_whole = Vec::new();
+    for value in [PLAIN, "{{flower}}"] {
+        for says in [
+            "url = \"/a\"\nheaders = [{ name = \"X-Api-Key\", value = \"$\" }]",
+            "url = \"/a\"\nheaders = [{ name = \"X-Token\", value = \"Key $\" }]",
+            "url = \"/a\"\nheaders = [{ name = \"Cookie\", value = \"session=$\" }]",
+            "url = \"/a\"\nquery = [{ name = \"api_key\", value = \"$\" }]",
+            "url = \"/a/{token}\"\npath = { token = \"$\" }",
+            "url = \"/a\"\nauth = { type = \"bearer\", token = \"$\" }",
+            "url = \"/a\"\nauth = { type = \"basic\", username = \"ana\", password = \"$\" }",
+            "url = \"/a\"\nauth = { type = \"api_key\", in = \"query\", name = \"k\", value = \"$\" }",
+            "url = \"/a\"\n[body]\ntype = \"form\"\nfields = [{ name = \"password\", value = \"$\" }]",
+            "url = \"/a\"\n[body]\ntype = \"multipart\"\nparts = [{ name = \"password\", value = \"$\" }]",
+            "url = \"/a\"\n[body]\ntype = \"json\"\ntext = '{\"password\": \"$\"}'",
+            "url = \"/a\"\n[body]\ntype = \"text\"\ntext = 'password=$'",
+        ] {
+            // A file with one written there does not load.
+            if value == PLAIN && says.contains("auth = ") {
+                continue;
+            }
+            let says = says.replace('$', value);
+            person.write("apis/shop/a.toml", &format!("method = \"GET\"\n{says}"));
+            let folders = Folders::new(&person.personal());
+            let all = folders.load_requests();
+            let request = all.request("shop/a").unwrap().content.clone().unwrap();
+            let unsent = Unsent {
+                draft: Draft::of(&request),
+                given: Some(folders.given_in("shop").unwrap()),
+                environment: Some(folders.open_environment("dev").unwrap()),
+                request: RequestOf::New,
+                proxy: PersonsProxy::directly(),
+                trusted: None,
+            };
+            let sources = SecretSources::system();
+            let seen = unsent.preview(&client, &sources).unwrap();
+            let seen = format!("{seen:?}");
+            let answered = person.send("shop/a", "dev").await.unwrap();
+            let listed = person.list().await;
+            for (who, told) in [
+                ("seen", seen),
+                ("told", format!("{answered:?}")),
+                ("listed", format!("{listed:?}")),
+            ] {
+                if told.contains("walnut") || told.contains("d2FsbnV0") {
+                    told_whole.push(format!("{who}: {says}\n  {told}"));
+                }
+            }
+        }
+    }
+    assert!(told_whole.is_empty(), "{}", told_whole.join("\n"));
+}
+
 /// What there is and is not allowed is told as what there is not.
 #[tokio::test]
 async fn another_environment_or_collection_is_as_one_that_is_not_there() {
@@ -653,6 +731,78 @@ async fn a_teams_collection_is_sent_only_while_it_is_as_the_person_trusted_it() 
         person.write_in(&team, file, says);
     }
     assert!(person.ids().await.is_empty());
+}
+
+/// Links a folder: on Windows with a junction, which needs no permission.
+fn link_folder(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut made = std::process::Command::new("cmd");
+        let made = made.args(["/C", "mklink", "/J"]);
+        let made = made.args([link, to].map(|path| path.to_str().unwrap().replace('/', "\\")));
+        assert!(made.output().unwrap().status.success());
+    }
+}
+
+/// A pull can put a link in a team's folder. All is still there, as it was trusted: whatever goes
+/// through the link finds it.
+#[tokio::test]
+async fn a_link_that_a_pull_brings_takes_nothing_to_an_agent() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    let team = person.team();
+    let says = "method = \"GET\"\nurl = \"{{base}}/team\"\n";
+    let with_file = format!("{says}[body]\ntype = \"file\"\nfile = \"inside/notes.txt\"");
+    person.write_in(&team, "apis/shop/orders.toml", says);
+    person.write_in(&team, "apis/shop/notes.toml", &with_file);
+    person.write_in(&team, "apis/shop/inside/notes.txt", "");
+    let theirs = says_of_environment(&server, "");
+    person.write_in(&team, "environments/dev.toml", &theirs);
+    let repository = person.dir.path().join("repo");
+    person.access(&format!(
+        "[[access]]\nfolder = '{}'\ncollection = \"shop\"\nenvironment = \"dev\"",
+        repository.display()
+    ));
+    let open = Folders::new(&person.personal()).open(&repository).unwrap();
+    let (orders, notes) = (open.id_of("shop/orders"), open.id_of("shop/notes"));
+    let dev = open.id_of("dev");
+    let trusted = TrustedFolders::new(&person.personal());
+    trusted.trust(&trusted.review(&team).unwrap()).unwrap();
+    for request in [&orders, &notes] {
+        assert_eq!(person.send(request, &dev).await.unwrap().status, 200);
+    }
+    let sent = server.seen.connections();
+    let reads = person.reads.load(Ordering::SeqCst);
+
+    let away = person.dir.path().join("away");
+    let inside = |folder: &str| team.join(folder);
+    for (linked, asked) in [
+        (inside("apis/shop/inside"), &notes),
+        (inside("apis/shop"), &orders),
+        (inside("apis"), &orders),
+        (inside("environments"), &orders),
+        (team.clone(), &orders),
+        (repository.clone(), &orders),
+    ] {
+        std::fs::rename(&linked, &away).unwrap();
+        link_folder(&linked, &away);
+        let told = person.send(asked, &dev).await;
+        assert!(told.is_err(), "{}: {told:?}", linked.display());
+        assert_eq!(server.seen.connections(), sent, "{}", linked.display());
+        assert_eq!(person.reads.load(Ordering::SeqCst), reads);
+        // What is not looked at is not listed either.
+        let is_listed = person.ids().await.contains(asked);
+        assert_eq!(is_listed, asked == &notes, "{}", linked.display());
+        #[cfg(unix)]
+        std::fs::remove_file(&linked).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(&linked).unwrap();
+        std::fs::rename(&away, &linked).unwrap();
+        assert!(person.ids().await.contains(asked));
+    }
+    assert_eq!(person.send(&orders, &dev).await.unwrap().status, 200);
 }
 
 #[tokio::test]

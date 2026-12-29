@@ -18,7 +18,7 @@ use crate::folders::id_in_team;
 use crate::known_secrets::{HIDDEN, KnownSecrets};
 use crate::secrets::Hiding;
 use crate::send::{
-    DraftProblem, Head, Hop, NotFollowed, SendError, SendState, SentSecrets, Timings, Way,
+    DraftProblem, Head, Hop, NotFollowed, SendError, SendState, SentSecrets, Timings, Way, Whole,
     secrets_of,
 };
 
@@ -175,11 +175,6 @@ impl Trace {
         let whole = draft.whole(given.clone(), |value| values.has_secret_in(value))?;
         let mut known = values.known();
 
-        // What the folders give is not in the request, and the server is sent it too.
-        let mut theirs = Hiding::new("");
-        theirs.rows(&mut whole.given.headers.clone());
-        theirs.auth(&mut whole.given.auth.clone());
-
         let mut hiding = Hiding::new("");
         let mut address = whole.address();
         address = hiding.address(&address);
@@ -194,6 +189,7 @@ impl Trace {
             missing: Vec::new(),
             without_body: false,
         };
+        let sent = in_what_is_sent(&kept, &whole, values);
         kept.path = std::mem::take(&mut kept.path)
             .into_iter()
             .map(|(name, value)| (hiding.name(&name, &name), hiding.value(&name, &value)))
@@ -205,7 +201,7 @@ impl Trace {
         if let Some(body) = &mut kept.body {
             hiding.body(body);
         }
-        for written in theirs.taken().iter().chain(hiding.taken()) {
+        for written in sent.taken().iter().chain(hiding.taken()) {
             known.add_written("", written);
         }
         let replace = |value: &str| Ok(replaced(value, |name| values.get(name))?);
@@ -383,6 +379,40 @@ impl Trace {
             }
         })
     }
+}
+
+/// What may be secret in `written` as the server is sent it: with what its folders give, which is
+/// not in the request, and with what its variables are worth. A place such as `X-Api-Key` says that
+/// one is a secret, whatever it is called. The ones that are secrets are known already.
+fn in_what_is_sent(written: &KeptRequest, whole: &Whole, values: &Values) -> Hiding {
+    let mut sent = KeptRequest {
+        address: whole.address(),
+        headers: whole.given.headers.clone(),
+        auth: Some(whole.given.auth.clone()),
+        ..written.clone()
+    };
+    let worth = |name: &str| {
+        let is_left = || format!("{{{{{name}}}}}");
+        Some(values.text(name).unwrap_or_else(is_left))
+    };
+    sent.each_text(&mut |text| {
+        if let Ok(now) = replaced(text, worth) {
+            *text = now;
+        }
+    });
+    let mut hiding = Hiding::new("");
+    hiding.address(&sent.address);
+    for (name, value) in &sent.path {
+        hiding.value(name, value);
+    }
+    hiding.rows(&mut sent.headers);
+    if let Some(auth) = &mut sent.auth {
+        hiding.auth(auth);
+    }
+    if let Some(body) = &mut sent.body {
+        hiding.body(body);
+    }
+    hiding
 }
 
 /// What is kept of `body`, without what is `known`.
