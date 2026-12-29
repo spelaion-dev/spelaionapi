@@ -68,6 +68,18 @@ impl Payload {
         self.stretches.iter().map(Stretch::len).sum()
     }
 
+    /// What it has that is no file. Nothing is said of where each file was.
+    pub(super) fn written(&self) -> Vec<u8> {
+        let mut written = Vec::new();
+        for stretch in &self.stretches {
+            match stretch {
+                Stretch::Bytes(bytes) => written.extend_from_slice(bytes),
+                Stretch::File(_) => {}
+            }
+        }
+        written
+    }
+
     /// All of it.
     #[cfg(test)]
     pub(super) fn read(&self) -> Vec<u8> {

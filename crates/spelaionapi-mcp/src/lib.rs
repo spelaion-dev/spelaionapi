@@ -16,7 +16,7 @@ use rmcp::{ErrorData, ServerHandler, ServiceExt};
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::agents::{AgentLimits, Agents, Asked, AuditError, ListRequests, Refused};
+use spelaionapi_core::agents::{AgentLimits, Agents, Asked, AuditError, ListRequests, Refusal};
 use spelaionapi_core::proxy::SystemProxy;
 use spelaionapi_system_proxy::System;
 
@@ -99,7 +99,12 @@ impl McpServer {
         Ok(())
     }
 
-    async fn call(&self, client: String, call: CallToolRequestParams) -> Result<String, Refused> {
+    async fn call(
+        &self,
+        client: String,
+        call: CallToolRequestParams,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<String, Refusal> {
         let mut asked = Asked {
             client,
             tool: call.name.clone().into_owned(),
@@ -113,7 +118,7 @@ impl McpServer {
                         inside: folder,
                         after,
                     };
-                    written(self.agents.list(asked, sought).await?)
+                    Ok(written(self.agents.list(asked, sought).await?))
                 }
                 None => {
                     let why = "list_requests takes `folder` and `after`, both texts and optional";
@@ -127,7 +132,7 @@ impl McpServer {
                 }) => {
                     asked.request = Some(request);
                     asked.environment = Some(environment);
-                    written(self.agents.send(asked).await?)
+                    Ok(written(self.agents.send(asked, cancelled).await?))
                 }
                 None => {
                     let why = "send_request takes `request` and `environment`, both texts, and \
@@ -148,9 +153,11 @@ fn read<T: DeserializeOwned>(arguments: JsonObject) -> Option<T> {
     serde_json::from_value(arguments.into()).ok()
 }
 
-fn written(result: impl Serialize) -> Result<String, Refused> {
+fn written(result: impl Serialize) -> String {
     let note = DATA_NOTE;
-    serde_json::to_string(&Marked { note, result }).map_err(|_| Refused::Broken)
+    // Its keys are texts, so there is nothing in it that JSON cannot say.
+    serde_json::to_string(&Marked { note, result })
+        .unwrap_or_else(|_| format!(r#"{{"note":"{note}","error":"it could not be written"}}"#))
 }
 
 impl ServerHandler for McpServer {
@@ -177,17 +184,23 @@ impl ServerHandler for McpServer {
         request: CallToolRequestParams,
         context: RequestContext<RoleServer>,
     ) -> Result<CallToolResponse, ErrorData> {
-        let client = context.peer.peer_info().map_or_else(
+        // Since the protocol of 2026-07-28 it can say it in each call, and not at the start.
+        let client = context
+            .peer
+            .peer_info()
+            .map(|info| info.client_info.clone())
+            .or_else(|| context.meta.client_info());
+        let client = client.map_or_else(
             || "unknown".to_owned(),
-            |info| format!("{} {}", info.client_info.name, info.client_info.version),
+            |client| format!("{} {}", client.name, client.version),
         );
-        let result = match self.call(client, request).await {
+        let cancelled = context.ct.cancelled();
+        let result = match self.call(client, request, cancelled).await {
             Ok(text) => CallToolResult::success(vec![ContentBlock::text(text)]),
             Err(refused) => {
                 // It can have the words of a server too.
                 let error = refused.to_string();
-                let text = written(Failed { error }).unwrap_or_else(|broken| broken.to_string());
-                CallToolResult::error(vec![ContentBlock::text(text)])
+                CallToolResult::error(vec![ContentBlock::text(written(Failed { error }))])
             }
         };
         Ok(result.into())

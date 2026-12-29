@@ -7,17 +7,18 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::time::Duration;
 
 use rmcp::model::{
-    CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig, ElicitRequestParams,
-    ElicitResult, ElicitationAction, ElicitationCapability, Implementation,
+    CallToolRequest, CallToolRequestParams, CallToolResult, ClientCapabilities, ClientConfig,
+    ClientRequest, ElicitRequestParams, ElicitResult, ElicitationAction, ElicitationCapability,
+    Implementation,
 };
-use rmcp::service::{RequestContext, RoleClient, RunningService};
+use rmcp::service::{PeerRequestOptions, RequestContext, RoleClient, RunningService};
 use rmcp::{ClientHandler, ErrorData, ServiceExt};
 use serde_json::{Value, json};
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::agents::{ACCESS_FILE, AgentLimits, Audit, CallEnd};
 use spelaionapi_mcp::{DATA_NOTE, McpServer};
 use spelaionapi_system_proxy::System;
-use tokio::io::{AsyncBufReadExt, AsyncWriteExt, BufReader};
+use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, DuplexStream};
 use tokio::net::TcpListener;
 
 /// A client that offers to ask its person, and remembers whether it was used.
@@ -47,13 +48,18 @@ impl ClientHandler for Offering {
 
 type Client = RunningService<RoleClient, Offering>;
 
-async fn connect(personal: &Path, offering: &Offering) -> Client {
+/// The client's end of a server.
+fn serve(personal: &Path) -> DuplexStream {
     let limits = AgentLimits::default();
     let server =
         McpServer::open(personal, SecretSources::system(), Arc::new(System), limits).unwrap();
     let (theirs, ours) = tokio::io::duplex(1 << 16);
     tokio::spawn(server.serve(tokio::io::split(theirs)));
-    let client = offering.clone().serve(tokio::io::split(ours));
+    ours
+}
+
+async fn connect(personal: &Path, offering: &Offering) -> Client {
+    let client = offering.clone().serve(tokio::io::split(serve(personal)));
     client.await.unwrap()
 }
 
@@ -180,4 +186,68 @@ async fn a_client_sees_two_tools_and_each_call_is_in_the_audit() {
     assert_eq!(audit.iter().map(|one| &one.end).filter(refused).count(), 8);
     let kept = format!("{audit:?}");
     assert!(!kept.contains("a-key-that-is-not-kept"), "{kept}");
+}
+
+#[tokio::test]
+async fn a_call_that_the_client_cancels_is_stopped_and_its_end_is_in_the_audit() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let dir = tempfile::tempdir().unwrap();
+    let personal = dir.path();
+    let says = format!("method = \"GET\"\nurl = \"http://127.0.0.1:{port}/\"");
+    write(personal, "apis/shop/orders.toml", &says);
+    write(personal, "environments/dev.toml", "hosts = [\"127.0.0.1\"]");
+    let access = "[[access]]\ncollection = \"shop\"\nenvironment = \"dev\"";
+    write(personal, ACCESS_FILE, access);
+    let client = connect(personal, &Offering::default()).await;
+
+    let mut params = CallToolRequestParams::new("send_request");
+    let arguments = json!({ "request": "shop/orders", "environment": "dev" });
+    params.arguments = arguments.as_object().cloned();
+    let request = ClientRequest::CallToolRequest(CallToolRequest::new(params));
+    let options = PeerRequestOptions::default();
+    let call = client.send_cancellable_request(request, options).await;
+    let wait = Duration::from_secs(30);
+    let arrived = tokio::time::timeout(wait, listener.accept()).await;
+    let (mut stream, _) = arrived.expect("nothing was sent").unwrap();
+    call.unwrap().cancel(None).await.unwrap();
+    // The connection ends.
+    let mut all = Vec::new();
+    let ended = tokio::time::timeout(wait, stream.read_to_end(&mut all)).await;
+    let _ = ended.expect("it went on");
+    let audit = Audit::open(personal).unwrap();
+    let end = async {
+        loop {
+            if let Some(end) = audit.list(None, 1).unwrap()[0].end.clone() {
+                break end;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    };
+    let end = tokio::time::timeout(wait, end).await.expect("no end");
+    let is_it = matches!(&end, CallEnd::Failed { detail } if detail.contains("cancelled"));
+    assert!(is_it, "{end:?}");
+}
+
+/// Since the protocol of 2026-07-28 there may be no start of the conversation.
+#[tokio::test]
+async fn a_client_that_says_who_it_is_in_its_call_is_in_the_audit() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut talk = BufReader::new(serve(dir.path()));
+    let call = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": {
+        "name": "list_requests", "arguments": {}, "_meta": {
+            "io.modelcontextprotocol/protocolVersion": "2026-07-28",
+            "io.modelcontextprotocol/clientInfo": { "name": "a-new-one", "version": "3" },
+            "io.modelcontextprotocol/clientCapabilities": {},
+        } } });
+    talk.write_all(format!("{call}\n").as_bytes())
+        .await
+        .unwrap();
+    let mut line = String::new();
+    let read = tokio::time::timeout(Duration::from_secs(30), talk.read_line(&mut line)).await;
+    read.expect("no answer").unwrap();
+    assert!(line.contains("requests"), "{line}");
+    let audit = Audit::open(dir.path()).unwrap().list(None, 9).unwrap();
+    assert_eq!(audit.len(), 1);
+    assert_eq!(audit[0].asked.client, "a-new-one 3");
 }

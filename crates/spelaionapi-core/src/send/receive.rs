@@ -379,11 +379,22 @@ pub(super) async fn receive(
 
 /// What the body is encoded in. With one that is not known, nothing is taken off.
 fn codings_of(head: &Head) -> Vec<Coding> {
-    let written: Vec<&str> = head
-        .headers
-        .iter()
-        .filter(|(name, _)| name == "content-encoding")
-        .map(|(_, value)| &**value)
-        .collect();
-    Coding::all_of(&written.join(",")).unwrap_or_default()
+    head.codings().unwrap_or_default()
+}
+
+impl Head {
+    /// Whether the body is left in the encoding that it came in.
+    pub(crate) fn is_still_encoded(&self) -> bool {
+        self.codings().is_none()
+    }
+
+    fn codings(&self) -> Option<Vec<Coding>> {
+        let written: Vec<&str> = self
+            .headers
+            .iter()
+            .filter(|(name, _)| name == "content-encoding")
+            .map(|(_, value)| &**value)
+            .collect();
+        Coding::all_of(&written.join(","))
+    }
 }

@@ -198,10 +198,16 @@ struct Zstd<R: Read> {
 }
 
 impl<R: Read> Zstd<R> {
+    /// What a frame can make the decoder keep. It is the most that one may ask for on the web
+    /// (RFC 9659), and an answer can have a frame inside another.
+    const MOST_WINDOW: u64 = 8 * 1024 * 1024;
+
     fn new(source: R) -> Self {
+        let mut decoder = FrameDecoder::new();
+        decoder.set_max_window_size(Self::MOST_WINDOW);
         Self {
             source: BufReader::new(source),
-            decoder: FrameDecoder::new(),
+            decoder,
             in_frame: false,
         }
     }
@@ -262,6 +268,22 @@ mod tests {
         let mut encoder = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
         encoder.write_all(content).unwrap();
         encoder.finish().unwrap()
+    }
+
+    /// It says how much it needs before it has anything, and the memory is taken then.
+    #[test]
+    fn a_frame_that_asks_for_too_much_memory_is_not_decoded() {
+        // Its number, a header with a window of 2^(10 + n), and an empty last block.
+        let frame = |n: u8| [0x28, 0xb5, 0x2f, 0xfd, 0, n << 3, 1, 0, 0];
+        let read = |frame: &[u8]| Zstd::new(frame).read_to_end(&mut Vec::new());
+        assert_eq!(read(&frame(13)).unwrap(), 0);
+        for n in [14, 17] {
+            let error = read(&frame(n)).unwrap_err();
+            assert!(
+                error.to_string().to_lowercase().contains("window"),
+                "{error}"
+            );
+        }
     }
 
     fn zstd(content: &[u8]) -> Vec<u8> {

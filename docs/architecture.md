@@ -128,7 +128,10 @@ the same guards, and then `environments/agent_guard.rs` allows less: what would 
 no, only what reads is sent, and it goes only to the environment's `hosts`, whether it has a secret
 or not. Those go with the send, so each redirect is looked at too (`send/redirects.rs`). Nobody
 looks at the send (`agents/sending.rs`): what the way would ask stops it, and so does taking too
-long or bringing too much; what is told is what the history would keep. Every call is in
+long or bringing too much, the agent's program cancelling it, or the person taking the access back;
+what is told is what the history would keep, without what may be a key in an address
+(`agents/keys.rs`). An error is told without the paths of the person's files (`agents/places.rs`) nor
+their proxy, which the audit has. Every call waits for its turn when there are too many, is in
 `api/audit.db` (`agents/audit.rs`) before it is looked at, and its end before its result is given:
 with no audit nothing is sent, or nothing is told.
 

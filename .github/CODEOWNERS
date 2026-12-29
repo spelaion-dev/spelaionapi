@@ -57,7 +57,12 @@
 /crates/**/*agent*          @petilolz @frglez
 /crates/spelaionapi-core/src/agents/  @petilolz @frglez
 /crates/**/*audit*          @petilolz @frglez
-/docs/mcp-security.md       @petilolz @frglez
+/docs/mcp.md                @petilolz @frglez
+# What is sent, whole: which method it asks for, and to which server.
+/crates/spelaionapi-core/src/send/draft.rs     @petilolz @frglez
+/crates/spelaionapi-core/src/send/outgoing.rs  @petilolz @frglez
+# What is told of an answer, to the history and to agents.
+/crates/spelaionapi-core/src/history/mod.rs    @petilolz @frglez
 
 # What the app's pages may do, and how the app updates itself.
 /apps/desktop/src-tauri/capabilities/    @petilolz @frglez
