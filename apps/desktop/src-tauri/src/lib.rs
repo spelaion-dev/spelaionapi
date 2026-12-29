@@ -10,6 +10,7 @@ mod answers;
 mod code;
 mod cookies;
 mod curl;
+mod drawings;
 mod environments;
 mod error;
 mod export;
@@ -28,6 +29,7 @@ mod sends;
 mod settings;
 mod tables;
 mod window;
+mod written;
 
 pub use error::{CmdResult, CommandError};
 
@@ -60,6 +62,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tables::copy_cell,
             tables::save_table,
             answers::read_picture,
+            drawings::read_page,
+            drawings::read_svg,
+            drawings::read_pdf_page,
             answers::save_body,
             folders::choose_folder,
             folders::open_folder,
@@ -82,6 +87,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::duplicate_item,
             requests::delete_item,
             requests::choose_body_file,
+            requests::choose_part_files,
             finder::open_finder,
             finder::find,
             finder::mark_used,
@@ -105,6 +111,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             cookies::delete_cookie,
             cookies::clear_cookies,
             history::list_history,
+            history::beside_past,
             history::open_past,
             history::recall_past,
             history::delete_past,
@@ -112,6 +119,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             curl::read_curl,
             curl::copy_as_curl,
             code::copy_as_code,
+            written::lay_out_body,
+            written::wrong_json,
             postman::choose_postman_files,
             postman::read_postman,
             postman::import_postman,
@@ -184,6 +193,7 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
             window::build(app.handle())?;
+            history::start(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!());

@@ -16,13 +16,15 @@ import {
   lineNumbers,
 } from "@codemirror/view";
 import { tags } from "@lezer/highlight";
-import { useEffect, useRef } from "react";
+import { type Ref, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import type { TextKindItem } from "../bindings";
+import { commands, type TextKindItem } from "../bindings";
 import { occurrenceOrigin, selectNextOccurrence } from "../editorOccurrences";
 import { rectangleGesture } from "../editorRectangle";
 import { type EditorBridge, editorVariables, variablesChanged } from "../editorVariables";
+import { sameAt, wrongAt, wrongPlace } from "../editorWrong";
 import { worthText } from "../environmentTexts";
+import { errorText } from "../errorText";
 import { useKnownVariables, useVariableActions } from "./Variables";
 
 // SpelaionDB's editor (`1057086c`, `apps/desktop/src/components/SqlEditor.tsx`) without what is
@@ -72,6 +74,8 @@ const theme = EditorView.theme({
     fontSize: "var(--text-md)",
     verticalAlign: "middle",
   },
+  ".cm-textfield": { borderColor: "var(--line-field)" },
+  ".cm-textfield::placeholder": { color: "var(--muted)" },
   ".cm-button:hover": { backgroundColor: "var(--hover)" },
   ".cm-panel.cm-search :is(input, button):focus-visible": { outline: "var(--focus-ring) solid var(--accent)", outlineOffset: "var(--hairline)" },
   ".cm-panel.cm-search [name=close]": { color: "var(--muted)", fontSize: "var(--text-lg)" },
@@ -115,6 +119,15 @@ const setup: Extension = [
   theme,
 ];
 
+/** How long the person stops writing before what is wrong is marked, in milliseconds. */
+const WAIT = 500;
+
+/** What a command asks of the editor. */
+export type EditorHandle = {
+  /** Lays its text out, or goes to where it is wrong. It can be undone. */
+  readonly layOut: () => Promise<void>;
+};
+
 export type EditorPreferences = { readonly fontSize: number; readonly lineNumbers: boolean; readonly wordWrap: boolean };
 
 function preferred(preferences: EditorPreferences): Extension {
@@ -149,6 +162,7 @@ export function CodeEditor({
   initial,
   preferences,
   onChange,
+  ref,
 }: {
   /** Its accessible name. */
   label: string;
@@ -158,6 +172,7 @@ export function CodeEditor({
   initial: string;
   preferences: EditorPreferences;
   onChange: (text: string) => void;
+  ref?: Ref<EditorHandle>;
 }) {
   const { t, i18n } = useTranslation("shell");
   const host = useRef<HTMLDivElement>(null);
@@ -179,6 +194,58 @@ export function CodeEditor({
     EditorState.phrases.of(t("codeMirror", { returnObjects: true }) as Record<string, string>),
     EditorView.contentAttributes.of({ "aria-label": label }),
   ];
+
+  const id = useId();
+  /** What is said under the text. `asked`: a command found it, and not the person writing. */
+  const [note, setNote] = useState<{ readonly text: string; readonly asked: boolean } | null>(null);
+  const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
+  /** What is wrong in the JSON, marked and said; where it is, if there is anything. */
+  const check = async (asked: boolean): Promise<number | null> => {
+    const editor = view.current;
+    if (editor === null) return null;
+    const { doc } = editor.state;
+    const result = kind.current.language === "json" ? await commands.wrongJson(doc.toString(), kind.current.takesVariables) : null;
+    // Of another text, or of an editor that is gone.
+    if (view.current !== editor || editor.state.doc !== doc) return null;
+    const place = result?.status === "ok" ? result.data : null;
+    editor.dispatch({ effects: wrongAt.of(place === null ? null : place.at) });
+    if (place === null) {
+      setNote(null);
+      return null;
+    }
+    const line = doc.lineAt(Math.min(place.at, doc.length));
+    const text = t("request.wrongJson.place", { line: line.number, column: place.at - line.from + 1, what: t(`request.wrongJson.${place.what}`) });
+    setNote((now) => (now?.text === text && !asked ? now : { text, asked }));
+    return place.at;
+  };
+  const kind = useRef({ language, takesVariables, check });
+  kind.current = { language, takesVariables, check };
+  useEffect(() => {
+    void kind.current.check(false);
+    return () => clearTimeout(timer.current);
+  }, [language, takesVariables, i18n.language]);
+
+  useImperativeHandle(ref, () => ({
+    layOut: async () => {
+      const editor = view.current;
+      const { language, takesVariables } = kind.current;
+      if (editor === null || language === "text") return;
+      editor.focus();
+      const { doc } = editor.state;
+      const text = doc.toString();
+      const result = await commands.layOutBody(text, language, takesVariables);
+      // What was written meanwhile is not lost.
+      if (view.current !== editor || editor.state.doc !== doc) return;
+      if (result.status === "ok") {
+        const { head } = editor.state.selection.main;
+        if (result.data !== text) editor.dispatch({ changes: { from: 0, to: doc.length, insert: result.data }, selection: { anchor: sameAt(text, head, result.data) }, scrollIntoView: true, userEvent: "input.format" });
+        return;
+      }
+      const at = await kind.current.check(true);
+      if (at === null) setNote({ text: errorText(t, result.error), asked: true });
+      else editor.dispatch({ selection: { anchor: at }, scrollIntoView: true });
+    },
+  }));
   const { fontSize, lineNumbers: numbers, wordWrap } = preferences;
 
   useEffect(() => {
@@ -192,9 +259,13 @@ export function CodeEditor({
           texts.current.of(spoken()),
           written.current.of(languageOf(language)),
           taken.current.of(withVariables()),
+          wrongPlace(`${id}-wrong`),
           setup,
           EditorView.updateListener.of((update) => {
-            if (update.docChanged) change.current(update.state.doc.toString());
+            if (!update.docChanged) return;
+            change.current(update.state.doc.toString());
+            clearTimeout(timer.current);
+            timer.current = setTimeout(() => void kind.current.check(false), WAIT);
           }),
         ],
       }),
@@ -234,5 +305,15 @@ export function CodeEditor({
     }
   }, [i18n.language, label]);
 
-  return <div ref={host} className="code-editor" />;
+  return (
+    <div className="code-editor-noted">
+      <div ref={host} className="code-editor" />
+      {note !== null && (
+        // Only what the person asked for is said at once: they may be in the middle of a word.
+        <p key={note.asked ? "asked" : "found"} id={`${id}-wrong`} className="field-error code-editor-note" {...(note.asked ? { role: "alert" } : {})}>
+          {note.text}
+        </p>
+      )}
+    </div>
+  );
 }

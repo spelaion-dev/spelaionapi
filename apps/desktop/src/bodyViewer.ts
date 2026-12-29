@@ -47,7 +47,8 @@ export class BodyViewer {
 
   /** `host` is the element that scrolls; `read` gives rows, or `null` once they cannot be. With
    *  `atEnd` it starts at the last row, and not at the first. `onPlace` is told each place that
-   *  the person chooses, by its row and the characters before it. */
+   *  the person chooses, by its row and the characters before it. With `hexadecimal`, that is how
+   *  the number of a row is said, with so many digits. */
   constructor(
     private readonly host: HTMLElement,
     private size: SizeItem,
@@ -55,8 +56,9 @@ export class BodyViewer {
     atEnd: boolean,
     read: (first: number, count: number) => Promise<readonly BodyRowItem[] | null>,
     private readonly onPlace: ((row: number, column: number) => void) | null,
+    private readonly hexadecimal: number | null = null,
   ) {
-    this.digits = String(size.rows).length;
+    this.digits = this.digitsOf(size.rows);
     this.pages = new RowPages(read, () => this.draw());
     this.scroll = new RowScroll(host, size.rows, () => this.draw());
     this.scroll.window.append(this.shift);
@@ -79,6 +81,10 @@ export class BodyViewer {
     this.scroll.setFontSize(fontSize);
   }
 
+  private digitsOf(rows: number): number {
+    return this.hexadecimal ?? String(rows).length;
+  }
+
   /** More has come of the body, which is so long now. Who is at its end stays there, and sees it
    *  come, unless a match is what they look at. Anyone else stays where they are. */
   grow(size: SizeItem): void {
@@ -87,7 +93,7 @@ export class BodyViewer {
     this.pages.changed(this.size.rows - 1);
     const isAtEnd = this.found === null && this.scroll.top >= this.scroll.end - this.scroll.rowH / 2;
     this.size = size;
-    const digits = String(size.rows).length;
+    const digits = this.digitsOf(size.rows);
     if (digits !== this.digits) {
       this.digits = digits;
       for (const drawn of this.drawn.values()) drawn.item = null;
@@ -217,7 +223,7 @@ export class BodyViewer {
   }
 
   private fill(element: HTMLElement, row: number, { line, heading, text }: BodyRowItem): void {
-    const number = span("body-line", (line === null ? "" : String(line)).padStart(this.digits));
+    const number = span("body-line", (line === null ? "" : line.toString(this.hexadecimal === null ? 10 : 16)).padStart(this.digits, this.hexadecimal === null ? " " : "0"));
     number.ariaHidden = "true";
     const content = span("body-text");
     const found = this.found?.row === row ? this.found : null;

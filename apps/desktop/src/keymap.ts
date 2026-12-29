@@ -15,11 +15,14 @@ export type CommandId =
   | "send_request"
   | "cancel_request"
   | "save_response"
+  | "format_body"
   | "show_variable"
   | "make_variable"
   | "move_response"
   | "only_request"
   | "only_response"
+  | "older_response"
+  | "newer_response"
   | "paste_curl"
   | "copy_as_curl"
   | "copy_as_code"
@@ -41,6 +44,7 @@ export type CommandId =
   | "stop_trusting"
   | "close_folder"
   | "show_history"
+  | "show_request_history"
   | "clear_history"
   | "go_to"
   | "search_inside"
@@ -73,11 +77,14 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "send_request", keys: "Ctrl+Enter" },
   { id: "cancel_request", keys: "" },
   { id: "save_response", keys: "" },
+  { id: "format_body", keys: "Shift+Alt+F" },
   { id: "show_variable", keys: "Ctrl+." },
   { id: "make_variable", keys: "" },
   { id: "move_response", keys: "Ctrl+Alt+L" },
   { id: "only_request", keys: "Ctrl+Alt+R" },
   { id: "only_response", keys: "Ctrl+Alt+M" },
+  { id: "older_response", keys: "Ctrl+Alt+PageUp" },
+  { id: "newer_response", keys: "Ctrl+Alt+PageDown" },
   { id: "paste_curl", keys: "" },
   { id: "copy_as_curl", keys: "" },
   { id: "copy_as_code", keys: "" },
@@ -99,6 +106,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "stop_trusting", keys: "" },
   { id: "close_folder", keys: "" },
   { id: "show_history", keys: "Ctrl+Shift+H" },
+  { id: "show_request_history", keys: "" },
   { id: "clear_history", keys: "" },
   { id: "go_to", keys: "Ctrl+Shift+D" },
   { id: "search_inside", keys: "Ctrl+Shift+F" },
@@ -244,10 +252,14 @@ export function shownKeys(id: CommandId): string {
 }
 
 /** A command of the request in front, which it carries out itself. */
-export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "only_request" | "only_response" | "choose_environment";
+export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "format_body" | "only_request" | "only_response" | "older_response" | "newer_response" | "choose_environment";
+
+const OF_THE_REQUEST: ReadonlySet<CommandId> = new Set<RequestCommand>([
+  "send_request", "cancel_request", "save_response", "format_body", "only_request", "only_response", "older_response", "newer_response", "choose_environment",
+]);
 
 export function isRequestCommand(id: CommandId): id is RequestCommand {
-  return id === "send_request" || id === "cancel_request" || id === "save_response" || id === "only_request" || id === "only_response" || id === "choose_environment";
+  return OF_THE_REQUEST.has(id);
 }
 
 /** A command of the field that has the focus, about what is written there. */
@@ -284,10 +296,14 @@ export function needsTab(id: CommandId): boolean {
     case "send_request":
     case "cancel_request":
     case "save_response":
+    case "format_body":
     case "show_variable":
     case "make_variable":
     case "only_request":
     case "only_response":
+    case "older_response":
+    case "newer_response":
+    case "show_request_history":
     case "copy_as_curl":
     case "copy_as_code":
     case "choose_environment":

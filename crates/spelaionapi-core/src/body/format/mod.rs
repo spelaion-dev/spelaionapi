@@ -5,7 +5,10 @@
 //! What it makes is another body, kept as the first one is, so that it is read in windows too.
 
 mod json;
+mod written;
 mod xml;
+
+pub use written::{WrongJson, WrongPlace, lay_out_written, wrong_json};
 
 use std::io;
 
@@ -53,6 +56,10 @@ impl From<io::Error> for NotFormatted {
 /// Reads a body a block at a time, and writes it laid out.
 trait Layout {
     fn read(&mut self, block: &[u8], to: &mut Out) -> Result<(), NotFormatted>;
+    /// `{{name}}`, whole, in a body that is being written: what it is worth is not known here.
+    fn variable(&mut self, whole: &[u8], to: &mut Out) -> Result<(), NotFormatted> {
+        self.read(whole, to)
+    }
     /// The body ended.
     fn end(&mut self, to: &mut Out) -> Result<(), NotFormatted>;
 }
@@ -63,6 +70,8 @@ struct Out {
     buffer: Vec<u8>,
     written: u64,
     most: u64,
+    /// Whether what is written is let go: the body is only checked.
+    only_checks: bool,
 }
 
 impl Out {
@@ -72,10 +81,14 @@ impl Out {
             buffer: Vec::with_capacity(PIECE),
             written: 0,
             most,
+            only_checks: false,
         }
     }
 
     fn put(&mut self, bytes: &[u8]) -> Result<(), NotFormatted> {
+        if self.only_checks {
+            return Ok(());
+        }
         self.written += bytes.len() as u64;
         if self.written > self.most {
             return Err(NotFormatted::TooLong);

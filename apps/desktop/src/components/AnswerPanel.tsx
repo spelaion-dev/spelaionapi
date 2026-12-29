@@ -3,12 +3,13 @@ import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
 import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
+import { type CommandId, shownKeys } from "../keymap";
 import { type Tone, toneOf } from "../sends";
 import type { RecentPaths } from "../useRecentPaths";
 import { BodyView, type ShownAs } from "./BodyView";
 import { UnverifiedMark } from "./EnvironmentPicker";
 import { EventsView } from "./EventsView";
-import { Icon } from "./Icons";
+import { Icon, type IconName } from "./Icons";
 import { Segmented } from "./Segmented";
 
 type Section = "body" | "headers" | "timings";
@@ -39,6 +40,15 @@ type Said = {
   readonly underWay: boolean;
 };
 
+/** The way from an answer to the others of the same saved request. */
+export type AnswerSteps = {
+  /** `null`: there is none. */
+  readonly onOlder: (() => void) | null;
+  readonly onNewer: (() => void) | null;
+  /** Shows all of them in the history. */
+  readonly onAll: () => void;
+};
+
 /** What a request got: where the send is, and then its answer or why there is none. */
 export function AnswerPanel({
   send,
@@ -49,6 +59,7 @@ export function AnswerPanel({
   saving,
   fontSize,
   note,
+  steps,
   onView,
   onCancel,
   onSave,
@@ -64,6 +75,8 @@ export function AnswerPanel({
   fontSize: number;
   /** What there is to say of where it comes from. */
   note: string | null;
+  /** `null` for a request that is not saved: nothing says which others are its. */
+  steps: AnswerSteps | null;
   onView: (change: Partial<AnswerView>) => void;
   onCancel: () => void;
   onSave: () => void;
@@ -105,7 +118,8 @@ export function AnswerPanel({
   const { status, tone, detail, underWay } = said();
 
   return (
-    <section className="answer" aria-label={t("answer.label")}>
+    // It takes the focus of what goes away from it (`AnswerSplit`).
+    <section className="answer" aria-label={t("answer.label")} tabIndex={-1}>
       <div className="answer-bar">
         <p className="answer-status" data-tone={tone} role="status">
           {status}
@@ -131,12 +145,13 @@ export function AnswerPanel({
               onChange={(section) => onView({ section })}
             />
             {state.answer.length > 0 && (
-              <button type="button" className="icon-button" aria-label={t("answer.save")} title={t("answer.save")} disabled={saving.kind === "asking"} onClick={onSave}>
+              <button type="button" className="icon-button" aria-label={t("answer.save")} title={t("answer.save")} aria-disabled={saving.kind === "asking"} onClick={onSave}>
                 <Icon name="save" />
               </button>
             )}
           </>
         )}
+        {steps !== null && !underWay && <Steps steps={steps} />}
       </div>
       {note !== null && (
         <p className="answer-note" role="status">
@@ -155,6 +170,26 @@ export function AnswerPanel({
         <Shown key={send} send={send} state={state} view={view} paths={paths} fontSize={fontSize} onView={onView} />
       )}
     </section>
+  );
+}
+
+function Steps({ steps: { onOlder, onNewer, onAll } }: { steps: AnswerSteps }) {
+  const { t } = useTranslation("shell");
+  // One that has nothing to do keeps the focus: who goes back and back stays in it at the end.
+  const button = (command: CommandId, icon: IconName, label: string, act: (() => void) | null) => {
+    const keys = shownKeys(command);
+    return (
+      <button type="button" className="icon-button" aria-label={label} title={keys === "" ? label : t("withShortcut", { label, shortcut: keys })} aria-disabled={act === null || undefined} onClick={() => act?.()}>
+        <Icon name={icon} />
+      </button>
+    );
+  };
+  return (
+    <div className="answer-steps">
+      {button("older_response", "older", t("answer.older"), onOlder)}
+      {button("newer_response", "newer", t("answer.newer"), onNewer)}
+      {button("show_request_history", "history", t("answer.all"), onAll)}
+    </div>
   );
 }
 
@@ -242,9 +277,9 @@ function Shown({
       send={send}
       stream={stream}
       coming={state.kind === "downloading"}
-      wanted={view.shownAs === "raw" ? "raw" : view.joined ? "joined" : "events"}
+      wanted={view.shownAs === "raw" || view.shownAs === "bytes" ? view.shownAs : view.joined ? "joined" : "events"}
       fontSize={fontSize}
-      onShown={(shown) => onView(shown === "raw" ? { shownAs: "raw" } : { shownAs: "best", joined: shown === "joined" })}
+      onShown={(shown) => onView(shown === "raw" || shown === "bytes" ? { shownAs: shown } : { shownAs: "best", joined: shown === "joined" })}
     />
   );
   if (state.kind === "downloading") return state.stream === null ? null : events(state.stream);

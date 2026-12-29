@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { EVENTS, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
+import { EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -226,6 +226,20 @@ async function openExport({ tree, export: exporting }) {
   await driver.evaluate(`document.querySelector(${JSON.stringify(item)}).click()`);
   await page.waitForDialog(exporting.title.replace("{{name}}", "Smoke export"));
 }
+
+/** Does `work` with the history's own file, closed each time: a step that fails leaves it to be
+ *  deleted. */
+function inHistory(work) {
+  const database = new DatabaseSync(join(personal, "api/history.db"));
+  try {
+    database.exec("pragma busy_timeout = 5000; pragma secure_delete = on");
+    return work(database);
+  } finally {
+    database.close();
+  }
+}
+/** How many of the history are as `where` says. */
+const counted = (where) => inHistory((database) => database.prepare(`select count(*) as count from sends where ${where}`).get().count);
 
 /** Closes the tab in front, losing what is written in it. */
 async function loseTab() {
@@ -716,7 +730,15 @@ const steps = [
       await page.waitForTabs(["Tab one*", "New request 1"]);
       await loseTab();
       await page.waitForTabs(["New request 1*"]);
+      // The last one leaves the focus in what takes its place, asked about or not.
+      const inWelcome = () => page.waitForFocus("the welcome screen", "e.closest('.welcome') !== null && e.getClientRects().length > 0");
       await loseTab();
+      await inWelcome();
+      await page.press("T", { ctrl: true });
+      await page.waitForTabs(["New request 1*"]);
+      await page.waitForFocus("the new request's address", "e.matches('.request-address')");
+      await page.press("W", { ctrl: true });
+      await inWelcome();
       for (const name of ["one", "two"]) rmSync(fileOf(name));
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one"]);
@@ -727,8 +749,10 @@ const steps = [
     async () => {
       const { request, rows, draft } = texts.en;
       writeFileSync(join(apis, "shop/orders/photo.png"), "not really a picture");
-      await driver.evaluate(`[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click()`);
+      // A click gives the focus to the tree. With it somewhere else, the address takes it a moment after the tab is there, and the key can come before.
+      await driver.evaluate(`(() => { document.querySelector('.request-tree').focus(); [...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click(); })()`);
       await page.waitForTabs(["First one*"]);
+      expect(await driver.evaluate(`document.activeElement.matches('.request-tree')`), "a click took the focus from the tree");
       await page.press("Enter");
       await page.waitFor("the focus in the request", `document.activeElement?.matches('.request-address')`);
       await chooseIn(".request-method", "POST");
@@ -781,6 +805,99 @@ const steps = [
         expect(more < 64, `sending 1 GB took ${more.toFixed(0)} MB more of memory`);
       }
       rmSync(big);
+      await loseTab();
+    },
+  ],
+  [
+    "the rows of a table are moved, say what they are for, and are written as text without losing anything",
+    async () => {
+      const { request, rows } = texts.en;
+      const file = "shop/orders/first-one.toml";
+      const inFront = ".tab-panel:not([hidden])";
+      const names = (expected) => page.waitFor(`the rows ${expected}`, `[...document.querySelectorAll('${inFront} .rows-field-name')].map((field) => field.value).join('|') === ${JSON.stringify(expected)}`);
+      const focused = (label) => page.waitFor(`the focus in "${label}"`, `document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(label)}`);
+      const lines = (expected) => page.waitFor(`the text ${expected}`, `[...document.querySelectorAll('${inFront} .rows-text .cm-line')].map((line) => line.textContent).join('\\n') === ${JSON.stringify(expected)}`);
+      const inDark = async (screen, shot) => {
+        await driver.evaluate(`document.documentElement.dataset.theme = 'dark'`);
+        await page.accessible(`${screen}, in the dark theme`);
+        await page.shot(`${shot}-dark`);
+        await driver.evaluate(`document.documentElement.dataset.theme = 'light'`);
+      };
+      await driver.evaluate(`[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click()`);
+      await page.waitForTabs(["First one*"]);
+      await page.choose(request.sections, "body");
+      await names("title|photo|");
+
+      await page.replace(rowField(rows.part.descriptionOf, 2), "Of its cover");
+      await driver.pressKey(await page.inFront(rowField(rows.part.moveOf, 2)), "ArrowUp");
+      await names("photo|title|");
+      await focused(rows.part.moveOf.replace("{{row}}", "1"));
+      await page.press("ArrowUp");
+      await names("photo|title|");
+      await page.accessible("parts that can be moved");
+      await page.shot("70-parts-light");
+      await inDark("parts that can be moved", "70-parts");
+
+      await page.choose(rows.editedAs, "text");
+      await lines("# Of its cover\nphoto: < photo.png\ntitle: Me");
+      const editor = await page.inFront(".rows-text .cm-content");
+      await driver.typeInto(editor, "// off: no");
+      await driver.pressKey(editor, "Enter");
+      await driver.typeInto(editor, "long:");
+      await driver.pressKey(editor, "Enter");
+      await driver.typeInto(editor, "| one");
+      await driver.pressKey(editor, "Enter");
+      await driver.typeInto(editor, "| two");
+      await driver.pressKey(editor, "Enter");
+      const text = "// off: no\nlong:\n| one\n| two\n# Of its cover\nphoto: < photo.png\ntitle: Me";
+      await lines(text);
+      await page.accessible("the parts as text");
+      await page.shot("71-parts-text-light");
+      await inDark("the parts as text", "71-parts-text");
+      await page.choose(rows.editedAs, "table");
+      await names("off|long|photo|title|");
+      const field = (label, row) => driver.evaluate(`document.querySelector('${inFront} ${rowField(label, row)}').value`);
+      expect((await field(rows.part.descriptionOf, 3)) === "Of its cover" && (await field(rows.part.fileOf, 3)) === "photo.png", "the photo is not as it was");
+      expect(await driver.evaluate(`document.querySelector('${inFront} ${rowField(rows.part.valueOf, 2)}').readOnly`), "a value of two lines can be written in a field of one");
+      await page.choose(rows.editedAs, "text");
+      await lines(text);
+      await page.choose(rows.editedAs, "table");
+
+      // Dragged from its grip to the upper half of the first row.
+      await driver.evaluate(`(() => {
+        const at = (selector) => document.querySelector('${inFront} ' + selector).getBoundingClientRect();
+        const grip = document.querySelector(${JSON.stringify(await page.inFront(rowField(rows.part.moveOf, 4)))});
+        const [from, to] = [grip.getBoundingClientRect(), at('[data-row-index="0"]')];
+        const tell = (target, type, y) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: from.left + 4, clientY: y }));
+        tell(grip, 'pointerdown', from.top + 4);
+        window.dragging = (type) => tell(window, type, to.top + 4);
+      })()`);
+      await page.settled();
+      await driver.evaluate("window.dragging('pointermove')");
+      await page.waitFor("where the row would land", `document.querySelector('${inFront} [data-row-index="0"]').dataset.drop === 'before'`);
+      await page.shot("72-parts-dragged-light");
+      await driver.evaluate("window.dragging('pointerup')");
+      await names("title|off|long|photo|");
+      await page.press("S", { ctrl: true });
+      const kept = await waitForFile(file, 'description = "Of its cover"');
+      const order = ["title", "off", "long", "photo"].map((name) => kept.indexOf(`name = "${name}"`));
+      expect(order.every((at, index) => at > (order[index - 1] ?? 0)), `the rows are not in the file in their order:\n${kept}`);
+      expect(kept.includes("enabled = false") && kept.includes("photo.png"), `the file lost something:\n${kept}`);
+
+      // The address and the text of its parameters are the same thing too.
+      await page.choose(request.sections, "parameters");
+      await page.choose(rows.editedAs, "text");
+      await page.replace(".request-address", `${server.address}/echo?tag=a+b&tag=%26`);
+      await lines("tag: a b\ntag: &");
+      const query = await page.inFront(".rows-text .cm-content");
+      await driver.typeInto(query, "page: 1 & 2");
+      await driver.pressKey(query, "Enter");
+      await page.waitFor("the text in the address", `document.querySelector('${inFront} .request-address').value === ${JSON.stringify(`${server.address}/echo?page=1%20%26%202&tag=a+b&tag=%26`)}`);
+      await page.accessible("the parameters as text");
+      await page.shot("73-parameters-text-light");
+      await page.choose(rows.editedAs, "table");
+      await names("page|tag|tag|");
+      await page.shot("74-parameters-light");
       await loseTab();
     },
   ],
@@ -1203,6 +1320,90 @@ const steps = [
     },
   ],
   [
+    "a body is laid out with its variables, and what is wrong in its JSON is marked before it is sent",
+    async () => {
+      const { request, palette } = texts.en;
+      const front = (selector) => `document.querySelector(${JSON.stringify(`.tab-panel:not([hidden]) ${selector}`)})`;
+      const said = (line, column, what) => request.wrongJson.place.replace("{{line}}", line).replace("{{column}}", column).replace("{{what}}", request.wrongJson[what]);
+      const marked = (text, what) => page.waitFor(`${text} marked`, `${front(".code-wrong")}?.textContent === ${JSON.stringify(text)} && ${front(".code-editor-note")}?.textContent === ${JSON.stringify(what)}`);
+      const clear = async () => {
+        await driver.evaluate(`${front(".cm-content")}.focus()`);
+        await page.press("A", { ctrl: true });
+        await page.press("Delete");
+        await page.waitForEditor("");
+      };
+      // Whole, as a person puts a long text: a driver may write it letter by letter, and the editor
+      // closes a tag that is typed. The clipboard is not touched.
+      const paste = (text) => driver.evaluate(`(() => { const data = new DataTransfer(); data.setData('text/plain', ${JSON.stringify(text)});
+        ${front(".cm-content")}.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); })()`);
+      // The keys of the command, to what has the focus.
+      const layOut = () => driver.evaluate(`document.activeElement.dispatchEvent(new KeyboardEvent('keydown', { key: 'F', shiftKey: true, altKey: true, bubbles: true, cancelable: true }))`);
+
+      await page.press("T", { ctrl: true });
+      await chooseIn(".request-method", "POST");
+      await page.choose(request.sections, "body");
+      await page.write('{"id":{{id}},"n":12345678901234567890.10,"a":[1,2]}');
+      const laidOut = '{\n  "id": {{id}},\n  "n": 12345678901234567890.10,\n  "a": [\n    1,\n    2\n  ]\n}';
+      await layOut();
+      await page.waitForEditor(laidOut);
+      await sleep(700);
+      expect(!(await driver.evaluate(`Boolean(${front(".code-wrong")} ?? ${front(".code-editor-note")})`)), "a variable without quotes is marked");
+      await page.shot("61-laid-out-light");
+      await page.press("Z", { ctrl: true });
+      await page.waitForEditor('{"id":{{id}},"n":12345678901234567890.10,"a":[1,2]}');
+
+      await clear();
+      await page.write('{"a": 1,}');
+      await marked("}", said(1, 9, "lastComma"));
+      const described = `document.getElementById(${front(".cm-content")}.getAttribute('aria-describedby'))?.textContent`;
+      await page.waitFor("the same, said", `${front(".cm-content")}.getAttribute('aria-invalid') === 'true' && ${described} === ${JSON.stringify(said(1, 9, "lastComma"))}`);
+      await page.accessible("a body that is wrong");
+      await page.shot("62-wrong-json-light");
+      // The command says it at once, and goes there.
+      await layOut();
+      await page.waitFor("what is wrong, said at once", `${front(".code-editor-note")}?.getAttribute('role') === 'alert'`);
+      await page.write("0");
+      await page.waitForEditor('{"a": 1,0}');
+      await clear();
+      await page.waitFor("nothing wrong with nothing", `!${front(".code-editor-note")} && !${front(".code-wrong")}`);
+
+      // One of 1 MB, from the palette. The window answers meanwhile.
+      const rows = 20_000;
+      await paste(`[${Array(rows).fill('{"id":{{id}},"text":"one, two {three} and four"}').join(",")}]`);
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.format_body);
+      const from = Date.now();
+      await page.press("Enter");
+      await page.waitFor("1 MB laid out", `${front(".cm-content")}.textContent.includes('"text": "one, two {three} and four"')`);
+      log(`1 MB was laid out in ${Date.now() - from} ms`);
+      await sleep(700);
+      expect(!(await driver.evaluate(`Boolean(${front(".code-editor-note")})`)), "a body of 1 MB with variables is marked");
+
+      await clear();
+      await page.choose(request.sections, "body");
+      await chooseIn(".request-kind", "xml");
+      await paste('<a id="{{id}}"><b>{{name}}</b></a>');
+      await layOut();
+      await page.waitForEditor('<a id="{{id}}">\n  <b>{{name}}</b>\n</a>');
+      await paste("<c>");
+      await layOut();
+      await page.waitFor("that the XML is wrong", `${front(".code-editor-note")}?.textContent === ${JSON.stringify(texts.en.answer.notFormatted.malformed)}`);
+
+      // With only the response in sight, the editor comes back to be laid out.
+      await clear();
+      await paste("<a><b>1</b></a>");
+      await page.sendTo(`${server.address}/echo`);
+      await page.waitFor("the response", `Boolean(${front(".answer-part")})`);
+      await page.press("M", { ctrl: true, alt: true });
+      await page.waitFor("only the response", `${front(".request-parts")}.hidden`);
+      await layOut();
+      await page.waitFor("the editor in sight", `!${front(".request-parts")}.hidden`);
+      await page.waitForEditor("<a>\n  <b>1</b>\n</a>");
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "a request goes through a network profile, which asks for its password, and an error says which step failed",
     async () => {
       const { ask, environment, answer, send } = texts.en;
@@ -1421,6 +1622,163 @@ const steps = [
       rmSync(join(apis, "team"), { recursive: true });
       await page.comeBack();
       await page.waitFor("the team's folder gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Team')`);
+    },
+  ],
+  [
+    "the history is searched at once among 100,000 sends, and an answer leads to the one before",
+    async () => {
+      const { answer, history, settings } = texts.en;
+      const MANY = 100_000;
+      const inFront = ".tab-panel:not([hidden])";
+      const rows = "document.querySelectorAll('.history-row')";
+      const inBoth = async (screen, shot) => {
+        for (const theme of ["light", "dark"]) {
+          await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+          await page.accessible(`${screen}, in the ${theme} theme`);
+          await page.shot(`${shot}-${theme}`);
+        }
+        await driver.evaluate(`document.documentElement.dataset.theme = 'light'`);
+      };
+      await page.press("H", { ctrl: true, shift: true });
+      await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)})`);
+      await page.press("E", { ctrl: true, shift: true });
+      // One each half a minute, so the first ones are of 35 days ago.
+      const now = Date.now();
+      inHistory((database) =>
+        database
+          .prepare(
+            `with recursive n(i) as (select 1 union all select i + 1 from n where i < ?1)
+             insert into sends (at_ms, environment, unverified, method, address, outcome, status, total_us, request, ending, body, body_kept)
+             select ?2 - (?1 - i) * 30000, 'Staging', 0, iif(i % 3 = 0, 'POST', 'GET'), 'https://api.example.test/v1/users/' || i, 'answered',
+               iif(i % 50 = 0, 500, 200), 1000 * (i % 900), '{"method":"GET","address":"https://api.example.test"}', '"Cancelled"', null, '"whole"' from n`,
+          )
+          .run(MANY, now),
+      );
+
+      mkdirSync(join(apis, "people"), { recursive: true });
+      writeFileSync(join(apis, "people/_folder.toml"), `schema_version = 1\nname = "People"\nbase_url = "${server.address}"\n`);
+      writeFileSync(join(apis, "people/find.toml"), 'schema_version = 1\nname = "Find a person"\nmethod = "GET"\nurl = "/people"\nheaders = [{ name = "X-Api-Key", value = "hunter-in-history" }]\n');
+      await page.comeBack();
+      const row = (name) => `[...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === '${name}')`;
+      const click = async (name) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.mark(name, row(name)))}).click()`);
+      await click("People");
+      await click("Find a person");
+      await page.waitFor("the request", `document.querySelector('${inFront} .request-address')?.value === '/people'`);
+      const answered = async (number) => {
+        const { url } = await echoed();
+        expect(url === `/people?page=${number}`, `the answer in sight is of ${url}, not of page ${number}`);
+      };
+      for (const number of [1, 2, 3]) {
+        await page.replace(".request-address", `/people?page=${number}`);
+        await page.sendByCommand();
+        for (const deadline = Date.now() + 10_000; counted(`address like '%/people?page=${number}'`) === 0; await sleep(50)) expect(Date.now() < deadline, `the send ${number} was not kept`);
+        await page.waitForAnswer("200 OK");
+      }
+      await answered(3);
+
+      const step = (label) => `document.querySelector('${inFront} .answer-steps [aria-label=${JSON.stringify(label)}]')`;
+      const can = (label, does) => page.waitFor(`"${label}" ${does ? "with" : "without"} somewhere to go`, `${step(label)}.getAttribute('aria-disabled') === ${does ? "null" : "'true'"}`);
+      const note = `document.querySelector('${inFront} .answer-note')?.textContent.startsWith('From the history')`;
+      const addressOf = async (number, isPast) => {
+        await page.waitFor(`the page ${number}`, `(${note} === true) === ${isPast}`);
+        await answered(number);
+      };
+      await can(answer.newer, false);
+      await can(answer.older, true);
+      await page.press("PageUp", { ctrl: true, alt: true });
+      await page.waitFor("one of the history", note);
+      await addressOf(2, true);
+      await inBoth("the answer before", "75-answer-before");
+      // With the button, which keeps the focus at the end of the way.
+      await driver.evaluate(`${step(answer.older)}.focus()`);
+      await driver.evaluate("document.activeElement.click()");
+      await can(answer.older, false);
+      await addressOf(1, true);
+      expect(await driver.evaluate(`document.activeElement === document.body || document.activeElement.closest('${inFront}') !== null`), "the focus left the tab");
+      await page.press("PageDown", { ctrl: true, alt: true });
+      await can(answer.older, true);
+      await addressOf(2, true);
+      await page.press("PageDown", { ctrl: true, alt: true });
+      await addressOf(3, false);
+      await can(answer.newer, false);
+      expect(server.asked("/people") === 3, "going from one answer to another sent something");
+
+      await page.clickButton(answer.all, { label: true });
+      const says = (text) => page.waitFor(`"${text}"`, `document.querySelector('aside.sidebar .tree-count')?.textContent === ${JSON.stringify(text)}`);
+      await says(history.found.replace("{{amount}}", "3"));
+      await page.waitFor("whose they are", `document.querySelector('.history-of')?.textContent === ${JSON.stringify(history.of.replace("{{name}}", "Find a person"))}`);
+      await page.waitFor("the focus in the list", `document.activeElement === ${rows}[0] && ${rows}[0].textContent.includes('/people?page=3')`);
+      await page.waitFor("their day", `[...document.querySelectorAll('.history-day')].map((day) => day.textContent).join() === ${JSON.stringify(history.today)}`);
+      await inBoth("what a request sent", "76-history-request");
+      await page.clickButton(history.ofAll, { label: true });
+      await page.waitFor("those of all", `!document.querySelector('.history-of') && ${rows}.length === 100`);
+      await page.waitFor("the focus in the field", "document.activeElement?.matches('.tree-filter-field')");
+
+      // From the last letter to what is found, in the page.
+      const look = async (text, expected) => {
+        await page.replaceIn(".tree-filter-field", "");
+        await page.waitFor("nothing looked for", "document.querySelector('aside.sidebar .tree-count')?.textContent === ''");
+        await driver.evaluate(`(() => {
+          const said = document.querySelector('aside.sidebar .tree-count');
+          window.looked = null;
+          const start = performance.now();
+          const watching = new MutationObserver(() => { if (said.textContent === ${JSON.stringify(expected)}) { window.looked = performance.now() - start; watching.disconnect(); } });
+          watching.observe(said, { childList: true, characterData: true, subtree: true });
+        })()`);
+        await page.replaceIn(".tree-filter-field", text);
+        await says(expected);
+        const took = await driver.evaluate("window.looked");
+        log(`"${text}" was found among ${counted("true").toLocaleString("en")} in ${took.toFixed(0)} ms`);
+        expect(took < 2000, `looking for "${text}" took ${took} ms`);
+      };
+      await look("STAGING 500 post", history.foundLast.replace("{{amount}}", "100"));
+      await page.waitFor("only what was looked for", `[...${rows}].every((row) => row.textContent.includes('POST') && row.textContent.includes('500') && row.textContent.includes('Staging'))`);
+      await inBoth("the history looked in", "77-history-search");
+      await page.press("ArrowDown");
+      await page.waitFor("the focus in the list", `document.activeElement === ${rows}[0]`);
+      await look("users/99999", history.found.replace("{{amount}}", "1"));
+      for (const secret of ["hunter-in-history", "hunter", "in-history"]) await look(secret, history.nothingFound);
+      await page.accessible("a history where nothing was found");
+      await page.press("Escape");
+      await page.waitFor("all of them again", `${rows}.length === 100 && document.querySelector('.tree-filter-field').value === ''`);
+
+      // For how long: nothing goes when it is chosen, and what is older does with the next send.
+      const old = `at_ms < ${now - 30 * 24 * 60 * 60 * 1000}`;
+      const before = counted(old);
+      expect(before > 10_000, `only ${before} are older`);
+      const keepFor = async (label, line) => {
+        await page.clickButton(settings.title, { label: true });
+        await page.waitForDialog(settings.title);
+        await page.clickButton(settings.category.history);
+        await page.clickButton(label);
+        await saved(line);
+      };
+      await keepFor(settings.historyMonth, 'keep_for = "month"');
+      await inBoth("the settings of the history", "78-settings-history");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      expect(counted(old) === before, "choosing for how long deleted something");
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".request-address"))}).focus()`);
+      await page.sendByCommand();
+      for (const deadline = Date.now() + 20_000; counted(old) > 0; await sleep(100)) expect(Date.now() < deadline, "what is too old is still there");
+      expect(counted("address like '%/people?page=3'") === 2, "the send was not kept");
+      await keepFor(settings.historyAlways, 'keep_for = "always"');
+      await page.press("Escape");
+      await page.waitForNoDialog();
+
+      await page.clickButton(history.clear, { label: true });
+      await page.waitForDialog(history.clearTitle);
+      await page.clickButton(history.clearConfirm);
+      await page.waitForNoDialog();
+      await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)})`, 20_000);
+      await can(answer.older, false);
+      await page.press("E", { ctrl: true, shift: true });
+      await page.waitFor("the tree back", `document.querySelector('.request-tree')`);
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "people"), { recursive: true });
+      await page.comeBack();
+      await page.waitFor("its folder gone", `!${row("People")}`);
     },
   ],
   [
@@ -1668,6 +2026,29 @@ const steps = [
       await page.press("R", { ctrl: true, alt: true });
       await place("beside");
 
+      // What has the focus in an answer goes with it when it is sent again: the new one takes it. Until then it is
+      // on nothing at no moment, nor in the request, where the next key would write.
+      const parts = `[role=radiogroup][aria-label=${JSON.stringify(answer.sections)}]`;
+      for (const [what, selector] of [
+        ["its parts", `${parts} [aria-checked=true]`],
+        ["its search", ".body-search-field"],
+        ["its text", ".body-view"],
+      ]) {
+        await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(`.answer ${selector}`))}).focus()`);
+        await focused(selector);
+        await driver.evaluate(`(() => { const lost = window.focusLostBySmoke = []; const look = () => { if (window.focusLostBySmoke !== lost) return;
+          const now = document.activeElement; if (now === null || now === document.body || now.closest('.request-parts, .request-line')) lost.push(${inTab(".answer-status")}?.textContent ?? 'no answer'); requestAnimationFrame(look); }; look(); })()`);
+        const before = server.asked("/echo");
+        await page.sendByCommand();
+        for (const deadline = Date.now() + 10_000; server.asked("/echo") === before && Date.now() < deadline; ) await sleep(20);
+        expect(server.asked("/echo") === before + 1, `from ${what} it was asked ${server.asked("/echo") - before} times`);
+        await page.waitForAnswer("200 OK");
+        await focused(".answer");
+        const lost = await driver.evaluate("(() => { const lost = window.focusLostBySmoke; window.focusLostBySmoke = null; return lost; })()");
+        expect(lost.length === 0, `sent from ${what}, the focus was on nothing, or in the request, with: ${lost.join(", ")}`);
+        await page.accessible(`an answer sent again from ${what}`);
+      }
+
       if (driver.resize) {
         // The window at its smallest, with the interface at 100 % and at 150 %, and one at 150 % where both have room.
         for (const [what, width, height, where] of [
@@ -1719,7 +2100,7 @@ const steps = [
       const address = (what, expected) => page.waitFor(what, `document.querySelector('.tab-panel:not([hidden]) .request-address').value === ${JSON.stringify(expected)}`);
       const click = async (selector) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(selector))}).click()`);
       await page.replace(".request-address", `${server.address}/users/{id}?tag=a+b&tag=%26#end`);
-      await page.waitFor("the row of each parameter", `[...document.querySelectorAll('.tab-panel:not([hidden]) .rows-field')].map((field) => field.value).join('|') === '|tag|a b|tag|&||'`);
+      await page.waitFor("the row of each parameter", `[...document.querySelectorAll('.tab-panel:not([hidden]) .rows-field')].map((field) => field.value).join('|') === '|tag|a b||tag|&|||'`);
       await page.sendByCommand();
       await page.waitFor("a path with no value refused", `document.querySelector('.tab-panel:not([hidden]) .request-refused')?.textContent.startsWith('“id” has no value')`);
       await page.replace(`[aria-label="${rows.path.valueOf.replace("{{name}}", "id")}"]`, "7/8");
@@ -1836,8 +2217,9 @@ const steps = [
       const cells = `[...document.querySelectorAll('.tab-panel:not([hidden]) .table-row')].sort((a, b) => a.ariaRowIndex - b.ariaRowIndex).map((row) => [...row.querySelectorAll('.table-cell')].sort((a, b) => a.ariaColIndex - b.ariaColIndex).map((cell) => (cell.querySelector('.table-text') ?? cell).textContent).join('|'))`;
       const shown = (rows) => page.waitFor(`the table ${rows.join(" / ")}`, `JSON.stringify(${cells}) === ${JSON.stringify(JSON.stringify(rows))}`);
       const amount = (text) => page.waitFor(text, `${inFront(".body-search-outcome")}?.textContent === ${JSON.stringify(text)}`);
-      const name = async (text) => page.mark(`the column ${text}`, `[...document.querySelectorAll('.tab-panel:not([hidden]) .table-name')].find((one) => one.title === ${JSON.stringify(text)})`);
-      const sort = async (text) => driver.evaluate(`document.querySelector(${JSON.stringify(await name(text))}).click()`);
+      // Found and clicked at once: the names are new ones each time that the table is arranged.
+      const sort = (text) =>
+        page.waitFor(`the column ${text}`, `(() => { const name = [...document.querySelectorAll('.tab-panel:not([hidden]) .table-name')].find((one) => one.title === ${JSON.stringify(text)}); name?.click(); return name !== undefined; })()`);
       // The person's own clipboard is never touched.
       await driver.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.copiedBySmoke = text; } })`);
       const copied = (text) => page.waitFor(`${JSON.stringify(text)} copied`, `window.copiedBySmoke === ${JSON.stringify(text)}`);
@@ -1920,7 +2302,70 @@ const steps = [
     },
   ],
   [
-    "an answer is shown as what it is, and a page is never more than its text",
+    "a page, an SVG, a PDF and bytes are seen, and what a server sends does nothing",
+    async () => {
+      const { views, pdf } = texts.en.answer;
+      const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
+      const far = await forbidden();
+      /** Seen in both themes, always on paper. */
+      const seen = async (what, element, name) => {
+        for (const theme of ["dark", "light"]) {
+          await driver.evaluate(`void (document.documentElement.dataset.theme = '${theme}')`);
+          await page.settled();
+          expect((await driver.evaluate(`getComputedStyle(${element}).backgroundColor`)) === "rgb(255, 255, 255)", `${what} is not on paper in the ${theme} theme`);
+          await page.accessible(`${what}, in the ${theme} theme`);
+          await page.shot(`${name}-${theme}`);
+        }
+      };
+      const title = await driver.evaluate("document.title");
+      const place = await driver.evaluate("location.href");
+      await driver.evaluate("void (window.told = [], window.addEventListener('message', ({ data }) => window.told.push(data)))");
+      const nothing = async (what) => {
+        await sleep(1_000);
+        expect(far.asked().length === 0, `${what} asked for ${far.asked().join(", ")}`);
+        expect(await driver.evaluate(`document.title === ${JSON.stringify(title)} && !window.told.includes('run')`), `${what} ran`);
+        expect((await driver.evaluate("location.href")) === place, `${what} took the window somewhere`);
+      };
+
+      await page.sendTo(`${server.address}/hostile-page?far=${encodeURIComponent(far.address)}`);
+      await page.waitFor("the page's text first", `${inAnswer(".body-text")}?.textContent.startsWith('<!doctype html>') && !document.querySelector('iframe')`);
+      await page.choose(views, "drawn");
+      await page.waitFor("the page drawn", `${inAnswer("iframe")}?.hidden === false && ${inAnswer("iframe")}.srcdoc.includes('<h1>Tea &amp; cake</h1>')`);
+      const frame = inAnswer("iframe");
+      expect(await driver.evaluate(`${frame}.getAttribute('sandbox') === '' && ${frame}.contentDocument === null`), "the page is not alone in its frame");
+      await nothing("the page");
+      expect(far.connections() === 0, "the page connected to another server");
+      await seen("a page", frame, "50-page");
+      // What the frame alone stops, had the core let all of it pass. Chromium still connects, and asks for nothing.
+      await driver.evaluate(`new Promise((loaded) => { const frame = ${frame}; frame.addEventListener('load', () => loaded(true), { once: true }); frame.srcdoc = ${JSON.stringify(hostilePage(far.address))}; })`);
+      await nothing("the page as it came");
+
+      const connections = far.connections();
+      await page.sendTo(`${server.address}/hostile-svg?far=${encodeURIComponent(far.address)}`);
+      await page.waitFor("the SVG drawn", `${inAnswer("img")}?.src.startsWith('data:image/png;') && ${inAnswer("img")}.getBoundingClientRect().width === 240`);
+      await nothing("the SVG");
+      expect(far.connections() === connections, "the SVG connected to another server");
+      await seen("an SVG", inAnswer("img"), "51-svg");
+
+      await page.sendTo(`${server.address}/pdf`);
+      const said = (at) => pdf.page.replace("{{page}}", at).replace("{{pages}}", "2");
+      const shows = (at) => page.waitFor(`the page ${at} of the PDF`, `(() => { const image = ${inAnswer(".body-pdf > img")}; return image?.alt === ${JSON.stringify(said(at))} && image.naturalWidth === 2 * image.naturalHeight && image.src; })()`);
+      const first = await shows(1);
+      await seen("a PDF", inAnswer(".body-pdf > img"), "52-pdf");
+      await page.clickButton(pdf.next, { label: true });
+      await page.waitFor("another picture", `${inAnswer(".body-pdf > img")}.src !== ${JSON.stringify(first)}`);
+      await shows(2);
+
+      await page.choose(views, "bytes");
+      await page.waitFor("its bytes", `${inAnswer(".body-row")}?.textContent === '0000000025 50 44 46 2d 31 2e 37  0a 31 20 30 20 6f 62 6a  %PDF-1.7.1 0 obj'`);
+      await page.accessible("an answer's bytes");
+      await page.shot("53-bytes-light");
+      await page.choose(views, "best");
+      far.close();
+    },
+  ],
+  [
+    "an answer is shown as what it is, and a page is only its text until it is drawn",
     async () => {
       const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
       await page.sendTo(`${server.address}/picture`);
@@ -1931,7 +2376,7 @@ const steps = [
       expect((await page.shownBody()).includes("PNG"), "the picture as it came is not its bytes");
       await page.sendTo(`${server.address}/page`);
       await page.waitFor("the page's text", `${inAnswer(".body-text")}?.textContent.includes("<script>document.title = 'run'</script>")`);
-      expect(await driver.evaluate(`document.title !== 'run' && !document.querySelector('.run, iframe') && !${inAnswer("[data-value=best]")}`), "the answer's page is in the app's");
+      expect(await driver.evaluate(`document.title !== 'run' && !document.querySelector('.run, iframe')`), "the answer's page is in the app's");
       // How a body is shown stays from one answer to the next.
       await page.sendTo(`${server.address}/echo`);
       await page.waitFor("a body as it came", `${inAnswer(".body-text")}?.textContent.startsWith('{"method":"GET"')`);
@@ -1957,7 +2402,10 @@ const steps = [
       await page.choose(texts.en.answer.views, "joined");
       await page.waitFor("the text of its pieces", `${rows}.join("") === ${JSON.stringify(WORDS.join(""))}`);
       await page.shot("31-events-text-light");
+      // The button goes with what it cancels, and its focus stays in the answer.
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".answer .answer-end"))}).focus()`);
       await page.clickButton(texts.en.answer.cancel);
+      await page.waitForFocus("the answer", "e.closest('.answer') !== null && e.getClientRects().length > 0");
       await page.waitFor("what had come, and that it was stopped", `${inAnswer(".answer-note")}?.textContent === ${JSON.stringify(texts.en.answer.stopped)} && ${rows}.join("") === ${JSON.stringify(WORDS.join(""))}`);
       await page.choose(texts.en.answer.views, "raw");
       await page.waitFor("the stream as it came", `${rows}[0] === 'event: message_start'`);
@@ -1965,6 +2413,9 @@ const steps = [
       await page.searchFor("the limestone");
       await page.waitFor("the match in the last event", `${inAnswer(".body-mark")}?.closest('.body-row').querySelector('.body-line').textContent === '${EVENTS}'`);
       await page.accessible("a stream that was stopped");
+      await page.choose(texts.en.answer.views, "bytes");
+      await page.waitFor("the bytes that had come", `${inAnswer(".body-row")}?.textContent === '0000000065 76 65 6e 74 3a 20 6d  65 73 73 61 67 65 5f 73  event: message_s'`);
+      await page.choose(texts.en.answer.views, "events");
       expect(server.asked("/events") === 1, "a stream was asked for again");
       // The next steps want a tab with nothing written.
       await page.clickButton("Close New request 2", { label: true });
@@ -1985,6 +2436,52 @@ const steps = [
       await page.waitFor("the focus in the title bar", `document.activeElement?.closest('.title-bar')`);
       await page.press("F6", { ctrl: true, shift: true });
       await page.waitFor("the focus back in the editor", `document.activeElement?.matches('.cm-content')`);
+    },
+  ],
+  [
+    "who uses the keyboard keeps their place, whatever an action takes away",
+    async () => {
+      const { request, answer, sidePanel, discard } = texts.en;
+      const pressIn = async (what, finder, key) => driver.pressKey(await page.mark(what, finder), key);
+      const front = (selector) => `document.querySelector('.tab-panel:not([hidden]) ${selector}')`;
+      const called = (name) => `[...document.querySelectorAll('button')].find((b) => b.getAttribute('aria-label') === ${JSON.stringify(name)} && b.getClientRects().length > 0)`;
+      const inAddress = "e.matches('.request-address')";
+      // A new request has it in its address, also from the tree, whose arrows keep it.
+      await driver.evaluate("document.querySelector('.request-tree').focus()");
+      await page.press("T", { ctrl: true });
+      await page.waitForTabs(["New request 1", "New request 2", "New request 3*"]);
+      await page.waitForFocus("the new request's address", inAddress);
+      // Send stays with it while the send is under way, and after.
+      await page.replace(".request-address", `${server.address}/orders`);
+      await pressIn("Send", front("[type=submit]"), "Enter");
+      await page.waitForFocus("Send", "e.matches('[type=submit]')");
+      await page.waitForAnswer("200 OK");
+      await page.waitForFocus("Send after the answer", "e.matches('[type=submit]')");
+      // A table is drawn by something else than text: the choice between them is another one.
+      for (const [key, view] of [["ArrowRight", "table"], ["ArrowRight", "raw"], ["ArrowLeft", "table"], ["ArrowLeft", "best"]]) {
+        await pressIn("the view of the body", front(`[aria-label="${answer.views}"] [aria-checked=true]`), key);
+        await page.waitForFocus(`the view ${view}`, `e.dataset.value === '${view}' && e.ariaChecked === 'true'`);
+      }
+      await driver.pressKey(await page.replace(".body-path-field", "$.orders"), "Enter");
+      await pressIn("what takes the path away", called(answer.path.clear), "Enter");
+      await page.waitForFocus("the path's field", "e.matches('.body-path-field')");
+      await page.choose(request.sections, "parameters");
+      expect((await page.walk("a request with its answer")) > 20, "Tab does not go through the whole window");
+      // What went leaves it near, or in the region where one goes on.
+      await page.sendTo(`${server.address}/events`);
+      await pressIn("Cancel", front(".answer-end"), "Enter");
+      await page.waitForFocus("the request, once Cancel is gone", "e.closest('.tab-panel:not([hidden])') !== null");
+      await pressIn("what hides the side panel", called(sidePanel.hide), "Enter");
+      await page.waitForFocus("the activity bar", "e.closest('.activity-bar') !== null");
+      await page.press("B", { ctrl: true });
+      await page.waitFor("the side panel back", "document.querySelector('.request-tree')");
+      await page.press("W", { ctrl: true });
+      await page.waitForDialog(discard.confirmTab);
+      await page.clickButton(discard.confirmTab);
+      await page.waitForNoDialog();
+      await page.waitForFocus("the address of the tab that is left", inAddress);
+      await page.clickButton("New request 2");
+      await page.waitForTabs(["New request 1", "New request 2*"]);
     },
   ],
   [
@@ -2134,6 +2631,24 @@ const steps = [
       await page.clickButton("Shortcuts");
       await page.accessible("the shortcuts in the dark theme");
       await page.shot("05-shortcuts-dark");
+      // Each of its buttons goes, or is turned off, with what it does: the row keeps the focus.
+      const { shortcuts, palette } = texts.en;
+      const ofRow = (text) => text.replace("{{command}}", palette.commands.duplicate_tab);
+      const press = async (text, key = "Enter") => driver.pressKey(await page.mark(ofRow(text), `document.querySelector('dialog[open] [aria-label=${JSON.stringify(ofRow(text))}]')`), key);
+      const inChange = `e.ariaLabel === ${JSON.stringify(ofRow(shortcuts.changeOf))}`;
+      await press(shortcuts.changeOf);
+      await page.waitForFocus("what takes the keys", "e.matches('.shortcut-capture')");
+      await page.press("Escape");
+      await page.waitForFocus("Change, once it is not asked for", inChange);
+      await press(shortcuts.changeOf);
+      await page.waitForFocus("what takes the keys", "e.matches('.shortcut-capture')");
+      await page.press("F2");
+      await page.waitForFocus("Change, with other keys", inChange);
+      await saved('duplicate_tab = "F2"');
+      await press(shortcuts.removeOf);
+      await page.waitForFocus("Change, with no keys", inChange);
+      await press(shortcuts.resetOf);
+      await page.waitForFocus("Change, with its own keys", inChange);
     },
   ],
   [
@@ -2484,7 +2999,19 @@ const steps = [
       await page.replace(".request-address", "https://a.test/unfinished");
       for (const deadline = Date.now() + 3_000; !readFileSync(openTabs, "utf8").includes("/unfinished"); await sleep(50)) expect(Date.now() < deadline, "what was written was not kept in time");
       await driver.quit();
+      // What is too old goes when the app opens, though nobody looks at the history.
+      const keepFor = (from, to) => writeFileSync(settingsFile, readFileSync(settingsFile, "utf8").replace(`keep_for = "${from}"`, `keep_for = "${to}"`));
+      const old = `at_ms < ${Date.now() - 8 * 24 * 60 * 60 * 1000}`;
+      inHistory((database) =>
+        database.exec(`insert into sends (at_ms, unverified, method, address, outcome, total_us, request, ending, body_kept)
+          values (1, 0, 'GET', 'https://a.test/old', 'cancelled', 0, '{}', '"Cancelled"', '"whole"')`),
+      );
+      const recent = counted(`not (${old})`);
+      keepFor("always", "week");
       ({ driver, page } = await start());
+      for (const deadline = Date.now() + 10_000; counted(old) > 0; await sleep(50)) expect(Date.now() < deadline, "what is too old is still there after opening the app");
+      expect(counted("true") === recent, "opening the app deleted what is not old");
+      keepFor("week", "always");
       await page.waitForTabs(["Petición nueva 1*", "First one", "Petición nueva 2"]);
       await page.waitFor("the address", `document.querySelector('.tab-panel:not([hidden]) .request-address').value === 'https://a.test/unfinished'`);
       expect(server.asked("/kept") === 0 && server.asked("/base/mine") === 0, "bringing the tabs back sent a request");

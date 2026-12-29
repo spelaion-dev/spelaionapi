@@ -55,7 +55,7 @@ test("a tab is gone to by its place, counted from the first", () => {
 });
 
 test("only the commands on a tab need one", () => {
-  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["save_request", "save_all", "send_request", "cancel_request", "save_response", "show_variable", "make_variable", "only_request", "only_response", "copy_as_curl", "copy_as_code", "choose_environment", "close_tab", "next_tab", "previous_tab", "duplicate_tab", "pin_tab", "move_tab_right", "move_tab_left", ...[1, 2, 3, 4, 5, 6, 7, 8].map((number) => `go_to_tab_${number}`), "last_tab"]);
+  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["save_request", "save_all", "send_request", "cancel_request", "save_response", "format_body", "show_variable", "make_variable", "only_request", "only_response", "older_response", "newer_response", "copy_as_curl", "copy_as_code", "choose_environment", "show_request_history", "close_tab", "next_tab", "previous_tab", "duplicate_tab", "pin_tab", "move_tab_right", "move_tab_left", ...[1, 2, 3, 4, 5, 6, 7, 8].map((number) => `go_to_tab_${number}`), "last_tab"]);
   for (const command of COMMANDS) assert.ok(needsTab(command.id) || !isRequestCommand(command.id), command.id);
 });
 

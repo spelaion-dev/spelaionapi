@@ -41,8 +41,9 @@ same change. Percentages, `fr`, the viewport's units, `0` and `auto` are layout 
   uppercase only for `--text-xs` section labels. Monospace for bodies, headers, URLs, methods and
   keys.
 - **Color.** `--fg` and `--muted` reach 4.5:1 on every surface they appear on; `--faint` is for
-  placeholders and disabled text, never for information. `--line` divides; `--line-strong`
-  borders a control. `--accent` fills only the primary button; `--accent-soft` marks what is
+  disabled text, never for information: what a field says while it is empty is `--muted`. `--line`
+  divides; `--line-strong` borders a button, which its text tells apart, and `--line-field` a field,
+  at 3:1. `--accent` fills only the primary button; `--accent-soft` marks what is
   selected, with `--fg` text. Status colors stand beside a text or an icon.
 - **A status code** is colored by its class, beside its own number: `--success-fg` for 2xx,
   `--warning-fg` for 4xx, `--danger-fg` for 5xx and for no response, and `--fg` for the rest. A
@@ -148,6 +149,15 @@ a time.
 - **The path's values** are a table of their own, with a row for each `{name}` of the address.
 - **Rows** (`RowsTable`). The last one is always blank and becomes a row when something is written
   in it. There is no "Add" button.
+  - *Moving one*: its grip, at the start, is dragged, or takes it up and down with the arrows. It is
+    seen with the pointer on the row or the focus in it.
+  - *Its description* is the file's, for people: it is never sent.
+  - *Several files* chosen for one part are a row each, with the same name.
+- **A table as text** (`RowsText`), in the body's own editor: `name: value` on each line, `//` before
+  a row that is turned off, `#` before a description and `|` before each line of a value that has
+  more than one. The text and the table are the same rows, and going from one to the other loses
+  nothing (`rowsText.ts`). A line is never refused. In the table, a value of more than one line is
+  only read.
 - **The body** says its type, which gives the `Content-Type` unless a header does. Changing the type
   keeps what was written for the others, and so does "None".
 - **A file of the body** (`FileField`) is written or chosen in the system's own dialog, which the app
@@ -182,6 +192,10 @@ a time.
   offers the environment's variables, and a header its name and what it usually says. The keys are
   the same everywhere: the arrows, Enter or Tab to take one, Escape to close the list and
   Ctrl+Space to ask for it. At most 50 are shown, with how many there are.
+- **A body is laid out** by a command (Shift+Alt+F), and only the space between things changes. Where
+  its JSON is wrong is marked half a second after the last letter, and said under the editor with its
+  line; the command says it at once and goes there. A variable is never what is wrong. Nothing keeps
+  the request from being sent: a wrong body may be what is being tried.
 - **A variable is seen in its place**: the pointer on it, or Ctrl+. with the cursor in it, shows its
   value and its environment, with a way to change it. A secret is only named, and is changed in the
   environment's dialog. In a team's environment the card says that its file is what changes.
@@ -196,14 +210,25 @@ a time.
   under the address, and nothing is sent.
 
 ### The history
-The side panel's second view (`HistoryPanel`): what was sent, the last one first, each with its method,
-its address, how it ended, how long it took, when and in which environment.
+The side panel's second view (`HistoryPanel`): what was sent, by days, the last one first, each with
+its method, its address, how it ended, how long it took, at what time and in which environment.
 
 - **Opening one** shows its request and its response in a new tab, and sends nothing: only Send does.
   Over the response, a line says when it was sent and how much was kept; over the request, what may
   be secret and has to be written again.
-- **From the keyboard**, the arrows go through it, Enter opens one and Delete deletes it. Deleting all
-  of it asks first.
+- **Looking for something**: one field, over the list. Every word that is typed has to be in the
+  address, the method, the status or the environment, in any order. The core looks for it
+  (`history/store.rs`), and only in what the list shows, so a secret, which is not there, is not
+  found either.
+- **What one saved request sent** is asked for from its tab: its menu, the palette, or the button
+  beside its response. The panel says whose they are over the list, with a cross to show them all.
+- **From one response to the one before**, in the tab of a saved request: two arrows in the bar of the
+  response, Ctrl+Alt+Page Up and Page Down. Nothing is sent. The response that the tab got stays
+  whole at the end of the way, also when the history kept only its start.
+- **How long it is kept** is chosen in the settings. Choosing deletes nothing by itself: what is too
+  old goes with the next send, or when the app opens.
+- **From the keyboard**, the down arrow goes from the field to the list, the arrows go through it,
+  Enter opens one and Delete deletes it. Escape empties the field. Deleting all of it asks first.
 - **A send that could not be kept** says so over the tabs, and why.
 
 ### The response
@@ -218,14 +243,20 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
 - **Its parts**: the body, the headers and the timings. The one chosen stays from one answer to the
   next, and so does how the body is shown.
 - **The body** (`BodyView`) is shown laid out when it is JSON or XML, drawn when it is a picture,
-  and always as it came too. One that cannot be laid out says why and is shown as it came. HTML is
-  only ever text, and an SVG is never drawn: it can hold a page.
+  and always as it came too. One that cannot be laid out says why and is shown as it came. Any
+  body is seen as bytes too, sixteen in each row beside what they say.
 - **A stream** (`EventsView`), of server-sent events or of a JSON on each line, is shown while it
   comes: how many events there are, when each one came, its name and its id, and its data. The text
   that a language model says in them, joined, and the body as it came are its other two views. Who
   is at the end of the list sees the next ones come; who has gone up stays there. Cancel ends it,
   and one that was cut or stopped keeps what had come and says so: it is never asked for again on
   its own. Nothing moves when it ends.
+- **What a server draws** (`DrawnBody`): a page of HTML and an SVG are text first, and are drawn
+  only when the person chooses it; a PDF is drawn first, a page at a time. They are on paper, white
+  in both themes, because they do not know which one the app has. A page is in a frame with
+  `sandbox` and no permission, never in the app's own page, and its links go nowhere; an SVG is
+  only ever the picture that the core makes of it. No other frame is added to the app, and
+  `frame-src` stays at `'none'`.
 - **Its rows.** Only the ones in sight are in the page, drawn by `BodyViewer` and never through
   React. A line too long for a row goes on in the next one, with no number. The arrows, Page Up,
   Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and Shift+Enter to the next
@@ -280,7 +311,10 @@ Everything works without a mouse. Ctrl+T opens a request with the focus in its a
 Ctrl+Enter sends the one in front from anywhere in the window. The commands and their keys are in `src/keymap.ts`; the person
 can change them, and a key the editor or the system needs cannot be taken. Tab writes inside the
 editor, so Ctrl+F6 and Ctrl+Shift+F6 move the focus between the window's regions from anywhere.
-The focus is always visible.
+The focus is always visible, never under something, and never lost: when what has it goes or is
+turned off, `src/keptFocus.ts` gives it to the nearest place. A button that turns off because it was
+pressed (Send) uses `aria-disabled`, which keeps the focus, and ignores the second press itself.
+What has it in a response gives it to the response when it is sent again (`AnswerSplit`).
 
 ## Texts
 Every text has a key in English and Spanish, written for each language rather than translated
@@ -304,8 +338,9 @@ The build (`npm run build`) checks:
 | `check-ui-text.mjs` | a text written in a component |
 | `check-ui-tokens.mjs` | a literal outside the token blocks, or a duration that reduced motion leaves on |
 | `check-commands.mjs` | a Tauri command that would not survive a panic |
-| `contrast.test.mjs` | a text or icon under its contrast in either theme |
+| `contrast.test.mjs` | a text, icon, field border or focus ring under its contrast in either theme |
 
-The smoke test (`npm run smoke`) drives the real app: each screen's controls have a name and its
-texts their contrast. A new screen adds its step there. Look at its screenshots in both themes
+The smoke test (`npm run smoke`) drives the real app: each screen's controls have a name, with
+what is written on them in it, and its texts their contrast; Tab shows where it is at each stop, and
+an action never loses the focus. A new screen adds its step there. Look at its screenshots in both themes
 before calling an interface change done.

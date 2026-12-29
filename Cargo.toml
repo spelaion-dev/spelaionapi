@@ -13,6 +13,8 @@ publish = false
 spelaionapi-core = { path = "crates/spelaionapi-core" }
 
 # What `spelaion-transport` asks of whoever answers its questions.
+# It takes out of a page all that is not how it looks, before a window draws it.
+ammonia = "4"
 async-trait = "0.1"
 base64 = "0.23"
 # A response's `Content-Encoding`: brotli, gzip and zstd, each in Rust alone, since what they
@@ -25,6 +27,8 @@ flate2 = "1"
 # `server` is only for `Error::is_parse_too_large`, which hyper has nowhere else.
 hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
+# It draws the pages of a PDF, in Rust alone and in a process of its own (`drawer`).
+hayro = "0.10"
 # How many pixels a picture has, before a window draws it.
 imagesize = { version = "0.15", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 # It reads a JSONPath (RFC 9535); the core looks for what it finds. Its errors are `pest`'s, which
@@ -35,6 +39,8 @@ pest = "2"
 # Which domains belong to nobody: `co.uk`. A cookie is never for all of one.
 psl = "2"
 regex = "1"
+# It draws an SVG, in Rust alone and in that same process. It never reads a compressed one.
+resvg = { version = "0.51", default-features = false, features = ["memmap-fonts", "raster-images", "system-fonts", "text"] }
 # The history of what was sent, in the personal folder.
 rusqlite = { version = "0.41", features = ["bundled"] }
 # TLS (ADR-003): `aws-lc-rs` does the cryptography, and the system says whom to trust.
@@ -52,7 +58,7 @@ spelaion-files = { git = "https://github.com/spelaion-dev/spelaion-common", tag 
 spelaion-transport = { git = "https://github.com/spelaion-dev/spelaion-common", tag = "v0.3.0" }
 tempfile = "3"
 thiserror = "2"
-tokio = { version = "1", features = ["fs", "macros", "net", "rt-multi-thread", "sync", "time"] }
+tokio = { version = "1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "sync", "time"] }
 tokio-rustls = { version = "0.26", default-features = false, features = ["tls12"] }
 toml = "1"
 toml_edit = "0.25"

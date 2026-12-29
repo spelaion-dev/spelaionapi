@@ -6,6 +6,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   CircleAlert,
@@ -20,6 +21,7 @@ import {
   FolderOpen,
   FolderPlus,
   Globe,
+  GripVertical,
   History,
   type LucideIcon,
   Minus,
@@ -58,6 +60,10 @@ const ICONS = {
   history: History,
   hideSidePanel: PanelLeftClose,
   more: Ellipsis,
+  move: GripVertical,
+  /** From one answer to the one after or before it, and not down or up a list. */
+  newer: ChevronRight,
+  older: ChevronLeft,
   next: ChevronDown,
   previous: ChevronUp,
   remove: X,

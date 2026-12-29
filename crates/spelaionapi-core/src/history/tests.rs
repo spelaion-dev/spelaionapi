@@ -1,11 +1,13 @@
 //! What the store lets go of, and what it does not touch.
 
-use std::time::Duration;
+use std::path::Path;
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use spelaion_files::secret_reading::SecretSources;
 
 use super::redacted::MOST_BODY;
+use super::store::FIND;
 use super::*;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
@@ -194,6 +196,210 @@ fn one_that_has_not_ended_is_not_kept_and_one_that_was_stopped_is() {
         history.list(None, 9).unwrap()[0].outcome,
         Outcome::Cancelled
     );
+}
+
+/// Writes `rows`, of `at_ms, request_id, environment, method, address, status` and its request,
+/// as the store does.
+fn written_in(folder: &Path, rows: &str) {
+    let database = Connection::open(folder.join("api/history.db")).unwrap();
+    database.pragma_update(None, "secure_delete", true).unwrap();
+    database
+        .execute_batch(&format!(
+            "insert into sends (at_ms, request_id, environment, method, address, status, request,
+                 outcome, total_us, ending, body, body_kept, unverified)
+             select column1, column2, column3, column4, column5, column6, column7,
+                 iif(column6 is null, 'failed', 'answered'), 1500, '\"Cancelled\"', null,
+                 '\"whole\"', 0
+             from ({rows})"
+        ))
+        .unwrap();
+}
+
+fn found(history: &History, text: &str, request: Option<&str>) -> Vec<i64> {
+    let sought = Sought {
+        text: text.into(),
+        request: request.map(str::to_owned),
+    };
+    let found = history.find(&sought, None, 100).unwrap();
+    found.iter().map(|one| one.id).collect()
+}
+
+#[test]
+fn each_word_is_looked_for_in_all_that_the_list_shows() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    written_in(
+        dir.path(),
+        "values (1, 'c/a', 'Producción', 'GET', 'https://a.test/Users?id=404', 200, '{}'),
+             (2, 'c/b', 'Producción', 'POST', 'https://a.test/users', 404, '{}'),
+             (3, 'c/a', null, 'GET', 'https://a.test/100%_done', null, '{}'),
+             (4, null, 'Local', 'DELETE', 'https://b.test/É', 204, '{}')",
+    );
+    let of = |text: &str, request: &str| found(&history, text, Some(request));
+    let found = |text: &str| found(&history, text, None);
+    assert_eq!(found(""), [4, 3, 2, 1]);
+    assert_eq!(found("  \t "), [4, 3, 2, 1]);
+    assert_eq!(found("USERS"), [2, 1]);
+    // In any order, and each in any place: the second has it as its status.
+    assert_eq!(found("404 users"), [2, 1]);
+    assert_eq!(found("post 404"), [2]);
+    assert_eq!(found("PRODUCCIÓN get"), [1]);
+    assert_eq!(found("/é"), [4]);
+    // They are looked for as they are, and mean nothing else.
+    assert_eq!(found("100%_"), [3]);
+    for nothing in [
+        "%",
+        "_done users",
+        "a%test",
+        "*",
+        "'",
+        "\"",
+        "failed",
+        "c/a",
+    ] {
+        let ids = if nothing == "%" { vec![3] } else { Vec::new() };
+        assert_eq!(found(nothing), ids, "{nothing}");
+    }
+
+    assert_eq!(of("", "c/a"), [3, 1]);
+    assert_eq!(of("users", "c/a"), [1]);
+    assert_eq!(of("", "c"), [0i64; 0]);
+    // A page goes on from the last one that was found.
+    let sought = Sought {
+        text: "users".into(),
+        request: None,
+    };
+    let page = |before| history.find(&sought, before, 1).unwrap();
+    assert_eq!(page(None)[0].id, 2);
+    assert_eq!(page(Some(2))[0].id, 1);
+    assert!(page(Some(1)).is_empty());
+}
+
+#[test]
+fn from_one_of_a_request_to_the_one_before_and_after() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    written_in(
+        dir.path(),
+        "values (1, 'a', null, 'GET', '/', 200, '{}'), (2, 'b', null, 'GET', '/', 200, '{}'),
+             (3, 'a', null, 'GET', '/', 200, '{}'), (4, 'a', null, 'GET', '/', 200, '{}'),
+             (5, null, null, 'GET', '/', 200, '{}')",
+    );
+    let beside = |request: &str, id| {
+        let Beside { older, newer } = history.beside(request, id).unwrap();
+        (older, newer)
+    };
+    assert_eq!(beside("a", None), (Some(4), None));
+    assert_eq!(beside("a", Some(4)), (Some(3), None));
+    assert_eq!(beside("a", Some(3)), (Some(1), Some(4)));
+    assert_eq!(beside("a", Some(1)), (None, Some(3)));
+    assert_eq!(beside("b", Some(2)), (None, None));
+    assert_eq!(beside("nobody's", None), (None, None));
+    // One that was deleted still says where it was.
+    history.delete(3).unwrap();
+    assert_eq!(beside("a", Some(3)), (Some(1), Some(4)));
+}
+
+#[test]
+fn what_is_too_old_is_deleted_and_nothing_of_it_is_left() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    let rows: Vec<String> = (0..500)
+        .map(|at| {
+            let when = if at % 3 == 0 { "ancient" } else { "recent" };
+            let at = if at % 3 == 0 { at } else { 10_000 + at };
+            format!("({at}, 'a', null, 'GET', 'https://a.test/{when}/{at}', 200, '{{}}')")
+        })
+        .collect();
+    written_in(dir.path(), &format!("values {}", rows.join(", ")));
+    history.delete_before(0).unwrap();
+    assert_eq!(found(&history, "ancient", None).len(), 100);
+    history.delete_before(10_000).unwrap();
+    assert!(found(&history, "ancient", None).is_empty());
+    assert_eq!(history.list(None, 999).unwrap().len(), 333);
+    let bytes = std::fs::read(dir.path().join("api/history.db")).unwrap();
+    assert!(bytes.windows(6).any(|window| window == b"recent"));
+    assert!(!bytes.windows(7).any(|window| window == b"ancient"));
+}
+
+/// Time is what a person waits, with room for a slow machine and a build that is not a release.
+#[test]
+fn a_full_history_answers_at_once() {
+    const AT_ONCE: Duration = Duration::from_millis(1500);
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    // Each one with a body, and all of them together with less than makes room.
+    written_in(
+        dir.path(),
+        &format!(
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < {MOST_ENTRIES})
+             select i as column1, 'c/' || (i % 300) as column2, 'Staging' as column3,
+                 'GET' as column4, 'https://api.example.test/v1/users/' || i as column5,
+                 iif(i % 50 = 0, 500, 200) as column6,
+                 '{{\"method\":\"GET\",\"body\":{{\"text\":\"' || printf('%.*c', 300, 'x') || '\"}}}}' as column7
+             from n"
+        ),
+    );
+    let timed = |what: &str, work: &dyn Fn()| {
+        let before = Instant::now();
+        work();
+        let took = before.elapsed();
+        println!("{what}: {took:?}");
+        assert!(took < AT_ONCE, "{what} took {took:?}");
+    };
+    timed("the last ones", &|| {
+        assert_eq!(found(&history, "", None).len(), 100);
+    });
+    timed("the only one that has it", &|| {
+        assert_eq!(found(&history, "users/77 get 200 c", None).len(), 0);
+        assert_eq!(found(&history, "users/1 staging 500", None).len(), 100);
+    });
+    timed("what is not there", &|| {
+        assert!(found(&history, "nowhere", None).is_empty());
+    });
+    timed("those of a request", &|| {
+        assert_eq!(found(&history, "", Some("c/7")).len(), 100);
+        assert!(found(&history, "nowhere", Some("c/7")).is_empty());
+    });
+    timed("the one before of a request that has none", &|| {
+        assert_eq!(history.beside("nobody's", None).unwrap(), Beside::default());
+    });
+    timed("one more", &|| {
+        history
+            .keep(&trace("http://a"), &answered(b"ok"), true)
+            .unwrap();
+    });
+    assert_eq!(history.list(None, usize::MAX).unwrap().len(), MOST_ENTRIES);
+
+    // Nothing of what was sent or answered is read to look for something.
+    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
+    let plan: String = database
+        .query_row(
+            &format!("explain query plan {FIND}"),
+            rusqlite::params![i64::MAX, None::<String>],
+            |row| row.get(3),
+        )
+        .unwrap();
+    assert!(plan.contains("USING COVERING INDEX sends_listed"), "{plan}");
+}
+
+/// One that was written before there was anything to look for in it.
+#[test]
+fn a_history_of_before_can_be_looked_in() {
+    let dir = tempfile::tempdir().unwrap();
+    drop(History::open(dir.path()).unwrap());
+    let file = dir.path().join("api/history.db");
+    let database = Connection::open(&file).unwrap();
+    database
+        .execute_batch("drop index sends_listed; drop index sends_bodies")
+        .unwrap();
+    drop(database);
+    written_in(
+        dir.path(),
+        "values (1, null, null, 'GET', 'https://a.test/old', 200, '{}')",
+    );
+    let history = History::open(dir.path()).unwrap();
+    assert_eq!(found(&history, "old", None), [1]);
 }
 
 #[test]

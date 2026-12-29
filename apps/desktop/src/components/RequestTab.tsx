@@ -1,8 +1,9 @@
 import { Channel } from "@tauri-apps/api/core";
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
+import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { decoded, pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
-import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem_Serialize as SendStateItem } from "../bindings";
+import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type PastId, type SendStateItem_Serialize as SendStateItem } from "../bindings";
 import {
   AUTH_KINDS,
   type AuthKind,
@@ -30,18 +31,22 @@ import { whenText } from "../amounts";
 import type { AnswerPlace } from "../answerPlace";
 import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
+import type { RowsKind } from "../rowsText";
 import { type Ask, askOf, NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
+import { withPartFiles, withRowMoved } from "../tables";
+import { useBeside } from "../useBeside";
 import type { Environments } from "../useEnvironments";
 import { useRecentPaths } from "../useRecentPaths";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { type Alone, type AnswerLayout, AnswerSplit } from "./AnswerSplit";
 import { AuthSection } from "./AuthSection";
-import { CodeEditor, type EditorPreferences } from "./CodeEditor";
+import { CodeEditor, type EditorHandle, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
 import { OptionsSection } from "./OptionsSection";
 import { PartsTable, PathTable, RowsTable } from "./RowsTable";
+import { RowsText } from "./RowsText";
 import { Segmented } from "./Segmented";
 import type { SendAnswer } from "./SendDialogs";
 import { UsedVariables } from "./UsedVariables";
@@ -143,6 +148,7 @@ export const RequestTab = memo(function RequestTab({
   onReview,
   onPasteCurl,
   onCloseNotice,
+  onShowSent,
   answerLayout,
   onAnswerSize,
 }: {
@@ -167,6 +173,8 @@ export const RequestTab = memo(function RequestTab({
   /** A whole cURL command was pasted in the address. */
   onPasteCurl: (id: number, text: string) => void;
   onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
+  /** Shows what its saved request sent, in the history. */
+  onShowSent: (id: number) => void;
   answerLayout: AnswerLayout;
   /** Keeps what an answer has of its tab in `place`, in percent. */
   onAnswerSize: (place: AnswerPlace, percent: number) => void;
@@ -174,6 +182,8 @@ export const RequestTab = memo(function RequestTab({
   const { t, i18n } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
   const [section, setSection] = useState<Section>("parameters");
+  /** Whether its tables are written as text. */
+  const [asText, setAsText] = useState(false);
   const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", shownAs: "best", path: "", joined: false });
   const [alone, setAlone] = useState<Alone>(null);
   const [saving, setSaving] = useState<Saving>({ kind: "none" });
@@ -187,15 +197,32 @@ export const RequestTab = memo(function RequestTab({
   useEffect(() => () => sends.current?.forget(), []);
 
   const { id, method, address, query, path, headers, auth, body, redirects, nextRow, place, past } = draft;
-  const paths = useRecentPaths(place.kind === "saved" ? place.request : null, view.kind === "sent");
-  const pastId = past?.id ?? null;
-  useEffect(() => {
-    if (pastId === null) return;
+  const request = place.kind === "saved" ? place.request : null;
+  const paths = useRecentPaths(request, view.kind === "sent");
+  const recall = (find: () => Promise<PastId | null>) =>
     void sends.current?.recall(async () => {
-      const result = await commands.recallPast(pastId);
+      const past = await find();
+      if (past === null) return null;
+      const result = await commands.recallPast(past);
       return result.status === "ok" ? result.data : { error: result.error };
     });
+  const pastId = past?.id ?? null;
+  useEffect(() => {
+    if (pastId !== null) recall(async () => pastId);
   }, [pastId]);
+  const beside = useBeside(request, view);
+  /** What the tab got before it went to one of the history. */
+  const got = sends.current.gotBefore();
+  /** Whether the answer after the one in sight is the one that the tab got, which the core has
+   *  whole: also when the history does not have it. */
+  const isGotNext = (newer: PastId | null) => got !== null && (newer === null || newer === beside.idOf(got));
+  const canGo = { older: !underWay(view) && beside.older !== null, newer: !underWay(view) && (got !== null || beside.newer !== null) };
+  const goOlder = () => recall(async () => (await beside.read()).older);
+  const goNewer = async () => {
+    const { newer } = await beside.read();
+    if (isGotNext(newer)) sends.current?.back();
+    else recall(async () => newer);
+  };
   // A file can have a method that the page does not offer.
   const methods = METHODS.some((one) => one === method) ? METHODS : [method, ...METHODS];
   const hasEditor = isText(body.kind) && !body.fromFile;
@@ -204,7 +231,8 @@ export const RequestTab = memo(function RequestTab({
   const writeAuth = (change: Partial<DraftAuth>) => write((now) => ({ auth: { ...now.auth, ...change } }));
   /** What there is to say of an answer of the history. */
   const pastNote = (): string | null => {
-    if (past === null || view.kind !== "sent" || view.past !== true) return null;
+    if (view.kind !== "sent" || view.past === undefined) return null;
+    const { past } = view;
     const when = whenText(past.at, i18n.language);
     const sentIn = past.environment === null ? t("history.sentAt", { when }) : t("history.sentIn", { when, environment: past.environment });
     return past.kept === "whole" ? sentIn : `${sentIn} ${t(`history.kept.${past.kept}`)}`;
@@ -215,6 +243,14 @@ export const RequestTab = memo(function RequestTab({
     const result = await commands.chooseBodyFile(folderOf(place));
     if (result.status === "error") setNotChosen(result.error);
     else if (result.data !== null) named(result.data);
+  };
+
+  /** Asks for the files of a part: the ones after the first are other parts of the same name. */
+  const choosePartFiles = async (part: number) => {
+    setNotChosen(null);
+    const result = await commands.choosePartFiles(folderOf(place));
+    if (result.status === "error") setNotChosen(result.error);
+    else write((now) => withPartFiles(now, part, result.data));
   };
 
   const asking = askOf(view);
@@ -228,10 +264,11 @@ export const RequestTab = memo(function RequestTab({
     if (refusedFor !== null) onReview(id, refusedFor);
   }, [id, refusedFor, onReview]);
   const picker = useRef<HTMLButtonElement>(null);
+  const editor = useRef<EditorHandle>(null);
 
   const item = draftItem(draft, environments?.state.active ?? null);
   const send = () => {
-    if (environments === null) return;
+    if (environments === null || underWay(view)) return;
     // Who sends it wants to see what it gets.
     setAlone((now) => (now === "request" ? null : now));
     void sends.current?.send(item);
@@ -271,12 +308,23 @@ export const RequestTab = memo(function RequestTab({
         return cancel();
       case "save_response":
         return void save();
+      case "format_body":
+        // The editor is there, and in sight, before it is asked.
+        flushSync(() => {
+          setSection("body");
+          setAlone((now) => (now === "answer" ? null : now));
+        });
+        return void editor.current?.layOut();
       case "choose_environment":
         return picker.current?.click();
       case "only_request":
         return setAlone((now) => (now === "request" ? null : "request"));
       case "only_response":
         return setAlone((now) => (now === "answer" ? null : "answer"));
+      case "older_response":
+        return canGo.older ? goOlder() : undefined;
+      case "newer_response":
+        return canGo.newer ? void goNewer() : undefined;
       default: {
         const unknown: never = command;
         return unknown;
@@ -291,11 +339,17 @@ export const RequestTab = memo(function RequestTab({
         return underWay(view);
       case "save_response":
         return savable(view) !== null;
+      case "format_body":
+        return hasEditor && body.kind !== "text" && body.text.trim() !== "";
       case "choose_environment":
         return environments !== null;
       case "only_request":
       case "only_response":
         return view.kind === "sent";
+      case "older_response":
+        return canGo.older;
+      case "newer_response":
+        return canGo.newer;
       default: {
         const unknown: never = command;
         return unknown;
@@ -330,6 +384,20 @@ export const RequestTab = memo(function RequestTab({
     ["options", t("request.options")],
     ["variables", t("request.variables")],
   ];
+  /** How the table of the section in front is edited, when it has one. */
+  const howEdited = (
+    <Segmented
+      label={t("rows.editedAs")}
+      value={asText ? "text" : "table"}
+      options={[
+        ["table", t("rows.asTable")],
+        ["text", t("rows.asText")],
+      ]}
+      onChange={(as) => setAsText(as === "text")}
+    />
+  );
+  const textOf = (kind: RowsKind) => <RowsText key={kind} kind={kind} now={draft} preferences={preferences} onWrite={write} />;
+  const moveIn = (kind: RowsKind) => (row: number, to: number) => write((now) => withRowMoved(now, kind, row, to));
   const sendKeys = shownKeys("send_request");
   const wrongAddress = view.kind === "refused" && isOfAddress(view.error);
 
@@ -383,6 +451,7 @@ export const RequestTab = memo(function RequestTab({
         <VariableField
           inputMode="url"
           className="input request-address"
+          data-autofocus
           aria-label={t("request.address")}
           aria-invalid={wrongAddress}
           aria-describedby={wrongAddress ? `refused-${id}` : undefined}
@@ -402,7 +471,8 @@ export const RequestTab = memo(function RequestTab({
           type="submit"
           className="button button-primary"
           title={sendKeys === "" ? undefined : t("withShortcut", { label: t("request.send"), shortcut: sendKeys })}
-          disabled={underWay(view) || environments === null}
+          // Not turned off: who pressed it stays on it while the send is under way.
+          aria-disabled={underWay(view) || environments === null}
         >
           {t("request.send")}
         </button>
@@ -425,6 +495,7 @@ export const RequestTab = memo(function RequestTab({
           <>
             <div className="request-bar">
               <Segmented label={t("request.sections")} value={section} options={sections} onChange={setSection} />
+              {(section === "parameters" || section === "headers") && howEdited}
               {section === "auth" && (
                 <select className="input request-kind" aria-label={t("auth.kind")} value={auth.kind} onChange={(event) => writeAuth({ kind: event.target.value as AuthKind })}>
                   {AUTH_KINDS.map((one) => (
@@ -447,6 +518,7 @@ export const RequestTab = memo(function RequestTab({
                       onChange={(from) => writeBody({ fromFile: from === "file" })}
                     />
                   )}
+                  {(body.kind === "form" || body.kind === "multipart") && howEdited}
                   <select className="input request-kind" aria-label={t("request.bodyKind")} value={body.kind} onChange={(event) => writeBody({ kind: event.target.value as BodyKind })}>
                     {BODY_KINDS.map((one) => (
                       <option key={one} value={one}>
@@ -460,25 +532,35 @@ export const RequestTab = memo(function RequestTab({
             {section === "parameters" && (
               <div className="request-section">
                 {names.length > 0 && <PathTable names={names} values={path} onChange={(name, value) => write((now) => ({ path: { ...now.path, [name]: value } }))} />}
-                <RowsTable
-                  kind="parameter"
-                  rows={query}
-                  nextRow={nextRow}
-                  onChange={(row, change) => write((now) => withParameter(now, row, change))}
-                  onRemove={(row) => write((now) => withoutParameter(now, row))}
-                />
+                {asText ? (
+                  textOf("parameter")
+                ) : (
+                  <RowsTable
+                    kind="parameter"
+                    rows={query}
+                    nextRow={nextRow}
+                    onChange={(row, change) => write((now) => withParameter(now, row, change))}
+                    onRemove={(row) => write((now) => withoutParameter(now, row))}
+                    onMove={moveIn("parameter")}
+                  />
+                )}
               </div>
             )}
             {section === "headers" && (
               <div className="request-section">
                 {place.kind === "saved" && place.credentials.length > 0 && <p className="request-warning">{t("request.credentials", { names: place.credentials.join(", ") })}</p>}
-                <RowsTable
-                  kind="header"
-                  rows={headers}
-                  nextRow={nextRow}
-                  onChange={(row, change) => write((now) => withHeader(now, row, change))}
-                  onRemove={(row) => write((now) => withoutHeader(now, row))}
-                />
+                {asText ? (
+                  textOf("header")
+                ) : (
+                  <RowsTable
+                    kind="header"
+                    rows={headers}
+                    nextRow={nextRow}
+                    onChange={(row, change) => write((now) => withHeader(now, row, change))}
+                    onRemove={(row) => write((now) => withoutHeader(now, row))}
+                    onMove={moveIn("header")}
+                  />
+                )}
               </div>
             )}
             {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
@@ -492,24 +574,34 @@ export const RequestTab = memo(function RequestTab({
             {section === "body" && body.kind === "none" && <p className="request-section answer-empty">{t("request.noBody")}</p>}
             {section === "body" && body.kind === "form" && (
               <div className="request-section">
-                <RowsTable
-                  kind="field"
-                  rows={body.fields}
-                  nextRow={nextRow}
-                  onChange={(row, change) => write((now) => withField(now, row, change))}
-                  onRemove={(row) => write((now) => withoutField(now, row))}
-                />
+                {asText ? (
+                  textOf("field")
+                ) : (
+                  <RowsTable
+                    kind="field"
+                    rows={body.fields}
+                    nextRow={nextRow}
+                    onChange={(row, change) => write((now) => withField(now, row, change))}
+                    onRemove={(row) => write((now) => withoutField(now, row))}
+                    onMove={moveIn("field")}
+                  />
+                )}
               </div>
             )}
             {section === "body" && body.kind === "multipart" && (
               <div className="request-section">
-                <PartsTable
-                  parts={body.parts}
-                  nextRow={nextRow}
-                  onChange={(row, change) => write((now) => withPart(now, row, change))}
-                  onRemove={(row) => write((now) => withoutPart(now, row))}
-                  onChoose={(row) => void chooseFile((file) => write((now) => withPart(now, row, { isFile: true, file })))}
-                />
+                {asText ? (
+                  textOf("part")
+                ) : (
+                  <PartsTable
+                    parts={body.parts}
+                    nextRow={nextRow}
+                    onChange={(row, change) => write((now) => withPart(now, row, change))}
+                    onRemove={(row) => write((now) => withoutPart(now, row))}
+                    onMove={moveIn("part")}
+                    onChoose={(row) => void choosePartFiles(row)}
+                  />
+                )}
               </div>
             )}
             {section === "body" && (body.kind === "file" || (isText(body.kind) && body.fromFile)) && (
@@ -531,6 +623,7 @@ export const RequestTab = memo(function RequestTab({
             <div className="request-editor" hidden={section !== "body" || !hasEditor}>
               <CodeEditor
                 key={draft.reading}
+                ref={editor}
                 label={t("request.bodyEditor", { kind })}
                 language={isText(body.kind) ? body.kind : "text"}
                 takesVariables={body.variables}
@@ -552,6 +645,7 @@ export const RequestTab = memo(function RequestTab({
               saving={saving}
               fontSize={preferences.fontSize}
               note={pastNote()}
+              steps={request === null ? null : { onOlder: canGo.older ? goOlder : null, onNewer: canGo.newer ? () => void goNewer() : null, onAll: () => onShowSent(id) }}
               onView={(change) => setAnswerView((now) => ({ ...now, ...change }))}
               onCancel={cancel}
               onSave={() => void save()}

@@ -1,0 +1,162 @@
+import { type ReactNode, useEffect, useRef, useState } from "react";
+import { useTranslation } from "react-i18next";
+import { commands, type CommandError_Serialize as CommandError, type DrawingItem } from "../bindings";
+import { errorText } from "../errorText";
+import { Icon } from "./Icons";
+
+/** How long something takes before it is said that it goes on. */
+const SAID_AFTER_MS = 300;
+
+/** Whether what is drawn is on its way, and since long; or why there is none. */
+type Drawing = { readonly kind: "making"; readonly long: boolean } | { readonly kind: "drawn" } | { readonly kind: "failed"; readonly error: CommandError };
+const MAKING: Drawing = { kind: "making", long: false };
+
+type Result<T> = { readonly status: "ok"; readonly data: T } | { readonly status: "error"; readonly error: CommandError };
+
+/** Asks for what is drawn, and gives it to its element: it never goes through React's state. */
+function useDrawing<T>(ask: () => Promise<Result<T>>, put: (made: T) => void, asked: readonly unknown[]) {
+  const [drawing, setDrawing] = useState<Drawing>(MAKING);
+  useEffect(() => {
+    let gone = false;
+    const saying = setTimeout(() => setDrawing({ kind: "making", long: true }), SAID_AFTER_MS);
+    void ask().then((result) => {
+      clearTimeout(saying);
+      if (gone) return;
+      if (result.status === "ok") put(result.data);
+      setDrawing(result.status === "ok" ? { kind: "drawn" } : { kind: "failed", error: result.error });
+    });
+    return () => {
+      gone = true;
+      clearTimeout(saying);
+    };
+  }, asked);
+  return [drawing, setDrawing] as const;
+}
+
+function Said({ drawing }: { drawing: Drawing }) {
+  const { t } = useTranslation("shell");
+  if (drawing.kind === "failed") {
+    return (
+      <p className="answer-problem" role="alert">
+        {errorText(t, drawing.error)}
+      </p>
+    );
+  }
+  if (drawing.kind === "drawn" || !drawing.long) return null;
+  return (
+    <p className="answer-empty" role="status">
+      {t("answer.drawing")}
+    </p>
+  );
+}
+
+/** A page of HTML. The core took out of it all that is not how it looks, and this frame lets
+ *  nothing run, be loaded, be sent or leave: it is another origin with no permission. */
+function Page({ send }: { send: number }) {
+  const { t } = useTranslation("shell");
+  const frame = useRef<HTMLIFrameElement>(null);
+  const [drawing] = useDrawing(
+    () => commands.readPage(send),
+    (page) => {
+      if (frame.current) frame.current.srcdoc = page;
+    },
+    [send],
+  );
+  return (
+    <>
+      <Said drawing={drawing} />
+      <iframe ref={frame} className="body-page" sandbox="" title={t("answer.pageAlt")} hidden={drawing.kind !== "drawn"} />
+    </>
+  );
+}
+
+/** An SVG, as the picture that the core makes of it: the SVG itself is never here. */
+function Svg({ send }: { send: number }) {
+  const { t } = useTranslation("shell");
+  const image = useRef<HTMLImageElement>(null);
+  const [drawing] = useDrawing(
+    () => commands.readSvg(send, window.devicePixelRatio),
+    (made) => {
+      if (!image.current) return;
+      image.current.width = made.width;
+      image.current.src = made.address;
+    },
+    [send],
+  );
+  return (
+    <>
+      <Said drawing={drawing} />
+      <div className="body-picture" hidden={drawing.kind !== "drawn"}>
+        <img ref={image} className="body-paper" alt={t("answer.pictureAlt")} />
+      </div>
+    </>
+  );
+}
+
+/** The most that a page of a PDF is seen at, in pixels of the page: as in `styles.css`. */
+const PDF_W = 900;
+
+/** The pages of a PDF, one at a time: the core draws each one when it is asked for. */
+function Pdf({ send }: { send: number }) {
+  const { t, i18n } = useTranslation("shell");
+  const host = useRef<HTMLDivElement>(null);
+  const image = useRef<HTMLImageElement>(null);
+  const [page, setPage] = useState(0);
+  const [pages, setPages] = useState<number | null>(null);
+  const width = () => Math.round(Math.min(host.current?.parentElement?.clientWidth ?? PDF_W, PDF_W) * window.devicePixelRatio);
+  const [drawing] = useDrawing(
+    () => commands.readPdfPage(send, page, width()),
+    (made) => {
+      setPages(made.pages);
+      if (image.current) image.current.src = made.address;
+      host.current?.scrollTo(0, 0);
+    },
+    [send, page],
+  );
+  const which = pages === null ? "" : t("answer.pdf.page", { page: (page + 1).toLocaleString(i18n.language), pages: pages.toLocaleString(i18n.language) });
+  return (
+    <>
+      {pages !== null && pages > 1 && (
+        <div className="body-pages">
+          <button type="button" className="icon-button" aria-label={t("answer.pdf.previous")} title={t("answer.pdf.previous")} disabled={page === 0} onClick={() => setPage(page - 1)}>
+            <Icon name="previous" />
+          </button>
+          <button type="button" className="icon-button" aria-label={t("answer.pdf.next")} title={t("answer.pdf.next")} disabled={page === pages - 1} onClick={() => setPage(page + 1)}>
+            <Icon name="next" />
+          </button>
+          <p className="body-search-outcome" role="status">
+            {which}
+          </p>
+        </div>
+      )}
+      <Said drawing={drawing} />
+      <div ref={host} className="body-pdf" role="region" aria-label={t("answer.pdf.label")} tabIndex={0} hidden={pages === null || drawing.kind === "failed"}>
+        <img ref={image} className="body-paper" alt={which} />
+      </div>
+    </>
+  );
+}
+
+/** An answer's body as it is drawn. `views` is where another way of seeing it is chosen. */
+export function DrawnBody({ send, drawing, views }: { send: number; drawing: DrawingItem; views: ReactNode }) {
+  const drawn = () => {
+    switch (drawing) {
+      case "page":
+        return <Page key={send} send={send} />;
+      case "svg":
+        return <Svg key={send} send={send} />;
+      case "pdf":
+        return <Pdf key={send} send={send} />;
+      default: {
+        const unknown: never = drawing;
+        return unknown;
+      }
+    }
+  };
+  return (
+    <div className="body-panel">
+      <div className="body-bar">{views}</div>
+      {drawn()}
+    </div>
+  );
+}

@@ -502,6 +502,8 @@ function notShownText(t: Say, problem: NotShownItem): string {
     case "notPicture":
     case "tooLarge":
     case "broken":
+    case "tooLong":
+    case "locked":
       return t(`answer.notShown.${problem.kind}`);
     case "notRead":
       return t("errors.notRead", { detail: problem.detail });

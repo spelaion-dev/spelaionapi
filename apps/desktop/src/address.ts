@@ -124,6 +124,25 @@ export function withAddress(state: Address, address: string): Address {
   return { address, query, path: renamed(state.path, pathNames(state.address), pathNames(address)), nextRow };
 }
 
+/** With these rows, in this order: the address says them. */
+export function withQuery(state: Address, query: readonly Parameter[], nextRow = state.nextRow): Address {
+  return withRows({ ...state, nextRow }, query);
+}
+
+/** What a parameter says: with no `=` it has no value, which is not the same as an empty one. */
+export function valueOf({ value, written }: Pick<Parameter, "value" | "written">): string | null {
+  return written.includes("=") ? value : null;
+}
+
+/** `row` with another name and value: the half that is the same stays as it was written. */
+export function parameterSaying(row: Parameter, name: string, value: string | null): Parameter {
+  const equals = row.written.indexOf("=");
+  const [nameNow, valueNow] = equals < 0 ? [row.written, null] : [row.written.slice(0, equals), row.written.slice(equals + 1)];
+  const start = name === row.name ? nameNow : encoded(name, true);
+  const end = valueNow !== null && value === row.value ? valueNow : encoded(value ?? "", false);
+  return { ...row, name, value: value ?? "", written: value === null ? start : `${start}=${end}` };
+}
+
 /** With a row of the query changed; `id` can be `nextRow`, for a new one at the end. */
 export function withParameter(state: Address, id: number, change: Partial<Omit<Row, "id">>): Address {
   const found = state.query.find((row) => row.id === id);
@@ -160,7 +179,7 @@ export function partsOf({ address, query }: Address): { readonly url: string; re
     url: split(address).before.trimStart(),
     query: query
       .filter((row) => row.written !== "")
-      .map(({ name, value, enabled, description, written }) => ({ name, value: written.includes("=") ? value : null, enabled, description })),
+      .map(({ name, value, enabled, description, written }) => ({ name, value: valueOf({ value, written }), enabled, description })),
   };
 }
 

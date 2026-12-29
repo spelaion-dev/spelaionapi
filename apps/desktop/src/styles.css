@@ -20,6 +20,8 @@
   /* Lines */
   --line: #dfe2e7;
   --line-strong: #c4c9d1;
+  /* A field's border, which alone shows where the field is: 3:1 on every surface. */
+  --line-field: #828996;
   /* Interaction: one accent, blue. */
   --hover: rgba(31, 35, 40, 0.05);
   --accent: #3b6fd8;
@@ -27,6 +29,8 @@
   --accent-soft: rgba(59, 111, 216, 0.16);
   /* The code editor: its surface, the line with the cursor, and what its text is. */
   --editor-bg: var(--panel);
+  /* What a server's page or picture is on, in both themes. */
+  --paper: #ffffff;
   --editor-active: rgba(59, 111, 216, 0.05);
   --code-name: #2856b0;
   --code-string: #a4251e;
@@ -141,6 +145,10 @@
      or write in when a part is low: then the part scrolls. */
   --address-min-w: 120px;
   --content-min-h: 72px;
+  /* What a table of a request, and one with six columns, needs before it scrolls sideways. */
+  --rows-own-min-w: 400px;
+  --rows-parts-min-w: 640px;
+  --pdf-page-w: 900px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
   /* What `TableViewer` leaves at each side of a value. */
@@ -183,6 +191,7 @@
 }
 
 :root[data-theme="dark"] {
+  --paper: #ffffff;
   --bg: #17191d;
   --panel: #1e2126;
   --sidebar: #1a1d21;
@@ -195,6 +204,7 @@
   --faint: #5f6670;
   --line: #2d3138;
   --line-strong: #434a54;
+  --line-field: #6b7380;
   --hover: rgba(228, 230, 234, 0.06);
   --accent: #6c9cff;
   --accent-text: #101c32;
@@ -275,6 +285,12 @@ button {
 [hidden] {
   display: none !important;
 }
+/* Whatever can take the focus shows it, also a region that only scrolls: what has its own way to
+   show it says so in its rule. */
+:where(:focus-visible) {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
 /* Every icon goes through `Icon`, which gives it this class: the stroke, with round caps and
    joins, is set here once, over the attributes Lucide writes. */
 .icon {
@@ -317,6 +333,11 @@ button {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: var(--focus-ring);
 }
+.icon-button[aria-disabled="true"] {
+  color: var(--faint);
+  background: transparent;
+  cursor: default;
+}
 
 /* ---------------------------------------------------------------- shell */
 .app {
@@ -332,7 +353,8 @@ button {
   grid-column: 1 / -1;
   grid-row: 1;
   display: grid;
-  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  /* In a narrow window the search gives up its room before it goes under the window's buttons. */
+  grid-template-columns: minmax(0, 1fr) minmax(0, var(--titlebar-search-w)) minmax(min-content, 1fr);
   align-items: center;
   height: var(--titlebar-h);
   background: var(--titlebar-bg);
@@ -657,11 +679,12 @@ button {
   background: var(--hover);
 }
 .button:focus-visible,
-.input:focus-visible {
+.input:focus-visible,
+summary:focus-visible {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: var(--focus-ring);
 }
-.button:disabled {
+.button:is(:disabled, [aria-disabled="true"]) {
   color: var(--faint);
   cursor: default;
 }
@@ -677,7 +700,7 @@ button {
   color: var(--danger-text);
   background: var(--danger);
 }
-.button-primary:disabled {
+.button-primary:is(:disabled, [aria-disabled="true"]) {
   color: var(--accent-text);
   opacity: var(--disabled-opacity);
 }
@@ -744,14 +767,14 @@ button {
   width: 100%;
   height: var(--control-md);
   padding: 0 var(--space-md);
-  border: var(--hairline) solid var(--line-strong);
+  border: var(--hairline) solid var(--line-field);
   border-radius: var(--radius-md);
   color: var(--fg);
   background: var(--panel);
   font: inherit;
 }
 .input::placeholder {
-  color: var(--faint);
+  color: var(--muted);
 }
 /* A command, whole. */
 .input-code {
@@ -849,6 +872,8 @@ button {
   margin-top: calc(-1 * var(--space-sm));
   padding: var(--space-sm) var(--space-2xl) var(--space-2xl);
   overflow: auto;
+  /* What takes the focus is never left under the footer bar. */
+  scroll-padding-bottom: calc(var(--control-md) + 2 * var(--space-lg) + var(--hairline));
 }
 /* The actions are the footer bar: the body's width, under a --line, kept in sight at the bottom
    while the body scrolls; a secondary path at the left (`.dialog-actions-start`). */
@@ -987,10 +1012,12 @@ button {
   overflow-wrap: anywhere;
   cursor: pointer;
 }
-.menu-item:hover,
-.menu-item:focus-visible {
-  outline: none;
+.menu-item:hover {
   background: var(--hover);
+}
+.menu-item:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 .menu-item[aria-disabled="true"] {
   color: var(--faint);
@@ -1038,7 +1065,7 @@ button {
   height: var(--control-md);
   margin: var(--space-md) var(--space-md) var(--space-xs);
   padding: 0 var(--space-md);
-  border: var(--hairline) solid var(--line-strong);
+  border: var(--hairline) solid var(--line-field);
   border-radius: var(--radius-md);
   color: var(--muted);
   background: var(--panel);
@@ -1059,7 +1086,7 @@ button {
   font: inherit;
 }
 .tree-filter-field::placeholder {
-  color: var(--faint);
+  color: var(--muted);
 }
 .tree-count {
   flex: none;
@@ -1246,10 +1273,43 @@ button {
 .history-list {
   flex: 1;
   min-height: 0;
-  margin: 0;
   padding: var(--space-xs) 0;
   overflow-y: auto;
+}
+.history-sends {
+  margin: 0;
+  padding: 0;
   list-style: none;
+}
+.history-day {
+  margin: 0;
+  padding: var(--space-md) var(--space-lg) var(--space-xs);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: var(--leading-sm);
+}
+/* The day starts its name with a capital in every language. */
+.history-day::first-letter {
+  text-transform: uppercase;
+}
+/* The request whose sends are the only ones shown. */
+.history-of {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: var(--space-xs) var(--space-md) 0;
+  padding-left: var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.history-of > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* What was sent over how it went, inset as the rows of the tree. */
 .history-row {
@@ -1466,6 +1526,8 @@ button {
   padding: var(--space-lg);
 }
 .request-section {
+  /* What is only for a screen reader stays in it: outside it would make the window wider. */
+  position: relative;
   flex: 1;
   min-height: 0;
   overflow: auto;
@@ -1498,6 +1560,64 @@ button {
 .rows .rows-name {
   width: 35%;
 }
+.rows .rows-about {
+  width: 25%;
+}
+/* The tables of a request: their rows can be moved, and say what they are for. In a narrow window
+   they are scrolled sideways: a value always has room to be written. */
+.rows-own {
+  min-width: var(--rows-own-min-w);
+}
+.rows-own .rows-name {
+  width: 27%;
+}
+.rows-parts {
+  min-width: var(--rows-parts-min-w);
+}
+.rows-parts .rows-name-part,
+.rows-parts .rows-about {
+  width: 18%;
+}
+.rows-parts .rows-kind {
+  width: 12%;
+}
+.rows-parts .rows-type {
+  width: 15%;
+}
+.rows-own td {
+  position: relative;
+}
+/* Where a dragged row would land. */
+.rows-own tr[data-drop] > td::after {
+  position: absolute;
+  inset-inline: 0;
+  height: var(--edge);
+  background: var(--accent);
+  content: "";
+  pointer-events: none;
+}
+.rows-own tr[data-drop="before"] > td::after {
+  top: 0;
+}
+.rows-own tr[data-drop="after"] > td::after {
+  bottom: 0;
+}
+.rows-own[data-dragging],
+.rows-own[data-dragging] * {
+  cursor: grabbing;
+}
+.rows-grip {
+  cursor: grab;
+  opacity: 0;
+  touch-action: none;
+}
+.rows-own tr:is(:hover, :focus-within) .rows-grip {
+  opacity: 1;
+}
+input.rows-description {
+  color: var(--muted);
+  font-family: var(--font-ui);
+}
 .rows .rows-name-part,
 .rows .rows-type {
   width: 22%;
@@ -1514,6 +1634,22 @@ select.rows-field {
 .rows-note {
   padding-inline: var(--space-md);
 }
+/* What there is to know of a table, under it. */
+.rows-help {
+  max-width: var(--measure-prose);
+  padding: var(--space-md) var(--space-lg);
+}
+/* The rows of a table as text, which have what the section leaves them. */
+.request-section:has(> .rows-text) {
+  display: flex;
+  flex-direction: column;
+}
+.request-section:has(> .rows-text) > :not(.rows-text) {
+  flex: none;
+}
+.rows-text {
+  min-height: var(--content-min-h);
+}
 /* In a dialog a table has its own frame. */
 .rows-framed {
   border: var(--hairline) solid var(--line);
@@ -1526,6 +1662,9 @@ select.rows-field {
   width: var(--bar-h);
   padding: 0;
   text-align: center;
+}
+.rows .rows-move {
+  width: var(--control-md);
 }
 .rows-tool > * {
   margin: auto;
@@ -1586,6 +1725,22 @@ select.rows-field {
   flex: 1;
   min-width: 0;
   min-height: 0;
+}
+/* What is said of its text goes under it. */
+.code-editor-noted {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+}
+.code-editor-note {
+  flex: none;
+  padding: var(--space-sm) var(--space-lg);
+  border-top: var(--hairline) solid var(--line);
+}
+.code-wrong {
+  text-decoration: underline wavy var(--danger-fg);
 }
 .code-name {
   color: var(--code-name);
@@ -1940,6 +2095,20 @@ select.rows-field {
   flex-direction: column;
   min-height: 0;
 }
+/* Drawn over what they have in them, which goes to their edges. Only then: over the splitter, an
+   answer would take the pointer from it. */
+:is(.answer-split, .answer):focus-visible {
+  position: relative;
+  outline: none;
+}
+:is(.answer-split, .answer):focus-visible::after {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-fixed);
+  border: var(--focus-ring) solid var(--accent);
+  content: "";
+  pointer-events: none;
+}
 .answer-bar {
   display: flex;
   flex: none;
@@ -1974,6 +2143,14 @@ select.rows-field {
 }
 .answer-bar > .answer-end {
   align-self: center;
+  margin-left: auto;
+}
+/* Beside what is done with the answer, or at the end when nothing is. */
+.answer-steps {
+  display: flex;
+  align-items: center;
+}
+.answer-bar > :not(.answer-end, .icon-button) + .answer-steps {
   margin-left: auto;
 }
 .answer-problem {
@@ -2238,6 +2415,43 @@ select.rows-field {
 .table-view:focus-visible .table-here {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: calc(-1 * var(--focus-ring));
+}
+/* A page of a server, in a frame that lets it do nothing. It is on paper in both themes: a page
+   does not know which one the app has. */
+.body-page {
+  flex: 1;
+  width: 100%;
+  min-height: 0;
+  border: 0;
+  background: var(--paper);
+  color-scheme: light;
+}
+.body-paper {
+  background: var(--paper);
+}
+.body-pages {
+  display: flex;
+  flex: none;
+  gap: var(--space-xs);
+  align-items: center;
+  padding: var(--space-xs) var(--space-lg);
+}
+/* A page of a PDF, as wide as it can be read, and scrolled. */
+.body-pdf {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--space-lg);
+  background: var(--bg);
+}
+.body-pdf:focus-visible {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
+.body-pdf > img {
+  display: block;
+  width: min(100%, var(--pdf-page-w));
+  margin: 0 auto;
 }
 /* An answer's picture, whole. */
 .body-picture {

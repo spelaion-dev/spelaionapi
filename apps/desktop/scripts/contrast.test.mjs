@@ -144,3 +144,32 @@ test("the dialog footer's text button is --accent on --panel, not on --sidebar",
   assert.ok(start >= 0, "no rule for the dialog footer");
   assert.match(css.slice(start, css.indexOf("}", start)), /background:\s*var\(--panel\)/);
 });
+
+/** The token a rule gives a property, by the rule's selector as it is written on its line. */
+function tokenOf(selector, property) {
+  const start = css.indexOf(`\n${selector} {`);
+  assert.ok(start >= 0, `no rule for ${selector}`);
+  const body = css.slice(css.indexOf("{", start) + 1, css.indexOf("}", start));
+  const found = new RegExp(`(?:^|[\\s;])${property}:[^;]*var\\((--[a-z-]+)\\);`).exec(body);
+  assert.ok(found, `${selector} gives ${property} no token`);
+  return found[1];
+}
+
+for (const [name, theme] of THEMES) {
+  test(`a field shows where it is at 3:1, and what it says while it is empty at 4.5:1 (${name})`, () => {
+    // A field's own surface is the panel's, so on a panel its border is all there is.
+    for (const surface of ["--panel", "--sidebar", "--bg"]) atLeast(theme, "--line-field", surface, 3, `--line-field on ${surface}`);
+    for (const [field, placeholder] of [
+      [".input", ".input::placeholder"],
+      [".tree-filter", ".tree-filter-field::placeholder"],
+    ]) {
+      assert.equal(tokenOf(field, "border"), "--line-field", field);
+      atLeast(theme, tokenOf(placeholder, "color"), tokenOf(field, "background"), 4.5, `${placeholder} on its field`);
+    }
+  });
+
+  test(`what has the focus in a menu is told by a line at 3:1 (${name})`, () => {
+    // The fill under the pointer is too soft to be the only thing that says where the focus is.
+    atLeast(theme, tokenOf(".menu-item:focus-visible", "outline"), "--panel", 3, "the focus in a menu");
+  });
+}

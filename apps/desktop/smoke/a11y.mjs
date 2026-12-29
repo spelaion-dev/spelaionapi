@@ -1,7 +1,8 @@
 // What a screen must keep for people who use a screen reader or need contrast, read
 // from the page so that it runs with either driver: every control a person can reach has a
-// name, and every text reaches WCAG's contrast on what it is drawn on (4.5:1, 3:1 when large).
-// It does not check focus rings nor the order of the keyboard.
+// name, which has what is written on it, and every text reaches WCAG's contrast on what it is drawn
+// on (4.5:1, 3:1 when large), also what a field says while it is empty; a field's border reaches
+// 3:1. Focus rings and the order of the keyboard are checked in a step of their own (`run.mjs`).
 
 /** Runs in the page: what is wrong on the screen in front, as sentences. In an open modal only
  *  the dialog counts, as the rest cannot be reached. Written as a function, not a string, so
@@ -39,6 +40,14 @@ function problemsInPage() {
     if (img) return img.alt;
     return (e.getAttribute("title") ?? "").trim();
   };
+  const plain = (text) => text.toLocaleLowerCase().replace(/[^\p{L}\p{N}]+/gu, " ").trim();
+  /** Each text that is written in an element: a badge beside a name is another one. */
+  const textsShown = (e) => {
+    const walker = document.createTreeWalker(e, NodeFilter.SHOW_TEXT);
+    const pieces = [];
+    for (let t = walker.nextNode(); t; t = walker.nextNode()) if (shown(t.parentElement)) pieces.push(t.textContent.trim());
+    return pieces.filter((piece) => plain(piece) !== "");
+  };
   const describe = (e) =>
     `<${e.tagName.toLowerCase()}${typeof e.className === "string" && e.className ? ` class="${e.className}"` : ""}${e.getAttribute("role") ? ` role="${e.getAttribute("role")}"` : ""}>`;
   const controls = [
@@ -48,7 +57,12 @@ function problemsInPage() {
   ].join(", ");
   for (const e of document.querySelectorAll(controls)) {
     if (!e.matches("dialog[open]") && !shown(e)) continue;
-    if (!nameOf(e)) problems.push(`no name: ${describe(e)}`);
+    const name = nameOf(e);
+    if (!name) problems.push(`no name: ${describe(e)}`);
+    // Who speaks to the computer says what they see (WCAG 2.5.3).
+    for (const text of e.matches("button[aria-label]") ? textsShown(e) : []) {
+      if (!plain(name).includes(plain(text))) problems.push(`"${text}" is not in the name "${name}": ${describe(e)}`);
+    }
   }
   const parse = (c) => {
     const m = c.match(/rgba?\(([^)]+)\)/);
@@ -82,6 +96,25 @@ function problemsInPage() {
     for (const l of layers.reverse()) base = over(l, base);
     return base;
   };
+  const contrast = (fg, bg) => {
+    const [a, b] = [lum(over(fg, bg)), lum(bg)];
+    return (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+  };
+  for (const e of document.querySelectorAll("input:not([type=hidden]):not([type=checkbox]):not([type=radio]), select, textarea")) {
+    if (!shown(e) || e.disabled) continue;
+    const own = background(e);
+    const hint = parse(getComputedStyle(e, "::placeholder").color);
+    if (e.placeholder && !e.value && own && hint && contrast(hint, own) < 4.495) {
+      problems.push(`contrast ${contrast(hint, own).toFixed(2)}:1 (needs 4.5): what it says while empty, "${e.placeholder}" ${describe(e)}`);
+    }
+    // One with no border is a cell of a table, or has it around with something else.
+    const s = getComputedStyle(e);
+    const line = parse(s.borderTopColor);
+    const around = background(e.parentElement);
+    if (parseFloat(s.borderTopWidth) > 0 && line && around && contrast(line, around) < 2.995) {
+      problems.push(`contrast ${contrast(line, around).toFixed(2)}:1 (needs 3): the border of ${describe(e)}`);
+    }
+  }
   const seen = new Set();
   const walker = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
   for (let t = walker.nextNode(); t; t = walker.nextNode()) {
@@ -95,9 +128,7 @@ function problemsInPage() {
     const fg = parse(s.color);
     const bg = background(el);
     if (!fg || !bg) continue;
-    const a = lum(over(fg, bg));
-    const b = lum(bg);
-    const ratio = (Math.max(a, b) + 0.05) / (Math.min(a, b) + 0.05);
+    const ratio = contrast(fg, bg);
     const size = parseFloat(s.fontSize);
     const need = size >= 24 || (Number(s.fontWeight) >= 700 && size >= 18.66) ? 3 : 4.5;
     if (!(ratio >= need - 0.005)) {
@@ -109,3 +140,22 @@ function problemsInPage() {
 
 /** An expression for a driver's `evaluate`. */
 export const A11Y_PROBLEMS = `(${problemsInPage.toString()})()`;
+
+/** Runs in the page: what has the focus, and what is wrong with how it shows it. */
+function focusInPage() {
+  const e = document.activeElement;
+  if (!e || e === document.body) return { at: null, says: "nothing", problem: null };
+  // Each place has a mark, to know when the walk is back at one.
+  globalThis.__places ??= new Map();
+  if (!globalThis.__places.has(e)) globalThis.__places.set(e, globalThis.__places.size);
+  const says = `<${e.localName} class="${e.className}"> "${(e.getAttribute("aria-label") ?? e.textContent).trim().slice(0, 40)}"`;
+  // A field may have its ring around it, and a line that is dragged is drawn whole.
+  const around = [e, e.parentElement, e.parentElement?.parentElement].filter(Boolean);
+  const hasRing = e.matches(".splitter, .cm-content") || around.some((one) => getComputedStyle(one).outlineStyle !== "none" && parseFloat(getComputedStyle(one).outlineWidth) >= 2);
+  const r = e.getBoundingClientRect();
+  const within = (value, most) => Math.min(Math.max(value, 0), most - 1);
+  const over = document.elementFromPoint(within(r.left + r.width / 2, innerWidth), within(r.top + r.height / 2, innerHeight));
+  const isInSight = r.bottom > 0 && r.top < innerHeight && r.right > 0 && r.left < innerWidth && over !== null && (e.contains(over) || over.contains(e));
+  return { at: globalThis.__places.get(e), says, problem: !hasRing ? `nothing shows the focus in ${says}` : !isInSight ? `the focus is out of sight in ${says}` : null };
+}
+export const FOCUS_NOW = `(${focusInPage})()`;

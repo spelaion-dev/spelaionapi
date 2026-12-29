@@ -8,6 +8,7 @@ use std::io;
 use std::ops::RangeInclusive;
 use std::path::{Path, PathBuf};
 use std::sync::{Mutex, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use spelaion_files::atomic::{self, NewFileMode};
@@ -135,13 +136,38 @@ impl Default for EditorSettings {
 pub struct HistorySettings {
     /// Whether the history keeps what the servers answer, and not only how each send ended.
     pub keep_responses: bool,
+    /// How long a send stays there. The oldest go before when there are too many.
+    pub keep_for: KeepFor,
 }
 
 impl Default for HistorySettings {
     fn default() -> Self {
         Self {
             keep_responses: true,
+            keep_for: KeepFor::Always,
         }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum KeepFor {
+    Week,
+    Month,
+    Year,
+    Always,
+}
+
+impl KeepFor {
+    /// `None`: it does not end.
+    pub fn time(self) -> Option<Duration> {
+        let days = match self {
+            Self::Week => 7,
+            Self::Month => 30,
+            Self::Year => 365,
+            Self::Always => return None,
+        };
+        Some(Duration::from_secs(days * 24 * 60 * 60))
     }
 }
 
@@ -186,6 +212,7 @@ pub enum SettingChange {
     EditorWordWrap(bool),
     EditorAutoSave(bool),
     HistoryKeepResponses(bool),
+    HistoryKeepFor(KeepFor),
     ResponsePlace(ResponsePlace),
     /// How much of the tab the response has when it is in `place`.
     ResponseSize {
@@ -211,6 +238,7 @@ impl SettingChange {
             Self::EditorWordWrap(wraps) => settings.editor.word_wrap = wraps,
             Self::EditorAutoSave(saves) => settings.editor.auto_save = saves,
             Self::HistoryKeepResponses(keeps) => settings.history.keep_responses = keeps,
+            Self::HistoryKeepFor(time) => settings.history.keep_for = time,
             Self::ResponsePlace(place) => settings.response.place = place,
             Self::ResponseSize { place, percent } => match place {
                 ResponsePlace::Below => settings.response.size_below = percent,
@@ -524,6 +552,7 @@ mod tests {
         expected.editor.line_numbers = false;
         expected.editor.word_wrap = true;
         expected.editor.auto_save = true;
+        expected.history.keep_for = KeepFor::Month;
         expected.response.place = ResponsePlace::Beside;
         expected.response.size_below = 80;
         expected.response.size_beside = 20;
@@ -536,6 +565,7 @@ mod tests {
             SettingChange::Sidebar(SidebarSide::Right),
             SettingChange::Language(Language::Es),
             SettingChange::EditorFontSize(20),
+            SettingChange::HistoryKeepFor(KeepFor::Month),
             SettingChange::EditorLineNumbers(false),
             SettingChange::EditorWordWrap(true),
             SettingChange::EditorAutoSave(true),

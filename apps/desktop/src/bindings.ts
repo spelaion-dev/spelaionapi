@@ -99,6 +99,18 @@ export const commands = {
 	 */
 	readPicture: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_picture", { send })),
 	/**
+	 *  An answer's page of HTML with nothing that runs, goes out or leaves. It is only for a frame
+	 *  with every restriction of `sandbox`.
+	 */
+	readPage: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_page", { send })),
+	/**
+	 *  An answer's SVG as a picture, for a screen with `density` pixels in each one of the page. The
+	 *  SVG itself never gets to a window.
+	 */
+	readSvg: (send: number, density: number | null) => typedError<SvgItem, CommandError_Serialize>(__TAURI_INVOKE("read_svg", { send, density })),
+	/**  The page `page`, from 0, of an answer's PDF, as wide as `width` pixels if it can be. */
+	readPdfPage: (send: number, page: number, width: number) => typedError<PdfPageItem, CommandError_Serialize>(__TAURI_INVOKE("read_pdf_page", { send, page, width })),
+	/**
 	 *  Asks the person for a file, in the system's own dialog, and writes the answer's body to it as
 	 *  it came. Answers with the file, or `null` when the person closed the dialog.
 	 */
@@ -170,6 +182,11 @@ export const commands = {
 	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
 	 */
 	chooseBodyFile: (inside: string | null) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_body_file", { inside })),
+	/**
+	 *  As `choose_body_file`, for a part of a body, which can be given several files at once: none
+	 *  when the person closed the dialog.
+	 */
+	choosePartFiles: (inside: string | null) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("choose_part_files", { inside })),
 	/**  Gets ready to find: reads the environments, and the requests if nobody did. */
 	openFinder: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("open_finder")),
 	/**  What has `text`, the last ones that the person used first. */
@@ -239,8 +256,13 @@ export const commands = {
 	deleteCookie: (environment: string | null, id: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_cookie", { environment, id })),
 	/**  Deletes the ones of that environment, and no other's. */
 	clearCookies: (environment: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_cookies", { environment })),
-	/**  The last sends, or the ones before `before`. */
-	listHistory: (before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { before })),
+	/**  The last sends of the ones that are what is `sought`, or the ones before `before`. */
+	listHistory: (sought: SoughtItem_Deserialize, before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { sought, before })),
+	/**
+	 *  What the saved request `request` sent before and after `id`; with `null`, the last one is the
+	 *  one before.
+	 */
+	besidePast: (request: string, id: PastId | null) => typedError<BesideItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("beside_past", { request, id })),
 	/**  The request of one of them, for a tab. `null` when it is not there any more. */
 	openPast: (id: PastId) => typedError<PastItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("open_past", { id })),
 	/**  How it ended, with what was kept of its answer, until `forget_send`. Nothing is sent. */
@@ -260,6 +282,10 @@ export const commands = {
 	 *  in it with `secrets`: the person asked for it.
 	 */
 	copyAsCode: (draft: DraftItem_Deserialize, language: CodeLanguageItem, shell: ShellItem, secrets: boolean) => typedError<CodeItem, CommandError_Serialize>(__TAURI_INVOKE("copy_as_code", { draft, language, shell, secrets })),
+	/**  `text` laid out. `variables`: whether a `{{name}}` in it is one. */
+	layOutBody: (text: string, format: FormatItem, variables: boolean) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("lay_out_body", { text, format, variables })),
+	/**  Where `text` stops being JSON; nothing when it is, or when it is empty. */
+	wrongJson: (text: string, variables: boolean) => typedError<WrongPlaceItem | null, CommandError_Serialize>(__TAURI_INVOKE("wrong_json", { text, variables })),
 	/**
 	 *  Asks the person for some files, in the system's own dialog, and says where they are: none when
 	 *  they closed it. Nothing of them is read.
@@ -310,7 +336,7 @@ export const commands = {
 
 /** Events */
 export const events = {
-	historyChanged: makeEvent<HistoryChanged_Serialize, HistoryChanged_Deserialize>("history-changed"),
+	historyChanged: makeEvent<HistoryChanged, HistoryChanged>("history-changed"),
 	settingsChanged: makeEvent<SettingsChanged, SettingsChanged>("settings-changed"),
 	windowCloseRequested: makeEvent<WindowCloseRequested, WindowCloseRequested>("window-close-requested"),
 };
@@ -346,6 +372,8 @@ export type AnswerItem_Deserialize = {
 	/**  The events that it is, if it came as a stream. */
 	stream?: StreamItem_Deserialize | null,
 	cut?: CutItem_Deserialize | null,
+	/**  What it can be drawn as, if it is not a picture. */
+	drawing?: DrawingItem | null,
 };
 
 /**  A whole answer without its body, which is read by `read_body`. */
@@ -372,6 +400,8 @@ export type AnswerItem_Serialize = {
 	/**  The events that it is, if it came as a stream. */
 	stream: StreamItem_Serialize | null,
 	cut: CutItem_Serialize | null,
+	/**  What it can be drawn as, if it is not a picture. */
+	drawing: DrawingItem | null,
 };
 
 export type ArrivalItem = "no" | "maybe" | "yes";
@@ -421,6 +451,21 @@ export type AutoSavedItem_Serialize = { kind: "saved"; opened: OpenedItem_Serial
  *  saves it.
  */
 { kind: "mayBeSecret"; names: string[] };
+
+/**  What the same request sent before and after one. */
+export type BesideItem = BesideItem_Serialize | BesideItem_Deserialize;
+
+/**  What the same request sent before and after one. */
+export type BesideItem_Deserialize = {
+	older?: PastId | null,
+	newer?: PastId | null,
+};
+
+/**  What the same request sent before and after one. */
+export type BesideItem_Serialize = {
+	older: PastId | null,
+	newer: PastId | null,
+};
 
 /**  Why the file of a body is not sent. */
 export type BodyFileProblemItem = { kind: "noName" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "notWhole" } | { kind: "unreadable"; detail: string };
@@ -510,7 +555,12 @@ export type BodyViewItem =
 /**  The list of the events of a stream. */
 "events" | 
 /**  What a language model says in them. */
-"joined";
+"joined" | 
+/**
+ *  Its bytes in hexadecimal, `BYTES_IN_ROW` in each row, whose `line` is where it starts.
+ *  Nothing is searched in it, nor has it places.
+ */
+"bytes";
 
 export type BodyWindowItem = {
 	/**  The first row, from 0. */
@@ -878,6 +928,8 @@ export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | 
 /**  A folder's credential, that `file` gives for another server. */
 { kind: "credentialElsewhere"; name: string; file: string };
 
+export type DrawingItem = "page" | "svg" | "pdf";
+
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
 export type EditedItem = EditedItem_Serialize | EditedItem_Deserialize;
 
@@ -1211,6 +1263,8 @@ export type FolderProblemItem_Serialize =
 /**  The review that was said yes to was let go. */
 { kind: "noReview" };
 
+export type FormatItem = "json" | "xml";
+
 export type FoundItem = {
 	offset: number,
 	row: number,
@@ -1231,19 +1285,17 @@ export type HeaderRowItem = {
 	enabled: boolean,
 };
 
-/**  A send ended: it is in the history, unless something went wrong. */
-export type HistoryChanged = HistoryChanged_Serialize | HistoryChanged_Deserialize;
+export type HistoryChangeItem = 
+/**  The send of a tab ended, and is there. */
+{ kind: "kept"; send: number; id: PastId } | 
+/**  One ended, and is not there. */
+{ kind: "notKept"; problem: HistoryProblemItem } | 
+/**  The person deleted something of it. */
+{ kind: "deleted" };
 
-/**  A send ended: it is in the history, unless something went wrong. */
-export type HistoryChanged_Deserialize = {
-	/**  Why it was not kept. */
-	problem?: HistoryProblemItem | null,
-};
-
-/**  A send ended: it is in the history, unless something went wrong. */
-export type HistoryChanged_Serialize = {
-	/**  Why it was not kept. */
-	problem: HistoryProblemItem | null,
+/**  What the history has now is not what it had. */
+export type HistoryChanged = {
+	change: HistoryChangeItem,
 };
 
 export type HistoryPageItem = HistoryPageItem_Serialize | HistoryPageItem_Deserialize;
@@ -1351,6 +1403,8 @@ export type InheritedRedirectsItem = {
 	/**  The folder's file. */
 	file: string,
 };
+
+export type KeepForItem = "week" | "month" | "year" | "always";
 
 export type KeptAsItem = "used" | "pinned" | "unpinned";
 
@@ -1503,8 +1557,8 @@ export type NotInEnvironmentItem_Serialize =
 /**  Why a file is not one of Postman's that can be read. */
 export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "unreadable"; detail: string };
 
-/**  Why a picture is not shown. */
-export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
+/**  Why a picture, or what is drawn, is not shown. */
+export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
 
 /**  An environment that can go with a collection. */
 export type OfferedEnvironmentItem = {
@@ -1693,6 +1747,13 @@ export type PathProblemItem_Serialize =
 /**  The answer is neither JSON nor XML. */
 { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "tooDeep" } | { kind: "tooMany" } | { kind: "notRun"; detail: string };
 
+export type PdfPageItem = {
+	/**  How many the PDF has. */
+	pages: number,
+	/**  The picture of this one, as a `data:` address. */
+	address: string,
+};
+
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
 
 /**  A place of a body. */
@@ -1800,6 +1861,11 @@ export type RecalledItem = RecalledItem_Serialize | RecalledItem_Deserialize;
 
 /**  How one of the history ended, with the number that its answer is read by. */
 export type RecalledItem_Deserialize = {
+	id: PastId,
+	at: number,
+	environment?: string | null,
+	/**  How much there is of the answer's body. */
+	kept: BodyKeptItem,
 	send: number,
 	state: SendStateItem_Deserialize,
 	/**  Its server was not verified. */
@@ -1808,6 +1874,11 @@ export type RecalledItem_Deserialize = {
 
 /**  How one of the history ended, with the number that its answer is read by. */
 export type RecalledItem_Serialize = {
+	id: PastId,
+	at: number,
+	environment: string | null,
+	/**  How much there is of the answer's body. */
+	kept: BodyKeptItem,
 	send: number,
 	state: SendStateItem_Serialize,
 	/**  Its server was not verified. */
@@ -2176,7 +2247,7 @@ export type SettingChangeItem = SettingChangeItem_Serialize | SettingChangeItem_
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
 /**  How much of the tab the response has when it is in `place`. */
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
@@ -2192,7 +2263,7 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
 /**  How much of the tab the response has when it is in `place`. */
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
@@ -2226,6 +2297,8 @@ export type SettingsItem = {
 	editorAutoSave: boolean,
 	/**  Whether the history keeps what the servers answer. */
 	historyKeepResponses: boolean,
+	/**  How long a send stays in the history. */
+	historyKeepFor: KeepForItem,
 	responsePlace: ResponsePlaceItem,
 	/**  How much of its tab a response has below the request, in percent, and then beside it. */
 	responseSizeBelow: number,
@@ -2283,6 +2356,25 @@ export type SortItem = {
 	descending: boolean,
 };
 
+/**  What is looked for in the history. */
+export type SoughtItem = SoughtItem_Serialize | SoughtItem_Deserialize;
+
+/**  What is looked for in the history. */
+export type SoughtItem_Deserialize = {
+	/**  Its words, in any order: of the address, the method, the status and the environment. */
+	text: string,
+	/**  The saved request that it was, or any with `null`. */
+	request?: string | null,
+};
+
+/**  What is looked for in the history. */
+export type SoughtItem_Serialize = {
+	/**  Its words, in any order: of the address, the method, the status and the environment. */
+	text: string,
+	/**  The saved request that it was, or any with `null`. */
+	request: string | null,
+};
+
 /**  What has come of an answer that is a stream of events. They are read by `read_body`. */
 export type StreamItem = StreamItem_Serialize | StreamItem_Deserialize;
 
@@ -2308,6 +2400,14 @@ export type StreamItem_Serialize = {
 	raw: SizeItem,
 	/**  The text of a language model; `null` when there is nothing of one. */
 	joined: SizeItem | null,
+};
+
+export type SvgItem = {
+	/**  How large it says that it is, in pixels of a page. */
+	width: number,
+	height: number,
+	/**  The picture of it, as a `data:` address. */
+	address: string,
 };
 
 /**  A table with the rows that are seen of it. */
@@ -2524,6 +2624,15 @@ export type WrittenItem_Serialize = {
 	edited: EditedItem_Serialize,
 	/**  What is written for the types of body that it does not have now. */
 	others: BodyItem_Serialize[],
+};
+
+/**  What is wrong in a JSON text, by what should be there. */
+export type WrongJsonItem = "value" | "name" | "colon" | "commaOrEnd" | "word" | "text" | "lastComma" | "comment" | "notEnded";
+
+export type WrongPlaceItem = {
+	/**  As the page counts: in UTF-16 code units, from the start. */
+	at: number,
+	what: WrongJsonItem,
 };
 
 /* Tauri Specta runtime */

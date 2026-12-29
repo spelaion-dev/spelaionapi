@@ -151,7 +151,7 @@ export function CommandPalette({
         onKeyDown={onKey}
       />
       {lines.length > 0 && (
-        <ul id={`${id}-list`} className="palette-list" role="listbox" aria-label={title}>
+        <ul id={`${id}-list`} className="palette-list" role="listbox" aria-label={title} tabIndex={-1}>
           {lines.map((line, at) => (
             <li
               key={line.key}

@@ -116,6 +116,7 @@
     "changed": "With changes that are not saved",
     "copyCurl": "Copy as cURL…",
     "copyCode": "Copy as code…",
+    "sent": "Show what it sent",
     "duplicate": "Duplicate",
     "pin": "Pin",
     "unpin": "Unpin",
@@ -166,26 +167,52 @@
     "variables": "Variables",
     "auth": "Authentication",
     "authWith": "Authentication ({{kind}})",
-    "options": "Options"
+    "options": "Options",
+    "wrongJson": {
+      "place": "Line {{line}}, column {{column}}: {{what}}",
+      "value": "a value is missing here.",
+      "name": "a name in double quotes goes here.",
+      "colon": "a colon is missing after the name.",
+      "commaOrEnd": "a comma is missing, or the end of what is open.",
+      "word": "this is neither a number, nor true, false or null. A text goes in double quotes.",
+      "text": "a text cannot have a line break or this after a “\\”.",
+      "lastComma": "there is nothing after the last comma.",
+      "comment": "JSON has no comments, and this would be sent.",
+      "notEnded": "something that was opened is not closed."
+    }
   },
   "rows": {
     "enabled": "Sent",
     "name": "Name",
     "value": "Value",
     "remove": "Remove",
+    "description": "Description",
+    "move": "Move",
+    "moveHow": "Move: drag it, or press the up and down arrows",
+    "manyLines": "It has more than one line: it is changed as text",
+    "editedAs": "Edited as",
+    "asTable": "Table",
+    "asText": "Text",
+    "textHelp": "One row on each line, name: value. A line that starts with // is turned off, one with # says what the row below it is for, and one with | goes on with the value above it.",
     "parameter": {
       "caption": "Query",
       "enabledOf": "Send parameter {{row}}",
       "nameOf": "Name of parameter {{row}}",
       "valueOf": "Value of parameter {{row}}",
-      "removeOf": "Remove parameter {{row}}"
+      "removeOf": "Remove parameter {{row}}",
+      "asText": "Query, as text",
+      "moveOf": "Move parameter {{row}}",
+      "descriptionOf": "Description of parameter {{row}}"
     },
     "header": {
       "caption": "Headers of the request",
       "enabledOf": "Send header {{row}}",
       "nameOf": "Name of header {{row}}",
       "valueOf": "Value of header {{row}}",
-      "removeOf": "Remove header {{row}}"
+      "removeOf": "Remove header {{row}}",
+      "asText": "Headers of the request, as text",
+      "moveOf": "Move header {{row}}",
+      "descriptionOf": "Description of header {{row}}"
     },
     "path": {
       "caption": "Path",
@@ -196,7 +223,10 @@
       "enabledOf": "Send field {{row}}",
       "nameOf": "Name of field {{row}}",
       "valueOf": "Value of field {{row}}",
-      "removeOf": "Remove field {{row}}"
+      "removeOf": "Remove field {{row}}",
+      "asText": "Fields of the form, as text",
+      "moveOf": "Move field {{row}}",
+      "descriptionOf": "Description of field {{row}}"
     },
     "part": {
       "caption": "Parts of the form",
@@ -211,7 +241,11 @@
       "fileOf": "File of part {{row}}",
       "chooseOf": "Choose the file of part {{row}}",
       "typeOf": "Content type of part {{row}}",
-      "removeOf": "Remove part {{row}}"
+      "removeOf": "Remove part {{row}}",
+      "asText": "Parts of the form, as text",
+      "moveOf": "Move part {{row}}",
+      "descriptionOf": "Description of part {{row}}",
+      "textHelp": "A value that starts with < is the name of a file, and ;type= under a row is its content type."
     }
   },
   "draft": {
@@ -285,6 +319,9 @@
     },
     "cancelled": "Cancelled",
     "cancel": "Cancel",
+    "older": "Previous response",
+    "newer": "Next response",
+    "all": "What this request sent",
     "empty": "The response has no body.",
     "body": "Response body",
     "search": "Search the response",
@@ -349,6 +386,20 @@
     "stopped": "You stopped it. This is what had come.",
     "cutShort": "This is what had come, and the rest was not asked for again.",
     "tableView": "Table",
+    "bytes": "Bytes",
+    "drawnAs": {
+      "page": "Page",
+      "svg": "Image",
+      "pdf": "PDF"
+    },
+    "drawing": "Drawing…",
+    "pageAlt": "The page of the response",
+    "pdf": {
+      "label": "PDF of the response",
+      "page": "Page {{page}} of {{pages}}",
+      "previous": "Previous page",
+      "next": "Next page"
+    },
     "picture": "Image",
     "table": {
       "label": "Table of the response",
@@ -381,9 +432,11 @@
       "notKept": "The body could not be formatted: {{detail}}."
     },
     "notShown": {
-      "notPicture": "The body is not an image.",
-      "tooLarge": "The image is too large to be shown. It can be saved.",
-      "broken": "The image is cut or damaged. It can be saved."
+      "notPicture": "The body is not a picture.",
+      "tooLarge": "It is too large to be shown. It can be saved.",
+      "broken": "It is cut or damaged, and cannot be shown. It can be saved.",
+      "tooLong": "It takes too long to be drawn. It can be saved.",
+      "locked": "The PDF needs a password. It can be saved."
     },
     "save": "Save the body to a file",
     "saved": "Saved in {{file}}",
@@ -501,6 +554,7 @@
     "search": "Search commands",
     "none": "No command matches.",
     "unavailable": "Needs an open tab",
+    "notSaved": "Only for a saved request.",
     "notNow": "Not possible now",
     "noShortcut": "None",
     "commands": {
@@ -508,11 +562,14 @@
       "send_request": "Send the request",
       "cancel_request": "Cancel the request",
       "save_response": "Save the response's body to a file",
+      "format_body": "Format the body",
       "show_variable": "Show the variable under the cursor",
       "make_variable": "Make a variable of what is selected",
       "move_response": "Put the response beside the request, or below it",
       "only_request": "Show only the request, or both",
       "only_response": "Show only the response, or both",
+      "older_response": "Go to the previous response",
+      "newer_response": "Go to the next response",
       "command_palette": "Show every command",
       "toggle_side_panel": "Hide or show the side panel",
       "open_settings": "Settings",
@@ -542,6 +599,7 @@
       "edit_environment": "Edit the environment that is chosen",
       "delete_environment": "Delete the environment that is chosen",
       "show_history": "Show the history",
+      "show_request_history": "Show what this request sent",
       "clear_history": "Delete the history",
       "show_cookies": "Show the cookies of the environment",
       "import_postman": "Import from Postman",
@@ -641,6 +699,12 @@
     "fileProblem": "The settings file does not load, so the defaults apply and nothing is saved until it is fixed. {{detail}}",
     "historyKeepResponses": "Keep the responses",
     "historyHelp": "Of each response, up to 256 KB, on this computer and without what is known or looks to be a secret. Without this, only its status and its times are kept. What is there already stays until the history is deleted.",
+    "historyKeepFor": "Keep what was sent for",
+    "historyWeek": "1 week",
+    "historyMonth": "30 days",
+    "historyYear": "1 year",
+    "historyAlways": "Always",
+    "historyKeepForHelp": "What is older is deleted the next time that something is sent or the app opens. The last 100,000 are kept at most.",
     "editorAutoSave": "Save requests on their own",
     "autoSaveHelp": "A second after you stop writing, in requests that have a file already. It never writes over a file that changed outside the app, nor saves what may be secret: that waits for you to save it."
   },
@@ -893,11 +957,11 @@
     "tls": "Secure connection",
     "authorities": "Authorities that it trusts besides the system’s",
     "authoritiesHelp": "PEM files, one in each line. They are trusted in this environment alone.",
-    "chooseAuthority": "Choose the file of an authority",
+    "chooseAuthority": "Choose a file: an authority",
     "clientCertificate": "Client certificate",
     "clientKey": "Its private key",
-    "chooseClientCertificate": "Choose the file of the client certificate",
-    "chooseClientKey": "Choose the file of the private key",
+    "chooseClientCertificate": "Choose a file: the client certificate",
+    "chooseClientKey": "Choose a file: the private key",
     "clientHelp": "PEM files, for a server that asks who you are. Only their paths are kept here, and a key with a password cannot be used yet.",
     "doNotVerify": "Do not verify its servers",
     "tunnel": "Network profile",
@@ -1027,6 +1091,15 @@
     "failed": "Failed",
     "cancelled": "Cancelled",
     "older": "Show older ones",
+    "search": "Search the history by address, method, status or environment",
+    "searchExample": "Such as users GET 404",
+    "found": "Found: {{amount}}",
+    "foundLast": "The last {{amount}} of what was found",
+    "nothingFound": "Nothing found.",
+    "of": "Only what “{{name}}” sent",
+    "ofAll": "Show what every request sent",
+    "today": "Today",
+    "yesterday": "Yesterday",
     "open": "Open in a tab",
     "delete": "Delete",
     "actions": "Actions of {{name}}",

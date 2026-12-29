@@ -192,6 +192,7 @@ impl Sends {
                 Some(made.numbered(filter)?.clone())
             }
             BodyViewItem::Raw
+            | BodyViewItem::Bytes
             | BodyViewItem::Formatted
             | BodyViewItem::Events
             | BodyViewItem::Joined => None,
@@ -1168,7 +1169,7 @@ pub async fn send_request(
         Ok(unsent) => next(&reviews, move || unsent.prepare(&SecretSources::system())).await,
         Err(error) => Err(error),
     };
-    sends.go_on(send, step, on_state, keep(app))
+    sends.go_on(send, step, on_state, keep(app, send))
 }
 
 /// Goes on with a send that asked for some secrets.
@@ -1196,7 +1197,7 @@ pub async fn answer_secrets(
         secrets.typed(typed, &SecretSources::system())
     })
     .await;
-    sends.go_on(send, step, on_state, keep(app))
+    sends.go_on(send, step, on_state, keep(app, send))
 }
 
 /// The person said yes to the send that asked, which is what is sent.
@@ -1214,7 +1215,7 @@ pub async fn confirm_send(
         }
     })?;
     let step = next(&reviews, move || Ok(Step::Ready(Box::new(question.yes()?)))).await;
-    sends.go_on(send, step, on_state, keep(app))
+    sends.go_on(send, step, on_state, keep(app, send))
 }
 
 /// Answers what a send asks on its way, by the number of the question. `false`: it does not ask

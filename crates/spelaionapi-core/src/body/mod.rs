@@ -4,6 +4,7 @@
 //! Reading can wait for the disk: outside a test, call it where blocking is allowed.
 
 mod decode;
+mod drawing;
 mod events;
 mod format;
 mod look;
@@ -18,9 +19,11 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) use decode::{Coding, StoreError, store, store_events};
+pub use drawing::Drawing;
+pub(crate) use drawing::clean;
 pub(crate) use events::Kind;
 pub use events::{EventRow, Events, Size, Sizes};
-pub use format::{Format, NotFormatted};
+pub use format::{Format, NotFormatted, WrongJson, WrongPlace, lay_out_written, wrong_json};
 pub(crate) use format::{Joining, is_json_word};
 use look::START;
 pub(crate) use look::extension;
@@ -34,6 +37,9 @@ const IN_MEMORY: usize = 2 * 1024 * 1024;
 
 /// How much is read at a time to find a row.
 const BLOCK: usize = 64 * 1024;
+
+/// How many bytes are in each row of `hexadecimal`.
+pub const BYTES_IN_ROW: u64 = 16;
 
 /// The most rows of one window.
 const WINDOW: usize = 1000;
@@ -66,6 +72,27 @@ pub struct Row {
     pub line: Option<u64>,
     /// Without its line end. What is not UTF-8 is `U+FFFD`.
     pub text: String,
+}
+
+/// `48 6f 6c 61 …  Hola`, in columns.
+fn hexadecimal(row: &[u8]) -> String {
+    let mut text = String::new();
+    for at in 0..BYTES_IN_ROW as usize {
+        if at == BYTES_IN_ROW as usize / 2 {
+            text.push(' ');
+        }
+        match row.get(at) {
+            Some(byte) => text.push_str(&format!("{byte:02x} ")),
+            None => text.push_str("   "),
+        }
+    }
+    text.push(' ');
+    let said = |byte: &u8| match byte {
+        b' '..=b'~' => char::from(*byte),
+        _ => '.',
+    };
+    text.extend(row.iter().map(said));
+    text
 }
 
 /// A body may hold anything: `Debug` shows its size.
@@ -116,6 +143,17 @@ impl Body {
             }
         };
         Ok(spans.iter().map(row).collect())
+    }
+
+    /// Its bytes from the row `first` of `BYTES_IN_ROW` of them, up to `count` rows: where each one
+    /// starts, and the bytes in hexadecimal beside what they say in ASCII.
+    pub fn hexadecimal(&self, first: u64, count: usize) -> io::Result<Vec<(u64, String)>> {
+        let from = first.saturating_mul(BYTES_IN_ROW);
+        let bytes = self.bytes(from, count.min(WINDOW) * BYTES_IN_ROW as usize)?;
+        let rows = bytes.chunks(BYTES_IN_ROW as usize).zip(0..);
+        Ok(rows
+            .map(|(row, at)| (from + at * BYTES_IN_ROW, hexadecimal(row)))
+            .collect())
     }
 
     /// Up to `count` bytes from `from`. Fewer at the end.
@@ -270,6 +308,21 @@ fn write_all_at(file: &File, mut bytes: &[u8], mut at: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// How many names are tried for a file before its folder is taken for one that cannot be written.
+const NAMES: usize = 5;
+
+/// What `make` makes, which takes another name each time. It already does so by itself for a name
+/// that is a file's, but Windows says of one that is a folder's that access is denied.
+fn with_a_free_name<T>(mut make: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..NAMES {
+        match make() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            made => return made,
+        }
+    }
+    make()
+}
+
 /// A body as it arrives.
 struct Writer {
     folder: PathBuf,
@@ -309,7 +362,7 @@ impl Writer {
         if let Place::Memory(all) = &mut self.place
             && all.len() + bytes.len() > self.in_memory
         {
-            let file = tempfile::tempfile_in(&self.folder)?;
+            let file = with_a_free_name(|| tempfile::tempfile_in(&self.folder))?;
             write_all_at(&file, all, 0)?;
             self.place = Place::File(Arc::new(file));
         }
@@ -388,8 +441,58 @@ mod tests {
         bodies
     }
 
+    #[test]
+    fn a_name_that_is_taken_leaves_no_body_out() {
+        // What Windows says of it, which is the reason for all this.
+        #[cfg(windows)]
+        {
+            let folder = tempfile::tempdir().unwrap();
+            let made = File::create_new(folder.path()).map(drop);
+            assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+        let after = |denied: usize, then: Result<(), io::ErrorKind>| {
+            let mut tried = 0;
+            let made = with_a_free_name(|| {
+                tried += 1;
+                if tried <= denied {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                then.map_err(io::Error::from)
+            });
+            (made.map_err(|error| error.kind()), tried)
+        };
+        assert_eq!(after(0, Ok(())), (Ok(()), 1));
+        assert_eq!(after(NAMES - 1, Ok(())), (Ok(()), NAMES));
+        // A folder that nobody can write in is said to be so, and anything else at once.
+        let denied = io::ErrorKind::PermissionDenied;
+        assert_eq!(after(usize::MAX, Ok(())), (Err(denied), NAMES));
+        let full = io::ErrorKind::StorageFull;
+        assert_eq!(after(1, Err(full)), (Err(full), 2));
+    }
+
     fn text(rows: &[Row]) -> Vec<(Option<u64>, &str)> {
         rows.iter().map(|row| (row.line, &*row.text)).collect()
+    }
+
+    #[test]
+    fn bytes_are_seen_beside_what_they_say() {
+        let content: Vec<u8> = (0..=255).chain(*b"Hola \xff\n").collect();
+        for body in every_way(&content) {
+            let rows = body.hexadecimal(0, 100).unwrap();
+            assert_eq!(rows.len(), 17);
+            assert_eq!(
+                rows[4],
+                (
+                    64,
+                    "40 41 42 43 44 45 46 47  48 49 4a 4b 4c 4d 4e 4f  @ABCDEFGHIJKLMNO".into()
+                )
+            );
+            let end = format!("48 6f 6c 61 20 ff 0a{}Hola ..", " ".repeat(30));
+            assert_eq!(rows[16], (256, end));
+            assert_eq!(body.hexadecimal(16, 1).unwrap(), rows[16..]);
+            assert_eq!(body.hexadecimal(17, 1).unwrap(), []);
+            assert_eq!(body.hexadecimal(u64::MAX, 1).unwrap(), []);
+        }
     }
 
     #[test]

@@ -116,6 +116,7 @@
     "changed": "Con cambios sin guardar",
     "copyCurl": "Copiar como cURL…",
     "copyCode": "Copiar como código…",
+    "sent": "Mostrar lo que ha enviado",
     "duplicate": "Duplicar",
     "pin": "Fijar",
     "unpin": "Dejar de fijar",
@@ -166,26 +167,52 @@
     "variables": "Variables",
     "auth": "Autenticación",
     "authWith": "Autenticación ({{kind}})",
-    "options": "Opciones"
+    "options": "Opciones",
+    "wrongJson": {
+      "place": "Línea {{line}}, columna {{column}}: {{what}}",
+      "value": "aquí falta un valor.",
+      "name": "aquí va un nombre entre comillas dobles.",
+      "colon": "faltan los dos puntos después del nombre.",
+      "commaOrEnd": "falta una coma, o cerrar lo que está abierto.",
+      "word": "esto no es un número, ni true, false o null. Un texto va entre comillas dobles.",
+      "text": "un texto no puede tener un salto de línea, ni esto después de una «\\».",
+      "lastComma": "no hay nada después de la última coma.",
+      "comment": "JSON no tiene comentarios, y esto se enviaría.",
+      "notEnded": "queda algo abierto sin cerrar."
+    }
   },
   "rows": {
     "enabled": "Se envía",
     "name": "Nombre",
     "value": "Valor",
     "remove": "Quitar",
+    "description": "Descripción",
+    "move": "Mover",
+    "moveHow": "Mover: arrástrala, o pulsa las flechas arriba y abajo",
+    "manyLines": "Tiene más de una línea: se cambia como texto",
+    "editedAs": "Se edita como",
+    "asTable": "Tabla",
+    "asText": "Texto",
+    "textHelp": "Una fila en cada línea, nombre: valor. Una línea que empieza por // está desactivada, con # dice para qué es la fila de debajo y con | continúa el valor de encima.",
     "parameter": {
       "caption": "Consulta",
       "enabledOf": "Enviar el parámetro {{row}}",
       "nameOf": "Nombre del parámetro {{row}}",
       "valueOf": "Valor del parámetro {{row}}",
-      "removeOf": "Quitar el parámetro {{row}}"
+      "removeOf": "Quitar el parámetro {{row}}",
+      "asText": "Consulta, como texto",
+      "moveOf": "Mover el parámetro {{row}}",
+      "descriptionOf": "Descripción del parámetro {{row}}"
     },
     "header": {
       "caption": "Cabeceras de la petición",
       "enabledOf": "Enviar la cabecera {{row}}",
       "nameOf": "Nombre de la cabecera {{row}}",
       "valueOf": "Valor de la cabecera {{row}}",
-      "removeOf": "Quitar la cabecera {{row}}"
+      "removeOf": "Quitar la cabecera {{row}}",
+      "asText": "Cabeceras de la petición, como texto",
+      "moveOf": "Mover la cabecera {{row}}",
+      "descriptionOf": "Descripción de la cabecera {{row}}"
     },
     "path": {
       "caption": "Ruta",
@@ -196,7 +223,10 @@
       "enabledOf": "Enviar el campo {{row}}",
       "nameOf": "Nombre del campo {{row}}",
       "valueOf": "Valor del campo {{row}}",
-      "removeOf": "Quitar el campo {{row}}"
+      "removeOf": "Quitar el campo {{row}}",
+      "asText": "Campos del formulario, como texto",
+      "moveOf": "Mover el campo {{row}}",
+      "descriptionOf": "Descripción del campo {{row}}"
     },
     "part": {
       "caption": "Partes del formulario",
@@ -211,7 +241,11 @@
       "fileOf": "Fichero de la parte {{row}}",
       "chooseOf": "Elegir el fichero de la parte {{row}}",
       "typeOf": "Tipo de contenido de la parte {{row}}",
-      "removeOf": "Quitar la parte {{row}}"
+      "removeOf": "Quitar la parte {{row}}",
+      "asText": "Partes del formulario, como texto",
+      "moveOf": "Mover la parte {{row}}",
+      "descriptionOf": "Descripción de la parte {{row}}",
+      "textHelp": "Un valor que empieza por < es el nombre de un fichero, y ;type= debajo de una fila es su tipo de contenido."
     }
   },
   "draft": {
@@ -285,6 +319,9 @@
     },
     "cancelled": "Cancelada",
     "cancel": "Cancelar",
+    "older": "Respuesta anterior",
+    "newer": "Respuesta siguiente",
+    "all": "Lo que ha enviado esta petición",
     "empty": "La respuesta no tiene cuerpo.",
     "body": "Cuerpo de la respuesta",
     "search": "Buscar en la respuesta",
@@ -349,6 +386,20 @@
     "stopped": "La has parado tú. Esto es lo que había llegado.",
     "cutShort": "Esto es lo que había llegado; el resto no se ha vuelto a pedir.",
     "tableView": "Tabla",
+    "bytes": "Bytes",
+    "drawnAs": {
+      "page": "Página",
+      "svg": "Imagen",
+      "pdf": "PDF"
+    },
+    "drawing": "Dibujando…",
+    "pageAlt": "La página de la respuesta",
+    "pdf": {
+      "label": "PDF de la respuesta",
+      "page": "Página {{page}} de {{pages}}",
+      "previous": "Página anterior",
+      "next": "Página siguiente"
+    },
     "picture": "Imagen",
     "table": {
       "label": "Tabla de la respuesta",
@@ -382,8 +433,10 @@
     },
     "notShown": {
       "notPicture": "El cuerpo no es una imagen.",
-      "tooLarge": "La imagen es demasiado grande para mostrarla. Se puede guardar.",
-      "broken": "La imagen está cortada o dañada. Se puede guardar."
+      "tooLarge": "Es demasiado grande para mostrarlo. Se puede guardar.",
+      "broken": "Está cortado o dañado y no se puede mostrar. Se puede guardar.",
+      "tooLong": "Tarda demasiado en dibujarse. Se puede guardar.",
+      "locked": "El PDF pide una contraseña. Se puede guardar."
     },
     "save": "Guardar el cuerpo en un archivo",
     "saved": "Guardado en {{file}}",
@@ -501,6 +554,7 @@
     "search": "Buscar comandos",
     "none": "Ningún comando coincide.",
     "unavailable": "Necesita una pestaña abierta",
+    "notSaved": "Solo para una petición guardada.",
     "notNow": "Ahora no se puede",
     "noShortcut": "Ninguno",
     "commands": {
@@ -508,11 +562,14 @@
       "send_request": "Enviar la petición",
       "cancel_request": "Cancelar la petición",
       "save_response": "Guardar el cuerpo de la respuesta en un archivo",
+      "format_body": "Dar formato al cuerpo",
       "show_variable": "Ver la variable donde está el cursor",
       "make_variable": "Convertir en variable lo seleccionado",
       "move_response": "Poner la respuesta al lado de la petición, o debajo",
       "only_request": "Ver solo la petición, o las dos",
       "only_response": "Ver solo la respuesta, o las dos",
+      "older_response": "Ir a la respuesta anterior",
+      "newer_response": "Ir a la respuesta siguiente",
       "command_palette": "Mostrar todos los comandos",
       "toggle_side_panel": "Ocultar o mostrar el panel lateral",
       "open_settings": "Ajustes",
@@ -542,6 +599,7 @@
       "edit_environment": "Editar el entorno elegido",
       "delete_environment": "Eliminar el entorno elegido",
       "show_history": "Mostrar el historial",
+      "show_request_history": "Mostrar lo que ha enviado esta petición",
       "clear_history": "Eliminar el historial",
       "show_cookies": "Mostrar las cookies del entorno",
       "import_postman": "Importar de Postman",
@@ -641,6 +699,12 @@
     "fileProblem": "El archivo de ajustes no se puede cargar: se usan los valores por defecto y no se guarda nada hasta que se corrija. {{detail}}",
     "historyKeepResponses": "Guardar las respuestas",
     "historyHelp": "De cada respuesta, hasta 256 KB, en este equipo y sin lo que se sabe o parece que es un secreto. Sin esto, solo se guardan su estado y sus tiempos. Lo que ya hay se queda hasta que se elimine el historial.",
+    "historyKeepFor": "Guardar lo enviado durante",
+    "historyWeek": "1 semana",
+    "historyMonth": "30 días",
+    "historyYear": "1 año",
+    "historyAlways": "Siempre",
+    "historyKeepForHelp": "Lo más antiguo se elimina la próxima vez que se envíe algo o se abra la aplicación. Se guardan como mucho los últimos 100.000 envíos.",
     "editorAutoSave": "Guardar las peticiones automáticamente",
     "autoSaveHelp": "Un segundo después de dejar de escribir, en las peticiones que ya tienen archivo. Nunca escribe encima de un archivo que cambió fuera de la aplicación, ni guarda lo que puede ser secreto: eso espera a que lo guardes tú."
   },
@@ -893,11 +957,11 @@
     "tls": "Conexión segura",
     "authorities": "Autoridades en las que confía además de las del sistema",
     "authoritiesHelp": "Archivos PEM, uno en cada línea. Solo se confía en ellas en este entorno.",
-    "chooseAuthority": "Elegir el archivo de una autoridad",
+    "chooseAuthority": "Elegir un fichero: una autoridad",
     "clientCertificate": "Certificado de cliente",
     "clientKey": "Su clave privada",
-    "chooseClientCertificate": "Elegir el archivo del certificado de cliente",
-    "chooseClientKey": "Elegir el archivo de la clave privada",
+    "chooseClientCertificate": "Elegir un fichero: el certificado de cliente",
+    "chooseClientKey": "Elegir un fichero: la clave privada",
     "clientHelp": "Archivos PEM, para un servidor que pregunta quién eres. Aquí solo se guardan sus rutas, y todavía no se puede usar una clave con contraseña.",
     "doNotVerify": "No verificar sus servidores",
     "tunnel": "Perfil de red",
@@ -1027,6 +1091,15 @@
     "failed": "Fallida",
     "cancelled": "Cancelada",
     "older": "Mostrar anteriores",
+    "search": "Buscar en el historial por dirección, método, estado o entorno",
+    "searchExample": "Por ejemplo: users GET 404",
+    "found": "Encontradas: {{amount}}",
+    "foundLast": "Las últimas {{amount}} de las encontradas",
+    "nothingFound": "No se ha encontrado nada.",
+    "of": "Solo lo que ha enviado «{{name}}»",
+    "ofAll": "Mostrar lo que han enviado todas",
+    "today": "Hoy",
+    "yesterday": "Ayer",
     "open": "Abrir en una pestaña",
     "delete": "Eliminar",
     "actions": "Acciones de {{name}}",

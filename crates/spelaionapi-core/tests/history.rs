@@ -15,7 +15,7 @@ use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Part, Request, Row,
 };
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, SavedRequest, Step, Unsent};
-use spelaionapi_core::history::{BodyKept, History, Outcome, Past};
+use spelaionapi_core::history::{BodyKept, History, Outcome, Past, Sought};
 use spelaionapi_core::send::{Client, Draft, SendProblem, SendState};
 
 /// From the environment. With all that is written another way in an address, a JSON and an HTML.
@@ -38,8 +38,9 @@ const TYPED: [&str; 9] = [
 const MINTED: [&str; 3] = ["minted-token", "minted-cookie", "minted-in-location"];
 
 struct Person {
-    dir: tempfile::TempDir,
     history: History,
+    /// The last one: Windows does not delete a folder while the history in it is open.
+    dir: tempfile::TempDir,
 }
 
 impl Person {
@@ -59,7 +60,7 @@ impl Person {
             ),
         );
         let history = History::open(dir.path()).unwrap();
-        Self { dir, history }
+        Self { history, dir }
     }
 
     /// Sends `draft` in the environment, and keeps it. The server always says `KEPT`, so every
@@ -127,6 +128,28 @@ impl Person {
             looked += 1;
         }
         assert!(looked > 0);
+        self.finds_no_secret();
+    }
+
+    /// Looks for every secret as a person would, whole and by its end alone.
+    fn finds_no_secret(&self) {
+        let found = |text: &str| {
+            let sought = Sought {
+                text: text.to_owned(),
+                request: None,
+            };
+            self.history.find(&sought, None, 1).unwrap()
+        };
+        assert!(!found("127.0.0.1").is_empty(), "nothing is found");
+        for secret in [KEPT, PLAIN].iter().chain(&TYPED).chain(&MINTED) {
+            for form in ways(secret) {
+                let half = form.char_indices().nth(form.chars().count() / 2).unwrap().0;
+                for text in [&form[..], &form[half..]] {
+                    assert_eq!(found(text), [], "{text} is found");
+                    assert_eq!(found(&text.to_uppercase()), [], "{text} is found");
+                }
+            }
+        }
     }
 }
 

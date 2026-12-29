@@ -1,7 +1,7 @@
 //! JSON laid out as it is read. It is checked on the way, so what is not JSON is never shown as
 //! if it were. Several values one after another are each laid out.
 
-use super::{Layout, NotFormatted, Out};
+use super::{Layout, NotFormatted, Out, WrongJson};
 
 /// The longest number. No value of JSON that is not a text is longer.
 const LONGEST: usize = 4096;
@@ -20,6 +20,9 @@ enum Next {
     Colon,
     /// After a value inside something.
     CommaOrEnd,
+    /// After a variable where no value goes: it can be a name, a comma, some members or nothing,
+    /// so anything that JSON has can follow it.
+    Anything,
 }
 
 /// Where in a text, or in a number or a word.
@@ -45,7 +48,13 @@ pub(super) struct Json {
     next: Next,
     inside: Inside,
     word: Vec<u8>,
+    /// Whether `word` has a variable in it: what it is once it is replaced is not known.
+    word_varies: bool,
+    /// Whether a variable ended just before: what touches it stays beside it.
+    after_variable: bool,
     started: bool,
+    /// How many bytes were read, up to the word, the text or the byte that is being read.
+    read: usize,
 }
 
 impl Json {
@@ -55,7 +64,10 @@ impl Json {
             next: Next::Any,
             inside: Inside::Nothing,
             word: Vec::new(),
+            word_varies: false,
+            after_variable: false,
             started: false,
+            read: 0,
         }
     }
 
@@ -68,17 +80,42 @@ impl Json {
                 Ok(())
             }
             // After its name.
-            Next::Value if self.open.last() == Some(&b'}') => Ok(()),
+            Next::Value if self.in_object() => Ok(()),
             Next::Value | Next::ValueOrEnd | Next::Name | Next::NameOrEnd => {
                 to.line(self.open.len())
             }
+            Next::Anything if self.after_variable => Ok(()),
+            Next::Anything => to.line(self.open.len()),
             Next::Colon | Next::CommaOrEnd => Err(NotFormatted::Malformed),
         }
+    }
+
+    fn in_object(&self) -> bool {
+        self.open.last() == Some(&b'}')
+    }
+
+    /// How far it was read, and what is wrong there. `byte` is the one that could not be, or
+    /// `None` when the body ended.
+    pub fn wrong(&self, byte: Option<u8>) -> (usize, WrongJson) {
+        let what = match (self.inside, self.next, byte) {
+            (Inside::Text { .. }, _, Some(_)) => WrongJson::Text,
+            (Inside::Word, _, _) => WrongJson::Word,
+            (_, _, None) => WrongJson::NotEnded,
+            (Inside::Nothing, _, Some(b'/' | b'#')) => WrongJson::Comment,
+            (Inside::Nothing, Next::Name, Some(b'}')) => WrongJson::LastComma,
+            (Inside::Nothing, Next::Value, Some(b']')) if !self.in_object() => WrongJson::LastComma,
+            (Inside::Nothing, Next::Any | Next::Value | Next::ValueOrEnd, _) => WrongJson::Value,
+            (Inside::Nothing, Next::Name | Next::NameOrEnd, _) => WrongJson::Name,
+            (Inside::Nothing, Next::Colon, _) => WrongJson::Colon,
+            (Inside::Nothing, Next::CommaOrEnd | Next::Anything, _) => WrongJson::CommaOrEnd,
+        };
+        (self.read, what)
     }
 
     fn takes_value(&self) -> bool {
         match self.next {
             Next::Any | Next::Value | Next::ValueOrEnd => true,
+            Next::Anything => !self.in_object(),
             Next::Name | Next::NameOrEnd | Next::Colon | Next::CommaOrEnd => false,
         }
     }
@@ -96,7 +133,13 @@ impl Json {
         match byte {
             b' ' | b'\t' | b'\n' | b'\r' => {}
             b'"' => {
-                let is_name = matches!(self.next, Next::Name | Next::NameOrEnd);
+                let is_name = match self.next {
+                    Next::Name | Next::NameOrEnd => true,
+                    Next::Anything => self.in_object(),
+                    Next::Any | Next::Value | Next::ValueOrEnd | Next::Colon | Next::CommaOrEnd => {
+                        false
+                    }
+                };
                 self.place(to)?;
                 to.put(b"\"")?;
                 let escape = Escape::No;
@@ -118,7 +161,7 @@ impl Json {
                 match self.next {
                     // With nothing in it, it is in one line.
                     Next::NameOrEnd | Next::ValueOrEnd => {}
-                    Next::CommaOrEnd => to.line(self.open.len())?,
+                    Next::CommaOrEnd | Next::Anything => to.line(self.open.len())?,
                     Next::Any | Next::Value | Next::Name | Next::Colon => {
                         return Err(NotFormatted::Malformed);
                     }
@@ -126,15 +169,19 @@ impl Json {
                 to.put(&[byte])?;
                 self.next = self.after_value();
             }
-            b',' if self.next == Next::CommaOrEnd => {
+            b',' if matches!(self.next, Next::CommaOrEnd | Next::Anything)
+                && !self.open.is_empty() =>
+            {
                 to.put(b",")?;
-                self.next = if self.open.last() == Some(&b'}') {
+                self.next = if self.in_object() {
                     Next::Name
                 } else {
                     Next::Value
                 };
             }
-            b':' if self.next == Next::Colon => {
+            b':' if self.next == Next::Colon
+                || (self.next == Next::Anything && self.in_object()) =>
+            {
                 to.put(b": ")?;
                 self.next = Next::Value;
             }
@@ -142,6 +189,7 @@ impl Json {
                 self.place(to)?;
                 self.word.clear();
                 self.word.push(byte);
+                self.word_varies = false;
                 self.inside = Inside::Word;
             }
             _ => return Err(NotFormatted::Malformed),
@@ -171,7 +219,10 @@ impl Json {
                 }
                 (Escape::No, b'\\') => Escape::Started,
                 // A line end, or any other of those that have to be escaped.
-                (Escape::No, ..0x20) => return Err(NotFormatted::Malformed),
+                (Escape::No, ..0x20) => {
+                    self.read += at;
+                    return Err(NotFormatted::Malformed);
+                }
                 (Escape::No, _) => Escape::No,
                 (Escape::Started, b'u') => Escape::Digits(4),
                 (Escape::Started, b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't') => {
@@ -181,7 +232,10 @@ impl Json {
                     0 | 1 => Escape::No,
                     left => Escape::Digits(left - 1),
                 },
-                (Escape::Started | Escape::Digits(_), _) => return Err(NotFormatted::Malformed),
+                (Escape::Started | Escape::Digits(_), _) => {
+                    self.read += at;
+                    return Err(NotFormatted::Malformed);
+                }
             };
         }
         to.put(text)?;
@@ -190,7 +244,8 @@ impl Json {
     }
 
     fn end_word(&mut self, to: &mut Out) -> Result<(), NotFormatted> {
-        if !is_word(&self.word) {
+        if !self.word_varies && !is_word(&self.word) {
+            self.read -= self.word.len();
             return Err(NotFormatted::Malformed);
         }
         to.put(&self.word)?;
@@ -237,10 +292,14 @@ impl Layout for Json {
             match self.inside {
                 Inside::Nothing => {
                     self.between(block[at], to)?;
+                    self.after_variable = false;
                     at += 1;
+                    self.read += 1;
                 }
                 Inside::Text { is_name, escape } => {
-                    at += self.text(&block[at..], is_name, escape, to)?;
+                    let taken = self.text(&block[at..], is_name, escape, to)?;
+                    at += taken;
+                    self.read += taken;
                 }
                 Inside::Word => match block[at] {
                     byte @ (b'a'..=b'z' | b'0'..=b'9' | b'.' | b'-' | b'+' | b'E') => {
@@ -249,12 +308,49 @@ impl Layout for Json {
                         }
                         self.word.push(byte);
                         at += 1;
+                        self.read += 1;
                     }
                     // It is read again: it is not a part of the word.
                     _ => self.end_word(to)?,
                 },
             }
         }
+        Ok(())
+    }
+
+    fn variable(&mut self, whole: &[u8], to: &mut Out) -> Result<(), NotFormatted> {
+        match self.inside {
+            // Where it says nothing of how it is written: it has no quote and no `\`.
+            Inside::Text { .. } => return self.read(whole, to),
+            Inside::Word => {
+                self.word.extend_from_slice(whole);
+                self.word_varies = true;
+            }
+            // The value itself, or what one starts with.
+            Inside::Nothing if self.next != Next::Anything && self.takes_value() => {
+                self.place(to)?;
+                self.word.clear();
+                self.word.extend_from_slice(whole);
+                self.word_varies = true;
+                self.inside = Inside::Word;
+            }
+            Inside::Nothing => {
+                match self.next {
+                    // Beside what it follows.
+                    Next::Colon | Next::CommaOrEnd => to.put(b" ")?,
+                    Next::Any
+                    | Next::Value
+                    | Next::ValueOrEnd
+                    | Next::Name
+                    | Next::NameOrEnd
+                    | Next::Anything => self.place(to)?,
+                }
+                to.put(whole)?;
+                self.next = Next::Anything;
+                self.after_variable = true;
+            }
+        }
+        self.read += whole.len();
         Ok(())
     }
 
