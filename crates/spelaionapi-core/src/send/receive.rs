@@ -10,13 +10,16 @@ use hyper::Response;
 use hyper::body::{Body as _, Incoming};
 use hyper::ext::ReasonPhrase;
 use serde::{Deserialize, Serialize};
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
+use tokio::time::Instant;
 
 use super::Deadline;
 use super::error::{SendError, SendProblem, chain};
-use super::lifecycle::{Lifecycle, Phase, Timings};
+use super::lifecycle::{Lifecycle, PROGRESS, Phase, Timings};
 use super::redirects::{Hop, NotFollowed};
-use crate::body::{Body, Coding, Look, NotFormatted, StoreError, extension, store};
+use crate::body::{
+    Body, Coding, Events, Kind, Look, NotFormatted, StoreError, extension, store, store_events,
+};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HttpVersion {
@@ -34,6 +37,28 @@ pub struct Head {
     pub version: HttpVersion,
     /// In lower case, and one row for each time a name came.
     pub headers: Vec<(String, String)>,
+}
+
+impl Head {
+    fn content_type(&self) -> &str {
+        let mut headers = self.headers.iter();
+        headers
+            .find(|(name, _)| name == "content-type")
+            .map_or("", |(_, value)| value)
+    }
+
+    /// The events that its body is, if it is a stream.
+    pub(super) fn events(&self) -> Option<Events> {
+        Kind::of(self.content_type()).map(Events::new)
+    }
+}
+
+/// Why a stream has only what had come: its server had not ended it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Cut {
+    /// The person stopped it.
+    Stopped,
+    Failed(SendError),
 }
 
 /// Headers can carry a session: `Debug` counts them.
@@ -60,6 +85,9 @@ pub struct Answer {
     pub hops: Vec<Hop>,
     /// Why it was not followed, if it points somewhere else and would have been.
     pub not_followed: Option<NotFollowed>,
+    /// The body as the events that it is, if it came as a stream.
+    pub events: Option<Events>,
+    pub cut: Option<Cut>,
     /// The body laid out to be read, once somebody has asked for it.
     formatted: OnceLock<Result<Body, NotFormatted>>,
 }
@@ -73,6 +101,8 @@ impl Answer {
             timings,
             hops: Vec::new(),
             not_followed: None,
+            events: None,
+            cut: None,
             formatted: OnceLock::new(),
         }
     }
@@ -86,16 +116,26 @@ impl Answer {
         }
     }
 
-    fn content_type(&self) -> &str {
-        let mut headers = self.head.headers.iter();
-        headers
-            .find(|(name, _)| name == "content-type")
-            .map_or("", |(_, value)| value)
+    /// One that came as a stream, and `cut` if it was not to its end.
+    pub(super) fn of_stream(self, events: Events, cut: Option<Cut>) -> Self {
+        Self {
+            events: Some(events),
+            cut,
+            ..self
+        }
+    }
+
+    /// One that came some other time, whose body may be events. It reads all of it.
+    pub(crate) fn with_past_events(self) -> std::io::Result<Self> {
+        let events = Kind::of(self.head.content_type())
+            .map(|kind| Events::past(kind, &self.body))
+            .transpose()?;
+        Ok(Self { events, ..self })
     }
 
     /// What its body can be shown as.
     pub fn look(&self) -> Look {
-        self.body.look(self.content_type())
+        self.body.look(self.head.content_type())
     }
 
     /// Its body laid out to be read, as another one. The first time it takes a while: call it
@@ -111,7 +151,10 @@ impl Answer {
     /// A name for a file with its body. Nothing of it is the server's: only its end, among the
     /// ones that are known here.
     pub fn file_name(&self) -> String {
-        format!("response{}", extension(self.content_type(), self.look()))
+        format!(
+            "response{}",
+            extension(self.head.content_type(), self.look())
+        )
     }
 }
 
@@ -182,6 +225,86 @@ pub(super) async fn drop_body(mut incoming: Incoming) -> bool {
 /// How many pieces wait to be kept before no more are asked for.
 const WAITING: usize = 8;
 
+fn failed(problem: SendProblem) -> SendError {
+    SendError::new(Phase::Download, problem)
+}
+
+fn lost(error: &hyper::Error) -> SendError {
+    let detail = chain(error);
+    failed(SendProblem::Lost { detail })
+}
+
+fn not_stored(error: &StoreError, codings: &[Coding]) -> SendError {
+    failed(match error {
+        StoreError::NotDecoded(error) => {
+            let encoding: Vec<&str> = codings.iter().map(|coding| coding.name()).collect();
+            SendProblem::NotDecoded {
+                encoding: encoding.join(", "),
+                detail: chain(error),
+            }
+        }
+        StoreError::NotKept(error) => SendProblem::NotKept {
+            detail: chain(error),
+        },
+    })
+}
+
+/// The body of a stream, to its end: `events` has each one as soon as it comes, and `lifecycle`
+/// tells it. No limit cuts it, because it may be quiet for long and be well: the person does. Once
+/// it is cut it is over, and nothing asks for what is missing.
+pub(super) async fn follow(
+    mut incoming: Incoming,
+    head: &Head,
+    events: &Events,
+    lifecycle: &Lifecycle,
+) -> Result<(), SendError> {
+    let codings = codings_of(head);
+    let (send, pieces) = mpsc::channel(WAITING);
+    let (reply, kept) = oneshot::channel();
+    let (came, mut comes) = watch::channel(());
+    let (ours, theirs) = (codings.clone(), events.clone());
+    tokio::task::spawn_blocking(move || store_events(pieces, &ours, &theirs, &came, reply));
+    let mut received = 0;
+    // The first one is told at once. After it, all that comes in a while is told together, and
+    // the last one never waits for another to come.
+    let mut soonest = Instant::now();
+    let mut untold = false;
+    let ended = loop {
+        tokio::select! {
+            piece = next(&mut incoming) => match piece {
+                None => break Ok(()),
+                Some(Ok(piece)) => {
+                    received += piece.len() as u64;
+                    lifecycle.arrived(received);
+                    // Whoever keeps it gave up, and says why below.
+                    if send.send(piece).await.is_err() {
+                        break Ok(());
+                    }
+                }
+                Some(Err(error)) => break Err(lost(&error)),
+            },
+            Ok(()) = comes.changed(), if !untold => untold = true,
+            () = tokio::time::sleep_until(soonest), if untold => {
+                untold = false;
+                soonest = Instant::now() + PROGRESS;
+                lifecycle.shows();
+            }
+        }
+    };
+    drop(send);
+    // Also after a cut: what had come is still being kept.
+    let kept = kept.await;
+    ended?;
+    match kept {
+        Ok(Ok(())) => events
+            .end()
+            .map_err(|error| not_stored(&StoreError::NotKept(error), &codings)),
+        Ok(Err(error)) => Err(not_stored(&error, &codings)),
+        // It panicked.
+        Err(_) => Err(failed(SendProblem::Internal)),
+    }
+}
+
 /// The body of an answer, to its end, and how much of it came.
 pub(super) async fn receive(
     mut incoming: Incoming,
@@ -189,15 +312,13 @@ pub(super) async fn receive(
     lifecycle: &Lifecycle,
     whole: Option<Deadline>,
 ) -> Result<(Body, u64), SendError> {
-    let failed = |problem| SendError::new(Phase::Download, problem);
     let codings = codings_of(head);
-    let encoding: Vec<&str> = codings.iter().map(|coding| coding.name()).collect();
-    let encoding = encoding.join(", ");
     // Decoding and writing block, so they have a thread of their own. It ends by itself when
     // this is dropped, which is how a send is cancelled.
     let (send, pieces) = mpsc::channel(WAITING);
     let (reply, kept) = oneshot::channel();
-    tokio::task::spawn_blocking(move || store(pieces, &codings, reply));
+    let ours = codings.clone();
+    tokio::task::spawn_blocking(move || store(pieces, &ours, reply));
     let mut received = 0;
     loop {
         let piece = Deadline::hold(whole, lifecycle, next(&mut incoming))
@@ -216,22 +337,13 @@ pub(super) async fn receive(
                     break;
                 }
             }
-            Some(Err(error)) => {
-                let detail = chain(&error);
-                return Err(failed(SendProblem::Lost { detail }));
-            }
+            Some(Err(error)) => return Err(lost(&error)),
         }
     }
     drop(send);
     match Deadline::hold(whole, lifecycle, kept).await {
         Ok(Ok(Ok(body))) => Ok((body, received)),
-        Ok(Ok(Err(StoreError::NotDecoded(error)))) => Err(failed(SendProblem::NotDecoded {
-            encoding,
-            detail: chain(&error),
-        })),
-        Ok(Ok(Err(StoreError::NotKept(error)))) => Err(failed(SendProblem::NotKept {
-            detail: chain(&error),
-        })),
+        Ok(Ok(Err(error))) => Err(not_stored(&error, &codings)),
         // It panicked.
         Ok(Err(_)) => Err(failed(SendProblem::Internal)),
         Err(passed) => Err(passed.error(Phase::Download)),

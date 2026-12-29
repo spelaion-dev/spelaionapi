@@ -2,7 +2,7 @@ import { Channel } from "@tauri-apps/api/core";
 import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { decoded, pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
-import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem } from "../bindings";
+import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem_Serialize as SendStateItem } from "../bindings";
 import {
   AUTH_KINDS,
   type AuthKind,
@@ -54,8 +54,10 @@ const CORE: SendCommands = {
     return result.status === "ok" ? result.data : { error: result.error };
   },
   send: async (send, draft, told) => {
-    const states = new Channel<SendStateItem>();
-    states.onmessage = told;
+    // The generated type of a channel is of what the core reads, and this one it writes, with
+    // every field.
+    const states: Parameters<typeof commands.sendRequest>[2] = new Channel();
+    states.onmessage = (state) => told(state as SendStateItem);
     return answered(await commands.sendRequest(send, draft, states));
   },
   answerSecrets: async (send, typed) => answered(await commands.answerSecrets(send, typed)),
@@ -165,7 +167,7 @@ export const RequestTab = memo(function RequestTab({
   const { t, i18n } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
   const [section, setSection] = useState<Section>("parameters");
-  const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", raw: false, path: "" });
+  const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", raw: false, path: "", joined: false });
   const [saving, setSaving] = useState<Saving>({ kind: "none" });
   const [notChosen, setNotChosen] = useState<CommandError | null>(null);
   const sends = useRef<TabSends | null>(null);

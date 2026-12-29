@@ -10,7 +10,7 @@ use specta::Type;
 use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::body::Body;
+use spelaionapi_core::body::{Body, Events};
 use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Request, Row};
 use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::history::Trace;
@@ -25,7 +25,8 @@ use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
 
 use crate::answers::{
-    AnswerItem, BodyViewItem, HopItem, TimingsItem, blocking, formatted, milliseconds,
+    AnswerItem, BodyViewItem, HopItem, StreamItem, Text, TimingsItem, blocking, milliseconds,
+    text_of,
 };
 use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
@@ -86,6 +87,13 @@ impl One {
     }
 }
 
+/// What there is to read of a send.
+pub enum ToRead {
+    Answer(Arc<Answer>),
+    /// What has come of a stream that has not ended.
+    Stream(Events),
+}
+
 impl Sends {
     pub fn client(&self) -> &Client {
         &self.client
@@ -97,15 +105,26 @@ impl Sends {
 
     /// The answer of a send that has one, whole.
     pub fn answer(&self, send: u32) -> CmdResult<Arc<Answer>> {
+        match self.to_read(send)? {
+            ToRead::Answer(answer) => Ok(answer),
+            ToRead::Stream(_) => Err(CommandError::NoAnswer),
+        }
+    }
+
+    pub fn to_read(&self, send: u32) -> CmdResult<ToRead> {
         let state = self.open().sends.get(&send).and_then(One::state);
         match state {
-            Some(SendState::Done(answer)) => Ok(answer),
+            Some(SendState::Done(answer)) => Ok(ToRead::Answer(answer)),
+            Some(SendState::Downloading {
+                events: Some(events),
+                ..
+            }) => Ok(ToRead::Stream(events)),
             Some(
                 SendState::Preparing
                 | SendState::Connecting { .. }
                 | SendState::Asking(_)
                 | SendState::Waiting
-                | SendState::Downloading { .. }
+                | SendState::Downloading { events: None, .. }
                 | SendState::Failed(_)
                 | SendState::Cancelled,
             )
@@ -113,24 +132,40 @@ impl Sends {
         }
     }
 
-    /// One of the bodies of the answer of `send`: what gives it can take a while.
-    pub fn body(
+    /// One of the texts of the answer of `send`, also while it comes: what gives it can take a
+    /// while.
+    pub fn text(
         &self,
         send: u32,
         view: BodyViewItem,
-    ) -> CmdResult<impl FnOnce() -> CmdResult<Body> + Send + 'static> {
-        let answer = self.answer(send)?;
-        let found = match view {
-            BodyViewItem::Raw => Some(answer.body.clone()),
-            BodyViewItem::Formatted => None,
+    ) -> CmdResult<impl FnOnce() -> CmdResult<Text> + Send + 'static> {
+        let read = self.to_read(send)?;
+        let filtered = match view {
             BodyViewItem::Filtered { filter } => {
                 let open = self.open();
                 let made = open.filters.get(&send).and_then(|it| it.made.as_ref());
                 let made = made.filter(|(number, _)| *number == filter);
                 Some(made.ok_or(CommandError::NoAnswer)?.1.clone())
             }
+            BodyViewItem::Raw
+            | BodyViewItem::Formatted
+            | BodyViewItem::Events
+            | BodyViewItem::Joined => None,
         };
-        Ok(move || found.map_or_else(|| formatted(&answer), Ok))
+        Ok(move || text_of(&read, view, filtered))
+    }
+
+    /// The same, of one that is a body and not a list of events.
+    pub fn body(
+        &self,
+        send: u32,
+        view: BodyViewItem,
+    ) -> CmdResult<impl FnOnce() -> CmdResult<Body> + Send + 'static> {
+        let text = self.text(send, view)?;
+        Ok(move || match text()? {
+            Text::Body(body) => Ok(body),
+            Text::Events(_) => Err(CommandError::NoAnswer),
+        })
     }
 
     /// Another path is looked for in the answer of `send`: `stop` stops it, and the one before is
@@ -774,6 +809,8 @@ pub enum SendStateItem {
         reason: String,
         #[specta(type = Number)]
         received: u64,
+        /// What has come of it, if it is a stream of events.
+        stream: Option<StreamItem>,
     },
     Done {
         answer: AnswerItem,
@@ -803,10 +840,15 @@ impl From<&SendState> for SendStateItem {
                 question: asked.question.clone().into(),
             },
             SendState::Waiting => Self::Waiting,
-            SendState::Downloading { head, received } => Self::Downloading {
+            SendState::Downloading {
+                head,
+                received,
+                events,
+            } => Self::Downloading {
                 status: head.status,
                 reason: head.reason.clone(),
                 received: *received,
+                stream: events.as_ref().map(StreamItem::from),
             },
             SendState::Done(answer) => Self::Done {
                 answer: (&**answer).into(),

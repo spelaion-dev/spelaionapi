@@ -8,12 +8,13 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 
 use super::error::{Arrival, SendError, SendProblem};
-use super::receive::{Answer, Head};
-use super::redirects::Hop;
+use super::receive::{Answer, Cut, Head};
+use super::redirects::{Hop, NotFollowed};
 use super::route_questions::{Asked, RouteAnswer, RouteQuestion, Waiting};
+use crate::body::Events;
 
 /// How often a download says how much has arrived.
-const PROGRESS: Duration = Duration::from_millis(100);
+pub(super) const PROGRESS: Duration = Duration::from_millis(100);
 
 /// Where a send is. It only moves forward, and the last three are its end.
 #[derive(Debug, Clone)]
@@ -32,7 +33,11 @@ pub enum SendState {
         head: Arc<Head>,
         /// Bytes of the body so far, as they came.
         received: u64,
+        /// The events that have come, to be read while the rest comes. `None`: the answer is not a
+        /// stream.
+        events: Option<Events>,
     },
+    /// Also a stream that was cut or that the person stopped: it has what had come.
     Done(Arc<Answer>),
     Failed(Arc<Failure>),
     Cancelled,
@@ -204,6 +209,27 @@ struct Clock {
     asked: Option<Instant>,
     /// How long they took with the ones before.
     answering: Duration,
+    /// The answer that is coming, if it is a stream: whatever ends it, what came is kept.
+    stream: Option<Stream>,
+}
+
+/// An answer that comes one event at a time.
+pub(super) struct Stream {
+    pub head: Arc<Head>,
+    pub events: Events,
+    pub not_followed: Option<NotFollowed>,
+    /// Bytes of the body so far, as they came.
+    pub received: u64,
+}
+
+impl Stream {
+    fn state(&self) -> SendState {
+        SendState::Downloading {
+            head: self.head.clone(),
+            received: self.received,
+            events: Some(self.events.clone()),
+        }
+    }
 }
 
 impl Clock {
@@ -363,7 +389,53 @@ impl Lifecycle {
 
     pub fn answered(&self, head: Arc<Head>) {
         self.clock().start(Phase::Download, Instant::now());
-        self.go(SendState::Downloading { head, received: 0 });
+        self.go(SendState::Downloading {
+            head,
+            received: 0,
+            events: None,
+        });
+    }
+
+    /// The same for one that is a stream.
+    pub fn streams(&self, stream: Stream) {
+        let state = stream.state();
+        {
+            let mut clock = self.clock();
+            clock.start(Phase::Download, Instant::now());
+            clock.stream = Some(stream);
+        }
+        self.go(state);
+    }
+
+    /// So much of the stream has arrived. Nobody is told until `shows`.
+    pub fn arrived(&self, received: u64) {
+        if let Some(stream) = &mut self.clock().stream {
+            stream.received = received;
+        }
+    }
+
+    /// Tells what has come of the stream until now.
+    pub fn shows(&self) {
+        let state = self.clock().stream.as_ref().map(Stream::state);
+        if let Some(state) = state {
+            self.go(state);
+        }
+    }
+
+    /// The stream ended, by itself or by `cut`. `false`: the answer was not one.
+    pub fn stream_ended(&self, cut: Option<Cut>) -> bool {
+        let Some(stream) = self.clock().stream.take() else {
+            return false;
+        };
+        // What was still being read does not change it any more.
+        stream.events.close();
+        self.done(|timings, hops| {
+            let body = stream.events.raw();
+            Answer::new(stream.head, body, stream.received, timings)
+                .after(hops, stream.not_followed)
+                .of_stream(stream.events, cut)
+        });
+        true
     }
 
     pub fn received(&self, head: &Arc<Head>, received: u64) {
@@ -378,6 +450,7 @@ impl Lifecycle {
         self.go(SendState::Downloading {
             head: head.clone(),
             received,
+            events: None,
         });
     }
 
@@ -404,8 +477,12 @@ impl Lifecycle {
         self.go(SendState::Done(Arc::new(answer(timings, hops))));
     }
 
+    /// One whose answer is a stream has what had come: nothing is asked for again.
     pub fn failed(&self, mut error: SendError) {
         self.waiting.close();
+        if self.stream_ended(Some(Cut::Failed(error.clone()))) {
+            return;
+        }
         let (timings, hops) = self.stopped();
         // The first server had answered, though this one was not reached.
         if !hops.is_empty() && error.arrival == Arrival::No {
@@ -420,7 +497,9 @@ impl Lifecycle {
 
     pub fn cancelled(&self) {
         self.waiting.close();
-        self.go(SendState::Cancelled);
+        if !self.stream_ended(Some(Cut::Stopped)) {
+            self.go(SendState::Cancelled);
+        }
     }
 }
 

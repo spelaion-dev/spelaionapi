@@ -1,10 +1,11 @@
 // The server the smoke test sends to: a short answer that says what arrived, or how much, a body of 100 MB, an
-// answer that never ends, and one of each kind that is shown in its own way. It counts what each
-// path was asked.
+// answer that never ends, a language model's, one event at a time, and one of each kind that is
+// shown in its own way. It counts what each path was asked.
 import { once } from "node:events";
 import { createServer } from "node:http";
 import { connect, createServer as listen } from "node:net";
 import { pipeline } from "node:stream/promises";
+import { setTimeout as sleep } from "node:timers/promises";
 import { crc32, deflateSync } from "node:zlib";
 
 /** The big body's lines, and what only its last one has. */
@@ -56,6 +57,20 @@ function picture() {
   return Buffer.concat([Buffer.from("\x89PNG\r\n\x1a\n", "latin1"), chunk("IHDR", head), chunk("IDAT", deflateSync(rows)), chunk("IEND", Buffer.alloc(0))]);
 }
 
+/** How often `/events` sends one. */
+const EVERY_MS = 400;
+/** What a language model says there, in as many pieces. */
+export const WORDS = ["Caves form ", "when water ", "slowly dissolves ", "the limestone."];
+
+const said = (name, data) => `event: ${name}\ndata: ${JSON.stringify({ type: name, ...data })}\n\n`;
+const SAID = [
+  said("message_start", { message: { role: "assistant" } }),
+  said("content_block_start", { index: 0, content_block: { type: "text", text: "" } }),
+  ...WORDS.map((text) => said("content_block_delta", { index: 0, delta: { type: "text_delta", text } })),
+];
+/** How many events those are. */
+export const EVENTS = SAID.length;
+
 export async function serve() {
   const asked = new Map();
   /** Answers cut by who asked before they ended. */
@@ -75,12 +90,21 @@ export async function serve() {
     for await (const piece of request) body.push(piece);
     switch (path) {
       case "/big":
-        response.setHeader("content-type", "application/x-ndjson");
+        response.setHeader("content-type", "text/x-log");
         // Whoever asked may leave before its end.
         await pipeline(lines, response).catch(() => {});
         return;
       case "/endless":
         response.write("it goes on");
+        return;
+      case "/events":
+        response.setHeader("content-type", "text/event-stream");
+        for (const data of SAID) {
+          response.write(data);
+          await sleep(EVERY_MS);
+          if (response.destroyed) return;
+        }
+        // It goes on, and says nothing more.
         return;
       case "/picture":
         // What it says it is does not count.

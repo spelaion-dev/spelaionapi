@@ -12,8 +12,11 @@ export class RowPages<Row> {
   private readonly arrived: () => void;
   /** The one used last, last. */
   private readonly pages = new Map<number, readonly Row[]>();
+  /** The ones whose rows may be others by now: they are shown until they have been read again. */
+  private readonly old = new Set<number>();
   private wanted: readonly number[] = [];
-  private reading = false;
+  /** The page that is being read. */
+  private reading: number | null = null;
   private stopped = false;
 
   /** `read` gives the rows from `first`, or `null` when they cannot be read: then no more are.
@@ -43,17 +46,25 @@ export class RowPages<Row> {
     void this.next();
   }
 
+  /** There are more rows, and the ones from `first` may be others: they are read again when they
+   *  are in sight. */
+  changed(first: number): void {
+    for (const page of this.pages.keys()) if ((page + 1) * PAGE > first) this.old.add(page);
+    if (this.reading !== null && (this.reading + 1) * PAGE > first) this.old.add(this.reading);
+  }
+
   stop(): void {
     this.stopped = true;
   }
 
   private async next(): Promise<void> {
-    while (!this.reading && !this.stopped) {
-      const page = this.wanted.find((one) => !this.pages.has(one));
+    while (this.reading === null && !this.stopped) {
+      const page = this.wanted.find((one) => !this.pages.has(one) || this.old.has(one));
       if (page === undefined) return;
-      this.reading = true;
+      this.reading = page;
+      this.old.delete(page);
       const rows = await this.read(page * PAGE, PAGE);
-      this.reading = false;
+      this.reading = null;
       if (this.stopped) return;
       if (rows === null) {
         this.stopped = true;
@@ -63,6 +74,7 @@ export class RowPages<Row> {
       for (const old of this.pages.keys()) {
         if (this.pages.size <= KEPT) break;
         this.pages.delete(old);
+        this.old.delete(old);
       }
       this.arrived();
     }

@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { LINES, NEEDLE, PICTURE, serve, proxyTo } from "./server.mjs";
+import { EVENTS, LINES, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -1526,6 +1526,31 @@ const steps = [
       await page.waitFor("why it is not laid out", `${inAnswer(".answer-note")}?.textContent === ${JSON.stringify(texts.en.answer.asItCame.replace("{{reason}}", texts.en.answer.notFormatted.malformed))}`);
       expect((await page.shownBody()) === '{"a": ', "what is not well written is not shown as it came");
       await page.accessible("an answer that is not well written");
+    },
+  ],
+  [
+    "a stream is seen as it comes, and one that is stopped keeps what had come",
+    async () => {
+      const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
+      const rows = `[...document.querySelectorAll('.tab-panel:not([hidden]) .body-text')].map((row) => row.textContent)`;
+      await page.sendTo(`${server.address}/events`);
+      await page.waitFor("the first events, and not all", `((rows) => rows.length > 0 && rows.length < ${EVENTS} && /^0:0\\d\\.\\d{3} {2}message_start/.test(rows[0]))(${rows})`);
+      expect(await driver.evaluate(`${inAnswer(".answer-status")}.textContent === '200 OK' && !${inAnswer("[data-value=headers]")}`), "the answer says that it has ended");
+      await page.waitFor("every event", `${rows}.length === ${EVENTS} && ${rows}.at(-1).includes(${JSON.stringify(WORDS.at(-1))})`);
+      await page.accessible("a stream that comes");
+      await page.shot("30-events-light");
+      await page.choose(texts.en.answer.views, "joined");
+      await page.waitFor("the text of its pieces", `${rows}.join("") === ${JSON.stringify(WORDS.join(""))}`);
+      await page.shot("31-events-text-light");
+      await page.clickButton(texts.en.answer.cancel);
+      await page.waitFor("what had come, and that it was stopped", `${inAnswer(".answer-note")}?.textContent === ${JSON.stringify(texts.en.answer.stopped)} && ${rows}.join("") === ${JSON.stringify(WORDS.join(""))}`);
+      await page.choose(texts.en.answer.views, "raw");
+      await page.waitFor("the stream as it came", `${rows}[0] === 'event: message_start'`);
+      await page.choose(texts.en.answer.views, "events");
+      await page.searchFor("the limestone");
+      await page.waitFor("the match in the last event", `${inAnswer(".body-mark")}?.closest('.body-row').querySelector('.body-line').textContent === '${EVENTS}'`);
+      await page.accessible("a stream that was stopped");
+      expect(server.asked("/events") === 1, "a stream was asked for again");
       // The next steps want a tab with nothing written.
       await page.clickButton("Close New request 2", { label: true });
       await page.waitForDialog(texts.en.discard.confirm);
@@ -2085,6 +2110,12 @@ const steps = [
       await page.accessible("the headers of an answer in the dark theme");
       await page.shot("17-headers-dark-spanish");
       await page.choose("Partes de la respuesta", "body");
+      await page.sendTo(`${server.address}/events`);
+      await page.waitFor("every event", `document.querySelectorAll('.tab-panel:not([hidden]) .body-heading').length === ${EVENTS}`);
+      await page.accessible("a stream that comes, in the dark theme");
+      await page.shot("32-events-dark-spanish");
+      await page.clickButton("Cancelar");
+      await page.waitForAnswer("200 OK");
       await timed("opened", async () => {
         await page.sendTo(`${server.address}/big`);
         await page.waitForAnswer("200 OK");

@@ -42,9 +42,9 @@ use connect::{Connection, Sender, has_too_many, open};
 use cookies::Cookies;
 use error::chain;
 use idle::{Idle, Key};
-use lifecycle::Lifecycle;
+use lifecycle::{Lifecycle, Stream};
 use payload::{Sent, Upload};
-use receive::{drop_body, head_of, receive};
+use receive::{drop_body, follow, head_of, receive};
 use redirects::{Next, after, tls_elsewhere};
 use route::Routes;
 use route_questions::Waiting;
@@ -61,7 +61,7 @@ pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
 pub(crate) use outgoing::{read_header, read_method};
 pub use payload::Payload;
-pub use receive::{Answer, Head, HttpVersion};
+pub use receive::{Answer, Cut, Head, HttpVersion};
 pub use redirects::{Following, Hop, NotFollowed, Redirects};
 pub use route::Route;
 pub(crate) use route::RouteParts;
@@ -88,7 +88,8 @@ pub struct Terms {
 pub struct Limits {
     /// To open the connection, TLS included.
     pub connect: Duration,
-    /// The whole send. `None`: as long as it takes, and the person can cancel it.
+    /// The whole send. `None`: as long as it takes, and the person can cancel it. An answer that is
+    /// a stream has to start within it, and then takes as long as it takes.
     pub whole: Option<Duration>,
 }
 
@@ -293,7 +294,7 @@ async fn run(
         .whole
         .and_then(|after| Deadline::new(Limit::Whole, after, lifecycle));
     match exchange(shared, outgoing, terms, whole, cookies, lifecycle).await {
-        Ok(Ended {
+        Ok(Ended::Whole {
             head,
             body,
             received,
@@ -301,16 +302,23 @@ async fn run(
         }) => lifecycle.done(|timings, hops| {
             Answer::new(head, body, received, timings).after(hops, not_followed)
         }),
+        Ok(Ended::Stream) => {
+            lifecycle.stream_ended(None);
+        }
         Err(error) => lifecycle.failed(error),
     }
 }
 
 /// The last answer of a send.
-struct Ended {
-    head: Arc<Head>,
-    body: Body,
-    received: u64,
-    not_followed: Option<NotFollowed>,
+enum Ended {
+    Whole {
+        head: Arc<Head>,
+        body: Body,
+        received: u64,
+        not_followed: Option<NotFollowed>,
+    },
+    /// The lifecycle has it, as it came.
+    Stream,
 }
 
 /// Sends `outgoing`, and then what each answer points to, if it is followed.
@@ -372,20 +380,34 @@ async fn exchange(
             }
         };
         let head = Arc::new(head_of(&response));
-        lifecycle.answered(head.clone());
-        let received = receive(response.into_body(), &head, lifecycle, whole).await;
         // The server had started to answer, and the rest of the body could not be read.
-        let (body, received) = received.map_err(|error| match sent.problem() {
+        let unread = |error: SendError| match sent.problem() {
             Some(problem) => SendError { problem, ..error },
             None => error,
-        })?;
+        };
+        let ended = if let Some(events) = head.events() {
+            lifecycle.streams(Stream {
+                head: head.clone(),
+                events: events.clone(),
+                not_followed,
+                received: 0,
+            });
+            let followed = follow(response.into_body(), &head, &events, lifecycle).await;
+            followed.map_err(unread)?;
+            Ended::Stream
+        } else {
+            lifecycle.answered(head.clone());
+            let received = receive(response.into_body(), &head, lifecycle, whole).await;
+            let (body, received) = received.map_err(unread)?;
+            Ended::Whole {
+                head,
+                body,
+                received,
+                not_followed,
+            }
+        };
         shared.idle.keep(key, connection).await;
-        return Ok(Ended {
-            head,
-            body,
-            received,
-            not_followed,
-        });
+        return Ok(ended);
     }
 }
 

@@ -10,15 +10,16 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
 use spelaionapi_core::body::{
-    Body, Format, Look, NotFormatted, NotShown, SearchProblem, SearchText, Start,
+    Body, EventRow, Events, Format, Look, NotFormatted, NotShown, Row, SearchProblem, SearchText,
+    Size, Start,
 };
-use spelaionapi_core::send::{Answer, Hop, HttpVersion, Phase, Timings};
+use spelaionapi_core::send::{Answer, Cut, Hop, HttpVersion, Phase, Timings};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::error::{CmdResult, CommandError};
-use crate::sends::{NotFollowedItem, PhaseItem, Sends};
+use crate::sends::{NotFollowedItem, PhaseItem, SendErrorItem, Sends, ToRead};
 
 /// What a body can be shown as.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
@@ -148,6 +149,72 @@ impl std::fmt::Debug for HeaderItem {
     }
 }
 
+/// How long a text is.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SizeItem {
+    #[specta(type = Number)]
+    pub length: u64,
+    /// As `read_body` counts them.
+    #[specta(type = Number)]
+    pub rows: u64,
+}
+
+impl From<Size> for SizeItem {
+    fn from(Size { length, rows }: Size) -> Self {
+        Self { length, rows }
+    }
+}
+
+/// What has come of an answer that is a stream of events. They are read by `read_body`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct StreamItem {
+    /// How many events.
+    #[specta(type = Number)]
+    pub count: u64,
+    /// The list of them.
+    pub events: SizeItem,
+    /// The body as it came.
+    pub raw: SizeItem,
+    /// The text of a language model; `null` when there is nothing of one.
+    pub joined: Option<SizeItem>,
+}
+
+impl From<&Events> for StreamItem {
+    fn from(events: &Events) -> Self {
+        let sizes = events.sizes();
+        Self {
+            count: sizes.count,
+            events: sizes.list.into(),
+            raw: sizes.raw.into(),
+            joined: sizes.joined.map(SizeItem::from),
+        }
+    }
+}
+
+/// Why a stream has only what had come: its server had not ended it.
+#[derive(Debug, Clone, PartialEq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum CutItem {
+    /// The person stopped it.
+    Stopped,
+    Failed {
+        error: SendErrorItem,
+    },
+}
+
+impl From<&Cut> for CutItem {
+    fn from(cut: &Cut) -> Self {
+        match cut {
+            Cut::Stopped => Self::Stopped,
+            Cut::Failed(error) => Self::Failed {
+                error: error.into(),
+            },
+        }
+    }
+}
+
 /// A whole answer without its body, which is read by `read_body`.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -175,6 +242,9 @@ pub struct AnswerItem {
     #[specta(type = Number)]
     pub rows: u64,
     pub look: LookItem,
+    /// The events that it is, if it came as a stream.
+    pub stream: Option<StreamItem>,
+    pub cut: Option<CutItem>,
 }
 
 impl From<&Answer> for AnswerItem {
@@ -196,11 +266,13 @@ impl From<&Answer> for AnswerItem {
             received: answer.received,
             rows: answer.body.rows(),
             look: answer.look().into(),
+            stream: answer.events.as_ref().map(StreamItem::from),
+            cut: answer.cut.as_ref().map(CutItem::from),
         }
     }
 }
 
-/// Which of an answer's bodies.
+/// Which of an answer's bodies. While a stream comes, what has come of it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub enum BodyViewItem {
@@ -210,10 +282,44 @@ pub enum BodyViewItem {
     Formatted,
     /// What a path found in it, by the number that `filter_body` gave.
     Filtered { filter: u32 },
+    /// The list of the events of a stream.
+    Events,
+    /// What a language model says in them.
+    Joined,
 }
 
-/// An answer's body laid out to be read. The first time, it takes a while.
-pub(crate) fn formatted(answer: &Answer) -> CmdResult<Body> {
+/// One of the texts of an answer, whose rows are read.
+pub(crate) enum Text {
+    Body(Body),
+    Events(Events),
+}
+
+/// `filtered` is what a path found, when that is what is shown.
+pub(crate) fn text_of(
+    read: &ToRead,
+    view: BodyViewItem,
+    filtered: Option<Body>,
+) -> CmdResult<Text> {
+    let (events, answer) = match read {
+        ToRead::Answer(answer) => (answer.events.as_ref(), Some(answer)),
+        ToRead::Stream(events) => (Some(events), None),
+    };
+    let body = match view {
+        BodyViewItem::Raw => match answer {
+            Some(answer) => Some(answer.body.clone()),
+            None => events.map(Events::raw),
+        },
+        BodyViewItem::Formatted => answer.map(|answer| formatted(answer)).transpose()?,
+        BodyViewItem::Events => return events.cloned().map(Text::Events).ok_or(NO_ANSWER),
+        BodyViewItem::Joined => events.and_then(Events::joined),
+        BodyViewItem::Filtered { .. } => filtered,
+    };
+    body.map(Text::Body).ok_or(NO_ANSWER)
+}
+
+const NO_ANSWER: CommandError = CommandError::NoAnswer;
+
+fn formatted(answer: &Answer) -> CmdResult<Body> {
     answer
         .formatted()
         .map_err(|problem| CommandError::NotFormatted {
@@ -256,22 +362,13 @@ impl From<NotFormatted> for NotFormattedItem {
     }
 }
 
-/// How long a body is once it is laid out.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
-#[serde(rename_all = "camelCase")]
-pub struct FormattedItem {
-    #[specta(type = Number)]
-    pub length: u64,
-    #[specta(type = Number)]
-    pub rows: u64,
-}
-
 /// Lays an answer's body out to be read, once: `read_body` and `find_in_body` have it then.
+/// Answers with how long it is then.
 #[command]
-pub async fn format_body(send: u32, sends: State<'_, Sends>) -> CmdResult<FormattedItem> {
+pub async fn format_body(send: u32, sends: State<'_, Sends>) -> CmdResult<SizeItem> {
     let answer = sends.answer(send)?;
     let body = blocking(move || formatted(&answer)).await?;
-    Ok(FormattedItem {
+    Ok(SizeItem {
         length: body.len(),
         rows: body.rows(),
     })
@@ -284,6 +381,9 @@ pub struct BodyRowItem {
     /// Its line's number, from 1; `null` when it goes on with the line of the row before it.
     #[specta(type = Option<Number>)]
     pub line: Option<u64>,
+    /// How much of the text, as JavaScript counts, is said of an event before its data: when it
+    /// came, its name and its id. In the list of the events `line` is the event's number.
+    pub heading: u32,
     pub text: String,
 }
 
@@ -304,20 +404,36 @@ pub async fn read_body(
     window: BodyWindowItem,
     sends: State<'_, Sends>,
 ) -> CmdResult<Vec<BodyRowItem>> {
-    let body = sends.body(send, view)?;
-    let rows = blocking(move || {
-        body()?
-            .window(window.first, window.count.into())
-            .map_err(not_read)
-    })
-    .await?;
-    Ok(rows
-        .into_iter()
-        .map(|row| BodyRowItem {
-            line: row.line,
-            text: row.text,
+    let text_of = sends.text(send, view)?;
+    blocking(move || {
+        let (first, count) = (window.first, window.count.into());
+        Ok(match text_of()? {
+            Text::Body(body) => {
+                let rows = body.window(first, count).map_err(not_read)?;
+                let row = |row: Row| BodyRowItem {
+                    line: row.line,
+                    heading: 0,
+                    text: row.text,
+                };
+                rows.into_iter().map(row).collect()
+            }
+            Text::Events(events) => {
+                let rows = events.window(first, count).map_err(not_read)?;
+                let row = |row: EventRow| BodyRowItem {
+                    line: row.number,
+                    heading: small(row.heading),
+                    text: row.text,
+                };
+                rows.into_iter().map(row).collect()
+            }
         })
-        .collect())
+    })
+    .await
+}
+
+/// For what is in a row, which is never longer than what this holds.
+fn small(number: usize) -> u32 {
+    u32::try_from(number).unwrap_or(u32::MAX)
 }
 
 /// Where a search starts from: `after` and `before` have the offset of the match they leave.
@@ -381,10 +497,15 @@ pub async fn find_in_body(
         SearchStartItem::After { offset } => Start::After(offset),
         SearchStartItem::Before { offset } => Start::Before(offset),
     };
-    let body = sends.body(send, view)?;
-    let found = blocking(move || body()?.find(&text, start).map_err(not_read)).await?;
-    // A row is never longer than what these hold.
-    let small = |number: usize| u32::try_from(number).unwrap_or(u32::MAX);
+    let text_of = sends.text(send, view)?;
+    let found = blocking(move || {
+        match text_of()? {
+            Text::Body(body) => body.find(&text, start),
+            Text::Events(events) => events.find(&text, start),
+        }
+        .map_err(not_read)
+    })
+    .await?;
     Ok(found.map(|found| FoundItem {
         offset: found.offset,
         row: found.row,
