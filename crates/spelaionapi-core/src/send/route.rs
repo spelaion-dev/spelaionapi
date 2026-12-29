@@ -5,7 +5,7 @@
 //!
 //! What goes in the clear by the person's HTTP proxy is asked of the proxy itself, as a browser
 //! does, since few let anybody through to a port that is not of TLS. The password of the proxy
-//! goes with it to the proxy, and by no other connection.
+//! goes with it to the proxy, by no other connection, and only once it asks for it (`by_proxy`).
 //!
 //! A password is kept in the keychain only once it let somebody in, and one from there that did not
 //! is asked for the next time.
@@ -22,7 +22,8 @@ use std::time::{Duration, Instant};
 use async_trait::async_trait;
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hyper::header::HeaderValue;
+use hyper::StatusCode;
+use hyper::header::{HeaderValue, PROXY_AUTHORIZATION};
 use spelaion_files::keychain::{self, Keychain};
 use spelaion_files::keychain_names::key_passphrase;
 use spelaion_files::profiles::ProfileFile;
@@ -36,9 +37,10 @@ use spelaion_transport::{
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 use tokio::net::TcpStream;
 
-use super::connect::reach;
+use super::by_proxy::{Says, have_basic, says};
+use super::connect::{Connection, reach};
 use super::error::{SendError, SendProblem, chain};
-use super::lifecycle::{Lifecycle, Phase};
+use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::{Outgoing, Server};
 use super::route_error::{RouteError, RouteProblem, RouteStep};
 use super::route_questions::{RouteAnswer, RouteQuestion};
@@ -179,6 +181,28 @@ impl RouteParts {
         proxy.map_or_else(String::new, |proxy| with_port(&proxy.host, proxy.port))
     }
 
+    /// Whether it is the person's HTTP proxy, which can say how it wants to be told who goes by it.
+    fn can_say_how(&self) -> bool {
+        let proxy = self.spec.proxy.as_ref();
+        self.is_persons() && proxy.is_some_and(|proxy| proxy.kind == ProxyKind::Http)
+    }
+
+    /// Whether there is somebody to tell it of, once it asks.
+    fn waits_to_be_asked(&self) -> bool {
+        let proxy = self.spec.proxy.as_ref();
+        self.can_say_how() && proxy.is_some_and(|proxy| proxy.user.is_some())
+    }
+
+    /// What it says, with nobody for its proxy to be told of.
+    fn nobodys_spec(&self) -> RouteSpec {
+        let mut spec = self.spec.clone();
+        if let Some(proxy) = &mut spec.proxy {
+            proxy.user = None;
+            proxy.password = None;
+        }
+        spec
+    }
+
     /// What it says, with the password that the keychain has of the person's proxy. The ones of a
     /// profile were read before.
     async fn whole_spec(&self) -> RouteSpec {
@@ -207,6 +231,25 @@ impl RouteParts {
             None => ProxyProblem::AsksWho { proxy },
         };
         SendError::new(Phase::Route, SendProblem::Proxy(problem))
+    }
+
+    /// The person's proxy only takes who goes by it in one of `ways`, and none is ours.
+    fn asks_otherwise(&self, ways: Vec<String>) -> SendError {
+        let proxy = self.proxy();
+        let problem = ProxyProblem::AsksOtherwise { proxy, ways };
+        SendError::new(Phase::Route, SendProblem::Proxy(problem))
+    }
+
+    /// A connection to its proxy itself.
+    pub(super) async fn reach_proxy(&self) -> Result<TcpStream, SendError> {
+        let Some(proxy) = &self.spec.proxy else {
+            return Err(SendError::new(Phase::Route, SendProblem::Internal));
+        };
+        let reached = reach(&proxy.host, proxy.port).await;
+        reached.map_err(|error| {
+            let detail = format!("could not reach the proxy: {}", chain(&error));
+            self.broken(detail)
+        })
     }
 
     /// The person's proxy itself failed.
@@ -351,12 +394,18 @@ impl fmt::Debug for Route {
 pub(super) struct Opened {
     way: Arc<transport::Route>,
     parts: Arc<RouteParts>,
-    /// What it was opened with.
-    spec: Arc<RouteSpec>,
-    /// Who goes by its proxy, with the password that it was told.
+    /// Who goes by its proxy, with the password that it is told. `None`: nobody was asked for.
     credential: Option<Arc<Credential>>,
-    /// The proxy's password that the person wants kept, while nothing has gone by it.
-    unchecked: Arc<Mutex<Option<Secret>>>,
+    standing: Arc<Mutex<Standing>>,
+}
+
+/// What its proxy has said of who goes by it.
+enum Standing {
+    /// Not that it does not take them. The password is one that the person wants kept, until it
+    /// says yes.
+    Good(Option<Secret>),
+    /// Nothing more goes by it.
+    Refused,
 }
 
 /// It has no `Debug`.
@@ -398,7 +447,37 @@ impl Credential {
 
 impl Opened {
     fn is_up(&self) -> bool {
-        *self.way.state().borrow() == ConnectionState::Up
+        *self.way.state().borrow() == ConnectionState::Up && !self.is_refused()
+    }
+
+    fn standing(&self) -> MutexGuard<'_, Standing> {
+        self.standing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Whether its proxy does not take who goes by it any more.
+    pub fn is_refused(&self) -> bool {
+        matches!(*self.standing(), Standing::Refused)
+    }
+
+    /// Why its proxy, which is the person's, did not let by who asked for `server`.
+    async fn refusal(&self, server: &Server) -> SendError {
+        // Only who was told of can be wrong.
+        if self.credential.is_none()
+            && self.parts.can_say_how()
+            && let Ok(Says::Who(ways)) = says(&self.parts, server, false, None).await
+        {
+            return self.refusal_for(ways);
+        }
+        self.parts.refusal()
+    }
+
+    /// The same, when it has said that it wants to be told in one of `ways`.
+    fn refusal_for(&self, ways: Vec<String>) -> SendError {
+        if self.credential.is_none() && !have_basic(&ways) {
+            self.parts.asks_otherwise(ways)
+        } else {
+            self.parts.refusal()
+        }
     }
 
     pub fn credential(&self) -> Option<&Credential> {
@@ -424,6 +503,9 @@ impl Routes {
             && is_proxy_refusal(error)
         {
             self.not_let_in(opened);
+            if opened.parts.is_persons() {
+                return Err(opened.refusal(server).await);
+            }
         }
         let stream = stream.map_err(|error| Self::not_reached(error, opened, server))?;
         self.let_in(opened).await;
@@ -436,9 +518,6 @@ impl Routes {
     fn not_reached(error: TransportError, opened: &Opened, server: &Server) -> SendError {
         let (host, port) = (server.name(), server.port);
         let problem = match error {
-            error if opened.parts.is_persons() && is_proxy_refusal(&error) => {
-                return opened.parts.refusal();
-            }
             TransportError::Proxy {
                 message, failure, ..
             } if opened.parts.is_persons() => {
@@ -467,31 +546,52 @@ impl Routes {
 
     /// A connection to the proxy of `opened` itself, to ask it for what goes in the clear.
     pub async fn to_proxy(&self, opened: &Opened) -> Result<TcpStream, SendError> {
-        let Some(proxy) = &opened.spec.proxy else {
-            return Err(SendError::new(Phase::Route, SendProblem::Internal));
-        };
-        let reached = reach(&proxy.host, proxy.port).await;
-        reached.map_err(|error| {
-            let detail = format!("could not reach the proxy: {}", chain(&error));
-            opened.parts.broken(detail)
-        })
+        opened.parts.reach_proxy().await
     }
 
-    /// The proxy of `opened` answered what was asked of it: whether it let who asked in.
-    pub async fn answered(&self, opened: &Opened, let_in: bool) -> Result<(), SendError> {
-        if let_in {
+    /// `outgoing` was answered with `status` by `connection`. If it is to a proxy, whether it lets
+    /// in who goes by it. A 407 may be of the server that it was asked for, and then it is an
+    /// answer as any other; so it is when nobody can say whose it is.
+    pub async fn answered(
+        &self,
+        connection: &Connection,
+        outgoing: &Outgoing,
+        status: StatusCode,
+    ) -> Result<(), SendError> {
+        let way = connection.way.as_ref().filter(|_| connection.forwards);
+        // Whoever writes who goes by the proxy sees what it says of it.
+        let own = outgoing.headers.contains_key(PROXY_AUTHORIZATION);
+        let Some(opened) = way.filter(|_| !own) else {
+            return Ok(());
+        };
+        if status != StatusCode::PROXY_AUTHENTICATION_REQUIRED {
             self.let_in(opened).await;
-            Ok(())
-        } else {
-            self.not_let_in(opened);
-            Err(opened.parts.refusal())
+            return Ok(());
+        }
+        let said = says(&opened.parts, &outgoing.server, true, opened.credential()).await;
+        match said {
+            Ok(Says::Goes) => {
+                self.let_in(opened).await;
+                Ok(())
+            }
+            Ok(Says::Who(ways)) => {
+                self.not_let_in(opened);
+                Err(opened.refusal_for(ways))
+            }
+            Ok(Says::Neither) | Err(_) => {
+                // It may be wrong, and nobody would be asked for another.
+                self.not_let_in(opened);
+                Ok(())
+            }
         }
     }
 
     /// The proxy of `opened` took its password: it is kept, if the person wants.
     async fn let_in(&self, opened: &Opened) {
-        let unchecked = opened.unchecked.lock();
-        let password = unchecked.unwrap_or_else(PoisonError::into_inner).take();
+        let password = match &mut *opened.standing() {
+            Standing::Good(password) => password.take(),
+            Standing::Refused => None,
+        };
         if let Some(password) = password {
             let entry = opened.parts.proxy_entry.clone();
             self.refused.accepted(entry.as_ref());
@@ -505,8 +605,7 @@ impl Routes {
         let password = opened.credential().map(|own| theirs(&own.password));
         let entry = opened.parts.proxy_entry.as_ref();
         self.refused.add(entry, password.as_ref());
-        self.alive()
-            .retain(|one| !Arc::ptr_eq(&one.opened.way, &opened.way));
+        *opened.standing() = Standing::Refused;
     }
 }
 
@@ -595,11 +694,47 @@ impl Routes {
         });
     }
 
-    /// Opens `route`, asking the person by `lifecycle` what it needs, and keeps it.
-    pub async fn open(
+    /// The way of `route` to `server`: one that is open, or another. An HTTP proxy of the person's
+    /// is told who goes by it only once it has asked for it in the way that is spoken here. Until
+    /// then it is asked at each connection, since it may not say the same of every server.
+    pub async fn way_to(
         self: &Arc<Self>,
         environment: &Option<String>,
         route: &Route,
+        server: &Server,
+        forwards: bool,
+        lifecycle: &Arc<Lifecycle>,
+    ) -> Result<Opened, SendError> {
+        let kept = self.take(environment, route);
+        let waits = route.parts.waits_to_be_asked();
+        if let Some(opened) = &kept
+            && (!waits || opened.credential.is_some())
+        {
+            return Ok(opened.clone());
+        }
+        lifecycle.connecting(ConnectPhase::Route);
+        if !waits {
+            return self.open(environment, route, true, lifecycle).await;
+        }
+        match says(&route.parts, server, forwards, None).await? {
+            Says::Who(ways) if have_basic(&ways) => {
+                self.open(environment, route, true, lifecycle).await
+            }
+            Says::Who(ways) => Err(route.parts.asks_otherwise(ways)),
+            Says::Goes | Says::Neither => match kept {
+                Some(opened) => Ok(opened),
+                None => self.open(environment, route, false, lifecycle).await,
+            },
+        }
+    }
+
+    /// Opens `route`, asking the person by `lifecycle` what it needs, and keeps it. `tells`: its
+    /// proxy is told who goes by it, if it says who.
+    async fn open(
+        self: &Arc<Self>,
+        environment: &Option<String>,
+        route: &Route,
+        tells: bool,
         lifecycle: &Arc<Lifecycle>,
     ) -> Result<Opened, SendError> {
         let parts = &route.parts;
@@ -609,7 +744,11 @@ impl Routes {
             refused: self.refused.clone(),
             proxy_password: Mutex::default(),
         });
-        let spec = self.refused.left_out(parts, parts.whole_spec().await);
+        let spec = if tells {
+            self.refused.left_out(parts, parts.whole_spec().await)
+        } else {
+            parts.nobodys_spec()
+        };
         let stage = Mutex::new(RouteStage::Hop(0));
         let observe = |now| *stage.lock().unwrap_or_else(PoisonError::into_inner) = now;
         // It is large, and this is deep in others.
@@ -640,18 +779,24 @@ impl Routes {
         let opened = Opened {
             way: Arc::new(opened),
             parts: parts.clone(),
-            spec: Arc::new(spec),
             credential,
-            unchecked: Arc::new(Mutex::new(unchecked)),
+            standing: Arc::new(Mutex::new(Standing::Good(unchecked))),
         };
         let now = Instant::now();
-        self.alive().push(Kept {
-            environment: route.of(environment).cloned(),
-            route: route.clone(),
-            opened: opened.clone(),
-            opened_at: now,
-            since: now,
-        });
+        {
+            let mut kept = self.alive();
+            if parts.waits_to_be_asked() && opened.credential.is_some() {
+                // It goes in the place of the ones from before it asked.
+                kept.retain(|one| one.route != *route || one.opened.credential.is_some());
+            }
+            kept.push(Kept {
+                environment: route.of(environment).cloned(),
+                route: route.clone(),
+                opened: opened.clone(),
+                opened_at: now,
+                since: now,
+            });
+        }
         // So that the last one is closed too, with no other send to do it.
         let routes = Arc::downgrade(self);
         tokio::spawn(async move {

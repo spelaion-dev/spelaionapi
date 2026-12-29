@@ -531,6 +531,8 @@
       "notSpoken": "The proxy is of the type “{{scheme}}”, which this app does not speak.",
       "badVariable": "The variable {{name}} does not have the address of a proxy.",
       "asksWho": "The proxy “{{proxy}}” asks for a user. Write it in Settings, under Proxy.",
+      "asksOtherwise": "The proxy “{{proxy}}” wants you to sign in with {{ways}}, which this app does not speak. No password has been sent to it.",
+      "asksUnsaid": "The proxy “{{proxy}}” wants you to sign in and does not say how. No password has been sent to it.",
       "notLetIn": "The proxy “{{proxy}}” did not let “{{user}}” in: check the user and the password."
     }
   },
