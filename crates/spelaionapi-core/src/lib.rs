@@ -5,7 +5,9 @@
 
 pub mod body;
 pub mod check;
+pub mod code;
 pub mod collections;
+mod copied;
 pub mod curl;
 pub mod environments;
 pub mod finder;

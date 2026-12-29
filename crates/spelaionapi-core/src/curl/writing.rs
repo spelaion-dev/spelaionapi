@@ -1,36 +1,10 @@
 //! A tab as a cURL command: what would be sent, with its variables as they are written.
 
-use std::collections::BTreeMap;
-
-use url::{Url, form_urlencoded};
-
 use super::Shell;
 use super::words::write;
-use crate::collections::{
-    ApiKeyPlace, Auth, Beside, Body, Content, Inherited, Part, Row, around_variables, fill_path,
-    is_same_server, variables_in,
-};
-use crate::secrets::Hiding;
-use crate::send::{Draft, DraftProblem, as_it_reads, sent_parts, written_form};
-
-/// Whether a copy has what may be secret in it.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub enum Secrets {
-    Hidden,
-    /// The person asked for them.
-    Shown,
-}
-
-/// A command to be copied. It may have a secret, if it was asked for: it has no `Debug`.
-#[derive(Clone, PartialEq, Eq)]
-pub struct Copied {
-    pub text: String,
-    /// What is not in it, by its name: `HIDDEN` is in its place.
-    pub hidden: Vec<String>,
-}
-
-/// In the place of a secret. It means nothing to a shell, to an address nor to a JSON.
-const HIDDEN: &str = "HIDDEN";
+use crate::collections::{Beside, Body, Content, Inherited, Part, Row};
+use crate::copied::{Copied, Resolved, Secrets, encoded, resolve, whole_path};
+use crate::send::{Draft, DraftProblem, sent_parts, written_form};
 
 /// `draft` as a command for `shell`, with what its folders give. It opens nothing and sends
 /// nothing. A variable that is left is `{{name}}` in it.
@@ -40,71 +14,14 @@ pub fn copy_as_curl(
     shell: Shell,
     secrets: Secrets,
 ) -> Result<Copied, DraftProblem> {
-    let whole = draft.whole(given, |_| false)?;
-    let address = whole.address();
-    let given = whole.given;
-    if secrets == Secrets::Shown {
-        // The one that a send would stop is not written to go there either.
-        for credential in &given.credentials {
-            let own = credential.folder.base_url.as_deref();
-            let goes_after_it =
-                draft.address.trim().starts_with('/') && own == given.base_url.as_deref();
-            if !(goes_after_it || is_same_server(&address, own)) || !credential.is_for_its_host() {
-                return Err(DraftProblem::CredentialElsewhere {
-                    name: credential.name.clone(),
-                    file: credential.folder.file.clone(),
-                });
-            }
-        }
-    }
-
-    let mut hiding = Hiding::new(HIDDEN);
-    let mut headers = given.headers;
-    let mut path = draft.path.clone();
-    if secrets == Secrets::Hidden {
-        // By its name: once it is in the address it has none.
-        path.retain(|name, _| address.contains(&format!("{{{name}}}")));
-        for (name, value) in &mut path {
-            *value = hiding.value(name, value);
-        }
-    }
-    let mut address = with_path(&address, &path)?;
-    let mut user = None;
-    match given.auth {
-        Auth::None => {}
-        Auth::Basic { username, password } => user = Some((username, password)),
-        Auth::Bearer { token } => {
-            headers.push(Row::new("Authorization", format!("Bearer {token}")))
-        }
-        Auth::ApiKey { name, value, place } => {
-            // Whatever it is called, it is a secret.
-            let value = match secrets {
-                Secrets::Hidden => hiding.key(&name, &value),
-                Secrets::Shown => value,
-            };
-            match place {
-                ApiKeyPlace::Header => headers.push(Row::new(name, value)),
-                ApiKeyPlace::Query => {
-                    let sign = if address.contains('?') { '&' } else { '?' };
-                    address = format!("{address}{sign}{}={}", encoded(&name), encoded(&value));
-                }
-            }
-        }
-    }
-    let mut body = draft.body.clone();
-    if secrets == Secrets::Hidden {
-        address = hiding.address(&address);
-        hiding.rows(&mut headers);
-        user = user.map(|(name, password)| {
-            // Some services have their key as the user.
-            let name = hiding.name(&name, &name);
-            (name, hiding.value("password", &password))
-        });
-        if let Some(body) = &mut body {
-            hiding.body(body);
-        }
-    }
-
+    let Resolved {
+        address,
+        user,
+        headers,
+        body,
+        beside,
+        hidden,
+    } = resolve(draft, given, secrets)?;
     let word = |text: &str| text.to_owned();
     let program = match shell {
         // In Windows PowerShell `curl` is another command.
@@ -116,9 +33,7 @@ pub fn copy_as_curl(
     if address.contains(['[', ']', '{', '}']) {
         groups[0].insert(1, word("--globoff"));
     }
-    let body = body
-        .as_ref()
-        .map(|body| with_body(body, given.beside.as_ref()));
+    let body = body.as_ref().map(|body| with_body(body, beside.as_ref()));
     let (own_type, body) = body.unwrap_or_default();
     let usual = if body.is_empty() { "GET" } else { "POST" };
     match draft.method.as_str() {
@@ -152,50 +67,8 @@ pub fn copy_as_curl(
     groups.extend(body);
     Ok(Copied {
         text: write(&groups, shell),
-        hidden: hiding.hidden,
+        hidden,
     })
-}
-
-/// A value as a query or a form has it. A variable is encoded once it is replaced.
-fn encoded(value: &str) -> String {
-    around_variables(value, |text| {
-        form_urlencoded::byte_serialize(text.as_bytes()).collect()
-    })
-}
-
-/// `address` as it is sent, with the values that its path has. One that is not there yet stays
-/// as `{name}`.
-fn with_path(address: &str, values: &BTreeMap<String, String>) -> Result<String, DraftProblem> {
-    let address = &address[..address.find('#').unwrap_or(address.len())];
-    let (path, query) = address.split_at(address.find('?').unwrap_or(address.len()));
-    let mut path = path.to_owned();
-    let is_known = |value: &String| !value.is_empty() && variables_in(value).0 == 0;
-    if variables_in(&path).0 == 0 && values.values().all(is_known) {
-        path = fill_path(&path, values).or_else(|problem| match problem {
-            crate::collections::PathProblem::NoValue { .. } => Ok(path),
-            problem => Err(problem),
-        })?;
-    } else {
-        for (name, value) in values.iter().filter(|(_, value)| !value.is_empty()) {
-            // One of the path is not one of the environment: `{id}` is in `{{id}}` too.
-            let (from, marked) = (format!("{{{name}}}"), format!("\0{name}\0"));
-            path = path
-                .replace(&format!("{{{from}}}"), &marked)
-                .replace(&from, value)
-                .replace(&marked, &format!("{{{from}}}"));
-        }
-    }
-    let whole = path + &as_it_reads(query);
-    Ok(match Url::parse(&whole) {
-        // `{` would be encoded in a path.
-        Ok(url) if !whole.contains(['{', '}']) => url.into(),
-        Ok(_) | Err(_) => whole.replace(' ', "%20"),
-    })
-}
-
-/// A file of a body, by its whole path: who runs the command may be anywhere.
-fn whole_path(file: &str, beside: Option<&Beside>) -> String {
-    beside.map_or_else(|| file.to_owned(), |b| b.at(file).display().to_string())
 }
 
 /// What `body` says it is, as a header has it after its colon, and its options.
@@ -262,7 +135,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::CollectionsFolder;
+    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder};
     use crate::curl::{Pasted, read_curl};
 
     fn draft(method: &str, address: &str) -> Draft {

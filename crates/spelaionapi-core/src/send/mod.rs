@@ -51,7 +51,7 @@ use route_questions::Waiting;
 use tls::TlsConfigs;
 
 pub(crate) use auth_secret::secrets_of;
-pub(crate) use content::{files_of, sent_parts, written_form};
+pub(crate) use content::{boundary, files_of, sent_parts, written_form};
 pub use cookies::CookieShown;
 pub(crate) use cookies::SentCookies;
 pub use draft::{Draft, DraftProblem};
@@ -59,6 +59,7 @@ pub(crate) use draft::{Made, Uses, as_it_reads};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
+pub(crate) use outgoing::{read_header, read_method};
 pub use payload::Payload;
 pub use receive::{Answer, Head, HttpVersion};
 pub use redirects::{Following, Hop, NotFollowed, Redirects};

@@ -651,7 +651,7 @@ fn words_of_a_program(line: &str) -> Vec<String> {
 
 /// `words` as a command that `shell` reads as those words, whatever they have in them. Each
 /// group goes in a line of its own.
-pub(super) fn write(groups: &[Vec<String>], shell: Shell) -> String {
+pub(crate) fn write(groups: &[Vec<String>], shell: Shell) -> String {
     let (go_on, write): (&str, fn(&str) -> String) = match shell {
         Shell::Bash => (" \\\n  ", for_bash),
         Shell::PowerShell => (" `\n  ", for_power_shell),

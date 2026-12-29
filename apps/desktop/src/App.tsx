@@ -7,7 +7,7 @@ import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { CookiesDialog } from "./components/CookiesDialog";
-import { CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
+import { CopyCodeDialog, CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
 import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
 import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
@@ -57,7 +57,7 @@ type Open =
   | { readonly kind: "forget"; readonly lost: readonly Forgotten[] }
   /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
-  | { readonly kind: "copyCurl"; readonly tab: Draft }
+  | { readonly kind: "copyCurl" | "copyCode"; readonly tab: Draft }
   | { readonly kind: "importPostman" }
   | { readonly kind: "clearHistory" }
   /** In the team's folder `inside`, or with `null` one of the person's. */
@@ -343,9 +343,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     setTabs((now) => pasted(now, result.data, into));
     return null;
   };
-  const copyCurl = (id: number) => {
+  const copyAs = (kind: "copyCurl" | "copyCode", id: number) => {
     const tab = tabs.tabs.find((one) => one.id === id);
-    if (tab !== undefined) setDialog({ kind: "copyCurl", tab });
+    if (tab !== undefined) setDialog({ kind, tab });
   };
 
   const runInTeam = (id: TeamCommand, team: string) => {
@@ -395,7 +395,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         setDialog({ kind: "pasteCurl", text: "", into: tabs.active });
         return;
       case "copy_as_curl":
-        if (tabs.active !== null) copyCurl(tabs.active);
+        if (tabs.active !== null) copyAs("copyCurl", tabs.active);
+        return;
+      case "copy_as_code":
+        if (tabs.active !== null) copyAs("copyCode", tabs.active);
         return;
       case "import_postman":
         setDialog({ kind: "importPostman" });
@@ -693,6 +696,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { tab } = dialog;
         return <CopyCurlDialog onWrite={(shell, secrets) => commands.copyAsCurl(draftItem(tab), shell, secrets)} onCancel={() => setDialog(null)} />;
       }
+      case "copyCode": {
+        const { tab } = dialog;
+        return <CopyCodeDialog onWrite={(language, shell, secrets) => commands.copyAsCode(draftItem(tab), language, shell, secrets)} onCancel={() => setDialog(null)} />;
+      }
       case "importPostman":
         return (
           <PostmanDialog
@@ -945,7 +952,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onActivate={(id) => setTabs((now) => activated(now, id))}
             onClose={(ids) => void askToClose(ids)}
             onMove={(id, to) => setTabs((now) => moved(now, id, to))}
-            onCopyCurl={copyCurl}
+            onCopyCurl={(id) => copyAs("copyCurl", id)}
+            onCopyCode={(id) => copyAs("copyCode", id)}
           />
           {open.status === "error" && open.error.kind !== "noPersonalFolder" && (
             <p className="notice" role="alert">

@@ -190,6 +190,11 @@ export const commands = {
 	 */
 	copyAsCurl: (draft: DraftItem_Deserialize, shell: ShellItem, secrets: boolean) => typedError<CopiedItem, CommandError_Serialize>(__TAURI_INVOKE("copy_as_curl", { draft, shell, secrets })),
 	/**
+	 *  What a tab has as code that sends it, with what its folders give. What may be secret is only
+	 *  in it with `secrets`: the person asked for it.
+	 */
+	copyAsCode: (draft: DraftItem_Deserialize, language: CodeLanguageItem, shell: ShellItem, secrets: boolean) => typedError<CodeItem, CommandError_Serialize>(__TAURI_INVOKE("copy_as_code", { draft, language, shell, secrets })),
+	/**
 	 *  Asks the person for some files, in the system's own dialog, and says where they are: none when
 	 *  they closed it. Nothing of them is read.
 	 */
@@ -424,6 +429,16 @@ export type ChangedItem_Serialize = {
 	id: string,
 	now: FileNowItem_Serialize,
 };
+
+/**  A tab as code. It has its secrets if they were asked for: it has no `Debug`. */
+export type CodeItem = {
+	text: string,
+	/**  What was hidden, by its name. */
+	hidden: string[],
+	leftOut: NotInCodeItem[],
+};
+
+export type CodeLanguageItem = "python" | "javaScript" | "go" | "java" | "cSharp" | "php" | "ruby" | "kotlin" | "powerShell" | "swift" | "c" | "rust" | "wget" | "http";
 
 /**  Why a command failed. `kind` tells the variants apart on the wire. */
 export type CommandError = CommandError_Serialize | CommandError_Deserialize;
@@ -1186,6 +1201,9 @@ export type NotFollowedItem = "notAddress" | "tooMany" | "bodyElsewhere" | "body
 
 /**  Why an answer is not laid out to be read. */
 export type NotFormattedItem = { kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "notKept"; detail: string };
+
+/**  Something of the request that its code does not have. */
+export type NotInCodeItem = { kind: "header"; name: string } | { kind: "body" } | { kind: "file"; path: string } | { kind: "noType" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem = NotInEnvironmentItem_Serialize | NotInEnvironmentItem_Deserialize;

@@ -3,9 +3,11 @@
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use spelaionapi_core::collections::Inherited;
 use spelaionapi_core::curl::{
     LeftOut, NotCurl, Pasted, Secrets, Shell, Why, copy_as_curl as copy, read_curl as read,
 };
+use spelaionapi_core::send::{Draft, DraftProblem};
 use spelaionapi_desktop_macros::command;
 use tauri::State;
 
@@ -144,6 +146,34 @@ pub async fn read_curl(text: String, shell: Option<ShellItem>) -> CmdResult<Past
     }
 }
 
+/// What a tab has, to be copied, and what its folders give.
+pub(crate) async fn with_its_folders(
+    draft: DraftItem,
+    requests: &State<'_, Requests>,
+) -> CmdResult<(Draft, Option<Inherited>)> {
+    let Some(folder) = draft.folder.clone() else {
+        return Ok((draft.with(None), None));
+    };
+    let shown = draft.saved.clone();
+    let (saved, given) = Requests::to_send(requests, folder, shown).await?;
+    Ok((draft.with(saved), Some(given)))
+}
+
+/// Whether a copy has its secrets: only when the person `asked` for them.
+pub(crate) fn asked_for(asked: bool) -> Secrets {
+    if asked {
+        Secrets::Shown
+    } else {
+        Secrets::Hidden
+    }
+}
+
+pub(crate) fn not_copied(problem: DraftProblem) -> CommandError {
+    CommandError::NotSent {
+        problem: problem.into(),
+    }
+}
+
 /// What a tab has as a cURL command, with what its folders give. What may be secret is only in
 /// it with `secrets`: the person asked for it.
 #[command]
@@ -153,25 +183,9 @@ pub async fn copy_as_curl(
     secrets: bool,
     requests: State<'_, Requests>,
 ) -> CmdResult<CopiedItem> {
-    let (saved, given) = match draft.folder.clone() {
-        Some(folder) => {
-            let shown = draft.saved.clone();
-            let (saved, given) = Requests::to_send(&requests, folder, shown).await?;
-            (saved, Some(given))
-        }
-        None => (None, None),
-    };
-    let secrets = if secrets {
-        Secrets::Shown
-    } else {
-        Secrets::Hidden
-    };
+    let (draft, given) = with_its_folders(draft, &requests).await?;
     blocking(move || {
-        let copied = copy(&draft.with(saved), given, shell.into(), secrets).map_err(|problem| {
-            CommandError::NotSent {
-                problem: problem.into(),
-            }
-        })?;
+        let copied = copy(&draft, given, shell.into(), asked_for(secrets)).map_err(not_copied)?;
         Ok(CopiedItem {
             text: copied.text,
             hidden: copied.hidden,
