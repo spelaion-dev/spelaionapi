@@ -4,7 +4,7 @@
 
 use std::fs::File;
 use std::io;
-use std::path::{Path, PathBuf};
+use std::path::{Component, Path, PathBuf, Prefix};
 use std::sync::Arc;
 
 use spelaion_files::FileOf;
@@ -19,7 +19,7 @@ use crate::trust::{Contents, FileNow, Vetted, body_item};
 /// stays inside its collection. A team's request can name no other file: a pull could send
 /// someone's private key.
 ///
-/// This is half of the check: `open_body_file` asks again once its variables are replaced, and
+/// This is half of the check: `place_of` asks again once its variables are replaced, and
 /// refuses one that leaves through a link.
 pub fn body_file_stays_inside(id: &str, file: &str) -> bool {
     // On Windows `\` separates too, and `:` starts at a drive or names a stream.
@@ -145,53 +145,151 @@ pub(crate) fn open_body_file(
     file: &str,
     beside: Option<&Beside>,
 ) -> Result<(PathBuf, File), BodyFileProblem> {
+    let path = place_of(file, beside, |path| {
+        path.canonicalize().map_err(|e| BodyFileProblem::from(&e))
+    })?;
+    // Before opening it: a pipe would wait for somebody to write in it.
+    len_of_a_file(std::fs::metadata(&path))?;
+    let opened = File::open(&path).map_err(|error| BodyFileProblem::from(&error))?;
+    len_of_a_file(opened.metadata())?;
+    Ok((path, opened))
+}
+
+/// Where that file is and how many bytes it has, without opening it: what is only being seen
+/// neither reads it nor asks another machine for anything. On Windows, asking for a path such as
+/// `\\server\share` is enough to offer that server the person's session. `None`: it is, or its
+/// links go, somewhere else than this machine and the folder of the request.
+pub(crate) fn see_body_file(
+    file: &str,
+    beside: Option<&Beside>,
+) -> Result<(PathBuf, Option<u64>), BodyFileProblem> {
+    let from = beside.map(|beside| beside.apis.as_path());
+    let here = |path: &Path| without_leaving(path, from).map_err(|e| BodyFileProblem::from(&e));
+    let path = place_of(file, beside, |path| {
+        // It cannot be inside the collection.
+        let path = here(path)?.ok_or(BodyFileProblem::Outside)?;
+        path.canonicalize().map_err(|e| BodyFileProblem::from(&e))
+    })?;
+    let real = match beside.map(|beside| beside.of) {
+        // Its links were followed already.
+        Some(FileOf::Team) => Some(path.clone()),
+        Some(FileOf::Person) | None => here(&path)?,
+    };
+    let len = real.map(|real| len_of_a_file(std::fs::metadata(real)));
+    Ok((path, len.transpose()?))
+}
+
+/// Where the file that a request's body names is. `real` says where the links of a path end: a
+/// team's is where they do, and not a name that has them.
+fn place_of(
+    file: &str,
+    beside: Option<&Beside>,
+    real: impl Fn(&Path) -> Result<PathBuf, BodyFileProblem>,
+) -> Result<PathBuf, BodyFileProblem> {
     if file.trim().is_empty() {
         return Err(BodyFileProblem::NoName);
     }
-    let path = match beside {
-        None if !Path::new(file).is_absolute() => return Err(BodyFileProblem::NotWhole),
-        None => PathBuf::from(file),
-        Some(
-            beside @ Beside {
-                apis, folder, of, ..
-            },
-        ) => {
-            let named = beside.at(file);
-            match of {
-                FileOf::Person => named,
-                FileOf::Team => {
-                    let own = file.rsplit('/').next().unwrap_or(file);
-                    let as_written = body_file_stays_inside(&format!("{folder}/_"), file);
-                    if !as_written || is_reserved(own) || link_to_all(apis, *of).is_some() {
-                        return Err(BodyFileProblem::Outside);
-                    }
-                    let collection = folder.split('/').next().unwrap_or(folder);
-                    let top = apis.join(collection);
-                    if is_link(&top) {
-                        return Err(BodyFileProblem::Outside);
-                    }
-                    // What is opened is where the links end, and not a name that has them.
-                    let real =
-                        |path: &Path| path.canonicalize().map_err(|e| BodyFileProblem::from(&e));
-                    let named: PathBuf = real(&named)?;
-                    if !named.starts_with(real(&top)?) {
-                        return Err(BodyFileProblem::Outside);
-                    }
-                    named
-                }
-            }
-        }
+    let Some(beside) = beside else {
+        let path = PathBuf::from(file);
+        return match path.is_absolute() {
+            true => Ok(path),
+            false => Err(BodyFileProblem::NotWhole),
+        };
     };
-    // Before opening it: a pipe would wait for somebody to write in it.
-    let is_file = |meta: io::Result<std::fs::Metadata>| match meta {
-        Ok(meta) if meta.is_file() => Ok(()),
+    let Beside {
+        apis, folder, of, ..
+    } = beside;
+    let named = beside.at(file);
+    match of {
+        FileOf::Person => Ok(named),
+        FileOf::Team => {
+            let own = file.rsplit('/').next().unwrap_or(file);
+            let as_written = body_file_stays_inside(&format!("{folder}/_"), file);
+            if !as_written || is_reserved(own) || link_to_all(apis, *of).is_some() {
+                return Err(BodyFileProblem::Outside);
+            }
+            let collection = folder.split('/').next().unwrap_or(folder);
+            let top = apis.join(collection);
+            if is_link(&top) {
+                return Err(BodyFileProblem::Outside);
+            }
+            let named = real(&named)?;
+            if !named.starts_with(real(&top)?) {
+                return Err(BodyFileProblem::Outside);
+            }
+            Ok(named)
+        }
+    }
+}
+
+/// How many bytes it has, if it is a file.
+fn len_of_a_file(meta: io::Result<std::fs::Metadata>) -> Result<u64, BodyFileProblem> {
+    match meta {
+        Ok(meta) if meta.is_file() => Ok(meta.len()),
         Ok(_) => Err(BodyFileProblem::NotAFile),
         Err(error) => Err((&error).into()),
+    }
+}
+
+/// How many links are followed: they can go round.
+const MOST_LINKS: usize = 40;
+
+/// Where the links of `path` end, each looked at before it is followed: the system would go
+/// through all of them at once. `None`: one goes, or `path` does, to another machine than the one
+/// that `from` is in.
+fn without_leaving(path: &Path, from: Option<&Path>) -> io::Result<Option<PathBuf>> {
+    // On Windows a `..` goes up before any link is followed, and this is what does it. Neither
+    // looks at the disk.
+    let mut path = std::path::absolute(path)?;
+    for _ in 0..=MOST_LINKS {
+        if !is_on_the_same_machine(&path, from) {
+            return Ok(None);
+        }
+        let Some(next) = with_its_first_link_followed(&path)? else {
+            return Ok(Some(path));
+        };
+        path = std::path::absolute(next)?;
+    }
+    Err(io::Error::other("it goes through too many links"))
+}
+
+fn with_its_first_link_followed(path: &Path) -> io::Result<Option<PathBuf>> {
+    let mut parts = path.components();
+    let mut so_far = PathBuf::new();
+    while let Some(part) = parts.next() {
+        let folder = so_far.clone();
+        so_far.push(part);
+        if matches!(part, Component::Normal(_)) && is_link(&so_far) {
+            let to = folder.join(std::fs::read_link(&so_far)?);
+            return Ok(Some(to.join(parts.as_path())));
+        }
+    }
+    Ok(None)
+}
+
+/// Whether `path`, a whole one, is in a disk of this machine, or in the share that `from` is in.
+/// Only Windows names another machine in a path.
+fn is_on_the_same_machine(path: &Path, from: Option<&Path>) -> bool {
+    let prefix_of = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_owned()),
+        Some(_) | None => None,
     };
-    is_file(std::fs::metadata(&path))?;
-    let opened = File::open(&path).map_err(|error| BodyFileProblem::from(&error))?;
-    is_file(opened.metadata())?;
-    Ok((path, opened))
+    let is_known = match path.components().next() {
+        Some(Component::Prefix(prefix)) => {
+            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
+                || prefix_of(path) == from.and_then(prefix_of)
+        }
+        Some(_) | None => true,
+    };
+    // `\??\UNC\server` is another way to say it, and no name has a `?` there.
+    let mut parts = path.components();
+    let has_question = |part: Component<'_>| match part {
+        Component::Normal(name) => name.to_string_lossy().contains('?'),
+        Component::Prefix(_) | Component::RootDir | Component::CurDir | Component::ParentDir => {
+            false
+        }
+    };
+    is_known && !(cfg!(windows) && parts.any(has_question))
 }
 
 /// Whether a `token`, a `password` or an API key's `value` leaves the secret to an environment.
@@ -361,6 +459,99 @@ mod tests {
         link_folder(&apis, &made.at("home/apis"));
         let sent = made.open(FileOf::Team, "a.json");
         assert_eq!(sent, Err(BodyFileProblem::Outside));
+    }
+
+    #[test]
+    fn what_is_seen_is_in_the_same_place_as_what_is_sent() {
+        let made = Made::new();
+        link_folder(&made.at("team/apis/shop/orders/out"), &made.at("home"));
+        link_folder(
+            &made.at("team/apis/shop/orders/up"),
+            &made.at("team/apis/shop"),
+        );
+        let round = made.at("team/apis/shop/orders/round");
+        fs::create_dir(&round).unwrap();
+        link_folder(&round.join("a"), &round);
+        let whole = made.at("home/id_rsa").display().to_string();
+        for of in [FileOf::Team, FileOf::Person] {
+            let beside = Beside {
+                apis: made.at("team/apis"),
+                folder: "shop/orders".into(),
+                of,
+                vetted: None,
+            };
+            for file in [
+                "a.json",
+                "../b.json",
+                "up/b.json",
+                "up/../../other/c.json",
+                "round/a/a/a/../../a.json",
+                "out/id_rsa",
+                "tools.toml",
+                "../../../../home/id_rsa",
+                &whole,
+                "gone.json",
+                "../orders",
+                "",
+            ] {
+                let opened = open_body_file(file, Some(&beside)).map(|(path, opened)| {
+                    let len = opened.metadata().unwrap().len();
+                    (path, Some(len))
+                });
+                assert_eq!(see_body_file(file, Some(&beside)), opened, "{file}");
+            }
+        }
+    }
+
+    #[test]
+    fn links_that_go_round_end() {
+        let made = Made::new();
+        let one = made.at("home/one");
+        link_folder(&one, &made.at("home/gone"));
+        fs::create_dir(made.at("home/gone")).unwrap();
+        fs::remove_dir(made.at("home/gone")).unwrap();
+        link_folder(&made.at("home/gone"), &one);
+        without_leaving(&one.join("x"), None).unwrap_err();
+    }
+
+    /// Nothing answers by these names, and nothing asks for them: a path is told by how it is
+    /// written, and a link by where it says that it goes.
+    #[cfg(windows)]
+    #[test]
+    fn another_machine_is_known_by_its_path() {
+        let see = |path: &str, from: Option<&str>| {
+            let from = from.map(Path::new);
+            is_on_the_same_machine(&std::path::absolute(path).unwrap(), from)
+        };
+        for path in [
+            r"\\a.invalid\s\x",
+            "//a.invalid/s/x",
+            r"\\?\UNC\a.invalid\s\x",
+            r"\\.\UNC\a.invalid\s\x",
+            r"\\?\GLOBALROOT\Device\Mup\a.invalid\s\x",
+            r"\??\UNC\a.invalid\s\x",
+            r"C:\a\..\??\UNC\a.invalid\s\x",
+        ] {
+            assert!(!see(path, None), "{path}");
+            assert!(!see(path, Some(r"C:\team")), "{path}");
+            assert!(!see(path, Some(r"\\b.invalid\s\team")), "{path}");
+        }
+        assert!(see(r"C:\a\x", None));
+        assert!(see(r"\\?\C:\a\x", None));
+        // A folder that is there already is being read from there.
+        let team = r"\\a.invalid\s\team";
+        assert!(see(&format!(r"{team}\x"), Some(team)));
+
+        let made = Made::new();
+        let link = made.at("home/linked");
+        match std::os::windows::fs::symlink_dir(r"\\a.invalid\s", &link) {
+            Ok(()) => {
+                let found = without_leaving(&link.join("x"), Some(&made.at("team/apis")));
+                assert_eq!(found.unwrap(), None);
+            }
+            // Only who may make links can try this: GitHub's runners can.
+            Err(error) => assert!(std::env::var_os("CI").is_none(), "{error}"),
+        }
     }
 
     #[test]

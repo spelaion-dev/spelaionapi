@@ -1434,13 +1434,13 @@ export type HeaderShownItem = HeaderShownItem_Serialize | HeaderShownItem_Deseri
 
 export type HeaderShownItem_Deserialize = {
 	name: string,
-	value: PieceItem[],
+	value: PieceItem_Deserialize[],
 	from: HeaderFromItem_Deserialize,
 };
 
 export type HeaderShownItem_Serialize = {
 	name: string,
-	value: PieceItem[],
+	value: PieceItem_Serialize[],
 	from: HeaderFromItem_Serialize,
 };
 
@@ -1964,13 +1964,25 @@ export type PdfPageItem = {
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
 
 /**  A piece of what is sent. */
-export type PieceItem = { kind: "text"; text: string } | 
+export type PieceItem = PieceItem_Serialize | PieceItem_Deserialize;
+
+/**  A piece of what is sent. */
+export type PieceItem_Deserialize = { kind: "text"; text: string } | 
 /**  A secret, or what may be one, by the name of its variable. */
 { kind: "variable"; name: string } | { kind: "hidden" } | { kind: "whenSent" } | 
 /**  What a file has. */
 { kind: "file"; path: string; 
-/**  In bytes. */
-length: number };
+/**  In bytes. `null`: it is in another machine, which is asked only when it is sent. */
+length?: number | null };
+
+/**  A piece of what is sent. */
+export type PieceItem_Serialize = { kind: "text"; text: string } | 
+/**  A secret, or what may be one, by the name of its variable. */
+{ kind: "variable"; name: string } | { kind: "hidden" } | { kind: "whenSent" } | 
+/**  What a file has. */
+{ kind: "file"; path: string; 
+/**  In bytes. `null`: it is in another machine, which is asked only when it is sent. */
+length: number | null };
 
 /**  A place of a body. */
 export type PlaceItem = {
@@ -2053,16 +2065,16 @@ export type PreviewItem = PreviewItem_Serialize | PreviewItem_Deserialize;
 
 export type PreviewItem_Deserialize = {
 	method: string,
-	address: PieceItem[],
+	address: PieceItem_Deserialize[],
 	headers: HeaderShownItem_Deserialize[],
-	body: PieceItem[],
+	body: PieceItem_Deserialize[],
 };
 
 export type PreviewItem_Serialize = {
 	method: string,
-	address: PieceItem[],
+	address: PieceItem_Serialize[],
 	headers: HeaderShownItem_Serialize[],
-	body: PieceItem[],
+	body: PieceItem_Serialize[],
 };
 
 /**  Why a file did not load. */

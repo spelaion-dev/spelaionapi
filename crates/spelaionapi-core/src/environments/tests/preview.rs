@@ -136,7 +136,7 @@ fn body_text(shown: &Preview) -> String {
     let one = |piece: &BodyPiece| match piece {
         BodyPiece::Of(piece) => text_of(std::slice::from_ref(piece)),
         BodyPiece::File { path, len } => {
-            format!("<{} {len}>", path.file_name().unwrap().display())
+            format!("<{} {len:?}>", path.file_name().unwrap().display())
         }
     };
     shown.body.iter().map(one).collect()
@@ -314,7 +314,7 @@ async fn what_is_shown_is_what_arrives() {
             BodyPiece::Of(piece) => pattern(std::slice::from_ref(piece), &worth),
             BodyPiece::File { path, len } => {
                 let has = std::fs::read_to_string(path).unwrap();
-                assert_eq!(has.len() as u64, *len);
+                assert_eq!(Some(has.len() as u64), *len);
                 regex::escape(&has)
             }
         };
@@ -607,4 +607,179 @@ fn what_would_not_be_sent_is_not_shown_as_if_it_were() {
         .unwrap_err();
     let told = unsent.preview(&Client::new(), &untouched()).unwrap_err();
     assert_eq!(told, refused);
+}
+
+fn bodies_with(file: &str) -> Vec<Body> {
+    let content = || Content::File { file: file.into() };
+    let part = Part {
+        name: "f".into(),
+        value: None,
+        file: Some(file.into()),
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    vec![
+        Body::File { file: file.into() },
+        Body::Json(content()),
+        Body::Xml(content()),
+        Body::Text(content()),
+        Body::Multipart { parts: vec![part] },
+    ]
+}
+
+fn files_in(shown: &Preview) -> Vec<Option<u64>> {
+    let len = |piece: &BodyPiece| match piece {
+        BodyPiece::File { len, .. } => Some(*len),
+        BodyPiece::Of(_) => None,
+    };
+    shown.body.iter().filter_map(len).collect()
+}
+
+/// A cURL command that was pasted can name one. Windows offers the person's session to any server
+/// that it asks for a file, so it is only asked when it is sent. Nothing answers by these names:
+/// had it been asked, it would not be there.
+#[cfg(windows)]
+#[test]
+fn seeing_it_asks_no_other_machine_for_the_file_of_its_body() {
+    let person = Person::with("[variables]\nserver = \"nothing.invalid\"");
+    for file in [
+        r"\\nothing.invalid\s\x",
+        "//nothing.invalid/s/x",
+        r"\\{{server}}\s\x",
+        r"\\nothing.invalid@SSL@8443\DavWWWRoot\x",
+        r"\\?\UNC\nothing.invalid\s\x",
+        r"\\.\UNC\nothing.invalid\s\x",
+        r"C:\..\\??\UNC\nothing.invalid\s\x",
+        r"\\.\pipe\nothing",
+        r"\\?\GLOBALROOT\Device\Mup\nothing.invalid\s\x",
+    ] {
+        for body in bodies_with(file) {
+            let shown = preview(&person, post("https://a.test/", body)).unwrap();
+            assert_eq!(files_in(&shown), [None], "{file}");
+            assert_eq!(header_of(&shown, "Content-Length").0, "<when sent>");
+        }
+    }
+}
+
+/// Nobody else can open `file`, as long as what this gives is there.
+fn held(file: &Path) -> std::fs::File {
+    let mut options = std::fs::OpenOptions::new();
+    #[cfg(windows)]
+    std::os::windows::fs::OpenOptionsExt::share_mode(&mut options, 0);
+    let opened = options.read(true).open(file).unwrap();
+    #[cfg(unix)]
+    std::fs::set_permissions(file, std::os::unix::fs::PermissionsExt::from_mode(0o000)).unwrap();
+    opened
+}
+
+/// It is seen each time that the person stops writing, and a file can have gigabytes.
+#[test]
+fn seeing_it_neither_opens_nor_copies_the_file_of_its_body() {
+    let person = Person::with("");
+    let file = person.dir.path().join("large.bin");
+    std::fs::write(&file, "12345").unwrap();
+    let name = file.to_str().unwrap().to_owned();
+    let holding = held(&file);
+    for body in bodies_with(&name) {
+        let draft = post("https://a.test/", body);
+        // To be sent it has to be opened.
+        person.refused(draft.clone());
+        let shown = preview(&person, draft).unwrap();
+        assert_eq!(files_in(&shown), [Some(5)]);
+    }
+    drop(holding);
+    for gone in ["gone.bin", "personal"] {
+        let gone = person.dir.path().join(gone).to_str().unwrap().to_owned();
+        let draft = post("https://a.test/", Body::File { file: gone });
+        let refused = person.refused(draft.clone());
+        assert_eq!(preview(&person, draft).unwrap_err(), refused);
+    }
+
+    // A team's is a copy when it is sent, and is read to be compared with what is trusted.
+    let file = person.dir.path().join("one/.spelaion/apis/c/large.bin");
+    person.write(
+        "one/.spelaion/apis/c/r.toml",
+        "method = \"POST\"\nurl = \"https://a.test/\"\n[body]\ntype = \"file\"\nfile = \"large.bin\"\n",
+    );
+    std::fs::write(&file, "12345").unwrap();
+    let folder = in_a_team(&person, "one", "");
+    let requests = CollectionsFolder::new(
+        &person.dir.path().join("one/.spelaion"),
+        spelaion_files::FileOf::Team,
+    );
+    let unsent = Unsent {
+        draft: post(
+            "https://a.test/",
+            Body::File {
+                file: "large.bin".into(),
+            },
+        ),
+        given: Some(requests.given_in("c").unwrap()),
+        environment: Some(folder.open("e").unwrap()),
+        request: RequestOf::New,
+        proxy: PersonsProxy::directly(),
+        trusted: Some(TrustedFolders::new(&person.personal())),
+    };
+    let see = || unsent.clone().preview(&Client::new(), &untouched());
+    let send = || unsent.clone().prepare(&person.sources()).map(ready);
+    send().unwrap();
+    let holding = held(&file);
+    send().unwrap_err();
+    assert_eq!(files_in(&see().unwrap()), [Some(5)]);
+    drop(holding);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+
+    // One that has another size changed for sure, and it is told. With the same, a send tells it.
+    std::fs::write(&file, "123456").unwrap();
+    let refused = send().map(|_| ()).unwrap_err();
+    assert!(matches!(refused, NotSent::NotTrusted(_)), "{refused}");
+    assert_eq!(see().unwrap_err(), refused);
+    std::fs::write(&file, "54321").unwrap();
+    let refused = send().map(|_| ()).unwrap_err();
+    assert!(matches!(refused, NotSent::NotTrusted(_)), "{refused}");
+    see().unwrap();
+}
+
+#[test]
+fn a_network_profile_that_is_wrong_is_told_when_it_is_seen() {
+    let hop = "[[hops]]\nhost = \"bastion.test\"\nuser = \"ada\"\n";
+    for (says, is_wrong) in [
+        (None, true),
+        (Some("not a profile"), true),
+        (Some("unknown = 1"), true),
+        (Some("[before]\ncommand = \"vpn\"\n"), true),
+        (
+            Some("[proxy]\ntype = \"socks5\"\nhost = \"${env:GONE}\"\nport = 1\n"),
+            true,
+        ),
+        (
+            Some(
+                "[proxy]\ntype = \"socks5\"\nhost = \"p.test\"\nport = 1\nuser = \"a\"\npassword = { secret = \"nowhere:x\" }\n",
+            ),
+            true,
+        ),
+        (
+            Some(
+                "[proxy]\ntype = \"socks5\"\nhost = \"p.test\"\nport = 1\nuser = \"a\"\npassword = { secret = \"cmd:pass x\" }\n",
+            ),
+            false,
+        ),
+        (Some(hop), false),
+    ] {
+        let person = Person::with("tunnel = \"way\"");
+        if let Some(says) = says {
+            person.write("personal/tunnels/way.toml", says);
+        }
+        let draft = get("https://a.test/");
+        let told = preview(&person, draft.clone()).map(|_| ());
+        let sent = person.prepare(draft).map(|_| ());
+        assert_eq!(told, sent, "{says:?}");
+        let is_told = matches!(told, Err(NotSent::Tunnel { .. }));
+        assert_eq!(is_told, is_wrong, "{says:?}: {told:?}");
+    }
 }

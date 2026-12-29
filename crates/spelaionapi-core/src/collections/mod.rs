@@ -29,7 +29,9 @@ mod tree;
 
 pub use editing::{TreeItem, body_file_from};
 pub(crate) use editing::{as_file_name, body_files, given, written_name};
-pub(crate) use guard::{Beside, is_link, is_same_server, open_body_file, to_be_sent};
+pub(crate) use guard::{
+    Beside, is_link, is_same_server, open_body_file, see_body_file, to_be_sent,
+};
 pub use guard::{BodyFileProblem, body_file_stays_inside};
 pub(crate) use inherit::Together;
 pub use inherit::{

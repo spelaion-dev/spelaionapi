@@ -34,9 +34,9 @@ pub enum PieceItem {
     /// What a file has.
     File {
         path: String,
-        /// In bytes.
-        #[specta(type = Number)]
-        length: u64,
+        /// In bytes. `null`: it is in another machine, which is asked only when it is sent.
+        #[specta(type = Option<Number>)]
+        length: Option<u64>,
     },
 }
 

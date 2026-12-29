@@ -1084,6 +1084,7 @@
     "hidden": "(hidden: it may be a secret)",
     "whenSent": "(known when it is sent)",
     "file": "(what {{file}} has: {{size}})",
+    "fileElsewhere": "(what {{file}} has: it is on another computer, and is only looked at when it is sent)",
     "noBody": "It is sent with no body."
   },
   "variables": {

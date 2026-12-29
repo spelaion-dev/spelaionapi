@@ -29,13 +29,27 @@ pub struct Payload {
 /// A piece of a body, to be shown. It may have a secret: it has no `Debug`.
 pub(crate) enum BodyShown {
     Text(String),
-    File { path: PathBuf, len: u64 },
+    /// `None`: how much it has was not looked at.
+    File {
+        path: PathBuf,
+        len: Option<u64>,
+    },
 }
 
 #[derive(Clone)]
 enum Stretch {
     Bytes(Bytes),
     File(Arc<OpenedFile>),
+    /// Of what is only seen: it cannot be sent.
+    Seen(SeenFile),
+}
+
+/// A file that was not opened.
+#[derive(Clone)]
+pub(super) struct SeenFile {
+    pub path: PathBuf,
+    /// `None`: it was not looked at.
+    pub len: Option<u64>,
 }
 
 /// A file as it was when it was opened: as much of it is sent as it had then.
@@ -57,6 +71,7 @@ impl Stretch {
         match self {
             Self::Bytes(bytes) => bytes.len() as u64,
             Self::File(file) => file.len,
+            Self::Seen(file) => file.len.unwrap_or_default(),
         }
     }
 }
@@ -70,6 +85,23 @@ impl Payload {
         self.stretches.push(Stretch::File(Arc::new(file)));
     }
 
+    pub(super) fn push_seen(&mut self, file: SeenFile) {
+        self.stretches.push(Stretch::Seen(file));
+    }
+
+    pub(super) fn append(&mut self, mut other: Self) {
+        self.stretches.append(&mut other.stretches);
+    }
+
+    /// Whether how much it has is known: always, of what is sent.
+    pub(crate) fn has_known_len(&self) -> bool {
+        let is_known = |stretch: &Stretch| match stretch {
+            Stretch::Bytes(_) | Stretch::File(_) => true,
+            Stretch::Seen(file) => file.len.is_some(),
+        };
+        self.stretches.iter().all(is_known)
+    }
+
     pub(crate) fn len(&self) -> u64 {
         self.stretches.iter().map(Stretch::len).sum()
     }
@@ -81,6 +113,7 @@ impl Payload {
             match stretch {
                 Stretch::Bytes(bytes) => written.extend_from_slice(bytes),
                 Stretch::File(_) => {}
+                Stretch::Seen(_) => {}
             }
         }
         written
@@ -91,6 +124,10 @@ impl Payload {
         let one = |stretch: &Stretch| match stretch {
             Stretch::Bytes(bytes) => BodyShown::Text(String::from_utf8_lossy(bytes).into_owned()),
             Stretch::File(file) => BodyShown::File {
+                path: file.path.clone(),
+                len: Some(file.len),
+            },
+            Stretch::Seen(file) => BodyShown::File {
                 path: file.path.clone(),
                 len: file.len,
             },
@@ -111,6 +148,7 @@ impl Payload {
                     file.rewind().unwrap();
                     file.take(opened.len).read_to_end(&mut whole).unwrap();
                 }
+                Stretch::Seen(_) => panic!("it was not opened"),
             }
         }
         whole
@@ -212,6 +250,13 @@ impl Upload {
                         return Poll::Ready(Some(Err(problem)));
                     }
                 },
+                Some(Stretch::Seen(file)) => {
+                    let problem = SendProblem::FileUnread {
+                        file: file.path.clone(),
+                        detail: "it was not opened to be sent".to_owned(),
+                    };
+                    return Poll::Ready(Some(Err(problem)));
+                }
             }
             self.next.pop_front();
         }

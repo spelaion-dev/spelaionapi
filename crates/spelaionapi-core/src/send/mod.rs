@@ -56,7 +56,7 @@ use route_questions::Waiting;
 use tls::TlsConfigs;
 
 pub(crate) use auth_secret::secrets_of;
-pub(crate) use content::{boundary, files_of, sent_parts, written_form};
+pub(crate) use content::{For, boundary, files_of, sent_parts, written_form};
 pub use cookies::{CookieProblem, CookieShown, CookieWritten};
 pub use draft::{Draft, DraftProblem, HeaderFrom};
 pub(crate) use draft::{Made, Uses, Whole, address_with, as_it_reads, up_to_path};

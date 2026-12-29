@@ -7,9 +7,10 @@ use url::form_urlencoded;
 
 use super::draft::DraftProblem;
 use super::outgoing::OutgoingProblem;
-use super::payload::{OpenedFile, Payload};
+use super::payload::{OpenedFile, Payload, SeenFile};
 use crate::collections::{
-    Beside, Body, Content, Part, Row, Unreplaced, open_body_file, replaced, to_be_sent,
+    Beside, Body, BodyFileProblem, Content, Part, Row, Unreplaced, open_body_file, replaced,
+    see_body_file, to_be_sent,
 };
 
 /// What is sent, and what it says it is.
@@ -161,17 +162,28 @@ pub(crate) fn sent_parts(parts: &[Part]) -> impl Iterator<Item = &Part> {
         .filter(has_something)
 }
 
+/// What a request is made for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum For {
+    /// The files of its body are opened, and a team's is compared with what is trusted.
+    Sending,
+    /// They are neither opened nor read, and one of another machine is not asked for.
+    Seeing,
+}
+
 /// `body` as it is sent, with its files open: one that is not there is found out before anything
 /// is connected. `given_type` is the `Content-Type` that a header says.
 pub(super) fn write(
     body: &Body,
     beside: Option<&Beside>,
     given_type: Option<&str>,
+    made_for: For,
 ) -> Result<Written, DraftProblem> {
+    let of = |content, content_type| write_content(content, content_type, beside, made_for);
     match body {
-        Body::Json(content) => write_content(content, "application/json", beside),
-        Body::Xml(content) => write_content(content, "application/xml", beside),
-        Body::Text(content) => write_content(content, "text/plain; charset=utf-8", beside),
+        Body::Json(content) => of(content, "application/json"),
+        Body::Xml(content) => of(content, "application/xml"),
+        Body::Text(content) => of(content, "text/plain; charset=utf-8"),
         Body::Form { fields } => {
             let form = written_form(fields, |value| {
                 form_urlencoded::byte_serialize(value.as_bytes()).collect()
@@ -181,15 +193,11 @@ pub(super) fn write(
                 content_type: Some("application/x-www-form-urlencoded".into()),
             }))
         }
-        Body::Multipart { parts } => write_parts(parts, beside, given_type),
-        Body::File { file } => {
-            let mut payload = Payload::default();
-            payload.push_file(open(file, beside)?);
-            Ok(Written {
-                payload,
-                content_type: None,
-            })
-        }
+        Body::Multipart { parts } => write_parts(parts, beside, given_type, made_for),
+        Body::File { file } => Ok(Written {
+            payload: of_file(file, beside, made_for)?,
+            content_type: None,
+        }),
     }
 }
 
@@ -203,12 +211,28 @@ pub(crate) fn written_form(fields: &[Row], encode: impl Fn(&str) -> String) -> O
     (!fields.is_empty()).then(|| fields.join("&"))
 }
 
-fn open(file: &str, beside: Option<&Beside>) -> Result<OpenedFile, DraftProblem> {
-    let not_opened = |problem| DraftProblem::BodyFile {
+fn of_file(file: &str, beside: Option<&Beside>, made_for: For) -> Result<Payload, DraftProblem> {
+    let mut payload = Payload::default();
+    match made_for {
+        For::Sending => payload.push_file(open(file, beside)?),
+        For::Seeing => {
+            let (path, len) = see_body_file(file, beside).map_err(not_opened(file))?;
+            payload.push_seen(SeenFile { path, len });
+        }
+    }
+    Ok(payload)
+}
+
+fn not_opened(file: &str) -> impl Fn(BodyFileProblem) -> DraftProblem + '_ {
+    |problem| DraftProblem::BodyFile {
         file: file.to_owned(),
         problem,
-    };
-    let (path, opened) = open_body_file(file, beside).map_err(not_opened)?;
+    }
+}
+
+fn open(file: &str, beside: Option<&Beside>) -> Result<OpenedFile, DraftProblem> {
+    let not_opened = not_opened(file);
+    let (path, opened) = open_body_file(file, beside).map_err(&not_opened)?;
     let opened = to_be_sent(file, opened, beside)
         .map_err(|error| not_opened((&error).into()))?
         .map_err(DraftProblem::FileNotTrusted)?;
@@ -219,16 +243,13 @@ fn write_content(
     content: &Content,
     content_type: &str,
     beside: Option<&Beside>,
+    made_for: For,
 ) -> Result<Written, DraftProblem> {
     let payload = match content {
         Content::Text { text, .. } if text.is_empty() => return Ok(Written::default()),
         // With LF line ends, whatever the editor or the clipboard have.
         Content::Text { text, .. } => text.replace("\r\n", "\n").into(),
-        Content::File { file } => {
-            let mut payload = Payload::default();
-            payload.push_file(open(file, beside)?);
-            payload
-        }
+        Content::File { file } => of_file(file, beside, made_for)?,
     };
     Ok(Written {
         payload,
@@ -240,6 +261,7 @@ fn write_parts(
     parts: &[Part],
     beside: Option<&Beside>,
     given_type: Option<&str>,
+    made_for: For,
 ) -> Result<Written, DraftProblem> {
     let parts: Vec<&Part> = sent_parts(parts).collect();
     if parts.is_empty() {
@@ -260,7 +282,8 @@ fn write_parts(
             "--{boundary}\r\nContent-Disposition: form-data; name=\"{}\"",
             quoted(name)
         ));
-        let opened = file.as_ref().map(|file| open(file, beside)).transpose()?;
+        let of_file = |file: &String| of_file(file, beside, made_for);
+        let opened = file.as_ref().map(of_file).transpose()?;
         if let Some(file) = file {
             let own = file.rsplit(['/', '\\']).next().unwrap_or(file);
             between.push_str(&format!("; filename=\"{}\"", quoted(own)));
@@ -280,7 +303,7 @@ fn write_parts(
         match opened {
             Some(opened) => {
                 payload.push(std::mem::take(&mut between));
-                payload.push_file(opened);
+                payload.append(opened);
             }
             None => between.push_str(value.as_deref().unwrap_or_default()),
         }
@@ -360,7 +383,7 @@ mod tests {
             },
         ];
         let body = Body::Form { fields };
-        let written = write(&body, None, None).unwrap();
+        let written = write(&body, None, None, For::Sending).unwrap();
         assert_eq!(
             text(&written),
             "a+b=1%262%3D3&%C3%B1=%2B%25%0D%0A&a+b=&none="
@@ -375,7 +398,7 @@ mod tests {
                 .iter()
                 .any(|value| value.contains("{{"))
         );
-        let nothing = write(&Body::Form { fields: vec![] }, None, None).unwrap();
+        let nothing = write(&Body::Form { fields: vec![] }, None, None, For::Sending).unwrap();
         assert_eq!((nothing.payload.len(), nothing.content_type), (0, None));
     }
 
@@ -408,7 +431,7 @@ mod tests {
             of_file(None),
             of_file(Some("image/png")),
         ];
-        let written = write(&Body::Multipart { parts }, None, None).unwrap();
+        let written = write(&Body::Multipart { parts }, None, None, For::Sending).unwrap();
         let said = written.content_type.unwrap();
         let boundary = said.strip_prefix("multipart/form-data; boundary=").unwrap();
         let name = file.file_name().unwrap().to_str().unwrap();
@@ -430,12 +453,17 @@ mod tests {
     #[test]
     fn a_part_cannot_write_another_one() {
         let parts = vec![part("a\"\r\nX-Injected: 1\r\n\r\nx", "v")];
-        let written = write(&Body::Multipart { parts }, None, None).unwrap();
+        let written = write(&Body::Multipart { parts }, None, None, For::Sending).unwrap();
         assert!(!text(&written).contains("\r\nX-Injected"));
         let typed = off(part("a", "v"), |part| {
             part.content_type = Some("a/b\r\nX-Injected: 1".into());
         });
-        let refused = write(&Body::Multipart { parts: vec![typed] }, None, None);
+        let refused = write(
+            &Body::Multipart { parts: vec![typed] },
+            None,
+            None,
+            For::Sending,
+        );
         let name = "Content-Type".to_owned();
         assert_eq!(
             refused.map(|_| ()).unwrap_err(),
@@ -449,7 +477,9 @@ mod tests {
         let body = Body::Multipart {
             parts: vec![part("a", "1")],
         };
-        let said = |given: &str| write(&body, None, Some(given)).map(|w| w.content_type.unwrap());
+        let said = |given: &str| {
+            write(&body, None, Some(given), For::Sending).map(|w| w.content_type.unwrap())
+        };
         for given in ["multipart/form-data", "Multipart/Related; type=\"a/b\"; "] {
             let said = said(given).unwrap();
             let start = given.trim_end_matches([';', ' ']);

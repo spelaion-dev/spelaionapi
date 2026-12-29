@@ -16,14 +16,15 @@ use super::folder::OpenEnvironment;
 use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
 use super::send_guard::{self, Question};
 use super::tls_files::{TlsFileProblem, tls_after_clear, tls_settings};
-use super::tunnel::{self, Named, TunnelProblem};
+use super::tunnel::{self, Named, TunnelProblem, Usable};
 use super::types::Asks;
 use crate::collections::{Beside, Inherited, Request};
 use crate::history::Trace;
 use crate::problem::FileProblem;
 use crate::proxy::PersonsProxy;
 use crate::send::{
-    Client, Draft, DraftProblem, Following, Made, Outgoing, Redirects, Sending, Terms, TlsSettings,
+    Client, Draft, DraftProblem, Following, For, Made, Outgoing, Redirects, Sending, Terms,
+    TlsSettings,
 };
 use crate::trust::{Review, TrustError, TrustedFolders, Used, Vetted};
 
@@ -199,7 +200,7 @@ pub struct SavedRequest {
 
 impl Unsent {
     /// Whether what it uses of a team is as the person trusted it. `None`: it uses nothing of one.
-    fn vet(&self, tunnel: Option<&Named>) -> Result<Option<Arc<Vetted>>, NotSent> {
+    fn vet(&self, tunnel: Option<&Named>, made_for: For) -> Result<Option<Arc<Vetted>>, NotSent> {
         let is_teams = |beside: &&Beside| beside.of == FileOf::Team;
         let beside = self.given.as_ref().and_then(Inherited::beside);
         let beside = beside.filter(is_teams);
@@ -218,6 +219,7 @@ impl Unsent {
             request: request.map(|one| (one.id.as_str(), &one.says)),
             address: &self.draft.address,
             body: self.draft.body.as_ref(),
+            made_for,
             environment,
             tunnel: environment.and(tunnel).map(Named::of_the_team),
         };
@@ -246,7 +248,11 @@ impl Unsent {
 
     /// Whether it can be sent there, by whose it is and by what is trusted, and the network
     /// profile that it goes through. Reads no secret.
-    pub(super) fn vetted(&mut self, sources: &SecretSources) -> Result<Way, NotSent> {
+    pub(super) fn vetted(
+        &mut self,
+        sources: &SecretSources,
+        made_for: For,
+    ) -> Result<Way, NotSent> {
         // Before anything: that they are of the same team is what lets one be looked at for both.
         let beside = self.given.as_ref().and_then(Inherited::beside);
         if let Some(environment) = &self.environment
@@ -257,10 +263,11 @@ impl Unsent {
         let environment = self.environment.as_ref();
         let tunnel = environment.map(|environment| tunnel::named(environment, sources));
         // What is wrong with it is told after: what the environment says of it may not be trusted.
-        let vetted = self.vet(match &tunnel {
+        let named = match &tunnel {
             Some(Ok(tunnel)) => tunnel.as_ref(),
             Some(Err(_)) | None => None,
-        })?;
+        };
+        let vetted = self.vet(named, made_for)?;
         if let (Some(given), Some(vetted)) = (&mut self.given, &vetted) {
             given.vetted(vetted.clone());
         }
@@ -272,11 +279,11 @@ impl Unsent {
         typed: BTreeMap<String, Secret>,
         sources: &SecretSources,
     ) -> Result<Step, NotSent> {
-        let Way { tunnel, vetted } = self.vetted(sources)?;
+        let Way { tunnel, vetted } = self.vetted(sources, For::Sending)?;
         let Some(environment) = self.environment.clone() else {
             let values = Values::default();
             let given = self.given.clone();
-            let made = self.draft.outgoing_with(given, &values)?;
+            let made = self.draft.outgoing_with(given, &values, For::Sending)?;
             let trace = Trace::of(&self, &values)?;
             let terms = Terms {
                 proxy: Some(self.proxy.with(sources)),
@@ -290,10 +297,7 @@ impl Unsent {
                 trace,
             })));
         };
-        let tunnel = match tunnel.transpose()?.flatten() {
-            Some(tunnel) => Some(tunnel::usable(tunnel, &environment, sources)?),
-            None => None,
-        };
+        let tunnel = usable(tunnel, &environment, sources)?;
         let uses = self.draft.uses(self.given.clone())?;
         if uses.has_mistyped {
             return Err(DraftProblem::Mistyped.into());
@@ -313,7 +317,7 @@ impl Unsent {
             limits,
             follows,
             ..
-        } = self.draft.outgoing_with(self.given.clone(), &values)?;
+        } = (self.draft).outgoing_with(self.given.clone(), &values, For::Sending)?;
         check_hosts(&environment, &values, &outgoing, sources)?;
         // In clear there is nobody to verify, nor anybody to show a certificate to.
         let tls = match &environment.says.tls {
@@ -352,6 +356,30 @@ pub(super) struct Way {
     /// Its network profile, or what is wrong with it; `None`, it is in no environment.
     tunnel: Option<Result<Option<Named>, NotSent>>,
     vetted: Option<Arc<Vetted>>,
+}
+
+/// The network profile that it goes through, or why it cannot be gone through, before any secret
+/// is read for it.
+fn usable(
+    tunnel: Option<Result<Option<Named>, NotSent>>,
+    environment: &OpenEnvironment,
+    sources: &SecretSources,
+) -> Result<Option<Usable>, NotSent> {
+    let named = tunnel.transpose()?.flatten();
+    named
+        .map(|named| tunnel::usable(named, environment, sources))
+        .transpose()
+}
+
+impl Way {
+    /// What is wrong with the network profile, if something is. Reads no secret.
+    pub(super) fn check(
+        self,
+        environment: &OpenEnvironment,
+        sources: &SecretSources,
+    ) -> Result<(), NotSent> {
+        usable(self.tunnel, environment, sources).map(|_| ())
+    }
 }
 
 fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {
