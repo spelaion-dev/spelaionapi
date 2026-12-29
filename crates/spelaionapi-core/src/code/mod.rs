@@ -27,6 +27,7 @@ mod python;
 mod r;
 mod ruby;
 mod rust;
+mod saved_secrets;
 mod secret_words;
 mod swift;
 mod text;
@@ -37,7 +38,8 @@ use crate::collections::Inherited;
 use crate::copied::{Secrets, resolve};
 use crate::curl::Shell;
 use crate::send::{Draft, DraftProblem};
-pub use k6::{NotInScript, NotWritten, OfScript, Runs, Script, copy_as_k6, requests_in};
+pub use k6::{NotInScript, NotWritten, OfFolder, OfScript, Runs, Script, copy_as_k6, requests_in};
+pub use saved_secrets::Saved;
 use wanted::{Piece, Sent, Value, Wanted, is};
 
 /// What a tab can be copied as, each with what it sends with.

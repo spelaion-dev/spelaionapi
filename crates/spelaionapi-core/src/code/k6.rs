@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 
 use spelaion_files::secret_reading::SecretSources;
 
+use super::saved_secrets::Saved;
 use super::secret_words::{Kind, SecretWords, known_in_all, used_as_secrets};
 use super::text::{Quotes, quoted};
 use super::wanted::{Sent, Stretch, Value, Wanted, is, stretches_with};
@@ -35,6 +36,12 @@ pub struct OfScript {
     pub name: String,
     /// Or why it is not known what it sends.
     pub unsent: Result<Unsent, FileProblem>,
+}
+
+/// The requests of a folder, and what is saved around them.
+pub struct OfFolder {
+    pub requests: Vec<OfScript>,
+    pub saved: Saved,
 }
 
 /// Why a request is not in the script.
@@ -70,7 +77,7 @@ pub enum NotInScript {
     Tls,
 }
 
-/// The script. It has no secret.
+/// The script, without what was found to be secret.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Script {
     /// Empty when no request can be in it.
@@ -93,7 +100,7 @@ pub fn requests_in(
     id: &str,
     environment: Option<&OpenEnvironment>,
     trusted: &TrustedFolders,
-) -> Option<Vec<OfScript>> {
+) -> Option<OfFolder> {
     let placed = Placed::read(id);
     let all = folders.load_requests();
     let collections = match &placed.folder {
@@ -138,7 +145,13 @@ pub fn requests_in(
         });
         found.push(OfScript { name, unsent });
     });
-    Some(found)
+    let environments = folders.load_environments();
+    let teams = environments.teams.iter().map(|(_, one)| one);
+    let environments = std::iter::once(&environments.own).chain(teams);
+    Some(OfFolder {
+        requests: found,
+        saved: Saved::new(collections, environments),
+    })
 }
 
 fn folder_in<'a>(folders: &'a [Folder], id: &str) -> Option<&'a Folder> {
@@ -165,14 +178,19 @@ fn walk(folder: &Folder, above: &str, each: &mut impl FnMut(String, &Folder, &Re
 
 /// `requests` as a script that sends them in order, `runs` times. Their files are opened, to know
 /// that they are there, and no secret is read.
-pub fn copy_as_k6(requests: Vec<OfScript>, runs: Runs, sources: &SecretSources) -> Script {
+pub fn copy_as_k6(folder: OfFolder, runs: Runs, sources: &SecretSources) -> Script {
+    let OfFolder { requests, saved } = folder;
     let environment = requests
         .iter()
         .find_map(|one| one.unsent.as_ref().ok()?.environment.clone());
     let texts = environment.as_ref().map(|one| texts_in(one, sources));
     let all = requests.iter().filter_map(|one| one.unsent.as_ref().ok());
     // Of all of them, before any is written.
-    let known = known_in_all(all.map(parts_of).collect(), &texts.unwrap_or_default());
+    let known = known_in_all(
+        all.map(parts_of).collect(),
+        &saved,
+        &texts.unwrap_or_default(),
+    );
     let mut words = SecretWords::new(known);
     let mut files = Files::default();
     let mut sends = String::new();
@@ -410,7 +428,8 @@ fn lines(text: &str, words: &mut SecretWords, kind: Kind) -> String {
 }
 
 const GIVEN: &str = r#"
-// What is secret is not here: k6 reads it from its environment, or from `k6 run -e NAME=value`.
+// What was found to be secret is not here: k6 reads it from its environment, or from
+// `k6 run -e NAME=value`.
 function given(name) {
   if (!__ENV[name]) {
     throw new Error(`${name} has no value`);
@@ -515,6 +534,13 @@ mod tests {
         }
     }
 
+    fn alone(requests: Vec<OfScript>) -> OfFolder {
+        OfFolder {
+            requests,
+            saved: Saved::default(),
+        }
+    }
+
     /// What it writes of all of `id`, of the person's folder `personal`.
     fn script(personal: &Path, id: &str, environment: Option<&str>) -> Script {
         let folders = Folders::new(personal);
@@ -582,7 +608,8 @@ export const options = {
   maxRedirects: 0,
 };
 
-// What is secret is not here: k6 reads it from its environment, or from `k6 run -e NAME=value`.
+// What was found to be secret is not here: k6 reads it from its environment, or from
+// `k6 run -e NAME=value`.
 function given(name) {
   if (!__ENV[name]) {
     throw new Error(`${name} has no value`);
@@ -688,7 +715,7 @@ export default function () {
         let trusted = TrustedFolders::new(personal.path());
         let id = team.id_of("shop");
         let requests = requests_in(&folders, &id, Some(&live), &trusted).unwrap();
-        assert_eq!(requests.len(), 2);
+        assert_eq!(requests.requests.len(), 2);
         let script = copy_as_k6(requests, RUNS, &SecretSources::system());
         assert_eq!(script.text, "");
         for (name, why) in &script.left_out {
@@ -774,7 +801,7 @@ export default function () {
                 };
                 let mut one = of_draft(draft);
                 one.name = format!("Pay {token}\n; evil()");
-                let script = copy_as_k6(vec![one], RUNS, &SecretSources::system());
+                let script = copy_as_k6(alone(vec![one]), RUNS, &SecretSources::system());
                 assert_eq!(script.left_out, [], "{auth:?}");
                 let encoded = ["aHVudGVyMg", "YW5hOmh1bnRlcjI", "aHVudGVyMjo"];
                 for secret in ["hunter", "ghp_", "1234567", "k6x"].iter().chain(&encoded) {
@@ -945,7 +972,8 @@ export default function () {
             );
             let script = script(personal.path(), "one", Some("e"));
             for never in never {
-                assert!(!script.text.contains(never), "{shown}{}", script.text);
+                let text = &script.text;
+                assert!(!text.contains(never), "{secret}{variables}{shown}{text}");
             }
             last = Some(script);
         }
@@ -1105,6 +1133,260 @@ export default function () {
         );
     }
 
+    /// As it is written in what is shown: in an address, in a header, in a body and by a variable.
+    const SHOWN: [&str; 4] = [
+        "query = [{ name = \"client\", value = \"hunter2xyz\" }]\n",
+        "query = [{ name = \"client\", value = \"{{client}}\" }]\n",
+        "headers = [{ name = \"X-Note\", value = \"of hunter2xyz\" }]\n",
+        "[body]\ntype = \"json\"\ntext = '{\"note\": \"hunter2xyz\"}'\n",
+    ];
+
+    #[test]
+    fn a_secret_that_is_a_part_of_another_text_is_known_alone() {
+        let nothing = "";
+        for (secret, variables) in [
+            (nothing, "auth_header = \"Bearer hunter2xyz\""),
+            (nothing, "auth_header = \"id hunter2xyz, 3\""),
+            (nothing, "db_url = \"https://ana:hunter2xyz@b.test/\""),
+            (
+                nothing,
+                "hook = \"https://b.test/?token=hunter2xyz&page=2\"",
+            ),
+            (nothing, "session_cookie = \"a=hunter2xyz; theme=dark\""),
+            (
+                "headers = [{ name = \"X-Api-Key\", value = \"ana:hunter2xyz\" }]\n",
+                "",
+            ),
+            (
+                "headers = [{ name = \"Cookie\", value = \"a=b:hunter2xyz\" }]\n",
+                "",
+            ),
+        ] {
+            for shown in SHOWN {
+                let variables = format!("client = \"hunter2xyz\"\n{variables}\n");
+                let script = beside_a_secret(secret, shown, &variables, &["hunter"]);
+                assert_eq!(script.requests, 2, "{secret}{variables}{script:?}");
+                // What is beside it is still easy to read.
+                let page = "query = [{ name = \"t\", value = \"dark page\" }]\n";
+                let script = beside_a_secret(secret, page, &variables, &["hunter"]);
+                assert!(script.text.contains("t=dark%20page"), "{}", script.text);
+            }
+        }
+    }
+
+    #[test]
+    fn a_secret_that_is_written_in_another_way_is_known_as_it_is() {
+        let json = "[body]\ntype = \"json\"\ntext = '{\"password\": \"aHVudGVyMnh5eg==\"}'\n";
+        for shown in SHOWN {
+            let script = beside_a_secret(json, shown, "client = \"hunter2xyz\"", &["hunter"]);
+            assert_eq!(script.requests, 2, "{script:?}");
+        }
+        let xml = |text: &str| {
+            format!("[body]\ntype = \"xml\"\ntext = '<a><password>{text}</password></a>'\n")
+        };
+        for written in [
+            "hunter&amp;2xy",
+            "hunter&#38;2xy",
+            "<![CDATA[hunter&2xy]]>",
+            "aHVudGVyJjJ4eQ==",
+        ] {
+            for shown in [
+                "query = [{ name = \"client\", value = \"hunter&2xy\" }]\n",
+                "headers = [{ name = \"X-Note\", value = \"of hunter&2xy\" }]\n",
+                "[body]\ntype = \"json\"\ntext = '{\"note\": \"hunter&2xy\"}'\n",
+                "[body]\ntype = \"xml\"\ntext = '<note>hunter&amp;2xy</note>'\n",
+            ] {
+                let script = beside_a_secret(&xml(written), shown, "", &["hunter"]);
+                assert_eq!(script.requests, 2, "{written}{shown}{script:?}");
+            }
+        }
+    }
+
+    /// Nobody sends what says that it is a secret.
+    #[test]
+    fn a_secret_that_is_only_saved_is_known_too() {
+        let request = |more: &str| {
+            format!("schema_version = 1\nmethod = \"POST\"\nurl = \"https://a.test/x\"\n{more}")
+        };
+        let of_folder = |more: &str| format!("schema_version = 1\n{more}");
+        let none = "[auth]\ntype = \"none\"\n";
+        for (file, says) in [
+            (
+                "apis/one/z.toml",
+                request(
+                    "headers = [{ name = \"X-Api-Key\", value = \"hunter2xyz\", enabled = false }]\n",
+                ),
+            ),
+            (
+                "apis/one/z.toml",
+                request(
+                    "query = [{ name = \"token\", value = \"hunter2xyz\", enabled = false }]\n",
+                ),
+            ),
+            (
+                "apis/one/z.toml",
+                request(
+                    "headers = [{ name = \"X-Api-Key\", value = \"{{client}}\", enabled = false }]\n",
+                ),
+            ),
+            (
+                "apis/one/z.toml",
+                request(
+                    "[body]\ntype = \"form\"\nfields = [{ name = \"password\", value = \"hunter2xyz\", enabled = false }]\n",
+                ),
+            ),
+            (
+                "apis/one/z.toml",
+                request(
+                    "[body]\ntype = \"multipart\"\nparts = [{ name = \"password\", value = \"hunter2xyz\", enabled = false }]\n",
+                ),
+            ),
+            (
+                "apis/one/z.toml",
+                request("description = \"Ask Ana.\\npassword: hunter2xyz\"\n"),
+            ),
+            (
+                "apis/one/z.toml",
+                request(
+                    "headers = [{ name = \"X-A\", value = \"1\", description = \"password: hunter2xyz\" }]\n",
+                ),
+            ),
+            (
+                "apis/one/_folder.toml",
+                of_folder("[auth]\ntype = \"bearer\"\ntoken = \"{{client}}\"\n"),
+            ),
+            (
+                "apis/one/_folder.toml",
+                of_folder("description = \"password: hunter2xyz\"\n"),
+            ),
+            // In another collection.
+            ("apis/two/z.toml", request(KEY)),
+            // In another environment.
+            (
+                "environments/other.toml",
+                of_folder("[variables]\npassword = \"hunter2xyz\"\n"),
+            ),
+            (
+                "environments/other.toml",
+                of_folder("description = \"password: hunter2xyz\"\n"),
+            ),
+        ] {
+            for shown in SHOWN {
+                let personal = tempfile::tempdir().unwrap();
+                let shown = format!("{shown}{none}");
+                write(
+                    personal.path(),
+                    &[
+                        (
+                            "environments/e.toml",
+                            "schema_version = 1\n[variables]\nclient = \"hunter2xyz\"\n",
+                        ),
+                        ("apis/one/a.toml", &request(&shown)),
+                        (file, &says),
+                    ],
+                );
+                let script = script(personal.path(), "one", Some("e"));
+                assert_eq!(script.left_out, [], "{says}");
+                assert!(!script.text.contains("hunter"), "{says}{}", script.text);
+            }
+        }
+        // In one that does not load: the app takes no password that is written so.
+        for (file, says) in [
+            (
+                "apis/one/z.toml",
+                request("[auth]\ntype = \"bearer\"\ntoken = \"hunter2xyz\"\n"),
+            ),
+            (
+                "apis/one/z.toml",
+                request("").replace("a.test", "ana:hunter2xyz@a.test"),
+            ),
+            (
+                "apis/one/z.toml",
+                request("[auth]\ntype = \"api_key\"\nname = \"X-A\"\nvalue = \"hunter2xyz\"\n"),
+            ),
+            ("apis/one/z.toml", "password = \"hunter2xyz\"\n[".to_owned()),
+            (
+                "environments/other.toml",
+                "nothing = 1\n[variables]\npassword = \"hunter2xyz\"\n".to_owned(),
+            ),
+        ] {
+            let personal = tempfile::tempdir().unwrap();
+            write(
+                personal.path(),
+                &[
+                    ("environments/e.toml", "schema_version = 1\n"),
+                    ("apis/one/a.toml", &request(SHOWN[0])),
+                    (file, &says),
+                ],
+            );
+            let script = script(personal.path(), "one", Some("e"));
+            assert_eq!(script.requests, 1, "{says}{script:?}");
+            assert!(!script.text.contains("hunter"), "{says}{}", script.text);
+        }
+        // One that is a secret in another environment is not told in this one.
+        let personal = tempfile::tempdir().unwrap();
+        let other = of_folder("[variables]\nclient = { secret = \"prompt\" }\n");
+        write(
+            personal.path(),
+            &[
+                (
+                    "environments/e.toml",
+                    "schema_version = 1\n[variables]\nclient = \"hunter2xyz\"\n",
+                ),
+                ("environments/other.toml", &other),
+                ("apis/one/a.toml", &request(SHOWN[1])),
+            ],
+        );
+        let script = script(personal.path(), "one", Some("e"));
+        assert_eq!(script.asked, ["API_CLIENT"], "{}", script.text);
+        // One that is worth nothing here is not asked for: k6 would not start without it.
+        let empty = "schema_version = 1\n[variables]\nclient = \"\"\nnone = \"\"\n";
+        let shown = SHOWN[1].replace("}]", "}, { name = \"n\", value = \"{{none}}\" }]");
+        write(
+            personal.path(),
+            &[
+                ("environments/e.toml", empty),
+                ("apis/one/a.toml", &request(&shown)),
+            ],
+        );
+        let script = super::tests::script(personal.path(), "one", Some("e"));
+        assert_eq!(script.requests, 1, "{script:?}");
+        assert_eq!(script.asked, [""; 0], "{}", script.text);
+    }
+
+    /// Another password would make it go to another place.
+    #[test]
+    fn a_secret_does_not_change_where_an_address_goes() {
+        let key = |secret: &str| KEY.replace("hunter2xyz", secret);
+        for (secret, path, written) in [
+            ("admin", "admin/x", "\"https://a.test/admin/x\""),
+            (
+                "hunter2/xyz",
+                "a/hunter2/xyz/b",
+                "encodeURIComponent(API_X_API_KEY).replace(/%2F/g, \"/\") + \"/b\"",
+            ),
+            (
+                "hunter2/xyz",
+                "a/hunter2%2Fxyz/b",
+                "encodeURIComponent(API_X_API_KEY) + \"/b\"",
+            ),
+            // Nothing writes the two ways again: it is asked for as it is there.
+            (
+                "hunter/2/xyz",
+                "a/hunter/2%2Fxyz/b",
+                "\"https://a.test/a/\" + API_X_API_KEY_2 + \"/b\"",
+            ),
+        ] {
+            let shown = format!("url = \"https://a.test/{path}\"\n");
+            let script = beside_a_secret(&key(secret), &shown, "", &["hunter"]);
+            assert!(script.text.contains(written), "{path}{}", script.text);
+        }
+        // Where it is all that there is, it is one.
+        let shown = "query = [{ name = \"client\", value = \"admin\" }]\n";
+        let script = beside_a_secret(&key("admin"), shown, "", &["admin"]);
+        assert_eq!(script.requests, 2);
+    }
+
     #[test]
     fn each_secret_has_a_name_that_a_system_can_give() {
         let draft = Draft {
@@ -1125,7 +1407,7 @@ export default function () {
         let mut other = draft.clone();
         other.headers = vec![Row::new("X-Api-Key", "another")];
         let requests = vec![of_draft(draft), of_draft(other)];
-        let script = copy_as_k6(requests, RUNS, &SecretSources::system());
+        let script = copy_as_k6(alone(requests), RUNS, &SecretSources::system());
         assert_eq!(
             script.asked,
             ["API_X_API_KEY", "API_TOKEN", "API_X_API_KEY_2"]
