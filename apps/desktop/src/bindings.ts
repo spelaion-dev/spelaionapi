@@ -118,6 +118,12 @@ export const commands = {
 	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
 	 */
 	chooseBodyFile: (inside: string | null) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_body_file", { inside })),
+	/**  Gets ready to find: reads the environments, and the requests if nobody did. */
+	openFinder: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("open_finder")),
+	/**  What has `text`, the last ones that the person used first. */
+	find: (text: string, lookIn: FindInItem) => typedError<HitsItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("find", { text, lookIn })),
+	/**  The person uses it now: it goes before the others the next time. */
+	markUsed: (target: TargetItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("mark_used", { target })),
 	/**
 	 *  The tabs that were open when the app ended. From here on they can be kept; `null` when
 	 *  another SpelaionAPI that is running keeps its own.
@@ -875,6 +881,13 @@ export type FileProblemItem_Serialize = {
 	reason: ProblemReasonItem_Serialize,
 };
 
+/**  Where something is looked for. */
+export type FindInItem = 
+/**  In the name, the method, the address and the folders above. */
+"names" | 
+/**  In what requests and folders have written. */
+"inside";
+
 export type FolderItem = FolderItem_Serialize | FolderItem_Deserialize;
 
 export type FolderItem_Deserialize = {
@@ -989,6 +1002,58 @@ export type HistoryPageItem_Serialize = {
 export type HistoryProblemItem = 
 /**  A newer version of the app wrote it. */
 { kind: "newer" } | { kind: "unreadable" } | { kind: "system"; detail: string };
+
+export type HitItem = HitItem_Serialize | HitItem_Deserialize;
+
+export type HitItem_Deserialize = {
+	target: TargetItem,
+	name: string,
+	/**  The names of the folders that it is in, the outermost first. */
+	above: string[],
+	/**  Of a request that loads. */
+	method?: string | null,
+	address?: string | null,
+	/**  Where it has what is looked for inside. */
+	place?: HitPlaceItem | null,
+};
+
+export type HitItem_Serialize = {
+	target: TargetItem,
+	name: string,
+	/**  The names of the folders that it is in, the outermost first. */
+	above: string[],
+	/**  Of a request that loads. */
+	method: string | null,
+	address: string | null,
+	/**  Where it has what is looked for inside. */
+	place: HitPlaceItem | null,
+};
+
+export type HitPartItem = "address" | "parameter" | "header" | "auth" | "body" | "bodyFile" | "description";
+
+export type HitPlaceItem = {
+	part: HitPartItem,
+	line: string,
+	/**  How many places more of the same request have it. */
+	others: number,
+};
+
+/**  The best that were found, the first ones first. */
+export type HitsItem = HitsItem_Serialize | HitsItem_Deserialize;
+
+/**  The best that were found, the first ones first. */
+export type HitsItem_Deserialize = {
+	first: HitItem_Deserialize[],
+	/**  With those that are not in `first`. */
+	total: number,
+};
+
+/**  The best that were found, the first ones first. */
+export type HitsItem_Serialize = {
+	first: HitItem_Serialize[],
+	/**  With those that are not in `first`. */
+	total: number,
+};
 
 /**  An answer that was followed: what it said, and what was asked for then. */
 export type HopItem = {
@@ -1823,6 +1888,9 @@ export type ShownItem = {
 };
 
 export type SidebarSideItem = "left" | "right";
+
+/**  What can be gone to. */
+export type TargetItem = { kind: "request"; id: string } | { kind: "folder"; id: string } | { kind: "environment"; id: string };
 
 /**  The types that an environment of a team's folder can have. */
 export type TeamTypesItem = TeamTypesItem_Serialize | TeamTypesItem_Deserialize;

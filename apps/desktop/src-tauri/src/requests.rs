@@ -23,6 +23,7 @@ use tauri_plugin_dialog::DialogExt;
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
+use crate::finder::Finding;
 use crate::folders::{folders, place};
 use crate::problems::FileProblemItem;
 use crate::sends::TextKindItem;
@@ -736,7 +737,9 @@ fn add(folder: &Folder, of: Option<&TeamFolder>, tree: &mut TreeState) {
 pub async fn list_requests(
     shown: Vec<ShownItem>,
     requests: State<'_, Requests>,
+    finding: State<'_, Finding>,
 ) -> CmdResult<TreeState> {
+    let finding = finding.inner().clone();
     on_files(&requests, move |files, known| {
         known.keep_only(&shown);
         let all = files.load_requests();
@@ -777,6 +780,7 @@ pub async fn list_requests(
             }
         }
         tree.problems = problems;
+        finding.heard(all);
         Ok(tree)
     })
     .await

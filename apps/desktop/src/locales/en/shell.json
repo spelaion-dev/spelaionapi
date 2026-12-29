@@ -463,11 +463,46 @@
       "show_history": "Show the history",
       "clear_history": "Delete the history",
       "show_cookies": "Show the cookies of the environment",
-      "import_postman": "Import from Postman"
+      "import_postman": "Import from Postman",
+      "go_to": "Go to a request, a folder or an environment",
+      "search_inside": "Search inside the requests"
     },
     "unselected": "Needs something selected in Requests",
     "noTeam": "Needs something of a team selected in Requests",
     "noEnvironment": "Needs an environment that is chosen"
+  },
+  "finder": {
+    "mode": "What to look for",
+    "modes": {
+      "commands": "Commands",
+      "names": "Go to",
+      "inside": "Inside requests"
+    },
+    "title": {
+      "names": "Go to",
+      "inside": "Search inside the requests"
+    },
+    "search": {
+      "names": "Part of a name, an address or a folder",
+      "inside": "A header, a variable or any text"
+    },
+    "start": "What requests and folders have written: a header, a variable, part of a body…",
+    "none": {
+      "names": "No request, folder or environment has that in its name, its address or its folders.",
+      "inside": "No request has that written. What may be secret is not searched."
+    },
+    "first": "The first {{shown}} of {{total}}. Write more to find the others.",
+    "others": "+{{others}} more",
+    "environment": "Environment",
+    "parts": {
+      "address": "Address",
+      "parameter": "Parameter",
+      "header": "Header",
+      "auth": "Authentication",
+      "body": "Body",
+      "bodyFile": "File of the body",
+      "description": "Description"
+    }
   },
   "settings": {
     "title": "Settings",

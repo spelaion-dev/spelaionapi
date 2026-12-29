@@ -463,11 +463,46 @@
       "show_history": "Mostrar el historial",
       "clear_history": "Eliminar el historial",
       "show_cookies": "Mostrar las cookies del entorno",
-      "import_postman": "Importar de Postman"
+      "import_postman": "Importar de Postman",
+      "go_to": "Ir a una petición, una carpeta o un entorno",
+      "search_inside": "Buscar dentro de las peticiones"
     },
     "unselected": "Necesita algo seleccionado en Peticiones",
     "noTeam": "Necesita algo de un equipo seleccionado en Peticiones",
     "noEnvironment": "Necesita un entorno elegido"
+  },
+  "finder": {
+    "mode": "Qué buscar",
+    "modes": {
+      "commands": "Comandos",
+      "names": "Ir a",
+      "inside": "Dentro de las peticiones"
+    },
+    "title": {
+      "names": "Ir a",
+      "inside": "Buscar dentro de las peticiones"
+    },
+    "search": {
+      "names": "Parte de un nombre, una dirección o una carpeta",
+      "inside": "Una cabecera, una variable o cualquier texto"
+    },
+    "start": "Lo que tienen escrito las peticiones y las carpetas: una cabecera, una variable, parte de un cuerpo…",
+    "none": {
+      "names": "Ninguna petición, carpeta ni entorno tiene eso en su nombre, su dirección o sus carpetas.",
+      "inside": "Ninguna petición tiene eso escrito. Lo que puede ser secreto no se busca."
+    },
+    "first": "Los {{shown}} primeros de {{total}}. Escribe más para encontrar los demás.",
+    "others": "{{others}} más",
+    "environment": "Entorno",
+    "parts": {
+      "address": "Dirección",
+      "parameter": "Parámetro",
+      "header": "Cabecera",
+      "auth": "Autenticación",
+      "body": "Cuerpo",
+      "bodyFile": "Fichero del cuerpo",
+      "description": "Descripción"
+    }
   },
   "settings": {
     "title": "Ajustes",
