@@ -1619,7 +1619,7 @@ export type RequestItem_Serialize = {
 };
 
 /**  What a request's file or a folder's says that it cannot. */
-export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
+export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
 
 /**  A tab that comes back. */
 export type RestoredItem = RestoredItem_Serialize | RestoredItem_Deserialize;

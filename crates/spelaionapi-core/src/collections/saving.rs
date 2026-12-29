@@ -13,7 +13,7 @@ use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
 
 use super::guard::BodyFileProblem;
 use super::reading::with_lf;
-use super::rows::{lay_out, merge_rows};
+use super::rows::{lay_out, merge_row, merge_rows};
 use crate::problem::FileProblem;
 
 /// Why a request, a folder or an environment was not saved. The file, if there was one, is as it was.
@@ -82,7 +82,7 @@ pub enum SaveError {
 static SAVING: Mutex<()> = Mutex::new(());
 
 /// The tables a file writes under a header of their own (`[auth]`).
-const TABLES: [&str; 5] = ["path", "auth", "body", "options", "variables"];
+const TABLES: [&str; 6] = ["path", "auth", "body", "capture", "options", "variables"];
 
 /// Where rows are.
 const ROWS: [&[&str]; 4] = [
@@ -203,6 +203,7 @@ fn merged(old: &str, mut fresh: DocumentMut) -> Result<String, String> {
             }
         }
     }
+    merge_captures(&mut document, &mut fresh);
     merge_tables(document.as_table_mut(), fresh.as_table(), false);
     let text = document.to_string();
     Ok(if text == old_lf {
@@ -212,6 +213,18 @@ fn merged(old: &str, mut fresh: DocumentMut) -> Result<String, String> {
     } else {
         text
     })
+}
+
+/// Each capture is a row of its own, by its name.
+fn merge_captures(document: &mut DocumentMut, fresh: &mut DocumentMut) {
+    let captures = fresh.get_mut("capture").and_then(Item::as_table_like_mut);
+    for (name, new) in captures.into_iter().flat_map(TableLike::iter_mut) {
+        let was = find_mut(document, &["capture", name.get()]).and_then(Item::as_value_mut);
+        if let (Some(was), Some(new)) = (was, new.as_value_mut()) {
+            merge_row(was, new);
+            *new = was.clone();
+        }
+    }
 }
 
 fn find<'a>(document: &'a DocumentMut, path: &[&str]) -> Option<&'a Item> {
@@ -229,7 +242,14 @@ fn find_mut<'a>(document: &'a mut DocumentMut, path: &[&str]) -> Option<&'a mut 
 /// What the file writes though it is what its absence means (`headers = []`,
 /// `variables = true`) stays: nobody changed it.
 fn keep_what_need_not_be_written(old: &DocumentMut, fresh: &mut DocumentMut) {
-    for key in ["query", "headers", "path", "options", "variables"] {
+    for key in [
+        "query",
+        "headers",
+        "path",
+        "capture",
+        "options",
+        "variables",
+    ] {
         let empty = |item: &Item| {
             item.as_array().is_some_and(Array::is_empty)
                 || item.as_table_like().is_some_and(TableLike::is_empty)
@@ -247,6 +267,15 @@ fn keep_what_need_not_be_written(old: &DocumentMut, fresh: &mut DocumentMut) {
         && !body.contains_key("variables")
     {
         body.insert("variables", toml_edit::value(true));
+    }
+    let captures = old.get("capture").and_then(Item::as_table_like);
+    for (name, was) in captures.into_iter().flat_map(TableLike::iter) {
+        if was.get("secret").and_then(Item::as_bool) == Some(false)
+            && let Some(now) = find_mut(fresh, &["capture", name]).and_then(Item::as_table_like_mut)
+            && !now.contains_key("secret")
+        {
+            now.insert("secret", toml_edit::value(false));
+        }
     }
 }
 
