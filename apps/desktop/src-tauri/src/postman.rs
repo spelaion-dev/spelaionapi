@@ -1,6 +1,7 @@
-//! Postman's collections and environments, brought here. The core reads them and writes them
-//! (`spelaionapi_core::postman`); what was read stays here between the two, and the page only
-//! gets what there is of it: a name or a count, and never what a secret is worth.
+//! The collections and environments of Postman, of Insomnia and of Bruno, brought here. The core
+//! reads them (`spelaionapi_core::importing`) and writes them (`spelaionapi_core::postman`); what
+//! was read stays here between the two, and the page only gets what there is of it: a name or a
+//! count, and never what a secret is worth.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -12,8 +13,9 @@ use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::CollectionsFolder;
 use spelaionapi_core::environments::EnvironmentsFolder;
+use spelaionapi_core::importing::read_files;
 use spelaionapi_core::personal_folder;
-use spelaionapi_core::postman::{Import, LeftOut, NotPostman, SecretsGo, What, read_postman_files};
+use spelaionapi_core::postman::{Import, LeftOut, NotPostman, SecretsGo, What};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 
@@ -58,7 +60,7 @@ impl ReadImport {
     }
 }
 
-/// What some files of Postman's have, before anything is written.
+/// What some files have, before anything is written.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct PostmanItem {
@@ -96,7 +98,7 @@ pub struct PostmanLeftOutItem {
     pub what: PostmanWhatItem,
 }
 
-/// What is not here as it was in Postman.
+/// What is not here as it was in its program.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PostmanWhatItem {
@@ -128,6 +130,10 @@ pub enum PostmanWhatItem {
     FolderVariable {
         name: String,
     },
+    FolderVariableMoved {
+        from: String,
+        to: String,
+    },
     Renamed {
         from: String,
         to: String,
@@ -135,6 +141,9 @@ pub enum PostmanWhatItem {
     Dynamic {
         from: String,
         to: String,
+    },
+    PathVariable {
+        name: String,
     },
     Nested {
         name: String,
@@ -156,6 +165,22 @@ pub enum PostmanWhatItem {
     Refused {
         problem: Box<FileProblemItem>,
     },
+    RequestKind {
+        name: String,
+    },
+    Checks {
+        #[specta(type = Number)]
+        count: usize,
+    },
+    TakenFromAnswer {
+        name: String,
+    },
+    Part {
+        name: String,
+    },
+    NotRead {
+        name: String,
+    },
 }
 
 impl From<&What> for PostmanWhatItem {
@@ -173,6 +198,10 @@ impl From<&What> for PostmanWhatItem {
             What::Row(name) => Self::Row { name: own(name) },
             What::VariableOff(name) => Self::VariableOff { name: own(name) },
             What::FolderVariable(name) => Self::FolderVariable { name: own(name) },
+            What::FolderVariableMoved { from, to } => Self::FolderVariableMoved {
+                from: own(from),
+                to: own(to),
+            },
             What::Renamed { from, to } => Self::Renamed {
                 from: own(from),
                 to: own(to),
@@ -181,6 +210,7 @@ impl From<&What> for PostmanWhatItem {
                 from: own(from),
                 to: own(to),
             },
+            What::PathVariable(name) => Self::PathVariable { name: own(name) },
             What::Nested(name) => Self::Nested { name: own(name) },
             What::UserOfServer(name) => Self::UserOfServer { name: own(name) },
             What::TooLong(name) => Self::TooLong { name: own(name) },
@@ -193,6 +223,11 @@ impl From<&What> for PostmanWhatItem {
             What::Refused(problem) => Self::Refused {
                 problem: Box::new(problem.into()),
             },
+            What::RequestKind(name) => Self::RequestKind { name: own(name) },
+            What::Checks(count) => Self::Checks { count: *count },
+            What::TakenFromAnswer(name) => Self::TakenFromAnswer { name: own(name) },
+            What::Part(name) => Self::Part { name: own(name) },
+            What::NotRead(name) => Self::NotRead { name: own(name) },
         }
     }
 }
@@ -232,14 +267,16 @@ impl PostmanItem {
     }
 }
 
-/// Why a file is not one of Postman's that can be read.
+/// Why a file is not one that can be imported.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum NotPostmanItem {
     NotJson { detail: String },
+    NotYaml { detail: String },
     Neither,
     OldFormat,
     TooLarge,
+    TooMany,
     Unreadable { detail: String },
 }
 
@@ -247,9 +284,11 @@ impl From<NotPostman> for NotPostmanItem {
     fn from(problem: NotPostman) -> Self {
         match problem {
             NotPostman::NotJson { detail } => Self::NotJson { detail },
+            NotPostman::NotYaml { detail } => Self::NotYaml { detail },
             NotPostman::Neither => Self::Neither,
             NotPostman::OldFormat => Self::OldFormat,
             NotPostman::TooLarge => Self::TooLarge,
+            NotPostman::TooMany => Self::TooMany,
             NotPostman::Unreadable { detail } => Self::Unreadable { detail },
         }
     }
@@ -289,7 +328,8 @@ pub async fn choose_postman_files(window: WebviewWindow) -> CmdResult<Vec<String
         .collect())
 }
 
-/// Reads some files of Postman's, and says what they have. Nothing is written.
+/// Reads some files, or the folder that one is the main file of, and says what they have. Nothing
+/// is written.
 #[command]
 pub async fn read_postman(
     files: Vec<String>,
@@ -298,7 +338,7 @@ pub async fn read_postman(
     let reading = reading.inner().clone();
     blocking(move || {
         let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
-        let import = read_postman_files(&files).map_err(|error| CommandError::NotPostman {
+        let import = read_files(&files).map_err(|error| CommandError::NotPostman {
             file: error.file,
             problem: error.problem.into(),
         })?;

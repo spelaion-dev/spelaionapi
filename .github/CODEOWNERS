@@ -16,6 +16,9 @@
 /crates/**/*keychain*       @petilolz @frglez
 # Which of what is imported is a secret, and that no file of the person's is named for it.
 /crates/spelaionapi-core/src/postman/  @petilolz @frglez
+/crates/spelaionapi-core/src/importing/  @petilolz @frglez
+/crates/spelaionapi-core/src/insomnia/  @petilolz @frglez
+/crates/spelaionapi-core/src/bruno/    @petilolz @frglez
 
 # What `spelaionapi check` refuses in a team's folder.
 /crates/spelaionapi-core/src/check/  @petilolz @frglez

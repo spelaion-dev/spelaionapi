@@ -1,5 +1,5 @@
-// What an import from Postman says before anything is written: what does not arrive as it was,
-// by kind, each with where it was.
+// What an import says before anything is written: what does not arrive as it was, by kind, each
+// with where it was.
 import type { TFunction } from "i18next";
 import type { PostmanLeftOutItem_Serialize as PostmanLeftOutItem, PostmanWhatItem_Serialize as PostmanWhatItem, ProblemReasonItem_Serialize as ProblemReasonItem } from "./bindings";
 
@@ -25,6 +25,7 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "proxy":
       return null;
     case "examples":
+    case "checks":
       return String(what.count);
     case "auth":
     case "secondCredential":
@@ -33,12 +34,18 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "row":
     case "variableOff":
     case "folderVariable":
+    case "pathVariable":
     case "nested":
     case "userOfServer":
     case "tooLong":
     case "setting":
+    case "requestKind":
+    case "takenFromAnswer":
+    case "part":
+    case "notRead":
       return what.name;
     case "renamed":
+    case "folderVariableMoved":
     case "dynamic":
       return t("postman.changed", { from: what.from, to: what.to });
     case "refused":

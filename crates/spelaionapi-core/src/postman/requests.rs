@@ -14,6 +14,7 @@ use crate::collections::{
     could_be_a_teams, has_mistyped, is_reserved, split_address, variable_names, with_lf,
     works_everywhere,
 };
+use crate::secrets::is_secret_name;
 
 /// What has been read, and what is known for what is left.
 #[derive(Default)]
@@ -27,6 +28,9 @@ pub(super) struct Reader {
     pub used: BTreeSet<String>,
     /// Those of them that say which server is asked.
     pub servers: BTreeSet<String>,
+    /// Whether it is of another program, that says more than Postman: the headers of a folder,
+    /// and how long is waited. In a file of Postman's nobody reads them.
+    pub has_more: bool,
 }
 
 /// The methods that Postman sends with no body, unless it is told to.
@@ -71,9 +75,11 @@ impl Reader {
             self.variables_of(says, place);
         }
         let options = self.follows(says, place);
+        let headers = says.get("header").filter(|_| self.has_more);
         let mut folder = NewFolder {
             says: FolderDefaults {
                 description: described(description),
+                headers: self.headers(headers, place),
                 auth: self.auth(says.get("auth"), place),
                 options,
                 ..FolderDefaults::default()
@@ -131,6 +137,9 @@ impl Reader {
             match (name.as_str(), value) {
                 ("followRedirects", Value::Bool(follows)) => {
                     options.follow_redirects = Some(*follows);
+                }
+                ("timeout", Value::Number(seconds)) if self.has_more => {
+                    options.timeout = seconds.as_u64().and_then(|n| u32::try_from(n).ok());
                 }
                 ("strictSSL", Value::Bool(false)) => self.leave_out(place, What::VerificationOff),
                 ("disableBodyPruning" | "strictSSL", _) => {}
@@ -590,6 +599,8 @@ impl Reader {
             let servers = texts.iter().copied().chain(addresses).map(server_of);
             used_in(servers, &mut self.servers);
             texts.extend(texts_of_auth(folder.says.auth.as_ref()));
+            let headers = folder.says.headers.iter();
+            texts.extend(headers.filter_map(|row| row.value.as_deref()));
             for NewRequest { says, .. } in &folder.requests {
                 texts.push(&says.url);
                 texts.extend(says.path.values().map(String::as_str));
@@ -676,12 +687,14 @@ fn go_after_one_address(collection: &mut NewFolder) {
         return;
     };
     let base = base.clone();
-    write_after(collection, &base, None);
+    write_after(collection, &base, None, &[]);
     collection.says.base_url = Some(base);
 }
 
-fn write_after(folder: &mut NewFolder, base: &str, above: Option<&Auth>) {
+fn write_after(folder: &mut NewFolder, base: &str, above: Option<&Auth>, headers: &[Row]) {
     let given = folder.says.auth.clone().or_else(|| above.cloned());
+    let mut headers = but_of(headers, &folder.says.headers);
+    headers.extend(folder.says.headers.iter().cloned());
     for NewRequest { says, .. } in &mut folder.requests {
         let Some((start, path)) = start_and_path(&says.url) else {
             continue;
@@ -690,11 +703,39 @@ fn write_after(folder: &mut NewFolder, base: &str, above: Option<&Auth>) {
             if path.starts_with('/') {
                 says.url = path.to_owned();
             }
-        } else if says.auth.is_none() {
+            continue;
+        }
+        if says.auth.is_none() {
             says.auth = given.clone().filter(|auth| *auth != Auth::None);
         }
+        // Every row of a name goes at once, when one of them can be a secret.
+        let mut its_own = but_of(&headers, &says.headers);
+        let kept: BTreeSet<String> = its_own
+            .iter()
+            .filter(|row| row.enabled && may_be_a_secret(row))
+            .map(|row| row.name.to_lowercase())
+            .collect();
+        its_own.retain(|row| kept.contains(&row.name.to_lowercase()));
+        says.headers.extend(its_own);
     }
     for inside in &mut folder.folders {
-        write_after(inside, base, given.as_ref());
+        write_after(inside, base, given.as_ref(), &headers);
     }
+}
+
+/// The rows of `above` that `own` does not say again.
+fn but_of(above: &[Row], own: &[Row]) -> Vec<Row> {
+    let is_again = |row: &&Row| {
+        own.iter()
+            .any(|one| one.name.eq_ignore_ascii_case(&row.name))
+    };
+    let rows = above.iter().filter(|row| !is_again(row));
+    rows.cloned().collect()
+}
+
+/// Whether what a folder says there goes only to its own server: the secrets that were written in
+/// it are variables already.
+fn may_be_a_secret(row: &Row) -> bool {
+    is_secret_name(&row.name)
+        || !variable_names(row.value.as_deref().unwrap_or_default()).is_empty()
 }

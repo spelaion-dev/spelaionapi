@@ -395,7 +395,7 @@ pub(super) fn description(text: &str) -> String {
 }
 
 /// A name, for people: with no secret that somebody pasted there.
-pub(super) fn for_people(text: &str) -> String {
+pub(crate) fn for_people(text: &str) -> String {
     let found: Vec<Found> = in_order(by_shape(text).collect());
     replaced(text, &found, "…")
 }

@@ -1,0 +1,144 @@
+//! What other programs have, as ours: which one each file is of, and what every one of them
+//! needs (API-114). Postman's files are read in `postman`, Insomnia's in `insomnia` and Bruno's
+//! in `bruno`. What the last two have is said as Postman says it and read there, so one place
+//! alone decides what is a secret.
+//!
+//! - `yaml`: a YAML that comes from anybody, with a limit to what it grows to.
+//! - `levels`: folders and requests, with what each gives to what is in it.
+//! - `scopes`: the variables that only a folder or a request has.
+//! - `flat`: a variable with others inside.
+
+mod flat;
+mod levels;
+mod scopes;
+#[cfg(test)]
+pub(crate) mod tests;
+pub(crate) mod yaml;
+
+use std::collections::{BTreeMap, BTreeSet};
+use std::path::Path;
+
+use serde_json::Value;
+
+pub(crate) use flat::Flat;
+pub(crate) use levels::{
+    Body, Common, DEEPEST, Folder, Language, Part, Request, Row, Theirs, Who, Written,
+};
+pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};
+
+use crate::postman::{Import, Kind, NotPostman, NotRead, kind_in, put_together, read_file};
+use crate::{bruno, insomnia};
+
+/// What has been read of each program, still apart.
+#[derive(Default)]
+struct Files {
+    collections: Vec<Value>,
+    environments: Vec<Value>,
+    insomnia: Vec<Value>,
+    bruno: Vec<Theirs>,
+}
+
+/// Reads some files of Postman's, of Insomnia's or of Bruno's, and the folders of Bruno's
+/// collections, together. Nothing is written, and nothing that they name is read.
+pub fn read_files(files: &[impl AsRef<Path>]) -> Result<Import, NotRead> {
+    let mut found = Files::default();
+    for file in files {
+        let file = file.as_ref();
+        let read = match bruno::folder_of(file) {
+            Some(folder) => bruno::read_folder(&folder).map(|own| found.bruno.push(own)),
+            // Its collection is what says it.
+            None if bruno::is_a_part(file) => Err(NotPostman::Neither),
+            None => read_file(file).and_then(|text| found.add(&text)),
+        };
+        read.map_err(|problem| NotRead {
+            file: file.display().to_string(),
+            problem,
+        })?;
+    }
+    let first = files
+        .first()
+        .map(|file| file.as_ref().display().to_string());
+    found.together().map_err(|problem| NotRead {
+        file: first.unwrap_or_default(),
+        problem,
+    })
+}
+
+impl Files {
+    fn add(&mut self, text: &str) -> Result<(), NotPostman> {
+        let text = text.trim_start_matches('\u{feff}');
+        let is_json = text.trim_start().starts_with(['{', '[']);
+        let says: Value = if is_json {
+            serde_json::from_str(text).map_err(|error| NotPostman::NotJson {
+                // Its place, and not what is there: it may be a secret.
+                detail: format!("line {}, column {}", error.line(), error.column()),
+            })?
+        } else {
+            yaml::read(text).map_err(|detail| NotPostman::NotYaml { detail })?
+        };
+        if insomnia::is_one(&says) {
+            self.insomnia.push(says);
+        } else if bruno::is_one(&says) {
+            self.bruno.push(bruno::read_whole(&says)?);
+        } else {
+            match kind_in(says)? {
+                Kind::Collection(says) => self.collections.push(says),
+                Kind::Environment(says) => self.environments.push(says),
+            }
+        }
+        Ok(())
+    }
+
+    fn together(self) -> Result<Import, NotPostman> {
+        let mut all = Vec::new();
+        if !self.collections.is_empty() || !self.environments.is_empty() {
+            all.push(put_together(&self.collections, &self.environments));
+        }
+        let insomnia = insomnia::read(&self.insomnia)?.into_iter();
+        let insomnia = insomnia.map(|theirs| (theirs, insomnia::LANGUAGE));
+        let bruno = self
+            .bruno
+            .into_iter()
+            .map(|theirs| (theirs, bruno::LANGUAGE));
+        for (theirs, language) in insomnia.chain(bruno) {
+            let import = levels::import(theirs, language);
+            all.push(import.map_err(|levels::TooMuch| NotPostman::TooLarge)?);
+        }
+        Ok(joined(all))
+    }
+}
+
+/// All of it as one. Two environments that have the same name, of two collections, say which
+/// one each is of.
+fn joined(all: Vec<Import>) -> Import {
+    let mut times: BTreeMap<String, usize> = BTreeMap::new();
+    for one in &all {
+        let names: BTreeSet<&String> = one.environments.iter().map(|one| &one.name).collect();
+        for name in names {
+            *times.entry(name.clone()).or_default() += 1;
+        }
+    }
+    let mut whole = Import {
+        collections: Vec::new(),
+        environments: Vec::new(),
+        left_out: Vec::new(),
+        no_value: Vec::new(),
+    };
+    for mut one in all {
+        let of = one.collections.first().map(|first| first.name.clone());
+        for environment in &mut one.environments {
+            let is_again = times.get(&environment.name).is_some_and(|times| *times > 1);
+            if let Some(of) = of
+                .as_ref()
+                .filter(|of| is_again && **of != environment.name)
+            {
+                environment.name = format!("{} ({of})", environment.name);
+            }
+        }
+        whole.collections.append(&mut one.collections);
+        whole.environments.append(&mut one.environments);
+        whole.left_out.append(&mut one.left_out);
+        whole.no_value.append(&mut one.no_value);
+    }
+    whole
+}

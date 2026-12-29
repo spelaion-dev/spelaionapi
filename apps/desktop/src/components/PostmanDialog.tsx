@@ -6,7 +6,7 @@ import { groupsOf, linesOf } from "../postman";
 import { FormDialog } from "./RequestDialogs";
 import { Segmented } from "./Segmented";
 
-/** Brings collections and environments of Postman's: first which files, and then what they have
+/** Brings collections and environments of other programs: first which files, and then what they have
  *  and what does not arrive, before anything is written. */
 export function PostmanDialog({ onImported, onCancel }: { onImported: (made: ImportedItem) => Promise<void>; onCancel: () => void }) {
   const { t } = useTranslation("shell");
