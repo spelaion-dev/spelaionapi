@@ -195,6 +195,20 @@ async function fillFiles(files) {
     e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
 
+/** Does `work` with the history's own file, closed each time: a step that fails leaves it to be
+ *  deleted. */
+function inHistory(work) {
+  const database = new DatabaseSync(join(personal, "api/history.db"));
+  try {
+    database.exec("pragma busy_timeout = 5000; pragma secure_delete = on");
+    return work(database);
+  } finally {
+    database.close();
+  }
+}
+/** How many of the history are as `where` says. */
+const counted = (where) => inHistory((database) => database.prepare(`select count(*) as count from sends where ${where}`).get().count);
+
 /** Closes the tab in front, losing what is written in it. */
 async function loseTab() {
   await page.press("W", { ctrl: true });
@@ -1569,6 +1583,163 @@ const steps = [
     },
   ],
   [
+    "the history is searched at once among 100,000 sends, and an answer leads to the one before",
+    async () => {
+      const { answer, history, settings } = texts.en;
+      const MANY = 100_000;
+      const inFront = ".tab-panel:not([hidden])";
+      const rows = "document.querySelectorAll('.history-row')";
+      const inBoth = async (screen, shot) => {
+        for (const theme of ["light", "dark"]) {
+          await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+          await page.accessible(`${screen}, in the ${theme} theme`);
+          await page.shot(`${shot}-${theme}`);
+        }
+        await driver.evaluate(`document.documentElement.dataset.theme = 'light'`);
+      };
+      await page.press("H", { ctrl: true, shift: true });
+      await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)})`);
+      await page.press("E", { ctrl: true, shift: true });
+      // One each half a minute, so the first ones are of 35 days ago.
+      const now = Date.now();
+      inHistory((database) =>
+        database
+          .prepare(
+            `with recursive n(i) as (select 1 union all select i + 1 from n where i < ?1)
+             insert into sends (at_ms, environment, unverified, method, address, outcome, status, total_us, request, ending, body, body_kept)
+             select ?2 - (?1 - i) * 30000, 'Staging', 0, iif(i % 3 = 0, 'POST', 'GET'), 'https://api.example.test/v1/users/' || i, 'answered',
+               iif(i % 50 = 0, 500, 200), 1000 * (i % 900), '{"method":"GET","address":"https://api.example.test"}', '"Cancelled"', null, '"whole"' from n`,
+          )
+          .run(MANY, now),
+      );
+
+      mkdirSync(join(apis, "people"), { recursive: true });
+      writeFileSync(join(apis, "people/_folder.toml"), `schema_version = 1\nname = "People"\nbase_url = "${server.address}"\n`);
+      writeFileSync(join(apis, "people/find.toml"), 'schema_version = 1\nname = "Find a person"\nmethod = "GET"\nurl = "/people"\nheaders = [{ name = "X-Api-Key", value = "hunter-in-history" }]\n');
+      await page.comeBack();
+      const row = (name) => `[...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === '${name}')`;
+      const click = async (name) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.mark(name, row(name)))}).click()`);
+      await click("People");
+      await click("Find a person");
+      await page.waitFor("the request", `document.querySelector('${inFront} .request-address')?.value === '/people'`);
+      const answered = async (number) => {
+        const { url } = await echoed();
+        expect(url === `/people?page=${number}`, `the answer in sight is of ${url}, not of page ${number}`);
+      };
+      for (const number of [1, 2, 3]) {
+        await page.replace(".request-address", `/people?page=${number}`);
+        await page.sendByCommand();
+        for (const deadline = Date.now() + 10_000; counted(`address like '%/people?page=${number}'`) === 0; await sleep(50)) expect(Date.now() < deadline, `the send ${number} was not kept`);
+        await page.waitForAnswer("200 OK");
+      }
+      await answered(3);
+
+      const step = (label) => `document.querySelector('${inFront} .answer-steps [aria-label=${JSON.stringify(label)}]')`;
+      const can = (label, does) => page.waitFor(`"${label}" ${does ? "with" : "without"} somewhere to go`, `${step(label)}.getAttribute('aria-disabled') === ${does ? "null" : "'true'"}`);
+      const note = `document.querySelector('${inFront} .answer-note')?.textContent.startsWith('From the history')`;
+      const addressOf = async (number, isPast) => {
+        await page.waitFor(`the page ${number}`, `(${note} === true) === ${isPast}`);
+        await answered(number);
+      };
+      await can(answer.newer, false);
+      await can(answer.older, true);
+      await page.press("PageUp", { ctrl: true, alt: true });
+      await page.waitFor("one of the history", note);
+      await addressOf(2, true);
+      await inBoth("the answer before", "75-answer-before");
+      // With the button, which keeps the focus at the end of the way.
+      await driver.evaluate(`${step(answer.older)}.focus()`);
+      await driver.evaluate("document.activeElement.click()");
+      await can(answer.older, false);
+      await addressOf(1, true);
+      expect(await driver.evaluate(`document.activeElement === document.body || document.activeElement.closest('${inFront}') !== null`), "the focus left the tab");
+      await page.press("PageDown", { ctrl: true, alt: true });
+      await can(answer.older, true);
+      await addressOf(2, true);
+      await page.press("PageDown", { ctrl: true, alt: true });
+      await addressOf(3, false);
+      await can(answer.newer, false);
+      expect(server.asked("/people") === 3, "going from one answer to another sent something");
+
+      await page.clickButton(answer.all, { label: true });
+      const says = (text) => page.waitFor(`"${text}"`, `document.querySelector('aside.sidebar .tree-count')?.textContent === ${JSON.stringify(text)}`);
+      await says(history.found.replace("{{amount}}", "3"));
+      await page.waitFor("whose they are", `document.querySelector('.history-of')?.textContent === ${JSON.stringify(history.of.replace("{{name}}", "Find a person"))}`);
+      await page.waitFor("the focus in the list", `document.activeElement === ${rows}[0] && ${rows}[0].textContent.includes('/people?page=3')`);
+      await page.waitFor("their day", `[...document.querySelectorAll('.history-day')].map((day) => day.textContent).join() === ${JSON.stringify(history.today)}`);
+      await inBoth("what a request sent", "76-history-request");
+      await page.clickButton(history.ofAll, { label: true });
+      await page.waitFor("those of all", `!document.querySelector('.history-of') && ${rows}.length === 100`);
+      await page.waitFor("the focus in the field", "document.activeElement?.matches('.tree-filter-field')");
+
+      // From the last letter to what is found, in the page.
+      const look = async (text, expected) => {
+        await page.replaceIn(".tree-filter-field", "");
+        await page.waitFor("nothing looked for", "document.querySelector('aside.sidebar .tree-count')?.textContent === ''");
+        await driver.evaluate(`(() => {
+          const said = document.querySelector('aside.sidebar .tree-count');
+          window.looked = null;
+          const start = performance.now();
+          const watching = new MutationObserver(() => { if (said.textContent === ${JSON.stringify(expected)}) { window.looked = performance.now() - start; watching.disconnect(); } });
+          watching.observe(said, { childList: true, characterData: true, subtree: true });
+        })()`);
+        await page.replaceIn(".tree-filter-field", text);
+        await says(expected);
+        const took = await driver.evaluate("window.looked");
+        log(`"${text}" was found among ${counted("true").toLocaleString("en")} in ${took.toFixed(0)} ms`);
+        expect(took < 2000, `looking for "${text}" took ${took} ms`);
+      };
+      await look("STAGING 500 post", history.foundLast.replace("{{amount}}", "100"));
+      await page.waitFor("only what was looked for", `[...${rows}].every((row) => row.textContent.includes('POST') && row.textContent.includes('500') && row.textContent.includes('Staging'))`);
+      await inBoth("the history looked in", "77-history-search");
+      await page.press("ArrowDown");
+      await page.waitFor("the focus in the list", `document.activeElement === ${rows}[0]`);
+      await look("users/99999", history.found.replace("{{amount}}", "1"));
+      for (const secret of ["hunter-in-history", "hunter", "in-history"]) await look(secret, history.nothingFound);
+      await page.accessible("a history where nothing was found");
+      await page.press("Escape");
+      await page.waitFor("all of them again", `${rows}.length === 100 && document.querySelector('.tree-filter-field').value === ''`);
+
+      // For how long: nothing goes when it is chosen, and what is older does with the next send.
+      const old = `at_ms < ${now - 30 * 24 * 60 * 60 * 1000}`;
+      const before = counted(old);
+      expect(before > 10_000, `only ${before} are older`);
+      const keepFor = async (label, line) => {
+        await page.clickButton(settings.title, { label: true });
+        await page.waitForDialog(settings.title);
+        await page.clickButton(settings.category.history);
+        await page.clickButton(label);
+        await saved(line);
+      };
+      await keepFor(settings.historyMonth, 'keep_for = "month"');
+      await inBoth("the settings of the history", "78-settings-history");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      expect(counted(old) === before, "choosing for how long deleted something");
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".request-address"))}).focus()`);
+      await page.sendByCommand();
+      for (const deadline = Date.now() + 20_000; counted(old) > 0; await sleep(100)) expect(Date.now() < deadline, "what is too old is still there");
+      expect(counted("address like '%/people?page=3'") === 2, "the send was not kept");
+      await keepFor(settings.historyAlways, 'keep_for = "always"');
+      await page.press("Escape");
+      await page.waitForNoDialog();
+
+      await page.clickButton(history.clear, { label: true });
+      await page.waitForDialog(history.clearTitle);
+      await page.clickButton(history.clearConfirm);
+      await page.waitForNoDialog();
+      await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)})`, 20_000);
+      await can(answer.older, false);
+      await page.press("E", { ctrl: true, shift: true });
+      await page.waitFor("the tree back", `document.querySelector('.request-tree')`);
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "people"), { recursive: true });
+      await page.comeBack();
+      await page.waitFor("its folder gone", `!${row("People")}`);
+    },
+  ],
+  [
     "a collection of Postman's arrives with its environment, its secrets in no file, and what is left out is told",
     async () => {
       const { postman, palette, ask, environment } = texts.en;
@@ -2638,7 +2809,19 @@ const steps = [
       await page.replace(".request-address", "https://a.test/unfinished");
       for (const deadline = Date.now() + 3_000; !readFileSync(openTabs, "utf8").includes("/unfinished"); await sleep(50)) expect(Date.now() < deadline, "what was written was not kept in time");
       await driver.quit();
+      // What is too old goes when the app opens, though nobody looks at the history.
+      const keepFor = (from, to) => writeFileSync(settingsFile, readFileSync(settingsFile, "utf8").replace(`keep_for = "${from}"`, `keep_for = "${to}"`));
+      const old = `at_ms < ${Date.now() - 8 * 24 * 60 * 60 * 1000}`;
+      inHistory((database) =>
+        database.exec(`insert into sends (at_ms, unverified, method, address, outcome, total_us, request, ending, body_kept)
+          values (1, 0, 'GET', 'https://a.test/old', 'cancelled', 0, '{}', '"Cancelled"', '"whole"')`),
+      );
+      const recent = counted(`not (${old})`);
+      keepFor("always", "week");
       ({ driver, page } = await start());
+      for (const deadline = Date.now() + 10_000; counted(old) > 0; await sleep(50)) expect(Date.now() < deadline, "what is too old is still there after opening the app");
+      expect(counted("true") === recent, "opening the app deleted what is not old");
+      keepFor("week", "always");
       await page.waitForTabs(["Petición nueva 1*", "First one", "Petición nueva 2"]);
       await page.waitFor("the address", `document.querySelector('.tab-panel:not([hidden]) .request-address').value === 'https://a.test/unfinished'`);
       expect(server.asked("/kept") === 0 && server.asked("/base/mine") === 0, "bringing the tabs back sent a request");

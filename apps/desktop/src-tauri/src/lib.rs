@@ -110,6 +110,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             cookies::delete_cookie,
             cookies::clear_cookies,
             history::list_history,
+            history::beside_past,
             history::open_past,
             history::recall_past,
             history::delete_past,
@@ -186,6 +187,7 @@ pub fn run() {
         .setup(move |app| {
             builder.mount_events(app);
             window::build(app.handle())?;
+            history::start(app.handle());
             Ok(())
         })
         .run(tauri::generate_context!());

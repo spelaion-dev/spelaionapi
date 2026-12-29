@@ -6,6 +6,7 @@
 import {
   Check,
   ChevronDown,
+  ChevronLeft,
   ChevronRight,
   ChevronUp,
   CircleAlert,
@@ -60,6 +61,9 @@ const ICONS = {
   hideSidePanel: PanelLeftClose,
   more: Ellipsis,
   move: GripVertical,
+  /** From one answer to the one after or before it, and not down or up a list. */
+  newer: ChevronRight,
+  older: ChevronLeft,
   next: ChevronDown,
   previous: ChevronUp,
   remove: X,

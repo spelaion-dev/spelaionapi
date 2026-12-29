@@ -23,6 +23,17 @@ export function whenText(at: number, language: string): string {
   return new Intl.DateTimeFormat(language, { dateStyle: "short", timeStyle: "medium" }).format(at);
 }
 
+/** The hour of the day that something was. */
+export function hourText(at: number, language: string): string {
+  return new Intl.DateTimeFormat(language, { timeStyle: "medium" }).format(at);
+}
+
+/** The day that something was: its year is said when it is not the one of `now`. */
+export function dayText(at: number, now: number, language: string): string {
+  const year = new Date(at).getFullYear() === new Date(now).getFullYear() ? undefined : "numeric";
+  return new Intl.DateTimeFormat(language, { weekday: "long", day: "numeric", month: "long", year }).format(at);
+}
+
 export function timeText(milliseconds: number, language: string): string {
   if (milliseconds < 1000) return written(milliseconds, "ms", language, milliseconds < 10 ? 1 : 0);
   return written(milliseconds / 1000, "s", language, 1);

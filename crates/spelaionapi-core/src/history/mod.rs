@@ -16,7 +16,7 @@ use crate::send::{Answer, Failure, SendState};
 use redacted::{End, KeptBody};
 
 pub use redacted::{BodyKept, KeptRequest, Trace};
-pub use store::{History, HistoryError, Listed, MOST_ENTRIES, Outcome};
+pub use store::{Beside, History, HistoryError, Listed, MOST_ENTRIES, Outcome, Sought};
 
 /// A send of the history, as it can be seen again.
 pub struct Past {

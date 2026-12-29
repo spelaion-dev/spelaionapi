@@ -3,7 +3,7 @@ import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState }
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { decoded, pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
-import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type SendStateItem_Serialize as SendStateItem } from "../bindings";
+import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type PastId, type SendStateItem_Serialize as SendStateItem } from "../bindings";
 import {
   AUTH_KINDS,
   type AuthKind,
@@ -34,6 +34,7 @@ import { type RequestCommand, shownKeys } from "../keymap";
 import type { RowsKind } from "../rowsText";
 import { type Ask, askOf, NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import { withPartFiles, withRowMoved } from "../tables";
+import { useBeside } from "../useBeside";
 import type { Environments } from "../useEnvironments";
 import { useRecentPaths } from "../useRecentPaths";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
@@ -147,6 +148,7 @@ export const RequestTab = memo(function RequestTab({
   onReview,
   onPasteCurl,
   onCloseNotice,
+  onShowSent,
   answerLayout,
   onAnswerSize,
 }: {
@@ -171,6 +173,8 @@ export const RequestTab = memo(function RequestTab({
   /** A whole cURL command was pasted in the address. */
   onPasteCurl: (id: number, text: string) => void;
   onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
+  /** Shows what its saved request sent, in the history. */
+  onShowSent: (id: number) => void;
   answerLayout: AnswerLayout;
   /** Keeps what an answer has of its tab in `place`, in percent. */
   onAnswerSize: (place: AnswerPlace, percent: number) => void;
@@ -193,15 +197,32 @@ export const RequestTab = memo(function RequestTab({
   useEffect(() => () => sends.current?.forget(), []);
 
   const { id, method, address, query, path, headers, auth, body, redirects, nextRow, place, past } = draft;
-  const paths = useRecentPaths(place.kind === "saved" ? place.request : null, view.kind === "sent");
-  const pastId = past?.id ?? null;
-  useEffect(() => {
-    if (pastId === null) return;
+  const request = place.kind === "saved" ? place.request : null;
+  const paths = useRecentPaths(request, view.kind === "sent");
+  const recall = (find: () => Promise<PastId | null>) =>
     void sends.current?.recall(async () => {
-      const result = await commands.recallPast(pastId);
+      const past = await find();
+      if (past === null) return null;
+      const result = await commands.recallPast(past);
       return result.status === "ok" ? result.data : { error: result.error };
     });
+  const pastId = past?.id ?? null;
+  useEffect(() => {
+    if (pastId !== null) recall(async () => pastId);
   }, [pastId]);
+  const beside = useBeside(request, view);
+  /** What the tab got before it went to one of the history. */
+  const got = sends.current.gotBefore();
+  /** Whether the answer after the one in sight is the one that the tab got, which the core has
+   *  whole: also when the history does not have it. */
+  const isGotNext = (newer: PastId | null) => got !== null && (newer === null || newer === beside.idOf(got));
+  const canGo = { older: !underWay(view) && beside.older !== null, newer: !underWay(view) && (got !== null || beside.newer !== null) };
+  const goOlder = () => recall(async () => (await beside.read()).older);
+  const goNewer = async () => {
+    const { newer } = await beside.read();
+    if (isGotNext(newer)) sends.current?.back();
+    else recall(async () => newer);
+  };
   // A file can have a method that the page does not offer.
   const methods = METHODS.some((one) => one === method) ? METHODS : [method, ...METHODS];
   const hasEditor = isText(body.kind) && !body.fromFile;
@@ -210,7 +231,8 @@ export const RequestTab = memo(function RequestTab({
   const writeAuth = (change: Partial<DraftAuth>) => write((now) => ({ auth: { ...now.auth, ...change } }));
   /** What there is to say of an answer of the history. */
   const pastNote = (): string | null => {
-    if (past === null || view.kind !== "sent" || view.past !== true) return null;
+    if (view.kind !== "sent" || view.past === undefined) return null;
+    const { past } = view;
     const when = whenText(past.at, i18n.language);
     const sentIn = past.environment === null ? t("history.sentAt", { when }) : t("history.sentIn", { when, environment: past.environment });
     return past.kept === "whole" ? sentIn : `${sentIn} ${t(`history.kept.${past.kept}`)}`;
@@ -299,6 +321,10 @@ export const RequestTab = memo(function RequestTab({
         return setAlone((now) => (now === "request" ? null : "request"));
       case "only_response":
         return setAlone((now) => (now === "answer" ? null : "answer"));
+      case "older_response":
+        return canGo.older ? goOlder() : undefined;
+      case "newer_response":
+        return canGo.newer ? void goNewer() : undefined;
       default: {
         const unknown: never = command;
         return unknown;
@@ -320,6 +346,10 @@ export const RequestTab = memo(function RequestTab({
       case "only_request":
       case "only_response":
         return view.kind === "sent";
+      case "older_response":
+        return canGo.older;
+      case "newer_response":
+        return canGo.newer;
       default: {
         const unknown: never = command;
         return unknown;
@@ -613,6 +643,7 @@ export const RequestTab = memo(function RequestTab({
               saving={saving}
               fontSize={preferences.fontSize}
               note={pastNote()}
+              steps={request === null ? null : { onOlder: canGo.older ? goOlder : null, onNewer: canGo.newer ? () => void goNewer() : null, onAll: () => onShowSent(id) }}
               onView={(change) => setAnswerView((now) => ({ ...now, ...change }))}
               onCancel={cancel}
               onSave={() => void save()}

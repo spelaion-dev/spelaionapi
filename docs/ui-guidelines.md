@@ -205,14 +205,25 @@ a time.
   under the address, and nothing is sent.
 
 ### The history
-The side panel's second view (`HistoryPanel`): what was sent, the last one first, each with its method,
-its address, how it ended, how long it took, when and in which environment.
+The side panel's second view (`HistoryPanel`): what was sent, by days, the last one first, each with
+its method, its address, how it ended, how long it took, at what time and in which environment.
 
 - **Opening one** shows its request and its response in a new tab, and sends nothing: only Send does.
   Over the response, a line says when it was sent and how much was kept; over the request, what may
   be secret and has to be written again.
-- **From the keyboard**, the arrows go through it, Enter opens one and Delete deletes it. Deleting all
-  of it asks first.
+- **Looking for something**: one field, over the list. Every word that is typed has to be in the
+  address, the method, the status or the environment, in any order. The core looks for it
+  (`history/store.rs`), and only in what the list shows, so a secret, which is not there, is not
+  found either.
+- **What one saved request sent** is asked for from its tab: its menu, the palette, or the button
+  beside its response. The panel says whose they are over the list, with a cross to show them all.
+- **From one response to the one before**, in the tab of a saved request: two arrows in the bar of the
+  response, Ctrl+Alt+Page Up and Page Down. Nothing is sent. The response that the tab got stays
+  whole at the end of the way, also when the history kept only its start.
+- **How long it is kept** is chosen in the settings. Choosing deletes nothing by itself: what is too
+  old goes with the next send, or when the app opens.
+- **From the keyboard**, the down arrow goes from the field to the list, the arrows go through it,
+  Enter opens one and Delete deletes it. Escape empties the field. Deleting all of it asks first.
 - **A send that could not be kept** says so over the tabs, and why.
 
 ### The response

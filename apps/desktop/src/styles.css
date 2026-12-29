@@ -323,6 +323,11 @@ button {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: var(--focus-ring);
 }
+.icon-button[aria-disabled="true"] {
+  color: var(--faint);
+  background: transparent;
+  cursor: default;
+}
 
 /* ---------------------------------------------------------------- shell */
 .app {
@@ -1252,10 +1257,43 @@ button {
 .history-list {
   flex: 1;
   min-height: 0;
-  margin: 0;
   padding: var(--space-xs) 0;
   overflow-y: auto;
+}
+.history-sends {
+  margin: 0;
+  padding: 0;
   list-style: none;
+}
+.history-day {
+  margin: 0;
+  padding: var(--space-md) var(--space-lg) var(--space-xs);
+  color: var(--muted);
+  font-size: var(--text-sm);
+  font-weight: 600;
+  line-height: var(--leading-sm);
+}
+/* The day starts its name with a capital in every language. */
+.history-day::first-letter {
+  text-transform: uppercase;
+}
+/* The request whose sends are the only ones shown. */
+.history-of {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-sm);
+  margin: var(--space-xs) var(--space-md) 0;
+  padding-left: var(--space-md);
+  border-radius: var(--radius-md);
+  background: var(--accent-soft);
+}
+.history-of > span {
+  flex: 1;
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 /* What was sent over how it went, inset as the rows of the tree. */
 .history-row {
@@ -2069,6 +2107,14 @@ select.rows-field {
 }
 .answer-bar > .answer-end {
   align-self: center;
+  margin-left: auto;
+}
+/* Beside what is done with the answer, or at the end when nothing is. */
+.answer-steps {
+  display: flex;
+  align-items: center;
+}
+.answer-bar > :not(.answer-end, .icon-button) + .answer-steps {
   margin-left: auto;
 }
 .answer-problem {

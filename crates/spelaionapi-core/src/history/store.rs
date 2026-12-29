@@ -18,8 +18,8 @@ const FILE: &str = "api/history.db";
 /// Goes up with each change of the table.
 const VERSION: i64 = 1;
 /// The sends that are kept: the oldest go first.
-pub const MOST_ENTRIES: usize = 1000;
-/// All the requests and the bodies of their answers together, in bytes.
+pub const MOST_ENTRIES: usize = 100_000;
+/// All the requests that have a body and the bodies of the answers together, in bytes.
 const MOST_BODIES: usize = 50 * 1024 * 1024;
 
 const TABLE: &str = "create table sends (
@@ -40,6 +40,17 @@ const TABLE: &str = "create table sends (
         body_kept    text not null
     );";
 
+/// What makes a history of [`MOST_ENTRIES`] answer at once. They change nothing of what is there,
+/// so a file of before gets them too, and its version stays.
+/// - `sends_listed` has all that the list shows, so looking for something reads no request.
+/// - `sends_bodies` has how much each one that has a body takes, to make room.
+const INDEXES: &str = "
+    create index if not exists sends_listed on sends (
+        id, at_ms, request_id, environment, method, address, outcome, status, total_us, unverified);
+    create index if not exists sends_bodies on sends (
+        id, octet_length(request) + coalesce(octet_length(body), 0))
+        where body is not null or json_extract(request, '$.body') is not null;";
+
 #[derive(Debug, thiserror::Error)]
 pub enum HistoryError {
     #[error("the history: {0}")]
@@ -52,6 +63,17 @@ pub enum HistoryError {
     #[error("what the history has of it cannot be read")]
     Unreadable,
 }
+
+/// Every one of a request, or of all with none. The words are looked for in Rust: SQLite takes
+/// only the letters of English for the same with and without capitals.
+pub(super) const FIND: &str = "select id, at_ms, request_id, environment, method, address, outcome,
+         status, total_us, unverified
+     from sends indexed by sends_listed
+     where id < ?1 and (?2 is null or request_id = ?2) order by id desc";
+const OLDER: &str = "select id from sends indexed by sends_listed
+     where id < ?1 and request_id = ?2 order by id desc limit 1";
+const NEWER: &str = "select id from sends indexed by sends_listed
+     where id > ?1 and request_id = ?2 order by id limit 1";
 
 /// How a send ended, in a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -77,6 +99,52 @@ pub struct Listed {
     pub address: String,
     pub outcome: Outcome,
     pub took: Duration,
+}
+
+impl Listed {
+    /// Whether each of the `words`, which have no capitals, is in something that is shown of it.
+    fn has(&self, words: &[String]) -> bool {
+        if words.is_empty() {
+            return true;
+        }
+        let status = match self.outcome {
+            Outcome::Answered { status } => status.to_string(),
+            Outcome::Failed | Outcome::Cancelled => String::new(),
+        };
+        let shown = [
+            self.address.to_lowercase(),
+            self.method.to_lowercase(),
+            self.environment.as_deref().unwrap_or("").to_lowercase(),
+            status,
+        ];
+        words
+            .iter()
+            .all(|word| shown.iter().any(|text| text.contains(word)))
+    }
+}
+
+/// What is looked for in the history: only in what the list shows, which has no secret in it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Sought {
+    /// Every word of it is in the address, the method, the status or the environment's name, in
+    /// capitals or not.
+    pub text: String,
+    /// The saved request that it was.
+    pub request: Option<String>,
+}
+
+impl Sought {
+    fn words(&self) -> Vec<String> {
+        let words = self.text.split_whitespace();
+        words.map(str::to_lowercase).collect()
+    }
+}
+
+/// The sends of the same saved request that go before and after one.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq)]
+pub struct Beside {
+    pub older: Option<i64>,
+    pub newer: Option<i64>,
 }
 
 /// What was sent before. Every call waits for the disk.
@@ -108,6 +176,7 @@ impl History {
             newer if newer > VERSION => return Err(HistoryError::Newer),
             _ => return Err(HistoryError::Unreadable),
         }
+        change.execute_batch(INDEXES)?;
         change.commit()?;
         Ok(Self {
             database: Mutex::new(database),
@@ -118,14 +187,14 @@ impl History {
         self.database.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps a send that ended as `state` says; one that has not ended is not. With no
-    /// `responses`, nothing that the server said but its status.
+    /// Keeps a send that ended as `state` says, and says its id; one that has not ended is not.
+    /// With no `responses`, nothing that the server said but its status.
     pub fn keep(
         &self,
         trace: &Trace,
         state: &SendState,
         responses: bool,
-    ) -> Result<(), HistoryError> {
+    ) -> Result<Option<i64>, HistoryError> {
         self.keep_within(trace, state, responses, MOST_ENTRIES, MOST_BODIES)
     }
 
@@ -136,9 +205,9 @@ impl History {
         responses: bool,
         entries: usize,
         bodies: usize,
-    ) -> Result<(), HistoryError> {
+    ) -> Result<Option<i64>, HistoryError> {
         let Some((end, KeptBody { text, kept })) = trace.end(state, responses) else {
-            return Ok(());
+            return Ok(None);
         };
         let (outcome, status) = match &end {
             End::Done { head, .. } => ("answered", Some(head.status)),
@@ -179,9 +248,10 @@ impl History {
                 trace.unverified,
             ],
         )?;
+        let id = change.last_insert_rowid();
         change.execute(
-            "delete from sends where id <= (select id from sends order by id desc limit 1 offset ?1)",
-            [as_number(entries)],
+            "delete from sends where id <= ?1",
+            [id.saturating_sub(as_number(entries))],
         )?;
         change.execute(
             "update sends set
@@ -193,29 +263,65 @@ impl History {
                  select id from (
                      select id, sum(octet_length(request) + coalesce(octet_length(body), 0))
                          over (order by id desc) as so_far
-                     from sends)
-                 where so_far > ?2)
-             and (body is not null or json_extract(request, '$.body') is not null)",
+                     from sends indexed by sends_bodies
+                     where body is not null or json_extract(request, '$.body') is not null)
+                 where so_far > ?2)",
             params![written(&BodyKept::MadeRoom)?, as_number(bodies)],
         )?;
         change.commit()?;
+        Ok(Some(id))
+    }
+
+    /// Deletes what was sent before `at`, in milliseconds since 1970.
+    pub fn delete_before(&self, at: i64) -> Result<(), HistoryError> {
+        self.database().execute(
+            "delete from sends where id in (
+                 select id from sends indexed by sends_listed where at_ms < ?1)",
+            [at],
+        )?;
         Ok(())
     }
 
     /// The last ones first, up to `count`, from the one before `before`.
     pub fn list(&self, before: Option<i64>, count: usize) -> Result<Vec<Listed>, HistoryError> {
+        self.find(&Sought::default(), before, count)
+    }
+
+    /// The ones that are what is `sought`, as `list` gives them.
+    pub fn find(
+        &self,
+        sought: &Sought,
+        before: Option<i64>,
+        count: usize,
+    ) -> Result<Vec<Listed>, HistoryError> {
+        let words = sought.words();
         let database = self.database();
-        let mut query = database.prepare(
-            "select id, at_ms, request_id, environment, method, address, outcome, status, total_us,
-                 unverified
-             from sends where id < ?1 order by id desc limit ?2",
-        )?;
-        let rows = query.query_map(
-            params![before.unwrap_or(i64::MAX), as_number(count)],
-            listed,
-        )?;
-        rows.map(|row| row?.ok_or(HistoryError::Unreadable))
-            .collect()
+        let mut query = database.prepare(FIND)?;
+        let mut rows = query.query(params![before.unwrap_or(i64::MAX), sought.request])?;
+        let mut found = Vec::new();
+        while found.len() < count
+            && let Some(row) = rows.next()?
+        {
+            let one = listed(row)?.ok_or(HistoryError::Unreadable)?;
+            if one.has(&words) {
+                found.push(one);
+            }
+        }
+        Ok(found)
+    }
+
+    /// What the saved request `request` sent before and after `id`; with none, its last one is
+    /// the one before.
+    pub fn beside(&self, request: &str, id: Option<i64>) -> Result<Beside, HistoryError> {
+        let database = self.database();
+        let one = |query: &str, id: i64| {
+            let found = database.query_row(query, params![id, request], |row| row.get(0));
+            found.optional()
+        };
+        Ok(Beside {
+            older: one(OLDER, id.unwrap_or(i64::MAX))?,
+            newer: one(NEWER, id.unwrap_or(i64::MAX))?,
+        })
     }
 
     /// One of them, to be seen again. `None` when it is not there any more.

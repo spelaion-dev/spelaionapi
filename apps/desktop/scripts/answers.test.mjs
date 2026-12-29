@@ -73,10 +73,15 @@ test("a question of the way is answered by its number, and only while it is aske
   assert.equal(calls.length, 1);
 });
 
+const PAST = { id: 70, at: 5, environment: null, kept: "whole" };
+/** One of the history, with the number `send`, as the core gives it and as the tab shows it. */
+const pastOf = (send, more = {}) => ({ send, state: DONE, unverified: false, ...PAST, ...more });
+const seen = (send, more = {}) => ({ kind: "sent", send, state: DONE, unverified: false, past: PAST, ...more });
+
 test("one of the history is shown as any other, until something is sent", async () => {
   const { asked, calls, views, tab } = core({ first: 9 });
-  await tab.recall(async () => ({ send: 4, state: DONE, unverified: true }));
-  assert.deepEqual(views, [{ kind: "sent", send: 4, state: DONE, unverified: true, past: true }]);
+  await tab.recall(async () => pastOf(4, { unverified: true }));
+  assert.deepEqual(views, [seen(4, { unverified: true })]);
   assert.equal(asked.length, 0, "nothing is sent");
   void tab.send(DRAFT);
   await settled();
@@ -89,9 +94,68 @@ test("one of the history that comes late takes nobody's place", async () => {
   const recalled = tab.recall(() => new Promise((resolve) => (load = resolve)));
   void tab.send(DRAFT);
   await settled();
-  load({ send: 4, state: DONE, unverified: false });
+  load(pastOf(4));
   await recalled;
   assert.deepEqual([asked.length, calls, views], [1, ["forget 4"], [{ kind: "asked" }]]);
+});
+
+/** A tab that got the answer of the send 1. */
+async function answered() {
+  const made = core({ first: 1 });
+  void made.tab.send(DRAFT);
+  await settled();
+  made.asked[0].answer(sent(1));
+  await settled();
+  made.asked[0].told(DONE);
+  return { ...made, got: made.views.at(-1) };
+}
+
+test("what the tab got is still there after going back in the history", async () => {
+  const { asked, calls, views, tab, got } = await answered();
+  assert.equal(tab.gotBefore(), null);
+  await tab.recall(async () => pastOf(4));
+  assert.deepEqual([views.at(-1), tab.gotBefore(), calls], [seen(4), 1, []]);
+  await tab.recall(async () => pastOf(5));
+  assert.deepEqual([views.at(-1), tab.gotBefore(), calls], [seen(5), 1, ["forget 4"]]);
+  tab.back();
+  assert.deepEqual([views.at(-1), tab.gotBefore(), calls], [got, null, ["forget 4", "forget 5"]]);
+  tab.back();
+  assert.equal(calls.length, 2, "there is nothing more to go back to");
+  assert.equal(asked.length, 1, "nothing is sent");
+});
+
+test("sending again, or closing the tab, lets go of both", async () => {
+  for (const end of ["send", "forget"]) {
+    const { calls, tab } = await answered();
+    await tab.recall(async () => pastOf(4));
+    if (end === "send") void tab.send(DRAFT);
+    else tab.forget();
+    await settled();
+    assert.deepEqual([calls, tab.gotBefore()], [["forget 4", "forget 1"], null], end);
+  }
+});
+
+test("one of the history that is not there, or cannot be read, does not lose what the tab got", async () => {
+  const { calls, views, tab, got } = await answered();
+  const before = views.length;
+  await tab.recall(async () => null);
+  assert.deepEqual([views.length, calls], [before, []], "nothing changes");
+  await tab.recall(async () => ({ error: { kind: "noAnswer" } }));
+  assert.equal(views.at(-1).kind, "refused");
+  tab.back();
+  assert.deepEqual([views.at(-1), calls], [got, []]);
+});
+
+test("of two that are asked for at once, the last is the one that is seen", async () => {
+  const { calls, views, tab } = await answered();
+  const loads = [];
+  const ask = () => tab.recall(() => new Promise((resolve) => loads.push(resolve)));
+  const both = [ask(), ask()];
+  loads[1](pastOf(5));
+  await settled();
+  loads[0](pastOf(4));
+  await Promise.all(both);
+  assert.deepEqual([views.at(-1), tab.gotBefore(), calls], [seen(5), 1, ["forget 4"]]);
 });
 
 test("pressing Send again while a send is on its way sends nothing", async () => {

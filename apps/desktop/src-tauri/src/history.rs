@@ -3,11 +3,14 @@
 
 use std::collections::HashMap;
 use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
-use spelaionapi_core::history::{BodyKept, History, HistoryError, Listed, Outcome, Past, Trace};
+use spelaionapi_core::history::{
+    Beside, BodyKept, History, HistoryError, Listed, Outcome, Past, Sought, Trace,
+};
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::SendState;
 use spelaionapi_desktop_macros::command;
@@ -38,6 +41,7 @@ impl Histories {
         }
         let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
         let history = Arc::new(History::open(&personal)?);
+        delete_old(&history)?;
         *open = Some(history.clone());
         Ok(history)
     }
@@ -50,6 +54,27 @@ impl Histories {
         let histories = self.clone();
         blocking(move || Ok(work(&*histories.get()?)?)).await
     }
+}
+
+/// Deletes what is there for longer than the person wants. Not when they say for how long: who
+/// goes through what there is to choose has not chosen yet.
+fn delete_old(history: &History) -> Result<(), HistoryError> {
+    let Some(time) = settings::current().history.keep_for.time() else {
+        return Ok(());
+    };
+    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+    let since = now.unwrap_or_default().saturating_sub(time);
+    history.delete_before(i64::try_from(since.as_millis()).unwrap_or(0))
+}
+
+/// The app opens: what is too old goes, though nobody looks at the history. What cannot be deleted
+/// now is told when something is asked of it.
+pub(crate) fn start(app: &AppHandle) {
+    if settings::current().history.keep_for.time().is_none() {
+        return;
+    }
+    let histories = app.state::<Histories>().inner().clone();
+    tauri::async_runtime::spawn(async move { histories.on(|_| Ok(())).await });
 }
 
 /// Why the history could not be read or written.
@@ -87,12 +112,22 @@ impl From<HistoryError> for CommandError {
     }
 }
 
-/// A send ended: it is in the history, unless something went wrong.
+/// What the history has now is not what it had.
 #[derive(Debug, Clone, Serialize, Deserialize, Type, tauri_specta::Event)]
 #[serde(rename_all = "camelCase")]
 pub struct HistoryChanged {
-    /// Why it was not kept.
-    pub problem: Option<HistoryProblemItem>,
+    pub change: HistoryChangeItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum HistoryChangeItem {
+    /// The send of a tab ended, and is there.
+    Kept { send: u32, id: PastId },
+    /// One ended, and is not there.
+    NotKept { problem: HistoryProblemItem },
+    /// The person deleted something of it.
+    Deleted,
 }
 
 /// How a send ended, in a line.
@@ -227,48 +262,95 @@ fn item(id: PastId, past: Past) -> PastItem {
     }
 }
 
+/// What is looked for in the history.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SoughtItem {
+    /// Its words, in any order: of the address, the method, the status and the environment.
+    pub text: String,
+    /// The saved request that it was, or any with `null`.
+    pub request: Option<String>,
+}
+
+/// What the same request sent before and after one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct BesideItem {
+    pub older: Option<PastId>,
+    pub newer: Option<PastId>,
+}
+
+impl From<Beside> for BesideItem {
+    fn from(beside: Beside) -> Self {
+        Self {
+            older: beside.older.map(PastId),
+            newer: beside.newer.map(PastId),
+        }
+    }
+}
+
 /// How one of the history ended, with the number that its answer is read by.
 #[derive(Debug, Clone, PartialEq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct RecalledItem {
+    pub id: PastId,
+    #[specta(type = Number)]
+    pub at: i64,
+    pub environment: Option<String>,
+    /// How much there is of the answer's body.
+    pub kept: BodyKeptItem,
     pub send: u32,
     pub state: SendStateItem,
     /// Its server was not verified.
     pub unverified: bool,
 }
 
-/// What keeps a send once it ends, and tells the page.
-pub(crate) fn keep(app: AppHandle) -> impl FnOnce(Trace, SendState) + Send + 'static {
+/// What keeps the send of the number `send` once it ends, and tells the page.
+pub(crate) fn keep(app: AppHandle, send: u32) -> impl FnOnce(Trace, SendState) + Send + 'static {
     move |trace, state| {
         let histories = app.state::<Histories>().inner().clone();
         tauri::async_runtime::spawn(async move {
             let kept = histories
                 .on(move |history| {
+                    delete_old(history)?;
                     let responses = settings::current().history.keep_responses;
                     history.keep(&trace, &state, responses)
                 })
                 .await;
-            let problem = match kept {
-                Ok(()) => None,
-                Err(CommandError::History { problem }) => Some(problem),
-                Err(error) => Some(HistoryProblemItem::System {
+            let not_kept = |problem| HistoryChangeItem::NotKept { problem };
+            let change = match kept {
+                Ok(Some(id)) => HistoryChangeItem::Kept {
+                    send,
+                    id: PastId(id),
+                },
+                // It has not ended.
+                Ok(None) => return,
+                Err(CommandError::History { problem }) => not_kept(problem),
+                Err(error) => not_kept(HistoryProblemItem::System {
                     detail: error.to_string(),
                 }),
             };
-            // A page that misses it reads the list again when it shows it.
-            let _ = HistoryChanged { problem }.emit(&app);
+            tell(&app, change);
         });
     }
 }
 
-/// The last sends, or the ones before `before`.
+/// A page that misses it reads the list again when it shows it.
+fn tell(app: &AppHandle, change: HistoryChangeItem) {
+    let _ = HistoryChanged { change }.emit(app);
+}
+
+/// The last sends of the ones that are what is `sought`, or the ones before `before`.
 #[command]
 pub async fn list_history(
+    sought: SoughtItem,
     before: Option<PastId>,
     histories: State<'_, Histories>,
 ) -> CmdResult<HistoryPageItem> {
+    let SoughtItem { text, request } = sought;
+    let sought = Sought { text, request };
     let mut sends = histories
-        .on(move |history| history.list(before.map(|PastId(id)| id), PAGE + 1))
+        .on(move |history| history.find(&sought, before.map(|PastId(id)| id), PAGE + 1))
         .await?;
     let more = sends.len() > PAGE;
     sends.truncate(PAGE);
@@ -276,6 +358,20 @@ pub async fn list_history(
         sends: sends.into_iter().map(ListedItem::from).collect(),
         more,
     })
+}
+
+/// What the saved request `request` sent before and after `id`; with `null`, the last one is the
+/// one before.
+#[command]
+pub async fn beside_past(
+    request: String,
+    id: Option<PastId>,
+    histories: State<'_, Histories>,
+) -> CmdResult<BesideItem> {
+    let beside = histories
+        .on(move |history| history.beside(&request, id.map(|PastId(id)| id)))
+        .await?;
+    Ok(beside.into())
 }
 
 /// The request of one of them, for a tab. `null` when it is not there any more.
@@ -294,6 +390,10 @@ pub async fn recall_past(
 ) -> CmdResult<Option<RecalledItem>> {
     let past = histories.on(move |history| history.past(id.0)).await?;
     Ok(past.map(|past| RecalledItem {
+        id,
+        at: past.at,
+        environment: past.environment,
+        kept: past.body.into(),
         state: (&past.state).into(),
         unverified: past.unverified,
         send: sends.recall(past.state),
@@ -301,12 +401,20 @@ pub async fn recall_past(
 }
 
 #[command]
-pub async fn delete_past(id: PastId, histories: State<'_, Histories>) -> CmdResult<()> {
-    histories.on(move |history| history.delete(id.0)).await
+pub async fn delete_past(
+    id: PastId,
+    app: AppHandle,
+    histories: State<'_, Histories>,
+) -> CmdResult<()> {
+    histories.on(move |history| history.delete(id.0)).await?;
+    tell(&app, HistoryChangeItem::Deleted);
+    Ok(())
 }
 
 /// Deletes the whole history.
 #[command]
-pub async fn clear_history(histories: State<'_, Histories>) -> CmdResult<()> {
-    histories.on(History::clear).await
+pub async fn clear_history(app: AppHandle, histories: State<'_, Histories>) -> CmdResult<()> {
+    histories.on(History::clear).await?;
+    tell(&app, HistoryChangeItem::Deleted);
+    Ok(())
 }

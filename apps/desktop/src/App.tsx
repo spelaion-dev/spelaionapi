@@ -103,6 +103,7 @@ const DEFAULTS: Settings = {
   editorWordWrap: false,
   editorAutoSave: false,
   historyKeepResponses: true,
+  historyKeepFor: "always",
   responsePlace: "below",
   responseSizeBelow: USUAL_SIZE,
   responseSizeBeside: USUAL_SIZE,
@@ -238,6 +239,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (id === "show_cookies" && (environments === null || environments.chosen.kind === "gone")) return t("palette.noEnvironment");
     if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
     if ((tabNumber(id) ?? 0) >= tabs.tabs.length && tabNumber(id) !== null) return t("palette.notNow");
+    if (id === "show_request_history" && requestInFront === null) return t("palette.notSaved");
     if (id === "reopen_tab" && !closedTabs.canReopen) return t("palette.notNow");
     if (id === "save_all" && unsaved(tabs, allTabs, changed).length === 0) return t("palette.notNow");
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
@@ -379,6 +381,17 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     }
   };
 
+  /** Shows in the history what the saved request of a tab sent, and nothing else. */
+  const showSent = (id: number) => {
+    const tab = tabs.tabs.find((one) => one.id === id);
+    if (tab?.place.kind !== "saved") return;
+    const request = { id: tab.place.request, name: tabName(t, tab) };
+    flushSync(() => {
+      history.showOnly(request);
+      setPanel(HISTORY);
+      setHistoryAsked((times) => times + 1);
+    });
+  };
   /** Shows a send of the history in a tab of its own. Nothing is sent. */
   const openPast = async (id: number) => {
     const result = await commands.openPast(id);
@@ -543,6 +556,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "format_body":
       case "only_request":
       case "only_response":
+      case "older_response":
+      case "newer_response":
       case "choose_environment":
         handleInFront()?.run(id);
         return;
@@ -555,6 +570,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           setPanel(HISTORY);
           setHistoryAsked((times) => times + 1);
         });
+        return;
+      case "show_request_history":
+        if (tabs.active !== null) showSent(tabs.active);
         return;
       case "clear_history":
         setDialog({ kind: "clearHistory" });
@@ -676,6 +694,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     const environment = variables?.environment ?? null;
     if (environment !== null) setDialog({ kind: "makeVariable", selected, environment });
   };
+  const sent = useRef(showSent);
+  sent.current = showSent;
+  const onShowSent = useCallback((id: number) => sent.current(id), []);
   const onCloseNotice = useCallback((id: number, notice: "pasted" | "missing") => setTabs((now) => noticeClosed(now, id, notice)), [setTabs]);
 
   /** Closes the dialog once what it asked for is done. */
@@ -1112,6 +1133,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onMove={(id, to) => setTabs((now) => moved(now, id, to))}
             onCopyCurl={(id) => copyAs("copyCurl", id)}
             onCopyCode={(id) => copyAs("copyCode", id)}
+            onShowSent={showSent}
             onDuplicate={duplicateTab}
             onPin={pinTab}
             onReopen={closedTabs.canReopen ? () => run("reopen_tab") : null}
@@ -1161,6 +1183,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
                   onReview={onReview}
                   onPasteCurl={onPasteCurl}
                   onCloseNotice={onCloseNotice}
+                  onShowSent={onShowSent}
                 answerLayout={answerLayout}
                 onAnswerSize={onAnswerSize}
                 />

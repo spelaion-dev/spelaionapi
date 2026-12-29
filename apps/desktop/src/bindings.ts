@@ -256,8 +256,13 @@ export const commands = {
 	deleteCookie: (environment: string | null, id: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_cookie", { environment, id })),
 	/**  Deletes the ones of that environment, and no other's. */
 	clearCookies: (environment: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_cookies", { environment })),
-	/**  The last sends, or the ones before `before`. */
-	listHistory: (before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { before })),
+	/**  The last sends of the ones that are what is `sought`, or the ones before `before`. */
+	listHistory: (sought: SoughtItem_Deserialize, before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { sought, before })),
+	/**
+	 *  What the saved request `request` sent before and after `id`; with `null`, the last one is the
+	 *  one before.
+	 */
+	besidePast: (request: string, id: PastId | null) => typedError<BesideItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("beside_past", { request, id })),
 	/**  The request of one of them, for a tab. `null` when it is not there any more. */
 	openPast: (id: PastId) => typedError<PastItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("open_past", { id })),
 	/**  How it ended, with what was kept of its answer, until `forget_send`. Nothing is sent. */
@@ -320,7 +325,7 @@ export const commands = {
 
 /** Events */
 export const events = {
-	historyChanged: makeEvent<HistoryChanged_Serialize, HistoryChanged_Deserialize>("history-changed"),
+	historyChanged: makeEvent<HistoryChanged, HistoryChanged>("history-changed"),
 	settingsChanged: makeEvent<SettingsChanged, SettingsChanged>("settings-changed"),
 	windowCloseRequested: makeEvent<WindowCloseRequested, WindowCloseRequested>("window-close-requested"),
 };
@@ -435,6 +440,21 @@ export type AutoSavedItem_Serialize = { kind: "saved"; opened: OpenedItem_Serial
  *  saves it.
  */
 { kind: "mayBeSecret"; names: string[] };
+
+/**  What the same request sent before and after one. */
+export type BesideItem = BesideItem_Serialize | BesideItem_Deserialize;
+
+/**  What the same request sent before and after one. */
+export type BesideItem_Deserialize = {
+	older?: PastId | null,
+	newer?: PastId | null,
+};
+
+/**  What the same request sent before and after one. */
+export type BesideItem_Serialize = {
+	older: PastId | null,
+	newer: PastId | null,
+};
 
 /**  Why the file of a body is not sent. */
 export type BodyFileProblemItem = { kind: "noName" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "notWhole" } | { kind: "unreadable"; detail: string };
@@ -1192,19 +1212,17 @@ export type HeaderRowItem = {
 	enabled: boolean,
 };
 
-/**  A send ended: it is in the history, unless something went wrong. */
-export type HistoryChanged = HistoryChanged_Serialize | HistoryChanged_Deserialize;
+export type HistoryChangeItem = 
+/**  The send of a tab ended, and is there. */
+{ kind: "kept"; send: number; id: PastId } | 
+/**  One ended, and is not there. */
+{ kind: "notKept"; problem: HistoryProblemItem } | 
+/**  The person deleted something of it. */
+{ kind: "deleted" };
 
-/**  A send ended: it is in the history, unless something went wrong. */
-export type HistoryChanged_Deserialize = {
-	/**  Why it was not kept. */
-	problem?: HistoryProblemItem | null,
-};
-
-/**  A send ended: it is in the history, unless something went wrong. */
-export type HistoryChanged_Serialize = {
-	/**  Why it was not kept. */
-	problem: HistoryProblemItem | null,
+/**  What the history has now is not what it had. */
+export type HistoryChanged = {
+	change: HistoryChangeItem,
 };
 
 export type HistoryPageItem = HistoryPageItem_Serialize | HistoryPageItem_Deserialize;
@@ -1312,6 +1330,8 @@ export type InheritedRedirectsItem = {
 	/**  The folder's file. */
 	file: string,
 };
+
+export type KeepForItem = "week" | "month" | "year" | "always";
 
 export type KeptAsItem = "used" | "pinned" | "unpinned";
 
@@ -1750,6 +1770,11 @@ export type RecalledItem = RecalledItem_Serialize | RecalledItem_Deserialize;
 
 /**  How one of the history ended, with the number that its answer is read by. */
 export type RecalledItem_Deserialize = {
+	id: PastId,
+	at: number,
+	environment?: string | null,
+	/**  How much there is of the answer's body. */
+	kept: BodyKeptItem,
 	send: number,
 	state: SendStateItem_Deserialize,
 	/**  Its server was not verified. */
@@ -1758,6 +1783,11 @@ export type RecalledItem_Deserialize = {
 
 /**  How one of the history ended, with the number that its answer is read by. */
 export type RecalledItem_Serialize = {
+	id: PastId,
+	at: number,
+	environment: string | null,
+	/**  How much there is of the answer's body. */
+	kept: BodyKeptItem,
 	send: number,
 	state: SendStateItem_Serialize,
 	/**  Its server was not verified. */
@@ -2126,7 +2156,7 @@ export type SettingChangeItem = SettingChangeItem_Serialize | SettingChangeItem_
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
 /**  How much of the tab the response has when it is in `place`. */
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
@@ -2142,7 +2172,7 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
 /**  How much of the tab the response has when it is in `place`. */
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
@@ -2176,6 +2206,8 @@ export type SettingsItem = {
 	editorAutoSave: boolean,
 	/**  Whether the history keeps what the servers answer. */
 	historyKeepResponses: boolean,
+	/**  How long a send stays in the history. */
+	historyKeepFor: KeepForItem,
 	responsePlace: ResponsePlaceItem,
 	/**  How much of its tab a response has below the request, in percent, and then beside it. */
 	responseSizeBelow: number,
@@ -2231,6 +2263,25 @@ export type SizeItem = {
 export type SortItem = {
 	column: number,
 	descending: boolean,
+};
+
+/**  What is looked for in the history. */
+export type SoughtItem = SoughtItem_Serialize | SoughtItem_Deserialize;
+
+/**  What is looked for in the history. */
+export type SoughtItem_Deserialize = {
+	/**  Its words, in any order: of the address, the method, the status and the environment. */
+	text: string,
+	/**  The saved request that it was, or any with `null`. */
+	request?: string | null,
+};
+
+/**  What is looked for in the history. */
+export type SoughtItem_Serialize = {
+	/**  Its words, in any order: of the address, the method, the status and the environment. */
+	text: string,
+	/**  The saved request that it was, or any with `null`. */
+	request: string | null,
 };
 
 /**  What has come of an answer that is a stream of events. They are read by `read_body`. */
