@@ -10,7 +10,7 @@ use spelaion_files::keychain::KeychainError;
 use super::*;
 use crate::send::Way;
 
-struct NoKeychain;
+pub(crate) struct NoKeychain;
 
 impl Keychain for NoKeychain {
     fn available(&self) -> bool {

@@ -1,17 +1,22 @@
 //! The secrets of a send that are known only once it is on its way: the cookies that go with it, and
-//! the password of the proxy that it goes by. What comes back may have them. Whoever keeps or
-//! shows any of it takes them out first, and asks for them then: more may have gone since
-//! (`add_to`). Kept apart so that a change here needs a person (`.github/CODEOWNERS`).
+//! the passwords that the proxy and the SSH servers that it goes by are told. What comes back may
+//! have them. Whoever keeps or shows any of it takes them out first, and asks for them then: more
+//! may have gone since (`add_to`). Kept apart so that a change here needs a person
+//! (`.github/CODEOWNERS`).
+//!
+//! Each one is noted before whoever is told it can say anything: a connection that fails halfway
+//! has told it too.
 
 use std::fmt;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use spelaion_files::Secret;
 
-use super::route::Credential;
-use crate::known_secrets::KnownSecrets;
+use super::error::{SendError, SendProblem};
+use super::route_error::RouteProblem;
+use crate::known_secrets::{KnownSecrets, SHORTEST};
 
-/// Its clones are of the same send.
+/// Its clones are of the same send, or of the same way.
 #[derive(Clone, Default)]
 pub(crate) struct SentSecrets(Arc<Mutex<Vec<Sent>>>);
 
@@ -19,8 +24,12 @@ pub(crate) struct SentSecrets(Arc<Mutex<Vec<Sent>>>);
 enum Sent {
     /// As their `Cookie` header had them.
     Cookies(String),
-    /// What a proxy was told of who goes by it, or would be if it asked.
+    /// What a proxy is told of who goes by it.
     Proxy { user: String, password: Secret },
+    /// What an SSH server is told to let the person in.
+    Hop(Secret),
+    /// All that is told to open the way that it goes by, which other sends may go by too.
+    Way(SentSecrets),
 }
 
 impl fmt::Debug for SentSecrets {
@@ -38,11 +47,29 @@ impl SentSecrets {
         self.all().push(Sent::Cookies(cookies.to_owned()));
     }
 
-    pub(super) fn note_proxy(&self, credential: &Credential) {
+    pub(super) fn note_proxy(&self, user: &str, password: &Secret) {
         self.all().push(Sent::Proxy {
-            user: credential.user.clone(),
-            password: credential.password.clone(),
+            user: user.to_owned(),
+            password: password.clone(),
         });
+    }
+
+    pub(super) fn note_hop(&self, password: &Secret) {
+        self.all().push(Sent::Hop(password.clone()));
+    }
+
+    /// What an SSH server asked with a question of its own. It may be which way to be let in the
+    /// person wants, `1`, and then nothing that came back would be kept: one that is too short to
+    /// be looked for is not noted.
+    pub(super) fn note_answer(&self, answer: &Secret) {
+        if answer.expose().len() >= SHORTEST {
+            self.note_hop(answer);
+        }
+    }
+
+    /// The ones of `way` are of this send from now on, also the ones that it is still to be told.
+    pub(super) fn note_way(&self, way: &Self) {
+        self.all().push(Sent::Way(way.clone()));
     }
 
     /// Adds the ones that have gone until now to what is `known`.
@@ -51,14 +78,60 @@ impl SentSecrets {
             match sent {
                 Sent::Cookies(cookies) => known.add_written("", cookies),
                 Sent::Proxy { user, password } => known.add_basic(user, password.expose()),
+                Sent::Hop(password) => known.add("", password.expose()),
+                Sent::Way(way) => way.add_to(known),
             }
         }
+    }
+
+    /// `error`, to be shown, without them in what others wrote of it: whoever was told one may
+    /// repeat it. The names in it are the person's own, and stay.
+    pub(super) fn out_of(&self, mut error: SendError) -> SendError {
+        let said = match &mut error.problem {
+            SendProblem::NameNotFound { detail, .. }
+            | SendProblem::NotReached { detail, .. }
+            | SendProblem::NotReachedFromRoute { detail, .. }
+            | SendProblem::NotReachedFromProxy { detail, .. }
+            | SendProblem::Tls { detail, .. }
+            | SendProblem::FileUnread { detail, .. }
+            | SendProblem::Lost { detail }
+            | SendProblem::NotHttp { detail }
+            | SendProblem::NotDecoded { detail, .. }
+            | SendProblem::NotKept { detail } => Some(detail),
+            SendProblem::Route(error) => match &mut error.problem {
+                RouteProblem::Other { detail } => Some(detail),
+                RouteProblem::KeyChanged { .. }
+                | RouteProblem::KeyRevoked { .. }
+                | RouteProblem::HybridKeyMissing { .. }
+                | RouteProblem::NotConfirmed
+                | RouteProblem::NotLetIn { .. }
+                | RouteProblem::NoAnswer { .. } => None,
+            },
+            // A proxy that says in which ways it is told who goes by it has been told nothing.
+            SendProblem::Proxy(_)
+            | SendProblem::FileCut { .. }
+            | SendProblem::HeadersTooLarge
+            | SendProblem::TimedOut { .. }
+            | SendProblem::Internal => None,
+        };
+        if let Some(said) = said {
+            let mut known = KnownSecrets::default();
+            self.add_to(&mut known);
+            if known.can_be_found() {
+                *said = known.out_of(said);
+            } else if known.may_be_in(said) {
+                // One is too short to be taken out: where it was would say it.
+                said.clear();
+            }
+        }
+        error
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::send::{Phase, RouteError, RouteStep};
 
     /// Whoever hides them has a clone since before anything went.
     #[test]
@@ -71,15 +144,52 @@ mod tests {
             known.out_of(text)
         };
         // `me:proxied-by-me`, as a proxy is told it.
-        let said = "c00kie-of-mine, proxied-by-me, bWU6cHJveGllZC1ieS1tZQ==";
+        let said = "c00kie-of-mine, proxied-by-me, bWU6cHJveGllZC1ieS1tZQ==, h0p-of-mine";
         assert_eq!(out_of(said), said);
         sent.note_cookies("sid=c00kie-of-mine");
-        let without_cookie = "***, proxied-by-me, bWU6cHJveGllZC1ieS1tZQ==";
+        let without_cookie = "***, proxied-by-me, bWU6cHJveGllZC1ieS1tZQ==, h0p-of-mine";
         assert_eq!(out_of(said), without_cookie);
-        sent.note_proxy(&Credential {
-            user: "me".into(),
-            password: Secret::new("proxied-by-me"),
-        });
-        assert_eq!(out_of(said), "***, ***, ***");
+        // The way is noted before it is told anything.
+        let way = SentSecrets::default();
+        sent.note_way(&way);
+        way.note_proxy("me", &Secret::new("proxied-by-me"));
+        assert_eq!(out_of(said), "***, ***, ***, h0p-of-mine");
+        way.note_hop(&Secret::new("h0p-of-mine"));
+        assert_eq!(out_of(said), "***, ***, ***, ***");
+    }
+
+    #[test]
+    fn an_error_is_shown_without_what_was_told() {
+        let shown = |told: &SentSecrets, detail: &str| {
+            let problem = SendProblem::Route(RouteError {
+                step: RouteStep::Proxy,
+                host: "abc.test".into(),
+                problem: RouteProblem::Other {
+                    detail: detail.into(),
+                },
+            });
+            told.out_of(SendError::new(Phase::Route, problem))
+                .problem
+                .to_string()
+        };
+        let told = SentSecrets::default();
+        assert_eq!(shown(&told, "502 abcd"), "the proxy (abc.test): 502 abcd");
+        // The person chooses among what an SSH server offers.
+        told.note_answer(&Secret::new("1"));
+        told.note_answer(&Secret::new("abcd"));
+        assert_eq!(shown(&told, "1: abcd"), "the proxy (abc.test): 1: ***");
+        // What an SSH server says as it closes is written as a text of Rust's.
+        told.note_hop(&Secret::new("pa\"ss\\word"));
+        let said = format!("{:?}", "no pa\"ss\\word here");
+        assert_eq!(shown(&told, &said), "the proxy (abc.test): \"no *** here\"");
+        // Where one so short was would say it.
+        told.note_proxy("me", &Secret::new("abc"));
+        assert_eq!(shown(&told, "502 abc"), "the proxy (abc.test): ");
+        assert_eq!(
+            shown(&told, "502 abcd ef"),
+            "the proxy (abc.test): ",
+            "one that is found does not show the other"
+        );
+        assert_eq!(shown(&told, "refused"), "the proxy (abc.test): refused");
     }
 }

@@ -51,7 +51,7 @@ use lifecycle::{Lifecycle, Stream};
 use payload::{Sent, Upload};
 use receive::{drop_body, follow, head_of, receive};
 use redirects::{Next, after, tls_elsewhere};
-use route::{Opened, Routes};
+use route::Routes;
 use route_questions::Waiting;
 use tls::TlsConfigs;
 
@@ -451,16 +451,13 @@ async fn answer_to(
     if let Some(cookie) = &cookie {
         secrets.note_cookies(cookie);
     }
-    let mut kept = shared.idle.take(&key);
+    let mut kept = shared.idle.take(&key, secrets);
     loop {
         let used_again = kept.is_some();
         let mut connection = match kept.take() {
             Some(connection) => connection,
-            None => connect(shared, &key, within, lifecycle).await?,
+            None => connect(shared, &key, within, secrets, lifecycle).await?,
         };
-        if let Some(credential) = connection.way.as_ref().and_then(Opened::credential) {
-            secrets.note_proxy(credential);
-        }
         lifecycle.sending();
         match ask(
             &mut connection,
@@ -520,6 +517,7 @@ async fn connect(
     shared: &Shared,
     key: &Key,
     within: Option<Deadline>,
+    secrets: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Connection, SendError> {
     let started = std::time::Instant::now();
@@ -527,6 +525,7 @@ async fn connect(
         key.clone(),
         shared.routes.clone(),
         shared.tls.clone(),
+        secrets.clone(),
         lifecycle.clone(),
     )));
     match Deadline::hold(within, lifecycle, &mut task.0).await {

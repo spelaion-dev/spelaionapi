@@ -10,6 +10,7 @@ use super::Terms;
 use super::connect::{Connection, Sender};
 use super::outgoing::{Outgoing, Server};
 use super::route::Route;
+use super::sent_secrets::SentSecrets;
 use super::tls::TlsSettings;
 
 /// How long one waits for another send. Longer, and what is between here and the server may
@@ -89,8 +90,16 @@ impl Idle {
     }
 
     /// One for `key`. By HTTP/1.1 nobody else has it until it is kept again; by HTTP/2 several
-    /// sends share it.
-    pub fn take(&self, key: &Key) -> Option<Connection> {
+    /// sends share it. What its way was told is noted in `secrets`, the ones of who takes it.
+    pub fn take(&self, key: &Key, secrets: &SentSecrets) -> Option<Connection> {
+        let taken = self.taken(key)?;
+        if let Some(way) = &taken.way {
+            secrets.note_way(&way.told);
+        }
+        Some(taken)
+    }
+
+    fn taken(&self, key: &Key) -> Option<Connection> {
         let mut kept = self.alive();
         let at = kept.iter().rposition(|one| one.key == *key)?;
         let one = &mut kept[at];

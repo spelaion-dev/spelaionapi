@@ -84,6 +84,7 @@ No file of a team's has a word in it.
 In the system's place go first the variables that every tool reads (`HTTPS_PROXY`, `NO_PROXY`), and nothing for this machine goes by one.
 Which proxy it is is found for each server, also for the one of a redirect, and what is not known is an error: settings that do not load, a system that does not answer, an automatic file that nobody here can run or a kind of proxy that is not spoken never end in going directly.
 Its password is asked for, and kept in the keychain by the type, the host, the port and the user of that proxy, so another one asks again; it goes in what is said to the proxy and nowhere else, and is hidden from what the proxy says back.
+Every password that a proxy or an SSH server is told is noted before it is (`send/sent_secrets.rs`), so that it is hidden too from what they say when the way fails before it is open.
 An HTTP proxy is told it only once it has asked for it as a user and a password (`send/by_proxy.rs`): it is asked first for a tunnel to the server, by nobody and with nothing of the request, which only a proxy answers.
 One that wants another way, as NTLM, is told nothing and named in the error; and a 407 is taken for the proxy's only when it says the same of a tunnel, since the server can answer one too.
 What goes in the clear is asked of an HTTP proxy itself, as browsers do.

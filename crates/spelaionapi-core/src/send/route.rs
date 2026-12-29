@@ -44,8 +44,8 @@ use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::{Outgoing, Server};
 use super::route_error::{RouteError, RouteProblem, RouteStep};
 use super::route_questions::{RouteAnswer, RouteQuestion};
+use super::sent_secrets::SentSecrets;
 use super::way::Way;
-use crate::known_secrets::KnownSecrets;
 use crate::proxy::{ProxyProblem, ProxySource, ProxyType, with_port};
 
 /// How long one waits for another send.
@@ -396,6 +396,8 @@ pub(super) struct Opened {
     parts: Arc<RouteParts>,
     /// Who goes by its proxy, with the password that it is told. `None`: nobody was asked for.
     credential: Option<Arc<Credential>>,
+    /// All that its proxy and its hops were told, which they may repeat to any send.
+    pub told: SentSecrets,
     standing: Arc<Mutex<Standing>>,
 }
 
@@ -432,16 +434,18 @@ impl Credential {
         value.set_sensitive(true);
         Some(value)
     }
+}
 
-    /// `text`, which a proxy wrote, without it: it may repeat what it was told.
-    fn out_of(&self, text: &str) -> String {
-        let mut known = KnownSecrets::default();
-        known.add_basic(&self.user, self.password.expose());
-        if known.can_be_found() {
-            known.out_of(text)
-        } else {
-            String::new()
-        }
+/// Notes in `told` all that `spec` has for its proxy and its hops to be told.
+fn note(spec: &RouteSpec, told: &SentSecrets) {
+    if let Some(proxy) = &spec.proxy
+        && let Some(password) = &proxy.password
+    {
+        let user = proxy.user.as_deref().unwrap_or_default();
+        told.note_proxy(user, &ours(password));
+    }
+    for password in spec.hops.iter().filter_map(|hop| hop.password.as_ref()) {
+        told.note_hop(&ours(password));
     }
 }
 
@@ -483,12 +487,6 @@ impl Opened {
     pub fn credential(&self) -> Option<&Credential> {
         self.credential.as_deref()
     }
-
-    /// What a proxy wrote, without the password that it was told.
-    fn told_by_proxy(&self, text: &str) -> String {
-        let credential = self.credential();
-        credential.map_or_else(|| text.to_owned(), |credential| credential.out_of(text))
-    }
 }
 
 impl Routes {
@@ -519,9 +517,10 @@ impl Routes {
         let (host, port) = (server.name(), server.port);
         let problem = match error {
             TransportError::Proxy {
-                message, failure, ..
+                message: detail,
+                failure,
+                ..
             } if opened.parts.is_persons() => {
-                let detail = opened.told_by_proxy(&message);
                 if failure != ProxyFailure::Target {
                     return opened.parts.broken(detail);
                 }
@@ -537,7 +536,6 @@ impl Routes {
                     TransportError::Target { message, .. } => message,
                     error => error.to_string(),
                 };
-                let detail = opened.told_by_proxy(&detail);
                 SendProblem::NotReachedFromRoute { host, port, detail }
             }
         };
@@ -672,7 +670,7 @@ impl Routes {
         kept
     }
 
-    pub fn take(&self, environment: &Option<String>, route: &Route) -> Option<Opened> {
+    fn take(&self, environment: &Option<String>, route: &Route) -> Option<Opened> {
         let mut kept = self.alive();
         let environment = route.of(environment);
         let is_it =
@@ -696,16 +694,21 @@ impl Routes {
 
     /// The way of `route` to `server`: one that is open, or another. An HTTP proxy of the person's
     /// is told who goes by it only once it has asked for it in the way that is spoken here. Until
-    /// then it is asked at each connection, since it may not say the same of every server.
+    /// then it is asked at each connection, since it may not say the same of every server. What it
+    /// takes to open it is noted in `secrets`, the ones of who goes by it.
     pub async fn way_to(
         self: &Arc<Self>,
         environment: &Option<String>,
         route: &Route,
         server: &Server,
         forwards: bool,
+        secrets: &SentSecrets,
         lifecycle: &Arc<Lifecycle>,
     ) -> Result<Opened, SendError> {
         let kept = self.take(environment, route);
+        if let Some(opened) = &kept {
+            secrets.note_way(&opened.told);
+        }
         let waits = route.parts.waits_to_be_asked();
         if let Some(opened) = &kept
             && (!waits || opened.credential.is_some())
@@ -714,16 +717,22 @@ impl Routes {
         }
         lifecycle.connecting(ConnectPhase::Route);
         if !waits {
-            return self.open(environment, route, true, lifecycle).await;
+            return self
+                .open(environment, route, true, secrets, lifecycle)
+                .await;
         }
         match says(&route.parts, server, forwards, None).await? {
             Says::Who(ways) if have_basic(&ways) => {
-                self.open(environment, route, true, lifecycle).await
+                self.open(environment, route, true, secrets, lifecycle)
+                    .await
             }
             Says::Who(ways) => Err(route.parts.asks_otherwise(ways)),
             Says::Goes | Says::Neither => match kept {
                 Some(opened) => Ok(opened),
-                None => self.open(environment, route, false, lifecycle).await,
+                None => {
+                    self.open(environment, route, false, secrets, lifecycle)
+                        .await
+                }
             },
         }
     }
@@ -735,20 +744,25 @@ impl Routes {
         environment: &Option<String>,
         route: &Route,
         tells: bool,
+        secrets: &SentSecrets,
         lifecycle: &Arc<Lifecycle>,
     ) -> Result<Opened, SendError> {
         let parts = &route.parts;
+        let told = SentSecrets::default();
+        secrets.note_way(&told);
         let person = Arc::new(Person {
             lifecycle: lifecycle.clone(),
             parts: parts.clone(),
             refused: self.refused.clone(),
             proxy_password: Mutex::default(),
+            told: told.clone(),
         });
         let spec = if tells {
             self.refused.left_out(parts, parts.whole_spec().await)
         } else {
             parts.nobodys_spec()
         };
+        note(&spec, &told);
         let stage = Mutex::new(RouteStage::Hop(0));
         let observe = |now| *stage.lock().unwrap_or_else(PoisonError::into_inner) = now;
         // It is large, and this is deep in others.
@@ -780,6 +794,7 @@ impl Routes {
             way: Arc::new(opened),
             parts: parts.clone(),
             credential,
+            told,
             standing: Arc::new(Mutex::new(Standing::Good(unchecked))),
         };
         let now = Instant::now();
@@ -833,6 +848,8 @@ struct Person {
     refused: Arc<Refused>,
     /// The one that they typed, and whether they want it kept once the proxy takes it.
     proxy_password: Mutex<Option<(Secret, bool)>>,
+    /// What they type to be told to the proxy or to a hop is noted here, before it is.
+    told: SentSecrets,
 }
 
 impl Person {
@@ -913,22 +930,16 @@ impl Interaction for Person {
                 host,
                 can_be_kept: can_remember,
             },
-            SecretRequest::ProxyPassword { user, host } => {
-                let question = RouteQuestion::ProxyPassword {
-                    user,
-                    // Whole, since nobody wrote it in a profile: they say to whom it is told.
-                    host: if self.parts.is_persons() {
-                        self.parts.proxy()
-                    } else {
-                        host
-                    },
-                    can_be_kept: self.parts.proxy_entry.is_some(),
-                };
-                let (secret, keep) = self.asked(question).await?;
-                let typed = self.proxy_password.lock();
-                *typed.unwrap_or_else(PoisonError::into_inner) = Some((secret.clone(), keep));
-                return Some(theirs(&secret));
-            }
+            SecretRequest::ProxyPassword { user, host } => RouteQuestion::ProxyPassword {
+                user,
+                // Whole, since nobody wrote it in a profile: they say to whom it is told.
+                host: if self.parts.is_persons() {
+                    self.parts.proxy()
+                } else {
+                    host
+                },
+                can_be_kept: self.parts.proxy_entry.is_some(),
+            },
             SecretRequest::Challenge {
                 hop,
                 host,
@@ -943,7 +954,20 @@ impl Interaction for Person {
                 echo,
             },
         };
-        let (secret, _) = self.asked(question).await?;
+        let (secret, keep) = self.asked(question).await?;
+        match request {
+            SecretRequest::ProxyPassword { user, .. } => {
+                self.told.note_proxy(user, &secret);
+                let typed = self.proxy_password.lock();
+                *typed.unwrap_or_else(PoisonError::into_inner) = Some((secret.clone(), keep));
+            }
+            SecretRequest::Password { .. } => self.told.note_hop(&secret),
+            // What is seen as it is typed is no secret.
+            SecretRequest::Challenge { echo: true, .. } => {}
+            SecretRequest::Challenge { echo: false, .. } => self.told.note_answer(&secret),
+            // It opens the key here, and nobody is told it.
+            SecretRequest::KeyPassphrase { .. } => {}
+        }
         Some(theirs(&secret))
     }
 
@@ -1014,6 +1038,7 @@ impl Interaction for Person {
             can_be_kept: can_remember,
         };
         let (password, keep) = self.asked(question).await?;
+        self.told.note_hop(&password);
         Some(PasswordAnswer {
             password: theirs(&password),
             remember: keep && can_remember,

@@ -12,7 +12,7 @@ use crate::collections::around_variables;
 use crate::secrets::{Found, in_order, is_scheme, replaced};
 
 /// Shorter than this it is anywhere by chance, and where it was would say it.
-const SHORTEST: usize = 4;
+pub(crate) const SHORTEST: usize = 4;
 
 /// What goes in the place of a secret. No longer than any that is taken out.
 pub(crate) const HIDDEN: &str = "***";
