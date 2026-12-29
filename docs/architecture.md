@@ -134,6 +134,11 @@ what is told is what the history would keep, without what may be a key in an add
 their proxy, which the audit has. Every call waits for its turn when there are too many, is in
 `api/audit.db` (`agents/audit.rs`) before it is looked at, and its end before its result is given:
 with no audit nothing is sent, or nothing is told.
+The app only reads it (`apps/desktop/src-tauri/src/agents.rs`).
+
+The programs that run agents have the command that starts the server in files of their own, which hold
+their keys too. `mcp_clients` writes our entry in them, when the person asks for it, and looks again
+at all the rest before it saves: it has to say the same. No error quotes one of those files.
 
 ### A response that is a stream
 A stream of events, or of a JSON on each line, is read while it comes (`body/events`): the list of

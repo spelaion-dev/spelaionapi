@@ -6,6 +6,7 @@ import { keysNow, keysOf } from "../keymap";
 import { rovingTarget } from "../roving";
 import { fieldOf, hostsOf, isAtItsControl, SETTINGS_CATEGORIES, type SettingChange, type Settings, type SettingsCategory, wholeNumber } from "../settings";
 import type { Offer, UpdateState } from "../updates";
+import { AgentsPage } from "./AgentsPage";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
 import { Segmented } from "./Segmented";
@@ -31,6 +32,7 @@ export function SettingsDialog({
   onCategory,
   onCheckUpdate,
   onUpdate,
+  onShowCalls,
   onClose,
 }: {
   category: SettingsCategory;
@@ -41,6 +43,8 @@ export function SettingsDialog({
   onCategory: (category: SettingsCategory) => void;
   onCheckUpdate: () => void;
   onUpdate: (offer: Offer) => void;
+  /** Shows what agents asked for, in the side panel. */
+  onShowCalls: () => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation("shell");
@@ -252,6 +256,8 @@ export function SettingsDialog({
             )}
           </div>
         );
+      case "agents":
+        return <AgentsPage onShowCalls={onShowCalls} />;
       case "shortcuts":
         return <ShortcutsPage settings={settings} onSave={set} />;
       case "updates":

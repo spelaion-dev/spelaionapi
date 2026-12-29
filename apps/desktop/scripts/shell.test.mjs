@@ -6,7 +6,7 @@ import { withParameter } from "../src/address.ts";
 import { activated, closed, cycled, draftItem, edited, hasBody, moved, NO_TABS, opened, unsaved, withHeader, withoutHeader } from "../src/drafts.ts";
 import { chosenLanguage, systemLanguage } from "../src/language.ts";
 import { platformOf } from "../src/platform.ts";
-import { HIDDEN, HISTORY, pressed, REQUESTS, toggled } from "../src/sidePanel.ts";
+import { AGENTS, HIDDEN, HISTORY, pressed, REQUESTS, toggled } from "../src/sidePanel.ts";
 
 test("the interface takes the first of the system's languages that it has, or English", () => {
   assert.equal(systemLanguage(["es-ES", "en-US"]), "es");
@@ -28,6 +28,9 @@ test("Ctrl+B and the view's own button hide the side panel and bring it back", (
   assert.equal(toggled(HISTORY), HIDDEN);
   assert.equal(pressed(REQUESTS, "history"), HISTORY);
   assert.equal(pressed(HISTORY, "history"), HIDDEN);
+  assert.equal(pressed(HISTORY, "agents"), AGENTS);
+  assert.equal(pressed(AGENTS, "agents"), HIDDEN);
+  assert.equal(toggled(AGENTS), HIDDEN);
   assert.equal(pressed(HISTORY, "requests"), REQUESTS);
   assert.equal(toggled(REQUESTS), HIDDEN);
   assert.equal(toggled(HIDDEN), REQUESTS);

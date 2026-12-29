@@ -14,7 +14,8 @@
   },
   "views": {
     "requests": "Peticiones",
-    "history": "Historial"
+    "history": "Historial",
+    "agents": "Agentes MCP"
   },
   "sidePanel": {
     "hide": "Ocultar el panel lateral",
@@ -650,7 +651,8 @@
       "go_to_tab_6": "Ir a la pestaña 6",
       "go_to_tab_7": "Ir a la pestaña 7",
       "go_to_tab_8": "Ir a la pestaña 8",
-      "last_tab": "Ir a la última pestaña"
+      "last_tab": "Ir a la última pestaña",
+      "show_agents": "Mostrar lo que han pedido los agentes"
     },
     "unselected": "Necesita algo seleccionado en Peticiones",
     "noTeam": "Necesita algo de un equipo seleccionado en Peticiones",
@@ -705,7 +707,8 @@
       "shortcuts": "Atajos",
       "history": "Historial",
       "proxy": "Proxy",
-      "updates": "Actualizaciones"
+      "updates": "Actualizaciones",
+      "agents": "Agentes MCP"
     },
     "language": "Idioma",
     "languageSystem": "El del sistema",
@@ -820,7 +823,9 @@
     "notAsked": "Ese envío ya no espera una respuesta. No se ha enviado nada.",
     "history": "No se ha podido hacer algo del historial: {{detail}}",
     "historyNotKept": "Lo que se envió no está en el historial: {{detail}}",
-    "historyNotDeleted": "Lo que se iba a borrar del historial sigue ahí: {{detail}}"
+    "historyNotDeleted": "Lo que se iba a borrar del historial sigue ahí: {{detail}}",
+    "audit": "No se ha podido leer lo que han pedido los agentes: {{detail}}",
+    "clientNotSetUp": "No se ha configurado {{client}}: {{detail}}"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -1356,5 +1361,60 @@
     "reference": "«{{field}}»: {{problem}}",
     "secret": "«{{field}}» no se ha podido leer: {{problem}}",
     "folder": "no se ha encontrado su carpeta: {{detail}}"
+  },
+  "agents": {
+    "label": "Lo que han pedido los agentes",
+    "refresh": "Volver a leerlo",
+    "settings": "Configurar un agente",
+    "empty": "Ningún agente ha pedido nada",
+    "emptyText": "Cada llamada de un agente de IA se escribe aquí antes de contestarle. Un agente no ve nada hasta que dices qué puede usar.",
+    "older": "Mostrar anteriores",
+    "listed": "Listado",
+    "failed": "Fallida",
+    "refused": "Rechazada",
+    "notSaid": "Sin final",
+    "notSaidText": "Se cortó, o no ha terminado.",
+    "tool": "Herramienta",
+    "request": "Petición",
+    "environment": "Entorno",
+    "client": "Programa, según dice él",
+    "when": "Cuándo",
+    "why": "Motivo",
+    "intro": "Los agentes de IA pueden usar tus peticiones guardadas con spelaionapi mcp, que arranca su propio programa, también con esta aplicación cerrada.",
+    "access": "No pueden usar nada hasta que digas qué colección y en qué entorno, en este archivo:",
+    "file": "Su archivo",
+    "add": "Añadir a {{client}}",
+    "replace": "Corregirlo en {{client}}",
+    "setup": {
+      "notThere": "Todavía no arranca SpelaionAPI.",
+      "ready": "Arranca SpelaionAPI. Si estaba abierto cuando lo añadiste, vuelve a abrirlo.",
+      "different": "Tiene SpelaionAPI, pero lo arranca de otra manera: quizá desde donde estaba antes.",
+      "unusable": "Su archivo se deja como está: {{detail}}. Corrígelo, o añade esto a mano."
+    },
+    "onlyOurs": "En su archivo solo se escribe esto. Todo lo demás se queda como está.",
+    "noProgram": "El programa spelaionapi no está junto a esta aplicación ni en el PATH. Instálalo, o escribe su ruta completa en lugar de su nombre.",
+    "byHand": "Lo que se añade",
+    "copy": "Copiar",
+    "copied": "Copiado",
+    "notCopied": "No se ha podido copiar: {{detail}}",
+    "calls": "Se escriben todas las llamadas, también las que se rechazan.",
+    "showCalls": "Mostrar las llamadas",
+    "problem": {
+      "unreadable": "no se puede leer ({{detail}})",
+      "notWritten": "no se puede escribir ({{detail}})",
+      "notValid": "su línea {{line}} no está bien escrita",
+      "unexpected": "tiene otra cosa donde van los servidores",
+      "noProgram": "no se ha encontrado el programa spelaionapi",
+      "changed": "ha cambiado a la vez, así que inténtalo de nuevo"
+    },
+    "clients": {
+      "claudeCode": "Claude Code",
+      "claudeDesktop": "Claude Desktop",
+      "codex": "Codex",
+      "cursor": "Cursor",
+      "windsurf": "Windsurf",
+      "antigravity": "Antigravity"
+    },
+    "program": "Programa que ejecuta tu agente"
   }
 }

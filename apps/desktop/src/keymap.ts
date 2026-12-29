@@ -46,6 +46,7 @@ export type CommandId =
   | "show_history"
   | "show_request_history"
   | "clear_history"
+  | "show_agents"
   | "go_to"
   | "search_inside"
   | "command_palette"
@@ -108,6 +109,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "show_history", keys: "Ctrl+Shift+H" },
   { id: "show_request_history", keys: "" },
   { id: "clear_history", keys: "" },
+  { id: "show_agents", keys: "Ctrl+Shift+Y" },
   { id: "go_to", keys: "Ctrl+Shift+D" },
   { id: "search_inside", keys: "Ctrl+Shift+F" },
   { id: "command_palette", keys: "Ctrl+Shift+P" },
@@ -348,6 +350,7 @@ export function needsTab(id: CommandId): boolean {
     case "delete_item":
     case "show_history":
     case "clear_history":
+    case "show_agents":
     case "go_to":
     case "search_inside":
     case "command_palette":

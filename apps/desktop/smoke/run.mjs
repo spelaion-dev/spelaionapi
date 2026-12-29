@@ -14,7 +14,7 @@
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, programs, webdriver } from "./drivers.mjs";
@@ -57,8 +57,16 @@ const temporary = join(top, "temporary");
 mkdirSync(temporary);
 const server = await serve();
 
+// The programs that run agents have their files here, and never in the person's own folder. The
+// command line that they start is only looked for: an empty file will do.
+const clientsHome = join(top, "clients");
+const commandLine = join(top, "command line");
+mkdirSync(commandLine);
+writeFileSync(join(commandLine, windows ? "spelaionapi.exe" : "spelaionapi"), "");
+const pathName = Object.keys(process.env).find((name) => name.toUpperCase() === "PATH") ?? "PATH";
+
 async function start() {
-  const env = { ...process.env, TMP: temporary, TEMP: temporary, TMPDIR: temporary, SPELAION_USER_DIR: personal, WEBVIEW2_USER_DATA_FOLDER: join(top, "webview") };
+  const env = { ...process.env, [pathName]: [commandLine, process.env[pathName]].join(delimiter), SPELAION_MCP_CLIENTS_HOME: clientsHome, TMP: temporary, TEMP: temporary, TMPDIR: temporary, SPELAION_USER_DIR: personal, WEBVIEW2_USER_DATA_FOLDER: join(top, "webview") };
   const driver = windows
     ? await cdp({ app, env, port: Number(process.env.SMOKE_CDP_PORT ?? 9565), log })
     : await webdriver({
@@ -1995,6 +2003,116 @@ const steps = [
       rmSync(join(apis, "people"), { recursive: true });
       await page.comeBack();
       await page.waitFor("its folder gone", `!${row("People")}`);
+    },
+  ],
+  [
+    "what agents asked for is shown, and an agent's program is set up without losing what its file says",
+    async () => {
+      const { agents, settings, views } = texts.en;
+      const inBoth = async (screen, shot) => {
+        for (const theme of ["light", "dark"]) {
+          await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+          await page.accessible(`${screen}, in the ${theme} theme`);
+          await page.shot(`${shot}-${theme}`);
+        }
+        await driver.evaluate(`document.documentElement.dataset.theme = 'light'`);
+      };
+      const panelSays = (text) => `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(text)})`;
+      await page.press("Y", { ctrl: true, shift: true });
+      await page.waitFor("no calls", panelSays(agents.empty));
+      expect(!existsSync(join(personal, "api/audit.db")), "looking at the calls made an audit");
+      await page.accessible("no calls of agents");
+
+      // As an agent's server writes them (`agents/audit.rs`), while the app is open.
+      const audit = new DatabaseSync(join(personal, "api/audit.db"));
+      audit.exec(
+        `create table calls (id integer primary key autoincrement, at_ms integer not null, client text not null, tool text not null, request text, environment text);
+         create table endings (call integer primary key references calls (id), at_ms integer not null, outcome text not null, status integer, detail text);
+         pragma user_version = 1`,
+      );
+      const now = Date.now();
+      const MANY_CALLS = 230;
+      const call = audit.prepare("insert into calls (at_ms, client, tool, request, environment) values (?, ?, ?, ?, ?)");
+      const ending = audit.prepare("insert into endings values (?, ?, ?, ?, ?)");
+      audit.exec("begin");
+      for (let i = 1; i <= MANY_CALLS; i++) {
+        const { lastInsertRowid } = call.run(now - (MANY_CALLS - i) * 1_000, "claude-code 2.1", "send_request", `shop/orders/number-${i}`, "staging");
+        ending.run(lastInsertRowid, now, "answered", 200, null);
+      }
+      for (const [tool, request, environment, end] of [
+        ["list_requests", null, null, ["listed", null, null]],
+        ["send_request", "shop/orders/find", "staging", ["answered", 404, null]],
+        ["send_request", "shop/orders/slow", "staging", ["failed", null, "the server did not answer in a minute"]],
+        ["send_request", "shop/orders/delete", "production", ["refused", null, "only GET, HEAD and OPTIONS are sent for an agent <b>now</b>"]],
+        ["send_request", "shop/orders/last", "staging", null],
+      ]) {
+        const { lastInsertRowid } = call.run(now, "claude-code 2.1", tool, request, environment);
+        if (end !== null) ending.run(lastInsertRowid, now, ...end);
+      }
+      audit.exec("commit");
+      audit.close();
+      const rows = "document.querySelectorAll('.history-row')";
+      await page.clickButton(agents.refresh, { label: true });
+      await page.waitFor("the last hundred", `${rows}.length === 100 && ${rows}[0].textContent.includes('shop/orders/last')`);
+      const shown = await driver.evaluate(`[...${rows}].slice(0, 5).map((row) => row.textContent)`);
+      for (const [at, text] of [agents.notSaid, agents.refused, agents.failed, "404", agents.listed].entries()) expect(shown[at].includes(text), `the call ${at} says ${shown[at]}`);
+      await page.clickButton(agents.older);
+      await page.waitFor("the ones before", `${rows}.length === 200`);
+      await page.clickButton(agents.older);
+      await page.waitFor("all of them", `${rows}.length === ${MANY_CALLS + 5} && ![...document.querySelectorAll('button')].some((b) => b.textContent === ${JSON.stringify(agents.older)})`);
+      // From the keyboard: its command goes to the first one, and Enter opens it in its place.
+      await page.press("Y", { ctrl: true, shift: true });
+      await page.waitFor("the focus in the first one", `document.activeElement === ${rows}[0]`);
+      await page.press("ArrowDown");
+      await page.press("Enter");
+      await page.waitFor("why it was refused, as text", `document.querySelector('.call-details')?.textContent.includes('for an agent <b>now</b>') && document.activeElement.ariaExpanded === 'true'`);
+      await inBoth("the calls of agents", "79-agents-calls");
+
+      // Its button in the panel opens the settings.
+      await page.clickButton(agents.settings, { label: true });
+      await page.waitForDialog(agents.intro);
+      await page.waitForDialog(agents.setup.notThere);
+      const claude = join(clientsHome, ".claude.json");
+      expect(!existsSync(clientsHome), "looking at the programs wrote something");
+      await inBoth("the settings of the agents", "80-settings-agents");
+      const written = await driver.evaluate(`document.querySelector('dialog[open] textarea').value`);
+      expect(JSON.parse(written).mcpServers.spelaionapi.args[0] === "mcp", `what is added is\n${written}`);
+      await page.clickButton(agents.add.replace("{{client}}", agents.clients.claudeCode));
+      await page.waitForDialog(agents.setup.ready);
+      expect(readFileSync(claude, "utf8") === written, `the file says\n${readFileSync(claude, "utf8")}`);
+      await page.accessible("a program that is set up");
+      await page.shot("81-settings-agents-ready-light");
+
+      // One with other servers keeps them, and one that does not load is left alone.
+      const cursor = join(clientsHome, ".cursor/mcp.json");
+      mkdirSync(join(clientsHome, ".cursor"));
+      const others = '{\n    "mcpServers": {\n        "other": { "command": "o", "env": { "KEY": "hunter-of-another" } }';
+      writeFileSync(cursor, `${others}\n    }\n}\n`);
+      const codex = join(clientsHome, ".codex/config.toml");
+      mkdirSync(join(clientsHome, ".codex"));
+      writeFileSync(codex, 'model = "x"\nkey = hunter-of-another\n');
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.clickButton(agents.settings, { label: true });
+      await page.waitForDialog(agents.setup.ready);
+      await page.select(agents.program, "cursor");
+      await page.waitForDialog(agents.setup.notThere);
+      await page.clickButton(agents.add.replace("{{client}}", agents.clients.cursor));
+      await page.waitForDialog(agents.setup.ready);
+      const kept = readFileSync(cursor, "utf8");
+      expect(kept.startsWith(`${others},\n        "spelaionapi": {`), `its file says\n${kept}`);
+      await page.select(agents.program, "codex");
+      const said = await page.waitForDialog(agents.problem.notValid.replace("{{line}}", "2"));
+      expect(!said.includes("hunter-of-another"), "what the file says is shown");
+      expect(!said.includes(agents.add.replace("{{client}}", agents.clients.codex)), "it can be added to a file that does not load");
+      await page.accessible("a program whose file does not load");
+      await page.shot("82-settings-agents-unusable-light");
+      await page.clickButton(agents.showCalls);
+      await page.waitForNoDialog();
+      await page.waitFor("the calls with the focus", `document.activeElement?.matches('.history-row') && document.querySelector('#side-panel-title').textContent === ${JSON.stringify(views.agents)}`);
+      expect(settings.category.agents === views.agents, "the page and the view have two names");
+      await page.press("E", { ctrl: true, shift: true });
+      await page.waitFor("the tree back", `document.querySelector('.request-tree')`);
     },
   ],
   [

@@ -4,6 +4,7 @@ import { useTranslation } from "react-i18next";
 import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
 import { type AnswerPlace, USUAL_SIZE } from "./answerPlace";
 import { ActivityBar } from "./components/ActivityBar";
+import { AgentsPanel } from "./components/AgentsPanel";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
@@ -35,7 +36,7 @@ import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, 
 import { keepFocus } from "./keptFocus";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type SettingChange, type Settings, type SettingsCategory } from "./settings";
-import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
+import { AGENTS, HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
 import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
@@ -141,6 +142,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const history = useHistory(panel.kind === "history", settings.historyKeepFor);
   /** How many times its command was run: each one takes the focus to it. */
   const [historyAsked, setHistoryAsked] = useState(0);
+  const [agentsAsked, setAgentsAsked] = useState(0);
   const [dialog, setDialog] = useState<Open | null>(null);
   /** What something that ends later goes by: the person may have closed the one that asked for it. */
   const dialogNow = useRef(dialog);
@@ -617,6 +619,12 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           setHistoryAsked((times) => times + 1);
         });
         return;
+      case "show_agents":
+        flushSync(() => {
+          setPanel(AGENTS);
+          setAgentsAsked((times) => times + 1);
+        });
+        return;
       case "show_request_history":
         if (tabs.active !== null) showSent(tabs.active);
         return;
@@ -792,6 +800,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onCategory={(category) => setDialog({ kind: "settings", category })}
             onCheckUpdate={() => void checkForUpdate()}
             onUpdate={(offer) => void askToUpdate(offer)}
+            onShowCalls={() => {
+              setDialog(null);
+              run("show_agents");
+            }}
             onClose={() => setDialog(null)}
           />
         );
@@ -1189,6 +1201,14 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         )}
         {panel.kind === "history" && (
           <HistoryPanel history={history} asked={historyAsked} onAnswered={() => setHistoryAsked(0)} onOpen={(id) => void openPast(id)} onClear={() => run("clear_history")} onHide={() => run("toggle_side_panel")} />
+        )}
+        {panel.kind === "agents" && (
+          <AgentsPanel
+            asked={agentsAsked}
+            onAnswered={() => setAgentsAsked(0)}
+            onSettings={() => setDialog({ kind: "settings", category: "agents" })}
+            onHide={() => run("toggle_side_panel")}
+          />
         )}
         <main className="main">
           <TabStrip

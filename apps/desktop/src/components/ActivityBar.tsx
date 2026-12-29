@@ -7,7 +7,7 @@ import { Icon } from "./Icons";
 
 /** The bar's buttons, top to bottom. */
 type Item = View | "settings";
-const ITEMS: readonly Item[] = ["requests", "history", "settings"];
+const ITEMS: readonly Item[] = ["requests", "history", "agents", "settings"];
 
 /** The views of the side panel, one button each; the active one is pressed, and pressing it
  *  again hides the panel. Settings sits at the bottom. The bar is a toolbar with one tab stop:
@@ -44,6 +44,7 @@ export function ActivityBar({
   const withKeys = (label: string, keys: string) => (keys === "" ? label : t("withShortcut", { label, shortcut: keys }));
   const requests = t("views.requests");
   const history = t("views.history");
+  const agents = t("views.agents");
   const settings = t("settings.title");
   return (
     <div className="activity-bar" role="toolbar" aria-orientation="vertical" aria-label={t("activityBar")} onKeyDown={onKeyDown}>
@@ -68,6 +69,17 @@ export function ActivityBar({
         onClick={() => onPress("history")}
       >
         <Icon name="history" size="lg" />
+      </button>
+      <button
+        type="button"
+        className="activity-button"
+        aria-label={agents}
+        title={withKeys(agents, shownKeys("show_agents"))}
+        aria-pressed={panel.kind === "agents"}
+        {...tabStop("agents")}
+        onClick={() => onPress("agents")}
+      >
+        <Icon name="agents" size="lg" />
       </button>
       <button
         type="button"

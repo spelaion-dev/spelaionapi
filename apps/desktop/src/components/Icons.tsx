@@ -27,7 +27,9 @@ import {
   Minus,
   PanelLeftClose,
   Pin,
+  Plug,
   Plus,
+  RefreshCw,
   Search,
   Send,
   Settings,
@@ -38,6 +40,7 @@ import {
 } from "lucide-react";
 
 const ICONS = {
+  agents: Plug,
   add: Plus,
   addFolder: FolderPlus,
   broken: FileWarning,
@@ -66,6 +69,7 @@ const ICONS = {
   older: ChevronLeft,
   next: ChevronDown,
   previous: ChevronUp,
+  refresh: RefreshCw,
   remove: X,
   request: FileJson,
   requests: Send,

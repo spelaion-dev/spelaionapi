@@ -1,0 +1,264 @@
+use std::fs;
+
+use super::*;
+
+fn program() -> Program {
+    Program {
+        command: r"C:\Program Files\SpelaionAPI\spelaionapi.exe".to_owned(),
+        args: vec!["mcp".to_owned()],
+        is_found: true,
+    }
+}
+
+/// What `client`'s file says after it is set up, when it said `before`.
+fn after(client: McpClient, before: &str) -> Result<String, ClientFileError> {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    fs::write(&file, before).unwrap();
+    let done = set_up(client, &file, &program());
+    let now = fs::read_to_string(&file).unwrap();
+    // Nothing is left beside it.
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    match done {
+        Ok(()) => {
+            assert_eq!(setup_of(client, &file, &program()), Setup::Ready);
+            // Twice is as once.
+            set_up(client, &file, &program()).unwrap();
+            assert_eq!(fs::read_to_string(&file).unwrap(), now);
+            Ok(now)
+        }
+        Err(error) => {
+            assert_eq!(now, before, "it was changed and it failed");
+            Err(error)
+        }
+    }
+}
+
+#[test]
+fn a_client_with_no_file_gets_one_that_says_what_is_shown() {
+    let home = tempfile::tempdir().unwrap();
+    for system in [System::Windows, System::MacOs, System::Linux] {
+        let folders = ClientFolders::under(&home.path().join(format!("{system:?}")), system);
+        for client in McpClient::ALL {
+            let file = folders.file_of(client);
+            assert_eq!(setup_of(client, &file, &program()), Setup::NotThere);
+            set_up(client, &file, &program()).unwrap();
+            assert_eq!(setup_of(client, &file, &program()), Setup::Ready);
+            let said = fs::read_to_string(&file).unwrap();
+            assert_eq!(said, client.by_hand(&program()), "{client:?}");
+            #[cfg(unix)]
+            {
+                use std::os::unix::fs::PermissionsExt;
+                let mode = fs::metadata(&file).unwrap().permissions().mode();
+                assert_eq!(mode & 0o777, 0o600);
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_written_by_hand_is_as_each_client_reads_it() {
+    assert_eq!(
+        McpClient::ClaudeCode.by_hand(&program()),
+        r#"{
+  "mcpServers": {
+    "spelaionapi": {
+      "type": "stdio",
+      "command": "C:\\Program Files\\SpelaionAPI\\spelaionapi.exe",
+      "args": [
+        "mcp"
+      ]
+    }
+  }
+}
+"#
+    );
+    assert!(!McpClient::Cursor.by_hand(&program()).contains("type"));
+    let toml = McpClient::Codex.by_hand(&program());
+    assert!(
+        toml.starts_with("[mcp_servers.spelaionapi]\ncommand = "),
+        "{toml}"
+    );
+}
+
+#[test]
+fn all_the_rest_of_a_json_stays_as_it_is_written() {
+    let before = "\u{feff}{\r\n\t\"theme\" : \"dark\",\r\n\t\"n\": 1.50e3,\r\n\t\"mcpServers\": {\r\n\t\t\"other\": { \"env\": {\"KEY\": \"a \\\" } b\"} }\r\n\t},\r\n\t\"last\": [ 1,2 ]\r\n}\r\n";
+    let now = after(McpClient::Cursor, before).unwrap();
+    let ours = "\r\n\t\t\"spelaionapi\": {";
+    let at = now.find(ours).unwrap() - 1;
+    let end = at + now[at..].find("]\r\n\t\t}").unwrap() + "]\r\n\t\t}".len();
+    assert_eq!(format!("{}{}", &now[..at], &now[end..]), before);
+    assert!(!now.replace("\r\n", "").contains('\n'), "{now:?}");
+}
+
+#[test]
+fn a_json_takes_our_entry_however_it_is_written() {
+    for before in [
+        "",
+        " \n",
+        "{}",
+        "{ }\n",
+        r#"{"mcpServers":{}}"#,
+        r#"{"a":true,"mcpServers":{"b":{"command":"c"}}}"#,
+        r#"{"a":[{"mcpServers":{}}],"b":null}"#,
+        "{\n  \"mcpServers\": {\n  }\n}",
+        // The last of two is the one that counts.
+        r#"{"mcpServers":{"a":{}},"mcpServers":{"b":{}}}"#,
+        r#"{"mcp\u0053ervers":{"b":{}}}"#,
+        r#"{"mcpServers":{"spelaionapi":"none"}}"#,
+        r#"{"mcpServers":{"spelaionapi":{"command":"old","args":[1]}}}"#,
+    ] {
+        after(McpClient::ClaudeCode, before).unwrap_or_else(|error| panic!("{before}: {error}"));
+    }
+}
+
+#[test]
+fn what_the_person_added_to_our_entry_stays() {
+    let json = r#"{"mcpServers": {"spelaionapi": {"command": "old", "args": [], "env": {"SPELAION_USER_DIR": "x"}}}}"#;
+    let now = after(McpClient::ClaudeDesktop, json).unwrap();
+    let now: serde_json::Value = serde_json::from_str(&now).unwrap();
+    let ours = &now["mcpServers"]["spelaionapi"];
+    assert_eq!(ours["env"]["SPELAION_USER_DIR"], "x");
+
+    let toml =
+        "[mcp_servers.spelaionapi]\ncommand = \"old\" # mine\nargs = []\nstartup_timeout_sec = 9\n";
+    let now = after(McpClient::Codex, toml).unwrap();
+    assert!(now.contains("spelaionapi.exe' # mine\n"), "{now}");
+    assert!(now.contains("startup_timeout_sec = 9\n"), "{now}");
+}
+
+#[test]
+fn all_the_rest_of_a_toml_stays_as_it_is_written() {
+    let before = "# mine\r\nmodel = 'x'   # that one\r\n\r\n[mcp_servers.other]\r\ncommand = \"o\"\r\nenv = { KEY = \"v\" }\r\n\r\n[ui]\r\na=1\r\n";
+    let now = after(McpClient::Codex, before).unwrap();
+    let at = now.find("\r\n[mcp_servers.spelaionapi]").unwrap();
+    let end = at + now[at..].find("[\"mcp\"]\r\n").unwrap() + "[\"mcp\"]\r\n".len();
+    assert_eq!(format!("{}{}", &now[..at], &now[end..]), before);
+    // Its servers in one line are servers too.
+    after(
+        McpClient::Codex,
+        "mcp_servers = { other = { command = 'o' } }\n",
+    )
+    .unwrap();
+}
+
+#[test]
+fn a_file_that_is_not_as_it_has_to_be_is_left_alone_and_not_quoted() {
+    let secret = "sk-secret";
+    for (client, before, line) in [
+        (
+            McpClient::Cursor,
+            format!("{{\n\"a\": {secret}\n}}"),
+            Some(2),
+        ),
+        (McpClient::Cursor, format!("{{\n// {secret}\n}}"), Some(2)),
+        (McpClient::Cursor, format!("[\"{secret}\"]"), None),
+        (
+            McpClient::Cursor,
+            format!("{{\"mcpServers\": [\"{secret}\"]}}"),
+            None,
+        ),
+        (McpClient::Codex, format!("a = 1\nb = {secret}\n"), Some(2)),
+        (
+            McpClient::Codex,
+            format!("mcp_servers = \"{secret}\""),
+            None,
+        ),
+        (
+            McpClient::Codex,
+            format!("[[mcp_servers]]\na = \"{secret}\""),
+            None,
+        ),
+    ] {
+        let error = after(client, &before).unwrap_err();
+        let expected = match line {
+            Some(line) => ClientFileError::NotValid { line },
+            None => ClientFileError::Unexpected,
+        };
+        assert_eq!(error, expected, "{before}");
+        assert!(!format!("{error} {error:?}").contains(secret));
+    }
+}
+
+#[test]
+fn a_program_that_moved_is_told_from_one_that_is_right() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    for client in McpClient::ALL {
+        let _ = fs::remove_file(&file);
+        set_up(client, &file, &program()).unwrap();
+        let mut moved = program();
+        moved.command = "/opt/other/spelaionapi".to_owned();
+        assert_eq!(setup_of(client, &file, &moved), Setup::Different);
+        set_up(client, &file, &moved).unwrap();
+        assert_eq!(setup_of(client, &file, &moved), Setup::Ready);
+    }
+}
+
+#[test]
+fn a_program_that_was_not_found_is_not_written() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    let mut program = program();
+    program.is_found = false;
+    let error = set_up(McpClient::Cursor, &file, &program).unwrap_err();
+    assert_eq!(error, ClientFileError::NoProgram);
+    assert!(!file.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn a_file_that_is_a_link_stays_one_and_keeps_its_mode() {
+    use std::os::unix::fs::{PermissionsExt, symlink};
+    let folder = tempfile::tempdir().unwrap();
+    let (real, link) = (folder.path().join("real"), folder.path().join("link"));
+    fs::write(&real, "{}").unwrap();
+    fs::set_permissions(&real, fs::Permissions::from_mode(0o640)).unwrap();
+    symlink(&real, &link).unwrap();
+    set_up(McpClient::Cursor, &link, &program()).unwrap();
+    assert!(fs::symlink_metadata(&link).unwrap().is_symlink());
+    assert_eq!(
+        fs::metadata(&real).unwrap().permissions().mode() & 0o777,
+        0o640
+    );
+    assert_eq!(setup_of(McpClient::Cursor, &real, &program()), Setup::Ready);
+}
+
+#[test]
+fn the_claude_of_the_store_has_its_file_in_its_own_place() {
+    let home = tempfile::tempdir().unwrap();
+    let folders = ClientFolders::under(home.path(), System::Windows);
+    let usual = folders.file_of(McpClient::ClaudeDesktop);
+    assert!(usual.starts_with(home.path().join("AppData").join("Roaming")));
+    let store = home
+        .path()
+        .join("AppData/Local/Packages/Claude_abc/LocalCache/Roaming/Claude");
+    fs::create_dir_all(&store).unwrap();
+    assert!(
+        folders
+            .file_of(McpClient::ClaudeDesktop)
+            .starts_with(&store)
+    );
+}
+
+#[test]
+fn the_program_beside_the_app_goes_before_the_one_of_the_path() {
+    let folder = tempfile::tempdir().unwrap();
+    let (beside, other) = (folder.path().join("app"), folder.path().join("other"));
+    fs::create_dir_all(&beside).unwrap();
+    fs::create_dir_all(&other).unwrap();
+    let app = beside.join("app.exe");
+    let path = std::env::join_paths([Path::new("relative"), &other]).unwrap();
+    let find = |is_app_image| find_program(Some(&app), is_app_image, Some(&path), System::Windows);
+    let nothing = find(false);
+    assert_eq!(
+        (nothing.command.as_str(), nothing.is_found),
+        ("spelaionapi", false)
+    );
+    fs::write(other.join("spelaionapi.exe"), "").unwrap();
+    assert!(Path::new(&find(false).command).starts_with(&other));
+    fs::write(beside.join("spelaionapi.exe"), "").unwrap();
+    assert!(Path::new(&find(false).command).starts_with(&beside));
+    assert!(Path::new(&find(true).command).starts_with(&other));
+}

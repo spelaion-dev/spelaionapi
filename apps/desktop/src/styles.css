@@ -1354,6 +1354,47 @@ summary:focus-visible {
   margin: var(--space-md) var(--space-lg);
 }
 
+/* ---------------------------------------------------------------- the agents */
+/* All that was written of a call, under its row and in its line. */
+.call-details {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-sm);
+  margin: 0 var(--space-lg) var(--space-md);
+  font-size: var(--text-sm);
+  line-height: var(--leading-sm);
+}
+.call-details dt {
+  color: var(--muted);
+}
+.call-details dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.agents-file {
+  font-family: var(--font-code);
+  overflow-wrap: anywhere;
+}
+.agents-state {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--space-sm);
+  margin: 0;
+  overflow-wrap: anywhere;
+}
+.agents-state[data-state="ready"] {
+  color: var(--success-fg);
+}
+.agents-state[data-state="unusable"] {
+  color: var(--danger-fg);
+}
+.agents-actions {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--space-md);
+}
+
 /* ---------------------------------------------------------------- tabs */
 .tab-strip[role="tablist"] {
   overflow-x: auto;

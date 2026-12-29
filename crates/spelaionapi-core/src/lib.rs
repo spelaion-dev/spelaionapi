@@ -21,6 +21,7 @@ pub mod history;
 pub mod importing;
 mod insomnia;
 mod known_secrets;
+pub mod mcp_clients;
 pub mod open_tabs;
 pub mod paths;
 mod personal;

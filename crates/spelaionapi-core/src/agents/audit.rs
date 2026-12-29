@@ -209,6 +209,15 @@ impl Audit {
     }
 }
 
+/// What agents asked for in the folder `personal`, as [`Audit::list`] says it. It makes no audit if
+/// no agent has asked for anything.
+pub fn calls(personal: &Path, before: Option<i64>, count: u32) -> Result<Vec<Call>, AuditError> {
+    if !personal.join(AUDIT_FILE).try_exists()? {
+        return Ok(Vec::new());
+    }
+    Audit::open(personal)?.list(before, count)
+}
+
 fn now() -> i64 {
     let since = SystemTime::now().duration_since(UNIX_EPOCH);
     since.map_or(0, |since| {
@@ -250,6 +259,29 @@ mod tests {
         assert!(kept[0].asked.tool.chars().count() <= MOST_SAID + 1);
         let detail = "no".to_owned();
         assert_eq!(kept[0].end, Some(CallEnd::Refused { detail }));
+    }
+
+    #[test]
+    fn reading_what_was_asked_makes_no_audit() {
+        let personal = tempfile::tempdir().unwrap();
+        assert_eq!(calls(personal.path(), None, 9).unwrap(), []);
+        assert_eq!(std::fs::read_dir(personal.path()).unwrap().count(), 0);
+        let audit = Audit::open(personal.path()).unwrap();
+        for tool in ["one", "two", "three"] {
+            let tool = tool.to_owned();
+            let asked = Asked {
+                tool,
+                ..Asked::default()
+            };
+            audit.begin(&asked).unwrap();
+        }
+        // While an agent's server has it open.
+        let last = calls(personal.path(), None, 2).unwrap();
+        assert_eq!(last[0].asked.tool, "three");
+        assert_eq!(last[1].asked.tool, "two");
+        let older = calls(personal.path(), Some(last[1].id), 2).unwrap();
+        assert_eq!(older.len(), 1);
+        assert_eq!(older[0].asked.tool, "one");
     }
 
     #[test]
