@@ -223,16 +223,16 @@ async function fillFiles(files) {
     e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
 
-/** How long the app may take to delete a history of 100,000 sends. It takes about a second, and
- *  on some of GitHub's Windows machines more than 20. How fast that is belongs to API-184: once it
- *  is done, this goes back to 20 seconds, and the wait for the file to 5. */
+/** How long the app may take to delete a history of 100,000 sends. It takes about two seconds, and
+ *  many more on some of GitHub's Windows machines. */
 const HISTORY_DELETED_MS = 90_000;
 /** Does `work` with the history's own file, closed each time: a step that fails leaves it to be
- *  deleted. While the app deletes many, nobody else can read it. */
+ *  deleted. It waits for the file as another copy of the app does (`history/store.rs`): deleting
+ *  many never holds it for longer. */
 function inHistory(work) {
   const database = new DatabaseSync(join(personal, "api/history.db"));
   try {
-    database.exec(`pragma busy_timeout = ${HISTORY_DELETED_MS}; pragma secure_delete = on`);
+    database.exec("pragma busy_timeout = 5000; pragma secure_delete = on");
     return work(database);
   } finally {
     database.close();

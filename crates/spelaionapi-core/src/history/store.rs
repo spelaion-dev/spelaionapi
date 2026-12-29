@@ -4,7 +4,7 @@ use std::fs::File;
 use std::io;
 use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
-use std::time::Duration;
+use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
 use serde::de::DeserializeOwned;
@@ -93,6 +93,14 @@ const DROP_BODIES: &str = "update sends set
      where id in (
          select id from sends indexed by sends_bodies
          where id <= ?2 and (body is not null or json_extract(request, '$.body') is not null))";
+
+/// The sends that are deleted at once. While they are written nobody else can read the file, so
+/// many are deleted in parts.
+pub(super) const PART: usize = 5_000;
+const DELETE_PART: &str = "delete from sends where id in (
+         select id from sends indexed by sends_listed
+         where id > ?1 and id <= ?2 and at_ms < ?3 order by id limit ?4)
+     returning id";
 
 /// How a send ended, in a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -300,12 +308,32 @@ impl History {
 
     /// Deletes what was sent before `at`, in milliseconds since 1970.
     pub fn delete_before(&self, at: i64) -> Result<(), HistoryError> {
-        self.database().execute(
-            "delete from sends where id in (
-                 select id from sends indexed by sends_listed where at_ms < ?1)",
-            [at],
-        )?;
-        Ok(())
+        self.delete_in_parts(i64::MAX, at)
+    }
+
+    /// Deletes, up to the one `last`, what was sent before `at`. Between two parts the file is let
+    /// go for as long as it was held: another SpelaionAPI that waits for it only looks now and
+    /// then, and would find it held again and again. One that is kept meanwhile stays.
+    fn delete_in_parts(&self, last: i64, at: i64) -> Result<(), HistoryError> {
+        let mut after = 0;
+        loop {
+            let started = Instant::now();
+            let deleted = self.delete_part(after, last, at)?;
+            let held = started.elapsed();
+            match deleted.iter().max() {
+                Some(id) if deleted.len() == PART => after = *id,
+                Some(_) | None => return Ok(()),
+            }
+            std::thread::sleep(held);
+        }
+    }
+
+    fn delete_part(&self, after: i64, last: i64, at: i64) -> Result<Vec<i64>, HistoryError> {
+        let database = self.database();
+        let mut query = database.prepare(DELETE_PART)?;
+        let deleted =
+            query.query_map(params![after, last, at, as_number(PART)], |row| row.get(0))?;
+        Ok(deleted.collect::<Result<_, _>>()?)
     }
 
     /// The last ones first, up to `count`, from the one before `before`.
@@ -404,11 +432,15 @@ impl History {
         Ok(())
     }
 
-    /// Deletes everything.
+    /// Deletes everything that there is when it is called.
     pub fn clear(&self) -> Result<(), HistoryError> {
-        let database = self.database();
-        database.execute("delete from sends", [])?;
-        database.execute_batch("vacuum")?;
+        let last =
+            self.database()
+                .query_row("select coalesce(max(id), 0) from sends", [], |row| {
+                    row.get(0)
+                })?;
+        self.delete_in_parts(last, i64::MAX)?;
+        self.database().execute_batch("vacuum")?;
         Ok(())
     }
 }
