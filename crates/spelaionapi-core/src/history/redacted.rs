@@ -25,7 +25,8 @@ use crate::send::{
 
 /// What is kept of a body, in bytes.
 pub(super) const MOST_BODY: usize = 256 * 1024;
-/// Read past that and dropped: a secret that the end cuts is not known for one.
+/// Read past that and dropped: what has only the shape of a secret may not have it when the end
+/// cuts it.
 const PAST_IT: usize = 32 * 1024;
 /// The most that a request may take, as it is written.
 const MOST_REQUEST: usize = 1024 * 1024;
@@ -437,7 +438,12 @@ fn body_without(known: &KnownSecrets, body: &AnswerBody) -> KeptBody {
     if text.contains('\0') {
         return KeptBody::none(BodyKept::NotText);
     }
-    let mut told = Hiding::new(HIDDEN).whole_body(&known.out_of(&text));
+    let out = if is_cut {
+        known.out_of_start(&text)
+    } else {
+        known.out_of(&text)
+    };
+    let mut told = Hiding::new(HIDDEN).whole_body(&out);
     let mut most = MOST_BODY;
     if is_cut {
         most = most.min(told.len().saturating_sub(PAST_IT));

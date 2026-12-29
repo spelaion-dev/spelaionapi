@@ -26,6 +26,13 @@ use spelaionapi_core::send::{Client, Draft, Outgoing, Payload, SendState, Terms,
 const KEPT: &str = "kept&s3cr+t/\"<'=é";
 /// The same, that can be in a name.
 const PLAIN: &str = "plain-in-the-file";
+/// Two lines, as a program of Windows writes them.
+const LINES: &str = "l1ne-one of it\r\nl1ne-two of it\r\n";
+
+/// Longer than what is kept of a body, and longer still as a form writes it.
+fn long() -> String {
+    (0..12_000).map(|at| format!("k{at:05}&é\"")).collect()
+}
 
 /// A text as it is shown and copied.
 fn told(text: &Text) -> String {
@@ -211,7 +218,8 @@ impl Person {
             "environments/e.toml",
             &format!(
                 "name = \"Testing\"\n[variables]\nkept = {{ secret = \"env:KEPT\" }}\n\
-                 pin = {{ secret = \"env:PIN\" }}\nplain = {{ secret = \"env:PLAIN\" }}\nteam = \"{PLAIN}\""
+                 pin = {{ secret = \"env:PIN\" }}\nplain = {{ secret = \"env:PLAIN\" }}\nteam = \"{PLAIN}\"\n\
+                 lines = {{ secret = \"env:LINES\" }}\nlong = {{ secret = \"env:LONG\" }}"
             ),
         );
         person.write("apis/c/_folder.toml", "");
@@ -243,6 +251,8 @@ impl Person {
                 "KEPT" => Some(KEPT.to_owned()),
                 "PIN" => Some("042".to_owned()),
                 "PLAIN" => Some(PLAIN.to_owned()),
+                "LINES" => Some(LINES.to_owned()),
+                "LONG" => Some(long()),
                 _ => None,
             }),
             ..SecretSources::system()
@@ -1466,4 +1476,101 @@ async fn of_a_long_body_or_one_with_files_only_what_can_be_read_is_told() {
     let conversation = person.send(draft).await;
     assert_eq!(body(&conversation.exchanges[0]), "[11]");
     assert!(Path::new(person.dir.path()).exists());
+}
+
+fn row(name: &str, value: &str) -> Row {
+    Row::new(name, value)
+}
+
+/// `value` in each kind of body, and in the address.
+fn everywhere(server: &Server, value: &str) -> Vec<Draft> {
+    let part = Part {
+        name: "a".into(),
+        value: Some(value.into()),
+        file: None,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    let of_body = |body| Draft {
+        body: Some(body),
+        ..to(server, "/")
+    };
+    vec![
+        of_body(Body::Text(text(value))),
+        of_body(Body::Text(text(format!("before\r\n{value}\r\nafter")))),
+        of_body(Body::Json(text(format!("{{\"a\": \"{value}\"}}")))),
+        of_body(Body::Xml(text(format!("<a>{value}</a>")))),
+        of_body(Body::Form {
+            fields: vec![row("a", value)],
+        }),
+        of_body(Body::Multipart { parts: vec![part] }),
+    ]
+}
+
+/// Its line ends change on the way, and a server can write them in another way too.
+#[tokio::test]
+async fn a_secret_of_several_lines_is_hidden_however_they_end() {
+    let person = Person::new();
+    for ends in ["\n", "\r\n"] {
+        let (server, got) = noting(move |head, body| {
+            let body = body.replace("\r\n", "\n").replace('\n', ends);
+            let said = serde_json::json!({ "head": head, "body": body });
+            let encoded = STANDARD.encode(LINES.replace("\r\n", ends));
+            let head = format!("HTTP/1.1 200 OK\r\nX-Json: {said}\r\nX-Encoded: {encoded}");
+            (head, String::new())
+        })
+        .await;
+        let mut drafts = everywhere(&server, "{{lines}}");
+        drafts.push(to(&server, "/a?a={{lines}}"));
+        for draft in drafts {
+            let conversation = person.send(draft).await;
+            let (head, sent) = got.lock().unwrap().pop().unwrap();
+            let sent = format!("{}{sent}", head[0]).replace(['+', ' '], "%20");
+            assert!(
+                sent.contains("l1ne-two%20of%20it"),
+                "it was not sent: {sent}"
+            );
+            has_none(&conversation, &["l1ne-one of it", "l1ne-two of it"]);
+            for encoded in [LINES.to_owned(), LINES.replace("\r\n", "\n")] {
+                has_none(&conversation, &[&encoded]);
+            }
+        }
+    }
+}
+
+/// Only the start of a body is kept, and with it only the start of the secret.
+#[tokio::test]
+async fn a_secret_that_goes_past_what_is_kept_of_a_body_shows_none_of_it() {
+    let person = Person::new();
+    let (server, _) = noting(ok).await;
+    let before = "ordinary ".repeat(7_000);
+    let drafts = everywhere(&server, "{{long}}");
+    for draft in drafts
+        .into_iter()
+        .chain(everywhere(&server, &format!("{before}{{{{long}}}}")))
+    {
+        let conversation = person.send(draft).await;
+        let shown = conversation.exchanges[0].body.clone().unwrap();
+        assert!(shown.is_cut, "all of it was kept");
+        let all = all_of(&conversation);
+        for part in ["k00000", "k00001", "k08999"] {
+            assert!(!all.contains(part), "{part} is told");
+        }
+        // And it says that there was one.
+        let shown = shown.text.unwrap();
+        assert!(matches!(shown.last(), Some(Piece::Hidden { name, .. }) if name == "long"));
+    }
+    // The same, typed: its name says that it is one.
+    let typed = format!(
+        "{{\"user\": \"ana\", \"password\": \"{}\"}}",
+        "typed-0ne ".repeat(12_000)
+    );
+    let draft = Draft {
+        body: Some(Body::Json(text(typed))),
+        ..to(&server, "/")
+    };
+    let conversation = person.send(draft).await;
+    assert!(body(&conversation.exchanges[0]).contains("\"ana\""));
+    has_none(&conversation, &["typed-0ne"]);
 }
