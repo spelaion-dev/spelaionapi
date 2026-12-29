@@ -82,10 +82,14 @@ gives goes only to the server of its `base_url`.
 - **By the way of its environment:** its network profile, if it has one. The browser goes by its own.
 - **The server of tokens is verified, whatever the environment says,** and is shown no client
   certificate. Only when it is the very server of the request does what `[tls]` says hold for both.
-  With `http` there is nothing to verify, and what goes there can be read on its way: it is for a server
-  of this computer.
 - **A redirect of it is not followed,** and is told as what it is: not a token.
-- **Its server has to be in the environment's `hosts`,** if it says them, as the server of the request.
+- **It is asked by `https`.** With `http`, what goes there can be read on its way, so an address of
+  either field that begins with it is only for a server of this computer: `localhost`, `127.0.0.1` or
+  `[::1]`. Any other one stops the send.
+- **The servers of both addresses have to be in the environment's `hosts`,** if it says them, as the
+  server of the request. Who has the page and who gives the token are sometimes two.
+- **An environment that asks before it sends** says whose page the browser would open, and who would be
+  asked for the token.
 
 ## The browser
 - **It is opened by the send,** and never by a file, a test or something that comes back.
@@ -93,6 +97,10 @@ gives goes only to the server of its `base_url`.
   for ten minutes at the most. Cancelling the send closes it.
 - **What comes back is taken once, and only with the `state` of this send.** Anything else, from a page
   or a program of this computer, is answered with an error and changes nothing.
+- **An answer that says that it is of another server is not used** (`iss`, RFC 9207), and the send fails: a
+  server could send the browser on to another one, to be given the code of that one. It has to be of the
+  server of `authorization_url` or of `token_url`; the rest of `iss` is not looked at, as no field says
+  what it should be. Not every server says it, and an answer without it is taken.
 - **A code that somebody else reads is worth nothing to them:** it is changed for a token only with the
   verifier of PKCE, which does not leave the app but to `token_url`.
 

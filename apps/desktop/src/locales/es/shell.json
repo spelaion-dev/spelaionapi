@@ -279,8 +279,12 @@
     "noKeyName": "La clave de API no tiene nombre: escríbelo en Autenticación. No se ha enviado nada.",
     "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada.",
     "oauthAddress": {
-      "authorization": "La URL de autorización no es una dirección completa. Escribe una que empiece por http:// o https://.",
-      "token": "La URL del token no es una dirección completa. Escribe una que empiece por http:// o https://."
+      "authorization": "La URL de autorización no es una dirección completa. Escribe una que empiece por https://, o por http:// si es de este equipo.",
+      "token": "La URL del token no es una dirección completa. Escribe una que empiece por https://, o por http:// si es de este equipo."
+    },
+    "oauthInClear": {
+      "authorization": "La URL de autorización es de {{to}}, que no es este equipo, y con http:// lo que va ahí se puede leer por el camino. Escribe una que empiece por https://. No se ha enviado nada.",
+      "token": "La URL del token es de {{to}}, que no es este equipo, y con http:// lo que va ahí se puede leer por el camino. Escribe una que empiece por https://. No se ha enviado nada."
     },
     "oauthParameter": "La URL de autorización ya lleva «{{name}}», que se escribe al abrir el navegador: quítalo de ella.",
     "noClient": "OAuth 2.0 no tiene ID de cliente: escríbelo en Autenticación. No se ha enviado nada.",
@@ -535,6 +539,7 @@
       "notListening": "El navegador vuelve a {{address}}, y no se ha podido abrir ahí: puede que lo esté usando otro programa.",
       "notOpened": "No se ha podido abrir tu navegador.",
       "denied": "{{by}} ha dicho que no en el navegador: {{error}}.",
+      "ofAnother": "El navegador ha ido a {{by}} y ha vuelto con una respuesta que dice ser de «{{issuer}}». No se ha usado.",
       "nobodyCame": "Nadie ha vuelto del navegador en {{minutes}} minutos."
     }
   },
@@ -1081,6 +1086,7 @@
       "anotherMethod": "Va a {{to}} como {{method}}, pero le dice al servidor que la tome como otro método: puede cambiar lo que hay allí."
     },
     "token": "Si todavía no hay token, antes se pide uno a {{to}}.",
+    "tokenInBrowser": "Si todavía no hay token, antes se abre {{page}} en tu navegador para que des permiso, y el token se pide a {{to}}.",
     "goOn": "Continuar",
     "again": "Esa no era la frase de contraseña.",
     "hostTitle": "¿Es «{{host}}» el servidor que quieres?",
@@ -1112,6 +1118,7 @@
     "secretInHost": "«{{name}}» es un secreto, y no puede ir en el nombre del servidor. No se ha enviado nada.",
     "secretInLogin": "«{{name}}» es un secreto, y está en una parte de lo que se usa para pedir un token que queda a la vista, como una dirección o lo que abre el navegador. No se ha enviado nada.",
     "tokenElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y el token de OAuth 2.0 se pediría o se enviaría ahí. No se ha enviado nada.",
+    "loginElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y tu navegador lo abriría para que dieras permiso a un token de OAuth 2.0. No se ha enviado nada.",
     "secretElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y la petición lleva: {{names}}. No se ha enviado nada.",
     "notHost": "«{{host}}», entre los servidores a los que pueden ir los secretos de este entorno, no es un servidor. No se ha enviado nada.",
     "changed": "El entorno ha cambiado después de preguntar. No se ha enviado nada: envíala otra vez para verlo como está ahora.",

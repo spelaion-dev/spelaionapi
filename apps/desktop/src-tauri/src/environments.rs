@@ -793,6 +793,10 @@ pub enum NotInEnvironmentItem {
     TokenElsewhere {
         to: String,
     },
+    /// The page that the browser would open for the person to say yes to a token.
+    LoginElsewhere {
+        to: String,
+    },
     SecretElsewhere {
         names: Vec<String>,
         to: String,
@@ -863,6 +867,7 @@ impl From<NotSent> for CommandError {
             NotSent::SecretInHost { name } => NotInEnvironmentItem::SecretInHost { name },
             NotSent::SecretInLogin { name } => NotInEnvironmentItem::SecretInLogin { name },
             NotSent::TokenElsewhere { to } => NotInEnvironmentItem::TokenElsewhere { to },
+            NotSent::LoginElsewhere { to } => NotInEnvironmentItem::LoginElsewhere { to },
             NotSent::SecretElsewhere { names, to } => {
                 NotInEnvironmentItem::SecretElsewhere { names, to }
             }

@@ -14,7 +14,7 @@ use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
 use super::types::Asks;
 use crate::collections::Beside;
-use crate::send::{Draft, NeededToken, Outgoing, Uses};
+use crate::send::{Draft, NeededToken, Outgoing, Uses, Who};
 
 /// Why a send is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -62,6 +62,13 @@ impl Question {
     /// `https://login.test`.
     pub fn token_from(&self) -> Option<String> {
         self.ready.outgoing().token().map(NeededToken::to)
+    }
+
+    /// Whose page the browser opens before that, for the person to say yes there:
+    /// `https://login.test`.
+    pub fn login_at(&self) -> Option<String> {
+        let page = self.ready.outgoing().token().and_then(NeededToken::page);
+        page.map(|page| page.to.clone())
     }
 
     /// The person said yes to this one, which is what is sent. Not if the environment is another
@@ -228,13 +235,18 @@ pub(super) fn check_hosts(
             NotSent::CertificateElsewhere { to }
         }
     };
-    // Who gives the token is told the client's secret, the code and what renews the token.
-    if let Some(token) = token
-        && !token
-            .server()
-            .is_some_and(|(host, port)| allowed(&host, port))
-    {
-        return Err(elsewhere(token.to()));
+    let is_allowed = |who: &Who| allowed(&who.host, who.port);
+    if let Some(token) = token {
+        // Who gives the token is told the client's secret, the code and what renews the token.
+        if !is_allowed(token.giver()) {
+            return Err(elsewhere(token.to()));
+        }
+        // And who asks the person, who they are: their browser would open any page that a file
+        // says. None of the secrets goes there.
+        if let Some(page) = token.page().filter(|page| !is_allowed(page)) {
+            let to = page.to.clone();
+            return Err(NotSent::LoginElsewhere { to });
+        }
     }
     let (host, port) = outgoing.sent_to();
     let said = outgoing.said_to();

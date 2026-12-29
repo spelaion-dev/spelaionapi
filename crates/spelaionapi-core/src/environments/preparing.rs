@@ -66,6 +66,11 @@ pub enum NotSent {
     /// The token, or what it is asked for with.
     #[error("an OAuth 2.0 token cannot go to {to}, nor be asked for there: it is not in `hosts`")]
     TokenElsewhere { to: String },
+    /// The page where the person says yes to a token.
+    #[error(
+        "the browser does not open {to} to ask for a token: it is not in the environment's `hosts`"
+    )]
+    LoginElsewhere { to: String },
     /// A server that is given one knows who this is.
     #[error("the client certificate cannot go to {to}: it is not in the environment's `hosts`")]
     CertificateElsewhere { to: String },

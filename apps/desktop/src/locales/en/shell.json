@@ -279,8 +279,12 @@
     "noKeyName": "The API key has no name: write it in Authentication. Nothing was sent.",
     "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
     "oauthAddress": {
-      "authorization": "The authorization URL is not a whole address. Write one that starts with http:// or https://.",
-      "token": "The token URL is not a whole address. Write one that starts with http:// or https://."
+      "authorization": "The authorization URL is not a whole address. Write one that starts with https://, or with http:// if it is of this computer.",
+      "token": "The token URL is not a whole address. Write one that starts with https://, or with http:// if it is of this computer."
+    },
+    "oauthInClear": {
+      "authorization": "The authorization URL is of {{to}}, which is not this computer, and with http:// what goes there can be read on its way. Write one that starts with https://. Nothing was sent.",
+      "token": "The token URL is of {{to}}, which is not this computer, and with http:// what goes there can be read on its way. Write one that starts with https://. Nothing was sent."
     },
     "oauthParameter": "The authorization URL already has “{{name}}”, which is written when the browser is opened: take it out of it.",
     "noClient": "OAuth 2.0 has no client ID: write it in Authentication. Nothing was sent.",
@@ -535,6 +539,7 @@
       "notListening": "The browser comes back to {{address}}, and it could not be opened there: another program may be using it.",
       "notOpened": "Your browser could not be opened.",
       "denied": "{{by}} said no in the browser: {{error}}.",
+      "ofAnother": "The browser went to {{by}}, and came back with an answer that says it is of “{{issuer}}”. It was not used.",
       "nobodyCame": "Nobody came back from the browser in {{minutes}} minutes."
     }
   },
@@ -1081,6 +1086,7 @@
       "anotherMethod": "It goes to {{to}} as {{method}}, but it tells the server to take it as another method: it may change what is there."
     },
     "token": "If there is no token yet, one is asked for first at {{to}}.",
+    "tokenInBrowser": "If there is no token yet, your browser opens {{page}} first, for you to say yes, and the token is asked for at {{to}}.",
     "goOn": "Continue",
     "again": "That was not the passphrase.",
     "hostTitle": "Is “{{host}}” the server you mean?",
@@ -1112,6 +1118,7 @@
     "secretInHost": "“{{name}}” is a secret, and it cannot be in the name of the server. Nothing was sent.",
     "secretInLogin": "“{{name}}” is a secret, and it is in a part of what a token is asked for with that can be seen, such as an address or what the browser opens. Nothing was sent.",
     "tokenElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and the OAuth 2.0 token would be asked for there or sent there. Nothing was sent.",
+    "loginElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and your browser would open it for you to say yes to an OAuth 2.0 token. Nothing was sent.",
     "secretElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and the request has: {{names}}. Nothing was sent.",
     "notHost": "“{{host}}”, among the servers that the secrets of this environment can go to, is not a server. Nothing was sent.",
     "changed": "The environment changed after it asked. Nothing was sent: send it again to see it as it is now.",

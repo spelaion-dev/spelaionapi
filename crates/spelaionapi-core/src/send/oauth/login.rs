@@ -8,8 +8,9 @@ use std::time::Duration;
 use url::Url;
 
 use super::asking::{Asker, With, ask_for};
-use super::callback::Callback;
+use super::callback::{Callback, NoCode};
 use super::kept::Given;
+use super::needed::Who;
 use super::problem::TokenProblem;
 use super::proof::Proof;
 use super::{Lifecycle, TokenStep};
@@ -27,12 +28,7 @@ pub trait Browser: Send + Sync {
 }
 
 /// What the browser opens: `address` with what each time adds to it.
-fn asked_page(
-    asker: &Asker<'_>,
-    address: &str,
-    redirect: &str,
-    proof: &Proof,
-) -> Option<(String, String)> {
+fn asked_page(asker: &Asker<'_>, address: &str, redirect: &str, proof: &Proof) -> Option<String> {
     let mut url = Url::parse(address).ok()?;
     {
         let mut query = url.query_pairs_mut();
@@ -48,13 +44,13 @@ fn asked_page(
             .append_pair("code_challenge", &proof.challenge())
             .append_pair("code_challenge_method", "S256");
     }
-    let to = url.origin().ascii_serialization();
-    Some((url.into(), to))
+    Some(url.into())
 }
 
 pub(super) async fn with_browser(
     asker: &Asker<'_>,
     address: &str,
+    by: &Who,
     redirect: &RedirectUrl,
 ) -> Result<Given, TokenProblem> {
     let internal = || TokenProblem::NotAsked(Box::new(SendProblem::Internal));
@@ -62,7 +58,8 @@ pub(super) async fn with_browser(
     // Before the browser is opened: it may come back at once.
     let callback = Callback::listen(redirect).await?;
     let redirect = callback.address();
-    let (page, by) = asked_page(asker, address, &redirect, &proof).ok_or_else(internal)?;
+    let page = asked_page(asker, address, &redirect, &proof).ok_or_else(internal)?;
+    let by = by.to.clone();
     let lifecycle: &Lifecycle = asker.lifecycle;
     lifecycle.authorizing(TokenStep::Browser, by.clone());
     let Some(browser) = asker.shared.browser.clone() else {
@@ -76,14 +73,23 @@ pub(super) async fn with_browser(
             detail: error.to_string(),
         })?;
     // Once somebody has come back, or nobody has in time, nothing listens any more.
-    let came = tokio::time::timeout(TO_COME_BACK, callback.code(&proof.state)).await;
+    // The code would go to who gives the token: it can be of that one too, which some servers
+    // have apart.
+    let issuers = vec![by.clone(), asker.needed.to()];
+    let came = tokio::time::timeout(TO_COME_BACK, callback.code(&proof.state, issuers)).await;
     let minutes = u32::try_from(TO_COME_BACK.as_secs() / 60).unwrap_or(u32::MAX);
     let code = came
         .map_err(|_| TokenProblem::NobodyCame { minutes })?
-        .map_err(|denied| TokenProblem::Denied {
-            by,
-            error: asker.told(&denied.error),
-            description: asker.told(&denied.description),
+        .map_err(|none| match none {
+            NoCode::Denied { error, description } => TokenProblem::Denied {
+                by,
+                error: asker.told(&error),
+                description: asker.told(&description),
+            },
+            NoCode::OfAnother { issuer } => TokenProblem::OfAnother {
+                by,
+                issuer: asker.told(&issuer),
+            },
         })?;
     lifecycle.authorizing(TokenStep::Asking, asker.needed.to());
     let with = With::Code {

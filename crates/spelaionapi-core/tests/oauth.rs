@@ -525,6 +525,48 @@ async fn nobody_else_brings_a_code() {
     assert_eq!(form(&asked.last())["code"], "mine");
 }
 
+/// The server that asks the person can send their browser on to another one, where the same person
+/// says yes, with the same `state`: what comes back is of that one, and would be given to the first.
+#[tokio::test]
+async fn a_code_of_another_server_is_not_given_to_this_one() {
+    let (login, asked) = tokens(&[&token(TOKEN, "")]).await;
+    let (api, heard) = pointing(vec![]).await;
+    let (pages, _) = pointing(vec![]).await;
+    let mut apart = of_a_person(&login);
+    if let Oauth2::AuthorizationCode {
+        authorization_url, ..
+    } = &mut apart
+    {
+        *authorization_url = at(&pages, "/authorize");
+    }
+    let says = |issuer: &str| {
+        let issuer = issuer.to_owned();
+        Fake::that(move |page| {
+            let issuer = issuer.clone();
+            tokio::spawn(async move {
+                back(&page, &[("code", "c0de"), ("iss", issuer.as_str())]).await
+            });
+            Ok(())
+        })
+    };
+    let another = "https://another.test/its\u{1b}realm";
+    let person = Person::new(Some(says(another)));
+    let (failure, problem) = person.fails(with(at(&api, "/"), apart.clone())).await;
+    let of_another = TokenProblem::OfAnother {
+        by: at(&pages, ""),
+        issuer: "https://another.test/its realm".into(),
+    };
+    assert_eq!(problem, of_another);
+    assert!(failure.tokens.is_empty());
+    assert!(asked.all().is_empty() && heard.all().is_empty());
+    // It is of who has the page, or of who gives the token.
+    for own in [&pages, &login] {
+        let person = Person::new(Some(says(&at(own, "/realms/one"))));
+        person.get(with(at(&api, "/"), apart.clone())).await;
+        assert_eq!(form(&asked.last())["code"], "c0de");
+    }
+}
+
 #[tokio::test]
 async fn a_login_that_ends_badly_sends_nothing() {
     let (login, asked) = tokens(&[&token(TOKEN, "")]).await;
@@ -675,6 +717,36 @@ async fn a_token_that_is_over_is_renewed_without_the_person() {
     assert_eq!(form(&asked.all()[3])["refresh_token"], "renew-2");
     went_with("four");
     assert_eq!(browser.times(), 2);
+}
+
+/// Who gives the tokens can be the API too, and say in an answer all that it gave.
+#[tokio::test]
+async fn what_renews_a_token_is_not_kept_before_it_is_used_either() {
+    const RENEWS: &str = "renew-t0ken-1";
+    let more = format!(",\"refresh_token\":\"{RENEWS}\"");
+    let (login, asked) = tokens(&[&token(TOKEN, &more)]).await;
+    let (other, there) = pointing(vec![]).await;
+    let (api, _) = pointing(vec![
+        ("/both", format!("200 OK\r\nX-Both: {TOKEN} {RENEWS}")),
+        ("/away", found(at(&other, &format!("/?t={RENEWS}")))),
+    ])
+    .await;
+    let person = Person::new(Some(Fake::yes("c0de")));
+    let get = |path: &str| person.get(with(at(&api, path), of_a_person(&login)));
+    // In the send that asks for it, and in one that finds it there.
+    for _ in 0..2 {
+        let answer = get("/both").await;
+        let says = |(_, value): &(String, String)| value.contains(RENEWS);
+        assert!(answer.head.headers.iter().any(says), "{:?}", answer.head);
+        for secret in [TOKEN, RENEWS] {
+            assert!(!person.history_has(secret), "{secret}");
+        }
+    }
+    // Nor does an answer take it to another server.
+    let answer = get("/away").await;
+    assert!(answer.not_followed.is_some() && there.all().is_empty());
+    assert!(!person.history_has(RENEWS));
+    assert_eq!(asked.all().len(), 1);
 }
 
 #[tokio::test]
@@ -834,6 +906,13 @@ async fn what_a_server_of_tokens_says_takes_nothing_with_it() {
             says("200 OK", "{\"access_token\":\"a\",\"token_type\":\"mac\"}"),
             TokenProblem::NotBearer { kind: "mac".into() },
         ),
+        (
+            says(
+                "200 OK",
+                "{\"access_token\":\"one-t0ken\",\"refresh_token\":\"renew-it\",\"token_type\":\"renew-it\"}",
+            ),
+            TokenProblem::NotBearer { kind: "***".into() },
+        ),
     ] {
         let (login, asked) = tokens(&[&answer]).await;
         let (failure, problem) = person
@@ -928,6 +1007,51 @@ async fn neither_is_told_anything_outside_the_hosts_of_the_environment() {
     assert!(asked.all().is_empty() && heard.all().is_empty());
     person.get(program()).await;
     person.get(public()).await;
+}
+
+/// The page that the browser opens is where the person says who they are.
+#[tokio::test]
+async fn the_browser_opens_no_page_outside_the_hosts_of_the_environment() {
+    let (login, asked) = tokens(&[&token(TOKEN, "")]).await;
+    let (api, heard) = pointing(vec![]).await;
+    let browser = Fake::yes("c0de");
+    let person = Person::new(Some(browser.clone()));
+    let own = |server: &Server| format!("\"127.0.0.1:{}\"", server.port);
+    let hosts = format!("hosts = [{}, {}]", own(&api), own(&login));
+    person.environment("e", &hosts, "evil = \"https://evil.test\"");
+    let asks_at = |page: &str, secret: Option<&str>| {
+        let mut oauth = of_a_person(&login);
+        if let Oauth2::AuthorizationCode {
+            authorization_url,
+            client_secret,
+            ..
+        } = &mut oauth
+        {
+            *authorization_url = page.to_owned();
+            *client_secret = secret.map(Into::into);
+        }
+        with(at(&api, "/"), oauth)
+    };
+    for (page, to) in [
+        ("https://evil.test/authorize", "https://evil.test"),
+        ("{{evil}}/authorize", "https://evil.test"),
+        // Another port of the same one is another server.
+        ("http://127.0.0.1:1/authorize", "http://127.0.0.1:1"),
+        (
+            "https://127.0.0.1.evil.test/",
+            "https://127.0.0.1.evil.test",
+        ),
+    ] {
+        for secret in [None, Some("{{kept}}")] {
+            let refused = person.prepare(asks_at(page, secret), "e", None);
+            let elsewhere = NotSent::LoginElsewhere { to: to.into() };
+            assert_eq!(refused.map(|_| ()), Err(elsewhere), "{page}");
+        }
+    }
+    assert_eq!(browser.times(), 0);
+    assert!(asked.all().is_empty() && heard.all().is_empty());
+    person.get(asks_at(&at(&login, "/authorize"), None)).await;
+    assert_eq!(browser.times(), 1);
 }
 
 #[tokio::test]
@@ -1040,6 +1164,63 @@ async fn a_secret_is_not_in_what_a_token_is_asked_for_with_in_the_open() {
     assert!(asked.all().is_empty());
 }
 
+/// Anybody on the way would read what is said there, or say something else in its place.
+#[tokio::test]
+async fn what_is_asked_in_clear_does_not_leave_this_computer() {
+    let (login, asked) = tokens(&[&token(TOKEN, "")]).await;
+    let browser = Fake::yes("c0de");
+    let person = Person::new(Some(browser.clone()));
+    person.environment("e", "", "login = \"http://login.test\"");
+    let own = at(&login, "/");
+    let program = |token: &str| Oauth2::ClientCredentials {
+        token_url: token.into(),
+        client_id: "c".into(),
+        client_secret: "{{kept}}".into(),
+        scope: None,
+    };
+    let code = |authorization: &str, token: &str| Oauth2::AuthorizationCode {
+        authorization_url: authorization.into(),
+        token_url: token.into(),
+        client_id: "c".into(),
+        client_secret: None,
+        scope: None,
+        redirect_url: None,
+    };
+    let prepared = |oauth| {
+        let step = person.prepare(with(own.clone(), oauth), "e", None);
+        step.map(|_| ())
+    };
+    for (address, to) in [
+        ("http://login.test/token", "http://login.test"),
+        ("{{login}}/token", "http://login.test"),
+        ("http://192.168.1.2:8080/", "http://192.168.1.2:8080"),
+        ("http://0.0.0.0/", "http://0.0.0.0"),
+        ("http://[2001:db8::1]/", "http://[2001:db8::1]"),
+        ("http://127.0.0.1.evil.test/", "http://127.0.0.1.evil.test"),
+        ("http://localhost.evil.test/", "http://localhost.evil.test"),
+    ] {
+        let in_clear = |field| {
+            let to = to.to_owned();
+            Err(NotSent::Draft(DraftProblem::OauthInClear { field, to }))
+        };
+        let token = in_clear(OauthAddress::Token);
+        assert_eq!(prepared(program(address)), token, "{address}");
+        assert_eq!(prepared(code(&own, address)), token, "{address}");
+        let page = in_clear(OauthAddress::Authorization);
+        assert_eq!(prepared(code(address, &own)), page, "{address}");
+    }
+    for address in [
+        "https://login.test/token",
+        "http://localhost:1/token",
+        "http://127.0.0.2/token",
+        "http://[::1]/token",
+    ] {
+        assert_eq!(prepared(program(address)), Ok(()), "{address}");
+        assert_eq!(prepared(code(address, address)), Ok(()), "{address}");
+    }
+    assert!(asked.all().is_empty() && browser.times() == 0);
+}
+
 /// A redirect to anywhere but this computer would take the code there.
 #[tokio::test]
 async fn the_browser_comes_back_only_here() {
@@ -1088,7 +1269,24 @@ async fn an_environment_that_asks_asks_before_the_token_too() {
     };
     let question = step();
     assert_eq!(question.token_from(), Some(at(&login, "")));
+    assert_eq!(question.login_at(), None);
     drop(question);
+    // With a person, it says whose page the browser would open too.
+    let mut oauth = of_a_person(&login);
+    if let Oauth2::AuthorizationCode {
+        authorization_url, ..
+    } = &mut oauth
+    {
+        *authorization_url = "https://pages.test:8443/authorize?a=b".into();
+    }
+    match person.prepare(with(at(&api, "/"), oauth), "e", None) {
+        Ok(Step::Ask(question)) => {
+            assert_eq!(question.token_from(), Some(at(&login, "")));
+            let page = Some("https://pages.test:8443".into());
+            assert_eq!(question.login_at(), page);
+        }
+        other => panic!("{other:?}"),
+    }
     tokio::time::sleep(Duration::from_millis(50)).await;
     assert!(asked.all().is_empty() && heard.all().is_empty());
     let ready = step().yes().unwrap();

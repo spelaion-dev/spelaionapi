@@ -32,8 +32,8 @@ use asking::{Asker, With, ask_for};
 pub(super) use kept::Tokens;
 use kept::{Given, Place};
 pub use login::Browser;
-pub(crate) use needed::NeededToken;
 use needed::Way;
+pub(crate) use needed::{NeededToken, Who};
 pub use problem::TokenProblem;
 
 /// What is being done to get the token of a request.
@@ -90,7 +90,7 @@ pub(super) async fn token_for(
 ) -> Result<HeaderValue, SendError> {
     let place = shared.tokens.place(&terms.environment, needed);
     if let Some(access) = place.access(SystemTime::now()) {
-        return written(&access, needed, sent);
+        return written(&place, &access, needed, sent);
     }
     let failures = place.failures();
     // One at a time: two sends would open two pages, and what renews a token is often good only
@@ -130,7 +130,7 @@ pub(super) async fn token_for(
         }
     };
     lifecycle.authorized();
-    written(&access, needed, sent)
+    written(&place, &access, needed, sent)
 }
 
 /// Asks for a token: with what renews the one before, if there is, and otherwise as the first
@@ -160,18 +160,25 @@ async fn ask(asker: &Asker<'_>, place: &Place) -> Result<Given, TokenProblem> {
                 ..given
             })
         }
-        Way::AuthorizationCode { address, redirect } => {
-            login::with_browser(asker, address, redirect).await
-        }
+        Way::AuthorizationCode {
+            address,
+            by,
+            redirect,
+        } => login::with_browser(asker, address, by, redirect).await,
     }
 }
 
 fn written(
+    place: &Place,
     access: &Secret,
     needed: &NeededToken,
     sent: &SentSecrets,
 ) -> Result<HeaderValue, SendError> {
     sent.note_whole(access.expose());
+    // It does not go with it, but who gave them can be the one that answers, and say both.
+    if let Some(refresh) = place.refresh() {
+        sent.note_whole(refresh.expose());
+    }
     let mut value = HeaderValue::from_str(&format!("Bearer {}", access.expose()))
         .map_err(|_| needed.failed(TokenProblem::NotAnAnswer { status: 200 }))?;
     // By HTTP/2 it is not kept in what both sides remember of the headers.

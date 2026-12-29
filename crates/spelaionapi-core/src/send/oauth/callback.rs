@@ -18,7 +18,7 @@ use hyper_util::rt::{TokioIo, TokioTimer};
 use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::mpsc;
 use tokio::task::JoinSet;
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 
 use super::problem::TokenProblem;
 use super::proof::is_same;
@@ -31,11 +31,14 @@ const TO_ASK: Duration = Duration::from_secs(10);
 /// How long the page that says that it is over has to arrive.
 const TO_SAY_SO: Duration = Duration::from_secs(3);
 
-/// Whoever asks the person says no.
+/// Why there is no code in the answer of a login.
 #[derive(Debug, PartialEq, Eq)]
-pub(super) struct Denied {
-    pub error: String,
-    pub description: String,
+pub(super) enum NoCode {
+    /// Whoever asks the person says no.
+    Denied { error: String, description: String },
+    /// It says that it is of another server than the ones of this login (RFC 9207): what it has
+    /// is for that one alone.
+    OfAnother { issuer: String },
 }
 
 pub(super) struct Callback {
@@ -49,13 +52,15 @@ struct Expected {
     path: String,
     port: u16,
     state: String,
+    /// Whose answer it can be: `https://login.test`.
+    issuers: Vec<String>,
 }
 
 /// What somebody that asked something is.
 #[derive(Debug, PartialEq, Eq)]
 enum Came {
     /// The browser, with the answer of this login.
-    Back(Result<String, Denied>),
+    Back(Result<String, NoCode>),
     /// For another page: the browser itself asks for an icon.
     Elsewhere,
     /// It asks for the page, and is not the answer of this login.
@@ -85,12 +90,14 @@ impl Callback {
         self.redirect.at(self.port)
     }
 
-    /// Waits for the browser to come back with the code of the login `state`.
-    pub async fn code(self, state: &str) -> Result<String, Denied> {
+    /// Waits for the browser to come back with the code of the login `state`, which is of one of
+    /// `issuers` if it says whose it is.
+    pub async fn code(self, state: &str, issuers: Vec<String>) -> Result<String, NoCode> {
         let expected = Arc::new(Expected {
             path: self.redirect.asked_path().to_owned(),
             port: self.port,
             state: state.to_owned(),
+            issuers,
         });
         let (tell, mut told) = mpsc::channel(1);
         let mut heard = JoinSet::new();
@@ -121,7 +128,7 @@ impl Callback {
 async fn hear(
     stream: TcpStream,
     expected: Arc<Expected>,
-    tell: mpsc::Sender<Result<String, Denied>>,
+    tell: mpsc::Sender<Result<String, NoCode>>,
 ) {
     let service = service_fn(move |request: hyper::Request<hyper::body::Incoming>| {
         let came = expected.who(request.method(), request.uri(), request.headers());
@@ -156,16 +163,16 @@ impl Expected {
             return Came::Elsewhere;
         }
         let query = asked.query().unwrap_or_default();
-        let mut said: [Vec<String>; 4] = Default::default();
+        let mut said: [Vec<String>; 5] = Default::default();
         for (name, value) in form_urlencoded::parse(query.as_bytes()) {
-            let at = ["state", "code", "error", "error_description"]
+            let at = ["state", "iss", "code", "error", "error_description"]
                 .iter()
                 .position(|own| *own == name);
             if let Some(of_it) = at.and_then(|at| said.get_mut(at)) {
                 of_it.push(value.into_owned());
             }
         }
-        let [states, codes, errors, descriptions] = said;
+        let [states, issuers, codes, errors, descriptions] = said;
         // Said twice, which one counts would be up to who reads it.
         let [state] = states.as_slice() else {
             return Came::NotOurs;
@@ -173,14 +180,34 @@ impl Expected {
         if !is_same(state, &self.state) {
             return Came::NotOurs;
         }
+        // One server can send the browser on to another, to be given the code of that one.
+        match issuers.as_slice() {
+            [] => {}
+            [issuer] if self.is_of_this_login(issuer) => {}
+            [issuer] => {
+                let issuer = issuer.clone();
+                return Came::Back(Err(NoCode::OfAnother { issuer }));
+            }
+            _ => return Came::NotOurs,
+        }
         match (codes.as_slice(), errors.as_slice()) {
             ([code], []) if !code.is_empty() => Came::Back(Ok(code.clone())),
-            ([], [error]) if !error.is_empty() => Came::Back(Err(Denied {
+            ([], [error]) if !error.is_empty() => Came::Back(Err(NoCode::Denied {
                 error: error.clone(),
                 description: descriptions.first().cloned().unwrap_or_default(),
             })),
             _ => Came::NotOurs,
         }
+    }
+
+    /// Whether `issuer` is one of the servers of this login. What comes after its name is not
+    /// looked at: no file says it, and all of one server is told the same.
+    fn is_of_this_login(&self, issuer: &str) -> bool {
+        let Ok(issuer) = Url::parse(issuer) else {
+            return false;
+        };
+        let server = issuer.origin().ascii_serialization();
+        self.issuers.contains(&server)
     }
 }
 
@@ -273,6 +300,7 @@ mod tests {
             path: "/callback".into(),
             port: 8765,
             state: "s-1".into(),
+            issuers: vec!["https://a.test".into(), "https://b.test:8443".into()],
         };
         let mut headers = HeaderMap::new();
         for host in hosts {
@@ -289,10 +317,6 @@ mod tests {
     fn only_the_answer_of_this_login_is_taken() {
         let code = |code: &str| Came::Back(Ok(code.to_owned()));
         assert_eq!(get("/callback?code=c%2B1&state=s-1"), code("c+1"));
-        assert_eq!(
-            get("/callback?state=s-1&code=c&iss=https%3A%2F%2Fa"),
-            code("c")
-        );
         for asked in [
             "/callback",
             "/callback?code=c",
@@ -305,6 +329,8 @@ mod tests {
             "/callback?code=&state=s-1",
             "/callback?state=s-1",
             "/callback?code=c&error=e&state=s-1",
+            "/callback?code=c&state=s-1&iss=https%3A%2F%2Fa.test&iss=https%3A%2F%2Fa.test",
+            "/callback?code=c&state=s-2&iss=https%3A%2F%2Fa.test",
             // Its answer to an attacker's error is not this login's either.
             "/callback?error=access_denied",
             "/callback?error=access_denied&state=s-2",
@@ -317,10 +343,46 @@ mod tests {
     }
 
     #[test]
+    fn an_answer_that_is_of_another_server_is_not_used() {
+        let with = |issuer: &str, says: &str| {
+            let issuer: String = form_urlencoded::byte_serialize(issuer.as_bytes()).collect();
+            get(&format!("/callback?{says}&state=s-1&iss={issuer}"))
+        };
+        for own in [
+            "https://a.test",
+            "https://a.test/",
+            "https://A.test:443/realms/one",
+            "https://b.test:8443",
+        ] {
+            assert_eq!(with(own, "code=c"), Came::Back(Ok("c".into())), "{own}");
+        }
+        for issuer in [
+            "https://evil.test",
+            "https://a.test.evil.test",
+            "https://a.test@evil.test",
+            "https://a.test:8443",
+            "http://a.test",
+            "https://b.test",
+            "a.test",
+            "data:a.test",
+            "null",
+            "",
+        ] {
+            // A no of another server says nothing of this one.
+            for says in ["code=c", "error=access_denied"] {
+                let another = NoCode::OfAnother {
+                    issuer: issuer.into(),
+                };
+                assert_eq!(with(issuer, says), Came::Back(Err(another)), "{issuer}");
+            }
+        }
+    }
+
+    #[test]
     fn a_no_is_told_as_it_was_said() {
         assert_eq!(
             get("/callback?error=access_denied&error_description=The+person+said+no&state=s-1"),
-            Came::Back(Err(Denied {
+            Came::Back(Err(NoCode::Denied {
                 error: "access_denied".into(),
                 description: "The person said no".into(),
             }))

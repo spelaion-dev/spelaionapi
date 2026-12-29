@@ -154,6 +154,16 @@ impl Outgoing {
         self.server.secure
     }
 
+    /// Whether nobody on its way can read it: it goes by TLS, or does not leave this computer.
+    pub(super) fn is_private(&self) -> bool {
+        let is_here = match &self.server.host {
+            Host::Domain(name) => name == "localhost",
+            Host::Ipv4(address) => address.is_loopback(),
+            Host::Ipv6(address) => address.is_loopback(),
+        };
+        self.server.secure || is_here
+    }
+
     /// The host and the port that it is sent to.
     pub(crate) fn sent_to(&self) -> (Host<String>, u16) {
         (self.server.host.clone(), self.server.port)

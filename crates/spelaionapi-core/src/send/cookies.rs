@@ -157,13 +157,8 @@ impl Place {
         if host != said {
             return None;
         }
-        let is_here = match &host {
-            Host::Domain(name) => name == "localhost",
-            Host::Ipv4(address) => address.is_loopback(),
-            Host::Ipv6(address) => address.is_loopback(),
-        };
         Some(Self {
-            private: asked.is_secure() || is_here,
+            private: asked.is_private(),
             path: asked.target.path().to_owned(),
             host,
         })

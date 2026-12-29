@@ -21,8 +21,7 @@ pub(crate) struct NeededToken {
     way: Way,
     /// The whole one of the server of tokens.
     address: String,
-    /// `https://login.test`.
-    to: String,
+    giver: Who,
     pub(super) client_id: String,
     pub(super) client_secret: Option<Secret>,
     pub(super) scope: Option<String>,
@@ -38,8 +37,27 @@ pub(super) enum Way {
     AuthorizationCode {
         /// The whole one that the browser opens, without what each time adds to it.
         address: String,
+        /// Whose page it is.
+        by: Who,
         redirect: RedirectUrl,
     },
+}
+
+/// A server that has a part in it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Who {
+    /// `https://login.test`: as a person is told of it.
+    pub to: String,
+    pub host: Host<String>,
+    pub port: u16,
+}
+
+impl Who {
+    fn of(asked: &Outgoing) -> Self {
+        let (host, port) = asked.sent_to();
+        let to = asked.to();
+        Self { to, host, port }
+    }
 }
 
 impl fmt::Debug for NeededToken {
@@ -53,7 +71,14 @@ fn server(field: OauthAddress, address: String) -> Result<Outgoing, DraftProblem
     if address.contains('#') {
         return Err(DraftProblem::OauthAddress { field });
     }
-    Outgoing::new("POST", &address, &[], "").map_err(|_| DraftProblem::OauthAddress { field })
+    let asked = Outgoing::new("POST", &address, &[], "")
+        .map_err(|_| DraftProblem::OauthAddress { field })?;
+    if asked.is_private() {
+        Ok(asked)
+    } else {
+        let to = asked.to();
+        Err(DraftProblem::OauthInClear { field, to })
+    }
 }
 
 impl NeededToken {
@@ -72,8 +97,8 @@ impl NeededToken {
                 redirect_url,
                 ..
             } => {
-                let address = in_address(authorization_url)?;
-                let address = server(OauthAddress::Authorization, address)?.address();
+                let page = server(OauthAddress::Authorization, in_address(authorization_url)?)?;
+                let address = page.address();
                 if let Some(name) = own_parameter(&address) {
                     return Err(DraftProblem::OauthParameter { name });
                 }
@@ -81,7 +106,11 @@ impl NeededToken {
                     None | Some("") => RedirectUrl::default(),
                     Some(url) => RedirectUrl::read(url).ok_or(DraftProblem::NotRedirect)?,
                 };
-                Way::AuthorizationCode { address, redirect }
+                Way::AuthorizationCode {
+                    address,
+                    by: Who::of(&page),
+                    redirect,
+                }
             }
         };
         let token = server(OauthAddress::Token, in_address(oauth.token_url())?)?;
@@ -96,7 +125,7 @@ impl NeededToken {
         Ok(Self {
             way,
             address: token.address(),
-            to: token.to(),
+            giver: Who::of(&token),
             client_id,
             client_secret: written(oauth.client_secret())?.map(Secret::new),
             scope: written(oauth.scope())?,
@@ -111,8 +140,8 @@ impl NeededToken {
         outgoing: &Outgoing,
         tls: impl FnOnce(bool, bool) -> Result<TlsSettings, E>,
     ) -> Result<(), E> {
-        let is_secure = self.to.starts_with("https:");
-        self.tls = tls(is_secure, self.to == outgoing.to())?;
+        let is_secure = self.giver.to.starts_with("https:");
+        self.tls = tls(is_secure, self.giver.to == outgoing.to())?;
         Ok(())
     }
 
@@ -127,18 +156,25 @@ impl NeededToken {
 
     /// `https://login.test`: who is asked.
     pub fn to(&self) -> String {
-        self.to.clone()
+        self.giver.to.clone()
     }
 
-    /// Its server, as `Outgoing::sent_to` says it.
-    pub fn server(&self) -> Option<(Host<String>, u16)> {
-        let asked = Outgoing::new("POST", &self.address, &[], "").ok()?;
-        Some(asked.sent_to())
+    /// Who gives it.
+    pub fn giver(&self) -> &Who {
+        &self.giver
+    }
+
+    /// Whose page the browser opens, for the person to say yes there.
+    pub fn page(&self) -> Option<&Who> {
+        match &self.way {
+            Way::ClientCredentials => None,
+            Way::AuthorizationCode { by, .. } => Some(by),
+        }
     }
 
     /// The request is not sent: there is no token to send it with.
     pub(super) fn failed(&self, problem: TokenProblem) -> SendError {
-        let to = self.to.clone();
+        let to = self.to();
         SendError::new(Phase::Token, SendProblem::Token { to, problem })
     }
 }

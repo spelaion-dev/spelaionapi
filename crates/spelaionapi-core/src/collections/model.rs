@@ -205,8 +205,8 @@ pub enum Auth {
 pub enum Oauth2 {
     /// The request is of a program, and no person is asked anything (RFC 6749, 4.4).
     ClientCredentials {
-        /// The whole address that gives tokens. It may have a query, and no variable of it is a
-        /// secret.
+        /// The whole address that gives tokens: `https`, or `http` on this computer. It may have
+        /// a query, and no variable of it is a secret.
         token_url: String,
         client_id: String,
         /// Holds a variable, such as `{{shop_secret}}`. It goes to `token_url` and nowhere else.
@@ -218,8 +218,8 @@ pub enum Oauth2 {
     },
     /// The person says yes in their browser (RFC 6749, 4.1), always with PKCE (RFC 7636).
     AuthorizationCode {
-        /// The whole address that their browser opens. It may have a query, and no variable of
-        /// it is a secret.
+        /// The whole address that their browser opens: `https`, or `http` on this computer. It
+        /// may have a query, and no variable of it is a secret.
         authorization_url: String,
         /// The same, of the one that gives tokens.
         token_url: String,

@@ -212,6 +212,11 @@ fn read(asker: &Asker<'_>, status: u16, body: &[u8]) -> Result<Given, TokenProbl
         return Err(not_one);
     };
     let text = |name: &str| says.get(name).and_then(Value::as_str);
+    // Before anything that it says is told: it may repeat them, and so may what it is asked next.
+    let tokens = [text("access_token"), text("refresh_token")];
+    for token in tokens.into_iter().flatten() {
+        asker.sent.note_whole(token);
+    }
     if let Some(error) = text("error").filter(|error| !error.is_empty()) {
         return Err(TokenProblem::Refused {
             error: asker.told(error),
@@ -224,7 +229,6 @@ fn read(asker: &Asker<'_>, status: u16, body: &[u8]) -> Result<Given, TokenProbl
     let Some(access) = text("access_token").filter(|token| can_be_sent(token)) else {
         return Err(not_one);
     };
-    asker.sent.note_whole(access);
     if let Some(kind) = text("token_type")
         && !kind.eq_ignore_ascii_case("bearer")
     {

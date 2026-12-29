@@ -245,6 +245,7 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t("inEnvironment.secretElsewhere", { names: problem.names.join(", "), to: problem.to });
     case "certificateElsewhere":
     case "tokenElsewhere":
+    case "loginElsewhere":
       return t(`inEnvironment.${problem.kind}`, { to: problem.to });
     case "tlsFile":
       return t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
@@ -390,6 +391,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.typeOfParts");
     case "oauthAddress":
       return t(`draft.oauthAddress.${problem.field}`);
+    case "oauthInClear":
+      return t(`draft.oauthInClear.${problem.field}`, { to: problem.to });
     case "oauthParameter":
       return t("draft.oauthParameter", { name: problem.name });
     case "noClient":
@@ -601,6 +604,8 @@ function tokenProblemText(t: Say, to: string, problem: TokenProblemItem): { read
       return { text: t("send.token.notOpened"), detail: problem.detail };
     case "denied":
       return { text: t("send.token.denied", { by: problem.by, error: problem.error }), detail: said(problem.description) };
+    case "ofAnother":
+      return { text: t("send.token.ofAnother", { by: problem.by, issuer: problem.issuer }), detail: null };
     case "nobodyCame":
       return { text: t("send.token.nobodyCame", { minutes: problem.minutes }), detail: null };
     default: {

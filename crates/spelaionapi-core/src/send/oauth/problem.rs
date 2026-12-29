@@ -31,6 +31,9 @@ pub enum TokenProblem {
         error: String,
         description: String,
     },
+    /// The answer that the browser brings says that it is of another server (RFC 9207).
+    #[error("{by} was asked, and the answer says that it is of `{issuer}`")]
+    OfAnother { by: String, issuer: String },
     #[error("nobody came back from the browser in {minutes} minutes")]
     NobodyCame { minutes: u32 },
 }
@@ -62,6 +65,7 @@ impl TokenProblem {
             | Self::NotListening { .. }
             | Self::NotOpened { .. }
             | Self::Denied { .. }
+            | Self::OfAnother { .. }
             | Self::NobodyCame { .. } => false,
         }
     }
@@ -88,6 +92,10 @@ impl TokenProblem {
                 change(by);
                 change(error);
                 change(description);
+            }
+            Self::OfAnother { by, issuer } => {
+                change(by);
+                change(issuer);
             }
             Self::NotAnAnswer { .. } | Self::NobodyCame { .. } => {}
         }

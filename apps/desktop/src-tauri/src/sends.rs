@@ -479,6 +479,11 @@ pub enum DraftProblemItem {
     OauthAddress {
         field: OauthAddressItem,
     },
+    /// By `http`, to a server that is not of this computer.
+    OauthInClear {
+        field: OauthAddressItem,
+        to: String,
+    },
     OauthParameter {
         name: String,
     },
@@ -547,6 +552,10 @@ impl From<DraftProblem> for DraftProblemItem {
             DraftProblem::TypeOfParts => Self::TypeOfParts,
             DraftProblem::OauthAddress { field } => Self::OauthAddress {
                 field: field.into(),
+            },
+            DraftProblem::OauthInClear { field, to } => Self::OauthInClear {
+                field: field.into(),
+                to,
             },
             DraftProblem::OauthParameter { name } => Self::OauthParameter { name },
             DraftProblem::NoClient => Self::NoClient,
@@ -791,6 +800,11 @@ pub enum TokenProblemItem {
         error: String,
         description: String,
     },
+    /// The browser came back with the answer of `issuer`, and not of `by`, which was asked.
+    OfAnother {
+        by: String,
+        issuer: String,
+    },
     NobodyCame {
         minutes: u32,
     },
@@ -818,6 +832,7 @@ impl From<TokenProblem> for TokenProblemItem {
                 error,
                 description,
             },
+            TokenProblem::OfAnother { by, issuer } => Self::OfAnother { by, issuer },
             TokenProblem::NobodyCame { minutes } => Self::NobodyCame { minutes },
         }
     }
@@ -1140,6 +1155,8 @@ pub enum NextItem {
         to: String,
         /// Who gives the token that it goes with, which is asked for if there is none.
         token_from: Option<String>,
+        /// Whose page the browser opens before that, for the person to say yes there.
+        login_at: Option<String>,
         /// That server is not verified.
         unverified: bool,
     },
@@ -1241,6 +1258,7 @@ impl Sends {
                     method: question.method().to_owned(),
                     to: question.to(),
                     token_from: question.token_from(),
+                    login_at: question.login_at(),
                     unverified: question.is_unverified(),
                 };
                 (next, One::Question(question, on_state))

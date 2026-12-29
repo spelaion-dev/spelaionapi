@@ -89,6 +89,13 @@ pub enum DraftProblem {
     NotTrusted,
     #[error("the `{field}` of OAuth 2.0 is not a whole address that can be asked")]
     OauthAddress { field: OauthAddress },
+    /// What is said to it could be read, and changed, on its way (RFC 6749, 3.1 and 3.2).
+    #[error("the `{field}` of OAuth 2.0 is `http`, and {to} is not this computer")]
+    OauthInClear {
+        field: OauthAddress,
+        /// `http://login.test`.
+        to: String,
+    },
     #[error("the `authorization_url` has `{name}`, which is written when the browser is opened")]
     OauthParameter { name: String },
     #[error("OAuth 2.0 needs the `client_id` that its server knows the client by")]

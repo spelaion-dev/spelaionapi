@@ -489,7 +489,7 @@
               ]
             },
             "token_url": {
-              "description": "The whole address that gives tokens. It may have a query, and no variable of it is a\nsecret.",
+              "description": "The whole address that gives tokens: `https`, or `http` on this computer. It may have\na query, and no variable of it is a secret.",
               "type": "string"
             }
           },
@@ -505,7 +505,7 @@
           "type": "object",
           "properties": {
             "authorization_url": {
-              "description": "The whole address that their browser opens. It may have a query, and no variable of\nit is a secret.",
+              "description": "The whole address that their browser opens: `https`, or `http` on this computer. It\nmay have a query, and no variable of it is a secret.",
               "type": "string"
             },
             "client_id": {

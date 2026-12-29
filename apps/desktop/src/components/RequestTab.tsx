@@ -121,6 +121,7 @@ function isOfAddress(error: CommandError): boolean {
     case "bodyFile":
     case "typeOfParts":
     case "oauthAddress":
+    case "oauthInClear":
     case "oauthParameter":
     case "noClient":
     case "notRedirect":

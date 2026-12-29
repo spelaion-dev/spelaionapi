@@ -979,7 +979,9 @@ export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  Something of a team has to be reviewed first. */
-{ kind: "notTrusted" } | { kind: "oauthAddress"; field: OauthAddressItem } | { kind: "oauthParameter"; name: string } | { kind: "noClient" } | { kind: "notRedirect" } | 
+{ kind: "notTrusted" } | { kind: "oauthAddress"; field: OauthAddressItem } | 
+/**  By `http`, to a server that is not of this computer. */
+{ kind: "oauthInClear"; field: OauthAddressItem; to: string } | { kind: "oauthParameter"; name: string } | { kind: "noClient" } | { kind: "notRedirect" } | 
 /**  A folder's credential, that `file` gives for another server. */
 { kind: "credentialElsewhere"; name: string; file: string };
 
@@ -1485,6 +1487,8 @@ unverified: boolean } |
 to: string; 
 /**  Who gives the token that it goes with, which is asked for if there is none. */
 tokenFrom?: string | null; 
+/**  Whose page the browser opens before that, for the person to say yes there. */
+loginAt?: string | null; 
 /**  That server is not verified. */
 unverified: boolean };
 
@@ -1502,6 +1506,8 @@ unverified: boolean } |
 to: string; 
 /**  Who gives the token that it goes with, which is asked for if there is none. */
 tokenFrom: string | null; 
+/**  Whose page the browser opens before that, for the person to say yes there. */
+loginAt: string | null; 
 /**  That server is not verified. */
 unverified: boolean };
 
@@ -1539,7 +1545,9 @@ export type NotInEnvironmentItem_Deserialize =
 /**  In what a token is asked for with in the open. */
 { kind: "secretInLogin"; name: string } | 
 /**  The token of OAuth 2.0, or what it is asked for with. */
-{ kind: "tokenElsewhere"; to: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tokenElsewhere"; to: string } | 
+/**  The page that the browser would open for the person to say yes to a token. */
+{ kind: "loginElsewhere"; to: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
@@ -1554,7 +1562,9 @@ export type NotInEnvironmentItem_Serialize =
 /**  In what a token is asked for with in the open. */
 { kind: "secretInLogin"; name: string } | 
 /**  The token of OAuth 2.0, or what it is asked for with. */
-{ kind: "tokenElsewhere"; to: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tokenElsewhere"; to: string } | 
+/**  The page that the browser would open for the person to say yes to a token. */
+{ kind: "loginElsewhere"; to: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a file is not one of Postman's that can be read. */
 export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "unreadable"; detail: string };
@@ -2522,12 +2532,16 @@ export type TokenProblemItem = TokenProblemItem_Serialize | TokenProblemItem_Des
 /**  Why there is no token to send a request with. `error` and `description` are what a server said. */
 export type TokenProblemItem_Deserialize = { kind: "notAsked"; problem: SendProblemItem_Deserialize } | { kind: "refused"; error: string; description: string } | { kind: "notAnAnswer"; status: number } | { kind: "notBearer"; 
 /**  As the server calls it. */
-name: string } | { kind: "notListening"; address: string; detail: string } | { kind: "notOpened"; detail: string } | { kind: "denied"; by: string; error: string; description: string } | { kind: "nobodyCame"; minutes: number };
+name: string } | { kind: "notListening"; address: string; detail: string } | { kind: "notOpened"; detail: string } | { kind: "denied"; by: string; error: string; description: string } | 
+/**  The browser came back with the answer of `issuer`, and not of `by`, which was asked. */
+{ kind: "ofAnother"; by: string; issuer: string } | { kind: "nobodyCame"; minutes: number };
 
 /**  Why there is no token to send a request with. `error` and `description` are what a server said. */
 export type TokenProblemItem_Serialize = { kind: "notAsked"; problem: SendProblemItem_Serialize } | { kind: "refused"; error: string; description: string } | { kind: "notAnAnswer"; status: number } | { kind: "notBearer"; 
 /**  As the server calls it. */
-name: string } | { kind: "notListening"; address: string; detail: string } | { kind: "notOpened"; detail: string } | { kind: "denied"; by: string; error: string; description: string } | { kind: "nobodyCame"; minutes: number };
+name: string } | { kind: "notListening"; address: string; detail: string } | { kind: "notOpened"; detail: string } | { kind: "denied"; by: string; error: string; description: string } | 
+/**  The browser came back with the answer of `issuer`, and not of `by`, which was asked. */
+{ kind: "ofAnother"; by: string; issuer: string } | { kind: "nobodyCame"; minutes: number };
 
 export type TokenStepItem = "another" | "browser" | "asking";
 
