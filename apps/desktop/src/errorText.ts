@@ -624,6 +624,8 @@ export function errorText(t: Say, error: CommandError): string {
       return settingProblemText(t, error.reason);
     case "notSent":
       return draftProblemText(t, error.problem);
+    case "methodAsAddress":
+      return t("code.methodAsAddress", { method: error.method });
     case "request":
       return saveProblemText(t, error.problem);
     case "folderDoesNotLoad":

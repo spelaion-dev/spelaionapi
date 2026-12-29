@@ -899,7 +899,8 @@
       "body": "No lo lleva: el cuerpo. Lo que usa para enviar no puede mandarlo con esta petición.",
       "file": "Lleva la ruta de {{path}}, no lo que tiene el fichero.",
       "noType": "La app envía el fichero sin decir su tipo. Este siempre dice uno: application/octet-stream."
-    }
+    },
+    "methodAsAddress": "HTTPie solo admite métodos que sean solo letras: leería «{{method}}» como la dirección y enviaría allí la petición. Elige otro lenguaje."
   },
   "curl": {
     "pasteTitle": "Pegar un comando de cURL",
