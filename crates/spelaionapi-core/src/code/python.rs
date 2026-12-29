@@ -38,6 +38,10 @@ pub(super) fn write(wanted: &Wanted) -> String {
             format!("{}.encode(), {}.encode()", text(name), text(password))
         };
         argument(format!("auth=({pair})"));
+    } else {
+        // With none, it sends the ones that the person has for that server, even in the place of
+        // an `Authorization` of the request.
+        argument("auth=lambda request: request".to_owned());
     }
     match &wanted.body {
         Sent::Nothing => {}

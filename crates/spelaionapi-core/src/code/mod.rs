@@ -394,6 +394,7 @@ response = requests.request(
     headers={
         "Content-Type": "application/json",
     },
+    auth=lambda request: request,
     data="\n".join([
         "{",
         '  "a": 1',
