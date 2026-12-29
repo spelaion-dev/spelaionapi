@@ -5,6 +5,8 @@
 //! - `text`: a text as each language writes it. All that the request has goes through it, so
 //!   nothing of a request is ever read as code.
 //! - A file for each language.
+//! - `k6`: a whole collection, as a script that sends it many times.
+//! - `secret_words`: what is secret there, which the script reads when it runs.
 //!
 //! What is hidden from a copy is `crate::copied`'s, as for a cURL command. The programs send what
 //! the app does: `tests/code_languages.rs` runs them and compares what arrives.
@@ -18,12 +20,14 @@ mod http;
 mod httpie;
 mod java;
 mod javascript;
+mod k6;
 mod php;
 mod powershell;
 mod python;
 mod r;
 mod ruby;
 mod rust;
+mod secret_words;
 mod swift;
 mod text;
 mod wanted;
@@ -33,6 +37,7 @@ use crate::collections::Inherited;
 use crate::copied::{Secrets, resolve};
 use crate::curl::Shell;
 use crate::send::{Draft, DraftProblem};
+pub use k6::{NotInScript, NotWritten, OfScript, Runs, Script, copy_as_k6, requests_in};
 use wanted::{Piece, Sent, Value, Wanted, is};
 
 /// What a tab can be copied as, each with what it sends with.

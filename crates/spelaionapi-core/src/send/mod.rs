@@ -62,7 +62,7 @@ pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{For, boundary, files_of, sent_parts, written_form};
 pub use cookies::{CookieProblem, CookieShown, CookieWritten};
 pub use draft::{Draft, DraftProblem, HeaderFrom};
-pub(crate) use draft::{Made, Uses, Whole, address_with, as_it_reads, up_to_path};
+pub(crate) use draft::{Made, Parts, Uses, Whole, address_with, as_it_reads, up_to_path};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use kept_cookies::{Kept, KeptProblem};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};

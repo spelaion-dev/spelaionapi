@@ -43,6 +43,7 @@
     "sortCollectionsTitle": "¿Volver al orden alfabético en las colecciones?",
     "sortText": "Se quita de los archivos el orden que se eligió para lo que hay directamente dentro. No se puede deshacer.",
     "sortConfirm": "Ordenar",
+    "copyK6": "Copiar como script de k6…",
     "delete": "Eliminar",
     "copyName": "{{name}} (copia)",
     "create": "Crear",
@@ -983,6 +984,25 @@
       "noType": "La app envía el archivo sin decir su tipo. Este siempre dice uno: application/octet-stream."
     },
     "methodAsAddress": "HTTPie solo admite métodos que sean solo letras: leería «{{method}}» como la dirección y enviaría allí la petición. Elige otro lenguaje."
+  },
+  "k6": {
+    "title": "Copiar «{{name}}» como script de k6",
+    "text": "k6 envía todas sus peticiones, una detrás de otra. Desde aquí no se envía nada.",
+    "times": "Veces que se envían todas",
+    "seconds": "Como mucho, en segundos",
+    "notNumber": "Un número entero, del 1 al 9999999.",
+    "where": "Adónde van",
+    "sends": "Peticiones en total: {{total}}, a {{servers}}",
+    "script": "Script",
+    "asked": "No lleva ningún secreto. k6 los lee de su entorno: {{names}}.",
+    "nothingAsked": "No tiene nada que parezca un secreto.",
+    "leftOut": "No lleva estas peticiones:",
+    "leftOutOne": "{{name}}: {{why}}",
+    "secret": "{{names}} puede ser un secreto, y no se ha podido quitar.",
+    "notInIt": {
+      "tunnel": "k6 no pasa por el perfil de red del entorno.",
+      "tls": "k6 no usa los certificados del entorno, ni lo que dice de comprobar el servidor."
+    }
   },
   "curl": {
     "pasteTitle": "Pegar un comando de cURL",

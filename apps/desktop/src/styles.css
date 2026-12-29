@@ -919,6 +919,14 @@ summary:focus-visible {
   margin-top: var(--space-2xl);
 }
 /* What was done without closing the dialog, at the other end of its actions. */
+.k6-where p,
+.k6-left-out p,
+.k6-left-out ul {
+  margin: 0;
+}
+.k6-left-out {
+  overflow-wrap: anywhere;
+}
 .dialog-done {
   align-self: center;
   margin-right: auto;

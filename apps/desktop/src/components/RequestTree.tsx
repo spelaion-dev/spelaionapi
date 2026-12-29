@@ -24,6 +24,8 @@ export type TreeActions = {
   /** Asks, and puts back in alphabetical order what is in a folder; with `null`, the collections. */
   readonly sort: (inside: string | null) => void;
   readonly remove: (item: TreeItemItem) => void;
+  /** Shows all its requests as a script for k6. */
+  readonly copyK6: (folder: string) => void;
   readonly openFolder: () => void;
   /** Shows what is not as it was trusted in a team's folder. */
   readonly review: (team: string) => void;

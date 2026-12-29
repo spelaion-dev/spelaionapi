@@ -15,10 +15,17 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::time::{Duration, Instant};
 
-use spelaionapi_core::code::{Code, CodeLanguage, LeftOut, copy_as_code};
+use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::code::{
+    Code, CodeLanguage, LeftOut, OfScript, Runs, Script, copy_as_code, copy_as_k6, requests_in,
+};
 use spelaionapi_core::collections::{ApiKeyPlace, Auth, Body, Content, Part, Row};
 use spelaionapi_core::curl::{Secrets, Shell};
+use spelaionapi_core::environments::{RequestOf, Unsent};
+use spelaionapi_core::folders::Folders;
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Client, Draft, SendState, Terms};
+use spelaionapi_core::trust::TrustedFolders;
 
 /// Texts that some language, or whoever reads what it sends, could take for something else. The
 /// ones that would run leave a file called `ran` where the program is.
@@ -929,4 +936,223 @@ fn r_sends_what_the_app_does() {
 #[test]
 fn http_is_what_the_app_sends() {
     sends_what_the_app_does(CodeLanguage::Http);
+}
+
+/// The script `script` run by the real k6 as many times as it says, with `secrets` in its
+/// environment. `None`: it is not in this machine.
+fn run_by_k6(script: &Script, secrets: &[(&str, &str)], dir: &Path) -> Option<()> {
+    if answers("k6", &["version"], dir).is_none() {
+        let is_githubs = std::env::var_os("GITHUB_ACTIONS").is_some();
+        assert!(
+            !is_githubs || cfg!(target_os = "macos"),
+            "k6 is not in this machine"
+        );
+        println!("code_languages: NOT TESTED with k6: it is not in this machine");
+        return None;
+    }
+    std::fs::write(dir.join("script.js"), &script.text).unwrap();
+    let mut command = Command::new("k6");
+    command
+        .args(["run", "--quiet", "--no-color", "script.js"])
+        // It says nothing of this to who makes it, nor listens to anyone.
+        .env("K6_NO_USAGE_REPORT", "true")
+        .env("K6_ADDRESS", "127.0.0.1:0")
+        .envs(secrets.iter().copied());
+    if let Err(errors) = run(&mut command, dir) {
+        panic!("{errors}\n{}", script.text);
+    }
+    assert!(!dir.join("ran").exists(), "a text of a request was run");
+    Some(())
+}
+
+/// What arrived and the app does not send, and the other way round.
+fn compared(expected: &Arrived, found: &Arrived, also: &[&str]) -> Option<String> {
+    let (expected, found) = (said(expected, also), said(found, also));
+    (expected != found).then(|| format!("the app sends {expected:#?} and k6 sends {found:#?}"))
+}
+
+#[test]
+fn k6_sends_what_the_app_does() {
+    let (files, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let cases = cases(files.path());
+    let mut servers = Vec::new();
+    let mut requests = Vec::new();
+    for case in &cases {
+        let (port, arrived) = server();
+        requests.push(OfScript {
+            name: format!("{} {}", case.name, NASTY.join("\n")),
+            unsent: Ok(Unsent {
+                draft: at_port(&case.draft, port),
+                given: None,
+                environment: None,
+                request: RequestOf::New,
+                proxy: PersonsProxy::directly(),
+                trusted: None,
+            }),
+        });
+        servers.push(arrived);
+    }
+    let runs = Runs {
+        times: 1,
+        seconds: 120,
+    };
+    let script = copy_as_k6(requests, runs, &SecretSources::system());
+    assert_eq!(script.left_out, []);
+    let secrets = [
+        ("API_A", "1"),
+        ("API_B", "\"2\""),
+        ("API_PASSWORD", NASTY[0]),
+        ("API_K_Y", NASTY[1]),
+        ("API_TOKEN", "a.b-c"),
+    ];
+    assert_eq!(script.asked, secrets.map(|(name, _)| name));
+    if run_by_k6(&script, &secrets, dir.path()).is_none() {
+        return;
+    }
+    let mut wrong = Vec::new();
+    for (case, arrived) in cases.iter().zip(servers) {
+        let arrived: Vec<Arrived> = arrived.try_iter().collect();
+        let why = match &arrived[..] {
+            [arrived] => compared(&from_the_app(&case.draft), arrived, case.also),
+            other => Some(format!("{} requests arrived", other.len())),
+        };
+        wrong.extend(why.map(|why| format!("{}: {why}", case.name)));
+    }
+    assert!(wrong.is_empty(), "{}\n{}", wrong.join("\n\n"), script.text);
+}
+
+/// A collection as the person has it in their disk: with what its folders give, a file, and a
+/// secret of the environment, which k6 is given and the script does not have.
+#[test]
+fn k6_sends_a_collection_as_many_times_as_it_is_told() {
+    let (personal, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+    let (port, arrived) = server();
+    let write = |name: &str, text: &str| {
+        let file = personal.path().join(name);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    };
+    write(
+        "apis/shop/_folder.toml",
+        "schema_version = 1\nname = \"Shop\"\nbase_url = \"{{base}}\"\n\
+         headers = [{ name = \"X-Team\", value = \"shop\" }]\n\
+         [auth]\ntype = \"bearer\"\ntoken = \"{{token}}\"\n",
+    );
+    write(
+        "apis/shop/orders/_folder.toml",
+        "schema_version = 1\nname = \"Orders\"\n\
+         headers = [{ name = \"X-Part\", value = \"{{part}}\" }]\n",
+    );
+    write(
+        "apis/shop/orders/new.toml",
+        "schema_version = 1\nmethod = \"POST\"\nurl = \"/orders/{id}\"\n\
+         query = [{ name = \"part\", value = \"{{part}}\" }]\npath = { id = \"a/b\" }\n\
+         [body]\ntype = \"json\"\ntext = '{\"password\": \"{{token}}\", \"part\": \"{{part}}\"}'\n",
+    );
+    write(
+        "apis/shop/photo.toml",
+        "schema_version = 1\nmethod = \"PUT\"\nurl = \"/photo\"\n\
+         query = [{ name = \"key\", value = \"{{token}}\" }]\n\
+         [body]\ntype = \"file\"\nfile = \"photo.png\"\n",
+    );
+    let photo: Vec<u8> = (0..=255).collect();
+    std::fs::write(personal.path().join("apis/shop/photo.png"), &photo).unwrap();
+    write(
+        "environments/test.toml",
+        &format!(
+            "schema_version = 1\n[variables]\nbase = \"http://127.0.0.1:{port}/v1\"\n\
+             part = \"a b&c\"\ntoken = {{ secret = \"prompt\" }}\n"
+        ),
+    );
+    let folders = Folders::new(personal.path());
+    let environment = folders.open_environment("test").unwrap();
+    let trusted = TrustedFolders::new(personal.path());
+    let requests = requests_in(&folders, "shop", Some(&environment), &trusted).unwrap();
+    let runs = Runs {
+        times: 3,
+        seconds: 60,
+    };
+    let script = copy_as_k6(requests, runs, &SecretSources::system());
+    assert_eq!(script.left_out, []);
+    assert_eq!(script.servers, [format!("http://127.0.0.1:{port}")]);
+    assert_eq!(script.asked, ["API_TOKEN"]);
+    let token = "it's \"a\" \\secret & ${more}";
+    if run_by_k6(&script, &[("API_TOKEN", token)], dir.path()).is_none() {
+        return;
+    }
+    let arrived: Vec<Arrived> = arrived.try_iter().collect();
+    assert_eq!(arrived.len(), 6, "{}", script.text);
+    let bearer = Row::new("Authorization", format!("Bearer {token}"));
+    let mut new = Draft {
+        method: "POST".into(),
+        address: "http://127.0.0.1:PORT/v1/orders/a%2Fb?part=a%20b%26c".into(),
+        ..Draft::default()
+    };
+    new.headers = vec![
+        Row::new("X-Team", "shop"),
+        Row::new("X-Part", "a b&c"),
+        bearer.clone(),
+    ];
+    // As the app does: what a variable is worth goes as it is, also in a JSON.
+    new.body = Some(Body::Json(text(format!(
+        "{{\"password\": \"{token}\", \"part\": \"a b&c\"}}"
+    ))));
+    let photo = Draft {
+        method: "PUT".into(),
+        address:
+            "http://127.0.0.1:PORT/v1/photo?key=it's%20%22a%22%20%5Csecret%20%26%20$%7Bmore%7D"
+                .into(),
+        headers: vec![Row::new("X-Team", "shop"), bearer],
+        body: Some(Body::File {
+            file: personal
+                .path()
+                .join("apis/shop/photo.png")
+                .display()
+                .to_string(),
+        }),
+        ..Draft::default()
+    };
+    let expected = [from_the_app(&new), from_the_app(&photo)];
+    for (at, found) in arrived.iter().enumerate() {
+        let wrong = compared(&expected[at % 2], found, &[]);
+        assert_eq!(wrong, None, "{}", script.text);
+    }
+}
+
+/// k6 does not start without a secret that the script asks for: nothing is sent with an empty one.
+#[test]
+fn k6_sends_nothing_without_its_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, arrived) = server();
+    let request = OfScript {
+        name: "one".into(),
+        unsent: Ok(Unsent {
+            draft: Draft {
+                method: "GET".into(),
+                address: format!("http://127.0.0.1:{port}/"),
+                auth: Some(Auth::Bearer {
+                    token: "a.b-c".into(),
+                }),
+                ..Draft::default()
+            },
+            given: None,
+            environment: None,
+            request: RequestOf::New,
+            proxy: PersonsProxy::directly(),
+            trusted: None,
+        }),
+    };
+    let runs = Runs {
+        times: 1,
+        seconds: 60,
+    };
+    let script = copy_as_k6(vec![request], runs, &SecretSources::system());
+    if answers("k6", &["version"], dir.path()).is_none() {
+        println!("code_languages: NOT TESTED with k6: it is not in this machine");
+        return;
+    }
+    let ran = std::panic::catch_unwind(|| run_by_k6(&script, &[], dir.path()));
+    let why = ran.unwrap_err().downcast::<String>().unwrap();
+    assert!(why.contains("API_TOKEN has no value"), "{why}");
+    assert_eq!(arrived.try_iter().count(), 0);
 }
