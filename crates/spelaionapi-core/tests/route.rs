@@ -363,7 +363,8 @@ async fn an_error_on_the_way_says_where_and_nothing_goes_directly() {
         "{failure:?}"
     );
 
-    let port = servers::closed_port().await;
+    let closed = servers::closed_port();
+    let port = closed.number;
     person.profile(&format!(
         "[[hops]]\nhost = \"127.0.0.1\"\nport = {port}\nuser = \"x\""
     ));

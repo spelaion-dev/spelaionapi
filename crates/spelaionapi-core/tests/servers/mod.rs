@@ -26,7 +26,7 @@ use spelaionapi_core::send::{
     Answer, Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpStream};
+use tokio::net::{TcpListener, TcpSocket, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 
@@ -197,9 +197,20 @@ pub async fn between(server: &Server) -> Between {
 }
 
 /// A port of this machine where nothing listens.
-pub async fn closed_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
-    listener.local_addr().unwrap().port()
+pub fn closed_port() -> ClosedPort {
+    let kept = TcpSocket::new_v4().unwrap();
+    kept.bind(([127, 0, 0, 1], 0).into()).unwrap();
+    let number = kept.local_addr().unwrap().port();
+    ClosedPort {
+        number,
+        _kept: kept,
+    }
+}
+
+/// It is taken, and nothing listens in it: whoever calls is refused, and no other test is given it.
+pub struct ClosedPort {
+    pub number: u16,
+    _kept: TcpSocket,
 }
 
 /// A body whose pieces come when the test sends them.
