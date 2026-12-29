@@ -31,6 +31,7 @@ import { asWritten, savedOf, tunnelsOf, typesOf } from "./environments";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, tabNumber, type TeamCommand, type TreeCommand } from "./keymap";
+import { keepFocus } from "./keptFocus";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type SettingChange, type Settings, type SettingsCategory } from "./settings";
 import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
@@ -173,6 +174,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     document.addEventListener("focusin", onFocus);
     return () => document.removeEventListener("focusin", onFocus);
   }, []);
+
+  useEffect(() => keepFocus(document), []);
 
   // A tab that comes to the front takes the focus from the one that left, unless the strip or
   // the tree has it: there the arrows go on from one to the next.
@@ -320,7 +323,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         focusNext.current = true;
         setTabs((now) => ({ ...now }));
       }),
-    newRequest: (folder) => setTabs((now) => opened(now, folder)),
+    newRequest: (folder) => {
+      focusNext.current = true;
+      setTabs((now) => opened(now, folder));
+    },
     newFolder: (inside) => setDialog({ kind: "folder", inside }),
     rename: (item) => setDialog({ kind: "rename", item, name: nameOf(item) }),
     duplicate: (item) => void requests.duplicate(item, nameOf(item)),
@@ -458,6 +464,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (needsTab(id) && tabs.active === null) return;
     switch (id) {
       case "new_request":
+        focusNext.current = true;
         setTabs((now) => opened(now));
         return;
       case "save_request": {

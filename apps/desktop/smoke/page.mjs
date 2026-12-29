@@ -3,7 +3,7 @@
 // for when it fails.
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
-import { A11Y_PROBLEMS } from "./a11y.mjs";
+import { A11Y_PROBLEMS, FOCUS_NOW } from "./a11y.mjs";
 
 const WAIT_MS = 30_000;
 /** How long a screen may take to be right: what is still wrong then is wrong. */
@@ -61,6 +61,29 @@ export class Page {
     this.log(`${screen}: every control has a name, every text its contrast`);
   }
 
+  /** Goes through the screen in front with Tab until it is back where it started, or in the editor,
+   *  which keeps Tab: every place shows that it has the focus, and is in sight. Returns how many
+   *  there were. */
+  async walk(screen) {
+    await this.driver.evaluate("delete globalThis.__places");
+    const seen = new Set();
+    for (let presses = 0; presses < 200; presses++) {
+      const { at, says, problem } = await this.driver.evaluate(FOCUS_NOW);
+      if (problem !== null) throw new Error(`${screen}: ${problem}`);
+      if (at !== null && seen.has(at)) break;
+      if (at !== null) seen.add(at);
+      if (says.includes("cm-content")) break;
+      await this.press("Tab");
+    }
+    this.log(`${screen}: Tab goes through ${seen.size} places, each in sight and with its ring`);
+    return seen.size;
+  }
+
+  /** Waits for the focus to be in what `expression` says of `e`, which has it. */
+  waitForFocus(what, expression) {
+    return this.waitFor(`the focus in ${what}`, `((e) => e !== null && e !== document.body && (${expression}))(document.activeElement)`);
+  }
+
   /** Waits for the transitions under way, and for the ones that take their place: half way
    *  through one, a color is neither the old one nor the new, and its contrast says nothing.
    *  Other animations are not waited for: the editor's cursor blinks once without the focus and
@@ -90,7 +113,7 @@ export class Page {
     const selector = await this.mark(
       `the button "${text}"`,
       `[...(document.querySelector('dialog[open]') ?? document).querySelectorAll('button')]
-         .find((b) => !b.disabled && (${label} ? b.getAttribute('aria-label') === ${js(text)} : b.textContent.trim() === ${js(text)}))`,
+         .find((b) => !b.disabled && b.ariaDisabled !== "true" && (${label} ? b.getAttribute('aria-label') === ${js(text)} : b.textContent.trim() === ${js(text)}))`,
     );
     await this.driver.evaluate(`document.querySelector(${js(selector)}).click()`);
     this.log(`clicked "${text}"`);

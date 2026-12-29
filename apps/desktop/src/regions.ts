@@ -25,13 +25,22 @@ export function regionsNow(root: Document): Element[] {
   return REGIONS.flatMap((selector) => [...root.querySelectorAll(selector)]).filter(shown);
 }
 
+/** The region an element is in. */
+export function regionOf(element: Element): Element | null {
+  return element.closest(REGIONS.join(", "));
+}
+
+/** What Tab stops at in `within`, in order. */
+export function focusableIn(within: Element): HTMLElement[] {
+  return [...within.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => shown(element) && element.tabIndex >= 0);
+}
+
 /** Where the focus goes in a region it was not in: an editor's text, else the control that
  *  holds the region's tab stop. */
 export function entryOf(region: Element): HTMLElement | null {
   const editor = region.querySelector<HTMLElement>(".cm-content");
   if (editor !== null && shown(editor)) return editor;
-  const candidates = [...region.querySelectorAll<HTMLElement>(FOCUSABLE)].filter((element) => shown(element) && element.tabIndex >= 0);
-  return candidates[0] ?? null;
+  return focusableIn(region)[0] ?? null;
 }
 
 /** Moves the focus to the region `step` away from the one it is in, back where it was last in
