@@ -3448,7 +3448,11 @@ const steps = [
         await page.sendTo(`${server.address}/page`);
         await page.waitFor("another page's text", `${inAnswer(".body-text")}?.textContent.includes('run')`);
         await page.clickButton(pageTexts.open);
-        await drawnInWindow("another page", "Hello", before.id);
+        const other = await drawnInWindow("another page", "Hello", before.id);
+        // The second is asked for while the first one's window is made, which must not stay.
+        const open = await page.mark("the button that opens it", `[...document.querySelectorAll('.tab-panel:not([hidden]) button')].find((b) => b.ariaDisabled !== 'true' && b.textContent.trim() === ${JSON.stringify(pageTexts.open)})`);
+        await driver.evaluate(`(() => { const button = document.querySelector(${JSON.stringify(open)}); button.click(); button.click(); })()`);
+        await drawnInWindow("a page asked for twice at once", "Hello", other.id);
       } else {
         // The app ends what draws the page, and WebKitGTK ends the driver's session with it. The
         // app goes on, with only its own page.

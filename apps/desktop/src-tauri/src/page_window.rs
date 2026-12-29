@@ -104,6 +104,43 @@ impl OpenPage {
         Some(page.html.clone())
     }
 
+    /// Whether the page of `window` is the one that is open.
+    fn is_open(&self, window: &str) -> bool {
+        self.now()
+            .page
+            .as_ref()
+            .is_some_and(|page| page.window == window)
+    }
+
+    /// Shows `html` in the window that `make` makes, and says `false` if it took too long. A
+    /// window is closed with `close`, which does nothing while it is still being made.
+    fn show(
+        &self,
+        html: String,
+        make: impl FnOnce(&str) -> tauri::Result<()>,
+        close: impl Fn(&str),
+    ) -> tauri::Result<bool> {
+        let new = self.open(html);
+        if let Some(before) = new.before {
+            close(&before);
+        }
+        if let Err(error) = make(&new.window) {
+            self.closed(&new.window);
+            return Err(error);
+        }
+        // Another page took its place while it was made, when there was no window to close.
+        if !self.is_open(&new.window) {
+            close(&new.window);
+        }
+        match new.drawn.recv_timeout(LONGEST) {
+            Ok(()) | Err(RecvTimeoutError::Disconnected) => Ok(true),
+            Err(RecvTimeoutError::Timeout) => {
+                close(&new.window);
+                Ok(false)
+            }
+        }
+    }
+
     /// The window `window` is no more.
     pub fn closed(&self, window: &str) {
         let mut opened = self.now();
@@ -158,22 +195,11 @@ pub fn close(app: &tauri::AppHandle, label: &str) {
 /// before is closed. It waits until the page is drawn, or closed, and says `false` if it had to
 /// be closed because it took too long.
 pub fn open(app: &tauri::AppHandle, html: String, title: &str) -> tauri::Result<bool> {
-    let state = app.state::<OpenPage>();
-    let new = state.open(html);
-    if let Some(before) = new.before {
-        close(app, &before);
-    }
-    if let Err(error) = build(app, &new.window, title) {
-        state.closed(&new.window);
-        return Err(error);
-    }
-    match new.drawn.recv_timeout(LONGEST) {
-        Ok(()) | Err(RecvTimeoutError::Disconnected) => Ok(true),
-        Err(RecvTimeoutError::Timeout) => {
-            close(app, &new.window);
-            Ok(false)
-        }
-    }
+    app.state::<OpenPage>().show(
+        html,
+        |window| build(app, window, title),
+        |window| close(app, window),
+    )
 }
 
 fn build(app: &tauri::AppHandle, label: &str, title: &str) -> tauri::Result<()> {
@@ -210,7 +236,13 @@ fn build(app: &tauri::AppHandle, label: &str, title: &str) -> tauri::Result<()> 
 
 #[cfg(test)]
 mod tests {
+    use std::cell::RefCell;
+    use std::collections::BTreeSet;
+
     use super::*;
+
+    /// The windows that there are.
+    type Windows = RefCell<BTreeSet<String>>;
 
     #[test]
     fn a_window_gets_its_own_page_and_no_other() {
@@ -232,12 +264,36 @@ mod tests {
         assert_eq!(before.as_ref(), Some(&first));
         assert_ne!(first, second);
         assert_eq!(open.html_of(&first), None);
+        assert!(!open.is_open(&first));
+        assert!(open.is_open(&second));
 
         // The first one ends of closing once the second is open.
         open.closed(&first);
         assert_eq!(open.html_of(&second).as_deref(), Some("two"));
         open.closed(&second);
         assert_eq!(open.html_of(&second), None);
+        assert!(!open.is_open(&second));
+    }
+
+    /// Shows a page in a window that is there from the end of `meanwhile`, as a real one is.
+    fn show_meanwhile(open: &OpenPage, windows: &Windows, meanwhile: impl FnOnce()) {
+        let make = |window: &str| {
+            meanwhile();
+            windows.borrow_mut().insert(window.to_owned());
+            open.drawn(window);
+            Ok(())
+        };
+        let close = |window: &str| {
+            windows.borrow_mut().remove(window);
+        };
+        assert!(open.show(String::new(), make, close).unwrap());
+    }
+
+    #[test]
+    fn a_window_whose_page_is_replaced_while_it_is_made_does_not_stay() {
+        let (open, windows) = (OpenPage::default(), Windows::default());
+        show_meanwhile(&open, &windows, || show_meanwhile(&open, &windows, || {}));
+        assert_eq!(windows.into_inner(), BTreeSet::from(["page-2".to_owned()]));
     }
 
     #[test]
