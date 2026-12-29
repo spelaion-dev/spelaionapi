@@ -1,0 +1,77 @@
+# Measures what the app promises to take (docs/performance.md) in the app as it is installed: how
+# long it is until its window can be used, the memory of that window and the size of its
+# installers. A runner does nothing else at the time, and it is the same for everybody.
+#
+# By hand, from any branch, and on a pull request that changes how it is measured. It is not a
+# check that a pull request needs: a runner is slower some days, and the whole program takes too
+# long to build for every change.
+name: Performance
+
+on:
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/performance.yml
+      - apps/desktop/scripts/budgets.mjs
+      - apps/desktop/src-tauri/src/startup.rs
+
+permissions:
+  contents: read
+
+concurrency:
+  group: performance-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  measure:
+    name: ${{ matrix.name }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          # The oldest one that the installers are for: what is built there runs in the newer ones.
+          - name: Linux
+            os: ubuntu-22.04
+            bundles: deb,rpm
+          - name: Windows
+            os: windows-latest
+            bundles: nsis
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - name: Install the system libraries (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pkg-config rpm \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev \
+            libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev xvfb
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: 1.99.1
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - working-directory: apps/desktop
+        run: npm ci
+      - name: Build the app and its installers
+        working-directory: apps/desktop
+        run: npx tauri build --bundles ${{ matrix.bundles }}
+      - name: The installers
+        if: always()
+        working-directory: apps/desktop
+        run: node scripts/budgets.mjs installers ../../target/release/bundle
+      - name: The window (Linux)
+        if: always() && runner.os == 'Linux'
+        working-directory: apps/desktop
+        run: xvfb-run -a node scripts/budgets.mjs launch ../../target/release/spelaionapi-desktop
+      - name: The window (Windows)
+        if: always() && runner.os == 'Windows'
+        working-directory: apps/desktop
+        run: node scripts/budgets.mjs launch ../../target/release/spelaionapi-desktop.exe

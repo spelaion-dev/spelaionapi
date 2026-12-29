@@ -70,6 +70,9 @@ node scripts/budgets.mjs installers ../../target/release/bundle
   counted once.
 - **An installer**: its size. An AppImage has no limit, since it carries the web engine.
 
+The `Performance` workflow does both on a Windows and a Linux runner: by hand, from any branch, and on a
+pull request that changes how it is measured.
+
 It ends with an error when a limit is not met, and also when the computer was more than 15 % busy
 with other things: a time taken then is not the app's. It has the same limits as this page, and a
 test compares them. To change one, change both, and say here why.
