@@ -12,13 +12,12 @@
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
-import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
 import { setTimeout as sleep } from "node:timers/promises";
-import { cdp, webdriver } from "./drivers.mjs";
+import { cdp, programs, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
 import { ELSEWHERE, EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
@@ -3307,13 +3306,8 @@ const steps = [
         // The app ends what draws the page, and WebKitGTK ends the driver's session with it. The
         // app goes on, with only its own page.
         await ends(15_000);
-        const processes = () =>
-          execFileSync("ps", ["-Ao", "pid=,ppid=,args="], { encoding: "utf8" })
-            .split("\n")
-            .map((line) => line.trim().split(/\s+/))
-            .map(([pid, parent, program]) => ({ pid: Number(pid), parent: Number(parent), program: program ?? "" }));
-        const alive = () => processes().filter(({ program }) => program === app);
-        const drawing = () => processes().filter(({ parent, program }) => program.endsWith("/WebKitWebProcess") && alive().some(({ pid }) => pid === parent));
+        const alive = () => programs().filter(({ command }) => command.startsWith(app));
+        const drawing = () => programs().filter(({ parent, command }) => command.includes("/WebKitWebProcess ") && alive().some(({ pid }) => pid === parent));
         for (const deadline = Date.now() + 5_000; drawing().length !== 1; await sleep(200))
           expect(Date.now() < deadline, `${alive().length} apps are running, and ${drawing().length} processes draw their pages`);
         expect(alive().length === 1, `${alive().length} apps are running`);
