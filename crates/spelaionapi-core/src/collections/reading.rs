@@ -11,11 +11,12 @@ use toml_edit::{Document, Item, TableLike};
 
 use super::guard::{body_file_stays_inside, is_by_variable};
 use super::model::{
-    ApiKeyPlace, Auth, Body, Content, FolderDefaults, Options, Part, REQUEST_SCHEMA_VERSION,
-    Request, Row,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
+    REQUEST_SCHEMA_VERSION, Request, Row,
 };
 use super::path::{PathPiece, path_pieces};
-use super::template::{Piece, pieces};
+use super::template::{Piece, is_variable_name, pieces};
+use crate::captures::ToTake;
 use crate::problem::{FileProblem, ProblemReason, check_version};
 
 /// Names SpelaionSSH's `check` refuses anywhere in `.spelaion/`, in any case (ADR-002).
@@ -60,6 +61,22 @@ pub enum RequestProblem {
     LiteralSecret,
     #[error("it is at least 1 second")]
     NoTime,
+    #[error("the name of a variable has only letters, digits, `_`, `-` and `.`")]
+    NotVariableName,
+    #[error("what is taken of an answer is said without variables")]
+    VariableInCapture,
+    #[error(
+        "that path cannot be followed: `json` takes a JSONPath such as `$.id`, and `xml` an XPath such as `/order/@id`"
+    )]
+    NotPath,
+    #[error("the path has a function that does not exist")]
+    NoSuchFunction,
+    #[error("that is not the name of a cookie")]
+    NotCookieName,
+    #[error(
+        "that is not a regular expression that can be used here: it may be too large, and it cannot look around nor go back to a group"
+    )]
+    NotPattern,
     #[error("the file is not inside the collection, or its path is not written with `/`")]
     FileOutside,
     #[error("a file here cannot be named agents.toml or tools.toml: SpelaionSSH reads them")]
@@ -302,11 +319,18 @@ struct RawRequest {
     auth: Option<RawAuth>,
     body: Option<RawBody>,
     #[serde(default)]
+    capture: BTreeMap<String, RawCapture>,
+    #[serde(default)]
     options: Options,
 }
 
 impl RawRequest {
     fn checked(self) -> Checked<Request> {
+        let captures = self.capture.into_iter();
+        let capture = captures.map(|(name, raw)| {
+            let capture = raw.checked(&Place::of("capture").key(&name))?;
+            Ok((name, capture))
+        });
         Ok(Request {
             schema_version: self.schema_version,
             name: self.name,
@@ -318,6 +342,7 @@ impl RawRequest {
             path: self.path,
             auth: self.auth.map(RawAuth::checked).transpose()?,
             body: self.body.map(RawBody::checked).transpose()?,
+            capture: capture.collect::<Checked<_>>()?,
             options: self.options,
         })
     }
@@ -490,6 +515,56 @@ impl RawBody {
     }
 }
 
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum CaptureKind {
+    Json,
+    Xml,
+    Header,
+    Cookie,
+    Body,
+    Status,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawCapture {
+    on: CaptureKind,
+    at: Option<String>,
+    matches: Option<String>,
+    #[serde(default)]
+    secret: bool,
+    description: Option<String>,
+}
+
+impl RawCapture {
+    fn checked(self, place: &Place) -> Checked<Capture> {
+        let mut fields = Fields::new(place);
+        fields.has("at", self.at.is_some());
+        let at = || need(place, "at", self.at.clone());
+        let from = match self.on {
+            CaptureKind::Json => CaptureFrom::Json { at: at()? },
+            CaptureKind::Xml => CaptureFrom::Xml { at: at()? },
+            CaptureKind::Header => CaptureFrom::Header { at: at()? },
+            CaptureKind::Cookie => CaptureFrom::Cookie { at: at()? },
+            CaptureKind::Body => {
+                fields.only(&[])?;
+                CaptureFrom::Body
+            }
+            CaptureKind::Status => {
+                fields.only(&[])?;
+                CaptureFrom::Status
+            }
+        };
+        Ok(Capture {
+            from,
+            matches: self.matches,
+            secret: self.secret,
+            description: self.description,
+        })
+    }
+}
+
 /// The fields a table with a `type` has, to refuse the ones of another type.
 struct Fields<'a> {
     at: &'a Place,
@@ -537,6 +612,14 @@ fn check_request(request: &Request, whose: Whose<'_>) -> Checked<()> {
     }
     if let Some(body) = &request.body {
         check_body(body, whose)?;
+    }
+    for (name, capture) in &request.capture {
+        let at = Place::of("capture").key(name);
+        if !is_variable_name(name) {
+            return Err(Wrong::new(at, RequestProblem::NotVariableName));
+        }
+        let ready = ToTake::read(capture);
+        ready.map_err(|(field, problem)| Wrong::new(at.key(field), problem))?;
     }
     check_options(&request.options)
 }
@@ -796,8 +879,8 @@ pub(crate) fn is_reserved(file_name: &str) -> bool {
         .any(|reserved| reserved.eq_ignore_ascii_case(file_name))
 }
 
-/// A `token` of RFC 9110: what a method and a header's name are.
-fn is_token(text: &str) -> bool {
+/// A `token` of RFC 9110: what a method and the name of a header or of a cookie are.
+pub(crate) fn is_token(text: &str) -> bool {
     !text.is_empty()
         && text
             .chars()

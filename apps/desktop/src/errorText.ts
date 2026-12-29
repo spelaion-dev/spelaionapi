@@ -76,6 +76,18 @@ function requestProblemText(t: Say, problem: RequestProblemItem): string {
       return t("problems.literalSecret");
     case "noTime":
       return t("problems.noTime");
+    case "notVariableName":
+      return t("problems.notVariableName");
+    case "variableInCapture":
+      return t("problems.variableInCapture");
+    case "notPath":
+      return t("problems.notPath");
+    case "noSuchFunction":
+      return t("problems.noSuchFunction");
+    case "notCookieName":
+      return t("problems.notCookieName");
+    case "notPattern":
+      return t("problems.notPattern");
     case "fileOutside":
       return t("problems.fileOutside");
     case "reservedFile":

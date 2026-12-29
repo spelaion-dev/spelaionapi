@@ -237,6 +237,17 @@ impl Matches {
         }
     }
 
+    /// Whether the one at `index` is the `null` of JSON, which `text` does not tell from a text.
+    pub fn is_null(&self, index: usize) -> bool {
+        match &self.found {
+            Found::Json { places, .. } => {
+                let raw = places.get(index).map(|place| &self.text[within(place)]);
+                raw == Some(b"null")
+            }
+            Found::Xml(_) => false,
+        }
+    }
+
     /// All of it laid out to be read, as another body. What a path of JSON can find several of is a
     /// list, though it found one; in XML, one goes after another.
     pub fn laid_out(&self, stop: &Stop) -> Result<Body, NotFound> {

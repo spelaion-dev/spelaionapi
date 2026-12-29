@@ -208,7 +208,8 @@ fn merge_array_of_tables(old: &mut ArrayOfTables, new: &Array) {
     *old = merged;
 }
 
-fn merge_row(old: &mut Value, new: &Value) {
+/// Makes the row `old` say what `new` says.
+pub(super) fn merge_row(old: &mut Value, new: &Value) {
     let (Some(old), Some(new)) = (old.as_inline_table_mut(), new.as_inline_table()) else {
         return;
     };

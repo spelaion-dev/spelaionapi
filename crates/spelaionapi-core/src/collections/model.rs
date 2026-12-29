@@ -41,6 +41,9 @@ pub struct Request {
     pub auth: Option<Auth>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub body: Option<Body>,
+    /// What it takes of its answer, by the variable that the requests after it read it from.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub capture: BTreeMap<String, Capture>,
     #[serde(default, skip_serializing_if = "Options::is_empty")]
     pub options: Options,
 }
@@ -58,6 +61,7 @@ impl Request {
             path: BTreeMap::new(),
             auth: None,
             body: None,
+            capture: BTreeMap::new(),
             options: Options::default(),
         }
     }
@@ -154,6 +158,11 @@ fn yes() -> bool {
 #[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature.
 fn is_yes(enabled: &bool) -> bool {
     *enabled
+}
+
+#[allow(clippy::trivially_copy_pass_by_ref)] // serde's signature.
+fn is_no(value: &bool) -> bool {
+    !*value
 }
 
 /// A `{{name}}` somewhere in a value, for the schemas: what `has_variable` finds.
@@ -277,6 +286,63 @@ fn one_of(schema: &mut Schema) {
     if let Some(any) = schema.remove("anyOf") {
         schema.insert("oneOf".to_owned(), any);
     }
+}
+
+/// A value of an answer, for the requests that are sent after it (`docs/capture.md`).
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[schemars(extend("unevaluatedProperties" = false))]
+pub struct Capture {
+    #[serde(flatten)]
+    pub from: CaptureFrom,
+    /// A regular expression: of the value, only what its first group finds, or all that it finds
+    /// when it has no group.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub matches: Option<String>,
+    /// `true`: it is hidden, and it goes only where the environment's secrets may.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub secret: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+impl Capture {
+    pub fn new(from: CaptureFrom) -> Self {
+        Self {
+            from,
+            matches: None,
+            secret: false,
+            description: None,
+        }
+    }
+}
+
+/// Where in an answer a value is. None of it has variables.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(tag = "on", rename_all = "snake_case")]
+pub enum CaptureFrom {
+    /// In a body that is JSON.
+    Json {
+        /// A JSONPath (RFC 9535), such as `$.user.id`.
+        at: String,
+    },
+    /// In a body that is XML.
+    Xml {
+        /// An XPath 1.0, such as `/order/@id`.
+        at: String,
+    },
+    Header {
+        /// Its name, in any case.
+        at: String,
+    },
+    /// One that the answer sets.
+    Cookie {
+        /// Its name.
+        at: String,
+    },
+    /// The whole body, as text.
+    Body,
+    /// The status: a number of three digits.
+    Status,
 }
 
 /// How a request is sent. What a request leaves out, its nearest folder that has it gives.

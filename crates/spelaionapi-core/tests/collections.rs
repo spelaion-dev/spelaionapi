@@ -6,9 +6,9 @@ use std::path::{Path, PathBuf};
 
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Defaults, Edited, Folder,
-    FolderDefaults, InvalidRequest, Origin, Part, Request, RequestProblem, ResolveError, Row,
-    SaveError, TreeItem,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Collections, CollectionsFolder, Content,
+    Defaults, Edited, Folder, FolderDefaults, InvalidRequest, Origin, Part, Request,
+    RequestProblem, ResolveError, Row, SaveError, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
 
@@ -118,6 +118,19 @@ fn names(folders: &[Folder]) -> Vec<&str> {
 }
 
 const GET: &str = "schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.example\"\n";
+
+/// One of each place of an answer.
+const CAPTURES: &str = r#"
+[capture]
+# For every request after this one.
+api_token = { on = "json", at = "$.token", secret = true }
+session = { on = "cookie", at = "sid", secret = true, description = "The old API's." }
+order_id = { on = "json", at = "$.last_order.id" }
+order_ref = { on = "header", at = "Location", matches = "/orders/([0-9]+)$" }
+total = { on = "xml", at = "/order/total" }
+ticket = { on = "body", matches = "ticket: (.+)" }
+status = { on = "status" }
+"#;
 
 // Reading.
 
@@ -470,6 +483,75 @@ fn what_a_request_cannot_say_has_its_place_and_its_line() {
             P::NoTime,
             5,
         ),
+        (
+            format!("{get}{url}[capture]\n\"a b\" = {{ on = \"status\" }}"),
+            "capture.a b",
+            P::NotVariableName,
+            5,
+        ),
+        (
+            format!("{get}{url}[capture]\na = {{ on = \"json\", at = \"$.\" }}"),
+            "capture.a.at",
+            P::NotPath,
+            5,
+        ),
+        (
+            format!(
+                "{get}{url}[capture]\na = {{ on = \"xml\", at = \"//a[ends-with(@b, 'c')]\" }}"
+            ),
+            "capture.a.at",
+            P::NoSuchFunction,
+            5,
+        ),
+        (
+            format!("{get}{url}[capture]\na = {{ on = \"xml\", at = \"//{{{{b}}}}\" }}"),
+            "capture.a.at",
+            P::VariableInCapture,
+            5,
+        ),
+        (
+            format!("{get}{url}[capture]\na = {{ on = \"header\", at = \"{{{{b}}}}\" }}"),
+            "capture.a.at",
+            P::VariableInCapture,
+            5,
+        ),
+        (
+            format!("{get}{url}[capture]\na = {{ on = \"header\", at = \"X-Id:\" }}"),
+            "capture.a.at",
+            P::NotHeaderName,
+            5,
+        ),
+        (
+            format!("{get}{url}[capture]\na = {{ on = \"cookie\", at = \"\" }}"),
+            "capture.a.at",
+            P::NotCookieName,
+            5,
+        ),
+        (
+            format!("{get}{url}[capture.a]\non = \"body\"\nmatches = \"(\""),
+            "capture.a.matches",
+            P::NotPattern,
+            6,
+        ),
+        // It would go back on what it read, without end.
+        (
+            format!("{get}{url}[capture.a]\non = \"body\"\nmatches = '(a)\\1'"),
+            "capture.a.matches",
+            P::NotPattern,
+            6,
+        ),
+        (
+            format!("{get}{url}[capture.a]\non = \"body\"\nmatches = '\\w{{500}}{{500}}'"),
+            "capture.a.matches",
+            P::NotPattern,
+            6,
+        ),
+        (
+            format!("{get}{url}[capture.a]\non = \"body\"\nmatches = \"[{{{{b}}}}]\""),
+            "capture.a.matches",
+            P::VariableInCapture,
+            6,
+        ),
     ] {
         let text = format!("{head}{text}");
         let found = problem_of(&text).unwrap_or_else(|| panic!("it loads:\n{text}"));
@@ -517,7 +599,18 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
             unknown("variables"),
             7,
         ),
-        ("[capture]\na = \"b\"\n", unknown("capture"), 4),
+        ("[capture]\na = { at = \"$\" }\n", missing("on"), 5),
+        ("[capture]\na = { on = \"json\" }\n", missing("at"), 5),
+        (
+            "[capture]\na = { on = \"status\", at = \"$\" }\n",
+            unknown("at"),
+            5,
+        ),
+        (
+            "[capture]\na = { on = \"body\", regex = \".\" }\n",
+            unknown("regex"),
+            5,
+        ),
     ] {
         let problem = problem_of(&format!("{GET}{text}")).unwrap();
         assert_eq!(*problem.reason, reason, "{text}");
@@ -528,6 +621,15 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
         *other.reason,
         ProblemReason::UnknownValue {
             expected: ["none", "basic", "bearer", "api_key"]
+                .map(String::from)
+                .into()
+        }
+    );
+    let other = problem_of(&format!("{GET}[capture]\na = {{ on = \"time_ms\" }}\n")).unwrap();
+    assert_eq!(
+        *other.reason,
+        ProblemReason::UnknownValue {
+            expected: ["json", "xml", "header", "cookie", "body", "status"]
                 .map(String::from)
                 .into()
         }
@@ -548,10 +650,88 @@ fn what_a_request_can_say_loads() {
         "url = \"/\"\nbody = { type = \"text\", text = \"{{ $\", variables = false }",
         "url = \"/\"\nbody = { type = \"form\", fields = [] }",
         "url = \"/\"\nbody = { type = \"multipart\", parts = [{ name = \"a\", file = \"b/../c\", content_type = \"image/png\" }, { name = \"b\", enabled = false }] }",
+        "url = \"/\"\n[capture]\n\"a.b-1\" = { on = \"json\", at = \"$['a b'][0]\", matches = \"\", secret = false, description = \"A\" }\nc = { on = \"xml\", at = \"//a/@b\" }",
+        "url = \"/\"\ncapture = {}",
     ] {
         let text = format!("schema_version = 1\nmethod = \"QUERY\"\n{text}\n");
         assert_eq!(problem_of(&text), None, "{text}");
     }
+}
+
+#[test]
+fn a_request_says_what_it_takes_of_its_answer() {
+    let team = Team::empty();
+    team.write("c/r.toml", &format!("{GET}{CAPTURES}"));
+    let secret = |capture| Capture {
+        secret: true,
+        ..capture
+    };
+    let expected = [
+        (
+            "api_token",
+            secret(Capture::new(CaptureFrom::Json {
+                at: "$.token".into(),
+            })),
+        ),
+        (
+            "session",
+            Capture {
+                description: Some("The old API's.".into()),
+                ..secret(Capture::new(CaptureFrom::Cookie { at: "sid".into() }))
+            },
+        ),
+        (
+            "order_id",
+            Capture::new(CaptureFrom::Json {
+                at: "$.last_order.id".into(),
+            }),
+        ),
+        (
+            "order_ref",
+            Capture {
+                matches: Some("/orders/([0-9]+)$".into()),
+                ..Capture::new(CaptureFrom::Header {
+                    at: "Location".into(),
+                })
+            },
+        ),
+        (
+            "total",
+            Capture::new(CaptureFrom::Xml {
+                at: "/order/total".into(),
+            }),
+        ),
+        (
+            "ticket",
+            Capture {
+                matches: Some("ticket: (.+)".into()),
+                ..Capture::new(CaptureFrom::Body)
+            },
+        ),
+        ("status", Capture::new(CaptureFrom::Status)),
+    ];
+    let expected = expected.map(|(name, capture)| (name.to_owned(), capture));
+    assert_eq!(team.request("c/r").capture, expected.into());
+    // It is the answer of one request: a folder gives none.
+    let problem = folder_problem_of(&format!("schema_version = 1\n{CAPTURES}")).unwrap();
+    let field = "capture".to_owned();
+    assert_eq!(*problem.reason, ProblemReason::UnknownField { field });
+}
+
+#[test]
+fn the_example_of_the_documentation_loads() {
+    let docs = Path::new(env!("CARGO_MANIFEST_DIR")).join("../../docs/capture.md");
+    let docs = fs::read_to_string(docs).unwrap().replace("\r\n", "\n");
+    let (_, example) = docs.split_once("```toml\n").unwrap();
+    let (example, _) = example.split_once("```").unwrap();
+    let team = Team::empty();
+    team.write("shop/login.toml", example);
+    let captures = team.request("shop/login").capture;
+    let secret: Vec<&str> = captures
+        .iter()
+        .filter_map(|(name, capture)| capture.secret.then_some(name.as_str()))
+        .collect();
+    assert_eq!((captures.len(), secret), (7, vec!["api_token", "session"]));
 }
 
 #[test]
@@ -610,10 +790,17 @@ fn no_problem_repeats_what_the_file_says() {
         format!("[auth]\ntype = \"bearer\"\ntoken = {secret}\n"),
         format!("[options]\ntimeout = \"{secret}\"\n"),
         format!("headers = [{{ name = \"Token: {secret}\", value = \"\" }}]\n"),
+        format!("[capture]\na = {{ on = \"{secret}\" }}\n"),
+        format!("[capture]\na = {{ on = \"json\", at = \"$.a[?{secret}(@)]\" }}\n"),
+        "[capture]\na = { on = \"json\", at = \"$.a[?s3cr3t(@)]\" }\n".to_owned(),
+        format!("[capture]\na = {{ on = \"cookie\", at = \"{secret};\" }}\n"),
+        format!("[capture]\na = {{ on = \"body\", matches = \"{secret}(\" }}\n"),
+        format!("[capture]\na = \"{secret}\"\n"),
     ] {
         let problem = problem_of(&format!("{GET}{text}")).unwrap();
+        // The name of a function has no `-`: a part of it says as much.
         assert!(
-            !format!("{problem} {problem:?}").contains(secret),
+            !format!("{problem} {problem:?}").contains("s3cr3t"),
             "{problem:?}"
         );
     }
@@ -1050,6 +1237,61 @@ fn what_need_not_be_written_stays_when_it_is() {
     })
     .unwrap();
     assert!(!team.read("c/r.toml").contains("variables"));
+}
+
+#[test]
+fn a_capture_is_one_line_and_changes_alone() {
+    let team = Team::empty();
+    let before = format!("{GET}{CAPTURES}");
+    team.write("c/r.toml", &before);
+    team.change("c/r", |request| {
+        request.capture.get_mut("order_id").unwrap().secret = true;
+        let status = Capture::new(CaptureFrom::Status);
+        request.capture.insert("again".into(), status);
+        request.capture.remove("total");
+    })
+    .unwrap();
+    let (gone, added) = diff(&before, &team.read("c/r.toml"));
+    assert_eq!(
+        gone,
+        [
+            r#"order_id = { on = "json", at = "$.last_order.id" }"#,
+            r#"total = { on = "xml", at = "/order/total" }"#
+        ]
+    );
+    assert_eq!(
+        added,
+        [
+            r#"order_id = { on = "json", at = "$.last_order.id", secret = true }"#,
+            r#"again = { on = "status" }"#
+        ]
+    );
+
+    // As a new file writes them.
+    let request = team.request("c/r");
+    team.folder().save_request("c/new", None, &request).unwrap();
+    let new = team.read("c/new.toml");
+    assert!(
+        new.contains("\n[capture]\nagain = { on = \"status\" }\n"),
+        "{new}"
+    );
+    assert_eq!(team.request("c/new"), request);
+}
+
+#[test]
+fn a_capture_goes_on_saying_that_it_is_no_secret() {
+    let team = Team::empty();
+    for written in [
+        "[capture]\na = { on = \"status\", secret = false }\n",
+        "[capture.a]\non = \"status\"\nsecret = false # why\n",
+        "[capture]\n",
+    ] {
+        let text = format!("{GET}{written}");
+        team.write("c/r.toml", &text);
+        team.change("c/r", |request| request.method = "PUT".into())
+            .unwrap();
+        assert_eq!(team.read("c/r.toml"), text.replace("GET", "PUT"));
+    }
 }
 
 #[test]

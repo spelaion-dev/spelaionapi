@@ -26,6 +26,13 @@
         }
       ]
     },
+    "capture": {
+      "description": "What it takes of its answer, by the variable that the requests after it read it from.",
+      "type": "object",
+      "additionalProperties": {
+        "$ref": "#/$defs/Capture"
+      }
+    },
     "description": {
       "type": [
         "string",
@@ -280,6 +287,129 @@
           "required": [
             "type",
             "file"
+          ]
+        }
+      ],
+      "unevaluatedProperties": false
+    },
+    "Capture": {
+      "description": "A value of an answer, for the requests that are sent after it (`docs/capture.md`).",
+      "type": "object",
+      "properties": {
+        "description": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "matches": {
+          "description": "A regular expression: of the value, only what its first group finds, or all that it finds\nwhen it has no group.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "secret": {
+          "description": "`true`: it is hidden, and it goes only where the environment's secrets may.",
+          "type": "boolean"
+        }
+      },
+      "oneOf": [
+        {
+          "description": "In a body that is JSON.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "description": "A JSONPath (RFC 9535), such as `$.user.id`.",
+              "type": "string"
+            },
+            "on": {
+              "type": "string",
+              "const": "json"
+            }
+          },
+          "required": [
+            "on",
+            "at"
+          ]
+        },
+        {
+          "description": "In a body that is XML.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "description": "An XPath 1.0, such as `/order/@id`.",
+              "type": "string"
+            },
+            "on": {
+              "type": "string",
+              "const": "xml"
+            }
+          },
+          "required": [
+            "on",
+            "at"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "at": {
+              "description": "Its name, in any case.",
+              "type": "string"
+            },
+            "on": {
+              "type": "string",
+              "const": "header"
+            }
+          },
+          "required": [
+            "on",
+            "at"
+          ]
+        },
+        {
+          "description": "One that the answer sets.",
+          "type": "object",
+          "properties": {
+            "at": {
+              "description": "Its name.",
+              "type": "string"
+            },
+            "on": {
+              "type": "string",
+              "const": "cookie"
+            }
+          },
+          "required": [
+            "on",
+            "at"
+          ]
+        },
+        {
+          "description": "The whole body, as text.",
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "string",
+              "const": "body"
+            }
+          },
+          "required": [
+            "on"
+          ]
+        },
+        {
+          "description": "The status: a number of three digits.",
+          "type": "object",
+          "properties": {
+            "on": {
+              "type": "string",
+              "const": "status"
+            }
+          },
+          "required": [
+            "on"
           ]
         }
       ],
