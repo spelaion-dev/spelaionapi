@@ -27,12 +27,14 @@ import {
   type Written,
 } from "../drafts";
 import { whenText } from "../amounts";
+import type { AnswerPlace } from "../answerPlace";
 import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
 import { type Ask, askOf, NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import type { Environments } from "../useEnvironments";
 import { useRecentPaths } from "../useRecentPaths";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
+import { type Alone, type AnswerLayout, AnswerSplit } from "./AnswerSplit";
 import { AuthSection } from "./AuthSection";
 import { CodeEditor, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
@@ -141,6 +143,8 @@ export const RequestTab = memo(function RequestTab({
   onReview,
   onPasteCurl,
   onCloseNotice,
+  answerLayout,
+  onAnswerSize,
 }: {
   draft: Draft;
   active: boolean;
@@ -163,11 +167,15 @@ export const RequestTab = memo(function RequestTab({
   /** A whole cURL command was pasted in the address. */
   onPasteCurl: (id: number, text: string) => void;
   onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
+  answerLayout: AnswerLayout;
+  /** Keeps what an answer has of its tab in `place`, in percent. */
+  onAnswerSize: (place: AnswerPlace, percent: number) => void;
 }) {
   const { t, i18n } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
   const [section, setSection] = useState<Section>("parameters");
   const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", shownAs: "best", path: "", joined: false });
+  const [alone, setAlone] = useState<Alone>(null);
   const [saving, setSaving] = useState<Saving>({ kind: "none" });
   const [notChosen, setNotChosen] = useState<CommandError | null>(null);
   const sends = useRef<TabSends | null>(null);
@@ -223,7 +231,10 @@ export const RequestTab = memo(function RequestTab({
 
   const item = draftItem(draft, environments?.state.active ?? null);
   const send = () => {
-    if (environments !== null) void sends.current?.send(item);
+    if (environments === null) return;
+    // Who sends it wants to see what it gets.
+    setAlone((now) => (now === "request" ? null : now));
+    void sends.current?.send(item);
   };
   const answer = (given: SendAnswer) => {
     switch (given.kind) {
@@ -262,6 +273,10 @@ export const RequestTab = memo(function RequestTab({
         return void save();
       case "choose_environment":
         return picker.current?.click();
+      case "only_request":
+        return setAlone((now) => (now === "request" ? null : "request"));
+      case "only_response":
+        return setAlone((now) => (now === "answer" ? null : "answer"));
       default: {
         const unknown: never = command;
         return unknown;
@@ -278,6 +293,9 @@ export const RequestTab = memo(function RequestTab({
         return savable(view) !== null;
       case "choose_environment":
         return environments !== null;
+      case "only_request":
+      case "only_response":
+        return view.kind === "sent";
       default: {
         const unknown: never = command;
         return unknown;
@@ -399,137 +417,148 @@ export const RequestTab = memo(function RequestTab({
           )}
         </p>
       )}
-      <div className="request-bar">
-        <Segmented label={t("request.sections")} value={section} options={sections} onChange={setSection} />
-        {section === "auth" && (
-          <select className="input request-kind" aria-label={t("auth.kind")} value={auth.kind} onChange={(event) => writeAuth({ kind: event.target.value as AuthKind })}>
-            {AUTH_KINDS.map((one) => (
-              <option key={one} value={one}>
-                {t(`auth.kinds.${one}`)}
-              </option>
-            ))}
-          </select>
-        )}
-        {section === "body" && (
-          <div className="request-body-kind">
-            {isText(body.kind) && (
-              <Segmented
-                label={t("request.bodyFrom")}
-                value={body.fromFile ? "file" : "here"}
-                options={[
-                  ["here", t("request.bodyHere")],
-                  ["file", t("request.bodyInFile")],
-                ]}
-                onChange={(from) => writeBody({ fromFile: from === "file" })}
-              />
+      <AnswerSplit
+        alone={view.kind === "sent" ? alone : null}
+        layout={answerLayout}
+        onSize={onAnswerSize}
+        request={
+          <>
+            <div className="request-bar">
+              <Segmented label={t("request.sections")} value={section} options={sections} onChange={setSection} />
+              {section === "auth" && (
+                <select className="input request-kind" aria-label={t("auth.kind")} value={auth.kind} onChange={(event) => writeAuth({ kind: event.target.value as AuthKind })}>
+                  {AUTH_KINDS.map((one) => (
+                    <option key={one} value={one}>
+                      {t(`auth.kinds.${one}`)}
+                    </option>
+                  ))}
+                </select>
+              )}
+              {section === "body" && (
+                <div className="request-body-kind">
+                  {isText(body.kind) && (
+                    <Segmented
+                      label={t("request.bodyFrom")}
+                      value={body.fromFile ? "file" : "here"}
+                      options={[
+                        ["here", t("request.bodyHere")],
+                        ["file", t("request.bodyInFile")],
+                      ]}
+                      onChange={(from) => writeBody({ fromFile: from === "file" })}
+                    />
+                  )}
+                  <select className="input request-kind" aria-label={t("request.bodyKind")} value={body.kind} onChange={(event) => writeBody({ kind: event.target.value as BodyKind })}>
+                    {BODY_KINDS.map((one) => (
+                      <option key={one} value={one}>
+                        {t(`request.kinds.${one}`)}
+                      </option>
+                    ))}
+                  </select>
+                </div>
+              )}
+            </div>
+            {section === "parameters" && (
+              <div className="request-section">
+                {names.length > 0 && <PathTable names={names} values={path} onChange={(name, value) => write((now) => ({ path: { ...now.path, [name]: value } }))} />}
+                <RowsTable
+                  kind="parameter"
+                  rows={query}
+                  nextRow={nextRow}
+                  onChange={(row, change) => write((now) => withParameter(now, row, change))}
+                  onRemove={(row) => write((now) => withoutParameter(now, row))}
+                />
+              </div>
             )}
-            <select className="input request-kind" aria-label={t("request.bodyKind")} value={body.kind} onChange={(event) => writeBody({ kind: event.target.value as BodyKind })}>
-              {BODY_KINDS.map((one) => (
-                <option key={one} value={one}>
-                  {t(`request.kinds.${one}`)}
-                </option>
-              ))}
-            </select>
-          </div>
-        )}
-      </div>
-      {section === "parameters" && (
-        <div className="request-section">
-          {names.length > 0 && <PathTable names={names} values={path} onChange={(name, value) => write((now) => ({ path: { ...now.path, [name]: value } }))} />}
-          <RowsTable
-            kind="parameter"
-            rows={query}
-            nextRow={nextRow}
-            onChange={(row, change) => write((now) => withParameter(now, row, change))}
-            onRemove={(row) => write((now) => withoutParameter(now, row))}
-          />
-        </div>
-      )}
-      {section === "headers" && (
-        <div className="request-section">
-          {place.kind === "saved" && place.credentials.length > 0 && <p className="request-warning">{t("request.credentials", { names: place.credentials.join(", ") })}</p>}
-          <RowsTable
-            kind="header"
-            rows={headers}
-            nextRow={nextRow}
-            onChange={(row, change) => write((now) => withHeader(now, row, change))}
-            onRemove={(row) => write((now) => withoutHeader(now, row))}
-          />
-        </div>
-      )}
-      {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
-      {section === "options" && <OptionsSection redirects={redirects} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} />}
-      {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
-      {section === "body" && notChosen !== null && (
-        <p className="field-error request-refused" role="alert">
-          {errorText(t, notChosen)}
-        </p>
-      )}
-      {section === "body" && body.kind === "none" && <p className="request-section answer-empty">{t("request.noBody")}</p>}
-      {section === "body" && body.kind === "form" && (
-        <div className="request-section">
-          <RowsTable
-            kind="field"
-            rows={body.fields}
-            nextRow={nextRow}
-            onChange={(row, change) => write((now) => withField(now, row, change))}
-            onRemove={(row) => write((now) => withoutField(now, row))}
-          />
-        </div>
-      )}
-      {section === "body" && body.kind === "multipart" && (
-        <div className="request-section">
-          <PartsTable
-            parts={body.parts}
-            nextRow={nextRow}
-            onChange={(row, change) => write((now) => withPart(now, row, change))}
-            onRemove={(row) => write((now) => withoutPart(now, row))}
-            onChoose={(row) => void chooseFile((file) => write((now) => withPart(now, row, { isFile: true, file })))}
-          />
-        </div>
-      )}
-      {section === "body" && (body.kind === "file" || (isText(body.kind) && body.fromFile)) && (
-        <div className="request-section request-file">
-          <FileField
-            label={t("request.bodyFile")}
-            choose={t("request.chooseFile")}
-            takesVariables
-            value={body.file}
-            describedBy={`body-file-${id}`}
-            onChange={(file) => writeBody({ file })}
-            onChoose={() => void chooseFile((file) => writeBody({ file }))}
-          />
-          <p id={`body-file-${id}`} className="field-help">
-            {t(folderOf(place) === null ? "request.fileWhole" : "request.fileFrom")} {body.kind === "file" && t("request.fileType")}
-          </p>
-        </div>
-      )}
-      <div className="request-editor" hidden={section !== "body" || !hasEditor}>
-        <CodeEditor
-          key={draft.reading}
-          label={t("request.bodyEditor", { kind })}
-          language={isText(body.kind) ? body.kind : "text"}
-          takesVariables={body.variables}
-          initial={body.text}
-          preferences={preferences}
-          onChange={(text) => writeBody({ text })}
-        />
-      </div>
-      {view.kind === "sent" && (
-        <AnswerPanel
-          send={view.send}
-          state={view.state}
-          unverified={view.unverified}
-          view={answerView}
-          paths={paths}
-          saving={saving}
-          fontSize={preferences.fontSize}
-          note={pastNote()}
-          onView={(change) => setAnswerView((now) => ({ ...now, ...change }))}
-          onCancel={cancel}
-          onSave={() => void save()}
-        />
-      )}
+            {section === "headers" && (
+              <div className="request-section">
+                {place.kind === "saved" && place.credentials.length > 0 && <p className="request-warning">{t("request.credentials", { names: place.credentials.join(", ") })}</p>}
+                <RowsTable
+                  kind="header"
+                  rows={headers}
+                  nextRow={nextRow}
+                  onChange={(row, change) => write((now) => withHeader(now, row, change))}
+                  onRemove={(row) => write((now) => withoutHeader(now, row))}
+                />
+              </div>
+            )}
+            {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
+            {section === "options" && <OptionsSection redirects={redirects} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} />}
+            {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
+            {section === "body" && notChosen !== null && (
+              <p className="field-error request-refused" role="alert">
+                {errorText(t, notChosen)}
+              </p>
+            )}
+            {section === "body" && body.kind === "none" && <p className="request-section answer-empty">{t("request.noBody")}</p>}
+            {section === "body" && body.kind === "form" && (
+              <div className="request-section">
+                <RowsTable
+                  kind="field"
+                  rows={body.fields}
+                  nextRow={nextRow}
+                  onChange={(row, change) => write((now) => withField(now, row, change))}
+                  onRemove={(row) => write((now) => withoutField(now, row))}
+                />
+              </div>
+            )}
+            {section === "body" && body.kind === "multipart" && (
+              <div className="request-section">
+                <PartsTable
+                  parts={body.parts}
+                  nextRow={nextRow}
+                  onChange={(row, change) => write((now) => withPart(now, row, change))}
+                  onRemove={(row) => write((now) => withoutPart(now, row))}
+                  onChoose={(row) => void chooseFile((file) => write((now) => withPart(now, row, { isFile: true, file })))}
+                />
+              </div>
+            )}
+            {section === "body" && (body.kind === "file" || (isText(body.kind) && body.fromFile)) && (
+              <div className="request-section request-file">
+                <FileField
+                  label={t("request.bodyFile")}
+                  choose={t("request.chooseFile")}
+                  takesVariables
+                  value={body.file}
+                  describedBy={`body-file-${id}`}
+                  onChange={(file) => writeBody({ file })}
+                  onChoose={() => void chooseFile((file) => writeBody({ file }))}
+                />
+                <p id={`body-file-${id}`} className="field-help">
+                  {t(folderOf(place) === null ? "request.fileWhole" : "request.fileFrom")} {body.kind === "file" && t("request.fileType")}
+                </p>
+              </div>
+            )}
+            <div className="request-editor" hidden={section !== "body" || !hasEditor}>
+              <CodeEditor
+                key={draft.reading}
+                label={t("request.bodyEditor", { kind })}
+                language={isText(body.kind) ? body.kind : "text"}
+                takesVariables={body.variables}
+                initial={body.text}
+                preferences={preferences}
+                onChange={(text) => writeBody({ text })}
+              />
+            </div>
+          </>
+        }
+        answer={
+          view.kind === "sent" ? (
+            <AnswerPanel
+              send={view.send}
+              state={view.state}
+              unverified={view.unverified}
+              view={answerView}
+              paths={paths}
+              saving={saving}
+              fontSize={preferences.fontSize}
+              note={pastNote()}
+              onView={(change) => setAnswerView((now) => ({ ...now, ...change }))}
+              onCancel={cancel}
+              onSave={() => void save()}
+            />
+          ) : null
+        }
+      />
     </section>
   );
 });

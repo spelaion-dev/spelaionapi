@@ -10,6 +10,7 @@ const { themeFor } = await import("../src/theme.ts");
 test("a refused setting is shown at its control", () => {
   assert.equal(fieldOf("editor.font_size"), "editorFontSize");
   assert.equal(fieldOf("appearance.interface_size"), "interfaceSize");
+  assert.equal(fieldOf("response.size_beside"), "responseSizeBeside");
   assert.equal(fieldOf("something.else"), null);
 });
 

@@ -18,6 +18,10 @@ export function fieldOf(place: string): keyof Settings | null {
       return "interfaceSize";
     case "editor.font_size":
       return "editorFontSize";
+    case "response.size_below":
+      return "responseSizeBelow";
+    case "response.size_beside":
+      return "responseSizeBeside";
     case "shortcuts":
       return "shortcuts";
     default:

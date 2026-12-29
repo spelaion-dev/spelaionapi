@@ -1782,6 +1782,8 @@ export type RequestItem_Serialize = {
 /**  What a request's file or a folder's says that it cannot. */
 export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
 
+export type ResponsePlaceItem = "below" | "beside";
+
 /**  A tab that comes back. */
 export type RestoredItem = RestoredItem_Serialize | RestoredItem_Deserialize;
 
@@ -2083,7 +2085,12 @@ export type SettingChangeItem = SettingChangeItem_Serialize | SettingChangeItem_
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
+export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+/**  How much of the tab the response has when it is in `place`. */
+{ kind: "responseSize"; value: {
+	place: ResponsePlaceItem,
+	percent: number,
+} } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -2094,7 +2101,12 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
+export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+/**  How much of the tab the response has when it is in `place`. */
+{ kind: "responseSize"; value: {
+	place: ResponsePlaceItem,
+	percent: number,
+} } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -2102,7 +2114,7 @@ export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | 
 } };
 
 /**  Why a setting cannot have its value. */
-export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "notCommandId"; command: string } | { kind: "notShortcut"; command: string };
+export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "responseSize"; found: number; min: number; max: number } | { kind: "notCommandId"; command: string } | { kind: "notShortcut"; command: string };
 
 /**  The settings were saved: the page applies them. */
 export type SettingsChanged = {
@@ -2123,6 +2135,10 @@ export type SettingsItem = {
 	editorAutoSave: boolean,
 	/**  Whether the history keeps what the servers answer. */
 	historyKeepResponses: boolean,
+	responsePlace: ResponsePlaceItem,
+	/**  How much of its tab a response has below the request, in percent, and then beside it. */
+	responseSizeBelow: number,
+	responseSizeBeside: number,
 	/**
 	 *  The person's own keys for the app's commands, by command id; `""` takes a command's
 	 *  keys away.

@@ -98,6 +98,21 @@ export function SettingsDialog({
                 onChange={(value) => set({ kind: "sidebar", value })}
               />
             </Field>
+            <Field label={t("settings.response")}>
+              <Segmented
+                label={t("settings.response")}
+                value={settings.responsePlace}
+                options={[
+                  ["below", t("settings.responseBelow")],
+                  ["beside", t("settings.responseBeside")],
+                ]}
+                onChange={(value) => set({ kind: "responsePlace", value })}
+                describedBy={`${id}-response`}
+              />
+              <p id={`${id}-response`} className="field-help">
+                {t("settings.responseHelp")}
+              </p>
+            </Field>
           </div>
         );
       case "editor":

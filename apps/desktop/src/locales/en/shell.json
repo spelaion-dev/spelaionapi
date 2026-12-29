@@ -261,6 +261,7 @@
     "wouldNotReadBack": "{{file}} was left as it was: written, it would not have said the same ({{detail}})."
   },
   "answer": {
+    "resize": "Resize the response",
     "label": "Response",
     "preparing": "Preparing",
     "phases": {
@@ -508,6 +509,9 @@
       "save_response": "Save the response's body to a file",
       "show_variable": "Show the variable under the cursor",
       "make_variable": "Make a variable of what is selected",
+      "move_response": "Put the response beside the request, or below it",
+      "only_request": "Show only the request, or both",
+      "only_response": "Show only the response, or both",
       "command_palette": "Show every command",
       "toggle_side_panel": "Hide or show the side panel",
       "open_settings": "Settings",
@@ -625,6 +629,10 @@
     "sidebar": "Side panel",
     "sidebarLeft": "Left",
     "sidebarRight": "Right",
+    "response": "Response",
+    "responseBelow": "Below the request",
+    "responseBeside": "Beside the request",
+    "responseHelp": "In a narrow window it always goes below.",
     "editorFontSize": "Font size, in pixels",
     "editorLineNumbers": "Show line numbers",
     "editorWordWrap": "Wrap long lines",
@@ -676,6 +684,7 @@
     "setting": "{{field}}: {{problem}}",
     "interfaceSize": "{{found}} is not one of the interface's sizes",
     "fontSize": "{{found}} is not a font size from {{min}} to {{max}}",
+    "responseSize": "{{found}} is not a size from {{min}} to {{max}} percent",
     "notCommandId": "“{{command}}” is not a command's id",
     "notShortcut": "the keys of “{{command}}” are not a shortcut",
     "syntax": "it is not written as TOML there",

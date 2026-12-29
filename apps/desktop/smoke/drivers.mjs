@@ -11,6 +11,8 @@
 // - `screenshot(file)`: a PNG of the window.
 // - `alive()`: whether what drives the app still runs (it may outlive the app on WebDriver).
 // - `ended()`: whether the app itself has ended.
+// - `resize(size)`: gives the page `{ width, height }`, or with `null` what its window has. Only
+//   where the driver can.
 // - `askToClose()`: closes the window from outside the page, as the system does. Only where
 //   the driver can.
 // - `quit()`: ends the session and the app.
@@ -33,6 +35,7 @@ const KEYS = {
   Home: { code: 36, webdriver: "\uE011" },
   ArrowUp: { code: 38, webdriver: "\uE013" },
   ArrowDown: { code: 40, webdriver: "\uE015" },
+  ArrowLeft: { code: 37, webdriver: "\uE012" },
   ArrowRight: { code: 39, webdriver: "\uE014" },
   ".": { code: 190, webdriver: "." },
   Delete: { code: 46, webdriver: "\uE017" },
@@ -275,6 +278,10 @@ export async function cdp({ app, env, port, log }) {
      *  `null` what the system says. GitHub's Windows says `reduce`. */
     async motion(preference) {
       await call("Emulation.setEmulatedMedia", { features: preference === null ? [] : [{ name: "prefers-reduced-motion", value: preference }] });
+    },
+    async resize(size) {
+      if (size === null) await call("Emulation.clearDeviceMetricsOverride");
+      else await call("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 0, mobile: false });
     },
     askToClose() {
       // Without /F it only asks: every window of the process is sent WM_CLOSE.

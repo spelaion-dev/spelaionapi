@@ -43,6 +43,7 @@ mirror_enum!(
     }
 );
 mirror_enum!(SidebarSideItem = SidebarSide { Left, Right });
+mirror_enum!(ResponsePlaceItem = ResponsePlace { Below, Beside });
 mirror_enum!(LanguageItem = Language { System, En, Es });
 
 /// Every setting, as the settings page shows and saves it.
@@ -61,6 +62,10 @@ pub struct SettingsItem {
     pub editor_auto_save: bool,
     /// Whether the history keeps what the servers answer.
     pub history_keep_responses: bool,
+    pub response_place: ResponsePlaceItem,
+    /// How much of its tab a response has below the request, in percent, and then beside it.
+    pub response_size_below: u16,
+    pub response_size_beside: u16,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
     /// keys away.
     pub shortcuts: BTreeMap<String, String>,
@@ -78,6 +83,9 @@ impl From<&core::Settings> for SettingsItem {
             editor_word_wrap: s.editor.word_wrap,
             editor_auto_save: s.editor.auto_save,
             history_keep_responses: s.history.keep_responses,
+            response_place: s.response.place.into(),
+            response_size_below: s.response.size_below,
+            response_size_beside: s.response.size_beside,
             shortcuts: s.shortcuts.clone(),
         }
     }
@@ -97,6 +105,12 @@ pub enum SettingChangeItem {
     EditorWordWrap(bool),
     EditorAutoSave(bool),
     HistoryKeepResponses(bool),
+    ResponsePlace(ResponsePlaceItem),
+    /// How much of the tab the response has when it is in `place`.
+    ResponseSize {
+        place: ResponsePlaceItem,
+        percent: u16,
+    },
     /// A command's keys: `""` takes them away, `null` puts back its default.
     Shortcut {
         command: String,
@@ -116,6 +130,11 @@ impl From<SettingChangeItem> for core::SettingChange {
             SettingChangeItem::EditorWordWrap(wraps) => Self::EditorWordWrap(wraps),
             SettingChangeItem::EditorAutoSave(saves) => Self::EditorAutoSave(saves),
             SettingChangeItem::HistoryKeepResponses(keeps) => Self::HistoryKeepResponses(keeps),
+            SettingChangeItem::ResponsePlace(place) => Self::ResponsePlace(place.into()),
+            SettingChangeItem::ResponseSize { place, percent } => Self::ResponseSize {
+                place: place.into(),
+                percent,
+            },
             SettingChangeItem::Shortcut { command, keys } => Self::Shortcut { command, keys },
         }
     }

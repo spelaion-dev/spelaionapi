@@ -365,6 +365,8 @@ const steps = [
       expect(url === "/base/echo?sent=yes" && headers.includes("X-Folder"), `the server was asked for ${url} with ${headers.join(", ")}`);
       await page.press("S", { ctrl: true });
       await waitForFile("shop/orders/first-one.toml", 'url = "/echo"');
+      // The file is there a moment before the page hears that it was saved.
+      await page.waitFor("nothing left to save", "!document.querySelector('.tab-changed')");
       await page.clickButton("Close First one", { label: true });
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
       // A click opens it, and the tree keeps the focus.
@@ -1503,6 +1505,135 @@ const steps = [
     },
   ],
   [
+    "an answer goes below the request or beside it, or one of them has the whole tab",
+    async () => {
+      const { answer, settings } = texts.en;
+      await page.press("1", { ctrl: true });
+      await page.waitForTabs(["New request 1*", "New request 2"]);
+      await page.sendTo(`${server.address}/echo`);
+      await page.waitForAnswer("200 OK");
+      const inTab = (selector) => `document.querySelector('.tab-panel:not([hidden]) ${selector}')`;
+      const place = (expected) => page.waitFor(`the answer ${expected}`, `(() => { const r = ${inTab(".request-parts")}.getBoundingClientRect(), a = ${inTab(".answer-part")}.getBoundingClientRect(); return r.width > 0 && a.width > 0 && r.height > 0 && a.height > 0 && ${expected === "beside" ? "r.top === a.top && r.right <= a.left" : "r.left === a.left && r.bottom <= a.top"}; })()`);
+      const size = (percent) => page.waitFor(`an answer of ${percent} %`, `${inTab("[role=separator]")}?.getAttribute('aria-valuenow') === '${percent}' && (() => { const r = ${inTab(".request-parts")}.getBoundingClientRect(), a = ${inTab(".answer-part")}.getBoundingClientRect(); const [one, other] = r.top === a.top ? [r.width, a.width] : [r.height, a.height]; return Math.abs((other / (one + other)) * 100 - ${percent}) < 1; })()`);
+      /** Nothing to press or write in goes out of the tab. */
+      const fits = async (where) => {
+        const out = await driver.evaluate(`(() => { const tab = ${inTab(".answer-split")}.closest('.tab-panel').getBoundingClientRect();
+          return [...document.querySelectorAll('.tab-panel:not([hidden]) :is(button, input, select, .body-view, .cm-editor)')].filter((one) => one.getClientRects().length > 0)
+            .filter((one) => { const { left, right } = one.getBoundingClientRect(); return left < tab.left - 1 || right > tab.right + 1; })
+            .map((one) => one.getAttribute('aria-label') ?? one.textContent ?? one.className); })()`);
+        expect(out.length === 0, `${where}, these go out of the tab: ${out.join(", ")}`);
+        // What is written and what is read can be reached, however low the window is.
+        const seen = await driver.evaluate(`(() => [...document.querySelectorAll('.tab-panel:not([hidden]) :is(.request-editor, .body-view, .request-address)')].map((one) => {
+          one.scrollIntoView({ block: 'nearest' });
+          const { left, top, width, height } = one.getBoundingClientRect();
+          const at = document.elementFromPoint(left + width / 2, top + Math.min(height, 40) / 2);
+          return { name: one.className, width: Math.round(width), height: Math.round(height), inSight: one.contains(at) };
+        }))()`);
+        expect(seen.length === 3 && seen.every((one) => one.inSight && one.width >= 100), `${where}, not all is in sight: ${JSON.stringify(seen)}`);
+      };
+      const line = () => page.inFront("[role=separator]");
+      // The screen can be too small for the window to have room for both, as on GitHub's Windows.
+      await driver.resize?.({ width: 1280, height: 800 });
+      await place("below");
+      await driver.pressKey(await line(), "ArrowUp");
+      await size(55);
+      await saved("size_below = 55");
+
+      await page.press("L", { ctrl: true, alt: true });
+      await place("beside");
+      await saved('place = "beside"');
+      await size(50);
+      await fits("beside");
+      await page.accessible("an answer beside its request");
+      await page.shot("60-beside-light");
+      await driver.pressKey(await line(), "ArrowRight");
+      await driver.pressKey(await line(), "ArrowRight");
+      await size(40);
+      await saved("size_beside = 40", "size_below = 55");
+      // As it is dragged, and never past where one of them would have no room.
+      await driver.evaluate(`(() => { const line = ${inTab("[role=separator]")}; const { left, top } = line.getBoundingClientRect(); line.setPointerCapture = () => {};
+        const send = (type, x) => line.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, pointerId: 1, clientX: x, clientY: top }));
+        send('pointerdown', left); send('pointermove', left - 5000); send('lostpointercapture', left - 5000); })()`);
+      await size(80);
+      await saved("size_beside = 80");
+      await driver.evaluate(`${inTab("[role=separator]")}.dispatchEvent(new MouseEvent('dblclick', { bubbles: true }))`);
+      await size(50);
+      await saved("size_beside = 50");
+
+      // The keys go through the request first, wherever the answer is.
+      const order = `(() => { const r = ${inTab(".request-parts")}, a = ${inTab(".answer-part")}, line = ${inTab("[role=separator]")}; return Boolean(r.compareDocumentPosition(line) & 4) && Boolean(line.compareDocumentPosition(a) & 4) && getComputedStyle(r).order === '0' && getComputedStyle(a).order === '0' && getComputedStyle(r.parentElement).flexDirection === 'row'; })()`;
+      expect(await driver.evaluate(order), "the answer goes before the request");
+
+      const alone = (selector, other) => page.waitFor(`only ${selector}`, `${inTab(selector)}.getClientRects().length > 0 && ${inTab(other)}.getClientRects().length === 0 && ${inTab("[role=separator]")} === null`);
+      const focused = (selector) => page.waitFor(`the focus in ${selector}`, `document.activeElement?.closest(${JSON.stringify(selector)}) !== null && document.activeElement.getClientRects().length > 0`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".cm-content"))}).focus()`);
+      await page.press("M", { ctrl: true, alt: true });
+      await alone(".answer-part", ".request-parts");
+      await focused(".answer-part");
+      await page.accessible("only the answer");
+      await page.shot("61-only-answer-light");
+      // It is sent from there too, and what it gets is there.
+      const asked = server.asked("/echo");
+      await page.sendByCommand();
+      await page.waitFor("the new answer", `${inTab(".answer-status")}?.textContent === '200 OK'`);
+      expect(server.asked("/echo") === asked + 1, "it was not sent once");
+      await alone(".answer-part", ".request-parts");
+      await page.press("R", { ctrl: true, alt: true });
+      await alone(".request-parts", ".answer-part");
+      await focused(".request-parts");
+      await page.accessible("only the request");
+      // What is sent is wanted.
+      await page.sendByCommand();
+      await place("beside");
+      await page.waitForAnswer("200 OK");
+      await page.press("R", { ctrl: true, alt: true });
+      await page.press("R", { ctrl: true, alt: true });
+      await place("beside");
+
+      if (driver.resize) {
+        // The window at its smallest, with the interface at 100 % and at 150 %, and one at 150 % where both have room.
+        for (const [what, width, height, where] of [
+          ["the smallest window", 900, 600, "below"],
+          ["the smallest window at 150 %", 600, 400, "below"],
+          ["a big window at 150 %", 1280, 720, "beside"],
+        ]) {
+          await driver.resize({ width, height });
+          await place(where);
+          await fits(what);
+          await page.accessible(what);
+          await page.shot(`62-${width}-light`);
+        }
+        await driver.resize({ width: 900, height: 600 });
+        await place("below");
+        // Without the side panel there is room, and it goes where it was chosen.
+        await page.press("B", { ctrl: true });
+        await place("beside");
+        await fits("the smallest window with no side panel");
+        await page.shot("62-900-no-panel-light");
+        await page.press("B", { ctrl: true });
+        await driver.resize(null);
+      } else log("NOT TESTED here: this driver cannot give the page another size");
+
+      // The same from the settings.
+      await page.clickButton("Settings", { label: true });
+      await page.waitForDialog("Appearance");
+      await page.accessible("where an answer goes, in the settings");
+      await page.shot("63-settings-response-light");
+      await page.clickButton(settings.responseBelow);
+      await saved('place = "below"');
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await place("below");
+      await size(55);
+      await driver.pressKey(await line(), "ArrowDown");
+      await saved("size_below = 50");
+      await page.sendTo("http://127.0.0.1:1/");
+      await page.waitForAnswer(answer.failedIn.tcp);
+      await page.press("2", { ctrl: true });
+      await page.waitForTabs(["New request 1", "New request 2*"]);
+    },
+  ],
+  [
     "the address and its rows say the same, and what is turned off is not sent",
     async () => {
       const { rows } = texts.en;
@@ -2184,6 +2315,14 @@ const steps = [
       await page.shot("56-tabs-dark-spanish");
       await page.press("P", { ctrl: true, alt: true });
       await page.waitFor("no pin", "!document.querySelector('.tab-pin')");
+      await driver.resize?.({ width: 1280, height: 800 });
+      await page.press("L", { ctrl: true, alt: true });
+      await page.waitFor("the answer beside", "document.querySelector('.tab-panel:not([hidden]) .answer-split').dataset.place === 'beside'");
+      await page.accessible("an answer beside its request, in dark");
+      await page.shot("60-beside-dark-spanish");
+      await page.press("L", { ctrl: true, alt: true });
+      await page.waitFor("the answer below", "document.querySelector('.tab-panel:not([hidden]) .answer-split').dataset.place === 'below'");
+      await driver.resize?.(null);
     },
   ],
   [

@@ -2,6 +2,7 @@ import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
+import { type AnswerPlace, USUAL_SIZE } from "./answerPlace";
 import { ActivityBar } from "./components/ActivityBar";
 import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
@@ -16,6 +17,7 @@ import { MakeVariableDialog } from "./components/MakeVariableDialog";
 import { PostmanDialog } from "./components/PostmanDialog";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
+import type { AnswerLayout } from "./components/AnswerSplit";
 import { RequestTab, type TabHandle } from "./components/RequestTab";
 import type { TreeActions } from "./components/RequestTree";
 import { SendAskDialog } from "./components/SendDialogs";
@@ -30,7 +32,7 @@ import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, tabNumber, type TeamCommand, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
-import { followSettings, type Settings, type SettingsCategory } from "./settings";
+import { followSettings, type SettingChange, type Settings, type SettingsCategory } from "./settings";
 import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
 import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
@@ -101,6 +103,9 @@ const DEFAULTS: Settings = {
   editorWordWrap: false,
   editorAutoSave: false,
   historyKeepResponses: true,
+  responsePlace: "below",
+  responseSizeBelow: USUAL_SIZE,
+  responseSizeBeside: USUAL_SIZE,
   shortcuts: {},
 };
 
@@ -429,6 +434,11 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       }
     }
   };
+  /** Changes a setting from outside the settings, which say what is wrong with their file. */
+  const changeSetting = async (change: SettingChange, category: SettingsCategory) => {
+    const result = await commands.changeSetting(change);
+    if (result.status === "error") setDialog({ kind: "settings", category });
+  };
   const duplicateTab = (id: number) => setTabs((now) => duplicated(now, id));
   const pinTab = (id: number) => setTabs((now) => pinned(now, id, now.tabs.some((tab) => tab.id === id && !tab.pinned)));
   const run = (id: CommandId) => {
@@ -446,10 +456,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         void saveAll();
         return;
       case "toggle_auto_save":
-        void commands.changeSetting({ kind: "editorAutoSave", value: !settings.editorAutoSave }).then((result) => {
-          // The settings say what is wrong with their file.
-          if (result.status === "error") setDialog({ kind: "settings", category: "editor" });
-        });
+        void changeSetting({ kind: "editorAutoSave", value: !settings.editorAutoSave }, "editor");
+        return;
+      case "move_response":
+        void changeSetting({ kind: "responsePlace", value: settings.responsePlace === "below" ? "beside" : "below" }, "appearance");
         return;
       case "reopen_tab":
         void closedTabs.reopen();
@@ -530,6 +540,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "send_request":
       case "cancel_request":
       case "save_response":
+      case "only_request":
+      case "only_response":
       case "choose_environment":
         handleInFront()?.run(id);
         return;
@@ -629,6 +641,14 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
 
   const { editorFontSize: fontSize, editorLineNumbers: lineNumbers, editorWordWrap: wordWrap } = settings;
   const preferences = useMemo<EditorPreferences>(() => ({ fontSize, lineNumbers, wordWrap }), [fontSize, lineNumbers, wordWrap]);
+  const { responsePlace, responseSizeBelow, responseSizeBeside } = settings;
+  const answerLayout = useMemo<AnswerLayout>(() => ({ place: responsePlace, below: responseSizeBelow, beside: responseSizeBeside }), [responsePlace, responseSizeBelow, responseSizeBeside]);
+  /** One at a time: the last one is what stays. */
+  const sizing = useRef<Promise<unknown>>(Promise.resolve());
+  const onAnswerSize = useCallback((place: AnswerPlace, percent: number) => {
+    const keep = () => commands.changeSetting({ kind: "responseSize", value: { place, percent } });
+    sizing.current = sizing.current.then(keep, keep);
+  }, []);
   const onWrite = useCallback((id: number, write: (now: Written) => Partial<Written>) => setTabs((now) => edited(now, id, write)), [setTabs]);
   const reload = useRef(requests.reload);
   reload.current = requests.reload;
@@ -1140,6 +1160,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
                   onReview={onReview}
                   onPasteCurl={onPasteCurl}
                   onCloseNotice={onCloseNotice}
+                answerLayout={answerLayout}
+                onAnswerSize={onAnswerSize}
                 />
               ))}
             </VariablesProvider>

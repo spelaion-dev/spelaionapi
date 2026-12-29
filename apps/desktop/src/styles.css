@@ -137,6 +137,10 @@
   --body-search-w: 280px;
   --body-path-w: 320px;
   --table-filter-w: 200px;
+  /* What a request's address keeps before the line goes on in another one, and what is left to read
+     or write in when a part is low: then the part scrolls. */
+  --address-min-w: 120px;
+  --content-min-h: 72px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
   /* What `TableViewer` leaves at each side of a value. */
@@ -1403,18 +1407,21 @@ button {
   border-radius: var(--radius-panel);
   background: var(--panel);
 }
-/* The parts of a request (`Segmented`), and the one chosen under them. */
+/* The parts of a request (`Segmented`), and the one chosen under them. A bar of a tab goes on in
+   another line when its part is narrow. */
 .request-bar {
   display: flex;
   flex: none;
   align-items: center;
+  flex-wrap: wrap;
   justify-content: space-between;
-  gap: var(--space-md);
-  height: var(--bar-h);
-  padding: 0 var(--space-lg);
+  gap: var(--space-xs) var(--space-md);
+  min-height: var(--bar-h);
+  padding: var(--space-2xs) var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
 }
 .request-bar > .segment-control {
+  flex-wrap: wrap;
   align-self: center;
 }
 .request-kind {
@@ -1422,6 +1429,7 @@ button {
 }
 .request-body-kind {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: var(--space-md);
 }
@@ -1743,6 +1751,7 @@ select.rows-field {
 .request-line {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   gap: var(--space-md);
   padding: var(--space-md) var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
@@ -1756,7 +1765,7 @@ select.rows-field {
   width: auto;
 }
 .request-address {
-  flex: 1;
+  flex: 1 1 var(--address-min-w);
   min-width: 0;
 }
 /* Where it goes (`EnvironmentPicker`): the name of the environment, and its type's badge. */
@@ -1867,21 +1876,78 @@ select.rows-field {
   padding: var(--space-md) var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
 }
-/* What a request got (`AnswerPanel`): the lower half of its tab. */
+/* A request's parts and what it got (`AnswerSplit`). How much each one has is said there. */
+.answer-split {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.answer-split[data-place="beside"] {
+  flex-direction: row;
+}
+.request-parts,
+.answer-part {
+  display: flex;
+  flex: 1 1 0;
+  flex-direction: column;
+  min-width: 0;
+  min-height: 0;
+  overflow: auto;
+}
+:is(.request-parts, .answer-part) :is(.request-section, .request-editor, .answer-page, .body-view) {
+  min-height: var(--content-min-h);
+}
+/* The line between two parts (`Splitter`), which fills with the pointer on it or the focus. It is
+   taken by the edge of the part before it, which it is drawn over. */
+.splitter {
+  position: relative;
+  flex: none;
+  background: var(--line);
+  touch-action: none;
+}
+.splitter::before {
+  position: absolute;
+  inset: 0;
+  content: "";
+  transition: background-color var(--duration-fast) var(--ease-out);
+}
+.splitter:hover::before,
+.splitter:focus-visible::before {
+  background: var(--accent);
+}
+.splitter:focus-visible {
+  outline: none;
+}
+.splitter-row {
+  width: var(--hairline);
+  cursor: col-resize;
+}
+.splitter-row::before {
+  left: calc(-1 * var(--space-xs));
+}
+.splitter-column {
+  height: var(--hairline);
+  cursor: row-resize;
+}
+.splitter-column::before {
+  top: calc(-1 * var(--space-xs));
+}
+/* What a request got (`AnswerPanel`). */
 .answer {
   display: flex;
   flex: 1;
   flex-direction: column;
   min-height: 0;
-  border-top: var(--hairline) solid var(--line);
 }
 .answer-bar {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-lg);
-  height: var(--bar-h);
-  padding: 0 var(--space-lg);
+  gap: var(--space-xs) var(--space-lg);
+  min-height: var(--bar-h);
+  padding: var(--space-2xs) var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
 }
 .answer-status {

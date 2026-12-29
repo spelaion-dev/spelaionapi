@@ -261,6 +261,7 @@
     "wouldNotReadBack": "{{file}} se quedó como estaba: escrito, no habría dicho lo mismo ({{detail}})."
   },
   "answer": {
+    "resize": "Cambiar el tamaño de la respuesta",
     "label": "Respuesta",
     "preparing": "Preparando",
     "phases": {
@@ -508,6 +509,9 @@
       "save_response": "Guardar el cuerpo de la respuesta en un archivo",
       "show_variable": "Ver la variable donde está el cursor",
       "make_variable": "Convertir en variable lo seleccionado",
+      "move_response": "Poner la respuesta al lado de la petición, o debajo",
+      "only_request": "Ver solo la petición, o las dos",
+      "only_response": "Ver solo la respuesta, o las dos",
       "command_palette": "Mostrar todos los comandos",
       "toggle_side_panel": "Ocultar o mostrar el panel lateral",
       "open_settings": "Ajustes",
@@ -625,6 +629,10 @@
     "sidebar": "Panel lateral",
     "sidebarLeft": "Izquierda",
     "sidebarRight": "Derecha",
+    "response": "Respuesta",
+    "responseBelow": "Debajo de la petición",
+    "responseBeside": "Al lado de la petición",
+    "responseHelp": "En una ventana estrecha siempre va debajo.",
     "editorFontSize": "Tamaño de la letra, en píxeles",
     "editorLineNumbers": "Mostrar los números de línea",
     "editorWordWrap": "Ajustar las líneas largas",
@@ -676,6 +684,7 @@
     "setting": "{{field}}: {{problem}}",
     "interfaceSize": "{{found}} no es uno de los tamaños de la interfaz",
     "fontSize": "{{found}} no es un tamaño de letra de {{min}} a {{max}}",
+    "responseSize": "{{found}} no es un tamaño de {{min}} a {{max}} por ciento",
     "notCommandId": "«{{command}}» no es el identificador de un comando",
     "notShortcut": "las teclas de «{{command}}» no son un atajo",
     "syntax": "ahí no está escrito como TOML",

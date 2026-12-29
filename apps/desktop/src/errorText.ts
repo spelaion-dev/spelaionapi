@@ -31,6 +31,8 @@ export function settingProblemText(t: Say, problem: SettingProblemItem): string 
   switch (problem.kind) {
     case "interfaceSize":
       return t("problems.interfaceSize", { found: problem.found });
+    case "responseSize":
+      return t("problems.responseSize", { found: problem.found, min: problem.min, max: problem.max });
     case "fontSize":
       return t("problems.fontSize", { found: problem.found, min: problem.min, max: problem.max });
     case "notCommandId":

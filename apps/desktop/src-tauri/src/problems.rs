@@ -16,6 +16,7 @@ use crate::environments::ReferenceProblemItem;
 pub enum SettingProblemItem {
     InterfaceSize { found: u16 },
     FontSize { found: u16, min: u16, max: u16 },
+    ResponseSize { found: u16, min: u16, max: u16 },
     NotCommandId { command: String },
     NotShortcut { command: String },
 }
@@ -25,6 +26,11 @@ impl From<&SettingProblem> for SettingProblemItem {
         match problem {
             SettingProblem::InterfaceSize { found } => Self::InterfaceSize { found: *found },
             SettingProblem::FontSize { found, min, max } => Self::FontSize {
+                found: *found,
+                min: *min,
+                max: *max,
+            },
+            SettingProblem::ResponseSize { found, min, max } => Self::ResponseSize {
                 found: *found,
                 min: *min,
                 max: *max,
