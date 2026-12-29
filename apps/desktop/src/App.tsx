@@ -25,6 +25,7 @@ import { SendAskDialog } from "./components/SendDialogs";
 import { SettingsDialog } from "./components/SettingsDialog";
 import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
+import { UpdateDialog, UpdateNotice } from "./components/Updates";
 import { VariablesProvider, type VariablesHandle } from "./components/Variables";
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, changeOf, cycled, type Draft, draftItem, duplicated, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, openTabItems, pasted, pinned, restored, unsaved, type Written } from "./drafts";
@@ -40,6 +41,7 @@ import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
 import { folderSelected, isTeam, keyOf, revealed, teamOf } from "./tree";
+import { type Offer, offered, type UpdateState } from "./updates";
 import { useAutoSave } from "./useAutoSave";
 import { useClosedTabs } from "./useClosedTabs";
 import { useEnvironments } from "./useEnvironments";
@@ -61,6 +63,8 @@ type Next = { readonly kind: "close"; readonly closing: Closing } | { readonly k
 type Open =
   | { readonly kind: "palette"; readonly mode: PaletteMode }
   | { readonly kind: "settings"; readonly category: SettingsCategory }
+  /** `keeps`: whether the open tabs come back after it. `warnings`: what would be lost, in words. */
+  | { readonly kind: "update"; readonly offer: Offer; readonly keeps: boolean; readonly warnings: readonly string[] }
   /** Closing tabs, or the window, would lose what is written in `lost`. A tab can be opened again
    *  without what may be secret, which is called `names`. */
   | { readonly kind: "discard"; readonly lost: readonly Draft[]; readonly names: readonly string[]; readonly closing: Closing }
@@ -111,6 +115,7 @@ const DEFAULTS: Settings = {
   responsePlace: "below",
   responseSizeBelow: USUAL_SIZE,
   responseSizeBeside: USUAL_SIZE,
+  updatesCheckOnStart: true,
   shortcuts: {},
 };
 
@@ -147,9 +152,17 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   /** What could not be done with an environment, in words. */
   const [notDone, setNotDone] = useState<string | null>(null);
   const [failure, setFailure] = useState<CommandError | null>(null);
+  const [update, setUpdate] = useState<UpdateState>({ kind: "unknown" });
+  /** The version whose notice was put off. */
+  const [putOff, setPutOff] = useState<string | null>(null);
 
   const keys = useMemo(() => bindings(settings.shortcuts), [settings.shortcuts]);
   setKeysInForce(keys);
+
+  // The second frame begins once the first one is on the screen.
+  useEffect(() => {
+    requestAnimationFrame(() => requestAnimationFrame(() => void commands.pageReady()));
+  }, []);
 
   const refreshSettings = useRef<() => void>(() => undefined);
   useEffect(() => {
@@ -282,6 +295,23 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     const secrets = closing === "window" ? null : await commands.onlyInTabs(openTabItems({ ...tabs, tabs: lost }, changed));
     const names = secrets?.status === "ok" ? [...new Set(secrets.data.flat())] : [];
     setDialog({ kind: "discard", lost, names, closing });
+  };
+  const forgotten = (lost: readonly Forgotten[]) => lost.map(({ tab, names }) => t("forget.of", { name: tabName(t, tab), names: names.join(", ") })).join("; ");
+  const checkForUpdate = async () => {
+    setUpdate({ kind: "checking" });
+    const result = await commands.checkForUpdate();
+    setUpdate(result.status === "ok" ? { kind: "checked", found: result.data } : { kind: "failed", text: errorText(t, result.error) });
+  };
+  /** Asks whether to install an update, with what would be lost: it starts the app again. */
+  const askToUpdate = async (offer: Offer) => {
+    const lost = await keepNow();
+    const notSaved = lost === null ? unsaved(tabs, allTabs, changed) : [];
+    const warnings = [
+      ...([...handles.current.values()].some((tab) => tab.can("cancel_request")) ? [t("updates.sending")] : []),
+      ...(notSaved.length > 0 ? [t("updates.notKept", { what: notSaved.map((tab) => tabName(t, tab)).join(", ") })] : []),
+      ...(lost !== null && lost.length > 0 ? [t("updates.forgets", { what: forgotten(lost) })] : []),
+    ];
+    setDialog({ kind: "update", offer, keeps: lost !== null, warnings });
   };
   /** Saves a tab, asking what it needs to, and then goes on with what was next. */
   const save = async (tab: Draft, next: Next | null, over = false) => {
@@ -633,8 +663,14 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   };
 
   // The listeners below live as long as the window and call what the last render made.
-  const latest = useRef({ keys, run, goTo, askToClose, blocked });
-  latest.current = { keys, run, goTo, askToClose, blocked };
+  const latest = useRef({ keys, run, goTo, askToClose, blocked, checkForUpdate });
+  latest.current = { keys, run, goTo, askToClose, blocked, checkForUpdate };
+  // Once, as the app starts, when the settings say so. What fails is said in Settings only.
+  const checksOnStart = useRef(settings.updatesCheckOnStart);
+  useEffect(() => {
+    if (checksOnStart.current) void latest.current.checkForUpdate();
+    checksOnStart.current = false;
+  }, []);
   useEffect(() => {
     const onKey = (event: KeyboardEvent) => {
       // The app's keys do not act behind a dialog.
@@ -747,10 +783,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             category={dialog.category}
             settings={settings}
             problem={problem}
+            update={update}
             onCategory={(category) => setDialog({ kind: "settings", category })}
+            onCheckUpdate={() => void checkForUpdate()}
+            onUpdate={(offer) => void askToUpdate(offer)}
             onClose={() => setDialog(null)}
           />
         );
+      case "update":
+        return <UpdateDialog offer={dialog.offer} keeps={dialog.keeps} warnings={dialog.warnings} onKeep={keepNow} onClose={() => setDialog(null)} />;
       case "discard": {
         const { closing, lost, names } = dialog;
         const several = lost.length > 1;
@@ -790,12 +831,11 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           />
         );
       }
-      case "forget": {
-        const what = dialog.lost.map(({ tab, names }) => t("forget.of", { name: tabName(t, tab), names: names.join(", ") })).join("; ");
+      case "forget":
         return (
           <ConfirmDialog
             title={t("forget.title")}
-            text={t("forget.text", { what })}
+            text={t("forget.text", { what: forgotten(dialog.lost) })}
             confirm={t("forget.confirm")}
             cancel={t("discard.cancel")}
             onConfirm={() => {
@@ -805,7 +845,6 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onCancel={() => setDialog(null)}
           />
         );
-      }
       case "save": {
         const { tab, next } = dialog;
         const { tree } = requests;
@@ -1112,6 +1151,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     }
   };
 
+  const offer = offered(update);
   return (
     <div className="app" data-side-panel={panel.kind} data-sidebar-side={settings.sidebar}>
       <TitleBar blocked={blocked} onSearch={() => run("command_palette")} onClose={() => void askToClose("window")} />
@@ -1151,6 +1191,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onPin={pinTab}
             onReopen={closedTabs.canReopen ? () => run("reopen_tab") : null}
           />
+          {offer !== null && offer.version !== putOff && <UpdateNotice offer={offer} onUpdate={() => void askToUpdate(offer)} onLater={() => setPutOff(offer.version)} />}
           {open.status === "error" && open.error.kind !== "noPersonalFolder" && (
             <p className="notice" role="alert">
               {errorText(t, open.error)}

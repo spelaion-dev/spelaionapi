@@ -2706,6 +2706,29 @@ const steps = [
     },
   ],
   [
+    "Settings says that this build does not update itself, and keeps whether it looks for updates",
+    async () => {
+      await page.clickButton("Settings", { label: true });
+      await page.waitForDialog("Appearance");
+      await page.clickButton("Updates");
+      const [, does] = texts.en.updates.notConfigured.split("{{current}}. ");
+      await page.waitForDialog(does);
+      await page.accessible("the updates in the dark theme");
+      await page.shot("79-updates-dark");
+      await page.clickButton(texts.en.updates.checkNow);
+      await page.waitForDialog(does);
+      const check = await page.field(texts.en.updates.checkOnStart);
+      const press = () => driver.evaluate(`document.querySelector(${JSON.stringify(check)}).click()`);
+      await press();
+      await saved("check_on_start = false");
+      await press();
+      await saved("check_on_start = true");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      expect(!(await driver.evaluate("document.querySelector('.update-notice') !== null")), "an update was offered to a build that cannot install it");
+    },
+  ],
+  [
     "with a dialog open the title bar still works, and nothing else does",
     async () => {
       await page.clickButton("Settings", { label: true });

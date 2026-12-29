@@ -11,6 +11,9 @@ apps/desktop/smoke/out/
 # Tauri
 **/src-tauri/gen/schemas/
 
+# The command line, copied there for the installers to carry
+**/src-tauri/binaries/
+
 # Editors / OS
 .vscode/*
 !.vscode/extensions.json

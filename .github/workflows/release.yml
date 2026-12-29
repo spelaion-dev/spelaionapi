@@ -1,0 +1,534 @@
+# The installers of the app and of its command line, after SpelaionSSH's and SpelaionDB's
+# workflows (docs/releasing.md). release-tag.yml starts it on `main` for a version's tag: it
+# verifies the tag, builds its commit, checks what came out and publishes it.
+#
+# - Windows: an NSIS installer, per user (no administrator), in English and Spanish.
+# - macOS: a dmg for each architecture, built and checked on a Mac of its own; macOS 12 or later.
+# - Linux: an AppImage, a deb and an rpm, built on Ubuntu 22.04 so that they run on systems as
+#   old as it: a program needs the glibc that it was built with, or a newer one.
+#
+# Each one carries the command line, `spelaionapi`, beside the app. It is also published by
+# itself, for a CI that checks a repository (`spelaionapi check`).
+#
+# Signed updates: every build takes `tauri.update.conf.json`, so each system's installer gets a
+# signature and `latest.json` names them for the app. A release signs with the secret
+# RELEASE_UPDATE_KEY of the `release-signing` environment, and its public half must be in that
+# file: without either, the build stops and nothing is published. The signatures must verify
+# against the public key that the build gave the app, or nothing is published either.
+#
+# Rehearsal: a pull request that changes any of the files below runs every job but the last,
+# with no secret and a key made on the runner and thrown away with it. So does running this by
+# hand with its fields empty. What it builds stays as the run's artifacts.
+#
+# Signing by Windows and by Apple waits for the owners' certificates. The steps are here, and do
+# nothing while their secrets do not exist.
+#
+# Versions: actions are pinned to a commit (the comment names the release) and Rust to a
+# version, the same ones as ci.yml: bump them together.
+name: Release
+
+on:
+  pull_request:
+    paths:
+      - .github/workflows/release.yml
+      - .github/workflows/release-tag.yml
+      - .github/scripts/release-source.sh
+      # The release profile.
+      - Cargo.toml
+      - apps/cli/Cargo.toml
+      - apps/cli/build.rs
+      - apps/desktop/scripts/release.mjs
+      - apps/desktop/scripts/start-in-container.sh
+      - apps/desktop/src-tauri/tauri.conf.json
+      - apps/desktop/src-tauri/tauri.update.conf.json
+      - apps/desktop/src-tauri/src/update.rs
+  workflow_dispatch:
+    inputs:
+      release_tag:
+        description: Release tag (leave both fields empty for a rehearsal)
+        type: string
+        required: false
+      release_sha:
+        description: SHA from the tag push
+        type: string
+        required: false
+
+# Nothing by default: each job says what it needs.
+permissions: {}
+
+# Two runs for the same tag never race to make its release; a newer push to a pull request
+# replaces its rehearsal.
+concurrency:
+  group: release-${{ github.ref == 'refs/heads/main' && inputs.release_tag && format('tag-{0}', inputs.release_tag) || format('rehearsal-{0}', github.ref) }}
+  cancel-in-progress: ${{ github.ref != 'refs/heads/main' || !inputs.release_tag }}
+
+env:
+  CARGO_TERM_COLOR: always
+
+jobs:
+  version:
+    name: Version and notes
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    outputs:
+      tag: ${{ steps.source.outputs.tag }}
+      sha: ${{ steps.source.outputs.sha }}
+      tag_object: ${{ steps.source.outputs.tag_object }}
+      version: ${{ steps.version.outputs.version }}
+      prerelease: ${{ steps.version.outputs.prerelease }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          # The whole history and the tags: the notes list the commits since the last release,
+          # and a tag's commit must be on `main`.
+          fetch-depth: 0
+      - name: Resolve the release source
+        id: source
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ inputs.release_tag }}
+          RELEASE_SHA: ${{ inputs.release_sha }}
+        run: bash .github/scripts/release-source.sh
+      - name: Check out the verified revision
+        shell: bash
+        env:
+          REVISION: ${{ steps.source.outputs.sha }}
+        run: git checkout --detach "$REVISION"
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # The tag (in a rehearsal, nothing), the app, its page and the crates agree on the version.
+      - id: version
+        name: Check the versions
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          node apps/desktop/scripts/release.mjs version "$RELEASE_TAG" >> "$GITHUB_OUTPUT"
+          cat "$GITHUB_OUTPUT"
+      - name: Write the release notes
+        shell: bash
+        env:
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          mkdir -p "$RUNNER_TEMP/notes"
+          node apps/desktop/scripts/release.mjs notes "$RELEASE_TAG" > "$RUNNER_TEMP/notes/notes.md"
+          { echo "## Release notes a new release would get"; echo; cat "$RUNNER_TEMP/notes/notes.md"; } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: release-notes
+          path: ${{ runner.temp }}/notes/notes.md
+          if-no-files-found: error
+          retention-days: 14
+
+  app:
+    name: Installers · ${{ matrix.name }}
+    needs: version
+    env:
+      PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' }}
+    # Only a release: a rehearsal has no environment, and so none of its secrets.
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' && 'release-signing' || '' }}
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 90
+    permissions:
+      contents: read
+    strategy:
+      fail-fast: false
+      matrix:
+        # `platform` names the files after the computer that a person has.
+        include:
+          - name: Windows
+            os: windows-latest
+            bundles: nsis
+            target: x86_64-pc-windows-msvc
+            platform: windows-x64
+          - name: macOS Apple Silicon
+            os: macos-latest
+            bundles: app,dmg
+            target: aarch64-apple-darwin
+            platform: apple-silicon
+            arch: arm64
+          - name: macOS Intel
+            os: macos-26-intel
+            bundles: app,dmg
+            target: x86_64-apple-darwin
+            platform: intel
+            arch: x86_64
+          - name: Linux
+            os: ubuntu-22.04
+            bundles: appimage,deb,rpm
+            target: x86_64-unknown-linux-gnu
+            platform: linux-x64
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      # The "Rust" job's list in ci.yml. Only to build: the installers are checked on systems
+      # that have none of them.
+      - name: Install the system libraries (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=5 update
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends pkg-config \
+            libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev \
+            libdbus-1-dev \
+            libayatana-appindicator3-dev librsvg2-dev
+      - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+        with:
+          toolchain: 1.99.1
+          targets: ${{ matrix.target }}
+      # Read only: a release build shares little with CI's debug builds, and a cache saved for a
+      # tag is never used again.
+      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+        with:
+          save-if: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+          cache: npm
+          cache-dependency-path: apps/desktop/package-lock.json
+      - working-directory: apps/desktop
+        run: npm ci
+      # Windows code signing, once the owners have a certificate. Only for a tag, and only when
+      # the secret exists: the certificate goes into this runner's store and Tauri signs the app,
+      # the command line and the installer with it, by its thumbprint.
+      - name: Windows code signing, when its certificate exists
+        if: runner.os == 'Windows' && env.PRODUCTION == 'true'
+        shell: pwsh
+        env:
+          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
+          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
+        run: |
+          if (-not $env:WINDOWS_CERTIFICATE) {
+            Write-Output "::warning title=Not signed::The Windows installer is not code-signed: there is no WINDOWS_CERTIFICATE secret. SmartScreen warns whoever runs it (docs/releasing.md)."
+            exit 0
+          }
+          $file = Join-Path $env:RUNNER_TEMP 'certificate.pfx'
+          [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
+          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
+          $certificate = Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $password
+          Remove-Item $file
+          $config = @{ bundle = @{ windows = @{
+            certificateThumbprint = $certificate.Thumbprint
+            digestAlgorithm = 'sha256'
+            timestampUrl = 'http://timestamp.digicert.com'
+          } } } | ConvertTo-Json -Depth 5
+          $configFile = Join-Path $env:RUNNER_TEMP 'signing.conf.json'
+          Set-Content -Path $configFile -Value $config
+          "SIGNING_CONFIG=$configFile" >> $env:GITHUB_ENV
+      # Tauri's `externalBin` (only in tauri.update.conf.json) takes it from there, by its target.
+      - name: Build the command line
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+        run: |
+          cargo build --release --locked --target "$TARGET" -p spelaionapi-cli
+          exe=
+          if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
+          mkdir -p apps/desktop/src-tauri/binaries
+          cp "target/$TARGET/release/spelaionapi$exe" "apps/desktop/src-tauri/binaries/spelaionapi-$TARGET$exe"
+      # macOS signing and notarization, once the owners have an Apple Developer account: Tauri
+      # reads these variables. An empty one is unset, since Tauri takes one that exists, even
+      # empty, as given. Without them the app is signed ad hoc (`signingIdentity` "-" in
+      # tauri.conf.json), which Apple Silicon needs to run it at all.
+      - name: Build the installers
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          TARGET: ${{ matrix.target }}
+          BUNDLES: ${{ matrix.bundles }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.PRODUCTION == 'true' && secrets.RELEASE_UPDATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.PRODUCTION == 'true' && secrets.RELEASE_UPDATE_KEY_PASSWORD || '' }}
+          APPLE_CERTIFICATE: ${{ env.PRODUCTION == 'true' && secrets.APPLE_CERTIFICATE || '' }}
+          APPLE_CERTIFICATE_PASSWORD: ${{ env.PRODUCTION == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
+          APPLE_SIGNING_IDENTITY: ${{ env.PRODUCTION == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
+          APPLE_ID: ${{ env.PRODUCTION == 'true' && secrets.APPLE_ID || '' }}
+          APPLE_PASSWORD: ${{ env.PRODUCTION == 'true' && secrets.APPLE_PASSWORD || '' }}
+          APPLE_TEAM_ID: ${{ env.PRODUCTION == 'true' && secrets.APPLE_TEAM_ID || '' }}
+        run: |
+          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
+            if [ -z "${!name}" ]; then unset "$name"; fi
+          done
+          if [ "$RUNNER_OS" = macOS ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
+            echo "::warning title=Not signed::The macOS app is signed ad hoc and not notarized: Gatekeeper blocks its first start until it is allowed in System Settings (docs/releasing.md)."
+          fi
+          config="$RUNNER_TEMP/update.conf.json"
+          if [ "$PRODUCTION" = true ]; then
+            if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+              echo "::error::Set RELEASE_UPDATE_KEY in the release-signing environment (docs/releasing.md)."
+              exit 1
+            fi
+            node scripts/release.mjs update-config "$config"
+          else
+            # Signs this rehearsal only, and is gone with the runner.
+            npx tauri signer generate -w "$RUNNER_TEMP/rehearsal.key" --ci > /dev/null
+            export TAURI_SIGNING_PRIVATE_KEY="$RUNNER_TEMP/rehearsal.key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
+            node scripts/release.mjs update-config "$config" "$RUNNER_TEMP/rehearsal.key.pub"
+          fi
+          npm run tauri build -- --bundles "$BUNDLES" --target "$TARGET" --config "$config" ${SIGNING_CONFIG:+--config "$SIGNING_CONFIG"} -- --locked
+      # With each one's update signature beside it. The macOS dmg, and its update (the app as a
+      # `.app.tar.gz`), are named after the Mac that they are for.
+      - name: Collect the installers and the command line
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TARGET: ${{ matrix.target }}
+          PLATFORM: ${{ matrix.platform }}
+        run: |
+          set -euo pipefail
+          mkdir dist
+          out="target/$TARGET/release"
+          bundle="$out/bundle"
+          case "$RUNNER_OS" in
+            Windows) cp "$bundle"/nsis/*-setup.exe "$bundle"/nsis/*-setup.exe.sig dist/ ;;
+            macOS)
+              dmgs=("$bundle"/dmg/*.dmg)
+              test "${#dmgs[@]}" = 1 || { echo "::error::Expected one dmg in $bundle/dmg, found ${#dmgs[@]}."; exit 1; }
+              cp "${dmgs[0]}" "dist/SpelaionAPI_${VERSION}_${PLATFORM}.dmg"
+              cp "$bundle/macos/SpelaionAPI.app.tar.gz" "dist/SpelaionAPI_${VERSION}_${PLATFORM}.app.tar.gz"
+              cp "$bundle/macos/SpelaionAPI.app.tar.gz.sig" "dist/SpelaionAPI_${VERSION}_${PLATFORM}.app.tar.gz.sig" ;;
+            Linux)
+              for kind in appimage/*.AppImage deb/*.deb rpm/*.rpm; do cp "$bundle"/$kind "$bundle"/$kind.sig dist/; done ;;
+          esac
+          name="spelaionapi-cli_${VERSION}_${PLATFORM}"
+          mkdir "$name"
+          cp LICENSE "$name/"
+          if [ "$RUNNER_OS" = Windows ]; then
+            cp "$out/spelaionapi.exe" "$name/"
+            7z a "dist/$name.zip" "$name" > /dev/null
+          else
+            cp "$out/spelaionapi" "$name/"
+            tar czf "dist/$name.tar.gz" "$name"
+          fi
+          ls -l dist
+      # Kept before the checks below: one that fails leaves the installers to look at.
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: installers-${{ matrix.name }}
+          path: dist/*
+          if-no-files-found: error
+          retention-days: 14
+      # A secret that is not the key that the app trusts stops the release here: every installed
+      # copy would refuse its updates.
+      - name: Check the update signatures against the key that the app trusts
+        shell: bash
+        run: node apps/desktop/scripts/release.mjs verify-artifacts dist "$RUNNER_TEMP/update.conf.json"
+
+      # ── Install and start each installer ────────────────────────────────────────────────
+      # Each check installs it as a person would, runs the command line that came with it, and
+      # starts the app with a personal folder of its own: it passes when the app still runs, with
+      # its window open, 20 seconds later. Linux does it in new containers; Windows and macOS on
+      # the runner itself, which has more than a new computer: what a Windows without Visual C++
+      # would miss is looked for in the programs.
+      - name: Install and start (Windows)
+        if: runner.os == 'Windows'
+        shell: pwsh
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          $ErrorActionPreference = 'Stop'
+          $setup = Get-Item dist\*-setup.exe
+          $installer = Start-Process -FilePath $setup.FullName -ArgumentList '/S' -Wait -PassThru
+          if ($installer.ExitCode -ne 0) { throw "The installer ended with $($installer.ExitCode)." }
+          $dir = Join-Path $env:LOCALAPPDATA 'SpelaionAPI'
+          Get-ChildItem $dir | Format-Table Name, Length
+          $app = Join-Path $dir 'spelaionapi-desktop.exe'
+          $cli = Join-Path $dir 'spelaionapi.exe'
+          node apps/desktop/scripts/release.mjs runtime $app $cli
+          if ($LASTEXITCODE -ne 0) { throw "What was installed does not start on a Windows without Visual C++." }
+          $said = & $cli --version
+          if ($said -ne "spelaionapi $env:VERSION") { throw "The command line says '$said', not 'spelaionapi $env:VERSION'." }
+          $env:SPELAION_USER_DIR = Join-Path $env:RUNNER_TEMP 'personal'
+          $env:WEBVIEW2_USER_DATA_FOLDER = Join-Path $env:RUNNER_TEMP 'webview2'
+          $process = Start-Process -FilePath $app -PassThru
+          Start-Sleep -Seconds 20
+          $process.Refresh()
+          if ($process.HasExited) { throw "The app ended by itself, with $($process.ExitCode)." }
+          if ($process.MainWindowTitle -ne 'SpelaionAPI') { throw "The app runs, but its window is '$($process.MainWindowTitle)', not 'SpelaionAPI'." }
+          Write-Output "Started, with its window open."
+          Stop-Process -Id $process.Id -Force
+          Start-Sleep -Seconds 2
+          $uninstaller = Start-Process -FilePath (Join-Path $dir 'uninstall.exe') -ArgumentList '/S' -Wait -PassThru
+          if ($uninstaller.ExitCode -ne 0) { throw "The uninstaller ended with $($uninstaller.ExitCode)." }
+          # It copies itself elsewhere and finishes from there.
+          for ($i = 0; $i -lt 30 -and ((Test-Path $app) -or (Test-Path $cli)); $i++) { Start-Sleep -Seconds 1 }
+          if ((Test-Path $app) -or (Test-Path $cli)) { throw "The uninstaller left a program in $dir." }
+          Write-Output "Uninstalled."
+      - name: Install and start (macOS)
+        if: runner.os == 'macOS'
+        shell: bash
+        env:
+          ARCH: ${{ matrix.arch }}
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          dmg=$(ls dist/*.dmg)
+          mount="$RUNNER_TEMP/dmg"
+          # The dmg shows the license and asks to agree before it mounts, as it does for a
+          # person: the answer is yes.
+          hdiutil attach -nobrowse -readonly -mountpoint "$mount" "$dmg" < <(yes) > /dev/null
+          test -d "$mount/SpelaionAPI.app" || { echo "::error::The dmg did not mount, or holds no SpelaionAPI.app."; exit 1; }
+          test -L "$mount/Applications" || { echo "::error::The dmg has no link to /Applications to drag the app onto."; exit 1; }
+          apps="$RUNNER_TEMP/Applications"
+          mkdir -p "$apps"
+          cp -R "$mount/SpelaionAPI.app" "$apps/"
+          hdiutil detach "$mount"
+          app="$apps/SpelaionAPI.app"
+          binary="$app/Contents/MacOS/$(defaults read "$app/Contents/Info" CFBundleExecutable)"
+          cli="$app/Contents/MacOS/spelaionapi"
+          test "$binary" != "$cli" || { echo "::error::The app starts the command line."; exit 1; }
+          for program in "$binary" "$cli"; do
+            archs=$(lipo -archs "$program")
+            test "$archs" = "$ARCH" || { echo "::error::$program is built for $archs, not for $ARCH."; exit 1; }
+          done
+          minimum=$(defaults read "$app/Contents/Info" LSMinimumSystemVersion)
+          test "$minimum" = "12.0" || { echo "::error::LSMinimumSystemVersion is $minimum, not 12.0."; exit 1; }
+          codesign --verify --deep --strict "$app"
+          codesign -dv "$app" 2>&1 | grep -E 'Signature|Authority|TeamIdentifier' || true
+          said=$("$cli" --version)
+          test "$said" = "spelaionapi $VERSION" || { echo "::error::The command line says '$said'."; exit 1; }
+          SPELAION_USER_DIR="$RUNNER_TEMP/personal" "$binary" > "$RUNNER_TEMP/app.log" 2>&1 &
+          pid=$!
+          sleep 20
+          if ! kill -0 "$pid" 2> /dev/null; then
+            cat "$RUNNER_TEMP/app.log"
+            wait "$pid" || echo "::error::The app ended by itself, with $?."
+            exit 1
+          fi
+          echo "Started. (Its window is not checked: a runner gives no access to the window list.)"
+          kill "$pid"
+      # The deb in Ubuntu 22.04 and Debian 13, the rpm in Fedora, the AppImage in an Ubuntu that
+      # has no WebKitGTK: each in a new container, with only a virtual display added.
+      - name: Install and start (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          check="$GITHUB_WORKSPACE/apps/desktop/scripts/start-in-container.sh"
+          deb=$(basename dist/*.deb); rpm=$(basename dist/*.rpm); appimage=$(basename dist/*.AppImage)
+          run() {
+            image=$1; shift
+            echo "::group::$image: $*"
+            docker run --rm -v "$PWD/dist:/dist:ro" -v "$check:/check.sh:ro" "$image" sh /check.sh "$@"
+            echo "::endgroup::"
+          }
+          run ubuntu:22.04 deb "/dist/$deb" "$VERSION"
+          run debian:13 deb "/dist/$deb" "$VERSION"
+          run fedora:latest rpm "/dist/$rpm" "$VERSION"
+          run ubuntu:24.04 appimage "/dist/$appimage" "$VERSION"
+
+  # latest.json, which the app reads to look for an update, and SHA256SUMS, with which a person
+  # checks what they downloaded.
+  manifest:
+    name: Update manifest and checksums
+    needs: [version, app]
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ needs.version.outputs.sha }}
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+      - name: Write latest.json and SHA256SUMS
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+        run: |
+          set -euo pipefail
+          node apps/desktop/scripts/release.mjs manifest "v$VERSION" notes/notes.md dist
+          node apps/desktop/scripts/release.mjs checksums dist
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          {
+            echo "## Update manifest"; echo; echo '```json'; cat dist/latest.json; echo '```'
+            echo; echo "## Checksums"; echo; echo '```'; cat dist/SHA256SUMS; echo '```'
+          } >> "$GITHUB_STEP_SUMMARY"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-manifest
+          path: |
+            dist/latest.json
+            dist/SHA256SUMS
+          if-no-files-found: error
+          retention-days: 14
+
+  release:
+    name: Publish the release
+    needs: [version, app, manifest]
+    if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != ''
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: dist
+          merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-manifest
+          path: dist
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: release-notes
+          path: notes
+      # The files that were checked are the files that are published, and the tag is still the
+      # one that was built. The release is a draft until it has them all.
+      - name: Make or complete the release
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          GH_REPO: ${{ github.repository }}
+          RELEASE_TAG: ${{ needs.version.outputs.tag }}
+          EXPECTED_TAG_OBJECT: ${{ needs.version.outputs.tag_object }}
+          VERSION: ${{ needs.version.outputs.version }}
+          PRERELEASE: ${{ needs.version.outputs.prerelease }}
+        run: |
+          set -euo pipefail
+          test -s dist/latest.json || { echo "::error::No latest.json: nothing is published without it."; exit 1; }
+          (cd dist && sha256sum --check --strict SHA256SUMS)
+          current=$(gh api "repos/$GH_REPO/git/ref/tags/$RELEASE_TAG" --jq .object.sha)
+          if [ "$current" != "$EXPECTED_TAG_OBJECT" ]; then
+            echo "::error::The tag changed during the build. Its installers are not published."
+            exit 1
+          fi
+          draft=$(gh release view "$RELEASE_TAG" --json isDraft --jq .isDraft 2> /dev/null || true)
+          if [ -n "$draft" ]; then
+            echo "The release $RELEASE_TAG exists: the installers are added to it, and its notes and its state stay as they are."
+            gh release upload "$RELEASE_TAG" dist/* --clobber
+            # A run that failed halfway leaves one, and so does a person who is preparing it.
+            if [ "$draft" = true ]; then
+              echo "::error::The release $RELEASE_TAG has its installers and is still a draft, which nobody sees: read it on GitHub and publish it there."
+              exit 1
+            fi
+          else
+            flags=(--draft --verify-tag --title "SpelaionAPI $VERSION" --notes-file notes/notes.md)
+            if [ "$PRERELEASE" = true ]; then flags+=(--prerelease); fi
+            gh release create "$RELEASE_TAG" "${flags[@]}" dist/*
+            if [ "$PRERELEASE" = true ]; then
+              gh release edit "$RELEASE_TAG" --draft=false
+            else
+              gh release edit "$RELEASE_TAG" --draft=false --latest
+            fi
+          fi

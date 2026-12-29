@@ -27,7 +27,9 @@ mod problems;
 mod requests;
 mod sends;
 mod settings;
+mod startup;
 mod tables;
+mod update;
 mod window;
 mod written;
 
@@ -132,6 +134,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,
+            startup::page_ready,
+            update::check_for_update,
+            update::download_update,
+            update::install_update,
             window::set_window_title,
             window::toggle_full_screen,
             window::page_closes_window,
@@ -140,6 +146,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
         ])
         .events(tauri_specta::collect_events![
             settings::SettingsChanged,
+            update::UpdateProgress,
             history::HistoryChanged,
             window::WindowCloseRequested,
         ])
@@ -171,7 +178,14 @@ pub fn run() {
     }
 
     let typed = builder.invoke_handler();
+    let context = tauri::generate_context!();
+    let updates = update::Updates::new(&context, spelaionapi_core::personal_folder().as_deref());
     let app = tauri::Builder::default();
+    let app = if updates.configured() {
+        app.plugin(update::plugin())
+    } else {
+        app
+    };
     #[cfg(target_os = "macos")]
     let app = app.menu(menu::build).on_menu_event(menu::on_event);
     let result = app
@@ -189,6 +203,7 @@ pub fn run() {
         .manage(open_tabs::Keeping::default())
         .manage(open_tabs::Closed::default())
         .manage(window::WindowClosing::default())
+        .manage(updates)
         .on_window_event(window::on_window_event)
         .setup(move |app| {
             builder.mount_events(app);
@@ -196,7 +211,7 @@ pub fn run() {
             history::start(app.handle());
             Ok(())
         })
-        .run(tauri::generate_context!());
+        .run(context);
     if let Err(e) = result {
         eprintln!("could not start SpelaionAPI: {e}");
         std::process::exit(1);

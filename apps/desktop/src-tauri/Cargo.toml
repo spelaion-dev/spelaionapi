@@ -45,6 +45,9 @@ base64 = { workspace = true }
 # Catches a panic of an async command (src/panics.rs).
 futures-util = "0.3"
 serde = { workspace = true }
+# Tauri's generated context names it once the configuration has a plugin's section: the updater's,
+# in an installer.
+serde_json = "1"
 spelaion-files = { workspace = true }
 spelaionapi-core = { workspace = true }
 # `#[command]`: a Tauri command that answers even when it panics (src/panics.rs).
@@ -56,12 +59,14 @@ specta-typescript = "0.0.13"
 tauri = { version = "2", features = [] }
 # "Save": the system's own dialog, opened from src/answers.rs and never by the page.
 tauri-plugin-dialog = "2"
+# Signed updates (src/update.rs): it looks, downloads, verifies against the public key of
+# tauri.update.conf.json and installs. Only an installer has that file's configuration.
+tauri-plugin-updater = "2"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
 thiserror = { workspace = true }
 
 # Tauri's mock runtime: the tests invoke commands that panic (src/panics.rs).
 [dev-dependencies]
-serde_json = "1"
 tauri = { version = "2", features = ["test"] }
 tempfile = { workspace = true }
 

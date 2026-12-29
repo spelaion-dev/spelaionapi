@@ -139,4 +139,21 @@ pub enum CommandError {
     /// The system refused something of the window: what it said.
     #[error("the window did not change: {detail}")]
     Window { detail: String },
+    /// Looking for an update failed (no connection, GitHub did not answer): why.
+    #[error("could not look for an update: {detail}")]
+    UpdateCheckFailed { detail: String },
+    /// The update to install is not the one the last check offered. Nothing was installed.
+    #[error("that update is no longer the one offered")]
+    UpdateGone,
+    /// Another copy of the app runs, and installing the update would close it without asking.
+    /// Nothing was installed.
+    #[error("another SpelaionAPI is open")]
+    UpdateNotAlone,
+    /// The update arrived and is not what SpelaionAPI's key signed for that version: it may have
+    /// been tampered with. Nothing was installed.
+    #[error("the update to {version} was refused: {detail}")]
+    UpdateRefused { version: String, detail: String },
+    /// The update could not be downloaded or installed: why.
+    #[error("the update was not installed: {detail}")]
+    UpdateFailed { detail: String },
 }

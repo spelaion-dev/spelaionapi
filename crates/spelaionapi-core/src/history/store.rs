@@ -75,6 +75,25 @@ const OLDER: &str = "select id from sends indexed by sends_listed
 const NEWER: &str = "select id from sends indexed by sends_listed
      where id > ?1 and request_id = ?2 order by id limit 1";
 
+/// What the bodies take together. It is asked at every send, so it reads the index alone and only
+/// adds: which ones have to go is asked when some have to.
+pub(super) const TAKEN: &str =
+    "select coalesce(sum(octet_length(request) + coalesce(octet_length(body), 0)), 0)
+     from sends indexed by sends_bodies
+     where body is not null or json_extract(request, '$.body') is not null";
+const OLDEST_BODIES: &str = "select id, octet_length(request) + coalesce(octet_length(body), 0)
+     from sends indexed by sends_bodies
+     where body is not null or json_extract(request, '$.body') is not null
+     order by id";
+const DROP_BODIES: &str = "update sends set
+         body = null,
+         body_kept = case when body is null then body_kept else ?1 end,
+         request = case when json_extract(request, '$.body') is null then request
+             else json_set(request, '$.body', null, '$.without_body', json('true')) end
+     where id in (
+         select id from sends indexed by sends_bodies
+         where id <= ?2 and (body is not null or json_extract(request, '$.body') is not null))";
+
 /// How a send ended, in a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -147,6 +166,27 @@ pub struct Beside {
     pub newer: Option<i64>,
 }
 
+/// Lets go of the oldest bodies until all of them take up to `most` bytes.
+fn make_room(database: &Connection, most: usize) -> Result<(), HistoryError> {
+    let taken: i64 = database.query_row(TAKEN, [], |row| row.get(0))?;
+    let mut over = taken.saturating_sub(as_number(most));
+    if over <= 0 {
+        return Ok(());
+    }
+    let mut last = 0i64;
+    let mut query = database.prepare(OLDEST_BODIES)?;
+    let mut rows = query.query([])?;
+    while over > 0
+        && let Some(row) = rows.next()?
+    {
+        last = row.get(0)?;
+        over -= row.get::<_, i64>(1)?;
+    }
+    drop(rows);
+    database.execute(DROP_BODIES, params![written(&BodyKept::MadeRoom)?, last])?;
+    Ok(())
+}
+
 /// What was sent before. Every call waits for the disk.
 pub struct History {
     database: Mutex<Connection>,
@@ -183,7 +223,7 @@ impl History {
         })
     }
 
-    fn database(&self) -> MutexGuard<'_, Connection> {
+    pub(super) fn database(&self) -> MutexGuard<'_, Connection> {
         self.database.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
@@ -253,21 +293,7 @@ impl History {
             "delete from sends where id <= ?1",
             [id.saturating_sub(as_number(entries))],
         )?;
-        change.execute(
-            "update sends set
-                 body = null,
-                 body_kept = case when body is null then body_kept else ?1 end,
-                 request = case when json_extract(request, '$.body') is null then request
-                     else json_set(request, '$.body', null, '$.without_body', json('true')) end
-             where id in (
-                 select id from (
-                     select id, sum(octet_length(request) + coalesce(octet_length(body), 0))
-                         over (order by id desc) as so_far
-                     from sends indexed by sends_bodies
-                     where body is not null or json_extract(request, '$.body') is not null)
-                 where so_far > ?2)",
-            params![written(&BodyKept::MadeRoom)?, as_number(bodies)],
-        )?;
+        make_room(&change, bodies)?;
         change.commit()?;
         Ok(Some(id))
     }
