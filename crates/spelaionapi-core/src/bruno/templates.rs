@@ -19,10 +19,16 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
         else {
             continue;
         };
-        let name = after[..end].trim();
-        if !is_name(name) {
+        let written = after[..end].trim();
+        // A question can have any text.
+        let name = if written.starts_with(['?', '$']) {
+            is_name(written).then(|| written.to_owned())
+        } else {
+            in_parts(written)
+        };
+        let Some(name) = name else {
             continue;
-        }
+        };
         at = start + 2 + end + 2;
         // Each of these is called here as those of Postman's are.
         if name.starts_with('$') {
@@ -39,9 +45,9 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
                     asked.split(':').next().unwrap_or_default().trim()
                 ),
                 shown: for_people(&format!("{{{{{name}}}}}")),
-                whole: name.to_owned(),
+                whole: name.clone(),
             },
-            None => Piece::Name(in_parts(name)),
+            None => Piece::Name(name),
         });
     }
     if from < text.len() {
@@ -50,24 +56,50 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
     found
 }
 
-/// `a[0].b` is `a.0.b`: a list has its values by number.
-fn in_parts(name: &str) -> String {
-    let mut now = String::with_capacity(name.len());
-    let mut rest = name;
-    while let Some((before, after)) = rest.split_once('[') {
-        let Some((n, after)) = after.split_once(']') else {
-            break;
-        };
-        if n.is_empty() || !n.bytes().all(|b| b.is_ascii_digit()) {
-            return name.to_owned();
-        }
-        now.push_str(before);
-        now.push('.');
-        now.push_str(n);
-        rest = after;
+/// The variable that `written` is, with a dot before each part: `a[0].b` is `a.0.b`, and `a["b"]`,
+/// `a['b']` and `a[b]` are `a.b`. Bruno looks for each as `get` of lodash does.
+fn in_parts(written: &str) -> Option<String> {
+    if !written.contains('[') {
+        return is_name(written).then(|| written.to_owned());
     }
-    now.push_str(rest);
-    now
+    let mut parts: Vec<String> = Vec::new();
+    // What is in quotes can be anything, and the rest is as in any other name.
+    let mut others = String::new();
+    let mut rest = written;
+    while let Some(first) = rest.chars().next() {
+        if let Some((part, after)) = rest.strip_prefix('[').and_then(in_quotes) {
+            parts.push(part);
+            others.push('x');
+            rest = after;
+        } else if matches!(first, '.' | '[' | ']') {
+            rest = &rest[1..];
+        } else {
+            let end = rest.find(['.', '[', ']']).unwrap_or(rest.len());
+            parts.push(rest[..end].to_owned());
+            others.push_str(&rest[..end]);
+            rest = &rest[end..];
+        }
+    }
+    is_name(&others).then(|| parts.join("."))
+}
+
+/// What `text` starts with, when it is in quotes and a `]` closes it, and what is after.
+fn in_quotes(text: &str) -> Option<(String, &str)> {
+    let mut letters = text.char_indices();
+    let (_, quote) = letters.next().filter(|(_, c)| matches!(c, '"' | '\''))?;
+    let mut part = String::new();
+    while let Some((at, letter)) = letters.next() {
+        if letter == quote {
+            let after = text[at + 1..].strip_prefix(']')?;
+            return Some((part, after));
+        }
+        part.push(if letter == '\\' {
+            letters.next()?.1
+        } else {
+            letter
+        });
+    }
+    None
 }
 
 #[cfg(test)]
@@ -93,6 +125,17 @@ mod tests {
                 "{{user.name}}{{l[0].x}}",
                 vec![name("user.name"), name("l.0.x")],
             ),
+            (
+                "{{a[\"b\"]}}{{ a['b.c'][0].d }}{{a[b]}}{{[\"a\"]}}",
+                vec![name("a.b"), name("a.b.c.0.d"), name("a.b"), name("a")],
+            ),
+            (
+                r#"{{a["b\"c"]}}{{a['b\'c\\']}}"#,
+                vec![name("a.b\"c"), name(r"a.b'c\")],
+            ),
+            // One that is not closed, and a JSON.
+            ("{{a[\"b]}}", vec![text("{{a[\"b]}}")]),
+            ("{{\"a\": [\"b\"]}}", vec![text("{{\"a\": [\"b\"]}}")]),
             ("{{$guid}}-{{a}}", vec![text("{{$guid}}-"), name("a")]),
             ("{{#if}}", vec![text("{{#if}}")]),
             ("{{process.env.KEY}}", vec![name("process.env.KEY")]),

@@ -7,8 +7,10 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 
-use super::scopes::{AGAIN, Named, Pieces, Scopes, Variables};
-use crate::postman::{Import, LeftOut, What, for_people, name_of, put_together_more};
+use super::scopes::{Named, Pieces, Scopes, Variables};
+use crate::postman::{
+    AGAIN, Import, LeftOut, NotPostman, What, for_people, name_of, put_together_more,
+};
 use crate::secrets::is_secret_name;
 
 /// Folders in folders, at most. What is deeper is told, and is not read.
@@ -183,11 +185,7 @@ pub(crate) struct Part {
     pub media: String,
 }
 
-/// So much that nobody wrote it.
-#[derive(Debug, PartialEq, Eq)]
-pub(crate) struct TooMuch;
-
-pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, TooMuch> {
+pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, NotPostman> {
     let Theirs {
         collection,
         base,
@@ -209,7 +207,7 @@ pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, TooMu
     });
     let (base, mut environments) = walk.scopes.rows();
     if walk.scopes.is_too_much() {
-        return Err(TooMuch);
+        return Err(NotPostman::TooLarge);
     }
     let shown = walk.scopes.shown;
     let mut collections = Vec::new();
@@ -232,7 +230,7 @@ pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, TooMu
         .into_iter()
         .map(|(name, rows)| json!({ "name": name, "values": rows }))
         .collect();
-    let mut import = put_together_more(&collections, &environments);
+    let mut import = put_together_more(&collections, &environments)?;
     left_out.extend(walk.left_out);
     left_out.extend(walk.scopes.left_out);
     left_out.append(&mut import.left_out);
@@ -647,11 +645,7 @@ impl Walk {
         if self.language.path_as_it_is {
             url = self.with_paths(&url, &mut path);
         }
-        let has_query = url.contains('?') || request.query.iter().any(|row| row.enabled);
-        let (url, many) = self.scopes.address(&url, has_query);
-        for name in many {
-            self.leave_out(What::PathVariable(name));
-        }
+        let url = self.scopes.text(&url);
         let (whole, fragment) = match url.split_once('#') {
             Some((whole, fragment)) => (whole, format!("#{fragment}")),
             None => (url.as_str(), String::new()),

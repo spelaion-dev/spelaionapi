@@ -7,12 +7,13 @@ use std::path::Path;
 
 use serde_json::Value;
 
-use super::requests::Reader;
+use super::requests::{Reader, go_after_one_address};
 use super::secret_places::for_people;
 use super::variables::{
     Given, Uses, is_secret_in_query, named_in, without_users, worth, worth_of_all,
 };
-use super::{Import, NewEnvironment, NewVariable, What, Worth};
+use super::work::{A_ROW, Work};
+use super::{Import, NewEnvironment, NewVariable, What, Worth, starts};
 use crate::collections::variable_names;
 
 /// Why a file cannot be imported: one of Postman's, or of the other programs' (`importing`).
@@ -100,7 +101,13 @@ pub fn read_postman(files: &[(String, String)]) -> Result<Import, NotRead> {
             Kind::Environment(says) => environments.push(says),
         }
     }
-    Ok(put_together(&collections, &environments))
+    put_together(&collections, &environments).map_err(|problem| NotRead {
+        file: files
+            .first()
+            .map(|(file, _)| file.clone())
+            .unwrap_or_default(),
+        problem,
+    })
 }
 
 fn kind_of(text: &str) -> Result<Kind, NotPostman> {
@@ -165,70 +172,103 @@ pub(crate) fn name_of(name: Option<&Value>) -> String {
 struct Row {
     key: String,
     value: String,
-    is_secret: bool,
     /// What another program's files say: here alone it is not known to be one, and the others
     /// that have a part of its value.
     is_secret_elsewhere: bool,
     with: Vec<String>,
 }
 
-/// The variables of `rows`, once each: the last one that is on.
-fn given(rows: &[Value], reader: &mut Reader, place: &[String]) -> Vec<Row> {
-    let mut found: Vec<Row> = Vec::new();
-    for row in rows {
-        let key = row.get("key").or_else(|| row.get("id"));
-        let key = key.map(text_of).unwrap_or_default().trim().to_owned();
-        if key.is_empty() {
-            continue;
-        }
-        let is_off =
-            is_true(row, "disabled") || row.get("enabled").and_then(Value::as_bool) == Some(false);
-        if is_off {
-            reader.leave_out(place, What::VariableOff(for_people(&key)));
-            continue;
-        }
-        found.retain(|other| other.key != key);
-        found.push(Row {
-            value: row.get("value").map(text_of).unwrap_or_default(),
-            is_secret: row.get("type").and_then(Value::as_str) == Some("secret"),
-            is_secret_elsewhere: reader.has_more && is_true(row, "secretElsewhere"),
-            with: list(row, "with")
-                .iter()
-                .filter(|_| reader.has_more)
-                .map(text_of)
-                .collect(),
-            key,
-        });
-    }
-    found
+/// The variables of a file, once each: the last one that is on.
+#[derive(Default)]
+struct Rows {
+    all: Vec<Row>,
+    by_key: BTreeMap<String, usize>,
+    /// The ones that it says that are a secret, any of the times that it says them: also where
+    /// they are off.
+    secrets: BTreeSet<String>,
 }
 
-fn row<'a>(rows: &'a [Row], key: &str) -> Option<&'a Row> {
-    rows.iter().find(|row| row.key == key)
+impl Rows {
+    fn new(rows: &[Value], reader: &mut Reader, place: &[String]) -> Self {
+        let mut found = Self::default();
+        for row in rows {
+            let key = row.get("key").or_else(|| row.get("id"));
+            let key = key.map(text_of).unwrap_or_default().trim().to_owned();
+            if key.is_empty() {
+                continue;
+            }
+            if row.get("type").and_then(Value::as_str) == Some("secret") {
+                found.secrets.insert(key.clone());
+            }
+            let is_off = is_true(row, "disabled")
+                || row.get("enabled").and_then(Value::as_bool) == Some(false);
+            if is_off {
+                reader.leave_out(place, What::VariableOff(for_people(&key)));
+                continue;
+            }
+            let value = row.get("value").map(text_of).unwrap_or_default();
+            found.all.push(Row {
+                key,
+                value,
+                is_secret_elsewhere: reader.has_more && is_true(row, "secretElsewhere"),
+                with: list(row, "with")
+                    .iter()
+                    .filter(|_| reader.has_more)
+                    .map(text_of)
+                    .collect(),
+            });
+        }
+        let mut last: BTreeMap<String, usize> = BTreeMap::new();
+        for (at, row) in found.all.iter().enumerate() {
+            last.insert(row.key.clone(), at);
+        }
+        let mut at = 0;
+        found.all.retain(|row| {
+            at += 1;
+            last.get(&row.key) == Some(&(at - 1))
+        });
+        let keys = found.all.iter().enumerate();
+        found.by_key = keys.map(|(at, row)| (row.key.clone(), at)).collect();
+        found
+    }
+
+    fn get(&self, key: &str) -> Option<&Row> {
+        self.all.get(*self.by_key.get(key)?)
+    }
+
+    fn is_secret(&self, key: &str) -> bool {
+        self.secrets.contains(key)
+    }
 }
 
 /// A collection, with its variables and the names of all that it uses.
 struct Read<'a> {
     says: &'a Value,
     name: String,
-    rows: Vec<Row>,
+    rows: Rows,
     uses: BTreeSet<String>,
 }
 
 impl<'a> Read<'a> {
-    fn new(says: &'a Value, environments: &[(String, Vec<Row>)], reader: &mut Reader) -> Self {
+    fn new(says: &'a Value, environments: &[(String, Rows)], reader: &mut Reader) -> Self {
         let name = name_of(says.get("info").and_then(|info| info.get("name")));
-        let rows = given(list(says, "variable"), reader, std::slice::from_ref(&name));
+        let rows = Rows::new(list(says, "variable"), reader, std::slice::from_ref(&name));
         let written = says.to_string();
-        let mut uses: BTreeSet<String> = rows.iter().map(|row| row.key.clone()).collect();
-        let mut left: Vec<String> = named(&written).collect();
-        while let Some(key) = left.pop() {
+        let mut uses: BTreeSet<String> = rows.all.iter().map(|row| row.key.clone()).collect();
+        let mut left: BTreeSet<String> = named(&written).collect();
+        let mut seen: BTreeSet<String> = BTreeSet::new();
+        while let Some(key) = left.pop_first() {
             // What an environment gives it can have others.
-            let values = environments.iter().filter_map(|(_, rows)| row(rows, &key));
-            if uses.insert(key.clone()) || row(&rows, &key).is_some() {
-                let more = values.flat_map(|row| named(&row.value));
-                left.extend(more.filter(|other| !uses.contains(other)));
+            let values = environments.iter().filter_map(|(_, rows)| rows.get(&key));
+            let values: Vec<&str> = values.map(|row| row.value.as_str()).collect();
+            let letters: usize = values.iter().map(|value| value.len()).sum();
+            if reader.work.adds(environments.len() + letters) {
+                break;
             }
+            let more = values.into_iter().flat_map(named);
+            left.extend(more.filter(|other| !uses.contains(other) && !seen.contains(other)));
+            uses.insert(key.clone());
+            seen.insert(key);
         }
         Self {
             says,
@@ -245,7 +285,11 @@ fn named(text: &str) -> impl Iterator<Item = String> {
 
 /// The variables that each collection has to have as its own: in Postman one never sees another's.
 /// Those of an environment are of them all, but for the ones whose value has one of these.
-fn apart(collections: &[Read<'_>], environments: &[(String, Vec<Row>)]) -> BTreeSet<String> {
+fn apart(
+    collections: &[Read<'_>],
+    environments: &[(String, Rows)],
+    work: &mut Work,
+) -> BTreeSet<String> {
     let mut apart = BTreeSet::new();
     let Some((first, others)) = collections.split_first() else {
         return apart;
@@ -253,49 +297,60 @@ fn apart(collections: &[Read<'_>], environments: &[(String, Vec<Row>)]) -> BTree
     if others.is_empty() {
         return apart;
     }
-    for key in collections
-        .iter()
-        .flat_map(|one| &one.rows)
-        .map(|row| &row.key)
-    {
+    let keys = collections.iter().flat_map(|one| &one.rows.all);
+    let keys: BTreeSet<&String> = keys.map(|row| &row.key).collect();
+    for key in keys {
+        if work.adds(environments.len() + collections.len()) {
+            return apart;
+        }
         let is_an_environments = !environments.is_empty()
-            && environments
-                .iter()
-                .all(|(_, rows)| row(rows, key).is_some());
-        let value = |one: &Read<'_>| row(&one.rows, key).map(|row| row.value.clone());
+            && environments.iter().all(|(_, rows)| rows.get(key).is_some());
+        let value = |one: &Read<'_>| one.rows.get(key).map(|row| row.value.clone());
         let there = value(first);
         let is_the_same = there.is_some() && others.iter().all(|one| value(one) == there);
         if !is_an_environments && !is_the_same {
             apart.insert(key.clone());
         }
     }
+    // And the ones that have one of those in their value.
+    let mut users: BTreeMap<String, Vec<&String>> = BTreeMap::new();
     let rows = collections.iter().map(|one| &one.rows);
     let rows = rows.chain(environments.iter().map(|(_, rows)| rows));
-    let rows: Vec<&Row> = rows.flatten().collect();
-    loop {
-        let before = apart.len();
-        for row in &rows {
-            if named(&row.value).any(|name| apart.contains(&name)) {
-                apart.insert(row.key.clone());
-            }
-        }
-        if apart.len() == before {
-            return apart;
+    for row in rows.flat_map(|rows| &rows.all) {
+        for name in named(&row.value) {
+            users.entry(name).or_default().push(&row.key);
         }
     }
+    let mut left: Vec<String> = apart.iter().cloned().collect();
+    while let Some(name) = left.pop() {
+        for user in users.remove(&name).unwrap_or_default() {
+            if apart.insert(user.clone()) {
+                left.push(user.clone());
+            }
+        }
+    }
+    apart
 }
 
 /// What an environment has here: its own variables, which win over a collection's, as in
-/// Postman, and the ones of the collections. Here a variable is always of an environment.
-fn all_of(rows: &[Row], collections: &[Read<'_>], reader: &mut Reader) -> Vec<Given> {
+/// Postman, and the ones of the collections. Here a variable is always of an environment. One
+/// that is a secret for any of them is so, whoever says it again without saying that: only
+/// another value, of another collection, is another thing.
+fn all_of(
+    rows: &Rows,
+    collections: &[Read<'_>],
+    reader: &mut Reader,
+    written: &mut Work,
+) -> Vec<Given> {
     let mut found: Vec<Given> = Vec::new();
     let mut there: BTreeSet<String> = BTreeSet::new();
-    let mut add = |reader: &mut Reader, row: &Row, is_environments: bool| {
+    let mut add = |reader: &mut Reader, row: &Row, is_secret: bool, is_environments: bool| {
         let name = reader.names.of(&row.key);
-        if there.insert(name.clone()) {
+        if !written.is_too_much() && there.insert(name.clone()) {
+            written.writes(row.value.len());
             found.push(Given {
                 value: reader.names.written(&row.value),
-                is_secret: row.is_secret,
+                is_secret,
                 is_secret_elsewhere: row.is_secret_elsewhere,
                 with: row.with.iter().map(|name| reader.names.of(name)).collect(),
                 of_environment: is_environments.then(|| row.key.clone()),
@@ -303,32 +358,51 @@ fn all_of(rows: &[Row], collections: &[Read<'_>], reader: &mut Reader) -> Vec<Gi
             });
         }
     };
+    let is_secret = |row: &Row, is_environments: bool| {
+        let is_it = |one: &Read<'_>| {
+            let is_the_same = |own: &Row| own.value == row.value;
+            one.rows.is_secret(&row.key)
+                && (is_environments || one.rows.get(&row.key).is_none_or(is_the_same))
+        };
+        rows.is_secret(&row.key) || collections.iter().any(is_it)
+    };
     let is_used = |row: &Row| collections.iter().any(|one| one.uses.contains(&row.key));
-    for row in rows {
+    for row in &rows.all {
+        reader.work.adds(collections.len());
         // One that is of each, and that none has.
         if !reader.names.apart.contains(&row.key) || !is_used(row) {
-            add(reader, row, true);
+            add(reader, row, is_secret(row, true), true);
         }
     }
     for (number, one) in collections.iter().enumerate() {
-        reader.names.are_of(number, &one.name);
-        for row in rows.iter().filter(|row| one.uses.contains(&row.key)) {
-            add(reader, row, true);
+        let len = rows.all.len() + one.rows.all.len();
+        if reader.work.adds(len.saturating_mul(collections.len())) {
+            break;
         }
-        for row in &one.rows {
-            add(reader, row, false);
+        reader.names.are_of(number, &one.name);
+        for row in rows.all.iter().filter(|row| one.uses.contains(&row.key)) {
+            add(reader, row, is_secret(row, true), true);
+        }
+        for row in &one.rows.all {
+            add(reader, row, is_secret(row, false), false);
         }
     }
     found
 }
 
-pub(crate) fn put_together(collections: &[Value], environments: &[Value]) -> Import {
+pub(crate) fn put_together(
+    collections: &[Value],
+    environments: &[Value],
+) -> Result<Import, NotPostman> {
     put_together_with(Reader::default(), collections, environments)
 }
 
 /// The same, of what another program's files say, written as Postman's: a folder can have
 /// headers, and what is sent, how long to wait.
-pub(crate) fn put_together_more(collections: &[Value], environments: &[Value]) -> Import {
+pub(crate) fn put_together_more(
+    collections: &[Value],
+    environments: &[Value],
+) -> Result<Import, NotPostman> {
     let reader = Reader {
         has_more: true,
         ..Reader::default()
@@ -336,33 +410,42 @@ pub(crate) fn put_together_more(collections: &[Value], environments: &[Value]) -
     put_together_with(reader, collections, environments)
 }
 
-fn put_together_with(mut reader: Reader, collections: &[Value], environments: &[Value]) -> Import {
-    let mut theirs: Vec<(String, Vec<Row>)> = Vec::new();
+fn put_together_with(
+    mut reader: Reader,
+    collections: &[Value],
+    environments: &[Value],
+) -> Result<Import, NotPostman> {
+    let mut theirs: Vec<(String, Rows)> = Vec::new();
     for says in environments {
         let name = name_of(says.get("name"));
         let place = std::slice::from_ref(&name);
-        let rows = given(list(says, "values"), &mut reader, place);
+        let rows = Rows::new(list(says, "values"), &mut reader, place);
         theirs.push((name, rows));
     }
     let collections: Vec<Read<'_>> = collections
         .iter()
         .map(|says| Read::new(says, &theirs, &mut reader))
         .collect();
-    reader.names.apart = apart(&collections, &theirs);
+    reader.names.apart = apart(&collections, &theirs, &mut reader.work);
     if theirs.is_empty() {
         let first = collections.first().map(|one| one.name.clone());
-        theirs.push((first.unwrap_or_else(|| name_of(None)), Vec::new()));
+        theirs.push((first.unwrap_or_else(|| name_of(None)), Rows::default()));
     }
     if let Some(first) = collections.first() {
         reader.names.are_of(0, &first.name);
     }
     let mut own: Vec<(String, Vec<Given>)> = Vec::new();
+    // All of them are there at once.
+    let mut written = Work::default();
     for (name, rows) in theirs {
-        let rows = all_of(&rows, &collections, &mut reader);
+        let rows = all_of(&rows, &collections, &mut reader, &mut written);
+        if reader.work.is_too_much() || written.is_too_much() {
+            return Err(NotPostman::TooLarge);
+        }
         own.push((name, rows));
     }
-    reader.hosts = without_a_scheme(&own);
-    let collections: Vec<_> = collections
+    reader.hosts = without_a_scheme(&own, &mut reader.work);
+    let mut collections: Vec<_> = collections
         .iter()
         .enumerate()
         .map(|(number, one)| {
@@ -370,15 +453,48 @@ fn put_together_with(mut reader: Reader, collections: &[Value], environments: &[
             reader.collection(one.says)
         })
         .collect();
+    for one in &collections {
+        reader.note_used(one);
+    }
 
     let mut built = Vec::new();
-    let uses = Uses::new(&reader.taken_out, reader.servers.clone());
+    let mut uses = Uses::new(&reader.taken_out, reader.servers.clone());
     for (name, rows) in &mut own {
         for one in without_users(rows, &uses.servers) {
             reader.leave_out(std::slice::from_ref(name), What::UserOfServer(one));
         }
     }
-    let all = worth_of_all(&own, &uses);
+    let mut all = worth_of_all(&own, &uses, &mut reader.work);
+    let starts = starts::write(&mut collections, &all, &mut reader);
+    if reader.work.is_too_much() {
+        return Err(NotPostman::TooLarge);
+    }
+    if !starts.is_empty() {
+        for (_, rows) in &mut own {
+            for one in &starts {
+                if written.writes(one.value.len()) {
+                    return Err(NotPostman::TooLarge);
+                }
+                rows.push(one.clone());
+            }
+        }
+        // Those say which server is asked now.
+        reader.used.clear();
+        reader.servers.clear();
+        for one in &collections {
+            reader.note_used(one);
+        }
+        uses.servers = reader.servers.clone();
+        all = worth_of_all(&own, &uses, &mut reader.work);
+    }
+    // What was taken out is of each environment too.
+    let taken_out = reader.taken_out.variables.len().saturating_mul(own.len());
+    if reader.work.is_too_much() || written.adds(taken_out.saturating_mul(A_ROW)) {
+        return Err(NotPostman::TooLarge);
+    }
+    for one in &mut collections {
+        go_after_one_address(one);
+    }
     for ((name, _), (found, without)) in own.into_iter().zip(all) {
         for one in without {
             reader.leave_out(std::slice::from_ref(&name), What::Nested(one));
@@ -416,12 +532,12 @@ fn put_together_with(mut reader: Reader, collections: &[Value], environments: &[
     let renamed = std::mem::take(&mut reader.names.changed);
     let mut left_out = reader.left_out;
     left_out.extend(renamed);
-    Import {
+    Ok(Import {
         collections,
         environments: built,
         left_out,
         no_value,
-    }
+    })
 }
 
 /// Whether the system's keychain can have it: the one of Windows has 2,560 bytes, in UTF-16.
@@ -434,10 +550,13 @@ fn has_room(worth: &Worth) -> bool {
 
 /// The variables that are a host with no scheme wherever they have a value: Postman sends to
 /// `http://` then, and here an address says it.
-fn without_a_scheme(environments: &[(String, Vec<Given>)]) -> BTreeSet<String> {
+fn without_a_scheme(environments: &[(String, Vec<Given>)], work: &mut Work) -> BTreeSet<String> {
     let mut found: BTreeMap<String, bool> = BTreeMap::new();
     for (_, rows) in environments {
-        for (name, worth) in worth(rows, &Uses::default()).0 {
+        let mut written = Work::default();
+        let worths = worth(rows, &Uses::default(), &mut written).0;
+        work.did(&written);
+        for (name, worth) in worths {
             let value = match &worth {
                 Worth::Text(text) => text.trim(),
                 Worth::Secret(secret) => secret.expose().trim(),
