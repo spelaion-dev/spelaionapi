@@ -26,6 +26,7 @@ use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, RequestOf, Step, TunnelProblem, Unsent,
 };
 use spelaionapi_core::history::History;
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{
     Answer, Arrival, Asked, Client, Draft, Failure, Phase, RouteAnswer, RouteProblem,
     RouteQuestion, RouteStep, SendProblem, SendState, Sending,
@@ -125,7 +126,7 @@ impl Person {
             given: None,
             environment: Some(folder.open(id).unwrap()),
             request: RequestOf::New,
-            proxy: Default::default(),
+            proxy: PersonsProxy::directly(),
             trusted: Some(self.trusted()),
         };
         unsent.prepare(&self.sources())

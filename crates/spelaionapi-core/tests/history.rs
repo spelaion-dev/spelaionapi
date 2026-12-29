@@ -16,6 +16,7 @@ use spelaionapi_core::collections::{
 };
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, SavedRequest, Step, Unsent};
 use spelaionapi_core::history::{BodyKept, History, Outcome, Past, Sought};
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Client, Draft, SendProblem, SendState};
 
 /// From the environment. With all that is written another way in an address, a JSON and an HTML.
@@ -85,7 +86,7 @@ impl Person {
                 id: "c/r".into(),
                 says: Request::new("GET", "/"),
             })),
-            proxy: Default::default(),
+            proxy: PersonsProxy::directly(),
             trusted: None,
         };
         let sources = SecretSources {

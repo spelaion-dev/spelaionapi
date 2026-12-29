@@ -13,6 +13,7 @@ use spelaion_files::secret_reading::SecretSources;
 use super::*;
 use crate::collections::{Body, CollectionsFolder, Content, Part, Row};
 use crate::problem::ProblemReason;
+use crate::proxy::PersonsProxy;
 use crate::send::{Draft, DraftProblem};
 use crate::trust::TrustedFolders;
 
@@ -160,7 +161,7 @@ impl Person {
             given: None,
             environment: Some(self.folder().open("e").unwrap()),
             request: RequestOf::New,
-            proxy: Default::default(),
+            proxy: PersonsProxy::directly(),
             trusted: None,
         }
     }
@@ -748,7 +749,7 @@ fn a_teams_environment_starts_no_program_and_has_its_own_entries() {
         given: None,
         environment: Some(folder.open("e").unwrap()),
         request: RequestOf::New,
-        proxy: Default::default(),
+        proxy: PersonsProxy::directly(),
         trusted: Some(TrustedFolders::new(&person.personal())),
     };
     let Step::AskSecrets(asked) = unsent.prepare(&person.sources()).unwrap() else {
@@ -789,7 +790,7 @@ fn a_teams_request_never_uses_the_environment_of_another() {
             given,
             environment: Some(folder.open("e").unwrap()),
             request: RequestOf::New,
-            proxy: Default::default(),
+            proxy: PersonsProxy::directly(),
             trusted: Some(TrustedFolders::new(&person.personal())),
         };
         unsent.prepare(&person.sources()).map(ready).map(|_| ())
