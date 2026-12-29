@@ -465,6 +465,7 @@ fn replaced_address(
 }
 
 /// What a request is, once its folders gave what they give, with its variables in it.
+#[derive(Clone)]
 pub(crate) struct Parts {
     pub address: String,
     pub path: BTreeMap<String, String>,

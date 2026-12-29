@@ -110,6 +110,7 @@ export function CopyK6Dialog({
           <textarea id={textId} className="input input-code" rows={10} readOnly spellCheck={false} value={script?.text ?? ""} />
         </div>
         {hasText && <p className="field-help">{script.asked.length === 0 ? t("k6.nothingAsked") : t("k6.asked", { names: script.asked.join(", ") })}</p>}
+        {hasText && <p className="field-help">{t("k6.readIt")}</p>}
         {script?.notInIt.map((what) => (
           <p key={what} className="field-help">
             {t(`k6.notInIt.${what}`)}

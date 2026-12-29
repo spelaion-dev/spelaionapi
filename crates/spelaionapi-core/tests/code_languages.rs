@@ -17,7 +17,8 @@ use std::time::{Duration, Instant};
 
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::code::{
-    Code, CodeLanguage, LeftOut, OfScript, Runs, Script, copy_as_code, copy_as_k6, requests_in,
+    Code, CodeLanguage, LeftOut, OfFolder, OfScript, Runs, Saved, Script, copy_as_code, copy_as_k6,
+    requests_in,
 };
 use spelaionapi_core::collections::{ApiKeyPlace, Auth, Body, Content, Part, Row};
 use spelaionapi_core::curl::{Secrets, Shell};
@@ -971,6 +972,14 @@ fn compared(expected: &Arrived, found: &Arrived, also: &[&str]) -> Option<String
     (expected != found).then(|| format!("the app sends {expected:#?} and k6 sends {found:#?}"))
 }
 
+/// With nothing saved around them.
+fn alone(requests: Vec<OfScript>) -> OfFolder {
+    OfFolder {
+        requests,
+        saved: Saved::default(),
+    }
+}
+
 #[test]
 fn k6_sends_what_the_app_does() {
     let (files, dir) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
@@ -996,7 +1005,7 @@ fn k6_sends_what_the_app_does() {
         times: 1,
         seconds: 120,
     };
-    let script = copy_as_k6(requests, runs, &SecretSources::system());
+    let script = copy_as_k6(alone(requests), runs, &SecretSources::system());
     assert_eq!(script.left_out, []);
     let secrets = [
         ("API_A", "1"),
@@ -1146,7 +1155,7 @@ fn k6_sends_nothing_without_its_secrets() {
         times: 1,
         seconds: 60,
     };
-    let script = copy_as_k6(vec![request], runs, &SecretSources::system());
+    let script = copy_as_k6(alone(vec![request]), runs, &SecretSources::system());
     if answers("k6", &["version"], dir.path()).is_none() {
         println!("code_languages: NOT TESTED with k6: it is not in this machine");
         return;
