@@ -11,6 +11,7 @@ import type {
   HistoryProblemItem,
   NotFormattedItem,
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
+  NotExportedItem,
   NotPostmanItem,
   NotShownItem,
   PathProblemItem_Serialize as PathProblemItem,
@@ -300,6 +301,30 @@ export function reasonText(t: Say, reason: FileProblemItem["reason"]): string {
 export function fileProblemText(t: Say, problem: FileProblemItem): string {
   const place = [problem.file, problem.line, problem.line === null ? null : problem.column].filter((part) => part !== null).join(":");
   return t("problems.at", { place, reason: reasonText(t, problem.reason) });
+}
+
+/** Why a collection was not exported. */
+function notExportedText(t: Say, problem: NotExportedItem): string {
+  switch (problem.kind) {
+    case "gone":
+    case "noCollection":
+    case "notWhole":
+      return t(`export.not.${problem.kind}`);
+    case "stillSecret":
+      return t("export.not.stillSecret", { file: problem.file });
+    case "noZip":
+      return t("export.not.noZip", { detail: problem.detail });
+    case "noFolder":
+      return t("export.not.noFolder", { folder: problem.folder });
+    case "alreadyThere":
+      return t("export.not.alreadyThere", { files: problem.files.join(", ") });
+    case "failed":
+      return t("export.not.failed", { file: problem.file, detail: problem.detail });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
 }
 
 /** Why a file is not one of Postman's that can be read. */
@@ -652,6 +677,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t(`curl.not.${error.problem}`);
     case "notPostman":
       return t("postman.not.at", { file: error.file, reason: notPostmanText(t, error.problem) });
+    case "notExported":
+      return notExportedText(t, error.problem);
     case "nothingRead":
       return t("postman.not.gone");
     case "noAnswer":

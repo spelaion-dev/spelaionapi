@@ -20,6 +20,8 @@ export type TreeActions = {
   readonly move: (item: TreeItemItem) => void;
   readonly moveTo: (item: TreeItemItem, inside: string | null) => void;
   readonly remove: (item: TreeItemItem) => void;
+  /** Writes a collection in another format. */
+  readonly exportIt: (collection: string) => void;
   readonly openFolder: () => void;
   /** Shows what is not as it was trusted in a team's folder. */
   readonly review: (team: string) => void;

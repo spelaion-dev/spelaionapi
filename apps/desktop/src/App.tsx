@@ -14,6 +14,7 @@ import type { EnvironmentActions } from "./components/EnvironmentPicker";
 import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { MakeVariableDialog } from "./components/MakeVariableDialog";
+import { ExportDialog } from "./components/ExportDialog";
 import { PostmanDialog } from "./components/PostmanDialog";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
@@ -72,6 +73,8 @@ type Open =
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
   | { readonly kind: "copyCurl" | "copyCode"; readonly tab: Draft }
   | { readonly kind: "importPostman" }
+  /** Of the collection `id`, to another format. */
+  | { readonly kind: "export"; readonly id: string; readonly name: string }
   | { readonly kind: "clearHistory" }
   /** In the team's folder `inside`, or with `null` one of the person's. */
   | { readonly kind: "newEnvironment"; readonly inside: string | null }
@@ -325,6 +328,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     move: (item) => setDialog({ kind: "move", item, name: nameOf(item) }),
     moveTo: (item, inside) => void requests.drop(item, nameOf(item), inside),
     remove: (item) => setDialog({ kind: "delete", item, name: nameOf(item) }),
+    exportIt: (id) => setDialog({ kind: "export", id, name: nameOf({ kind: "folder", id }) }),
     openFolder: () => setDialog({ kind: "openFolder" }),
     review: (team) => void reviewFolder(team),
     stopTrusting: (team) => setDialog({ kind: "stopTrusting", team, name: nameOf({ kind: "folder", id: team }) }),
@@ -844,6 +848,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onCancel={() => setDialog(null)}
           />
         );
+      case "export":
+        return <ExportDialog id={dialog.id} name={dialog.name} onDone={() => setDialog(null)} onCancel={() => setDialog(null)} />;
       case "clearHistory":
         return (
           <ConfirmDialog

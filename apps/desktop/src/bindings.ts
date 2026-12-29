@@ -104,8 +104,8 @@ export const commands = {
 	 */
 	saveBody: (send: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("save_body", { send })),
 	/**
-	 *  Asks the person for the folder of a repository, in the system's own dialog. `null` when they
-	 *  closed it. Nothing of it is read.
+	 *  Asks the person for a folder, a repository's or one to write in, in the system's own dialog.
+	 *  `null` when they closed it. Nothing of it is read.
 	 */
 	chooseFolder: () => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_folder")),
 	/**
@@ -271,6 +271,17 @@ export const commands = {
 	importPostman: (turn: number, secrets: SecretsGoItem) => typedError<ImportedItem, CommandError_Serialize>(__TAURI_INVOKE("import_postman", { turn, secrets })),
 	/**  Lets go what was read, with its secrets. */
 	forgetPostman: (turn: number) => __TAURI_INVOKE<void>("forget_postman", { turn }),
+	/**  The environments that can go with the collection `id`. */
+	environmentsToExport: (id: string) => typedError<OfferedEnvironmentItem[], CommandError_Serialize>(__TAURI_INVOKE("environments_to_export", { id })),
+	/**
+	 *  Makes the collection `id` in `format`, with some environments, and says what it has. Nothing is
+	 *  written.
+	 */
+	makeExport: (id: string, environments: string[], format: ExportFormatItem) => typedError<ExportItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("make_export", { id, environments, format })),
+	/**  Writes what was made in `folder`: over what is there only with `replaces`. */
+	writeExport: (turn: number, folder: string, replaces: boolean) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("write_export", { turn, folder, replaces })),
+	/**  Lets go what was made. */
+	forgetExport: (turn: number) => __TAURI_INVOKE<void>("forget_export", { turn }),
 	/**
 	 *  The settings as the file is now, which the page applies: the person may have changed it by
 	 *  hand. The interface size is applied here.
@@ -659,6 +670,8 @@ review: number } |
 { kind: "notPostman"; file: string; problem: NotPostmanItem } | 
 /**  What the page showed is no longer here: another was read, or it was written. */
 { kind: "nothingRead" } | 
+/**  A collection was not made in another format, or not written where the person said. */
+{ kind: "notExported"; problem: NotExportedItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  A path finds nothing that can be shown in the answer: why. */
@@ -739,6 +752,8 @@ review: number } |
 { kind: "notPostman"; file: string; problem: NotPostmanItem } | 
 /**  What the page showed is no longer here: another was read, or it was written. */
 { kind: "nothingRead" } | 
+/**  A collection was not made in another format, or not written where the person said. */
+{ kind: "notExported"; problem: NotExportedItem } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  A path finds nothing that can be shown in the answer: why. */
@@ -1031,6 +1046,64 @@ export type EnvironmentsState_Serialize = {
 	 */
 	active: string | null,
 };
+
+export type ExportFormatItem = "postman" | "openApi" | "http" | "files";
+
+/**  What an export has, before anything is written. */
+export type ExportItem = ExportItem_Serialize | ExportItem_Deserialize;
+
+/**  What an export has, before anything is written. */
+export type ExportItem_Deserialize = {
+	/**  What it is written by. */
+	turn: number,
+	/**  What its files are called. */
+	files: string[],
+	requests: number,
+	folders: number,
+	leftOut: ExportLeftOutItem_Deserialize[],
+	/**  The variables that whoever gets it has to give a secret to. */
+	secrets: string[],
+	/**  The other ones that have no value there. */
+	noValue: string[],
+};
+
+/**  What an export has, before anything is written. */
+export type ExportItem_Serialize = {
+	/**  What it is written by. */
+	turn: number,
+	/**  What its files are called. */
+	files: string[],
+	requests: number,
+	folders: number,
+	leftOut: ExportLeftOutItem_Serialize[],
+	/**  The variables that whoever gets it has to give a secret to. */
+	secrets: string[],
+	/**  The other ones that have no value there. */
+	noValue: string[],
+};
+
+export type ExportLeftOutItem = ExportLeftOutItem_Serialize | ExportLeftOutItem_Deserialize;
+
+export type ExportLeftOutItem_Deserialize = {
+	/**  The names of what it is in, from the collection in. */
+	place: string[],
+	what: ExportWhatItem_Deserialize,
+};
+
+export type ExportLeftOutItem_Serialize = {
+	/**  The names of what it is in, from the collection in. */
+	place: string[],
+	what: ExportWhatItem_Serialize,
+};
+
+/**  What is not in an export as it is here. */
+export type ExportWhatItem = ExportWhatItem_Serialize | ExportWhatItem_Deserialize;
+
+/**  What is not in an export as it is here. */
+export type ExportWhatItem_Deserialize = { kind: "secret"; name: string } | { kind: "hidden" } | { kind: "broken"; problem: FileProblemItem_Deserialize } | { kind: "file"; name: string } | { kind: "fileWithSecret"; name: string } | { kind: "fileNotRead"; name: string } | { kind: "secondCredential" } | { kind: "credentialElsewhere" } | { kind: "noBaseUrl" } | { kind: "folderHeaders" } | { kind: "captures"; count: number } | { kind: "timeouts" } | { kind: "redirects" } | { kind: "braces" } | { kind: "pathValue"; name: string } | { kind: "auth" } | { kind: "off"; name: string } | { kind: "header"; name: string } | { kind: "method"; name: string } | { kind: "sameOperation" } | { kind: "body" } | { kind: "noServer"; name: string } | { kind: "eachPersons"; name: string } | { kind: "environmentType"; name: string } | { kind: "tunnel"; name: string } | { kind: "hosts" } | { kind: "tls" };
+
+/**  What is not in an export as it is here. */
+export type ExportWhatItem_Serialize = { kind: "secret"; name: string } | { kind: "hidden" } | { kind: "broken"; problem: FileProblemItem_Serialize } | { kind: "file"; name: string } | { kind: "fileWithSecret"; name: string } | { kind: "fileNotRead"; name: string } | { kind: "secondCredential" } | { kind: "credentialElsewhere" } | { kind: "noBaseUrl" } | { kind: "folderHeaders" } | { kind: "captures"; count: number } | { kind: "timeouts" } | { kind: "redirects" } | { kind: "braces" } | { kind: "pathValue"; name: string } | { kind: "auth" } | { kind: "off"; name: string } | { kind: "header"; name: string } | { kind: "method"; name: string } | { kind: "sameOperation" } | { kind: "body" } | { kind: "noServer"; name: string } | { kind: "eachPersons"; name: string } | { kind: "environmentType"; name: string } | { kind: "tunnel"; name: string } | { kind: "hosts" } | { kind: "tls" };
 
 /**  What the file of an open request is now, when it is not what it was. */
 export type FileNowItem = FileNowItem_Serialize | FileNowItem_Deserialize;
@@ -1384,6 +1457,16 @@ export type NoTableItem =
 /**  Why a text is no command to paste. */
 export type NotCurlItem = "anotherCommand" | "noAddress";
 
+/**
+ *  Why a collection was not exported. Nothing was written, but for `failed`, that says which file
+ *  it was at.
+ */
+export type NotExportedItem = 
+/**  What the page showed is no longer here: another was made, or it was written. */
+{ kind: "gone" } | { kind: "noCollection" } | { kind: "stillSecret"; file: string } | { kind: "noZip"; detail: string } | { kind: "notWhole" } | { kind: "noFolder"; folder: string } | 
+/**  The page asks before it writes over them. */
+{ kind: "alreadyThere"; files: string[] } | { kind: "failed"; file: string; detail: string };
+
 export type NotFollowedItem = "notAddress" | "tooMany" | "bodyElsewhere" | "bodyUnfinished" | "secretElsewhere" | "asks";
 
 /**  Why an answer is not laid out to be read. */
@@ -1422,6 +1505,14 @@ export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neit
 
 /**  Why a picture is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string };
+
+/**  An environment that can go with a collection. */
+export type OfferedEnvironmentItem = {
+	id: string,
+	name: string,
+	/**  Whether it goes unless the person says otherwise. */
+	isSuggested: boolean,
+};
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
