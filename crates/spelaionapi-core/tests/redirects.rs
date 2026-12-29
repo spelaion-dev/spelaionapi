@@ -494,7 +494,8 @@ async fn it_stops_after_too_many() {
 
 #[tokio::test]
 async fn one_that_fails_says_what_was_followed_and_that_the_first_arrived() {
-    let port = closed_port().await;
+    let closed = closed_port();
+    let port = closed.number;
     let (server, _) = pointing(vec![(
         "/a",
         found(format!("http://127.0.0.1:{port}/x?code=hunter2")),

@@ -1123,7 +1123,8 @@ async fn the_network_profile_of_an_environment_goes_before_and_the_system_is_not
 async fn nothing_goes_directly_when_the_proxy_fails() {
     let server = destination(FINE).await;
     let address = format!("http://127.0.0.1:{}/", server.port);
-    let closed = servers::closed_port().await;
+    let kept = servers::closed_port();
+    let closed = kept.number;
     let person = Person::with(ProxyType::Http, closed, "");
     for kind in [ProxyType::Http, ProxyType::Socks5, ProxyType::Socks4] {
         person.change(SettingChange::ProxyType(kind));

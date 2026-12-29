@@ -682,7 +682,8 @@ mod failures {
             SendProblem::NameNotFound { host, .. } if host == "nothing.invalid"));
         assert!(failure.timings.dns.is_some() && failure.timings.tcp.is_none());
 
-        let port = closed_port().await;
+        let closed = closed_port();
+        let port = closed.number;
         for host in ["127.0.0.1", "localhost"] {
             let address = format!("http://{host}:{port}/");
             let failure = failed(fetch(&client, address, Terms::default()).await);
