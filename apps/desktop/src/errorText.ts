@@ -675,6 +675,16 @@ export function errorText(t: Say, error: CommandError): string {
     case "notSaved":
     case "window":
       return error.detail;
+    case "updateCheckFailed":
+      return t("updates.checkFailed", { detail: error.detail });
+    case "updateGone":
+      return t("updates.gone");
+    case "updateNotAlone":
+      return t("updates.notAlone");
+    case "updateRefused":
+      return t("updates.refused", { version: error.version, detail: error.detail });
+    case "updateFailed":
+      return t("updates.failed", { detail: error.detail });
     default: {
       const unknown: never = error;
       return unknown;

@@ -31,7 +31,7 @@ Several people and agents work at the same time: nobody pushes to `dev` or `main
   or bypass the protection in any other way.
 - **Security files need a person:** a pull request that touches a file listed in
   `.github/CODEOWNERS` waits for an owner who is not its author.
-- To release, a pull request `dev` → `main`, merged with a merge commit.
+- To release, a pull request `dev` → `main`, merged with a merge commit; then `docs/releasing.md`.
 
 ## Work tracking
 The tracker is **Plane**: workspace `spelaion`, project `spelaionapi`, identifier `API`

@@ -1,0 +1,26 @@
+# A version's tag asks for its release. The release itself runs from `main`, with `main`'s
+# workflow and not the tag's, because only `main` reaches the environment with the signing key.
+name: Request release from main
+
+on:
+  push:
+    tags: ["v*"]
+
+permissions: {}
+
+jobs:
+  dispatch:
+    if: github.ref_type == 'tag' && !github.event.deleted
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      actions: write
+    steps:
+      - name: Start the release workflow on main
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_SHA: ${{ github.event.after }}
+        run: |
+          gh workflow run release.yml --repo "$GITHUB_REPOSITORY" --ref main \
+            --raw-field "release_tag=$GITHUB_REF_NAME" --raw-field "release_sha=$RELEASE_SHA"

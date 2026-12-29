@@ -174,6 +174,8 @@
   --settings-max-w: 640px;
   --settings-field-w: 360px;
   --settings-number-w: 160px;
+  /* The notes of an update, before they scroll. */
+  --update-notes-max-h: 200px;
   /* Stacking order, lowest first. */
   /* What stays in its place while the rest of its own box scrolls. */
   --z-fixed: 1;
@@ -2467,6 +2469,51 @@ select.rows-field {
   max-height: 100%;
   min-height: 0;
   object-fit: contain;
+}
+/* A newer version of the app, said over the workspace until it is put off. */
+.update-notice {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  margin: var(--space-sm) var(--space-sm) 0;
+  padding: var(--space-sm) var(--space-lg);
+  border-radius: var(--radius-panel);
+  color: var(--info-fg);
+  background: var(--info-soft);
+}
+.update-notice-text {
+  flex: 1;
+}
+/* The notes of its release, as they are written there. */
+.update-notes-heading {
+  margin: var(--space-lg) 0 var(--space-sm);
+  font-size: var(--text-sm);
+  font-weight: 600;
+}
+.update-notes {
+  max-height: var(--update-notes-max-h);
+  margin: 0 0 var(--space-lg);
+  padding: var(--space-md) var(--space-lg);
+  overflow: auto;
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-md);
+  font-size: var(--text-sm);
+  line-height: var(--leading-prose);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
+.update-text {
+  margin: var(--space-md) 0 0;
+  line-height: var(--leading-prose);
+}
+.update-progress {
+  width: 100%;
+  margin: var(--space-lg) 0 0;
+  accent-color: var(--accent);
+}
+.update-actions {
+  display: flex;
+  gap: var(--space-md);
 }
 /* The window refused something: said over the workspace. */
 .notice {

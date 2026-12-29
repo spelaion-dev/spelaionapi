@@ -76,6 +76,8 @@ pub struct SettingsItem {
     /// How much of its tab a response has below the request, in percent, and then beside it.
     pub response_size_below: u16,
     pub response_size_beside: u16,
+    /// Whether the app looks for a newer version of itself when it starts.
+    pub updates_check_on_start: bool,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
     /// keys away.
     pub shortcuts: BTreeMap<String, String>,
@@ -97,6 +99,7 @@ impl From<&core::Settings> for SettingsItem {
             response_place: s.response.place.into(),
             response_size_below: s.response.size_below,
             response_size_beside: s.response.size_beside,
+            updates_check_on_start: s.updates.check_on_start,
             shortcuts: s.shortcuts.clone(),
         }
     }
@@ -123,6 +126,7 @@ pub enum SettingChangeItem {
         place: ResponsePlaceItem,
         percent: u16,
     },
+    UpdatesCheckOnStart(bool),
     /// A command's keys: `""` takes them away, `null` puts back its default.
     Shortcut {
         command: String,
@@ -148,6 +152,7 @@ impl From<SettingChangeItem> for core::SettingChange {
                 place: place.into(),
                 percent,
             },
+            SettingChangeItem::UpdatesCheckOnStart(checks) => Self::UpdatesCheckOnStart(checks),
             SettingChangeItem::Shortcut { command, keys } => Self::Shortcut { command, keys },
         }
     }

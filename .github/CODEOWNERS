@@ -50,6 +50,11 @@
 /apps/desktop/src-tauri/capabilities/    @petilolz @frglez
 /apps/desktop/src-tauri/tauri.conf.json  @petilolz @frglez
 /apps/desktop/src-tauri/**/*update*      @petilolz @frglez
+# The key and the address that an installer is built with, and what a release must pass.
+/apps/desktop/scripts/release*           @petilolz @frglez
+/apps/desktop/scripts/signing-workflows.test.mjs  @petilolz @frglez
+# That no other copy of the app is closed by an update.
+/crates/spelaionapi-core/src/running.rs  @petilolz @frglez
 
 # What may get into the binaries: licenses, advisories, sources.
 /deny.toml                  @petilolz @frglez
