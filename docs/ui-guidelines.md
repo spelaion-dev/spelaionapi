@@ -202,6 +202,12 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
 - **The body** (`BodyView`) is shown laid out when it is JSON or XML, drawn when it is a picture,
   and always as it came too. One that cannot be laid out says why and is shown as it came. HTML is
   only ever text, and an SVG is never drawn: it can hold a page.
+- **A stream** (`EventsView`), of server-sent events or of a JSON on each line, is shown while it
+  comes: how many events there are, when each one came, its name and its id, and its data. The text
+  that a language model says in them, joined, and the body as it came are its other two views. Who
+  is at the end of the list sees the next ones come; who has gone up stays there. Cancel ends it,
+  and one that was cut or stopped keeps what had come and says so: it is never asked for again on
+  its own. Nothing moves when it ends.
 - **Its rows.** Only the ones in sight are in the page, drawn by `BodyViewer` and never through
   React. A line too long for a row goes on in the next one, with no number. The arrows, Page Up,
   Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and Shift+Enter to the next

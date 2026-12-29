@@ -30,3 +30,11 @@ Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaio
 `spelaion-files`, the files a team shares with the other products. The core depends on both.
 
 A new crate is added by the item that needs it, with its row here.
+
+### A response that is a stream
+A stream of events, or of a JSON on each line, is read while it comes (`body/events`): the list of
+its events, and what a language model says in them, joined, are bodies too. The limit of the whole
+send is over once a stream starts; one that is cut, or that the person stops, is an answer with
+what had come, and says so. It is never opened again on its own, with `Last-Event-ID` or without
+it. In the history a stream has no times, and its text is not joined: it could put back together a
+secret that was taken out of it in pieces.

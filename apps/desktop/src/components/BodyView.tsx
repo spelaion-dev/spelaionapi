@@ -1,6 +1,6 @@
 import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type AnswerItem, type BodyViewItem, commands, type CommandError_Serialize as CommandError, type FoundItem, type FormattedItem, type SearchStartItem } from "../bindings";
+import { type AnswerItem, type BodyViewItem, commands, type CommandError_Serialize as CommandError, type FoundItem, type SearchStartItem, type SizeItem } from "../bindings";
 import { BodyViewer } from "../bodyViewer";
 import { errorText } from "../errorText";
 import type { RecentPaths } from "../useRecentPaths";
@@ -17,7 +17,7 @@ const NONE: Outcome = { kind: "none" };
 /** The body laid out to be read, which the core makes. */
 type Formatted =
   | { readonly kind: "making"; readonly long: boolean }
-  | { readonly kind: "made"; readonly size: FormattedItem }
+  | { readonly kind: "made"; readonly size: SizeItem }
   | { readonly kind: "failed"; readonly error: CommandError };
 
 type Shown = "raw" | "formatted" | "picture";
@@ -162,12 +162,14 @@ function Picture({ send }: { send: number }) {
   );
 }
 
-/** The bar of an answer's body, and its rows with the search in them, once there are any. */
-function BodyRows({
+/** The bar of an answer's body, and its rows with the search in them, once there are any. The body
+ *  may still be coming: more rows are drawn after the ones that are here. */
+export function BodyRows({
   send,
   view,
   size,
   hasPlaces,
+  coming = false,
   fontSize,
   views,
   path,
@@ -176,9 +178,11 @@ function BodyRows({
   send: number;
   view: BodyViewItem;
   /** How long the body is in this view; `null` while there are no rows to show. */
-  size: { readonly rows: number; readonly length: number } | null;
+  size: SizeItem | null;
   /** Whether the way to a place of it is a path of the answer. */
   hasPlaces: boolean;
+  /** Whether more can come: the last rows are the ones to see. */
+  coming?: boolean;
   fontSize: number;
   views: ReactNode;
   /** Where a path is written, if it can have one. */
@@ -198,10 +202,10 @@ function BodyRows({
   const searching = useRef(false);
   const written = useRef(text);
   written.current = text;
-  const rows = size?.rows ?? null;
+  const hasRows = size !== null;
 
   useEffect(() => {
-    if (!host.current || rows === null) return;
+    if (!host.current || size === null) return;
     const read = async (first: number, count: number) => {
       const result = await commands.readBody(send, view, { first, count });
       if (result.status === "ok") return result.data;
@@ -218,7 +222,7 @@ function BodyRows({
       // written has no ways.
       if (viewer.current === drawn && place === asked) setWay(result.status === "ok" ? result.data : null);
     };
-    const drawn = new BodyViewer(host.current, rows, fontSize, read, hasPlaces ? (row, column) => void onPlace(row, column) : null);
+    const drawn = new BodyViewer(host.current, size, fontSize, coming, read, hasPlaces ? (row, column) => void onPlace(row, column) : null);
     viewer.current = drawn;
     return () => {
       viewer.current = null;
@@ -229,9 +233,14 @@ function BodyRows({
       setUnread(null);
       setWay(null);
     };
-    // The size of its letters is given to the open viewer below, which keeps its place.
-  }, [send, view, rows, hasPlaces]);
+    // The size of its letters and how long it is now are given to the open viewer below, which
+    // keeps its place.
+  }, [send, view, hasRows, hasPlaces]);
   useEffect(() => viewer.current?.setFontSize(fontSize), [fontSize]);
+  // Its last row can have more though there is not another one.
+  useEffect(() => {
+    if (size !== null) viewer.current?.grow(size);
+  }, [size?.rows, size?.length]);
 
   const mark = (match: FoundItem | null) => {
     found.current = match;

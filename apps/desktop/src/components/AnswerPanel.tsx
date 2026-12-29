@@ -1,12 +1,13 @@
 import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
-import type { AnswerItem, CommandError_Serialize as CommandError, HeaderItem, HopItem, SendStateItem, TimingsItem } from "../bindings";
+import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type Tone, toneOf } from "../sends";
 import type { RecentPaths } from "../useRecentPaths";
 import { BodyView } from "./BodyView";
 import { UnverifiedMark } from "./EnvironmentPicker";
+import { EventsView } from "./EventsView";
 import { Icon } from "./Icons";
 import { Segmented } from "./Segmented";
 
@@ -19,6 +20,8 @@ export type AnswerView = {
   readonly raw: boolean;
   /** The path of what is shown of a body that has them; empty for all of it. */
   readonly path: string;
+  /** Of a stream, the text that a language model says in it, and not its events. */
+  readonly joined: boolean;
 };
 
 export type Saving =
@@ -68,6 +71,7 @@ export function AnswerPanel({
   const { t, i18n } = useTranslation("shell");
   const time = (milliseconds: number) => timeText(milliseconds, i18n.language);
   const size = (bytes: number) => sizeText(bytes, i18n.language);
+  const events = (stream: StreamItem | null) => (stream === null ? [] : [t("counted", { label: t("answer.events"), amount: stream.count })]);
 
   const said = (): Said => {
     const going = (status: string, detail = ""): Said => ({ status, tone: "plain", detail, underWay: true });
@@ -81,11 +85,12 @@ export function AnswerPanel({
       case "waiting":
         return going(t("answer.phases.wait"));
       case "downloading":
-        return going(t("answer.phases.download"), size(state.received));
+        if (state.stream === null) return going(t("answer.phases.download"), size(state.received));
+        return { ...going(`${state.status} ${state.reason}`.trim(), [...events(state.stream), size(state.stream.raw.length)].join(" · ")), tone: toneOf(state.status) };
       case "done": {
-        const { status, reason, hops, took, length } = state.answer;
+        const { status, reason, hops, took, length, stream } = state.answer;
         const followed = hops.length === 0 ? [] : [t("counted", { label: t("answer.redirects"), amount: hops.length })];
-        return { status: `${status} ${reason}`.trim(), tone: toneOf(status), detail: [...followed, time(took), size(length)].join(" · "), underWay: false };
+        return { status: `${status} ${reason}`.trim(), tone: toneOf(status), detail: [...followed, ...events(stream), time(took), size(length)].join(" · "), underWay: false };
       }
       case "failed":
         return { status: t(`answer.failedIn.${state.error.phase}`), tone: "bad", detail: time(state.took), underWay: false };
@@ -143,9 +148,12 @@ export function AnswerPanel({
           {t(`answer.notFollowed.${state.answer.notFollowed}`)}
         </p>
       )}
+      {state.kind === "done" && state.answer.cut !== null && <CutShort cut={state.answer.cut} />}
       <Saved saving={saving} />
       {state.kind === "failed" && <Failed state={state} />}
-      {state.kind === "done" && <Shown key={send} send={send} answer={state.answer} view={view} paths={paths} fontSize={fontSize} onView={onView} />}
+      {(state.kind === "done" || state.kind === "downloading") && (
+        <Shown key={send} send={send} state={state} view={view} paths={paths} fontSize={fontSize} onView={onView} />
+      )}
     </section>
   );
 }
@@ -175,6 +183,27 @@ function Saved({ saving }: { saving: Saving }) {
   }
 }
 
+/** Why a stream has only what had come. */
+function CutShort({ cut }: { cut: CutItem }) {
+  const { t } = useTranslation("shell");
+  if (cut.kind === "stopped") {
+    return (
+      <p className="answer-note" role="status">
+        {t("answer.stopped")}
+      </p>
+    );
+  }
+  const { text, detail } = sendErrorText(t, cut.error);
+  return (
+    <div className="answer-problem" role="alert">
+      <p>
+        {text} {t("answer.cutShort")}
+      </p>
+      {detail !== null && <p className="answer-cause">{detail}</p>}
+    </div>
+  );
+}
+
 function Failed({ state: { error, timings, hops, took } }: { state: Extract<SendStateItem, { kind: "failed" }> }) {
   const { t } = useTranslation("shell");
   const { text, detail } = sendErrorText(t, error);
@@ -190,24 +219,39 @@ function Failed({ state: { error, timings, hops, took } }: { state: Extract<Send
   );
 }
 
+/** What there is of an answer: a stream is the same one here while it comes and once it has, so
+ *  that nothing moves when it ends. */
 function Shown({
   send,
-  answer,
+  state,
   view,
   paths,
   fontSize,
   onView,
 }: {
   send: number;
-  answer: AnswerItem;
+  state: Extract<SendStateItem, { kind: "done" | "downloading" }>;
   view: AnswerView;
   paths: RecentPaths;
   fontSize: number;
   onView: (change: Partial<AnswerView>) => void;
 }) {
   const { t } = useTranslation("shell");
+  const events = (stream: StreamItem) => (
+    <EventsView
+      send={send}
+      stream={stream}
+      coming={state.kind === "downloading"}
+      wanted={view.raw ? "raw" : view.joined ? "joined" : "events"}
+      fontSize={fontSize}
+      onShown={(shown) => onView(shown === "raw" ? { raw: true } : { raw: false, joined: shown === "joined" })}
+    />
+  );
+  if (state.kind === "downloading") return state.stream === null ? null : events(state.stream);
+  const { answer } = state;
   switch (view.section) {
     case "body":
+      if (answer.stream !== null && answer.length > 0) return events(answer.stream);
       if (answer.rows === 0) return <p className="answer-empty">{t("answer.empty")}</p>;
       return (
         <BodyView

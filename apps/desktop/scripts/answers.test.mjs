@@ -231,7 +231,7 @@ function pages() {
   const reads = [];
   let arrived = 0;
   const rows = new RowPages(
-    (first, count) => new Promise((resolve) => reads.push({ first, give: () => resolve(Array.from({ length: count }, (_, i) => first + i)), fail: () => resolve(null) })),
+    (first, count) => new Promise((resolve) => reads.push({ first, give: (rows = Array.from({ length: count }, (_, i) => first + i)) => resolve(rows), fail: () => resolve(null) })),
     () => (arrived += 1),
   );
   return { reads, rows, arrived: () => arrived };
@@ -267,6 +267,33 @@ test("few pages are kept, and never without the ones in sight", async () => {
   assert.equal(reads.length, 41);
   assert.equal(rows.row(0), undefined);
   assert.notEqual(rows.row(35 * PAGE), undefined);
+});
+
+test("a body that grows has its last rows read again, and shows them as they were until then", async () => {
+  const { reads, rows, arrived } = pages();
+  rows.want(0, 5);
+  reads[0].give(["a", "b"]);
+  await settled();
+  rows.changed(1);
+  rows.want(0, 5);
+  assert.equal(rows.row(1), "b", "nothing goes blank");
+  // More comes while it is read: what this read says is old too.
+  rows.changed(1);
+  reads[1].give(["a", "bb"]);
+  await settled();
+  assert.equal(rows.row(1), "bb");
+  assert.equal(reads.length, 3);
+  reads[2].give(["a", "bbb", "c"]);
+  await settled();
+  assert.deepEqual([rows.row(1), rows.row(2)], ["bbb", "c"]);
+  assert.equal(arrived(), 3);
+  // A whole page that is before the change stays.
+  rows.want(PAGE, PAGE + 1);
+  reads[3].give();
+  await settled();
+  rows.changed(PAGE);
+  rows.want(0, PAGE + 1);
+  assert.deepEqual(reads.map((read) => read.first), [0, 0, 0, PAGE, PAGE]);
 });
 
 test("once rows cannot be read, or nobody looks, no more are asked for", async () => {

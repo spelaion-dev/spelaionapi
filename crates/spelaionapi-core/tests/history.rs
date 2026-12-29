@@ -518,3 +518,40 @@ fn it_is_only_for_this_person() {
         assert_eq!(mode & 0o077, 0);
     }
 }
+
+/// What is kept has its secrets taken out where they are whole: one that the server says in
+/// pieces, one in each event, is whole again once they are joined.
+#[tokio::test]
+async fn a_stream_is_kept_as_its_events_and_what_they_say_is_not_joined() {
+    let server = server(|mut talk| async move {
+        talk.head().await;
+        let (first, last) = PLAIN.split_at(7);
+        let say = |text: &str| {
+            format!("data: {{\"choices\":[{{\"delta\":{{\"content\":\"{text}\"}}}}]}}\n\n")
+        };
+        let head = "HTTP/1.1 200 OK\r\nContent-Type: text/event-stream\r\n\r\n";
+        let whole = format!("event: whole\ndata: it is {PLAIN}\n\n");
+        talk.write(format!("{head}{whole}{}{}", say(first), say(last)))
+            .await;
+    })
+    .await;
+    let person = Person::new();
+    let mut draft = to(&server, "/chat");
+    draft.headers.push(Row::new("X-Password", "{{password}}"));
+    let (past, came) = person.send(draft, "", true).await;
+    assert!(came.contains(PLAIN), "the server says it");
+    let SendState::Done(answer) = past.state else {
+        panic!("{:?}", past.state);
+    };
+    let events = answer.events.as_ref().unwrap();
+    assert_eq!(events.sizes().count, 3);
+    assert!(events.joined().is_none());
+    let rows = events.window(0, 10).unwrap();
+    assert!(
+        rows[0].text.starts_with("whole  it is "),
+        "{:?}",
+        rows[0].text
+    );
+    assert!(rows.iter().all(|row| !row.text.contains(PLAIN)));
+    person.has_no_secret();
+}

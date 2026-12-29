@@ -4,6 +4,7 @@
 //! Reading can wait for the disk: outside a test, call it where blocking is allowed.
 
 mod decode;
+mod events;
 mod format;
 mod look;
 mod rows;
@@ -12,11 +13,13 @@ mod search;
 
 use std::fmt;
 use std::fs::File;
-use std::io::{self, Write};
+use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(crate) use decode::{Coding, StoreError, store};
+pub(crate) use decode::{Coding, StoreError, store, store_events};
+pub(crate) use events::Kind;
+pub use events::{EventRow, Events, Size, Sizes};
 pub use format::{Format, NotFormatted};
 pub(crate) use format::{Joining, is_json_word};
 use look::START;
@@ -52,7 +55,7 @@ enum Place {
     Memory(Vec<u8>),
     /// With no name anyone else can open, and deleted by the system when it is closed, even if
     /// the app does not end well.
-    File(File),
+    File(Arc<File>),
 }
 
 /// A row of a body: a line, or a piece of one that is too long.
@@ -234,11 +237,36 @@ fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<usize> {
     std::os::unix::fs::FileExt::read_at(file, buffer, at)
 }
 
-/// It also moves where the file is at, which nobody else looks at: a body is only read once it
-/// is whole, and always from somewhere.
+/// It also moves where the file is at, which nobody looks at: a body is read and written always
+/// from somewhere, and may be read while it is still written.
 #[cfg(windows)]
 fn read_at(file: &File, buffer: &mut [u8], at: u64) -> io::Result<usize> {
     std::os::windows::fs::FileExt::seek_read(file, buffer, at)
+}
+
+#[cfg(unix)]
+fn write_at(file: &File, bytes: &[u8], at: u64) -> io::Result<usize> {
+    std::os::unix::fs::FileExt::write_at(file, bytes, at)
+}
+
+#[cfg(windows)]
+fn write_at(file: &File, bytes: &[u8], at: u64) -> io::Result<usize> {
+    std::os::windows::fs::FileExt::seek_write(file, bytes, at)
+}
+
+fn write_all_at(file: &File, mut bytes: &[u8], mut at: u64) -> io::Result<()> {
+    while !bytes.is_empty() {
+        match write_at(file, bytes, at) {
+            Ok(0) => return Err(io::ErrorKind::WriteZero.into()),
+            Ok(written) => {
+                bytes = &bytes[written..];
+                at += written as u64;
+            }
+            Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) => return Err(error),
+        }
+    }
+    Ok(())
 }
 
 /// A body as it arrives.
@@ -263,7 +291,16 @@ impl Writer {
             place: Place::Memory(Vec::new()),
             start: Vec::new(),
             length: 0,
-            counter: Counter::new(),
+            counter: Counter::new(rows::ROW),
+        }
+    }
+
+    /// One for a text that somebody reads: its long lines go on in the next row between two
+    /// words.
+    fn of_prose() -> Self {
+        Self {
+            counter: Counter::new(rows::PROSE),
+            ..Self::new()
         }
     }
 
@@ -271,13 +308,13 @@ impl Writer {
         if let Place::Memory(all) = &mut self.place
             && all.len() + bytes.len() > self.in_memory
         {
-            let mut file = tempfile::tempfile_in(&self.folder)?;
-            file.write_all(all)?;
-            self.place = Place::File(file);
+            let file = tempfile::tempfile_in(&self.folder)?;
+            write_all_at(&file, all, 0)?;
+            self.place = Place::File(Arc::new(file));
         }
         match &mut self.place {
             Place::Memory(all) => all.extend_from_slice(bytes),
-            Place::File(file) => file.write_all(bytes)?,
+            Place::File(file) => write_all_at(file, bytes, self.length)?,
         }
         let missing = START - self.start.len();
         self.start
@@ -285,6 +322,31 @@ impl Writer {
         self.length += bytes.len() as u64;
         self.counter.read(bytes);
         Ok(())
+    }
+
+    fn size(&self) -> Size {
+        Size {
+            length: self.length,
+            rows: self.counter.count(),
+        }
+    }
+
+    /// What has been written until now, as a body that does not change with what is written after.
+    /// It copies what is in memory, which is never much.
+    fn so_far(&self) -> Body {
+        let place = match &self.place {
+            Place::Memory(all) => Place::Memory(all.clone()),
+            Place::File(file) => Place::File(file.clone()),
+        };
+        let stored = Stored {
+            place,
+            start: self.start.clone(),
+            length: self.length,
+            rows: self.counter.clone().finish(),
+        };
+        Body {
+            stored: Arc::new(stored),
+        }
     }
 
     fn finish(self) -> Body {
@@ -433,6 +495,67 @@ mod tests {
         half.write(b"half").unwrap();
         drop(half);
         assert_eq!(inside(), 0);
+    }
+
+    #[test]
+    fn a_text_to_be_read_goes_on_in_the_next_row_between_words() {
+        let words = "Déjà vu is a word or two, and so on. ".repeat(40);
+        let long = "x".repeat(350);
+        let content = format!("Title\n\n{words}\n- {long} end\n{words}");
+        let mut whole = None;
+        for piece in [1, 7, 1000, usize::MAX] {
+            let mut writer = Writer::of_prose();
+            for piece in content.as_bytes().chunks(piece) {
+                writer.write(piece).unwrap();
+            }
+            let body = writer.finish();
+            let rows = body.window(0, 1000).unwrap();
+            assert_eq!(body.rows(), rows.len() as u64);
+            let first: Vec<_> = rows[..3].iter().map(|row| (row.line, &*row.text)).collect();
+            assert_eq!(first[..2], [(Some(1), "Title"), (Some(2), "")]);
+            assert_eq!(first[2].0, Some(3));
+            let mut again = String::new();
+            for (at, row) in rows.iter().enumerate() {
+                assert!(row.text.len() <= rows::PROSE + 3, "{row:?}");
+                if at > 0 && row.line.is_some() {
+                    again.push('\n');
+                }
+                again += &row.text;
+                // Only a word that is longer than a row is cut.
+                let goes_on = rows.get(at + 1).is_some_and(|next| next.line.is_none());
+                assert!(!goes_on || row.text.ends_with(' ') || row.text.ends_with('x'));
+            }
+            assert_eq!(again, content);
+            for first in 0..rows.len() {
+                let end = rows.len().min(first + 4);
+                assert_eq!(body.window(first as u64, 4).unwrap(), rows[first..end]);
+            }
+            assert_eq!(*whole.get_or_insert_with(|| rows.clone()), rows);
+        }
+    }
+
+    #[test]
+    fn what_has_come_is_read_while_the_rest_comes() {
+        let content: String = (0..500).map(|line| format!("line {line}\n")).collect();
+        for in_memory in [usize::MAX, 100, 0] {
+            let mut writer = Writer::with(&std::env::temp_dir(), in_memory);
+            let mut before: Vec<(usize, Body)> = Vec::new();
+            for (at, piece) in content.as_bytes().chunks(333).enumerate() {
+                writer.write(piece).unwrap();
+                let end = (at * 333) + piece.len();
+                before.push((end, writer.so_far()));
+                // Each one is still what it was, with the rest already written after it.
+                for (end, body) in &before {
+                    assert_eq!(body.len(), *end as u64);
+                    let whole = body.bytes(0, usize::MAX).unwrap();
+                    assert!(whole == content.as_bytes()[..*end], "{in_memory} {end}");
+                    let last = body.window(body.rows() - 1, 5).unwrap();
+                    assert!(content[..*end].trim_end().ends_with(&last[0].text));
+                    assert_eq!(last.len(), 1);
+                }
+            }
+            assert_eq!(writer.finish().rows(), 500);
+        }
     }
 
     #[test]

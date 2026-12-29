@@ -2083,6 +2083,10 @@ select.rows-field {
   padding-right: var(--space-lg);
   unicode-bidi: isolate;
 }
+/* What is said of an event before its data: when it came, its name and its id. */
+.body-heading {
+  color: var(--muted);
+}
 .body-mark {
   color: var(--fg);
   background: var(--warning-soft);

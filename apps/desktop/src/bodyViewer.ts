@@ -1,7 +1,7 @@
 // Draws an answer's body: only the rows in sight, straight into the page and never through
 // React's state. It scrolls bodies of any length (`scroll.ts`), by the wheel, the scrollbar and
 // the keyboard.
-import type { BodyRowItem_Serialize as BodyRowItem, FoundItem } from "./bindings";
+import type { BodyRowItem_Serialize as BodyRowItem, FoundItem, SizeItem } from "./bindings";
 import { RowPages } from "./rowPages";
 import { isScaled, maxContentTop, type ScrollMap, scrollMap, toContent, toScroll, wheelPixels } from "./scroll";
 
@@ -22,7 +22,10 @@ function columnAt(text: Element, x: number, y: number): number {
 /** A row's height, by the size of its letters. */
 const LEADING = 1.5;
 
-type Drawn = { readonly element: HTMLElement; full: boolean };
+/** A row's element, and what is in it. */
+type Drawn = { readonly element: HTMLElement; item: BodyRowItem | null };
+
+const isSame = (one: BodyRowItem | null, other: BodyRowItem) => one === other || (one?.text === other.text && one.line === other.line && one.heading === other.heading);
 
 function span(className: string, ...content: (string | Node)[]): HTMLElement {
   const element = document.createElement("span");
@@ -38,7 +41,7 @@ export class BodyViewer {
   private readonly drawn = new Map<number, Drawn>();
   private readonly pages: RowPages<BodyRowItem>;
   private readonly resized: ResizeObserver;
-  private readonly digits: number;
+  private digits: number;
   private map: ScrollMap = scrollMap(0, 0);
   private rowH = 1;
   /** The position in the content of what is at the top. With a scaled scroll, the container's
@@ -54,17 +57,18 @@ export class BodyViewer {
   /** The row that the person is at, if they chose one. */
   private here: number | null = null;
 
-  /** `host` is the element that scrolls; `read` gives rows, or `null` once they cannot be.
-   *  `onPlace` is told each place that the person chooses, by its row and the characters before
-   *  it. */
+  /** `host` is the element that scrolls; `read` gives rows, or `null` once they cannot be. With
+   *  `atEnd` it starts at the last row, and not at the first. `onPlace` is told each place that
+   *  the person chooses, by its row and the characters before it. */
   constructor(
     private readonly host: HTMLElement,
-    private readonly rows: number,
+    private size: SizeItem,
     fontSize: number,
+    atEnd: boolean,
     read: (first: number, count: number) => Promise<readonly BodyRowItem[] | null>,
     private readonly onPlace: ((row: number, column: number) => void) | null,
   ) {
-    this.digits = String(rows).length;
+    this.digits = String(size.rows).length;
     this.pages = new RowPages(read, () => this.draw());
     this.space.className = "body-space";
     this.window.className = "body-window";
@@ -78,6 +82,7 @@ export class BodyViewer {
     this.resized = new ResizeObserver(() => this.measure());
     this.resized.observe(host);
     this.setFontSize(fontSize);
+    if (atEnd) this.place(maxContentTop(this.map));
   }
 
   destroy(): void {
@@ -101,13 +106,30 @@ export class BodyViewer {
     this.measure();
   }
 
+  /** More has come of the body, which is so long now. Who is at its end stays there, and sees it
+   *  come, unless a match is what they look at. Anyone else stays where they are. */
+  grow(size: SizeItem): void {
+    if (size.rows === this.size.rows && size.length === this.size.length) return;
+    // The last row may have been the start of one.
+    this.pages.changed(this.size.rows - 1);
+    const isAtEnd = this.found === null && this.top >= maxContentTop(this.map) - this.rowH / 2;
+    this.size = size;
+    const digits = String(size.rows).length;
+    if (digits !== this.digits) {
+      this.digits = digits;
+      for (const drawn of this.drawn.values()) drawn.item = null;
+    }
+    if (isAtEnd) this.top = size.rows * this.rowH;
+    this.measure();
+  }
+
   /** Marks a match and brings it into sight; `null` marks none. */
   show(found: FoundItem | null): void {
     const before = this.found;
     this.found = found;
     for (const row of [before?.row, found?.row]) {
       const drawn = row === undefined ? undefined : this.drawn.get(row);
-      if (drawn) drawn.full = false;
+      if (drawn) drawn.item = null;
     }
     this.seeking = found !== null;
     if (found !== null) this.choose(found.row, found.column);
@@ -126,7 +148,7 @@ export class BodyViewer {
   private measure(): void {
     // Its tab is behind another: it has no size, and keeps its place.
     if (this.host.clientHeight === 0) return;
-    this.map = scrollMap(this.rows * this.rowH, this.host.clientHeight);
+    this.map = scrollMap(this.size.rows * this.rowH, this.host.clientHeight);
     this.space.style.height = `${this.map.spacerH}px`;
     this.window.style.height = `${Math.min(this.map.contentH, this.map.viewportH)}px`;
     this.place(this.top);
@@ -175,7 +197,7 @@ export class BodyViewer {
   /** Goes to the row that is `step` from the one where the person is, by the keyboard. */
   private walk(step: number): void {
     const first = Math.ceil(this.top / this.rowH);
-    const row = this.here === null ? first : Math.min(Math.max(0, this.here + step), this.rows - 1);
+    const row = this.here === null ? first : Math.min(Math.max(0, this.here + step), this.size.rows - 1);
     const top = row * this.rowH;
     if (top < this.top) this.place(top);
     else if (top + this.rowH > this.top + this.map.viewportH) this.place(top + this.rowH - this.map.viewportH);
@@ -221,7 +243,7 @@ export class BodyViewer {
 
   private draw(): void {
     const first = Math.floor(this.top / this.rowH);
-    const end = Math.min(this.rows, Math.ceil((this.top + this.map.viewportH) / this.rowH));
+    const end = Math.min(this.size.rows, Math.ceil((this.top + this.map.viewportH) / this.rowH));
     this.pages.want(first, end);
     for (const [row, { element }] of this.drawn) {
       if (row >= first && row < end) continue;
@@ -235,16 +257,16 @@ export class BodyViewer {
       if (drawn === undefined) {
         const element = document.createElement("div");
         element.className = row === this.here ? "body-row body-row-here" : "body-row";
-        drawn = { element, full: false };
+        drawn = { element, item: null };
         this.drawn.set(row, drawn);
         if (before === null) this.shift.prepend(element);
         else before.after(element);
       }
       before = drawn.element;
-      const item = drawn.full ? undefined : this.pages.row(row);
-      if (item !== undefined) {
+      const item = this.pages.row(row);
+      if (item !== undefined && !isSame(drawn.item, item)) {
         this.fill(drawn.element, row, item);
-        drawn.full = true;
+        drawn.item = item;
       }
     }
     this.shift.style.transform = `translateY(${first * this.rowH - this.top}px)`;
@@ -256,24 +278,30 @@ export class BodyViewer {
     if (this.seeking) this.seek();
   }
 
-  private fill(element: HTMLElement, row: number, { line, text }: BodyRowItem): void {
+  private fill(element: HTMLElement, row: number, { line, heading, text }: BodyRowItem): void {
     const number = span("body-line", (line === null ? "" : String(line)).padStart(this.digits));
     number.ariaHidden = "true";
     const content = span("body-text");
-    if (this.found?.row === row) {
-      const { column, length } = this.found;
+    const found = this.found?.row === row ? this.found : null;
+    // A match can start in what is said of an event and end in its data: each has its part.
+    const part = (from: number, to: number): (string | Node)[] => {
+      const start = Math.min(Math.max(from, found?.column ?? to), to);
+      const end = Math.min(Math.max(start, (found?.column ?? to) + (found?.length ?? 0)), to);
+      if (start === end) return [text.slice(from, to)];
       const mark = document.createElement("mark");
       mark.className = "body-mark";
-      mark.append(text.slice(column, column + length));
-      content.append(text.slice(0, column), mark, text.slice(column + length));
-    } else content.append(text);
+      mark.append(text.slice(start, end));
+      return [text.slice(from, start), mark, text.slice(end, to)];
+    };
+    if (heading > 0) content.append(span("body-heading", ...part(0, heading)));
+    content.append(...part(heading, text.length));
     element.replaceChildren(number, content);
   }
 
   /** Scrolls sideways to the match, when it is out of sight. */
   private seek(): void {
     const drawn = this.found === null ? undefined : this.drawn.get(this.found.row);
-    const mark = drawn?.full ? drawn.element.querySelector(".body-mark") : null;
+    const mark = drawn?.item ? drawn.element.querySelector(".body-mark") : null;
     const numbers = drawn?.element.querySelector(".body-line");
     if (!mark || !numbers) return;
     this.seeking = false;

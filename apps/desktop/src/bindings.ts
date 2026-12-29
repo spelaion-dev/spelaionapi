@@ -37,8 +37,11 @@ export const commands = {
 	 *  and a body in a file is deleted.
 	 */
 	forgetSend: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("forget_send", { send })),
-	/**  Lays an answer's body out to be read, once: `read_body` and `find_in_body` have it then. */
-	formatBody: (send: number) => typedError<FormattedItem, CommandError_Serialize>(__TAURI_INVOKE("format_body", { send })),
+	/**
+	 *  Lays an answer's body out to be read, once: `read_body` and `find_in_body` have it then.
+	 *  Answers with how long it is then.
+	 */
+	formatBody: (send: number) => typedError<SizeItem, CommandError_Serialize>(__TAURI_INVOKE("format_body", { send })),
 	/**  The rows of a window of an answer's body. */
 	readBody: (send: number, view: BodyViewItem, window: BodyWindowItem) => typedError<BodyRowItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("read_body", { send, view, window })),
 	/**
@@ -291,6 +294,9 @@ export type AnswerItem_Deserialize = {
 	/**  The body's rows as it came, as `read_body` counts them. */
 	rows: number,
 	look: LookItem,
+	/**  The events that it is, if it came as a stream. */
+	stream?: StreamItem_Deserialize | null,
+	cut?: CutItem_Deserialize | null,
 };
 
 /**  A whole answer without its body, which is read by `read_body`. */
@@ -314,6 +320,9 @@ export type AnswerItem_Serialize = {
 	/**  The body's rows as it came, as `read_body` counts them. */
 	rows: number,
 	look: LookItem,
+	/**  The events that it is, if it came as a stream. */
+	stream: StreamItem_Serialize | null,
+	cut: CutItem_Serialize | null,
 };
 
 export type ArrivalItem = "no" | "maybe" | "yes";
@@ -400,6 +409,11 @@ export type BodyRowItem = BodyRowItem_Serialize | BodyRowItem_Deserialize;
 export type BodyRowItem_Deserialize = {
 	/**  Its line's number, from 1; `null` when it goes on with the line of the row before it. */
 	line?: number | null,
+	/**
+	 *  How much of the text, as JavaScript counts, is said of an event before its data: when it
+	 *  came, its name and its id. In the list of the events `line` is the event's number.
+	 */
+	heading: number,
 	text: string,
 };
 
@@ -407,10 +421,15 @@ export type BodyRowItem_Deserialize = {
 export type BodyRowItem_Serialize = {
 	/**  Its line's number, from 1; `null` when it goes on with the line of the row before it. */
 	line: number | null,
+	/**
+	 *  How much of the text, as JavaScript counts, is said of an event before its data: when it
+	 *  came, its name and its id. In the list of the events `line` is the event's number.
+	 */
+	heading: number,
 	text: string,
 };
 
-/**  Which of an answer's bodies. */
+/**  Which of an answer's bodies. While a stream comes, what has come of it. */
 export type BodyViewItem = 
 /**  As it came. */
 "raw" | 
@@ -419,7 +438,11 @@ export type BodyViewItem =
 /**  What a path found in it, by the number that `filter_body` gave. */
 { filtered: {
 	filter: number,
-} };
+} } | 
+/**  The list of the events of a stream. */
+"events" | 
+/**  What a language model says in them. */
+"joined";
 
 export type BodyWindowItem = {
 	/**  The first row, from 0. */
@@ -669,6 +692,19 @@ export type CopiedItem = {
 	/**  What was hidden, by its name. */
 	hidden: string[],
 };
+
+/**  Why a stream has only what had come: its server had not ended it. */
+export type CutItem = CutItem_Serialize | CutItem_Deserialize;
+
+/**  Why a stream has only what had come: its server had not ended it. */
+export type CutItem_Deserialize = 
+/**  The person stopped it. */
+{ kind: "stopped" } | { kind: "failed"; error: SendErrorItem_Deserialize };
+
+/**  Why a stream has only what had come: its server had not ended it. */
+export type CutItem_Serialize = 
+/**  The person stopped it. */
+{ kind: "stopped" } | { kind: "failed"; error: SendErrorItem_Serialize };
 
 /**  What a tab has, as it is typed. It may hold a secret: it has no `Debug`. */
 export type DraftItem = DraftItem_Serialize | DraftItem_Deserialize;
@@ -998,12 +1034,6 @@ export type FolderProblemItem_Serialize =
 { kind: "notOpen" } | 
 /**  The review that was said yes to was let go. */
 { kind: "noReview" };
-
-/**  How long a body is once it is laid out. */
-export type FormattedItem = {
-	length: number,
-	rows: number,
-};
 
 export type FoundItem = {
 	offset: number,
@@ -1885,7 +1915,9 @@ export type SendStateItem_Deserialize = { kind: "preparing" } | { kind: "connect
 /**  It waits for `answer_route`. */
 { kind: "asking"; 
 /**  Of the question: its answer has it. */
-number: number; question: RouteQuestionItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Deserialize } | { kind: "failed"; error: SendErrorItem_Deserialize; 
+number: number; question: RouteQuestionItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number; 
+/**  What has come of it, if it is a stream of events. */
+stream?: StreamItem_Deserialize | null } | { kind: "done"; answer: AnswerItem_Deserialize } | { kind: "failed"; error: SendErrorItem_Deserialize; 
 /**  Of the part that failed too. */
 timings: TimingsItem; 
 /**  What was followed before. */
@@ -1898,7 +1930,9 @@ export type SendStateItem_Serialize = { kind: "preparing" } | { kind: "connectin
 /**  It waits for `answer_route`. */
 { kind: "asking"; 
 /**  Of the question: its answer has it. */
-number: number; question: RouteQuestionItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number } | { kind: "done"; answer: AnswerItem_Serialize } | { kind: "failed"; error: SendErrorItem_Serialize; 
+number: number; question: RouteQuestionItem } | { kind: "waiting" } | { kind: "downloading"; status: number; reason: string; received: number; 
+/**  What has come of it, if it is a stream of events. */
+stream: StreamItem_Serialize | null } | { kind: "done"; answer: AnswerItem_Serialize } | { kind: "failed"; error: SendErrorItem_Serialize; 
 /**  Of the part that failed too. */
 timings: TimingsItem; 
 /**  What was followed before. */
@@ -1994,6 +2028,40 @@ export type ShownItem = {
 };
 
 export type SidebarSideItem = "left" | "right";
+
+/**  How long a text is. */
+export type SizeItem = {
+	length: number,
+	/**  As `read_body` counts them. */
+	rows: number,
+};
+
+/**  What has come of an answer that is a stream of events. They are read by `read_body`. */
+export type StreamItem = StreamItem_Serialize | StreamItem_Deserialize;
+
+/**  What has come of an answer that is a stream of events. They are read by `read_body`. */
+export type StreamItem_Deserialize = {
+	/**  How many events. */
+	count: number,
+	/**  The list of them. */
+	events: SizeItem,
+	/**  The body as it came. */
+	raw: SizeItem,
+	/**  The text of a language model; `null` when there is nothing of one. */
+	joined?: SizeItem | null,
+};
+
+/**  What has come of an answer that is a stream of events. They are read by `read_body`. */
+export type StreamItem_Serialize = {
+	/**  How many events. */
+	count: number,
+	/**  The list of them. */
+	events: SizeItem,
+	/**  The body as it came. */
+	raw: SizeItem,
+	/**  The text of a language model; `null` when there is nothing of one. */
+	joined: SizeItem | null,
+};
 
 /**  What can be gone to. */
 export type TargetItem = { kind: "request"; id: string } | { kind: "folder"; id: string } | { kind: "environment"; id: string };

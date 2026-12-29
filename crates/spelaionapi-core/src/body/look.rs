@@ -86,7 +86,7 @@ impl Picture {
 }
 
 /// A media type without its parameters, in lower case. Empty: there is none.
-fn essence(content_type: &str) -> String {
+pub(super) fn essence(content_type: &str) -> String {
     let essence = content_type.split(';').next().unwrap_or_default();
     essence.trim().to_ascii_lowercase()
 }

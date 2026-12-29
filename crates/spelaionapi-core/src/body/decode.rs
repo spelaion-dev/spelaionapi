@@ -9,8 +9,9 @@ use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::oneshot::Sender;
+use tokio::sync::watch;
 
-use super::{Body, Writer};
+use super::{Body, Events, Writer};
 
 /// How much is decoded at a time.
 const PIECE: usize = 64 * 1024;
@@ -64,25 +65,57 @@ pub(crate) fn store(
     codings: &[Coding],
     reply: Sender<Result<Body, StoreError>>,
 ) {
-    if let Some(stored) = read_all(pieces, codings, &reply) {
+    let mut writer = Writer::new();
+    let read = read_all(
+        pieces,
+        codings,
+        || reply.is_closed(),
+        |piece| writer.write(piece),
+    );
+    if let Some(stored) = read {
         // Nobody waits any more: what was kept goes away here.
+        let _ = reply.send(stored.map(|()| writer.finish()));
+    }
+}
+
+/// The same for a body that is read while it comes: `events` has each piece as soon as it is
+/// here, and `came` is told.
+pub(crate) fn store_events(
+    pieces: Receiver<Bytes>,
+    codings: &[Coding],
+    events: &Events,
+    came: &watch::Sender<()>,
+    reply: Sender<Result<(), StoreError>>,
+) {
+    let read = read_all(
+        pieces,
+        codings,
+        || reply.is_closed(),
+        |piece| {
+            events.write(piece)?;
+            came.send_replace(());
+            Ok(())
+        },
+    );
+    if let Some(stored) = read {
         let _ = reply.send(stored);
     }
 }
 
+/// Gives each decoded piece to `keep`, to the end. `None`: nobody waits any more.
 fn read_all(
     pieces: Receiver<Bytes>,
     codings: &[Coding],
-    reply: &Sender<Result<Body, StoreError>>,
-) -> Option<Result<Body, StoreError>> {
+    is_left: impl Fn() -> bool,
+    mut keep: impl FnMut(&[u8]) -> io::Result<()>,
+) -> Option<Result<(), StoreError>> {
     let mut arriving = Arriving {
         pieces,
         now: Bytes::new(),
     };
-    let mut writer = Writer::new();
     // Nothing at all is a body with nothing in any encoding: what a HEAD gets.
     if arriving.fill_buf().is_ok_and(<[u8]>::is_empty) {
-        return Some(Ok(writer.finish()));
+        return Some(Ok(()));
     }
     let mut source: Box<dyn Read> = Box::new(arriving);
     for coding in codings.iter().rev() {
@@ -93,11 +126,11 @@ fn read_all(
         };
     }
     let mut piece = vec![0; PIECE];
-    while !reply.is_closed() {
+    while !is_left() {
         match source.read(&mut piece) {
-            Ok(0) => return Some(Ok(writer.finish())),
+            Ok(0) => return Some(Ok(())),
             Ok(read) => {
-                if let Err(error) = writer.write(&piece[..read]) {
+                if let Err(error) = keep(&piece[..read]) {
                     return Some(Err(StoreError::NotKept(error)));
                 }
             }

@@ -1,6 +1,6 @@
 // What a tab sends, and what it shows of it: the core's state, whole, as the core tells it. The
 // answer's body stays in the core, and is let go with the tab or when the tab sends again.
-import type { AskedSendItem_Serialize as AskedSendItem, CommandError_Serialize as CommandError, DraftItem, NextItem_Serialize as NextItem, RouteAnswerItem, SendStateItem, TypedSecretItem } from "./bindings";
+import type { AskedSendItem_Serialize as AskedSendItem, CommandError_Serialize as CommandError, DraftItem, NextItem_Serialize as NextItem, RouteAnswerItem, SendStateItem_Serialize as SendStateItem, TypedSecretItem } from "./bindings";
 
 /** What the core asks before it sends: some secrets, or whether to send at all. */
 export type SendAsk = Exclude<NextItem, { kind: "sent" }>;
