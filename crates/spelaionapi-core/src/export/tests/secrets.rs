@@ -769,7 +769,7 @@ fn a_secret_that_is_only_hidden_is_one_in_an_environment_too() {
 }
 
 /// What a person writes of a collection that is no secret, and how it goes.
-const SAID: [(&str, &str); 14] = [
+const SAID: [(&str, &str); 17] = [
     ("Auth: X-Api-Key", "Auth: …"),
     ("Token: /oauth2/token", "Token: …"),
     ("Primary key: user_id", "Primary key: …"),
@@ -787,6 +787,12 @@ const SAID: [(&str, &str); 14] = [
     ),
     ("Token: ask ana2@corp.example for one", "Token: …"),
     ("Password: valid until 2026-12-31", "Password: …"),
+    ("Token: valid until 2026-12-31T23:59:59Z", "Token: …"),
+    (
+        "Token: valid until 2026-12-31T23:59:59.123+01:00",
+        "Token: …",
+    ),
+    ("Token: valid until 20261231T235959Z", "Token: …"),
 ];
 
 /// A collection that has all of those words where they are no secret.
@@ -800,16 +806,16 @@ query = [{{ name = "sort", value = "user_id" }}, {{ name = "expires", value = "3
 headers = [{{ name = "X-Api-Key", value = "{{{{key}}}}" }}, {{ name = "X-Until", value = "2026-12-31" }}]
 [body]
 type = "json"
-text = '{{"user_id": 1, "sort": "user_id", "address_line_1": "a", "by": "sha256_base64_v2", "kind": "OAuth2ClientCredentials", "at": "$.data[0].user_id", "in": "v1/users/2/oauth2", "who": "ana2@corp.example", "see": "https://a.example/oauth2/token"}}'
+text = '{{"user_id": 1, "sort": "user_id", "address_line_1": "a", "by": "sha256_base64_v2", "kind": "OAuth2ClientCredentials", "at": "$.data[0].user_id", "in": "v1/users/2/oauth2", "who": "ana2@corp.example", "until": "2026-12-31T23:59:59Z", "or": "2026-12-31T23:59:59.123+01:00", "aws": "20261231T235959Z", "see": "https://a.example/oauth2/token"}}'
 [capture]
 id = {{ on = "json", at = "$.data[0].user_id" }}
 "#
     );
     let folder = format!(
-        "# {comment}\ndescription = \"{description}\"\n[auth]\ntype = \"api_key\"\nname = \"X-Api-Key\"\nvalue = \"{{{{key}}}}\"\nplace = \"header\""
+        "# {comment}\ndescription = \"{description}\"\n[auth]\ntype = \"api_key\"\nname = \"X-Api-Key\"\nvalue = \"{{{{key}}}}\"\nin = \"header\""
     );
     let environment = format!(
-        "# {comment}\ndescription = \"{description}\"\n[variables]\nkey = {{ secret = \"prompt\" }}\ntimeout = \"3600\"\npath = \"/oauth2/token\"\nid = \"user_id\"\nheader = \"X-Api-Key\"\nstate = \"valid\"\nuntil = \"2026-12-31\""
+        "# {comment}\ndescription = \"{description}\"\n[variables]\nkey = {{ secret = \"prompt\" }}\ntimeout = \"3600\"\npath = \"/oauth2/token\"\nid = \"user_id\"\nheader = \"X-Api-Key\"\nstate = \"valid\"\nuntil = \"2026-12-31\"\nuntil_then = \"2026-12-31T23:59:59Z\""
     );
     Person::new(&[
         ("apis/api/a.toml", &*request),
@@ -830,6 +836,12 @@ fn what_is_only_said_beside_the_name_of_a_secret_changes_nothing_else() {
             let expected = same.export(&["live"], format);
             assert_eq!(export.requests, 1, "{said}: {:?}", export.left_out);
             assert_eq!(expected.secrets, ["key"], "{said}: {format:?}");
+            let is_broken = |what: &&What| matches!(what, What::Broken(_));
+            assert!(
+                !whats(&expected).iter().any(is_broken),
+                "{:?}",
+                expected.left_out
+            );
             let (now, then) = (files_of(&export), files_of(&expected));
             for (name, bytes) in &then {
                 let own = now.get(name).map(|own| String::from_utf8_lossy(own));
@@ -844,6 +856,104 @@ fn what_is_only_said_beside_the_name_of_a_secret_changes_nothing_else() {
         }
     }
     assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
+}
+
+/// A body where a secret goes on with something else, and the secret alone.
+const GOES_ON: [(&str, &str); 6] = [
+    (
+        r#"{"connection": "Server=db;Password=P@ssw0rd;Encrypt=true;Port=5432;Since=2026-12-31;Kind=oauth2;Path=/a/b2"}"#,
+        "P@ssw0rd",
+    ),
+    (
+        r#"{"connection": "Server=db;Password=sesame;Encrypt=true;Kind=oauth2"}"#,
+        "sesame",
+    ),
+    (
+        r#"{"connection": "Server=db;Password=a, b=c&d1;User Id=user"}"#,
+        "a, b=c&d1",
+    ),
+    ("password=Summer2024 user=ana kind=oauth2", "Summer2024"),
+    ("password=sesame user=ana", "sesame"),
+    ("a=1; token=x; password=Summer2024", "Summer2024"),
+];
+
+#[test]
+fn a_secret_that_goes_on_with_something_else_is_one_alone() {
+    for (body, secret) in GOES_ON {
+        let request = format!("{POST}[body]\ntype = \"text\"\ntext = '{body}'");
+        let environment = format!(
+            "[variables]\nsa = \"{secret}\"\nencrypt = \"true\"\nport = \"5432\"\nsince = \"2026-12-31\"\nkind = \"oauth2\"\npath = \"/a/b2\"\nwho = \"user\""
+        );
+        let person = Person::new(&[
+            ("apis/api/a.toml", &*request),
+            ("environments/live.toml", &*environment),
+        ]);
+        for format in [Format::Postman, Format::Files] {
+            let export = person.export(&["live"], format);
+            for (name, bytes) in files_of(&export) {
+                let text = String::from_utf8_lossy(&bytes);
+                assert!(!text.contains(secret), "{body}: {name}: {text}");
+            }
+            let admin = ("live".to_owned(), What::Secret("sa".into()));
+            assert!(
+                told(&export).contains(&admin),
+                "{body}: {:?}",
+                told(&export)
+            );
+            // The rest of what is there is no secret.
+            for own in ["encrypt", "port", "since", "kind", "path", "who"] {
+                assert!(!export.secrets.contains(&own.to_owned()), "{body}: {own}");
+            }
+        }
+    }
+}
+
+#[test]
+fn what_is_only_called_a_key_is_looked_for_nowhere_else() {
+    let bodies = [
+        r#"type = "json"
+text = '[{"key": "user_id", "value": "1"}, {"key": "S3cr3t!x9", "value": "2"}]'"#,
+        r#"type = "xml"
+text = "<a><key>user_id</key><key>S3cr3t!x9</key></a>""#,
+        r#"type = "form"
+fields = [{ name = "key", value = "user_id" }, { name = "Key", value = "S3cr3t!x9" }]"#,
+        r#"type = "text"
+text = "{{#if}} key=user_id&key=S3cr3t!x9"
+variables = false"#,
+    ];
+    for body in bodies {
+        let request = format!("{POST}[body]\n{body}");
+        let person = Person::new(&[
+            ("apis/api/a.toml", &*request),
+            (
+                "apis/api/b.toml",
+                "method = \"POST\"\nurl = \"https://a.example/user_id\"\nquery = [{ name = \"key\", value = \"only-its-place\" }]\n[body]\ntype = \"json\"\ntext = '{\"sort\": \"user_id\"}'",
+            ),
+            (
+                "environments/live.toml",
+                "[variables]\nid = \"user_id\"\nadmin = \"S3cr3t!x9\"\nother = \"only-its-place\"",
+            ),
+        ]);
+        for format in [Format::Postman, Format::Files] {
+            let export = person.export(&["live"], format);
+            let all: String = files_of(&export)
+                .values()
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                .collect();
+            assert!(!all.contains("S3cr3t"), "{format:?}: {all}");
+            assert!(!all.contains("only-its-place"), "{format:?}: {all}");
+            // In the address, which Postman has twice, in the other body and in the environment.
+            let places = if format == Format::Postman { 4 } else { 3 };
+            assert_eq!(all.matches("user_id").count(), places, "{format:?}: {all}");
+            for own in ["admin", "other"] {
+                assert!(
+                    export.secrets.contains(&own.to_owned()),
+                    "{format:?}: {own}"
+                );
+            }
+            assert!(!export.secrets.contains(&"id".to_owned()), "{format:?}");
+        }
+    }
 }
 
 #[test]

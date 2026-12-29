@@ -34,8 +34,8 @@ use crate::postman::secret_places::{
 use crate::postman::variables::Names;
 use crate::postman::{NewVariable, Worth};
 use crate::secrets::{
-    Found, Hiding, by_shape, in_address, in_order, may_be_secret, places_in_text, places_in_value,
-    replaced,
+    Found, Hiding, by_shape, in_address, in_order, is_scheme, is_secret_name, may_be_secret,
+    places_in_text, places_in_value, replaced,
 };
 
 /// A body as large as this is not written by hand, and is not read to look for a secret.
@@ -52,6 +52,15 @@ static PARAMETERS: LazyLock<Regex> = LazyLock::new(|| {
 /// What each person has, in a text of an environment.
 static EACH_PERSONS: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\$\{[^}]*\}").expect("a regular expression"));
+
+/// A date, with its time or without it, or how long something takes.
+static DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?",
+        r"|\d{8}T\d{4,6}Z?|P(?:\d+[YMWD])*(?:T(?:\d+[HMS])+)?)$",
+    ))
+    .expect("a regular expression")
+});
 
 /// Takes the secrets out. No `Debug`: it knows them.
 pub(super) struct Cleaner {
@@ -90,11 +99,13 @@ fn only_secrets_in(text: &str) -> BTreeSet<String> {
     let mut found: BTreeSet<String> = by_shape(text).map(|one| text[one.at].to_owned()).collect();
     for word in text.split_whitespace().take(MOST_WORDS) {
         for piece in std::iter::once(word).chain(word.split([',', ';', '=', '&', '|'])) {
-            for piece in [piece, piece.trim_matches(around)] {
+            let bare = piece.trim_matches(around);
+            if is_a_place(bare) || DATE.is_match(bare) {
+                continue;
+            }
+            for piece in [piece, bare] {
                 let is_one = |said: &String| is_only_a_secret(said);
-                if !is_a_place(piece) {
-                    found.extend(readings(piece).into_iter().filter(is_one));
-                }
+                found.extend(readings(piece).into_iter().filter(is_one));
             }
         }
     }
@@ -110,7 +121,11 @@ fn is_a_place(text: &str) -> bool {
 /// letters and digits come one after the other, as in what a program made. `address_line_1`,
 /// `OAuth2ClientCredentials` and `sha256_base64_v2` are names.
 fn is_only_a_secret(text: &str) -> bool {
-    if text.contains(char::is_whitespace) || is_a_place(text) || !can_be_looked_for(text) {
+    if text.contains(char::is_whitespace)
+        || is_a_place(text)
+        || DATE.is_match(text)
+        || !can_be_looked_for(text)
+    {
         return false;
     }
     let has = |is: fn(char) -> bool| text.chars().any(is);
@@ -121,6 +136,67 @@ fn is_only_a_secret(text: &str) -> bool {
     has(char::is_alphabetic)
         && has(|c| c.is_ascii_digit())
         && (has(|c| "!$^~#".contains(c)) || (text.len() >= 12 && after_a_digit.count() >= 2))
+}
+
+/// The parts of `text`, that was where a secret is, that may be the secret alone when it goes on
+/// with something else: `P@ssw0rd;Encrypt=true`. They may be words, and are only compared with
+/// the whole value of a variable.
+fn parts_of(text: &str) -> BTreeSet<String> {
+    // Any of them can be of the secret too.
+    let ends: [fn(char) -> bool; 3] = [
+        |c| c == ';',
+        |c| ";,&|".contains(c),
+        |c| ";,&|".contains(c) || c.is_whitespace(),
+    ];
+    let has_a_digit = |text: &str| text.contains(|c: char| c.is_ascii_digit());
+    let mut found = BTreeSet::new();
+    for ends in ends {
+        let mut pieces = text.split(ends).take(MOST_WORDS);
+        let first = pieces.next().unwrap_or_default();
+        let mut goes_on = false;
+        for piece in pieces {
+            match named(piece) {
+                Some((name, value)) => {
+                    goes_on = true;
+                    if is_secret_name(name) {
+                        found.insert(value);
+                    }
+                }
+                None if has_a_digit(piece) => drop(found.insert(piece)),
+                None => {}
+            }
+        }
+        if goes_on {
+            found.insert(first);
+        }
+    }
+    let around = |c: char| c.is_whitespace() || "\"'()[]{}<>".contains(c);
+    let both = found
+        .into_iter()
+        .flat_map(|part| [part.trim(), part.trim_matches(around)]);
+    both.flat_map(readings)
+        .filter(|part| !is_ordinary(part))
+        .collect()
+}
+
+/// `name=value`, as each part of a connection string is.
+fn named(text: &str) -> Option<(&str, &str)> {
+    let (name, value) = text.split_once('=')?;
+    let name = name.trim();
+    let is_of_it = |c: char| c.is_alphanumeric() || " _-.".contains(c);
+    let is_name = !name.is_empty() && name.chars().all(is_of_it);
+    // A `=` is what a base64 ends with.
+    (is_name && !value.is_empty() && !value.starts_with('=')).then_some((name, value))
+}
+
+/// Whether `text` says nothing by itself: a number, a date, a path, or what is said of anything.
+fn is_ordinary(text: &str) -> bool {
+    let is_of_a_number = |c: char| c.is_ascii_digit() || "+-.,: ".contains(c);
+    text.chars().all(is_of_a_number)
+        || DATE.is_match(text)
+        || is_a_place(text)
+        || is_scheme(text)
+        || matches!(&*text.to_lowercase(), "true" | "false" | "null" | "none")
 }
 
 /// Whether there is something secret in what `look` gives to it.
@@ -233,7 +309,10 @@ impl Cleaner {
         }
         self.learnt.insert(secret.to_owned(), name.to_owned());
         self.learn(name, secret);
-        self.whole.extend(readings(secret));
+        for reading in readings(secret) {
+            self.whole.extend(parts_of(&reading));
+            self.whole.insert(reading);
+        }
         self.learn_said(name, secret);
     }
 
@@ -246,16 +325,34 @@ impl Cleaner {
 
     /// All that was taken out is a secret wherever it is.
     fn learn_taken(&mut self) {
-        for (name, secret) in secrets_in(&self.taken) {
-            self.learn_written(&name, &secret);
+        for one in secrets_in(&self.taken) {
+            self.learn_found(&one);
+        }
+    }
+
+    fn learn_found(&mut self, one: &Told) {
+        if one.is_only_a_key {
+            self.learn_said(&one.name, &one.secret);
+        } else {
+            self.learn_written(&one.name, &one.secret);
+        }
+    }
+
+    /// The value of a header, a parameter or a credential that is called `key`, where it is no
+    /// name of a field.
+    fn notice_key(&mut self, name: &str, value: &str) {
+        if is_a_key(name) {
+            for one in secrets_at(value, places_in_value(name, value)) {
+                self.learn_written(&one.name, &one.secret);
+            }
         }
     }
 
     /// The places `found` of `text` have a secret, and no variable will be there: it is learnt
     /// here or nowhere.
     fn notice(&mut self, text: &str, found: Vec<Found>) {
-        for (name, secret) in secrets_at(text, found) {
-            self.learn_written(&name, &secret);
+        for one in secrets_at(text, found) {
+            self.learn_found(&one);
         }
     }
 
@@ -263,17 +360,17 @@ impl Cleaner {
     fn notice_described(&mut self, text: &str) {
         let mut found = places_in_description(text);
         found.extend(in_parameters(text));
-        for (name, said) in secrets_at(text, found) {
-            self.learn_said(&name, &said);
-            self.learn_said(&name, &without_layout(&said));
+        for one in secrets_at(text, found) {
+            self.learn_said(&one.name, &one.secret);
+            self.learn_said(&one.name, &without_layout(&one.secret));
         }
     }
 
     /// The same for a name, where only a shape says that there is one.
     fn notice_shapes(&mut self, text: &str) {
         self.notice(text, by_shape(text).collect());
-        for (name, said) in secrets_at(text, in_parameters(text)) {
-            self.learn_said(&name, &said);
+        for one in secrets_at(text, in_parameters(text)) {
+            self.learn_said(&one.name, &one.secret);
         }
     }
 
@@ -394,6 +491,7 @@ impl Cleaner {
         if was.trim().is_empty() {
             return was.to_owned();
         }
+        self.notice_key(name, was);
         let own = self.with_names(was);
         let now = self.cut(&own, |own, text| own.known.places(text));
         let now = self.taken.credential(&mut self.names, name, &now);
@@ -479,9 +577,17 @@ impl Cleaner {
         was.iter().map(|row| self.row(row)).collect()
     }
 
+    /// Those of an address.
+    fn query(&mut self, was: &[Row]) -> Vec<Row> {
+        for Row { name, value, .. } in was {
+            self.notice_key(name, value.as_deref().unwrap_or_default());
+        }
+        self.rows(was)
+    }
+
     /// One with a secret in its name is none: it would not be sent.
     fn headers(&mut self, was: &[Row]) -> Vec<Row> {
-        let mut now = self.rows(was);
+        let mut now = self.query(was);
         let mut own = was.iter();
         now.retain(|row| own.next().is_some_and(|was| was.name == row.name));
         now
@@ -680,7 +786,7 @@ impl Cleaner {
             description: self.described(was.description.as_ref()),
             method: was.method.clone(),
             url: self.address(&url),
-            query: self.rows(&was.query),
+            query: self.query(&was.query),
             headers: self.headers(&was.headers),
             path,
             auth: self.auth(was.auth.as_ref()),
@@ -899,16 +1005,33 @@ impl Cleaner {
     }
 }
 
-/// The secrets that are in the places `found` of `text`, each with the name that it is told by.
-fn secrets_at(text: &str, found: Vec<Found>) -> Vec<(String, String)> {
+/// A secret that was found. No `Debug`.
+struct Told {
+    /// What it is told by.
+    name: String,
+    secret: String,
+    /// Nothing says that it is one but a `key`, which in a list is the name of a field.
+    is_only_a_key: bool,
+}
+
+fn is_a_key(name: &str) -> bool {
+    name.trim().eq_ignore_ascii_case("key")
+}
+
+/// The secrets that are in the places `found` of `text`.
+fn secrets_at(text: &str, found: Vec<Found>) -> Vec<Told> {
     if found.is_empty() {
         return Vec::new();
     }
-    let mut all: Vec<(String, String)> = found
+    let mut all: Vec<Told> = found
         .iter()
         // What is as a variable can be only a text.
         .filter(|one| text[one.at.clone()].contains("{{"))
-        .map(|one| ("secret".to_owned(), text[one.at.clone()].to_owned()))
+        .map(|one| Told {
+            name: "secret".to_owned(),
+            secret: text[one.at.clone()].to_owned(),
+            is_only_a_key: is_a_key(&one.name),
+        })
         .collect();
     let mut apart = TakenOut::default();
     apart.cut(&mut Names::default(), text, found, 0);
@@ -917,9 +1040,17 @@ fn secrets_at(text: &str, found: Vec<Found>) -> Vec<(String, String)> {
 }
 
 /// The secrets of `taken`, with the names of their variables.
-fn secrets_in(taken: &TakenOut) -> Vec<(String, String)> {
+fn secrets_in(taken: &TakenOut) -> Vec<Told> {
     let secret = |one: &NewVariable| match &one.worth {
-        Worth::Secret(secret) => Some((one.name.clone(), secret.expose().to_owned())),
+        Worth::Secret(secret) => {
+            let secret = secret.expose();
+            let places = taken.called.get(secret);
+            Some(Told {
+                name: one.name.clone(),
+                secret: secret.to_owned(),
+                is_only_a_key: places.is_some_and(|all| all.iter().all(|name| is_a_key(name))),
+            })
+        }
         Worth::Text(_) | Worth::Asked => None,
     };
     taken.variables.iter().filter_map(secret).collect()

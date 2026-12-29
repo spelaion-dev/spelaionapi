@@ -3,7 +3,7 @@
 //! (`.github/CODEOWNERS`).
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -25,11 +25,15 @@ pub(crate) struct TakenOut {
     pub credentials: BTreeSet<String>,
     /// The same, when it is the name of a place that says so: a header, a parameter or a field.
     pub named: BTreeSet<String>,
+    /// What each place that had a secret is called, by the secret.
+    pub called: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl TakenOut {
     /// The variable that has `secret`: the same one each time that it is written.
     fn variable(&mut self, names: &mut Names, called: &str, secret: &str) -> String {
+        let places = self.called.entry(secret.to_owned()).or_default();
+        places.insert(called.to_owned());
         let is_it = |one: &&NewVariable| match &one.worth {
             Worth::Secret(kept) => kept.expose() == secret,
             Worth::Text(_) | Worth::Asked => false,
