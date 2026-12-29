@@ -1,6 +1,6 @@
 // Whether the environment that has the key of the updates, `release-signing`, keeps it for a
-// release that a person approved: it exists, only `main` reaches it, and somebody has to approve
-// every job that does (docs/releasing.md, "The update key").
+// release that a person approved: it exists, only `main` reaches it, somebody has to approve
+// every job that does, and no administrator can go without it (docs/releasing.md, "The update key").
 //
 //   node .github/scripts/signing-environment.mjs            ends with an error when a rule is missing
 //   node .github/scripts/signing-environment.mjs --report   only says it: for a rehearsal
@@ -27,6 +27,8 @@ export function missingRules(environment, branches) {
   const isOnlyMain = environment.deployment_branch_policy?.custom_branch_policies === true && others.length === 0 && branch?.name === "main" && branch.type === "branch";
   if (!isOnlyMain) missing.push(`${ENVIRONMENT} must have one deployment rule, the branch main, and no other`);
   const reviewers = environment.protection_rules.filter(({ type }) => type === "required_reviewers").flatMap((rule) => rule.reviewers);
+  // Also when GitHub does not say it: a release would not know.
+  if (environment.can_admins_bypass !== false) missing.push(`${ENVIRONMENT} must not let administrators bypass its rules`);
   if (reviewers.length === 0) missing.push(`${ENVIRONMENT} has no required reviewer, so a tag alone would publish`);
   return missing;
 }
@@ -48,7 +50,7 @@ async function main([mode]) {
   const branches = hasBranches ? (await ask(`environments/${ENVIRONMENT}/deployment-branch-policies?per_page=100`)).branch_policies : [];
   const missing = missingRules(environment, branches);
   if (missing.length === 0) {
-    console.log(`${ENVIRONMENT} is only for main, and a person approves each use of it.`);
+    console.log(`${ENVIRONMENT} is only for main, and a person approves each use of it, administrators too.`);
     return;
   }
   const what = `${missing.join("; ")}. See docs/releasing.md, "The update key".`;
