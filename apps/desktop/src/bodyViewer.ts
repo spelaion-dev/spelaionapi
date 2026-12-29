@@ -5,6 +5,20 @@ import type { BodyRowItem_Serialize as BodyRowItem, FoundItem } from "./bindings
 import { RowPages } from "./rowPages";
 import { isScaled, maxContentTop, type ScrollMap, scrollMap, toContent, toScroll, wheelPixels } from "./scroll";
 
+/** How many characters of `text` are before the point (x, y) of the window. */
+function columnAt(text: Element, x: number, y: number): number {
+  const position = "caretPositionFromPoint" in document ? document.caretPositionFromPoint(x, y) : null;
+  // The WebKit of macOS and Linux only had this one until lately.
+  const range = position === null && "caretRangeFromPoint" in document ? document.caretRangeFromPoint(x, y) : null;
+  const node = position?.offsetNode ?? range?.startContainer;
+  const offset = position?.offset ?? range?.startOffset;
+  if (node === undefined || offset === undefined || !text.contains(node)) return 0;
+  const before = document.createRange();
+  before.setStart(text, 0);
+  before.setEnd(node, offset);
+  return before.toString().length;
+}
+
 /** A row's height, by the size of its letters. */
 const LEADING = 1.5;
 
@@ -37,13 +51,18 @@ export class BodyViewer {
   private found: FoundItem | null = null;
   /** The match has not been brought into sight sideways yet: its row is still being read. */
   private seeking = false;
+  /** The row that the person is at, if they chose one. */
+  private here: number | null = null;
 
-  /** `host` is the element that scrolls; `read` gives rows, or `null` once they cannot be. */
+  /** `host` is the element that scrolls; `read` gives rows, or `null` once they cannot be.
+   *  `onPlace` is told each place that the person chooses, by its row and the characters before
+   *  it. */
   constructor(
     private readonly host: HTMLElement,
     private readonly rows: number,
     fontSize: number,
     read: (first: number, count: number) => Promise<readonly BodyRowItem[] | null>,
+    private readonly onPlace: ((row: number, column: number) => void) | null,
   ) {
     this.digits = String(rows).length;
     this.pages = new RowPages(read, () => this.draw());
@@ -55,6 +74,7 @@ export class BodyViewer {
     host.addEventListener("scroll", this.onScroll);
     host.addEventListener("wheel", this.onWheel, { passive: false });
     host.addEventListener("keydown", this.onKey);
+    host.addEventListener("click", this.onClick);
     this.resized = new ResizeObserver(() => this.measure());
     this.resized.observe(host);
     this.setFontSize(fontSize);
@@ -66,6 +86,7 @@ export class BodyViewer {
     this.host.removeEventListener("scroll", this.onScroll);
     this.host.removeEventListener("wheel", this.onWheel);
     this.host.removeEventListener("keydown", this.onKey);
+    this.host.removeEventListener("click", this.onClick);
     this.host.replaceChildren();
   }
 
@@ -89,6 +110,7 @@ export class BodyViewer {
       if (drawn) drawn.full = false;
     }
     this.seeking = found !== null;
+    if (found !== null) this.choose(found.row, found.column);
     const { viewportH } = this.map;
     if (found !== null) {
       const top = found.row * this.rowH;
@@ -132,7 +154,42 @@ export class BodyViewer {
     this.place(this.top + wheelPixels(event.deltaY, event.deltaMode, this.rowH, this.map.viewportH));
   };
 
+  private readonly onClick = (event: MouseEvent): void => {
+    const target = event.target instanceof Element ? event.target.closest(".body-row") : null;
+    const drawn = [...this.drawn].find(([, { element }]) => element === target);
+    const text = target?.querySelector(".body-text");
+    if (!drawn || !text) return;
+    const isPast = event.clientX > text.getBoundingClientRect().right;
+    this.choose(drawn[0], isPast ? (text.textContent?.length ?? 0) : columnAt(text, event.clientX, event.clientY));
+  };
+
+  /** The person is at a place: its row is marked. */
+  private choose(row: number, column: number): void {
+    if (this.onPlace === null) return;
+    this.drawn.get(this.here ?? -1)?.element.classList.remove("body-row-here");
+    this.here = row;
+    this.drawn.get(row)?.element.classList.add("body-row-here");
+    this.onPlace(row, column);
+  }
+
+  /** Goes to the row that is `step` from the one where the person is, by the keyboard. */
+  private walk(step: number): void {
+    const first = Math.ceil(this.top / this.rowH);
+    const row = this.here === null ? first : Math.min(Math.max(0, this.here + step), this.rows - 1);
+    const top = row * this.rowH;
+    if (top < this.top) this.place(top);
+    else if (top + this.rowH > this.top + this.map.viewportH) this.place(top + this.rowH - this.map.viewportH);
+    // What it says starts after its spaces.
+    this.choose(row, Math.max(0, this.pages.row(row)?.text.search(/\S/) ?? 0));
+  }
+
   private readonly onKey = (event: KeyboardEvent): void => {
+    const step = event.key === "ArrowDown" ? 1 : event.key === "ArrowUp" ? -1 : 0;
+    if (event.altKey && step !== 0 && this.onPlace !== null && !event.ctrlKey && !event.metaKey && !event.shiftKey) {
+      event.preventDefault();
+      this.walk(step);
+      return;
+    }
     if (event.altKey || event.metaKey) return;
     const to = this.target(event.key, event.shiftKey);
     if (to === null || (event.ctrlKey && event.key !== "Home" && event.key !== "End")) return;
@@ -177,7 +234,7 @@ export class BodyViewer {
       let drawn = this.drawn.get(row);
       if (drawn === undefined) {
         const element = document.createElement("div");
-        element.className = "body-row";
+        element.className = row === this.here ? "body-row body-row-here" : "body-row";
         drawn = { element, full: false };
         this.drawn.set(row, drawn);
         if (before === null) this.shift.prepend(element);

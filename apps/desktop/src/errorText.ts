@@ -13,6 +13,7 @@ import type {
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
   NotPostmanItem,
   NotShownItem,
+  PathProblemItem_Serialize as PathProblemItem,
   RequestProblemItem,
   SaveProblemItem_Serialize as SaveProblemItem,
   SearchProblemItem,
@@ -472,6 +473,47 @@ function notShownText(t: Say, problem: NotShownItem): string {
   }
 }
 
+/** What is wrong with a path, or why it finds nothing in this answer. */
+function pathProblemText(t: Say, problem: PathProblemItem): string {
+  switch (problem.kind) {
+    case "written": {
+      const { at, mistake } = problem;
+      const said = (): string => {
+        switch (mistake.kind) {
+          case "empty":
+          case "tooLong":
+          case "written":
+          case "variable":
+          case "tooDeep":
+            return t(`answer.path.mistake.${mistake.kind}`);
+          case "function":
+            return t("answer.path.mistake.function", { name: mistake.name });
+          default: {
+            const unknown: never = mistake;
+            return unknown;
+          }
+        }
+      };
+      return at === null ? said() : t("answer.path.at", { problem: said(), place: at + 1 });
+    }
+    case "prefix":
+      return t("answer.path.at", { problem: t("answer.path.prefix", { name: problem.name }), place: problem.at + 1 });
+    case "stopped":
+    case "notOne":
+    case "malformed":
+    case "tooLong":
+    case "tooDeep":
+    case "tooMany":
+      return t(`answer.path.${problem.kind}`);
+    case "notRun":
+      return t("answer.path.notRun", { detail: problem.detail });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 function searchProblemText(t: Say, problem: SearchProblemItem): string {
   switch (problem.kind) {
     case "empty":
@@ -602,6 +644,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("errors.noAnswer");
     case "notSearched":
       return searchProblemText(t, error.problem);
+    case "noPath":
+      return pathProblemText(t, error.problem);
     case "notFormatted":
       return notFormattedText(t, error.problem);
     case "notShown":

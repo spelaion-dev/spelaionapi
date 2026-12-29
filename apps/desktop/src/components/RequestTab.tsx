@@ -31,6 +31,7 @@ import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
 import { type Ask, askOf, NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import type { Environments } from "../useEnvironments";
+import { useRecentPaths } from "../useRecentPaths";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { AuthSection } from "./AuthSection";
 import { CodeEditor, type EditorPreferences } from "./CodeEditor";
@@ -164,7 +165,7 @@ export const RequestTab = memo(function RequestTab({
   const { t, i18n } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
   const [section, setSection] = useState<Section>("parameters");
-  const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", raw: false });
+  const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", raw: false, path: "" });
   const [saving, setSaving] = useState<Saving>({ kind: "none" });
   const [notChosen, setNotChosen] = useState<CommandError | null>(null);
   const sends = useRef<TabSends | null>(null);
@@ -176,6 +177,7 @@ export const RequestTab = memo(function RequestTab({
   useEffect(() => () => sends.current?.forget(), []);
 
   const { id, method, address, query, path, headers, auth, body, redirects, nextRow, place, past } = draft;
+  const paths = useRecentPaths(place.kind === "saved" ? place.request : null, view.kind === "sent");
   const pastId = past?.id ?? null;
   useEffect(() => {
     if (pastId === null) return;
@@ -517,6 +519,7 @@ export const RequestTab = memo(function RequestTab({
           state={view.state}
           unverified={view.unverified}
           view={answerView}
+          paths={paths}
           saving={saving}
           fontSize={preferences.fontSize}
           note={pastNote()}

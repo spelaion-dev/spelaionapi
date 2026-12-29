@@ -45,6 +45,7 @@ const ICONS = {
   clear: Trash2,
   close: X,
   environment: Globe,
+  copy: Copy,
   error: CircleAlert,
   folder: Folder,
   folderOpen: FolderOpen,

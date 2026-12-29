@@ -47,6 +47,26 @@ export const commands = {
 	 */
 	findInBody: (send: number, view: BodyViewItem, text: string, start: SearchStartItem) => typedError<FoundItem | null, CommandError_Serialize>(__TAURI_INVOKE("find_in_body", { send, view, text, start })),
 	/**
+	 *  Looks for a path in an answer, a JSONPath in JSON and an XPath in XML, instead of the one that
+	 *  was being looked for in it. What the one before found stays until this one finds something.
+	 */
+	filterBody: (send: number, path: string) => typedError<FilteredItem, CommandError_Serialize>(__TAURI_INVOKE("filter_body", { send, path })),
+	/**  Stops looking for a path in an answer, and lets go of what one found. */
+	stopFilter: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("stop_filter", { send })),
+	/**
+	 *  The way from the root to a place of an answer's body. The steps together are a path that finds
+	 *  it; `null`: nothing is there.
+	 */
+	placeInBody: (send: number, view: BodyViewItem, place: PlaceItem) => typedError<string[] | null, CommandError_Serialize>(__TAURI_INVOKE("place_in_body", { send, view, place })),
+	/**  The paths that a saved request was asked, the pinned ones first. */
+	recentPaths: (request: string) => typedError<RecentPathItem[], CommandError_Serialize>(__TAURI_INVOKE("recent_paths", { request })),
+	/**
+	 *  Keeps a path among those of a request, and says them all. `known` has the tab's: they are the
+	 *  only ones of a request that is not saved, whose `request` is `null`. One that may have a
+	 *  secret is not kept.
+	 */
+	keepPath: (request: string | null, known: RecentPathItem[], path: string, keptAs: KeptAsItem) => typedError<RecentPathItem[], CommandError_Serialize>(__TAURI_INVOKE("keep_path", { request, known, path, keptAs })),
+	/**
 	 *  An answer's picture as a `data:` address, the only kind of picture that the page's policy lets
 	 *  it draw. Its type is what its bytes are, never what the server says.
 	 */
@@ -395,7 +415,11 @@ export type BodyViewItem =
 /**  As it came. */
 "raw" | 
 /**  Laid out to be read. The first time it is asked for, it is made. */
-"formatted";
+"formatted" | 
+/**  What a path found in it, by the number that `filter_body` gave. */
+{ filtered: {
+	filter: number,
+} };
 
 export type BodyWindowItem = {
 	/**  The first row, from 0. */
@@ -515,6 +539,8 @@ review: number } |
 { kind: "nothingRead" } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
+/**  A path finds nothing that can be shown in the answer: why. */
+{ kind: "noPath"; problem: PathProblemItem_Deserialize } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
 { kind: "notFormatted"; problem: NotFormattedItem } | 
 /**  The answer's picture cannot be drawn. It can still be saved. */
@@ -591,6 +617,8 @@ review: number } |
 { kind: "nothingRead" } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
+/**  A path finds nothing that can be shown in the answer: why. */
+{ kind: "noPath"; problem: PathProblemItem_Serialize } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
 { kind: "notFormatted"; problem: NotFormattedItem } | 
 /**  The answer's picture cannot be drawn. It can still be saved. */
@@ -907,6 +935,15 @@ export type FindInItem =
 "names" | 
 /**  In what requests and folders have written. */
 "inside";
+/**  What a path found in an answer: a body of its own, laid out to be read. */
+export type FilteredItem = {
+	/**  The number that `BodyViewItem` calls it by. */
+	filter: number,
+	/**  How many it found. */
+	found: number,
+	length: number,
+	rows: number,
+};
 
 export type FolderItem = FolderItem_Serialize | FolderItem_Deserialize;
 
@@ -1108,6 +1145,8 @@ export type InheritedRedirectsItem = {
 	file: string,
 };
 
+export type KeptAsItem = "used" | "pinned" | "unpinned";
+
 export type KeyPlaceItem = "header" | "query";
 
 export type LanguageItem = "system" | "en" | "es";
@@ -1152,6 +1191,8 @@ export type ListedItem_Serialize = {
 
 /**  What a body can be shown as. */
 export type LookItem = "text" | "json" | "xml" | "picture";
+
+export type MistakeItem = { kind: "empty" } | { kind: "tooLong" } | { kind: "written" } | { kind: "function"; name: string } | { kind: "variable" } | { kind: "tooDeep" };
 
 /**  A file that the body of a tab names, saved or not. */
 export type NamedFileItem = {
@@ -1391,7 +1432,42 @@ export type PastedItem_Serialize = {
 	variables: string[],
 };
 
+/**  Why there is nothing to show of a path. */
+export type PathProblemItem = PathProblemItem_Serialize | PathProblemItem_Deserialize;
+
+/**  Why there is nothing to show of a path. */
+export type PathProblemItem_Deserialize = 
+/**
+ *  Of the path: `at` is where it goes wrong, as JavaScript counts, or `null` when nobody
+ *  knows.
+ */
+{ kind: "written"; at?: number | null; mistake: MistakeItem } | 
+/**  Of the path, and only for this answer: it has no such prefix. */
+{ kind: "prefix"; at: number; name: string } | { kind: "stopped" } | 
+/**  The answer is neither JSON nor XML. */
+{ kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "tooDeep" } | { kind: "tooMany" } | { kind: "notRun"; detail: string };
+
+/**  Why there is nothing to show of a path. */
+export type PathProblemItem_Serialize = 
+/**
+ *  Of the path: `at` is where it goes wrong, as JavaScript counts, or `null` when nobody
+ *  knows.
+ */
+{ kind: "written"; at: number | null; mistake: MistakeItem } | 
+/**  Of the path, and only for this answer: it has no such prefix. */
+{ kind: "prefix"; at: number; name: string } | { kind: "stopped" } | 
+/**  The answer is neither JSON nor XML. */
+{ kind: "notOne" } | { kind: "malformed" } | { kind: "tooLong" } | { kind: "tooDeep" } | { kind: "tooMany" } | { kind: "notRun"; detail: string };
+
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
+
+/**  A place of a body. */
+export type PlaceItem = {
+	/**  From 0. */
+	row: number,
+	/**  In the row's text, as JavaScript counts. */
+	column: number,
+};
 
 export type PostmanCollectionItem = {
 	name: string,
@@ -1502,6 +1578,12 @@ export type RecalledItem_Serialize = {
 	state: SendStateItem_Serialize,
 	/**  Its server was not verified. */
 	unverified: boolean,
+};
+
+/**  A path that a request was asked before. */
+export type RecentPathItem = {
+	path: string,
+	pinned: boolean,
 };
 
 /**  Why a text does not say where a secret is. */

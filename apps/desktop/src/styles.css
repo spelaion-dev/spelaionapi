@@ -135,6 +135,7 @@
   /* The search in an answer's body, and its rows: `BodyViewer` sets these two from the editor's
      letters. */
   --body-search-w: 280px;
+  --body-path-w: 320px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
   /* The names of an answer's timings. */
@@ -1964,8 +1965,9 @@ select.rows-field {
 .body-bar {
   display: flex;
   flex: none;
+  flex-wrap: wrap;
   align-items: center;
-  gap: var(--space-lg);
+  gap: var(--space-xs) var(--space-lg);
   padding: var(--space-xs) var(--space-lg);
   border-bottom: var(--hairline) solid var(--line);
 }
@@ -1984,6 +1986,50 @@ select.rows-field {
 .body-search-outcome {
   margin: 0 var(--space-xs);
   color: var(--muted);
+}
+/* The path of what is shown of it. */
+.body-path {
+  display: flex;
+  flex: 1 1 var(--body-path-w);
+  align-items: center;
+  gap: var(--space-xs);
+  min-width: 0;
+}
+.body-path-field {
+  flex: 1;
+  min-width: 0;
+  font-family: var(--font-code);
+}
+.body-path-problem {
+  flex: none;
+  margin: 0;
+  padding: var(--space-md) var(--space-lg);
+  color: var(--danger-fg);
+  overflow-wrap: anywhere;
+}
+/* The way to a place of it, under its rows. */
+.body-place {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--space-xs);
+  padding: var(--space-xs) var(--space-lg);
+  border-top: var(--hairline) solid var(--line);
+}
+.body-place-steps {
+  display: flex;
+  flex-wrap: wrap;
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  font-family: var(--font-code);
+  list-style: none;
+  overflow-wrap: anywhere;
+}
+.body-place-steps > li + li::before {
+  margin: 0 var(--space-xs);
+  color: var(--muted);
+  content: "›" / "";
 }
 .body-view {
   flex: 1;
@@ -2015,6 +2061,10 @@ select.rows-field {
   tab-size: 2;
   white-space: pre;
 }
+/* Where the person is. */
+.body-row-here {
+  background: var(--hover);
+}
 .body-line {
   position: sticky;
   left: 0;
@@ -2023,6 +2073,10 @@ select.rows-field {
   color: var(--muted);
   background: var(--editor-bg);
   user-select: none;
+}
+/* What scrolls under it is not seen through it. */
+.body-row-here > .body-line {
+  background-image: linear-gradient(var(--hover), var(--hover));
 }
 .body-text {
   padding-right: var(--space-lg);

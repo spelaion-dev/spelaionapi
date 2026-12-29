@@ -6,7 +6,7 @@
 // - `evaluate(expression)`: the value of a JavaScript expression in the page (a promise is
 //   awaited), as JSON.
 // - `typeInto(selector, text)`: real keystrokes into the element, as a person types.
-// - `pressKey(selector, key, { shift, ctrl })`: a key pressed in the element: one of `KEYS`, or
+// - `pressKey(selector, key, { shift, ctrl, alt })`: a key pressed in the element: one of `KEYS`, or
 //   a letter.
 // - `screenshot(file)`: a PNG of the window.
 // - `alive()`: whether what drives the app still runs (it may outlive the app on WebDriver).
@@ -252,11 +252,11 @@ export async function cdp({ app, env, port, log }) {
       await focus(selector);
       await input("Input.insertText", { text });
     },
-    async pressKey(selector, key, { shift = false, ctrl = false } = {}) {
+    async pressKey(selector, key, { shift = false, ctrl = false, alt = false } = {}) {
       const { code, name, text } = keyOf(key);
       await focus(selector);
       for (const type of [text === undefined ? "rawKeyDown" : "keyDown", "keyUp"]) {
-        await input("Input.dispatchKeyEvent", { type, key, text: type === "keyDown" ? text : undefined, code: name, windowsVirtualKeyCode: code, modifiers: (ctrl ? 2 : 0) | (shift ? 8 : 0) });
+        await input("Input.dispatchKeyEvent", { type, key, text: type === "keyDown" ? text : undefined, code: name, windowsVirtualKeyCode: code, modifiers: (alt ? 1 : 0) | (ctrl ? 2 : 0) | (shift ? 8 : 0) });
       }
     },
     async screenshot(file) {
@@ -373,10 +373,10 @@ export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log
       const id = await element(selector);
       await request("POST", `${base}/element/${id}/value`, { text });
     },
-    async pressKey(selector, key, { shift = false, ctrl = false } = {}) {
+    async pressKey(selector, key, { shift = false, ctrl = false, alt = false } = {}) {
       const id = await element(selector);
       // A modifier is held for the keys after it until the null key lets it go.
-      const held = `${ctrl ? "\uE009" : ""}${shift ? "\uE008" : ""}`;
+      const held = `${alt ? "\uE00A" : ""}${ctrl ? "\uE009" : ""}${shift ? "\uE008" : ""}`;
       const text = `${held}${keyOf(key).webdriver}`;
       await request("POST", `${base}/element/${id}/value`, { text });
     },
