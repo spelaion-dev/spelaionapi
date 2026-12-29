@@ -39,6 +39,7 @@ import { folderSelected, isTeam, keyOf, revealed, teamOf } from "./tree";
 import { useAutoSave } from "./useAutoSave";
 import { useClosedTabs } from "./useClosedTabs";
 import { useEnvironments } from "./useEnvironments";
+import { markUsed } from "./useFinder";
 import { useHistory } from "./useHistory";
 import { type Forgotten, useKeeping } from "./useKeeping";
 import { useRequests } from "./useRequests";
@@ -180,7 +181,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const placeInFront = tabs.tabs.find((tab) => tab.id === inFront)?.place;
   const requestInFront = placeInFront?.kind === "saved" ? placeInFront.request : null;
   useEffect(() => {
-    if (requestInFront !== null) void commands.markUsed({ kind: "request", id: requestInFront });
+    if (requestInFront !== null) markUsed({ kind: "request", id: requestInFront });
   }, [requestInFront]);
   /** Whether the tab in front takes the focus once it is drawn, wherever it is. */
   const focusNext = useRef(false);
@@ -216,7 +217,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     () => ({
       choose: (id) => {
         void chooseEnvironment(id);
-        if (id !== null) void commands.markUsed({ kind: "environment", id });
+        if (id !== null) markUsed({ kind: "environment", id });
       },
       create: () => setDialog({ kind: "newEnvironment", inside: null }),
       edit: (id) => void edit.current(id),
@@ -360,11 +361,11 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           });
         });
         document.querySelector<HTMLElement>(".request-tree")?.focus();
-        void commands.markUsed(target);
+        markUsed(target);
         return;
       case "environment":
         environmentActions.edit(target.id);
-        void commands.markUsed(target);
+        markUsed(target);
         return;
       default: {
         const unknown: never = target;
