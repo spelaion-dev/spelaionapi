@@ -242,9 +242,11 @@ pub struct McpSetupItem {
 
 fn program() -> Program {
     let app = std::env::current_exe().ok();
+    // The start of an AppImage says where it is mounted.
+    let mounted = std::env::var_os("APPDIR").map(PathBuf::from);
     find_program(
         app.as_deref(),
-        std::env::var_os("APPIMAGE").is_some(),
+        mounted.as_deref(),
         std::env::var_os("PATH").as_deref(),
         System::this(),
     )

@@ -250,15 +250,73 @@ fn the_program_beside_the_app_goes_before_the_one_of_the_path() {
     fs::create_dir_all(&other).unwrap();
     let app = beside.join("app.exe");
     let path = std::env::join_paths([Path::new("relative"), &other]).unwrap();
-    let find = |is_app_image| find_program(Some(&app), is_app_image, Some(&path), System::Windows);
-    let nothing = find(false);
+    let find = || find_program(Some(&app), None, Some(&path), System::Windows);
+    let nothing = find();
     assert_eq!(
         (nothing.command.as_str(), nothing.is_found),
         ("spelaionapi", false)
     );
     fs::write(other.join("spelaionapi.exe"), "").unwrap();
-    assert!(Path::new(&find(false).command).starts_with(&other));
+    assert!(Path::new(&find().command).starts_with(&other));
     fs::write(beside.join("spelaionapi.exe"), "").unwrap();
-    assert!(Path::new(&find(false).command).starts_with(&beside));
-    assert!(Path::new(&find(true).command).starts_with(&other));
+    assert!(Path::new(&find().command).starts_with(&beside));
+}
+
+/// Its start puts its own folder first in the `PATH`, and the program is there too.
+#[test]
+fn the_program_inside_an_app_image_is_never_given() {
+    let folder = tempfile::tempdir().unwrap();
+    let mounted = folder.path().join("mount_1");
+    let inside = mounted.join("usr/bin");
+    // Its name only starts as the other's.
+    let other = folder.path().join("mount_12");
+    for one in [&inside, &other] {
+        fs::create_dir_all(one).unwrap();
+        fs::write(one.join("spelaionapi"), "").unwrap();
+    }
+    let app = inside.join("spelaionapi-desktop");
+    let round = other.join("../mount_1/usr/bin");
+    let find = |app: &Path, mounted: &Path, folders: &[&Path]| {
+        let path = std::env::join_paths(folders).unwrap();
+        find_program(Some(app), Some(mounted), Some(&path), System::Linux)
+    };
+    for folders in [&[&*inside][..], &[&*inside, &*round], &[]] {
+        let found = find(&app, &mounted, folders);
+        assert!(!found.is_found, "{found:?}");
+        assert_eq!(found.command, "spelaionapi");
+    }
+    let found = find(&app, &mounted, &[&inside, &round, &other]);
+    assert!(Path::new(&found.command).starts_with(&other), "{found:?}");
+    // The AppImage is another program, which started this one: it stays where it is.
+    let installed = other.join("spelaionapi-desktop");
+    let found = find(&installed, &mounted, &[&inside]);
+    assert!(Path::new(&found.command).starts_with(&other), "{found:?}");
+    // One that says nothing takes nothing away.
+    assert!(find(&installed, Path::new(""), &[]).is_found);
+}
+
+#[test]
+fn what_macos_has_only_while_the_app_is_open_is_known() {
+    for (file, is_it) in [
+        (
+            "/Volumes/SpelaionAPI/SpelaionAPI.app/Contents/MacOS/spelaionapi",
+            true,
+        ),
+        (
+            "/private/var/folders/x/T/AppTranslocation/1-2/d/SpelaionAPI.app/Contents/MacOS/spelaionapi",
+            true,
+        ),
+        (
+            "/Applications/SpelaionAPI.app/Contents/MacOS/spelaionapi",
+            false,
+        ),
+        (
+            "/Volumes/Work/Applications/SpelaionAPI.app/Contents/MacOS/spelaionapi",
+            false,
+        ),
+        ("/Volumes/Work/bin/spelaionapi", false),
+        ("/usr/local/bin/spelaionapi", false),
+    ] {
+        assert_eq!(program::is_of_a_download(Path::new(file)), is_it, "{file}");
+    }
 }
