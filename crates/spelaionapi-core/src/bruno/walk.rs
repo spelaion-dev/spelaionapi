@@ -1,5 +1,6 @@
 //! The folder of a collection, which comes from anybody: how much of it is read has a limit,
-//! and a link in it is not followed.
+//! and a link in it is not followed, not even to know what it leads to: with one to another
+//! computer, Windows would connect to it.
 
 use std::collections::BTreeSet;
 use std::path::{Path, PathBuf};
@@ -23,19 +24,32 @@ const ROOTS: [&str; 4] = [
     "collection.bru",
 ];
 
-/// The folder that `file` is, or that it is the main file of.
+fn is_root(name: &str) -> bool {
+    ROOTS.iter().any(|root| name.eq_ignore_ascii_case(root))
+}
+
+/// The folder that `file` is, or that it is the main file of. A link to a folder can be one of
+/// the person's, who has chosen it, and is followed; one with the name of a collection's file
+/// is of the collection, and is not.
 pub(crate) fn folder_of(file: &Path) -> Option<PathBuf> {
-    if file.is_dir() {
-        return Some(file.to_path_buf());
+    let what = Kind::at(file)?;
+    let is_root = file
+        .file_name()
+        .and_then(|name| name.to_str())
+        .is_some_and(is_root);
+    match what {
+        Kind::Folder => Some(file.to_path_buf()),
+        Kind::File | Kind::Link if is_root => {
+            let folder = file.parent()?;
+            Some(if folder.as_os_str().is_empty() {
+                PathBuf::from(".")
+            } else {
+                folder.to_path_buf()
+            })
+        }
+        Kind::Link => (!is_a_part(file) && file.is_dir()).then(|| file.to_path_buf()),
+        Kind::File | Kind::Other => None,
     }
-    let name = file.file_name()?.to_str()?;
-    let is_root = ROOTS.iter().any(|root| name.eq_ignore_ascii_case(root));
-    let folder = file.parent().filter(|_| is_root && file.is_file())?;
-    Some(if folder.as_os_str().is_empty() {
-        PathBuf::from(".")
-    } else {
-        folder.to_path_buf()
-    })
 }
 
 /// Whether `file` is one of those of a collection, which says little alone.
@@ -44,9 +58,38 @@ pub(crate) fn is_a_part(file: &Path) -> bool {
         .is_some_and(|own| own.eq_ignore_ascii_case("bru"))
 }
 
+/// What something in a folder is by itself: a link is one, wherever it leads.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Kind {
+    Folder,
+    File,
+    Link,
+    /// As a pipe, which would wait for somebody to write in it.
+    Other,
+}
+
+impl Kind {
+    fn of(says: std::fs::FileType) -> Self {
+        if says.is_symlink() {
+            Self::Link
+        } else if says.is_dir() {
+            Self::Folder
+        } else if says.is_file() {
+            Self::File
+        } else {
+            Self::Other
+        }
+    }
+
+    fn at(path: &Path) -> Option<Self> {
+        let says = std::fs::symlink_metadata(path).ok()?;
+        Some(Self::of(says.file_type()))
+    }
+}
+
 /// Whether there is a file at `path`, and not a link to one.
 fn is_its_file(path: &Path) -> bool {
-    std::fs::symlink_metadata(path).is_ok_and(|one| one.is_file())
+    Kind::at(path) == Some(Kind::File)
 }
 
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -75,8 +118,7 @@ struct Walk {
 struct Entry {
     name: String,
     path: PathBuf,
-    is_folder: bool,
-    is_file: bool,
+    kind: Kind,
 }
 
 pub(crate) fn read_folder(folder: &Path) -> Result<Theirs, NotPostman> {
@@ -139,13 +181,19 @@ pub(crate) fn read_folder(folder: &Path) -> Result<Theirs, NotPostman> {
         environments = from_yaml::environments(&config)?;
     }
     let inside = folder.join("environments");
-    let is_there = std::fs::symlink_metadata(&inside).is_ok_and(|one| one.is_dir());
-    if is_there {
-        for entry in walk.entries(&inside)? {
-            if let Some(own) = walk.environment(&entry, &mut collection)? {
-                environments.push(own);
+    match Kind::at(&inside) {
+        Some(Kind::Folder) => {
+            for entry in walk.entries(&inside)? {
+                if let Some(own) = walk.environment(&entry, &mut collection)? {
+                    environments.push(own);
+                }
             }
         }
+        Some(Kind::Link) => {
+            let what = What::NotRead("environments".to_owned());
+            collection.says.left_out.push(what);
+        }
+        Some(Kind::File | Kind::Other) | None => {}
     }
     from_yaml::together(collection, environments)
 }
@@ -161,7 +209,7 @@ impl Walk {
         Ok(text)
     }
 
-    /// What is in a folder, in order of name. A link is neither a folder nor a file.
+    /// What is in a folder, in order of name.
     fn entries(&mut self, folder: &Path) -> Result<Vec<Entry>, NotPostman> {
         let unreadable = |error: std::io::Error| NotPostman::Unreadable {
             detail: error.to_string(),
@@ -173,12 +221,11 @@ impl Walk {
             if self.files > MOST_FILES {
                 return Err(NotPostman::TooMany);
             }
-            let kind = entry.file_type().map_err(unreadable)?;
+            let kind = Kind::of(entry.file_type().map_err(unreadable)?);
             found.push(Entry {
                 name: entry.file_name().to_string_lossy().into_owned(),
                 path: entry.path(),
-                is_folder: kind.is_dir(),
-                is_file: kind.is_file(),
+                kind,
             });
         }
         found.sort_by(|a, b| a.name.cmp(&b.name));
@@ -215,26 +262,23 @@ impl Walk {
                 continue;
             }
             let shown = for_people(&entry.name);
-            if entry.is_folder {
-                if depth > DEEPEST {
+            match entry.kind {
+                Kind::Folder if depth <= DEEPEST => {
+                    self.folder(to, &entry, &path, depth)?;
+                    continue;
+                }
+                // Any link: whether it has requests is known only by following it.
+                Kind::Folder | Kind::Link => {
                     to.says.left_out.push(What::NotRead(shown));
                     continue;
                 }
-                self.folder(to, &entry, &path, depth)?;
-                continue;
+                Kind::File | Kind::Other => {}
             }
             let Some(name) = self.own_name(&entry) else {
-                // A link to a folder could have requests.
-                if !entry.is_file && entry.path.is_dir() {
-                    to.says.left_out.push(What::NotRead(shown));
-                }
                 continue;
             };
-            let is_root = depth == 1
-                && ROOTS
-                    .iter()
-                    .any(|root| entry.name.eq_ignore_ascii_case(root));
-            if is_root || name.eq_ignore_ascii_case("folder") {
+            let is_main = depth == 1 && is_root(&entry.name);
+            if is_main || name.eq_ignore_ascii_case("folder") {
                 continue;
             }
             match self.request(&entry, &name)? {
@@ -302,7 +346,7 @@ impl Walk {
 
     /// `None` when it is not written as one.
     fn request(&mut self, entry: &Entry, name: &str) -> Result<Option<Item>, NotPostman> {
-        let text = if entry.is_file {
+        let text = if entry.kind == Kind::File {
             self.text(&entry.path)?
         } else {
             None
@@ -327,10 +371,16 @@ impl Walk {
         entry: &Entry,
         collection: &mut Folder,
     ) -> Result<Option<Environment>, NotPostman> {
-        let Some(name) = self.own_name(entry).filter(|_| !entry.is_folder) else {
+        if entry.kind == Kind::Link {
+            let what = What::NotRead(for_people(&entry.name));
+            collection.says.left_out.push(what);
+            return Ok(None);
+        }
+        let own = self.own_name(entry);
+        let Some(name) = own.filter(|_| entry.kind != Kind::Folder) else {
             return Ok(None);
         };
-        let text = if entry.is_file {
+        let text = if entry.kind == Kind::File {
             self.text(&entry.path)?
         } else {
             None
