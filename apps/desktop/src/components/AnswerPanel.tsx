@@ -242,9 +242,9 @@ function Shown({
       send={send}
       stream={stream}
       coming={state.kind === "downloading"}
-      wanted={view.shownAs === "raw" ? "raw" : view.joined ? "joined" : "events"}
+      wanted={view.shownAs === "raw" || view.shownAs === "bytes" ? view.shownAs : view.joined ? "joined" : "events"}
       fontSize={fontSize}
-      onShown={(shown) => onView(shown === "raw" ? { shownAs: "raw" } : { shownAs: "best", joined: shown === "joined" })}
+      onShown={(shown) => onView(shown === "raw" || shown === "bytes" ? { shownAs: shown } : { shownAs: "best", joined: shown === "joined" })}
     />
   );
   if (state.kind === "downloading") return state.stream === null ? null : events(state.stream);

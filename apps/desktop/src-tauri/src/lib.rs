@@ -10,6 +10,7 @@ mod answers;
 mod code;
 mod cookies;
 mod curl;
+mod drawings;
 mod environments;
 mod error;
 mod finder;
@@ -60,6 +61,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             tables::copy_cell,
             tables::save_table,
             answers::read_picture,
+            drawings::read_page,
+            drawings::read_svg,
+            drawings::read_pdf_page,
             answers::save_body,
             folders::choose_folder,
             folders::open_folder,

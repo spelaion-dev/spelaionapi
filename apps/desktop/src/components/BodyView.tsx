@@ -4,6 +4,7 @@ import { type AnswerItem, type BodyViewItem, commands, type CommandError_Seriali
 import { BodyViewer } from "../bodyViewer";
 import { errorText } from "../errorText";
 import type { RecentPaths } from "../useRecentPaths";
+import { DrawnBody } from "./DrawnBody";
 import { Icon } from "./Icons";
 import { PathField, PathOfPlace, PathProblem, useFilter } from "./PathFilter";
 import { Segmented } from "./Segmented";
@@ -22,12 +23,26 @@ type Formatted =
   | { readonly kind: "failed"; readonly error: CommandError };
 
 /** What the person chose, whatever the answer is: `best` is the first one that it has. */
-export type ShownAs = "best" | "raw" | "table";
+export type ShownAs = "best" | "raw" | "table" | "drawn" | "bytes";
 
-type Shown = "raw" | "formatted" | "picture" | "table";
+type Shown = "raw" | "formatted" | "picture" | "table" | "drawn" | "bytes";
 
-/** The ways to show an answer's body, the best one first. */
-function viewsOf({ look }: AnswerItem): readonly [Shown, ...Shown[]] {
+/** How many bytes the core gives in each row of them, and how many digits say where one starts. */
+const BYTES_IN_ROW = 16;
+const PLACE_DIGITS = 8;
+
+/** How long a body of `length` bytes is, seen as them. */
+export const sizeInBytes = (length: number): SizeItem => ({ rows: Math.ceil(length / BYTES_IN_ROW), length });
+
+/** The ways to show an answer's body, the best one first. What can hold a page is text before it
+ *  is drawn. */
+function viewsOf(answer: AnswerItem): readonly [Shown, ...Shown[]] {
+  const [best, ...others] = textViewsOf(answer);
+  if (answer.drawing === "pdf") return ["drawn", best, ...others, "bytes"];
+  return [best, ...(answer.drawing ? (["drawn"] as const) : []), ...others, "bytes"];
+}
+
+function textViewsOf({ look }: AnswerItem): readonly [Shown, ...Shown[]] {
   switch (look) {
     case "text":
       return ["raw"];
@@ -77,7 +92,7 @@ export function BodyView({
   const path = hasPaths ? chosenPath : "";
   const filter = useFilter(send, path, paths);
   // What a path finds is laid out, or a table: it did not come so.
-  const views = filter.found === null ? all : all.filter((view) => view !== "raw");
+  const views = filter.found === null ? all : all.filter((view) => view === "formatted" || view === "table");
   const shown = views.find((view) => view === shownAs) ?? best;
 
   const [formatted, setFormatted] = useState<Formatted>({ kind: "making", long: false });
@@ -99,17 +114,22 @@ export function BodyView({
   // Which of the core's two bodies has its rows in sight: one that cannot be laid out is shown as
   // it came.
   const laidOut = shown === "formatted" && formatted.kind !== "failed";
-  const whole = shown === "picture" || shown === "table" ? null : !laidOut ? answer : formatted.kind === "made" ? formatted.size : null;
+  const hasRows = shown === "formatted" || shown === "raw";
+  const whole = shown === "bytes" ? sizeInBytes(answer.length) : !hasRows ? null : !laidOut ? answer : formatted.kind === "made" ? formatted.size : null;
   const { found } = filter;
   const size = filter.isFirst ? null : (found ?? whole);
-  const view = useMemo((): BodyViewItem => (found !== null ? { filtered: { filter: found.filter } } : laidOut ? "formatted" : "raw"), [found, laidOut]);
+  const view = useMemo((): BodyViewItem => (found !== null ? { filtered: { filter: found.filter } } : shown === "bytes" ? "bytes" : laidOut ? "formatted" : "raw"), [found, laidOut, shown]);
 
+  const nameOf = (view: Shown): string => {
+    if (view === "drawn") return t(`answer.drawnAs.${answer.drawing ?? "page"}`);
+    return t(view === "table" ? "answer.tableView" : `answer.${view}`);
+  };
   const choice = views.length > 1 && (
     <Segmented
       label={t("answer.views")}
       value={shown === best ? "best" : shown}
-      options={views.map((view) => [view === best ? "best" : view, t(view === "table" ? "answer.tableView" : `answer.${view}`)])}
-      onChange={(to) => onShownAs(to === "raw" || to === "table" ? to : "best")}
+      options={views.map((view) => [view === best ? "best" : view, nameOf(view)] as const)}
+      onChange={(to) => onShownAs(to === "formatted" || to === "picture" ? "best" : to)}
     />
   );
   const pathField = hasPaths && <PathField look={answer.look} path={path} filter={filter} paths={paths} problemId={problemId} onPath={onPath} />;
@@ -126,12 +146,13 @@ export function BodyView({
       </TableView>
     );
   }
+  if (shown === "drawn" && answer.drawing) return <DrawnBody send={send} drawing={answer.drawing} views={choice} />;
   return (
     <BodyRows
       send={send}
       view={view}
       size={size}
-      hasPlaces={hasPaths && found === null}
+      hasPlaces={hasPaths && found === null && shown !== "bytes"}
       fontSize={fontSize}
       views={choice}
       path={pathField}
@@ -242,7 +263,7 @@ export function BodyRows({
       // written has no ways.
       if (viewer.current === drawn && place === asked) setWay(result.status === "ok" ? result.data : null);
     };
-    const drawn = new BodyViewer(host.current, size, fontSize, coming, read, hasPlaces ? (row, column) => void onPlace(row, column) : null);
+    const drawn = new BodyViewer(host.current, size, fontSize, coming, read, hasPlaces ? (row, column) => void onPlace(row, column) : null, view === "bytes" ? PLACE_DIGITS : null);
     viewer.current = drawn;
     return () => {
       viewer.current = null;
@@ -324,7 +345,7 @@ export function BodyRows({
     <div className="body-panel" onKeyDown={onKey}>
       <div className="body-bar">
         {views}
-        {size !== null && (
+        {size !== null && view !== "bytes" && (
           <div className="body-search" role="search">
             <input
               ref={field}

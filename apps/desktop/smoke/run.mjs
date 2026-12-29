@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { EVENTS, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
+import { EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -2020,7 +2020,70 @@ const steps = [
     },
   ],
   [
-    "an answer is shown as what it is, and a page is never more than its text",
+    "a page, an SVG, a PDF and bytes are seen, and what a server sends does nothing",
+    async () => {
+      const { views, pdf } = texts.en.answer;
+      const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
+      const far = await forbidden();
+      /** Seen in both themes, always on paper. */
+      const seen = async (what, element, name) => {
+        for (const theme of ["dark", "light"]) {
+          await driver.evaluate(`void (document.documentElement.dataset.theme = '${theme}')`);
+          await page.settled();
+          expect((await driver.evaluate(`getComputedStyle(${element}).backgroundColor`)) === "rgb(255, 255, 255)", `${what} is not on paper in the ${theme} theme`);
+          await page.accessible(`${what}, in the ${theme} theme`);
+          await page.shot(`${name}-${theme}`);
+        }
+      };
+      const title = await driver.evaluate("document.title");
+      const place = await driver.evaluate("location.href");
+      await driver.evaluate("void (window.told = [], window.addEventListener('message', ({ data }) => window.told.push(data)))");
+      const nothing = async (what) => {
+        await sleep(1_000);
+        expect(far.asked().length === 0, `${what} asked for ${far.asked().join(", ")}`);
+        expect(await driver.evaluate(`document.title === ${JSON.stringify(title)} && !window.told.includes('run')`), `${what} ran`);
+        expect((await driver.evaluate("location.href")) === place, `${what} took the window somewhere`);
+      };
+
+      await page.sendTo(`${server.address}/hostile-page?far=${encodeURIComponent(far.address)}`);
+      await page.waitFor("the page's text first", `${inAnswer(".body-text")}?.textContent.startsWith('<!doctype html>') && !document.querySelector('iframe')`);
+      await page.choose(views, "drawn");
+      await page.waitFor("the page drawn", `${inAnswer("iframe")}?.hidden === false && ${inAnswer("iframe")}.srcdoc.includes('<h1>Tea &amp; cake</h1>')`);
+      const frame = inAnswer("iframe");
+      expect(await driver.evaluate(`${frame}.getAttribute('sandbox') === '' && ${frame}.contentDocument === null`), "the page is not alone in its frame");
+      await nothing("the page");
+      expect(far.connections() === 0, "the page connected to another server");
+      await seen("a page", frame, "50-page");
+      // What the frame alone stops, had the core let all of it pass. Chromium still connects, and asks for nothing.
+      await driver.evaluate(`new Promise((loaded) => { const frame = ${frame}; frame.addEventListener('load', () => loaded(true), { once: true }); frame.srcdoc = ${JSON.stringify(hostilePage(far.address))}; })`);
+      await nothing("the page as it came");
+
+      const connections = far.connections();
+      await page.sendTo(`${server.address}/hostile-svg?far=${encodeURIComponent(far.address)}`);
+      await page.waitFor("the SVG drawn", `${inAnswer("img")}?.src.startsWith('data:image/png;') && ${inAnswer("img")}.getBoundingClientRect().width === 240`);
+      await nothing("the SVG");
+      expect(far.connections() === connections, "the SVG connected to another server");
+      await seen("an SVG", inAnswer("img"), "51-svg");
+
+      await page.sendTo(`${server.address}/pdf`);
+      const said = (at) => pdf.page.replace("{{page}}", at).replace("{{pages}}", "2");
+      const shows = (at) => page.waitFor(`the page ${at} of the PDF`, `(() => { const image = ${inAnswer(".body-pdf > img")}; return image?.alt === ${JSON.stringify(said(at))} && image.naturalWidth === 2 * image.naturalHeight && image.src; })()`);
+      const first = await shows(1);
+      await seen("a PDF", inAnswer(".body-pdf > img"), "52-pdf");
+      await page.clickButton(pdf.next, { label: true });
+      await page.waitFor("another picture", `${inAnswer(".body-pdf > img")}.src !== ${JSON.stringify(first)}`);
+      await shows(2);
+
+      await page.choose(views, "bytes");
+      await page.waitFor("its bytes", `${inAnswer(".body-row")}?.textContent === '0000000025 50 44 46 2d 31 2e 37  0a 31 20 30 20 6f 62 6a  %PDF-1.7.1 0 obj'`);
+      await page.accessible("an answer's bytes");
+      await page.shot("53-bytes-light");
+      await page.choose(views, "best");
+      far.close();
+    },
+  ],
+  [
+    "an answer is shown as what it is, and a page is only its text until it is drawn",
     async () => {
       const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
       await page.sendTo(`${server.address}/picture`);
@@ -2031,7 +2094,7 @@ const steps = [
       expect((await page.shownBody()).includes("PNG"), "the picture as it came is not its bytes");
       await page.sendTo(`${server.address}/page`);
       await page.waitFor("the page's text", `${inAnswer(".body-text")}?.textContent.includes("<script>document.title = 'run'</script>")`);
-      expect(await driver.evaluate(`document.title !== 'run' && !document.querySelector('.run, iframe') && !${inAnswer("[data-value=best]")}`), "the answer's page is in the app's");
+      expect(await driver.evaluate(`document.title !== 'run' && !document.querySelector('.run, iframe')`), "the answer's page is in the app's");
       // How a body is shown stays from one answer to the next.
       await page.sendTo(`${server.address}/echo`);
       await page.waitFor("a body as it came", `${inAnswer(".body-text")}?.textContent.startsWith('{"method":"GET"')`);
@@ -2065,6 +2128,9 @@ const steps = [
       await page.searchFor("the limestone");
       await page.waitFor("the match in the last event", `${inAnswer(".body-mark")}?.closest('.body-row').querySelector('.body-line').textContent === '${EVENTS}'`);
       await page.accessible("a stream that was stopped");
+      await page.choose(texts.en.answer.views, "bytes");
+      await page.waitFor("the bytes that had come", `${inAnswer(".body-row")}?.textContent === '0000000065 76 65 6e 74 3a 20 6d  65 73 73 61 67 65 5f 73  event: message_s'`);
+      await page.choose(texts.en.answer.views, "events");
       expect(server.asked("/events") === 1, "a stream was asked for again");
       // The next steps want a tab with nothing written.
       await page.clickButton("Close New request 2", { label: true });

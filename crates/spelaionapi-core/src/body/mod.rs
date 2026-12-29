@@ -4,6 +4,7 @@
 //! Reading can wait for the disk: outside a test, call it where blocking is allowed.
 
 mod decode;
+mod drawing;
 mod events;
 mod format;
 mod look;
@@ -18,6 +19,8 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 pub(crate) use decode::{Coding, StoreError, store, store_events};
+pub use drawing::Drawing;
+pub(crate) use drawing::clean;
 pub(crate) use events::Kind;
 pub use events::{EventRow, Events, Size, Sizes};
 pub use format::{Format, NotFormatted, WrongJson, WrongPlace, lay_out_written, wrong_json};
@@ -34,6 +37,9 @@ const IN_MEMORY: usize = 2 * 1024 * 1024;
 
 /// How much is read at a time to find a row.
 const BLOCK: usize = 64 * 1024;
+
+/// How many bytes are in each row of `hexadecimal`.
+pub const BYTES_IN_ROW: u64 = 16;
 
 /// The most rows of one window.
 const WINDOW: usize = 1000;
@@ -66,6 +72,27 @@ pub struct Row {
     pub line: Option<u64>,
     /// Without its line end. What is not UTF-8 is `U+FFFD`.
     pub text: String,
+}
+
+/// `48 6f 6c 61 …  Hola`, in columns.
+fn hexadecimal(row: &[u8]) -> String {
+    let mut text = String::new();
+    for at in 0..BYTES_IN_ROW as usize {
+        if at == BYTES_IN_ROW as usize / 2 {
+            text.push(' ');
+        }
+        match row.get(at) {
+            Some(byte) => text.push_str(&format!("{byte:02x} ")),
+            None => text.push_str("   "),
+        }
+    }
+    text.push(' ');
+    let said = |byte: &u8| match byte {
+        b' '..=b'~' => char::from(*byte),
+        _ => '.',
+    };
+    text.extend(row.iter().map(said));
+    text
 }
 
 /// A body may hold anything: `Debug` shows its size.
@@ -116,6 +143,17 @@ impl Body {
             }
         };
         Ok(spans.iter().map(row).collect())
+    }
+
+    /// Its bytes from the row `first` of `BYTES_IN_ROW` of them, up to `count` rows: where each one
+    /// starts, and the bytes in hexadecimal beside what they say in ASCII.
+    pub fn hexadecimal(&self, first: u64, count: usize) -> io::Result<Vec<(u64, String)>> {
+        let from = first.saturating_mul(BYTES_IN_ROW);
+        let bytes = self.bytes(from, count.min(WINDOW) * BYTES_IN_ROW as usize)?;
+        let rows = bytes.chunks(BYTES_IN_ROW as usize).zip(0..);
+        Ok(rows
+            .map(|(row, at)| (from + at * BYTES_IN_ROW, hexadecimal(row)))
+            .collect())
     }
 
     /// Up to `count` bytes from `from`. Fewer at the end.
@@ -390,6 +428,27 @@ mod tests {
 
     fn text(rows: &[Row]) -> Vec<(Option<u64>, &str)> {
         rows.iter().map(|row| (row.line, &*row.text)).collect()
+    }
+
+    #[test]
+    fn bytes_are_seen_beside_what_they_say() {
+        let content: Vec<u8> = (0..=255).chain(*b"Hola \xff\n").collect();
+        for body in every_way(&content) {
+            let rows = body.hexadecimal(0, 100).unwrap();
+            assert_eq!(rows.len(), 17);
+            assert_eq!(
+                rows[4],
+                (
+                    64,
+                    "40 41 42 43 44 45 46 47  48 49 4a 4b 4c 4d 4e 4f  @ABCDEFGHIJKLMNO".into()
+                )
+            );
+            let end = format!("48 6f 6c 61 20 ff 0a{}Hola ..", " ".repeat(30));
+            assert_eq!(rows[16], (256, end));
+            assert_eq!(body.hexadecimal(16, 1).unwrap(), rows[16..]);
+            assert_eq!(body.hexadecimal(17, 1).unwrap(), []);
+            assert_eq!(body.hexadecimal(u64::MAX, 1).unwrap(), []);
+        }
     }
 
     #[test]

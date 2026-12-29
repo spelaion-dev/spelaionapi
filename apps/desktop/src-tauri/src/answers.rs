@@ -20,6 +20,7 @@ use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::drawings::DrawingItem;
 use crate::error::{CmdResult, CommandError};
 use crate::sends::{NotFollowedItem, PhaseItem, SendErrorItem, Sends, ToRead};
 
@@ -249,6 +250,8 @@ pub struct AnswerItem {
     /// The events that it is, if it came as a stream.
     pub stream: Option<StreamItem>,
     pub cut: Option<CutItem>,
+    /// What it can be drawn as, if it is not a picture.
+    pub drawing: Option<DrawingItem>,
 }
 
 impl From<&Answer> for AnswerItem {
@@ -272,6 +275,7 @@ impl From<&Answer> for AnswerItem {
             look: answer.look().into(),
             stream: answer.events.as_ref().map(StreamItem::from),
             cut: answer.cut.as_ref().map(CutItem::from),
+            drawing: answer.drawing().map(DrawingItem::from),
         }
     }
 }
@@ -290,6 +294,9 @@ pub enum BodyViewItem {
     Events,
     /// What a language model says in them.
     Joined,
+    /// Its bytes in hexadecimal, `BYTES_IN_ROW` in each row, whose `line` is where it starts.
+    /// Nothing is searched in it, nor has it places.
+    Bytes,
 }
 
 /// One of the texts of an answer, whose rows are read.
@@ -309,7 +316,7 @@ pub(crate) fn text_of(
         ToRead::Stream(events) => (Some(events), None),
     };
     let body = match view {
-        BodyViewItem::Raw => match answer {
+        BodyViewItem::Raw | BodyViewItem::Bytes => match answer {
             Some(answer) => Some(answer.body.clone()),
             None => events.map(Events::raw),
         },
@@ -412,6 +419,15 @@ pub async fn read_body(
     blocking(move || {
         let (first, count) = (window.first, window.count.into());
         Ok(match text_of()? {
+            Text::Body(body) if view == BodyViewItem::Bytes => {
+                let rows = body.hexadecimal(first, count).map_err(not_read)?;
+                let row = |(start, text)| BodyRowItem {
+                    line: Some(start),
+                    heading: 0,
+                    text,
+                };
+                rows.into_iter().map(row).collect()
+            }
             Text::Body(body) => {
                 let rows = body.window(first, count).map_err(not_read)?;
                 let row = |row: Row| BodyRowItem {
@@ -518,7 +534,7 @@ pub async fn find_in_body(
     }))
 }
 
-/// Why a picture is not shown.
+/// Why a picture, or what is drawn, is not shown.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum NotShownItem {
@@ -526,6 +542,8 @@ pub enum NotShownItem {
     TooLarge,
     Broken,
     NotRead { detail: String },
+    TooLong,
+    Locked,
 }
 
 impl From<NotShown> for NotShownItem {
@@ -535,6 +553,8 @@ impl From<NotShown> for NotShownItem {
             NotShown::TooLarge => Self::TooLarge,
             NotShown::Broken => Self::Broken,
             NotShown::NotRead { detail } => Self::NotRead { detail },
+            NotShown::TooLong => Self::TooLong,
+            NotShown::Locked => Self::Locked,
         }
     }
 }

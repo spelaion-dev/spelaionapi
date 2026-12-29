@@ -8,6 +8,7 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+ammonia = { workspace = true }
 async-trait = { workspace = true }
 base64 = { workspace = true }
 brotli-decompressor = { workspace = true }
@@ -15,12 +16,14 @@ bytes = { workspace = true }
 flate2 = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
+hayro = { workspace = true }
 imagesize = { workspace = true }
 jsonpath-rust = { workspace = true }
 memchr = { workspace = true }
 pest = { workspace = true }
 psl = { workspace = true }
 regex = { workspace = true }
+resvg = { workspace = true }
 rusqlite = { workspace = true }
 rustls = { workspace = true }
 rustls-platform-verifier = { workspace = true }
@@ -47,11 +50,16 @@ h2 = "0.4"
 russh = { version = "0.66", default-features = false, features = ["ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }
 time = "0.3"
-tokio = { workspace = true, features = ["io-util"] }
+tokio = { workspace = true }
 
 # It is the `curl` that the real shells run, so it reads its own words.
 [[test]]
 name = "curl_shells"
+harness = false
+
+# It is the program that draws, called again by itself.
+[[test]]
+name = "drawer"
 harness = false
 
 [lints]

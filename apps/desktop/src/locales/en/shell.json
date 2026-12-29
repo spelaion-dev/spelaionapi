@@ -381,6 +381,20 @@
     "stopped": "You stopped it. This is what had come.",
     "cutShort": "This is what had come, and the rest was not asked for again.",
     "tableView": "Table",
+    "bytes": "Bytes",
+    "drawnAs": {
+      "page": "Page",
+      "svg": "Image",
+      "pdf": "PDF"
+    },
+    "drawing": "Drawing…",
+    "pageAlt": "The page of the response",
+    "pdf": {
+      "label": "PDF of the response",
+      "page": "Page {{page}} of {{pages}}",
+      "previous": "Previous page",
+      "next": "Next page"
+    },
     "picture": "Image",
     "table": {
       "label": "Table of the response",
@@ -413,9 +427,11 @@
       "notKept": "The body could not be formatted: {{detail}}."
     },
     "notShown": {
-      "notPicture": "The body is not an image.",
-      "tooLarge": "The image is too large to be shown. It can be saved.",
-      "broken": "The image is cut or damaged. It can be saved."
+      "notPicture": "The body is not a picture.",
+      "tooLarge": "It is too large to be shown. It can be saved.",
+      "broken": "It is cut or damaged, and cannot be shown. It can be saved.",
+      "tooLong": "It takes too long to be drawn. It can be saved.",
+      "locked": "The PDF needs a password. It can be saved."
     },
     "save": "Save the body to a file",
     "saved": "Saved in {{file}}",

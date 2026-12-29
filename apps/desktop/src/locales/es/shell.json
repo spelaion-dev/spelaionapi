@@ -381,6 +381,20 @@
     "stopped": "La has parado tú. Esto es lo que había llegado.",
     "cutShort": "Esto es lo que había llegado; el resto no se ha vuelto a pedir.",
     "tableView": "Tabla",
+    "bytes": "Bytes",
+    "drawnAs": {
+      "page": "Página",
+      "svg": "Imagen",
+      "pdf": "PDF"
+    },
+    "drawing": "Dibujando…",
+    "pageAlt": "La página de la respuesta",
+    "pdf": {
+      "label": "PDF de la respuesta",
+      "page": "Página {{page}} de {{pages}}",
+      "previous": "Página anterior",
+      "next": "Página siguiente"
+    },
     "picture": "Imagen",
     "table": {
       "label": "Tabla de la respuesta",
@@ -414,8 +428,10 @@
     },
     "notShown": {
       "notPicture": "El cuerpo no es una imagen.",
-      "tooLarge": "La imagen es demasiado grande para mostrarla. Se puede guardar.",
-      "broken": "La imagen está cortada o dañada. Se puede guardar."
+      "tooLarge": "Es demasiado grande para mostrarlo. Se puede guardar.",
+      "broken": "Está cortado o dañado y no se puede mostrar. Se puede guardar.",
+      "tooLong": "Tarda demasiado en dibujarse. Se puede guardar.",
+      "locked": "El PDF pide una contraseña. Se puede guardar."
     },
     "save": "Guardar el cuerpo en un archivo",
     "saved": "Guardado en {{file}}",

@@ -227,14 +227,20 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
 - **Its parts**: the body, the headers and the timings. The one chosen stays from one answer to the
   next, and so does how the body is shown.
 - **The body** (`BodyView`) is shown laid out when it is JSON or XML, drawn when it is a picture,
-  and always as it came too. One that cannot be laid out says why and is shown as it came. HTML is
-  only ever text, and an SVG is never drawn: it can hold a page.
+  and always as it came too. One that cannot be laid out says why and is shown as it came. Any
+  body is seen as bytes too, sixteen in each row beside what they say.
 - **A stream** (`EventsView`), of server-sent events or of a JSON on each line, is shown while it
   comes: how many events there are, when each one came, its name and its id, and its data. The text
   that a language model says in them, joined, and the body as it came are its other two views. Who
   is at the end of the list sees the next ones come; who has gone up stays there. Cancel ends it,
   and one that was cut or stopped keeps what had come and says so: it is never asked for again on
   its own. Nothing moves when it ends.
+- **What a server draws** (`DrawnBody`): a page of HTML and an SVG are text first, and are drawn
+  only when the person chooses it; a PDF is drawn first, a page at a time. They are on paper, white
+  in both themes, because they do not know which one the app has. A page is in a frame with
+  `sandbox` and no permission, never in the app's own page, and its links go nowhere; an SVG is
+  only ever the picture that the core makes of it. No other frame is added to the app, and
+  `frame-src` stays at `'none'`.
 - **Its rows.** Only the ones in sight are in the page, drawn by `BodyViewer` and never through
   React. A line too long for a row goes on in the next one, with no number. The arrows, Page Up,
   Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and Shift+Enter to the next
