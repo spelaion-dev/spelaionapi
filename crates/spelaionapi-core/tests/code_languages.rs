@@ -1012,6 +1012,7 @@ fn k6_sends_what_the_app_does() {
         ("API_B", "\"2\""),
         ("API_PASSWORD", NASTY[0]),
         ("API_K_Y", NASTY[1]),
+        ("API_PASSWORD_2", r"a\:b"),
         ("API_TOKEN", "a.b-c"),
     ];
     assert_eq!(script.asked, secrets.map(|(name, _)| name));
