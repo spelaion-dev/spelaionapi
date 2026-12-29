@@ -1130,6 +1130,34 @@ pub(crate) async fn chosen_file(window: WebviewWindow) -> CmdResult<Option<PathB
     .await
 }
 
+/// The files that the person chooses in the system's own dialog; none when they closed it.
+pub(crate) async fn chosen_files(window: WebviewWindow) -> CmdResult<Vec<PathBuf>> {
+    let dialog = window.dialog().file().set_parent(&window);
+    blocking(move || {
+        let chosen = dialog.blocking_pick_files().unwrap_or_default();
+        let paths = chosen.into_iter().map(|one| {
+            one.into_path().map_err(|error| CommandError::NotChosen {
+                detail: error.to_string(),
+            })
+        });
+        paths.collect()
+    })
+    .await
+}
+
+/// How a request in the folder `inside` names the files of its body that are at `paths`.
+fn names_of(inside: Option<&str>, paths: &[PathBuf]) -> CmdResult<Vec<String>> {
+    let Some(id) = inside else {
+        return Ok(paths
+            .iter()
+            .map(|path| path.display().to_string())
+            .collect());
+    };
+    let folders = folders()?;
+    let names = paths.iter().map(|path| folders.name_of_body_file(id, path));
+    Ok(names.collect())
+}
+
 /// Asks the person for the file of a body, in the system's own dialog, and says how a request
 /// in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
 #[command]
@@ -1140,10 +1168,18 @@ pub async fn choose_body_file(
     let Some(path) = chosen_file(window).await? else {
         return Ok(None);
     };
-    Ok(Some(match inside {
-        Some(id) => folders()?.name_of_body_file(&id, &path),
-        None => path.display().to_string(),
-    }))
+    Ok(names_of(inside.as_deref(), &[path])?.pop())
+}
+
+/// As `choose_body_file`, for a part of a body, which can be given several files at once: none
+/// when the person closed the dialog.
+#[command]
+pub async fn choose_part_files(
+    inside: Option<String>,
+    window: WebviewWindow,
+) -> CmdResult<Vec<String>> {
+    let paths = chosen_files(window).await?;
+    names_of(inside.as_deref(), &paths)
 }
 
 #[cfg(test)]

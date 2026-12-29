@@ -753,6 +753,99 @@ const steps = [
     },
   ],
   [
+    "the rows of a table are moved, say what they are for, and are written as text without losing anything",
+    async () => {
+      const { request, rows } = texts.en;
+      const file = "shop/orders/first-one.toml";
+      const inFront = ".tab-panel:not([hidden])";
+      const names = (expected) => page.waitFor(`the rows ${expected}`, `[...document.querySelectorAll('${inFront} .rows-field-name')].map((field) => field.value).join('|') === ${JSON.stringify(expected)}`);
+      const focused = (label) => page.waitFor(`the focus in "${label}"`, `document.activeElement?.getAttribute('aria-label') === ${JSON.stringify(label)}`);
+      const lines = (expected) => page.waitFor(`the text ${expected}`, `[...document.querySelectorAll('${inFront} .rows-text .cm-line')].map((line) => line.textContent).join('\\n') === ${JSON.stringify(expected)}`);
+      const inDark = async (screen, shot) => {
+        await driver.evaluate(`document.documentElement.dataset.theme = 'dark'`);
+        await page.accessible(`${screen}, in the dark theme`);
+        await page.shot(`${shot}-dark`);
+        await driver.evaluate(`document.documentElement.dataset.theme = 'light'`);
+      };
+      await driver.evaluate(`[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click()`);
+      await page.waitForTabs(["First one*"]);
+      await page.choose(request.sections, "body");
+      await names("title|photo|");
+
+      await page.replace(rowField(rows.part.descriptionOf, 2), "Of its cover");
+      await driver.pressKey(await page.inFront(rowField(rows.part.moveOf, 2)), "ArrowUp");
+      await names("photo|title|");
+      await focused(rows.part.moveOf.replace("{{row}}", "1"));
+      await page.press("ArrowUp");
+      await names("photo|title|");
+      await page.accessible("parts that can be moved");
+      await page.shot("70-parts-light");
+      await inDark("parts that can be moved", "70-parts");
+
+      await page.choose(rows.editedAs, "text");
+      await lines("# Of its cover\nphoto: < photo.png\ntitle: Me");
+      const editor = await page.inFront(".rows-text .cm-content");
+      await driver.typeInto(editor, "// off: no");
+      await driver.pressKey(editor, "Enter");
+      await driver.typeInto(editor, "long:");
+      await driver.pressKey(editor, "Enter");
+      await driver.typeInto(editor, "| one");
+      await driver.pressKey(editor, "Enter");
+      await driver.typeInto(editor, "| two");
+      await driver.pressKey(editor, "Enter");
+      const text = "// off: no\nlong:\n| one\n| two\n# Of its cover\nphoto: < photo.png\ntitle: Me";
+      await lines(text);
+      await page.accessible("the parts as text");
+      await page.shot("71-parts-text-light");
+      await inDark("the parts as text", "71-parts-text");
+      await page.choose(rows.editedAs, "table");
+      await names("off|long|photo|title|");
+      const field = (label, row) => driver.evaluate(`document.querySelector('${inFront} ${rowField(label, row)}').value`);
+      expect((await field(rows.part.descriptionOf, 3)) === "Of its cover" && (await field(rows.part.fileOf, 3)) === "photo.png", "the photo is not as it was");
+      expect(await driver.evaluate(`document.querySelector('${inFront} ${rowField(rows.part.valueOf, 2)}').readOnly`), "a value of two lines can be written in a field of one");
+      await page.choose(rows.editedAs, "text");
+      await lines(text);
+      await page.choose(rows.editedAs, "table");
+
+      // Dragged from its grip to the upper half of the first row.
+      await driver.evaluate(`(() => {
+        const at = (selector) => document.querySelector('${inFront} ' + selector).getBoundingClientRect();
+        const grip = document.querySelector(${JSON.stringify(await page.inFront(rowField(rows.part.moveOf, 4)))});
+        const [from, to] = [grip.getBoundingClientRect(), at('[data-row-index="0"]')];
+        const tell = (target, type, y) => target.dispatchEvent(new PointerEvent(type, { bubbles: true, button: 0, clientX: from.left + 4, clientY: y }));
+        tell(grip, 'pointerdown', from.top + 4);
+        window.dragging = (type) => tell(window, type, to.top + 4);
+      })()`);
+      await page.settled();
+      await driver.evaluate("window.dragging('pointermove')");
+      await page.waitFor("where the row would land", `document.querySelector('${inFront} [data-row-index="0"]').dataset.drop === 'before'`);
+      await page.shot("72-parts-dragged-light");
+      await driver.evaluate("window.dragging('pointerup')");
+      await names("title|off|long|photo|");
+      await page.press("S", { ctrl: true });
+      const kept = await waitForFile(file, 'description = "Of its cover"');
+      const order = ["title", "off", "long", "photo"].map((name) => kept.indexOf(`name = "${name}"`));
+      expect(order.every((at, index) => at > (order[index - 1] ?? 0)), `the rows are not in the file in their order:\n${kept}`);
+      expect(kept.includes("enabled = false") && kept.includes("photo.png"), `the file lost something:\n${kept}`);
+
+      // The address and the text of its parameters are the same thing too.
+      await page.choose(request.sections, "parameters");
+      await page.choose(rows.editedAs, "text");
+      await page.replace(".request-address", `${server.address}/echo?tag=a+b&tag=%26`);
+      await lines("tag: a b\ntag: &");
+      const query = await page.inFront(".rows-text .cm-content");
+      await driver.typeInto(query, "page: 1 & 2");
+      await driver.pressKey(query, "Enter");
+      await page.waitFor("the text in the address", `document.querySelector('${inFront} .request-address').value === ${JSON.stringify(`${server.address}/echo?page=1%20%26%202&tag=a+b&tag=%26`)}`);
+      await page.accessible("the parameters as text");
+      await page.shot("73-parameters-text-light");
+      await page.choose(rows.editedAs, "table");
+      await names("page|tag|tag|");
+      await page.shot("74-parameters-light");
+      await loseTab();
+    },
+  ],
+  [
     "a cURL command is pasted as a request, and a request is copied as one without its secrets",
     async () => {
       const { request, curl, code, tabs, palette } = texts.en;
@@ -1641,7 +1734,7 @@ const steps = [
       const address = (what, expected) => page.waitFor(what, `document.querySelector('.tab-panel:not([hidden]) .request-address').value === ${JSON.stringify(expected)}`);
       const click = async (selector) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(selector))}).click()`);
       await page.replace(".request-address", `${server.address}/users/{id}?tag=a+b&tag=%26#end`);
-      await page.waitFor("the row of each parameter", `[...document.querySelectorAll('.tab-panel:not([hidden]) .rows-field')].map((field) => field.value).join('|') === '|tag|a b|tag|&||'`);
+      await page.waitFor("the row of each parameter", `[...document.querySelectorAll('.tab-panel:not([hidden]) .rows-field')].map((field) => field.value).join('|') === '|tag|a b||tag|&|||'`);
       await page.sendByCommand();
       await page.waitFor("a path with no value refused", `document.querySelector('.tab-panel:not([hidden]) .request-refused')?.textContent.startsWith('“id” has no value')`);
       await page.replace(`[aria-label="${rows.path.valueOf.replace("{{name}}", "id")}"]`, "7/8");

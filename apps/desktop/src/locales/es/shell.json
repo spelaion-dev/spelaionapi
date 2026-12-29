@@ -172,19 +172,33 @@
     "name": "Nombre",
     "value": "Valor",
     "remove": "Quitar",
+    "description": "Descripción",
+    "move": "Mover",
+    "moveHow": "Mover: arrástrala, o pulsa las flechas arriba y abajo",
+    "manyLines": "Tiene más de una línea: se cambia como texto",
+    "editedAs": "Se edita como",
+    "asTable": "Tabla",
+    "asText": "Texto",
+    "textHelp": "Una fila en cada línea, nombre: valor. Una línea que empieza por // está desactivada, con # dice para qué es la fila de debajo y con | continúa el valor de encima.",
     "parameter": {
       "caption": "Consulta",
       "enabledOf": "Enviar el parámetro {{row}}",
       "nameOf": "Nombre del parámetro {{row}}",
       "valueOf": "Valor del parámetro {{row}}",
-      "removeOf": "Quitar el parámetro {{row}}"
+      "removeOf": "Quitar el parámetro {{row}}",
+      "asText": "Consulta, como texto",
+      "moveOf": "Mover el parámetro {{row}}",
+      "descriptionOf": "Descripción del parámetro {{row}}"
     },
     "header": {
       "caption": "Cabeceras de la petición",
       "enabledOf": "Enviar la cabecera {{row}}",
       "nameOf": "Nombre de la cabecera {{row}}",
       "valueOf": "Valor de la cabecera {{row}}",
-      "removeOf": "Quitar la cabecera {{row}}"
+      "removeOf": "Quitar la cabecera {{row}}",
+      "asText": "Cabeceras de la petición, como texto",
+      "moveOf": "Mover la cabecera {{row}}",
+      "descriptionOf": "Descripción de la cabecera {{row}}"
     },
     "path": {
       "caption": "Ruta",
@@ -195,7 +209,10 @@
       "enabledOf": "Enviar el campo {{row}}",
       "nameOf": "Nombre del campo {{row}}",
       "valueOf": "Valor del campo {{row}}",
-      "removeOf": "Quitar el campo {{row}}"
+      "removeOf": "Quitar el campo {{row}}",
+      "asText": "Campos del formulario, como texto",
+      "moveOf": "Mover el campo {{row}}",
+      "descriptionOf": "Descripción del campo {{row}}"
     },
     "part": {
       "caption": "Partes del formulario",
@@ -210,7 +227,11 @@
       "fileOf": "Fichero de la parte {{row}}",
       "chooseOf": "Elegir el fichero de la parte {{row}}",
       "typeOf": "Tipo de contenido de la parte {{row}}",
-      "removeOf": "Quitar la parte {{row}}"
+      "removeOf": "Quitar la parte {{row}}",
+      "asText": "Partes del formulario, como texto",
+      "moveOf": "Mover la parte {{row}}",
+      "descriptionOf": "Descripción de la parte {{row}}",
+      "textHelp": "Un valor que empieza por < es el nombre de un fichero, y ;type= debajo de una fila es su tipo de contenido."
     }
   },
   "draft": {

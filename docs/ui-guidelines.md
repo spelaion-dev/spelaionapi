@@ -148,6 +148,15 @@ a time.
 - **The path's values** are a table of their own, with a row for each `{name}` of the address.
 - **Rows** (`RowsTable`). The last one is always blank and becomes a row when something is written
   in it. There is no "Add" button.
+  - *Moving one*: its grip, at the start, is dragged, or takes it up and down with the arrows. It is
+    seen with the pointer on the row or the focus in it.
+  - *Its description* is the file's, for people: it is never sent.
+  - *Several files* chosen for one part are a row each, with the same name.
+- **A table as text** (`RowsText`), in the body's own editor: `name: value` on each line, `//` before
+  a row that is turned off, `#` before a description and `|` before each line of a value that has
+  more than one. The text and the table are the same rows, and going from one to the other loses
+  nothing (`rowsText.ts`). A line is never refused. In the table, a value of more than one line is
+  only read.
 - **The body** says its type, which gives the `Content-Type` unless a header does. Changing the type
   keeps what was written for the others, and so does "None".
 - **A file of the body** (`FileField`) is written or chosen in the system's own dialog, which the app
