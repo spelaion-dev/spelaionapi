@@ -42,6 +42,7 @@ pub use folder::{
 };
 pub(crate) use hosts_guard::HostRules;
 pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
+pub(crate) use preparing::WithWords;
 pub use preparing::{
     NotSent, Ready, RequestOf, SavedRequest, SecretsAsked, Step, TypedSecret, Unsent,
 };

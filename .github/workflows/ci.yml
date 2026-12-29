@@ -174,6 +174,29 @@ jobs:
       - uses: dart-lang/setup-dart@cee4e449d4fea02e63936d7de06aebedcd436e91 # v1.9.0
         if: runner.os == 'Linux'
       - run: cargo clippy --workspace --all-targets --locked -- -D warnings
+      # What `code_languages` runs the scripts with. The sums are the ones of its release: bump
+      # them with the version.
+      - name: Install k6 (Linux and Windows)
+        if: runner.os != 'macOS'
+        shell: bash
+        env:
+          VERSION: v2.4.0
+          LINUX: 5a5ecf23529ccf93135bc7e5b0c1cd5126ecf5f2672e22eed1556a0ab74abb87
+          WINDOWS: aaa90b3afc336faf90172c7addf45c4f41305f6f188e3d564f79466e80ac68e3
+        run: |
+          set -euo pipefail
+          if [ "$RUNNER_OS" = Linux ]; then
+            system=linux; end=tar.gz; sum="$LINUX"
+          else
+            system=windows; end=zip; sum="$WINDOWS"
+          fi
+          name="k6-$VERSION-$system-amd64"; file="$name.$end"
+          mkdir "$RUNNER_TEMP/k6" && cd "$RUNNER_TEMP/k6"
+          curl -fsSL --retry 5 -o "$file" "https://github.com/grafana/k6/releases/download/$VERSION/$file"
+          echo "$sum  $file" | sha256sum --check
+          if [ "$RUNNER_OS" = Linux ]; then tar -xzf "$file"; else "$SYSTEMROOT/System32/tar.exe" -xf "$file"; fi
+          if [ "$RUNNER_OS" = Linux ]; then echo "$PWD/$name"; else cygpath -w "$PWD/$name"; fi >> "$GITHUB_PATH"
+          "$name/k6" version
       - run: cargo test --workspace --locked
       # It builds `reqwest`, which is not among the project's own crates.
       - name: The Rust that a request is copied as (Linux)

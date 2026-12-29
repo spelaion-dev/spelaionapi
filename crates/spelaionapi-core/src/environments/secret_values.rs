@@ -109,6 +109,12 @@ impl Values {
         }
     }
 
+    /// The same, if it may not be a secret either.
+    pub fn told(&self, name: &str) -> Option<String> {
+        let may_be = self.may_be.iter().any(|(own, _)| own == name);
+        self.text(name).filter(|_| !may_be)
+    }
+
     pub fn secret(&self, name: &str) -> Option<&Secret> {
         match self.by_name.get(name)? {
             Worth::Text(_) => None,
@@ -333,6 +339,38 @@ fn read_texts<'a>(
         }
     }
     Ok((values, secrets))
+}
+
+/// As `read_values`, with `word` in the place of each secret, and of each text that may be one:
+/// none is read, nor asked for.
+pub(super) fn values_with_words(
+    environment: &OpenEnvironment,
+    uses: &Uses,
+    mut word: impl FnMut(&str) -> String,
+    sources: &SecretSources,
+) -> Result<Values, ValueError> {
+    let mut values = Values::default();
+    for name in uses.names.iter().chain(&uses.to_compare) {
+        let worth = match environment.says.variables.get(name) {
+            None if uses.names.contains(name) => {
+                return Err(ValueError::None { name: name.clone() });
+            }
+            None => continue,
+            Some(Value::Secret(_)) => Worth::Secret(Secret::new(word(name))),
+            Some(Value::Text(text)) => {
+                let worth = expanded(name, text, environment.personal(), sources)?;
+                if may_be_told(name, text, &worth) {
+                    Worth::Text(worth)
+                } else {
+                    let word = word(name);
+                    values.may_be.push((name.clone(), word.clone()));
+                    Worth::Text(word)
+                }
+            }
+        };
+        values.by_name.insert(name.clone(), worth);
+    }
+    Ok(values)
 }
 
 /// `text`, of the variable `name`, with its `${…}` replaced.

@@ -18,6 +18,7 @@ mod error;
 mod finder;
 mod folders;
 mod history;
+mod k6;
 #[cfg(target_os = "macos")]
 mod menu;
 mod open_tabs;
@@ -142,6 +143,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             curl::read_curl,
             curl::copy_as_curl,
             code::copy_as_code,
+            k6::copy_as_k6,
             written::lay_out_body,
             written::wrong_json,
             postman::choose_postman_files,

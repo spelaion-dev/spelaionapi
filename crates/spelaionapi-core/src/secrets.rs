@@ -326,7 +326,7 @@ fn start_of(text: &str) -> &str {
 }
 
 /// Whether `text` is a JSON, an XML or a GraphQL document, or starts as one.
-fn is_document(text: &str) -> bool {
+pub(crate) fn is_document(text: &str) -> bool {
     let start = start_of(text);
     start.starts_with(['{', '[', '<']) || GRAPHQL.is_match(start)
 }

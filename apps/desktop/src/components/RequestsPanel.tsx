@@ -110,6 +110,7 @@ export function RequestsPanel({
       next(-1, t("tree.up")),
       next(1, t("tree.down")),
       ...(row.node.kind === "folder" ? [alphabetical(id, row.node.ordered)] : []),
+      ...(kind === "folder" ? [{ id: "copyK6", label: t("tree.copyK6"), onSelect: () => actions.copyK6(id) }] : []),
       { id: "delete", label: t("tree.delete"), separatorBefore: true, danger: true, onSelect: () => actions.remove(item) },
     ];
   };

@@ -13,7 +13,9 @@ use spelaion_files::vars::{self, Variable};
 use spelaion_files::{FileOf, Secret};
 
 use super::folder::OpenEnvironment;
-use super::secret_values::{AskedSecret, Shown, ValueError, Values, read_values, shown};
+use super::secret_values::{
+    AskedSecret, Shown, ValueError, Values, read_values, shown, values_with_words,
+};
 use super::send_guard::{self, Question};
 use super::tls_files::{TlsFileProblem, tls_after_clear, tls_settings};
 use super::tunnel::{self, Named, TunnelProblem, Usable};
@@ -257,6 +259,57 @@ impl Unsent {
         sent
     }
 
+    /// It as a program for somebody else to run is written from it: with all that a send looks at,
+    /// and `word` in the place of each secret, which is not read. What would not be sent is not
+    /// written either.
+    pub(crate) fn with_words(
+        mut self,
+        word: impl FnMut(&str) -> String,
+        sources: &SecretSources,
+    ) -> Result<WithWords, NotSent> {
+        let beside = self.given.as_ref().and_then(Inherited::beside);
+        if let Some(environment) = &self.environment
+            && !send_guard::can_use(beside, environment)
+        {
+            return Err(NotSent::AnotherTeams);
+        }
+        // The network profile is not used: the program does not go through it.
+        let vetted = self.vet(None, For::Sending)?;
+        if let (Some(given), Some(vetted)) = (&mut self.given, &vetted) {
+            given.vetted(vetted.clone());
+        }
+        let mut uses = self.draft.uses(self.given.clone())?;
+        if let Some(problem) = uses.wrong.take() {
+            return Err(problem.into());
+        }
+        let values = match &self.environment {
+            None => Values::default(),
+            Some(environment) => {
+                let values = values_with_words(environment, &uses, word, sources);
+                let values = values.map_err(NotSent::of_a_value)?;
+                send_guard::check_places(&self.draft, &uses, &values)?;
+                // Which server it goes to is told, so a text that may be a secret cannot say it.
+                let told = |name: &str| values.told(name);
+                if let Some(name) = self.draft.unknown_in_server(&uses, told) {
+                    return Err(NotSent::SecretInHost { name });
+                }
+                values
+            }
+        };
+        let made = self
+            .draft
+            .outgoing_with(self.given.clone(), &values, For::Sending)?;
+        if let Some(environment) = &self.environment {
+            check_hosts(environment, &values, &made.outgoing, sources)?;
+        }
+        Ok(WithWords {
+            to: made.outgoing.to(),
+            draft: self.draft,
+            given: self.given,
+            values,
+        })
+    }
+
     /// Whether it can be sent there, by whose it is and by what is trusted, and the network
     /// profile that it goes through. Reads no secret.
     pub(super) fn vetted(
@@ -394,6 +447,15 @@ impl Way {
     ) -> Result<(), NotSent> {
         usable(self.tunnel, environment, sources).map(|_| ())
     }
+}
+
+/// A request that could be sent, with a word in the place of each secret of its environment.
+pub(crate) struct WithWords {
+    /// Who it goes to: `https://api.test`.
+    pub to: String,
+    pub draft: Draft,
+    pub given: Option<Inherited>,
+    pub values: Values,
 }
 
 fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {

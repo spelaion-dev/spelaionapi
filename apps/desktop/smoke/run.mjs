@@ -1945,6 +1945,63 @@ const steps = [
     },
   ],
   [
+    "a collection is copied as a script for k6, which says how much it sends and that it is to production",
+    async () => {
+      const { k6, tree, curl, environment } = texts.en;
+      const file = join(personal, "environments/loaded.toml");
+      const folder = join(apis, "loaded");
+      const picker = (name) => page.waitFor(`the environment ${name}`, `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === ${JSON.stringify(name)}`);
+      mkdirSync(folder, { recursive: true });
+      mkdirSync(join(personal, "environments"), { recursive: true });
+      writeFileSync(join(folder, "_folder.toml"), 'schema_version = 1\nname = "Loaded"\nbase_url = "{{base}}"\n[auth]\ntype = "bearer"\ntoken = "{{token}}"\n');
+      writeFileSync(join(folder, "one.toml"), 'schema_version = 1\nname = "One"\nmethod = "GET"\nurl = "/loaded"\nheaders = [{ name = "X-Api-Key", value = "hunter2" }]\n');
+      writeFileSync(join(folder, "two.toml"), 'schema_version = 1\nname = "Two"\nmethod = "GET"\nurl = "/{{nothing}}"\n');
+      writeFileSync(file, `schema_version = 1\nname = "Loaded shop"\nenv = "prod"\n[variables]\nbase = "${server.address}"\ntoken = { secret = "prompt" }\n`);
+      await page.comeBack();
+      await page.press("T", { ctrl: true });
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the environment in the menu", `[...document.querySelectorAll('[role=menuitemradio]')].some((one) => one.textContent.includes('Loaded shop'))`);
+      await driver.evaluate(`[...document.querySelectorAll('[role=menuitemradio]')].find((one) => one.textContent.includes('Loaded shop')).click()`);
+      await picker("Loaded shop");
+
+      const row = await page.mark("the collection", `[...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === 'Loaded')`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 160 }))`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.mark("the menu's item", `[...document.querySelectorAll('[role=menuitem]')].find((item) => item.textContent === ${JSON.stringify(tree.copyK6)})`))}).click()`);
+      await page.waitForDialog(k6.title.replace("{{name}}", "Loaded"));
+      const shown = "document.querySelector('dialog[open] textarea').value";
+      const where = "document.querySelector('dialog[open] .k6-where').textContent";
+      await page.waitFor("the script", `${shown}.includes('iterations: 1,')`);
+      await page.waitFor("that it goes to production", `${where}.includes('Loaded shop') && ${where}.includes(${JSON.stringify(environment.types.prod)}) && ${where}.includes('Requests in all: 1, to ${server.address}')`);
+      await page.waitFor("what is not in it", `document.querySelector('dialog[open] li')?.textContent.startsWith('Two: ')`);
+      await page.fill(k6.times, "none");
+      await page.waitFor("nothing to copy", `${shown} === '' && document.querySelector('dialog[open] .button-primary').disabled`);
+      await page.fill(k6.times, "20");
+      await page.waitFor("the other script", `${shown}.includes('iterations: 20,') && ${where}.includes('Requests in all: 20,')`);
+      const script = await driver.evaluate(shown);
+      expect(!script.includes("hunter") && script.includes("__ENV") && script.includes("API_TOKEN"), `the script is\n${script}`);
+      await page.accessible("the dialog that copies a collection for k6");
+      await page.shot("77-k6-light");
+      await driver.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.copiedBySmoke = text; } })`);
+      await page.clickButton(curl.copy);
+      await page.waitFor("that it was copied", `document.querySelector('dialog[open] .dialog-done').textContent === ${JSON.stringify(curl.copied)}`);
+      expect((await driver.evaluate("window.copiedBySmoke")) === script, "another script was copied");
+      expect(server.asked("/loaded") === 0, "copying it sent something");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+
+      rmSync(file);
+      rmSync(folder, { recursive: true });
+      await page.press("E", { ctrl: true });
+      await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
+      await page.clickButton(environment.none);
+      await picker(environment.none);
+      await page.comeBack();
+      // Nothing was written in it: it closes without asking.
+      await page.press("W", { ctrl: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "redirects are followed and shown, with no credential for another server, and cookies are seen, written and deleted",
     async () => {
       const { request, answer, cookies, palette, dialog, rows } = texts.en;

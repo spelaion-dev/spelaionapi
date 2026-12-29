@@ -366,13 +366,7 @@ impl Draft {
         }
 
         let start = replaced(&start, worth)?;
-        // A brace after the path is a character as any other.
-        let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
-        let path = replace_in_address(path, worth).map_err(|problem| match problem {
-            NotReplaced::Left(left) => DraftProblem::from(left),
-            NotReplaced::Path(problem) => problem.into(),
-        })?;
-        let query = replaced(query, |name| Some(encoded_in_path(&worth(name)?)))?;
+        let (path, query) = replaced_address(&address, worth)?;
         let address = format!("{path}{query}");
 
         for credential in given.credentials {
@@ -451,6 +445,114 @@ impl Draft {
             from,
             limits,
             follows: given.follows,
+        })
+    }
+}
+
+/// `address` with its variables as `worth` says: what is before its query, and the rest.
+fn replaced_address(
+    address: &str,
+    worth: impl Fn(&str) -> Option<String>,
+) -> Result<(String, String), DraftProblem> {
+    // A brace after the path is a character as any other.
+    let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+    let path = replace_in_address(path, &worth).map_err(|problem| match problem {
+        NotReplaced::Left(left) => DraftProblem::from(left),
+        NotReplaced::Path(problem) => problem.into(),
+    })?;
+    let query = replaced(query, |name| Some(encoded_in_path(&worth(name)?)))?;
+    Ok((path, query))
+}
+
+/// What a request is, once its folders gave what they give, with its variables in it.
+pub(crate) struct Parts {
+    pub address: String,
+    pub path: BTreeMap<String, String>,
+    pub headers: Vec<Row>,
+    pub auth: Auth,
+    pub body: Option<Body>,
+}
+
+/// The same with its variables replaced, as they go in what is sent. No file is opened.
+pub(crate) struct Filled {
+    pub address: String,
+    /// The user and the password that it is sent with.
+    pub user: Option<(String, String)>,
+    pub headers: Vec<Row>,
+    pub body: Option<Body>,
+}
+
+impl Parts {
+    /// The same with what `worth` gives for each variable; the ones that it does not know stay.
+    pub fn with(&self, worth: impl Fn(&str) -> Option<String>) -> Result<Self, DraftProblem> {
+        let kept = |name: &str| Some(worth(name).unwrap_or_else(|| format!("{{{{{name}}}}}")));
+        let value = |text: &str| Ok::<_, DraftProblem>(replaced(text, kept)?);
+        let end = self.address.find(['?', '#']).unwrap_or(self.address.len());
+        let (before, query) = self.address.split_at(end);
+        let query = replaced(query, |name| match worth(name) {
+            Some(worth) => Some(encoded_in_path(&worth)),
+            None => kept(name),
+        })?;
+        let mut auth = self.auth.clone();
+        match &mut auth {
+            Auth::None => {}
+            Auth::Basic { username, password } => {
+                *username = value(username)?;
+                *password = value(password)?;
+            }
+            Auth::Bearer { token } => *token = value(token)?,
+            Auth::ApiKey { value: key, .. } => *key = value(key)?,
+        }
+        let mut path = BTreeMap::new();
+        for (name, text) in &self.path {
+            path.insert(name.clone(), value(text)?);
+        }
+        let mut headers = self.headers.clone();
+        for row in &mut headers {
+            row.value = row.value.as_deref().map(value).transpose()?;
+        }
+        let body = self.body.as_ref();
+        Ok(Self {
+            address: value(before)? + &query,
+            path,
+            headers,
+            auth,
+            body: body
+                .map(|body| content::with_values(body, kept))
+                .transpose()?,
+        })
+    }
+
+    /// `worth` gives each variable, as in a send.
+    pub fn filled(self, worth: impl Fn(&str) -> Option<String>) -> Result<Filled, DraftProblem> {
+        let worth = |name: &str| worth(name);
+        let value = |text: &str| Ok::<_, DraftProblem>(replaced(text, worth)?);
+        let (before, query) = replaced_address(&self.address, worth)?;
+        let mut headers = Vec::new();
+        for row in self.headers {
+            headers.push(Row::new(row.name, value(&row.value.unwrap_or_default())?));
+        }
+        let (mut user, mut in_query) = (None, String::new());
+        if let Auth::Basic { username, password } = &self.auth {
+            user = Some((value(username)?, value(password)?));
+        } else {
+            match auth::written(&self.auth, value)? {
+                None => {}
+                Some(auth::Written::Header { name, value }) => headers.push(Row::new(name, value)),
+                Some(auth::Written::Parameter { pair }) => in_query = pair,
+            }
+        }
+        let mut path = BTreeMap::new();
+        for (name, text) in self.path {
+            path.insert(name, value(&text)?);
+        }
+        let address = fill_path(&before, &path)? + &with_parameter(&as_it_reads(&query), &in_query);
+        let body = self.body.map(|body| content::with_values(&body, worth));
+        Ok(Filled {
+            address,
+            user,
+            headers,
+            body: body.transpose()?,
         })
     }
 }

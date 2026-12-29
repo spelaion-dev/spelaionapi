@@ -339,6 +339,11 @@ export const commands = {
 	 *  in it with `secrets`: the person asked for it.
 	 */
 	copyAsCode: (draft: DraftItem_Deserialize, language: CodeLanguageItem, shell: ShellItem, secrets: boolean) => typedError<CodeItem, CommandError_Serialize>(__TAURI_INVOKE("copy_as_code", { draft, language, shell, secrets })),
+	/**
+	 *  The requests of the folder `folder`, and of all that is in it, as a script that sends them
+	 *  `times` times, for `seconds` at most, to where `environment` says.
+	 */
+	copyAsK6: (folder: string, times: number, seconds: number, environment: string | null) => typedError<ScriptItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("copy_as_k6", { folder, times, seconds, environment })),
 	/**  `text` laid out. `variables`: whether a `{{name}}` in it is one. */
 	layOutBody: (text: string, format: FormatItem, variables: boolean) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("lay_out_body", { text, format, variables })),
 	/**  Where `text` stops being JSON; nothing when it is, or when it is empty. */
@@ -1757,6 +1762,20 @@ export type LeftOutItem = {
 	why: WhyItem,
 };
 
+export type LeftOutOfScriptItem = LeftOutOfScriptItem_Serialize | LeftOutOfScriptItem_Deserialize;
+
+export type LeftOutOfScriptItem_Deserialize = {
+	/**  Where it is, from the folder that is copied: `Orders / Search`. */
+	name: string,
+	why: NotWrittenItem_Deserialize,
+};
+
+export type LeftOutOfScriptItem_Serialize = {
+	/**  Where it is, from the folder that is copied: `Orders / Search`. */
+	name: string,
+	why: NotWrittenItem_Serialize,
+};
+
 export type LimitItem = "connect" | "whole";
 
 export type ListedItem = ListedItem_Serialize | ListedItem_Deserialize;
@@ -1903,11 +1922,23 @@ export type NotInEnvironmentItem_Serialize =
 /**  The network profile that it goes through cannot be used. */
 { kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
+/**  Something of the environment that k6 does not send with. */
+export type NotInScriptItem = "tunnel" | "tls";
+
 /**  Why a file is not one that can be imported. */
 export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "notYaml"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "tooMany" } | { kind: "unreadable"; detail: string } | { kind: "swagger" } | { kind: "openapiVersion"; version: string } | { kind: "saysTooMuch" };
 
 /**  Why a picture, or what is drawn, is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
+
+/**  Why a request is not in the script. */
+export type NotWrittenItem = NotWrittenItem_Serialize | NotWrittenItem_Deserialize;
+
+/**  Why a request is not in the script. */
+export type NotWrittenItem_Deserialize = { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "notSent"; error: CommandError_Deserialize } | { kind: "secret"; names: string[] };
+
+/**  Why a request is not in the script. */
+export type NotWrittenItem_Serialize = { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "notSent"; error: CommandError_Serialize } | { kind: "secret"; names: string[] };
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
@@ -2576,6 +2607,34 @@ export type SaysItem = SaysItem_Serialize | SaysItem_Deserialize;
 export type SaysItem_Deserialize = { kind: "loaded"; method: string; url: string } | { kind: "broken"; problem: FileProblemItem_Deserialize };
 
 export type SaysItem_Serialize = { kind: "loaded"; method: string; url: string } | { kind: "broken"; problem: FileProblemItem_Serialize };
+
+export type ScriptItem = ScriptItem_Serialize | ScriptItem_Deserialize;
+
+export type ScriptItem_Deserialize = {
+	/**  Empty when no request can be in it. */
+	text: string,
+	/**  How many requests each time sends. */
+	requests: number,
+	/**  Who they go to: `https://api.test`. */
+	servers: string[],
+	/**  What k6 reads from its environment, by its name there. */
+	asked: string[],
+	leftOut: LeftOutOfScriptItem_Deserialize[],
+	notInIt: NotInScriptItem[],
+};
+
+export type ScriptItem_Serialize = {
+	/**  Empty when no request can be in it. */
+	text: string,
+	/**  How many requests each time sends. */
+	requests: number,
+	/**  Who they go to: `https://api.test`. */
+	servers: string[],
+	/**  What k6 reads from its environment, by its name there. */
+	asked: string[],
+	leftOut: LeftOutOfScriptItem_Serialize[],
+	notInIt: NotInScriptItem[],
+};
 
 export type SearchProblemItem = { kind: "empty" } | { kind: "tooLong" };
 
