@@ -2,6 +2,7 @@
 // answer that never ends, a language model's, one event at a time, and one of each kind that is
 // shown in its own way. It counts what each path was asked.
 import { once } from "node:events";
+import { readFileSync } from "node:fs";
 import { createServer } from "node:http";
 import { connect, createServer as listen } from "node:net";
 import { pipeline } from "node:stream/promises";
@@ -107,6 +108,27 @@ function pdf() {
   return `${text}xref\n0 ${objects.length + 1}\n0000000000 65535 f \n${places.join("")}trailer\n<</Size ${objects.length + 1}/Root 1 0 R>>\nstartxref\n${text.length}\n%%EOF`;
 }
 
+/** Half a second of a note, as a WAV. */
+function sound() {
+  const rate = 8_000;
+  const samples = Buffer.from(Array.from({ length: rate / 2 }, (_, at) => 128 + Math.round(60 * Math.sin((2 * Math.PI * 440 * at) / rate))));
+  const head = Buffer.alloc(44);
+  head.write("RIFF", 0);
+  head.writeUInt32LE(36 + samples.length, 4);
+  head.write("WAVEfmt ", 8);
+  head.writeUInt32LE(16, 16);
+  // One channel of eight bits.
+  head.writeUInt16LE(1, 20);
+  head.writeUInt16LE(1, 22);
+  head.writeUInt32LE(rate, 24);
+  head.writeUInt32LE(rate, 28);
+  head.writeUInt16LE(1, 32);
+  head.writeUInt16LE(8, 34);
+  head.write("data", 36);
+  head.writeUInt32LE(samples.length, 40);
+  return Buffer.concat([head, samples]);
+}
+
 /** A server that nobody should reach: it counts who connects, and what they ask for. */
 export async function forbidden() {
   let connections = 0;
@@ -176,6 +198,19 @@ export async function serve() {
       case "/hostile-svg":
         response.setHeader("content-type", "image/svg+xml");
         response.end(hostileSvg(new URL(request.url, "http://localhost").searchParams.get("far")));
+        return;
+      case "/sound":
+        // What it says it is does not count.
+        response.setHeader("content-type", "text/html");
+        response.end(sound());
+        return;
+      case "/video":
+        response.setHeader("content-type", "video/webm");
+        response.end(readFileSync(new URL("video.webm", import.meta.url)));
+        return;
+      case "/playlist":
+        response.setHeader("content-type", "application/vnd.apple.mpegurl");
+        response.end(`#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXTINF:1,\n${new URL(request.url, "http://localhost").searchParams.get("far")}/piece.ts\n#EXT-X-ENDLIST\n`);
         return;
       case "/pdf":
         response.setHeader("content-type", "application/pdf");

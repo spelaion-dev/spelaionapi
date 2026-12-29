@@ -256,6 +256,9 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   `sandbox` and no permission, never in the app's own page, and its links go nowhere; an SVG is
   only ever the picture that the core makes of it. No other frame is added to the app, and
   `frame-src` stays at `'none'`.
+- **A sound and a video** are shown first, with the system's own controls, and never play by
+  themselves. One that the system cannot play says so. Only what came with the answer is played:
+  `media-src` lets nothing but `data:`, and a list of what to play is text.
 - **Its rows.** Only the ones in sight are in the page, drawn by `BodyViewer` and never through
   React. A line too long for a row goes on in the next one, with no number. The arrows, Page Up,
   Page Down, Home and End scroll it; Ctrl+F goes to its search, Enter and Shift+Enter to the next

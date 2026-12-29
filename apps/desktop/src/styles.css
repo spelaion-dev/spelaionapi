@@ -149,6 +149,7 @@
   --rows-own-min-w: 400px;
   --rows-parts-min-w: 640px;
   --pdf-page-w: 900px;
+  --sound-w: 480px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
   /* What `TableViewer` leaves at each side of a value. */
@@ -2464,7 +2465,11 @@ select.rows-field {
   padding: var(--space-lg);
   background: var(--bg);
 }
-.body-picture > img {
+.body-picture > audio {
+  width: min(100%, var(--sound-w));
+}
+.body-picture > img,
+.body-picture > video {
   max-width: 100%;
   max-height: 100%;
   min-height: 0;

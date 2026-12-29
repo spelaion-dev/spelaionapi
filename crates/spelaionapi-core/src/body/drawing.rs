@@ -18,6 +18,88 @@ pub enum Drawing {
     Page,
     Svg,
     Pdf,
+    Media(Media),
+}
+
+/// A sound or a video, by how it starts: never by what the server says it is. A list of what to
+/// play, which names other addresses, is none.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Media {
+    Mp3,
+    Aac,
+    Wav,
+    Flac,
+    Ogg,
+    M4a,
+    Mp4,
+    Webm,
+}
+
+impl Media {
+    fn of(essence: &str, start: &[u8]) -> Option<Self> {
+        let is = |bytes: &[u8]| start.starts_with(bytes);
+        if is(b"ID3") {
+            Some(Self::Mp3)
+        } else if is(b"RIFF") && start.get(8..12) == Some(b"WAVE") {
+            Some(Self::Wav)
+        } else if is(b"fLaC") {
+            Some(Self::Flac)
+        } else if is(b"OggS") {
+            Some(Self::Ogg)
+        } else if is(b"\x1a\x45\xdf\xa3") && memchr::memmem::find(start, b"webm").is_some() {
+            Some(Self::Webm)
+        } else if start.get(4..8) == Some(b"ftyp") {
+            match start.get(8..12)? {
+                b"M4A " | b"M4B " => Some(Self::M4a),
+                b"isom" | b"iso2" | b"iso4" | b"iso5" | b"iso6" | b"mp41" | b"mp42" | b"avc1"
+                | b"M4V " | b"MSNV" | b"dash" | b"qt  " | b"3gp4" | b"3gp5" => Some(Self::Mp4),
+                // Pictures start so too.
+                _ => None,
+            }
+        } else if essence.starts_with("audio/") {
+            // Two bytes are too few to say it alone.
+            match start {
+                [0xff, 0xfb | 0xfa | 0xf3 | 0xf2, ..] => Some(Self::Mp3),
+                [0xff, 0xf1 | 0xf9, ..] => Some(Self::Aac),
+                _ => None,
+            }
+        } else {
+            None
+        }
+    }
+
+    pub fn media_type(self) -> &'static str {
+        match self {
+            Self::Mp3 => "audio/mpeg",
+            Self::Aac => "audio/aac",
+            Self::Wav => "audio/wav",
+            Self::Flac => "audio/flac",
+            Self::Ogg => "audio/ogg",
+            Self::M4a => "audio/mp4",
+            Self::Mp4 => "video/mp4",
+            Self::Webm => "video/webm",
+        }
+    }
+
+    pub fn is_video(self) -> bool {
+        match self {
+            Self::Mp4 | Self::Webm => true,
+            Self::Mp3 | Self::Aac | Self::Wav | Self::Flac | Self::Ogg | Self::M4a => false,
+        }
+    }
+
+    pub(crate) fn extension(self) -> &'static str {
+        match self {
+            Self::Mp3 => "mp3",
+            Self::Aac => "aac",
+            Self::Wav => "wav",
+            Self::Flac => "flac",
+            Self::Ogg => "ogg",
+            Self::M4a => "m4a",
+            Self::Mp4 => "mp4",
+            Self::Webm => "webm",
+        }
+    }
 }
 
 impl Drawing {
@@ -25,9 +107,13 @@ impl Drawing {
         if start.starts_with(b"%PDF-") {
             return Some(Self::Pdf);
         }
+        let essence = essence(content_type);
+        if let Some(media) = Media::of(&essence, start) {
+            return Some(Self::Media(media));
+        }
         let start = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start);
         let start = String::from_utf8_lossy(start.trim_ascii_start()).to_ascii_lowercase();
-        match &*essence(content_type) {
+        match &*essence {
             "text/html" => Some(Self::Page),
             "image/svg+xml" => Some(Self::Svg),
             // What a server says when it does not know.
@@ -135,6 +221,14 @@ impl Body {
     pub fn pdf_bytes(&self) -> Result<Vec<u8>, NotShown> {
         self.at_most(MOST_BYTES)
     }
+
+    /// The whole of a sound or a video, and what it is.
+    pub fn media(&self, content_type: &str) -> Result<(Media, Vec<u8>), NotShown> {
+        match self.drawing(content_type) {
+            Some(Drawing::Media(media)) => Ok((media, self.at_most(MOST_BYTES)?)),
+            Some(Drawing::Page | Drawing::Svg | Drawing::Pdf) | None => Err(NotShown::NotPicture),
+        }
+    }
 }
 
 /// A page that shows what this one says, and does nothing: with no scripts, no links and nothing
@@ -170,6 +264,42 @@ mod tests {
         ] {
             let found = Drawing::of(content_type, start.as_bytes());
             assert_eq!(found, drawing, "{content_type} {start}");
+        }
+    }
+
+    #[test]
+    fn a_sound_or_a_video_is_what_it_starts_as_and_not_what_is_said() {
+        let mp4 = |brand: &str| format!("\0\0\0\x20ftyp{brand}").into_bytes();
+        let webm = b"\x1a\x45\xdf\xa3\x9f\x42\x82\x84webm".to_vec();
+        for (content_type, start, media) in [
+            ("text/html", b"ID3\x04".to_vec(), Some(Media::Mp3)),
+            ("audio/mpeg", b"\xff\xfb\x90".to_vec(), Some(Media::Mp3)),
+            ("text/plain", b"\xff\xfb\x90".to_vec(), None),
+            ("audio/aac", b"\xff\xf1\x50".to_vec(), Some(Media::Aac)),
+            ("", b"RIFF\0\0\0\0WAVEfmt ".to_vec(), Some(Media::Wav)),
+            ("", b"fLaC\0".to_vec(), Some(Media::Flac)),
+            ("", b"OggS\0".to_vec(), Some(Media::Ogg)),
+            ("", mp4("M4A "), Some(Media::M4a)),
+            ("audio/mpeg", mp4("isom"), Some(Media::Mp4)),
+            ("video/mp4", mp4("avif"), None),
+            ("", webm, Some(Media::Webm)),
+            // What it would play is somewhere else.
+            (
+                "audio/mpegurl",
+                b"#EXTM3U\nhttp://far.example/a".to_vec(),
+                None,
+            ),
+            ("video/mp4", b"#EXTM3U\nhttp://far.example/a".to_vec(), None),
+            ("application/dash+xml", b"<MPD>".to_vec(), None),
+        ] {
+            let expected = media.map(Drawing::Media);
+            assert_eq!(
+                Drawing::of(content_type, &start),
+                expected,
+                "{content_type}"
+            );
+            let given = Body::of(&start).unwrap().media(content_type);
+            assert_eq!(given.ok(), media.map(|media| (media, start)));
         }
     }
 

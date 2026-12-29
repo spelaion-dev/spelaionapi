@@ -389,8 +389,13 @@
     "drawnAs": {
       "page": "Page",
       "svg": "Image",
-      "pdf": "PDF"
+      "pdf": "PDF",
+      "sound": "Sound",
+      "video": "Video"
     },
+    "soundAlt": "The sound of the response",
+    "videoAlt": "The video of the response",
+    "notPlayed": "This system cannot play it, or it is cut. It can be saved.",
     "drawing": "Drawing…",
     "pageAlt": "The page of the response",
     "pdf": {

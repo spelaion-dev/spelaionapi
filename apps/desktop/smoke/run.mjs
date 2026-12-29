@@ -2291,6 +2291,49 @@ const steps = [
     },
   ],
   [
+    "a sound and a video are played when the person says so, and only what came with the answer",
+    async () => {
+      const { views, notPlayed } = texts.en.answer;
+      const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
+      /** Its length is known, or this system has nothing to play it with, which is said. */
+      const ready = async (what, element) => {
+        const found = await page.waitFor(what, `(${inAnswer(element)}?.readyState >= 1 && 'ready') || (${inAnswer(".answer-problem")}?.textContent === ${JSON.stringify(notPlayed)} && 'not played')`);
+        if (found === "ready") return true;
+        expect(process.platform !== "win32", `${what} is not played`);
+        log(`NOT TESTED here: this system cannot play ${what}`);
+        return false;
+      };
+      const seen = async (what, name) => {
+        for (const theme of ["dark", "light"]) {
+          await driver.evaluate(`void (document.documentElement.dataset.theme = '${theme}')`);
+          await page.accessible(`${what}, in the ${theme} theme`);
+          await page.shot(`${name}-${theme}`);
+        }
+      };
+      await page.sendTo(`${server.address}/sound`);
+      if (await ready("the sound", "audio")) {
+        expect(await driver.evaluate(`${inAnswer("audio")}.paused && Math.abs(${inAnswer("audio")}.duration - 0.5) < 0.1`), "the sound started by itself, or is another");
+        await seen("a sound", "54-sound");
+      }
+      // Whatever plays, it is only what came: the page's policy lets nothing else.
+      const far = await forbidden();
+      const played = await driver.evaluate(`new Promise((done) => { const player = new Audio(${JSON.stringify(`${far.address}/a.wav`)}); player.onerror = () => done('refused'); player.onloadedmetadata = () => done('played'); player.load(); })`);
+      expect(played === "refused" && far.asked().length === 0, "the page can play what is somewhere else");
+      await page.sendTo(`${server.address}/playlist?far=${encodeURIComponent(far.address)}`);
+      await page.waitFor("a list of what to play as text", `${inAnswer(".body-text")}?.textContent === '#EXTM3U'`);
+      expect(!(await driver.evaluate(`!!document.querySelector('audio, video')`)) && far.connections() === 0, "a list of what to play is played");
+      far.close();
+
+      await page.sendTo(`${server.address}/video`);
+      if (await ready("the video", "video")) {
+        expect(await driver.evaluate(`${inAnswer("video")}.paused && ${inAnswer("video")}.videoWidth === 320`), "the video started by itself, or is another");
+        await seen("a video", "55-video");
+      }
+      await page.choose(views, "bytes");
+      await page.choose(views, "best");
+    },
+  ],
+  [
     "an answer is shown as what it is, and a page is only its text until it is drawn",
     async () => {
       const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
