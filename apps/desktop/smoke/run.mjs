@@ -1238,8 +1238,21 @@ const steps = [
       await page.fill(dialog.name, "host");
       await page.waitFor("that the name is taken", `document.querySelector('dialog[open] .field-error')?.textContent === ${JSON.stringify(variables.exists.replace("{{name}}", "host"))}`);
       await page.fill(dialog.name, "color");
+      // As on a busy machine, where a frame can come before React draws: the text has to change
+      // all the same. What is asked for inside one waits for a real one.
+      await driver.evaluate(`void (() => {
+        const real = window.realFrame = window.requestAnimationFrame;
+        let inside = false;
+        window.requestAnimationFrame = (act) => {
+          if (inside) return real.call(window, act);
+          inside = true;
+          try { act(performance.now()); } finally { inside = false; }
+          return 0;
+        };
+      })()`);
       await page.press("Enter");
       await page.waitForNoDialog();
+      await driver.evaluate("void (window.requestAnimationFrame = window.realFrame)");
       await holds(third, "{{color}} team");
 
       // The authentication: which variable has the secret is seen, and what it is, never.
