@@ -156,7 +156,7 @@ impl Unsent {
         // And with nothing that may be a secret either.
         let whole = self.draft.whole(self.given.clone(), |_| false)?;
         let told = told(&self.draft, &whole, &uses, values()?, &words);
-        let (draft, whole) = without_secrets(&self.draft, whole);
+        let (draft, whole) = without_secrets(&self.draft, whole, &told);
         let auth = whole.given.auth.clone();
         let made = draft.made(whole, &told, For::Seeing)?;
 
@@ -258,7 +258,7 @@ fn used_as_secrets(draft: &Draft, whole: &Whole) -> BTreeSet<String> {
 
 /// What goes together with [`HIDDEN`] in the place of what may be a secret and is written there.
 /// Where a credential may go was looked at already, with what it was.
-fn without_secrets(draft: &Draft, mut whole: Whole) -> (Draft, Whole) {
+fn without_secrets(draft: &Draft, mut whole: Whole, told: &Values) -> (Draft, Whole) {
     let mut hiding = Hiding::new(HIDDEN);
     let mut draft = draft.clone();
     for (name, value) in &mut draft.path {
@@ -270,7 +270,12 @@ fn without_secrets(draft: &Draft, mut whole: Whole) -> (Draft, Whole) {
     hiding.rows(&mut whole.given.headers);
     hiding.auth(&mut whole.given.auth);
     whole.given.credentials.clear();
-    let address = hiding.address(&whole.address());
+    // One with a user was refused already. `{{users}}ana@b.test` is not one if it is a path.
+    let worth = |text: &str| {
+        let worth = crate::collections::replaced(text, |name| told.get(name));
+        worth.unwrap_or_default()
+    };
+    let address = hiding.address_worth(&whole.address(), worth);
     (draft, whole.at(address))
 }
 

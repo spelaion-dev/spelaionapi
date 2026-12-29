@@ -11,6 +11,7 @@ use regex::Regex;
 
 use super::*;
 use crate::collections::{ApiKeyPlace, Auth};
+use crate::random_texts::random_texts;
 use crate::send::{Client, HeaderFrom, SendState};
 
 /// What a server got: the first line and the headers as they came, and the body.
@@ -542,6 +543,97 @@ fn what_may_be_a_secret_is_not_shown() {
          --<when sent>\r\nContent-Disposition: form-data; name=\"pin\"\r\n\r\n<plain>\r\n\
          --<when sent>--\r\n"
     );
+}
+
+/// What a variable is worth says where an address goes: what is after it may read as who sends by
+/// itself, and be of the path.
+#[test]
+fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
+    let person = Person::with(
+        "[variables]\nusers = \"https://a.test/users/\"\nstart = \"https://\"\n\
+         host = \"b.test\"\npath = \"/users/\"\nsign = \"@\"\napi_token = \"t0ps3cret\"",
+    );
+    let shown = |address: &str| text_of(&preview(&person, get(address)).unwrap().address);
+    for (address, told) in [
+        ("{{users}}ana@b.test", "https://a.test/users/ana@b.test"),
+        (
+            "{{users}}ana@b.test?token=t0ps3cret",
+            "https://a.test/users/ana@b.test?token=<?>",
+        ),
+        (
+            "{{users}}{{api_token}}:x@b.test",
+            "https://a.test/users/<api_token>:x@b.test",
+        ),
+        ("https://a.test/ana@{{host}}", "https://a.test/ana@b.test"),
+        (
+            "https://a.test{{path}}ana@b.test",
+            "https://a.test/users/ana@b.test",
+        ),
+        (
+            "https://a.test{{path}}ana:x@b.test",
+            "https://a.test/users/ana:x@b.test",
+        ),
+        // Another address in its path has its own.
+        (
+            "{{users}}https://ana:t0ps3cret@b.test/x",
+            "https://a.test/users/https://<?>@b.test/x",
+        ),
+    ] {
+        assert_eq!(shown(address), told, "{address}");
+    }
+    // Who sends is not written there, however it is made: neither is it sent, nor seen.
+    for address in [
+        "{{start}}ana@b.test",
+        "{{start}}ana:t0ps3cret@b.test/x",
+        "{{start}}ana:t0ps3cret{{sign}}{{host}}",
+        "https:ana:t0ps3cret@{{host}}/x",
+        "https://a.test{{sign}}b.test",
+    ] {
+        let told = preview(&person, get(address)).unwrap_err();
+        assert_eq!(told, person.refused(get(address)), "{address}");
+        assert!(!format!("{told} {told:?}").contains("t0ps3cret"));
+    }
+
+    const PIECES: [&str; 17] = [
+        "{{path}}",
+        "{{users}}",
+        "{{start}}",
+        "{{host}}",
+        "{{sign}}",
+        "{{api_token}}",
+        "https://",
+        "//",
+        "/",
+        "\\",
+        ":",
+        "@",
+        "@",
+        "?",
+        "#",
+        "ana",
+        "7hunt x",
+    ];
+    let mut seen = 0;
+    for start in ["", "{{users}}", "{{start}}{{host}}", "https://a.test"] {
+        for rest in random_texts(&PIECES, 6, 1_000) {
+            let address = format!("{start}{rest}");
+            let sent = person
+                .prepare(get(&address))
+                .map(|step| ready(step).outgoing().address());
+            let told = preview(&person, get(&address));
+            match (sent, told) {
+                (Ok(sent), Ok(told)) => {
+                    seen += 1;
+                    let like = pattern(&told.address, &[("api_token", "t0ps3cret")]);
+                    assert!(is_like(&like, &sent), "{address}: {told:?}, {sent}");
+                }
+                (sent, told) => {
+                    assert_eq!(told.map(|_| ()), sent.map(|_| ()), "{address}");
+                }
+            }
+        }
+    }
+    assert!(seen > 500, "{seen}");
 }
 
 /// What stops a send is told when it is seen, and says no secret either.
