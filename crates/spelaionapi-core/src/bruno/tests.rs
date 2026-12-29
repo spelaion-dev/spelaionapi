@@ -1073,6 +1073,9 @@ fn a_secret_in_an_object_is_in_clear_nowhere() {
     let last = format!("{{{{tenants{}}}}}", ".a".repeat(100));
     for (env, folder, token) in [
         (vars(&own), "", "{{tenants}}"),
+        (vars(&own), "", "{{tenants[\"acme\"]}}"),
+        (vars(&own), "", "{{ tenants['acme'] }}"),
+        (vars(&own), "", "{{tenants[acme]}}"),
         (vars(&two), "", "{{tenants.in.0.acme}}"),
         (vars(&two), "", "{{tenants.in}}"),
         (vars(&object("tenants", &deep)), "", &*last),

@@ -3,13 +3,12 @@
 //! request that said `{{host}}` in a folder with its own `host` never goes to another's.
 
 use std::collections::{BTreeMap, BTreeSet};
-use std::ops::Range;
 
 use serde_json::{Value, json};
 
-use crate::collections::{is_variable_name, variable_names};
-use crate::postman::{LeftOut, What, as_variable, for_people};
-use crate::secrets::{in_address, is_secret_name};
+use crate::collections::is_variable_name;
+use crate::postman::{A_ROW, AGAIN, LeftOut, What, Work, as_variable, for_people};
+use crate::secrets::is_secret_name;
 
 /// What is between the names of a variable that is inside another: no name has it.
 pub(crate) const INSIDE: char = '\u{1}';
@@ -100,17 +99,6 @@ pub(crate) type Named<T> = Vec<(String, T)>;
 
 const LONGEST_NAME: usize = 120;
 
-/// How much text is read before it is too much: a few variables can name each other, and be
-/// named, in more ways than anybody writes.
-const MOST_WORK: usize = 1 << 30;
-
-/// What a letter that is written again counts, next to one that is read: all that is written has
-/// to fit in the memory, and is read once more.
-pub(crate) const AGAIN: usize = 16;
-
-/// What a variable counts in each environment that has it, besides its letters.
-const A_ROW: usize = 2048;
-
 /// Variables that are together, by their name.
 #[derive(Default)]
 struct Together {
@@ -128,8 +116,6 @@ struct Known {
     uses: Vec<String>,
     /// Whether it is more than one part of a path: `api/v2`.
     is_many: bool,
-    /// Whether it has parameters: `orders?size=1`.
-    has_query: bool,
 }
 
 /// Whether `text` means something in an address. Here what a variable is worth is one part of a
@@ -153,7 +139,6 @@ impl Together {
             let mut known = Known {
                 uses: Vec::new(),
                 is_many: false,
-                has_query: false,
                 value: String::new(),
                 kept: Kept::InClear,
                 inside,
@@ -165,10 +150,7 @@ impl Together {
             for piece in pieces(&value) {
                 match piece {
                     Piece::Name(name) => known.uses.push(name),
-                    Piece::Text(text) => {
-                        known.is_many |= is_many(&text);
-                        known.has_query |= text.contains('?');
-                    }
+                    Piece::Text(text) => known.is_many |= is_many(&text),
                     Piece::Worked { .. } => {}
                 }
             }
@@ -218,8 +200,6 @@ pub(crate) struct Scopes {
     /// The number that the next one of each name has, by its name in lowercase.
     next: BTreeMap<String, usize>,
     worked: BTreeMap<String, String>,
-    /// The start of an address, and the variable that it is.
-    starts: BTreeMap<String, String>,
     /// How the report tells each one that is worked out.
     pub shown: BTreeMap<String, String>,
     /// The variables that have a name of their own, and no value yet: with the level.
@@ -227,7 +207,7 @@ pub(crate) struct Scopes {
     more: Vec<Value>,
     more_of: Vec<Vec<Value>>,
     pub left_out: Vec<LeftOut>,
-    work: usize,
+    work: Work,
 }
 
 impl Scopes {
@@ -239,9 +219,9 @@ impl Scopes {
     ) -> Self {
         // Each one is looked for in its own, in the base's and in those of all.
         let all = environments.iter().map(|(_, own)| own);
-        let work = all.chain([&base]).map(|own| own.work().saturating_mul(3));
-        let work = work.fold(0, usize::saturating_add);
-        let is_too_much = work > MOST_WORK;
+        let all = all.chain([&base]).map(|own| own.work().saturating_mul(3));
+        let mut work = Work::default();
+        let is_too_much = work.adds(all.fold(0, usize::saturating_add));
         let new = |own: Variables| {
             let own = if is_too_much {
                 Variables::default()
@@ -268,7 +248,6 @@ impl Scopes {
             taken: BTreeSet::new(),
             next: BTreeMap::new(),
             worked: BTreeMap::new(),
-            starts: BTreeMap::new(),
             shown: BTreeMap::new(),
             left: Vec::new(),
             more: Vec::new(),
@@ -303,13 +282,12 @@ impl Scopes {
 
     /// Whether so much was read that it was left there.
     pub fn is_too_much(&self) -> bool {
-        self.work > MOST_WORK
+        self.work.is_too_much()
     }
 
     /// Counts what is done for `len` letters or rows. `true` when it is already too much.
     pub fn works(&mut self, len: usize) -> bool {
-        self.work = self.work.saturating_add(len + 1);
-        self.is_too_much()
+        self.work.adds(len)
     }
 
     /// What is read from now on is in a folder, or in a request, that has these variables.
@@ -363,99 +341,19 @@ impl Scopes {
         now
     }
 
-    /// The address of a request, as `text` writes a text. A variable of its path that is more than
-    /// one part of it, `{{host}}/{{api}}/orders` where `api` is `rest/v2`, would be sent as one:
-    /// the address starts with another one there, which is `{{host}}/{{api}}`, because what an
-    /// address starts with is sent as it is. Where that cannot be, the second says which ones.
-    /// `has_query`: more parameters go after it.
-    pub fn address(&mut self, text: &str, has_query: bool) -> (String, Vec<String>) {
-        let mut pieces = (self.pieces)(text);
-        let depth = self.levels.len();
-        let mut many = Vec::new();
-        for at in in_path(&pieces) {
-            if let Some(Piece::Name(name)) = pieces.get(at)
-                && self.is_any(name, depth, |known, _| known.is_many)
-            {
-                many.push((at, name.clone()));
-            }
-        }
-        let Some((last, _)) = many.last() else {
-            return (self.text(text), Vec::new());
-        };
-        let rest = pieces.split_off(last + 1);
-        let start = if self.can_start(&pieces, depth, has_query) {
-            many.clear();
-            self.start_of(pieces, depth)
-        } else {
-            self.together(pieces, depth, &Itself::AsOthers)
-        };
-        let rest = self.together(rest, depth, &Itself::AsOthers);
-        self.settle();
-        let many = many.into_iter().map(|(_, name)| self.name_of(&name, depth));
-        (start + &rest, many.collect())
-    }
-
     /// Whether `text` is more than one part of a path, or can be.
     pub fn is_many(&mut self, text: &str) -> bool {
         let depth = self.levels.len();
         (self.pieces)(text).iter().any(|piece| match piece {
             Piece::Text(text) => is_many(text),
-            Piece::Name(name) => self.is_any(name, depth, |known, _| known.is_many),
+            Piece::Name(name) => self.has_many(name, depth),
             Piece::Worked { .. } => false,
         })
     }
 
-    /// Whether a variable can be all of `pieces`: a secret in it would make a secret of it all,
-    /// and the server that is asked is never one. Nor does an address have two `?`.
-    fn can_start(&mut self, pieces: &[Piece], depth: usize, has_query: bool) -> bool {
-        pieces.iter().all(|piece| match piece {
-            // `/:id` has a value of its own.
-            Piece::Text(text) => !text.contains("/:") && in_address(text).is_empty(),
-            Piece::Name(name) => !self.is_any(name, depth, |known, name| {
-                // An address is no secret because of its name.
-                let is_address = known.value.contains("://");
-                known.kept == Kept::Secret
-                    || (has_query && known.has_query)
-                    || !in_address(&known.value).is_empty()
-                    || (!is_address
-                        && (known.kept == Kept::SecretElsewhere || is_secret_name(name)))
-            }),
-            Piece::Worked { .. } => false,
-        })
-    }
-
-    /// The variable that is all of `pieces`.
-    fn start_of(&mut self, pieces: Vec<Piece>, depth: usize) -> String {
-        let mut names = Vec::new();
-        for piece in &pieces {
-            if let Piece::Name(name) = piece {
-                // Each on its own: next to another, a secret does not look like one.
-                names.push(for_people(&name.replace(INSIDE, ".")));
-            }
-        }
-        let value = self.together(pieces, depth, &Itself::AsOthers);
-        if let Some(there) = self.starts.get(&value) {
-            return format!("{{{{{there}}}}}");
-        }
-        let mut base = as_variable(&names.join("_"));
-        base.truncate(LONGEST_NAME);
-        let now = self.free(&base);
-        self.more.push(row(&now, &value, Kept::InClear, Vec::new()));
-        self.left_out.push(LeftOut {
-            place: Vec::new(),
-            what: What::Renamed {
-                from: names.join(" + "),
-                to: now.clone(),
-            },
-        });
-        let whole = format!("{{{{{now}}}}}");
-        self.starts.insert(value, now);
-        whole
-    }
-
-    /// Whether what `name` is worth in the first `depth` levels has any value that is `such`, in
-    /// itself or in the variables that it is made of.
-    fn is_any(&mut self, name: &str, depth: usize, such: impl Fn(&Known, &str) -> bool) -> bool {
+    /// Whether what `name` is worth in the first `depth` levels is so, in itself or in the
+    /// variables that it is made of.
+    fn has_many(&mut self, name: &str, depth: usize) -> bool {
         let mut seen = BTreeSet::from([(name.to_owned(), depth)]);
         let mut left = vec![(name.to_owned(), depth)];
         while let Some((one, from)) = left.pop() {
@@ -468,7 +366,7 @@ impl Scopes {
             let envs = all.len();
             let known = all.iter().filter_map(|own| own.by_name.get(&one));
             let known: Vec<&Known> = known.collect();
-            if known.iter().any(|known| such(known, &one)) {
+            if known.iter().any(|known| known.is_many) {
                 return true;
             }
             let uses = known.iter().flat_map(|known| known.uses.clone());
@@ -781,96 +679,8 @@ impl Scopes {
         }
         // One that is asked for can be named only there.
         base.append(&mut self.more);
-        if environments.is_empty() {
-            let halves = self.halves(&[], &base);
-            self.ask_for(&halves, &mut base, &[]);
-        }
-        for (name, rows) in &mut environments {
-            let halves = self.halves(&base, rows);
-            self.ask_for(&halves, rows, &[for_people(name)]);
-        }
         (base, environments)
     }
-
-    /// The variables made of a secret that nobody has said yet, which would be left without it:
-    /// `Bearer {{token}}` is no `Bearer `. `rows` say what `base` does not, or says otherwise.
-    fn halves(&mut self, base: &[Value], rows: &[Value]) -> BTreeSet<String> {
-        let mut users: BTreeMap<&str, Vec<&str>> = BTreeMap::new();
-        let mut asked = Vec::new();
-        let mut len = 0;
-        let mut all: BTreeMap<&str, (&str, bool)> = BTreeMap::new();
-        for one in base.iter().chain(rows) {
-            let name = one["key"].as_str().unwrap_or_default();
-            let value = one["value"].as_str().unwrap_or_default();
-            all.insert(name, (value, one["type"] == "secret"));
-            len += value.len() + 1;
-        }
-        if self.works(len) {
-            return BTreeSet::new();
-        }
-        for (name, (value, is_secret)) in &all {
-            if value.is_empty() && *is_secret {
-                asked.push(*name);
-            }
-            for used in variable_names(value) {
-                users.entry(used).or_default().push(name);
-            }
-        }
-        let mut found = BTreeSet::new();
-        while let Some(name) = asked.pop() {
-            for user in users.remove(name).unwrap_or_default() {
-                if found.insert(user.to_owned()) {
-                    asked.push(user);
-                }
-            }
-        }
-        found
-    }
-
-    /// Each one of `names` is a secret that nobody has said yet, in `rows`.
-    fn ask_for(&mut self, names: &BTreeSet<String>, rows: &mut Vec<Value>, place: &[String]) {
-        let mut left = names.clone();
-        for one in rows.iter_mut() {
-            let name = one["key"].as_str().unwrap_or_default().to_owned();
-            if names.contains(&name) {
-                // The others have what is written of it.
-                let with = one["with"].take();
-                *one = row(&name, "", Kept::Secret, Vec::new());
-                if !with.is_null() {
-                    one["with"] = with;
-                }
-                left.remove(&name);
-            }
-        }
-        let new = |name: &String| row(name, "", Kept::Secret, Vec::new());
-        rows.extend(left.iter().map(new));
-        for name in names {
-            self.left_out.push(LeftOut {
-                place: place.to_vec(),
-                what: What::Nested(name.clone()),
-            });
-        }
-    }
-}
-
-/// Which of `pieces` are in the path of the address that they are.
-fn in_path(pieces: &[Piece]) -> Range<usize> {
-    // With one letter for each variable, so that what is around them is read together.
-    let mut whole = String::new();
-    let mut starts = Vec::new();
-    for piece in pieces {
-        starts.push(whole.len());
-        match piece {
-            Piece::Text(text) => whole.push_str(text),
-            Piece::Name(_) | Piece::Worked { .. } => whole.push('x'),
-        }
-    }
-    let end = whole.find(['?', '#']).unwrap_or(whole.len());
-    let scheme = whole[..end].find("://").map_or(0, |at| at + 3);
-    let path = whole[scheme..end].find('/').map_or(end, |at| scheme + at);
-    let first = starts.partition_point(|at| *at < path);
-    let last = starts.partition_point(|at| *at < end);
-    first..last
 }
 
 /// A variable as Postman has it, and two things more that `postman` reads of these files alone.

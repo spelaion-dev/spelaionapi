@@ -6,6 +6,7 @@ use std::ops::Range;
 use spelaion_files::Secret;
 
 use super::secret_places::{TakenOut, for_people, is_secret, left_to_variables};
+use super::work::Work;
 use super::{LeftOut, What, Worth};
 use crate::collections::{is_variable_name, variable_names};
 use crate::secrets::is_secret_name;
@@ -51,7 +52,7 @@ impl Names {
 
     /// One that Postman does not have, after what it is.
     pub fn new_one(&mut self, called: &str) -> String {
-        self.free(&as_variable(called))
+        self.free(&as_variable(&for_people(called)))
     }
 
     /// What the variable `name` of Postman's is called here.
@@ -64,13 +65,22 @@ impl Names {
             return ours.clone();
         }
         let dynamic = name.strip_prefix('$');
+        // Somebody can paste a secret there too, and a name is in the files.
+        let from = for_people(name);
+        let mut base = match dynamic {
+            Some(_) => as_variable(from.trim_start_matches('$')),
+            None if is_variable_name(name) && from == name => name.to_owned(),
+            None => as_variable(&from),
+        };
+        // What says that it is a secret goes on saying it: `contraseña` is `contrase_a`.
+        if is_secret_name(name) && !is_secret_name(&base) {
+            base = format!("secret_{base}");
+        }
         let to = match dynamic {
-            Some(dynamic) => self.free(&format!("dynamic.{}", as_variable(dynamic))),
-            None if is_variable_name(name) => self.free(name),
-            None => self.free(&as_variable(name)),
+            Some(_) => self.free(&format!("dynamic.{base}")),
+            None => self.free(&base),
         };
         if to != name {
-            let from = for_people(name);
             let what = match dynamic {
                 Some(_) => What::Dynamic {
                     from,
@@ -257,11 +267,17 @@ impl Uses {
 }
 
 /// What each variable is worth, and the ones that have another with no value.
+/// What was left half without it, as `Bearer {{token}}`, is asked for: it is in both.
 pub(super) type Worths = (Vec<(String, Worth)>, Vec<String>);
 
 /// What each of `environments` is worth, as `worth` says of one. A variable that is secret in one
 /// is so in all of them, and so is each copy of it: it would be in clear under another name.
-pub(super) fn worth_of_all(environments: &[(String, Vec<Given>)], uses: &Uses) -> Vec<Worths> {
+/// Nothing is there when it is too much `work`.
+pub(super) fn worth_of_all(
+    environments: &[(String, Vec<Given>)],
+    uses: &Uses,
+    work: &mut Work,
+) -> Vec<Worths> {
     let mut copies: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
     for one in environments.iter().flat_map(|(_, rows)| rows) {
         if let Some(own) = &one.of_environment {
@@ -270,11 +286,15 @@ pub(super) fn worth_of_all(environments: &[(String, Vec<Given>)], uses: &Uses) -
     }
     let mut each: Vec<Uses> = environments.iter().map(|_| uses.clone()).collect();
     loop {
+        let mut written = Work::default();
         let found: Vec<_> = environments
             .iter()
             .zip(&each)
-            .map(|((_, rows), uses)| worth(rows, uses))
+            .map(|((_, rows), uses)| worth(rows, uses, &mut written))
             .collect();
+        if work.did(&written) {
+            return Vec::new();
+        }
         let is_text = |worth: &Worth| match worth {
             Worth::Text(_) => true,
             Worth::Secret(_) | Worth::Asked => false,
@@ -369,8 +389,9 @@ pub(super) fn without_users(given: &mut [Given], servers: &BTreeSet<String>) -> 
 }
 
 /// What each of `given` is worth: Postman reads the variables that a value has, and here a value
-/// is never read again. One that has another with no value is not in it, but in the second.
-pub(super) fn worth(given: &[Given], uses: &Uses) -> (Vec<(String, Worth)>, Vec<String>) {
+/// is never read again. One that has another with no value is not in it, but in the second. One
+/// that has a secret with none is in both.
+pub(super) fn worth(given: &[Given], uses: &Uses, work: &mut Work) -> Worths {
     let by_name: BTreeMap<&str, &Given> =
         given.iter().map(|one| (one.name.as_str(), one)).collect();
     let uses = uses.through(&by_name);
@@ -378,9 +399,12 @@ pub(super) fn worth(given: &[Given], uses: &Uses) -> (Vec<(String, Worth)>, Vec<
     let mut without = Vec::new();
     let mut known = Known::new();
     for one in given {
-        read(one, &by_name, &uses, &mut Vec::new(), &mut known);
-        match known.get(one.name.as_str()).cloned().flatten() {
-            Some((value, is_secret)) => {
+        read(one, &by_name, &uses, &mut Vec::new(), &mut known, work);
+        if work.is_too_much() {
+            return (Vec::new(), Vec::new());
+        }
+        match known.get(one.name.as_str()).cloned() {
+            Some(IsWorth::All(value, is_secret)) => {
                 let worth = if is_secret {
                     if value.is_empty() {
                         Worth::Asked
@@ -392,7 +416,11 @@ pub(super) fn worth(given: &[Given], uses: &Uses) -> (Vec<(String, Worth)>, Vec<
                 };
                 found.push((one.name.clone(), worth));
             }
-            None => without.push(one.name.clone()),
+            Some(IsWorth::Half) => {
+                found.push((one.name.clone(), Worth::Asked));
+                without.push(one.name.clone());
+            }
+            Some(IsWorth::Nothing) | None => without.push(one.name.clone()),
         }
     }
     (found, without)
@@ -400,10 +428,20 @@ pub(super) fn worth(given: &[Given], uses: &Uses) -> (Vec<(String, Worth)>, Vec<
 
 /// The longest that a value is once its variables are read: a few can name each other until
 /// nothing is long enough for them.
-const LONGEST: usize = 1024 * 1024;
+pub(super) const LONGEST: usize = 1024 * 1024;
 
-/// What each one is worth, once it is known, and whether that is a secret.
-type Known<'a> = BTreeMap<&'a str, Option<(String, bool)>>;
+/// What one is worth, once the ones that its value has are read.
+#[derive(Clone)]
+enum IsWorth {
+    /// With whether it is a secret.
+    All(String, bool),
+    /// It has a secret that nobody has said yet: `Bearer {{token}}` is no `Bearer `.
+    Half,
+    /// It has another that has no value.
+    Nothing,
+}
+
+type Known<'a> = BTreeMap<&'a str, IsWorth>;
 
 /// Leaves in `known` what `one` is worth. `inside` are those that wait for it.
 fn read<'a>(
@@ -412,8 +450,9 @@ fn read<'a>(
     uses: &Uses,
     inside: &mut Vec<&'a str>,
     known: &mut Known<'a>,
+    work: &mut Work,
 ) {
-    if known.contains_key(one.name.as_str()) {
+    if known.contains_key(one.name.as_str()) || work.is_too_much() {
         return;
     }
     // One that waits for itself, or for too many, is worth nothing: nor are those that wait.
@@ -424,15 +463,17 @@ fn read<'a>(
     let used: BTreeSet<&str> = variable_names(&one.value).into_iter().collect();
     for name in &used {
         if let Some(other) = all.get(name) {
-            read(other, all, uses, inside, known);
+            read(other, all, uses, inside, known, work);
         }
     }
     let mut is_with_a_secret = false;
     for name in &one.with {
         if let Some(other) = all.get(name.as_str()) {
-            read(other, all, uses, inside, known);
+            read(other, all, uses, inside, known, work);
             is_with_a_secret |= match known.get(name.as_str()) {
-                Some(worth) => worth.as_ref().is_some_and(|(_, is_secret)| *is_secret),
+                Some(IsWorth::All(_, is_secret)) => *is_secret,
+                Some(IsWorth::Half) => true,
+                Some(IsWorth::Nothing) => false,
                 // One in too many others: nobody has looked at it.
                 None => true,
             };
@@ -440,35 +481,51 @@ fn read<'a>(
     }
     inside.pop();
     let mut worth = put_in(one, &used, uses, known);
-    if let Some((_, is_secret)) = &mut worth {
+    if let IsWorth::All(_, is_secret) = &mut worth {
         *is_secret |= is_with_a_secret;
     }
+    // Somebody can write few letters, and have each of them written thousands of times.
+    let len = match &worth {
+        IsWorth::All(value, _) => value.len(),
+        IsWorth::Half | IsWorth::Nothing => 0,
+    };
+    work.writes(len.max(one.value.len()));
     known.insert(&one.name, worth);
 }
 
-fn put_in(
-    one: &Given,
-    used: &BTreeSet<&str>,
-    uses: &Uses,
-    known: &Known<'_>,
-) -> Option<(String, bool)> {
+fn put_in(one: &Given, used: &BTreeSet<&str>, uses: &Uses, known: &Known<'_>) -> IsWorth {
     if used.is_empty() {
-        return Some((one.value.clone(), uses.is_secret(one, &one.value)));
+        return IsWorth::All(one.value.clone(), uses.is_secret(one, &one.value));
     }
     let mut is_a_secret = false;
+    let mut is_half = false;
     let mut length = one.value.len();
     for name in variable_names(&one.value) {
-        let (text, secret) = known.get(name)?.as_ref()?;
-        is_a_secret |= secret;
-        length += text.len();
+        match known.get(name) {
+            Some(IsWorth::All(text, secret)) => {
+                is_a_secret |= secret;
+                is_half |= *secret && text.is_empty();
+                length += text.len();
+            }
+            Some(IsWorth::Half) => is_half = true,
+            Some(IsWorth::Nothing) | None => return IsWorth::Nothing,
+        }
         if length > LONGEST {
-            return None;
+            return IsWorth::Nothing;
         }
     }
-    let worth = |name: &str| Some(known.get(name)?.as_ref()?.0.clone());
-    let value = crate::collections::replaced(&one.value, worth).ok()?;
+    if is_half {
+        return IsWorth::Half;
+    }
+    let worth = |name: &str| match known.get(name) {
+        Some(IsWorth::All(text, _)) => Some(text.clone()),
+        Some(IsWorth::Half | IsWorth::Nothing) | None => None,
+    };
+    let Ok(value) = crate::collections::replaced(&one.value, worth) else {
+        return IsWorth::Nothing;
+    };
     is_a_secret |= uses.is_secret(one, &value);
-    Some((value, is_a_secret))
+    IsWorth::All(value, is_a_secret)
 }
 
 #[cfg(test)]

@@ -92,7 +92,7 @@ impl Files {
     fn together(self) -> Result<Import, NotPostman> {
         let mut all = Vec::new();
         if !self.collections.is_empty() || !self.environments.is_empty() {
-            all.push(put_together(&self.collections, &self.environments));
+            all.push(put_together(&self.collections, &self.environments)?);
         }
         let insomnia = insomnia::read(&self.insomnia)?.into_iter();
         let insomnia = insomnia.map(|theirs| (theirs, insomnia::LANGUAGE));
@@ -101,8 +101,7 @@ impl Files {
             .into_iter()
             .map(|theirs| (theirs, bruno::LANGUAGE));
         for (theirs, language) in insomnia.chain(bruno) {
-            let import = levels::import(theirs, language);
-            all.push(import.map_err(|levels::TooMuch| NotPostman::TooLarge)?);
+            all.push(levels::import(theirs, language)?);
         }
         Ok(joined(all))
     }

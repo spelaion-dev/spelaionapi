@@ -11,6 +11,7 @@ use super::secret_places::description;
 use super::*;
 use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Request};
 use crate::environments::{Environment, EnvironmentsFolder, Ready, RequestOf, Step, Unsent, Value};
+use crate::importing::tests::Arrived;
 use crate::proxy::PersonsProxy;
 use crate::random_texts::random_texts;
 use crate::send::{Client, Draft, SendState};
@@ -1461,4 +1462,327 @@ fn a_body_that_is_inside_itself_many_times_does_not_grow_without_end() {
         text
     };
     assert_eq!(innermost(now), innermost(body));
+}
+
+/// The name that says that something is a secret can be one that a variable cannot have here.
+#[test]
+fn a_secret_is_one_whatever_its_name_is_here() {
+    let long = format!("{} password", "a long name ".repeat(8).trim());
+    for name in ["contraseña", "clave de paso", "mi.contraseña", &long] {
+        let rows = json!([{ "key": name, "value": SECRET }]);
+        let item = json!([{ "name": "a", "request": "http://a.example" }]);
+        let own = collection(json!({ "variable": rows, "item": item }));
+        let environment = json!({ "name": "Local", "values": rows });
+        for file in [own, environment] {
+            Arrived::of(&[&file.to_string()]).keeps(SECRET);
+        }
+    }
+    // One that says nothing of it is called as it was.
+    let own = json!([{ "key": "año", "value": "1" }, { "key": "base url", "value": "2" }]);
+    let arrived = Arrived::of(&[&json!({ "name": "Local", "values": own }).to_string()]);
+    for (name, value) in [("a_o", "1"), ("base_url", "2")] {
+        let text = Some((value.to_owned(), false));
+        assert_eq!(arrived.worth("Local", name), text, "{name}");
+    }
+}
+
+/// Somebody pastes one where people read: a name of anything, or what is said of it.
+#[test]
+fn a_secret_in_a_name_is_shown_nowhere() {
+    let k = "ghp_0123456789abcdefghij";
+    let named = format!("{{{{{k}}}}}");
+    let rows = json!([{ "key": k, "value": "c/d" }, { "key": format!("no {k}"), "value": "1" }]);
+    let body = json!({ "mode": "raw", "raw": format!("{named} {{{{${k}}}}} {{{{other {k}}}}}") });
+    let own = json!({
+        "info": { "name": k, "description": format!("token: {SECRET}") },
+        "variable": rows,
+        "item": [{ "name": k, "variable": rows, "item": [{ "name": k, "request": {
+            "method": "POST",
+            "description": format!("Password: {SECRET}, {k}"),
+            "url": {
+                "raw": format!("http://a.example/{named}/:{k}?{k}=1&x={named}"),
+                "variable": [{ "key": k, "value": "1" }],
+            },
+            "header": [{ "key": k, "value": "1" }, { "key": "X-A", "value": named }],
+            "auth": { "type": k },
+            "body": body,
+        } }] }],
+    });
+    let environment = json!({ "name": k, "values": rows });
+    let arrived = Arrived::of(&[&own.to_string(), &environment.to_string()]);
+    arrived.hides(k);
+    arrived.hides(SECRET);
+}
+
+/// A variable that is a secret where a collection says it is one where somebody says it again and
+/// does not say that.
+#[test]
+fn what_a_collection_marks_is_a_secret_in_each_environment() {
+    let mark = json!({ "key": "plain", "value": "x1", "type": "secret" });
+    let own = |name: &str, variables: Json| {
+        json!({
+            "info": { "name": name }, "variable": variables,
+            "item": [{ "name": "a", "request": "http://a.example/{{plain}}" }],
+        })
+    };
+    let local = json!({ "name": "Local", "values": [{ "key": "plain", "value": SECRET }] });
+    let empty = json!({ "name": "Empty", "values": [] });
+    let mut off = mark.clone();
+    off["disabled"] = json!(true);
+    let clear = json!({ "key": "plain", "value": SECRET });
+    let other = own("Other", json!([{ "key": "plain", "value": "x2" }]));
+    for files in [
+        vec![own("Shop", json!([mark])), local.clone()],
+        // Each collection has its own, and the one of the environment is of both.
+        vec![own("Shop", json!([mark])), other.clone(), local.clone()],
+        vec![
+            other,
+            own("Shop", json!([mark])),
+            local.clone(),
+            empty.clone(),
+        ],
+        // They have one between them, or the same one twice, and one of them marks it.
+        vec![
+            own("Other", json!([clear])),
+            own(
+                "Shop",
+                json!([{ "key": "plain", "value": SECRET, "type": "secret" }]),
+            ),
+        ],
+        vec![
+            own("Other", json!([clear])),
+            own(
+                "Shop",
+                json!([{ "key": "plain", "value": SECRET, "type": "secret" }]),
+            ),
+            own("Third", json!([])),
+            empty.clone(),
+        ],
+        // The same file says it twice.
+        vec![own("Shop", json!([mark, clear]))],
+        vec![own("Shop", json!([clear, off]))],
+        vec![
+            json!({ "name": "Local", "values": [{ "key": "plain", "value": "", "type": "secret" }, clear] }),
+        ],
+    ] {
+        let texts: Vec<String> = files.iter().map(Json::to_string).collect();
+        let texts: Vec<&str> = texts.iter().map(String::as_str).collect();
+        Arrived::of(&texts).keeps(SECRET);
+    }
+    // Another value, of another collection, is another thing.
+    let texts = [
+        own("Shop", json!([{ "key": "plain", "value": "x1" }])).to_string(),
+        own(
+            "Other",
+            json!([{ "key": "plain", "value": SECRET, "type": "secret" }]),
+        )
+        .to_string(),
+    ];
+    let arrived = Arrived::of(&[&texts[0], &texts[1]]);
+    assert_eq!(arrived.worth("Shop", "plain"), Some(("x1".into(), false)));
+    arrived.keeps(SECRET);
+    // What nobody marks is as it was.
+    let text = json!([{ "key": "plain", "value": "x1" }]);
+    let texts = [
+        own("Shop", text).to_string(),
+        local.to_string().replace(SECRET, "x3"),
+    ];
+    let arrived = Arrived::of(&[&texts[0], &texts[1]]);
+    assert_eq!(arrived.worth("Local", "plain"), Some(("x3".into(), false)));
+}
+
+/// What a variable is worth is more than one part of a path there, and one here.
+#[test]
+fn a_variable_with_a_path_in_it_is_sent_as_it_was() {
+    let one = |name: &str, url: &str| json!({ "name": name, "request": url });
+    let own = collection(json!({
+        "variable": [
+            { "key": "host", "value": "a.example" }, { "key": "api", "value": "{{version}}/shop" },
+            { "key": "key", "value": SECRET }, { "key": "mine", "value": "in/it" },
+        ],
+        "item": [
+            one("Path", "{{host}}/{{api}}/orders?q={{api}}"),
+            one("Again", "{{host}}/{{api}}"),
+            one("Query", "{{host}}/{{all}}"),
+            one("Two", "{{host}}/{{all}}?page=2"),
+            one("Plain", "http://b.example/x/{{version}}/y/{{one}}"),
+            one("One", "{{host}}/{{one}}"),
+            one("Secret", "{{host}}/{{key}}/{{version}}"),
+            one("Lost", "{{host}}/{{$guid}}/{{version}}"),
+            { "name": "After", "request": { "url": {
+                "raw": "{{host}}/:id/{{version}}", "variable": [{ "key": "id", "value": "7" }] } } },
+            // A credential in another place makes a secret of it, and of what is made of it.
+            { "name": "Used", "request": { "url": "{{host}}/{{mine}}/a", "header": [
+                { "key": "X-Token", "value": "{{mine}}" }] } },
+        ],
+    }));
+    let part = |name: &str, version: &str, all: &str| {
+        json!({ "name": name, "values": [{ "key": "version", "value": version },
+            { "key": "one", "value": "o" }, { "key": "all", "value": all }] })
+    };
+    let x = part("X", "rest/v1", "orders?size=1");
+    let y = part("Y", "v2", "orders");
+    let arrived = Arrived::of(&[&own.to_string(), &x.to_string(), &y.to_string()]);
+    for (environment, name, address) in [
+        (
+            "X",
+            "Path",
+            "a.example/rest/v1/shop/orders?q=rest%2Fv1%2Fshop",
+        ),
+        ("Y", "Path", "a.example/v2/shop/orders?q=v2%2Fshop"),
+        ("X", "Again", "a.example/rest/v1/shop"),
+        ("X", "Query", "a.example/orders?size=1"),
+        ("X", "Plain", "b.example/x/rest/v1/y/o"),
+        ("X", "One", "a.example/o"),
+        // These are told.
+        ("X", "Two", "a.example/orders%3Fsize%3D1?page=2"),
+        ("X", "After", "a.example/7/rest%2Fv1"),
+        ("X", "Secret", &format!("a.example/{SECRET}/rest%2Fv1")),
+        ("X", "Used", "a.example/in%2Fit/a"),
+    ] {
+        let sent = arrived.sends(environment, &format!("Shop/{name}"));
+        let sent = sent.replace("x-token: in/it\n", "");
+        assert_eq!(sent, format!("GET http://{address}\n"), "{environment}");
+    }
+    for (name, variable) in [
+        ("After", "version"),
+        ("Secret", "version"),
+        ("Lost", "version"),
+        ("Two", "all"),
+        ("Used", "mine"),
+    ] {
+        let what = What::PathVariable(variable.into());
+        arrived.tells(&format!("Shop/{name}"), &what);
+    }
+    // The two that start the same have one between them.
+    let changed = What::Renamed {
+        from: "host + api".into(),
+        to: "host_api".into(),
+    };
+    arrived.tells("", &changed);
+    assert_eq!(arrived.worth("X", "host_api_2"), None);
+    arrived.keeps(SECRET);
+}
+
+/// What is made of a secret that has no value in the file is no half of it: it is asked for.
+#[test]
+fn a_value_made_of_a_secret_with_none_is_asked_for() {
+    let own = collection(json!({
+        "variable": [
+            { "key": "auth", "value": "Bearer {{token}}" }, { "key": "deep", "value": "x {{auth}}" },
+            { "key": "token", "value": "", "type": "secret" }, { "key": "plain", "value": "1" },
+            { "key": "empty", "value": "" }, { "key": "made", "value": "a{{empty}}" },
+        ],
+        "item": [{ "name": "a", "request": { "url": "http://a.example/{{plain}}/{{made}}",
+            "header": [{ "key": "Authorization", "value": "{{auth}}" }] } }],
+    }));
+    let real = json!({ "name": "Real", "values": [{ "key": "token", "value": SECRET }] });
+    let none = json!({ "name": "None", "values": [] });
+    let arrived = Arrived::of(&[&own.to_string(), &real.to_string(), &none.to_string()]);
+    let asked = Some(("?".to_owned(), true));
+    for name in ["token", "auth", "deep"] {
+        assert_eq!(arrived.worth("None", name), asked, "{name}");
+    }
+    for name in ["auth", "deep"] {
+        arrived.tells("None", &What::Nested(name.into()));
+    }
+    // Where it has one, all of it is there; and what is empty and no secret is nothing.
+    let whole = Some((format!("Bearer {SECRET}"), true));
+    assert_eq!(arrived.worth("Real", "auth"), whole);
+    for environment in ["Real", "None"] {
+        let made = Some(("a".to_owned(), false));
+        assert_eq!(arrived.worth(environment, "made"), made);
+    }
+    assert_eq!(arrived.told().len(), 2, "{:?}", arrived.told());
+}
+
+/// A file that asks for more than anybody writes ends soon, whether it is read or not. Here each
+/// environment has the variables of every collection.
+#[test]
+fn nothing_grows_without_end() {
+    let many = |n: usize, one: &dyn Fn(usize) -> Json| Json::Array((0..n).map(one).collect());
+    let shop = |variables: Json| collection(json!({ "variable": variables, "item": [] }));
+    let environments = |n: usize| {
+        (0..n).map(|n| json!({ "name": format!("E{n}"), "values": [{ "key": "x", "value": "1" }] }))
+    };
+    let named = |n: usize| json!({ "key": format!("v{n}"), "value": "1" });
+    let next = |n: usize| {
+        let next = format!("{{{{v{}}}}}", n + 1);
+        json!({ "key": format!("v{n}"), "value": next })
+    };
+    let off = |n: usize| json!({ "key": format!("v{n}"), "value": "1", "disabled": true });
+    let mut long = many(
+        150,
+        &|n| json!({ "key": format!("v{n}"), "value": "{{long}}" }),
+    );
+    let whole = json!({ "key": "long", "value": "x".repeat(900_000) });
+    long.as_array_mut().unwrap().push(whole);
+    // The one that has them all is first: nothing is known of the others yet.
+    let every: String = (0..1_500).map(|n| format!("{{{{w{n}}}}}")).collect();
+    let mut deep = many(
+        1_500,
+        &|n| json!({ "key": format!("w{n}"), "value": "{{long}}" }),
+    );
+    let deep = deep.as_array_mut().unwrap();
+    deep.insert(0, json!({ "key": "top", "value": every }));
+    deep.push(json!({ "key": "long", "value": "x".repeat(100_000) }));
+    let again = json!({ "name": "Local", "values": [
+        { "key": "k", "value": "x {{y}} ".repeat(40_000) }] });
+    let again = vec![
+        collection(
+            json!({ "variable": [{ "key": "k", "value": "1" }], "item": [
+            { "name": "a", "request": { "url": "http://a", "description": "{{k}}".repeat(20_000) } }] }),
+        ),
+        again,
+    ];
+    let api = json!([{ "key": "api", "value": "a/".repeat(100_000) }]);
+    let start = json!({ "variable": api, "item": [
+        { "name": "a", "request": format!("http://a/{}", "{{api}}".repeat(3_000)) }] });
+    let tokens = many(1_000, &|n| {
+        json!({ "name": "a", "request": { "url": "http://a", "header": [
+            { "key": "X-Token", "value": format!("secret-{n}") }] } })
+    });
+    let paths = many(
+        1_000,
+        &|n| json!({ "name": "a", "request": format!("http://a/{n}/{{{{api}}}}") }),
+    );
+    let paths = json!({ "variable": [{ "key": "api", "value": "a/b" }], "item": paths });
+    let with = |first: Vec<Json>, n: usize| {
+        let all = first.into_iter().chain(environments(n));
+        all.collect::<Vec<_>>()
+    };
+    let mut other = shop(json!([{ "key": "v20000", "value": "2" }]));
+    other["info"]["name"] = json!("Other");
+    let mut refused = Vec::new();
+    for (name, files) in [
+        ("large", with(vec![shop(many(5_000, &named))], 20)),
+        ("chain", vec![shop(many(20_000, &next)), other]),
+        ("off", vec![shop(many(20_000, &off))]),
+        ("again", again),
+        ("start", vec![collection(start)]),
+        ("deep", vec![shop(Json::Array(deep.clone()))]),
+        ("variables", with(vec![shop(many(1_000, &named))], 600)),
+        ("letters", vec![shop(long)]),
+        (
+            "secrets",
+            with(vec![collection(json!({ "item": tokens }))], 600),
+        ),
+        ("starts", with(vec![collection(paths)], 600)),
+    ] {
+        let files = files.iter().map(|says| (name.to_owned(), says.to_string()));
+        let files: Vec<_> = files.collect();
+        let started = std::time::Instant::now();
+        let read = read_postman(&files);
+        let took = started.elapsed();
+        println!("{name}: {took:?} {}", read.is_ok());
+        assert!(took.as_secs() < 60, "{name}: {took:?}");
+        if let Err(error) = read {
+            assert_eq!(error.problem, NotPostman::TooLarge);
+            refused.push(error.file);
+        }
+    }
+    assert_eq!(
+        refused,
+        ["deep", "variables", "letters", "secrets", "starts"]
+    );
 }

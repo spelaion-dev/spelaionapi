@@ -5,17 +5,21 @@
 //! - `reading`: which files they are, and what is in each.
 //! - `requests`: a collection's folders and requests.
 //! - `address`: an address, as a request writes it.
+//! - `starts`: the addresses that have several parts of their path in one variable.
 //! - `variables`: their names here, and what they are worth in each environment.
 //! - `secret_places`: the secrets that are written in what is read, each as a variable.
+//! - `work`: how much of all that a file can ask for.
 //! - `writing`: all of it as files, or none.
 
 mod address;
 mod reading;
 mod requests;
 mod secret_places;
+mod starts;
 #[cfg(test)]
 mod tests;
 mod variables;
+mod work;
 mod writing;
 
 use spelaion_files::Secret;
@@ -30,6 +34,7 @@ pub(crate) use reading::{
 pub use reading::{NotPostman, NotRead, read_postman, read_postman_files};
 pub(crate) use secret_places::for_people;
 pub(crate) use variables::{as_variable, is_one as is_name};
+pub(crate) use work::{A_ROW, AGAIN, Work};
 pub use writing::{SecretsGo, Written};
 
 /// What some files of Postman's have, still in no file of ours. It has their secrets: it has no

@@ -8,6 +8,7 @@ use super::address::{self, Address, parameters};
 use super::reading::{is_true, list, name_of, text_of, used_in};
 use super::secret_places::{TakenOut, description, for_people};
 use super::variables::{Names, server_of};
+use super::work::Work;
 use super::{LeftOut, NewFolder, NewRequest, What};
 use crate::collections::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Part, Request, Row, body_file_stays_inside,
@@ -22,6 +23,8 @@ pub(super) struct Reader {
     pub names: Names,
     pub taken_out: TakenOut,
     pub left_out: Vec<LeftOut>,
+    /// The same, to tell each once: there can be thousands.
+    pub told: BTreeSet<String>,
     /// The variables that are a host with no scheme.
     pub hosts: BTreeSet<String>,
     /// The variables that the requests have.
@@ -31,6 +34,7 @@ pub(super) struct Reader {
     /// Whether it is of another program, that says more than Postman: the headers of a folder,
     /// and how long is waited. In a file of Postman's nobody reads them.
     pub has_more: bool,
+    pub work: Work,
 }
 
 /// The methods that Postman sends with no body, unless it is told to.
@@ -44,7 +48,7 @@ impl Reader {
         };
         // Two requests of a folder can have the same name: each one is told.
         let is_a_request = matches!(one.what, What::Refused(_));
-        if is_a_request || !self.left_out.contains(&one) {
+        if self.told.insert(format!("{one:?}")) || is_a_request {
             self.left_out.push(one);
         }
     }
@@ -53,10 +57,7 @@ impl Reader {
         let info = says.get("info").unwrap_or(&Value::Null);
         let mut place = Vec::new();
         let name = info.get("name");
-        let mut collection = self.folder(says, name, info.get("description"), &mut place);
-        go_after_one_address(&mut collection);
-        self.note_used(&collection);
-        collection
+        self.folder(says, name, info.get("description"), &mut place)
     }
 
     /// A folder, or a whole collection.
@@ -590,7 +591,8 @@ impl Reader {
         own.to_owned()
     }
 
-    fn note_used(&mut self, folder: &NewFolder) {
+    /// Notes the variables of `folder`, and which of them say what server is asked.
+    pub fn note_used(&mut self, folder: &NewFolder) {
         let mut folders = vec![folder];
         while let Some(folder) = folders.pop() {
             folders.extend(&folder.folders);
@@ -669,7 +671,7 @@ fn start_and_path(address: &str) -> Option<(&str, &str)> {
 /// Gives the collection the `base_url` that most of its requests have, and writes them after it:
 /// here, what a folder says of who sends goes only to its own server. One that goes to another
 /// says it itself, as in Postman.
-fn go_after_one_address(collection: &mut NewFolder) {
+pub(super) fn go_after_one_address(collection: &mut NewFolder) {
     let mut times: BTreeMap<String, usize> = BTreeMap::new();
     let mut folders = vec![&*collection];
     while let Some(folder) = folders.pop() {
