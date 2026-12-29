@@ -75,16 +75,22 @@ transition: every duration token is `0s` there, and a new one goes in that block
   move inside it.
 - **Side panel.** A header with the view's name and its actions, the last one "Hide side panel".
 - **Tab strip.** One tab per open request, with a dot when its file does not have what is written
-  in it. Closing one that would lose something asks first. The one in front is always in sight.
-  They come back when the app starts again, so closing the window asks only about what is not kept:
-  what may be secret. A tab that comes back without something says what.
+  in it. The one in front is always in sight. The pinned ones go first, with a pin in the place of
+  the close button, and closing the others leaves them.
+  - *Closing* asks first when no file has what is written, and names what may be secret. The last tab
+    closed can be opened again, where it was, until the app closes; what may be secret does not come
+    back.
+  - *The app starting again* brings back the tabs, so closing the window asks only about what is not
+    kept: what may be secret. A tab that comes back without something says what.
+  - *Saving on its own* is a setting, off at first. It never asks: a file that changed outside and
+    what may be secret wait for the person, and the tab says so.
 - **Workspace.** The tab in front, a raised panel 6px from the strip and the window's edges.
   With no tab, the welcome screen stands on the window's surface.
 
 ## Components
 - **Buttons.** *Primary* (one per dialog or region), *secondary* (the default), *ghost* (icon
   buttons) and *danger* (only what confirms a loss). A label is a verb that names the result
-  ("Close and lose it"), never "OK" or "Yes".
+  ("Close without saving"), never "OK" or "Yes".
 - **Forms.** The label above its field, the help under it, and an error under the field in red,
   saying what is wrong and what is accepted, keeping what was typed.
 - **Segmented controls** (`Segmented`) for two or three short exclusive options; a longer list is

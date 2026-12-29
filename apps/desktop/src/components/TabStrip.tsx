@@ -1,6 +1,6 @@
 import { type KeyboardEvent, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { type Draft, isChanged, type Tabs } from "../drafts";
+import { type Draft, isChanged, placeFor, type Tabs } from "../drafts";
 import { tabName } from "../tabNames";
 import { Icon } from "./Icons";
 import { Menu, type MenuItem } from "./Menu";
@@ -11,8 +11,9 @@ const DRAG_DISTANCE = 4;
 type Drag = { readonly id: number; readonly x: number; readonly moving: boolean; readonly to: number | null };
 
 /** The strip of tabs, one per open request. A middle click closes a tab; dragging one reorders
- *  it; its menu (right click, the menu key or Shift+F10) closes it or the others. The arrows
- *  move between tabs; with Shift they move the tab. It draws no tablist while there is no tab:
+ *  it; its menu (right click, the menu key or Shift+F10) has what is done with it. The ones that
+ *  are pinned go first, with a pin instead of the close button: a middle click or closing the
+ *  others leaves them. The arrows move between tabs; with Shift they move the tab. It draws no tablist while there is no tab:
  *  an empty one is a list of nothing to assistive technology. */
 export function TabStrip({
   tabs,
@@ -21,6 +22,9 @@ export function TabStrip({
   onMove,
   onCopyCurl,
   onCopyCode,
+  onDuplicate,
+  onPin,
+  onReopen,
 }: {
   tabs: Tabs;
   onActivate: (id: number) => void;
@@ -28,6 +32,11 @@ export function TabStrip({
   onMove: (id: number, to: number) => void;
   onCopyCurl: (id: number) => void;
   onCopyCode: (id: number) => void;
+  onDuplicate: (id: number) => void;
+  /** Pins it, or not any more. */
+  onPin: (id: number) => void;
+  /** Opens again the last one closed; `null` when there is none. */
+  onReopen: (() => void) | null;
 }) {
   const { t } = useTranslation("shell");
   const [menu, setMenu] = useState<{ readonly tab: Draft; readonly x: number; readonly y: number } | null>(null);
@@ -53,6 +62,10 @@ export function TabStrip({
           const index = Number(over.dataset.tabIndex);
           const box = over.getBoundingClientRect();
           to = event.clientX < box.left + box.width / 2 ? index : index + 1;
+          // Shown where it can go: with those that are pinned, or after them.
+          const from = tabs.tabs.findIndex((tab) => tab.id === drag.id);
+          const place = placeFor(tabs, drag.id, to > from ? to - 1 : to);
+          to = place >= from ? place + 1 : place;
         }
       }
       if (moving !== drag.moving || to !== drag.to) setDrag({ ...drag, moving, to });
@@ -78,18 +91,18 @@ export function TabStrip({
   if (tabs.tabs.length === 0) return <div className="tab-strip tab-strip-empty" />;
 
   const nameOf = (tab: Draft) => tabName(t, tab);
-  const menuItems = (tab: Draft): MenuItem[] => [
-    { id: "copyCurl", label: t("tabs.copyCurl"), onSelect: () => onCopyCurl(tab.id) },
-    { id: "copyCode", label: t("tabs.copyCode"), onSelect: () => onCopyCode(tab.id) },
-    {
-      id: "closeOthers",
-      separatorBefore: true,
-      label: t("tabs.closeOthers"),
-      disabled: tabs.tabs.length < 2,
-      onSelect: () => onClose(tabs.tabs.filter((other) => other.id !== tab.id).map((other) => other.id)),
-    },
-    { id: "close", label: t("tabs.closeTab"), onSelect: () => onClose([tab.id]) },
-  ];
+  const menuItems = (tab: Draft): MenuItem[] => {
+    const others = tabs.tabs.filter((other) => other.id !== tab.id && !other.pinned).map((other) => other.id);
+    return [
+      { id: "copyCurl", label: t("tabs.copyCurl"), onSelect: () => onCopyCurl(tab.id) },
+      { id: "copyCode", label: t("tabs.copyCode"), onSelect: () => onCopyCode(tab.id) },
+      { id: "duplicate", label: t("tabs.duplicate"), onSelect: () => onDuplicate(tab.id) },
+      { id: "pin", label: t(tab.pinned ? "tabs.unpin" : "tabs.pin"), onSelect: () => onPin(tab.id) },
+      { id: "closeOthers", separatorBefore: true, label: t("tabs.closeOthers"), disabled: others.length === 0, onSelect: () => onClose(others) },
+      { id: "close", label: t("tabs.closeTab"), onSelect: () => onClose([tab.id]) },
+      { id: "reopen", label: t("tabs.reopen"), disabled: onReopen === null, onSelect: () => onReopen?.() },
+    ];
+  };
   const focusTab = (id: number) => requestAnimationFrame(() => document.getElementById(`tab-${id}`)?.focus());
   const goTo = (tab: Draft | undefined) => {
     if (!tab) return;
@@ -138,6 +151,7 @@ export function TabStrip({
         const active = tab.id === tabs.active;
         const name = nameOf(tab);
         const close = t("tabs.close", { name });
+        const unpin = t("tabs.unpinOf", { name });
         const dropBefore = drag?.moving && drag.to === index;
         const dropAfter = drag?.moving && drag.to === index + 1 && index === tabs.tabs.length - 1;
         return (
@@ -168,16 +182,22 @@ export function TabStrip({
                 if (event.button === 0) setDrag({ id: tab.id, x: event.clientX, moving: false, to: null });
               }}
               onAuxClick={(event) => {
-                if (event.button === 1) onClose([tab.id]);
+                if (event.button === 1 && !tab.pinned) onClose([tab.id]);
               }}
             >
               <Icon name="request" />
               <span className="tab-name">{name}</span>
               {tab.place.kind === "saved" && isChanged(tab) && <span className="tab-changed" role="img" aria-label={t("tabs.changed")} title={t("tabs.changed")} />}
             </button>
-            <button type="button" className="icon-button tab-close" aria-label={close} title={close} onClick={() => onClose([tab.id])}>
-              <Icon name="close" />
-            </button>
+            {tab.pinned ? (
+              <button type="button" className="icon-button tab-pin" aria-label={unpin} title={unpin} onClick={() => onPin(tab.id)}>
+                <Icon name="pin" />
+              </button>
+            ) : (
+              <button type="button" className="icon-button tab-close" aria-label={close} title={close} onClick={() => onClose([tab.id])}>
+                <Icon name="close" />
+              </button>
+            )}
           </div>
         );
       })}

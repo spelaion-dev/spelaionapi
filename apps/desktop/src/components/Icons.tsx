@@ -24,6 +24,7 @@ import {
   type LucideIcon,
   Minus,
   PanelLeftClose,
+  Pin,
   Plus,
   Search,
   Send,
@@ -47,6 +48,7 @@ const ICONS = {
   environment: Globe,
   copy: Copy,
   error: CircleAlert,
+  pin: Pin,
   folder: Folder,
   folderOpen: FolderOpen,
   /** An environment that asks before a send. */

@@ -29,6 +29,11 @@ Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaio
 ([ADR-001](adr/0001-shared-code.md)): `spelaion-transport`, the proxies and SSH hops, and
 `spelaion-files`, the files a team shares with the other products. The core depends on both.
 
+The tabs that were closed are kept in the core as the open ones are, without what may be secret, to
+be opened again: in memory only (`open_tabs/closed.rs`). A request that is saved on its own, when the
+person turned that on, never goes over a file that changed since the tab read it, nor takes what may
+be secret to one (`auto_save.rs`).
+
 A new crate is added by the item that needs it, with its row here.
 
 ### A response that is a stream

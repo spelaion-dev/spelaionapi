@@ -120,6 +120,11 @@ export const commands = {
 	 */
 	saveRequest: (shown: ShownItem, edited: EditedItem_Deserialize, over: boolean) => typedError<OpenedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_request", { shown, edited, over })),
 	/**
+	 *  Saves what a tab has over the request it shows, when nobody asked for it. The core refuses
+	 *  when the file does not say what the tab was given.
+	 */
+	saveOnItsOwn: (shown: ShownItem, edited: EditedItem_Deserialize) => typedError<AutoSavedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("save_on_its_own", { shown, edited })),
+	/**
 	 *  Saves what a tab has as a new request called `name`. Its files are named from the folder
 	 *  `from` until now: they go on being the same ones. `named` has them all, for the types of body
 	 *  that it does not have now too.
@@ -162,6 +167,15 @@ export const commands = {
 	 *  can start again without them.
 	 */
 	setTabsAside: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_tabs_aside")),
+	/**
+	 *  The names of what is only in each of `tabs` and may be secret: it does not come back when the
+	 *  tab is closed and opened again.
+	 */
+	onlyInTabs: (tabs: OpenTabItem_Deserialize[]) => typedError<string[][], CommandError_Serialize>(__TAURI_INVOKE("only_in_tabs", { tabs })),
+	/**  Remembers `tabs`, which were closed, to be opened again. */
+	closeTabs: (tabs: ClosedItem_Deserialize[]) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("close_tabs", { tabs })),
+	/**  The last tab that was closed, as it comes back; `null` when there is none. */
+	reopenTab: () => typedError<ReopenedItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("reopen_tab")),
 	listEnvironments: () => typedError<EnvironmentsState_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_environments")),
 	/**  Keeps the one that is chosen, for the next time that the app starts. `null`: none. */
 	chooseEnvironment: (id: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("choose_environment", { id })),
@@ -354,6 +368,25 @@ export type AuthItem =
 /**  It says nothing, whatever its folders say. */
 { type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem };
 
+/**  What came of saving a tab on its own. */
+export type AutoSavedItem = AutoSavedItem_Serialize | AutoSavedItem_Deserialize;
+
+/**  What came of saving a tab on its own. */
+export type AutoSavedItem_Deserialize = { kind: "saved"; opened: OpenedItem_Deserialize } | 
+/**
+ *  It has something that may be secret, by these names, and its file does not: the person
+ *  saves it.
+ */
+{ kind: "mayBeSecret"; names: string[] };
+
+/**  What came of saving a tab on its own. */
+export type AutoSavedItem_Serialize = { kind: "saved"; opened: OpenedItem_Serialize } | 
+/**
+ *  It has something that may be secret, by these names, and its file does not: the person
+ *  saves it.
+ */
+{ kind: "mayBeSecret"; names: string[] };
+
 /**  Why the file of a body is not sent. */
 export type BodyFileProblemItem = { kind: "noName" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "notWhole" } | { kind: "unreadable"; detail: string };
 
@@ -480,6 +513,23 @@ export type ChangedItem_Deserialize = {
 export type ChangedItem_Serialize = {
 	id: string,
 	now: FileNowItem_Serialize,
+};
+
+/**  A tab that is closed. */
+export type ClosedItem = ClosedItem_Serialize | ClosedItem_Deserialize;
+
+/**  A tab that is closed. */
+export type ClosedItem_Deserialize = {
+	tab: OpenTabItem_Deserialize,
+	/**  Its place among the others. */
+	at: number,
+};
+
+/**  A tab that is closed. */
+export type ClosedItem_Serialize = {
+	tab: OpenTabItem_Serialize,
+	/**  Its place among the others. */
+	at: number,
 };
 
 /**  A tab as code. It has its secrets if they were asked for: it has no `Debug`. */
@@ -1327,6 +1377,7 @@ export type OpenTabItem_Deserialize = {
 	place: OpenPlaceItem_Deserialize,
 	/**  The one in front. */
 	active: boolean,
+	pinned: boolean,
 	/**  `null` when it only shows what its file says. */
 	written?: WrittenItem_Deserialize | null,
 	/**  What was not kept another time and the tab still tells of, by its name. */
@@ -1338,6 +1389,7 @@ export type OpenTabItem_Serialize = {
 	place: OpenPlaceItem_Serialize,
 	/**  The one in front. */
 	active: boolean,
+	pinned: boolean,
 	/**  `null` when it only shows what its file says. */
 	written: WrittenItem_Serialize | null,
 	/**  What was not kept another time and the tab still tells of, by its name. */
@@ -1632,6 +1684,25 @@ export type RenamedVariableItem = {
 	to: string,
 };
 
+/**  A tab that is opened again. */
+export type ReopenedItem = ReopenedItem_Serialize | ReopenedItem_Deserialize;
+
+/**  A tab that is opened again. */
+export type ReopenedItem_Deserialize = {
+	tab: RestoredItem_Deserialize,
+	at: number,
+	/**  Whether there are more to be opened again. */
+	more: boolean,
+};
+
+/**  A tab that is opened again. */
+export type ReopenedItem_Serialize = {
+	tab: RestoredItem_Serialize,
+	at: number,
+	/**  Whether there are more to be opened again. */
+	more: boolean,
+};
+
 export type RequestItem = RequestItem_Serialize | RequestItem_Deserialize;
 
 export type RequestItem_Deserialize = {
@@ -1658,6 +1729,7 @@ export type RestoredItem = RestoredItem_Serialize | RestoredItem_Deserialize;
 export type RestoredItem_Deserialize = {
 	place: RestoredPlaceItem_Deserialize,
 	active: boolean,
+	pinned: boolean,
 	written?: WrittenItem_Deserialize | null,
 	/**  What it had and may be secret, by its name: it was not kept. */
 	missing: string[],
@@ -1667,6 +1739,7 @@ export type RestoredItem_Deserialize = {
 export type RestoredItem_Serialize = {
 	place: RestoredPlaceItem_Serialize,
 	active: boolean,
+	pinned: boolean,
 	written: WrittenItem_Serialize | null,
 	/**  What it had and may be secret, by its name: it was not kept. */
 	missing: string[],
@@ -1950,7 +2023,7 @@ export type SettingChangeItem = SettingChangeItem_Serialize | SettingChangeItem_
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
+export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -1961,7 +2034,7 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
+export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -1986,6 +2059,8 @@ export type SettingsItem = {
 	editorFontSize: number,
 	editorLineNumbers: boolean,
 	editorWordWrap: boolean,
+	/**  Whether a saved request is saved again on its own while it is written. */
+	editorAutoSave: boolean,
 	/**  Whether the history keeps what the servers answer. */
 	historyKeepResponses: boolean,
 	/**

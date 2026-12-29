@@ -7,7 +7,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core::collections::Body;
 use spelaionapi_core::folders::Folders;
-use spelaionapi_core::open_tabs::{OpenTab, OpenTabs, Place, RestoredPlace, RestoredTab, Written};
+use spelaionapi_core::open_tabs::{
+    ClosedTabs, OpenTab, OpenTabs, Place, RestoredPlace, RestoredTab, Written, only_in_tab,
+};
 use spelaionapi_core::personal_folder;
 use spelaionapi_desktop_macros::command;
 use tauri::State;
@@ -21,6 +23,12 @@ use crate::requests::{BodyItem, EditedItem, Known, OpenedItem, Requests, ShownIt
 #[derive(Clone, Default)]
 pub struct Keeping {
     tabs: Arc<Mutex<Option<OpenTabs>>>,
+}
+
+/// The tabs that were closed since the app started, which the core has without their secrets.
+#[derive(Clone, Default)]
+pub struct Closed {
+    tabs: Arc<Mutex<ClosedTabs>>,
 }
 
 /// What is written in a tab. It may hold a secret: it has no `Debug`.
@@ -39,6 +47,7 @@ pub struct OpenTabItem {
     pub place: OpenPlaceItem,
     /// The one in front.
     pub active: bool,
+    pub pinned: bool,
     /// `null` when it only shows what its file says.
     pub written: Option<WrittenItem>,
     /// What was not kept another time and the tab still tells of, by its name.
@@ -58,6 +67,7 @@ pub enum OpenPlaceItem {
 pub struct RestoredItem {
     pub place: RestoredPlaceItem,
     pub active: bool,
+    pub pinned: bool,
     pub written: Option<WrittenItem>,
     /// What it had and may be secret, by its name: it was not kept.
     pub missing: Vec<String>,
@@ -100,7 +110,7 @@ impl From<Written> for WrittenItem {
     }
 }
 
-fn to_keep(tab: OpenTabItem, known: &Known) -> OpenTab {
+pub(crate) fn to_keep(tab: OpenTabItem, known: &Known) -> OpenTab {
     OpenTab {
         place: match tab.place {
             OpenPlaceItem::New { number, folder } => Place::New { number, folder },
@@ -112,6 +122,7 @@ fn to_keep(tab: OpenTabItem, known: &Known) -> OpenTab {
             },
         },
         active: tab.active,
+        pinned: tab.pinned,
         written: tab.written.map(Written::from),
         missing: tab.missing,
     }
@@ -136,6 +147,7 @@ fn to_show(tab: RestoredTab, known: &mut Known) -> RestoredItem {
             }
         },
         active: tab.active,
+        pinned: tab.pinned,
         written: tab.written.map(WrittenItem::from),
         missing: tab.missing,
     }
@@ -221,6 +233,86 @@ pub async fn set_tabs_aside(keeping: State<'_, Keeping>) -> CmdResult<()> {
     .await
 }
 
+/// A tab that is closed.
+#[derive(Clone, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ClosedItem {
+    pub tab: OpenTabItem,
+    /// Its place among the others.
+    pub at: u32,
+}
+
+/// A tab that is opened again.
+#[derive(Clone, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ReopenedItem {
+    pub tab: RestoredItem,
+    pub at: u32,
+    /// Whether there are more to be opened again.
+    pub more: bool,
+}
+
+/// The names of what is only in each of `tabs` and may be secret: it does not come back when the
+/// tab is closed and opened again.
+#[command]
+pub async fn only_in_tabs(
+    tabs: Vec<OpenTabItem>,
+    requests: State<'_, Requests>,
+) -> CmdResult<Vec<Vec<String>>> {
+    let requests = requests.inner().clone();
+    blocking(move || {
+        let files = folders()?;
+        let known = requests.known();
+        let read = |id: &str| files.read_request(id).ok().flatten();
+        let tabs = tabs.into_iter().map(|tab| to_keep(tab, &known));
+        Ok(tabs.map(|tab| only_in_tab(&tab, &read)).collect())
+    })
+    .await
+}
+
+/// Remembers `tabs`, which were closed, to be opened again.
+#[command]
+pub async fn close_tabs(
+    tabs: Vec<ClosedItem>,
+    closed: State<'_, Closed>,
+    requests: State<'_, Requests>,
+) -> CmdResult<()> {
+    let (closed, requests) = (closed.tabs.clone(), requests.inner().clone());
+    blocking(move || {
+        let files = folders()?;
+        let known = requests.known();
+        let mut closed = closed.lock().unwrap_or_else(PoisonError::into_inner);
+        for ClosedItem { tab, at } in tabs {
+            closed.add(&to_keep(tab, &known), at as usize, &|id| {
+                files.read_request(id).ok().flatten()
+            });
+        }
+        Ok(())
+    })
+    .await
+}
+
+/// The last tab that was closed, as it comes back; `null` when there is none.
+#[command]
+pub async fn reopen_tab(
+    closed: State<'_, Closed>,
+    requests: State<'_, Requests>,
+) -> CmdResult<Option<ReopenedItem>> {
+    let (closed, requests) = (closed.tabs.clone(), requests.inner().clone());
+    blocking(move || {
+        let files = folders()?;
+        let mut known = requests.known();
+        let mut closed = closed.lock().unwrap_or_else(PoisonError::into_inner);
+        let back = closed.reopen(&|id| files.read_request(id).ok().flatten());
+        Ok(back.map(|back| ReopenedItem {
+            tab: to_show(back.tab, &mut known),
+            at: u32::try_from(back.at).unwrap_or(u32::MAX),
+            more: !closed.is_empty(),
+        }))
+    })
+    .await
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -241,6 +333,7 @@ mod tests {
                 },
             },
             active: true,
+            pinned: false,
             written: Some(WrittenItem {
                 edited,
                 others: vec![BodyItem::File { file: "a".into() }],

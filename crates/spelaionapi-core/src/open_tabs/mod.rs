@@ -2,6 +2,7 @@
 //! what is written in each one, never an answer, and never what may be secret (`redacted`).
 //! Bringing them back sends nothing.
 
+mod closed;
 mod redacted;
 
 use std::fs::{File, TryLockError};
@@ -12,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use spelaion_files::atomic::{self, NewFileMode};
 
 use crate::collections::{Body, Edited, Request};
+pub use closed::{ClosedTabs, Reopened};
 use redacted::{Kept, seen};
 
 /// In the personal folder.
@@ -38,6 +40,8 @@ pub struct OpenTab {
     pub place: Place,
     /// The one in front.
     pub active: bool,
+    /// Before the others, and left open when those are closed.
+    pub pinned: bool,
     /// `None`: what its file says.
     pub written: Option<Written>,
     /// What was not kept another time and the tab still tells of, by its name.
@@ -64,6 +68,7 @@ pub enum Place {
 pub struct RestoredTab {
     pub place: RestoredPlace,
     pub active: bool,
+    pub pinned: bool,
     pub written: Option<Written>,
     /// What it had and may be secret, by its name: it was not kept.
     pub missing: Vec<String>,
@@ -96,6 +101,8 @@ struct KeptTab {
     place: KeptPlace,
     #[serde(default)]
     active: bool,
+    #[serde(default, skip_serializing_if = "is_not")]
+    pinned: bool,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     missing: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -208,6 +215,16 @@ impl OpenTabs {
     }
 }
 
+fn is_not(it: &bool) -> bool {
+    !it
+}
+
+/// The names of what is only in `tab` and may be secret: the file of its request, in `files`, does
+/// not say it, or says something else since the tab read it.
+pub fn only_in_tab(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> Vec<String> {
+    kept(tab, files).1
+}
+
 /// A tab as it is written, and the names of what it loses.
 fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Vec<String>) {
     let (written, lost) = match &tab.written {
@@ -244,6 +261,7 @@ fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Ve
     let kept = KeptTab {
         place,
         active: tab.active,
+        pinned: tab.pinned,
         missing,
         written,
     };
@@ -254,6 +272,7 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
     let KeptTab {
         place,
         active,
+        pinned,
         mut missing,
         written,
     } = tab;
@@ -291,6 +310,7 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
     Some(RestoredTab {
         place,
         active,
+        pinned,
         written,
         missing,
     })
@@ -349,6 +369,7 @@ mod tests {
                     was: Some(Box::new(was)),
                 },
                 active: true,
+                pinned: false,
                 written: Some(Written {
                     edited,
                     others: Vec::new(),
@@ -380,6 +401,7 @@ mod tests {
                 folder: Some("c".into()),
             },
             active: false,
+            pinned: false,
             written: Some(Written { edited, others }),
             missing: Vec::new(),
         }

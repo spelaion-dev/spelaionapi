@@ -11,12 +11,14 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
+use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
     ResolveError, Row, SaveError, TreeItem,
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
+use spelaionapi_core::open_tabs::{OpenTab, Place, Written};
 use spelaionapi_core::paths::moved_paths;
 use spelaionapi_core::personal_folder;
 use spelaionapi_desktop_macros::command;
@@ -871,6 +873,68 @@ fn save(
     // As the file has it: a body with other line ends, for one.
     let now = files.read_request(&id)?.unwrap_or(now);
     Ok(known.opened(id, now))
+}
+
+/// What came of saving a tab on its own.
+#[derive(Clone, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum AutoSavedItem {
+    Saved {
+        opened: Box<OpenedItem>,
+    },
+    /// It has something that may be secret, by these names, and its file does not: the person
+    /// saves it.
+    MayBeSecret {
+        names: Vec<String>,
+    },
+}
+
+/// Saves what a tab has over the request it shows, when nobody asked for it. The core refuses
+/// when the file does not say what the tab was given.
+#[command]
+pub async fn save_on_its_own(
+    shown: ShownItem,
+    edited: EditedItem,
+    requests: State<'_, Requests>,
+) -> CmdResult<AutoSavedItem> {
+    on_files(&requests, move |files, known| {
+        save_alone(files, known, shown, edited)
+    })
+    .await
+}
+
+fn save_alone(
+    files: &Folders,
+    known: &mut Known,
+    ShownItem { id, version }: ShownItem,
+    edited: EditedItem,
+) -> CmdResult<AutoSavedItem> {
+    let tab = OpenTab {
+        place: Place::Saved {
+            request: id.clone(),
+            was: known.shown(&id, version).cloned().map(Box::new),
+        },
+        active: false,
+        pinned: false,
+        written: Some(Written {
+            edited: edited.into(),
+            others: Vec::new(),
+        }),
+        missing: Vec::new(),
+    };
+    match auto_save::save(files, &tab)? {
+        AutoSaved::MayBeSecret(names) => Ok(AutoSavedItem::MayBeSecret { names }),
+        AutoSaved::Saved => {
+            // As the file has it: a body with other line ends, for one.
+            let now = files.read_request(&id)?;
+            let now = now.ok_or_else(|| SaveError::Changed {
+                file: id.as_str().into(),
+            })?;
+            Ok(AutoSavedItem::Saved {
+                opened: Box::new(known.opened(id, now)),
+            })
+        }
+    }
 }
 
 /// Saves what a tab has as a new request called `name`. Its files are named from the folder

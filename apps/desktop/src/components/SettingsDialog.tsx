@@ -113,6 +113,8 @@ export function SettingsDialog({
             />
             <Check id={`${id}-numbers`} label={t("settings.editorLineNumbers")} checked={settings.editorLineNumbers} onChange={(value) => set({ kind: "editorLineNumbers", value })} />
             <Check id={`${id}-wrap`} label={t("settings.editorWordWrap")} checked={settings.editorWordWrap} onChange={(value) => set({ kind: "editorWordWrap", value })} />
+            <Check id={`${id}-auto-save`} label={t("settings.editorAutoSave")} checked={settings.editorAutoSave} onChange={(value) => set({ kind: "editorAutoSave", value })} />
+            <p className="field-help">{t("settings.autoSaveHelp")}</p>
           </div>
         );
       case "history":

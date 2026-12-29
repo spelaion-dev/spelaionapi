@@ -24,11 +24,11 @@ import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { VariablesProvider, type VariablesHandle } from "./components/Variables";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, changeOf, closed, cycled, type Draft, draftItem, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, pasted, restored, unsaved, type Written } from "./drafts";
+import { activated, changeOf, cycled, type Draft, draftItem, duplicated, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, openTabItems, pasted, pinned, restored, unsaved, type Written } from "./drafts";
 import { asWritten, savedOf, tunnelsOf, typesOf } from "./environments";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
-import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, type TeamCommand, type TreeCommand } from "./keymap";
+import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, tabNumber, type TeamCommand, type TreeCommand } from "./keymap";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type Settings, type SettingsCategory } from "./settings";
 import { HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
@@ -36,6 +36,8 @@ import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
 import { folderSelected, isTeam, keyOf, revealed, teamOf } from "./tree";
+import { useAutoSave } from "./useAutoSave";
+import { useClosedTabs } from "./useClosedTabs";
 import { useEnvironments } from "./useEnvironments";
 import { useHistory } from "./useHistory";
 import { type Forgotten, useKeeping } from "./useKeeping";
@@ -46,17 +48,21 @@ import type { Selected } from "./variableTarget";
 
 /** What closing was asked for: some tabs, or the window. */
 type Closing = readonly number[] | "window";
+/** What goes on once a tab is saved: closing what was to be closed, or saving the tabs `ids`,
+ *  which have to be asked about. */
+type Next = { readonly kind: "close"; readonly closing: Closing } | { readonly kind: "save"; readonly ids: readonly number[] };
 
 /** The dialog in front, one at a time. */
 type Open =
   | { readonly kind: "palette"; readonly mode: PaletteMode }
   | { readonly kind: "settings"; readonly category: SettingsCategory }
-  /** Closing tabs, or the window, would lose what is written in `lost`. */
-  | { readonly kind: "discard"; readonly lost: readonly Draft[]; readonly closing: Closing }
-  /** Where a new request is saved. Then `closing` goes on, if there is something to close. */
-  | { readonly kind: "save"; readonly tab: Draft; readonly closing: Closing | null }
+  /** Closing tabs, or the window, would lose what is written in `lost`. A tab can be opened again
+   *  without what may be secret, which is called `names`. */
+  | { readonly kind: "discard"; readonly lost: readonly Draft[]; readonly names: readonly string[]; readonly closing: Closing }
+  /** Where a new request is saved. */
+  | { readonly kind: "save"; readonly tab: Draft; readonly next: Next | null }
   /** The file of the tab's request is not what the tab read. */
-  | { readonly kind: "overwrite"; readonly tab: Draft; readonly closing: Closing | null }
+  | { readonly kind: "overwrite"; readonly tab: Draft; readonly next: Next | null }
   /** Closing the window would forget what may be secret in `lost`; the rest is kept. */
   | { readonly kind: "forget"; readonly lost: readonly Forgotten[] }
   /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
@@ -92,6 +98,7 @@ const DEFAULTS: Settings = {
   editorFontSize: 13,
   editorLineNumbers: true,
   editorWordWrap: false,
+  editorAutoSave: false,
   historyKeepResponses: true,
   shortcuts: {},
 };
@@ -110,6 +117,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const requests = useRequests(tabsState);
   const changed = requests.tree?.changed ?? NO_CHANGES;
   const keepNow = useKeeping(tabsState, changed, open.status === "ok" && open.data !== null);
+  const closedTabs = useClosedTabs(tabsState, changed);
+  useAutoSave(tabsState, changed, settings.editorAutoSave, requests.saveOnItsOwn);
   const history = useHistory(panel.kind === "history");
   /** How many times its command was run: each one takes the focus to it. */
   const [historyAsked, setHistoryAsked] = useState(0);
@@ -216,11 +225,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     [chooseEnvironment],
   );
 
+  const allTabs = tabs.tabs.map((tab) => tab.id);
   const unavailable = (id: CommandId): string | null => {
     if (id === "edit_environment" && (chosenEnvironment === null || chosenEnvironment.problem !== null)) return t("palette.noEnvironment");
     if (id === "delete_environment" && chosenEnvironment === null) return t("palette.noEnvironment");
     if (id === "show_cookies" && (environments === null || environments.chosen.kind === "gone")) return t("palette.noEnvironment");
     if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
+    if ((tabNumber(id) ?? 0) >= tabs.tabs.length && tabNumber(id) !== null) return t("palette.notNow");
+    if (id === "reopen_tab" && !closedTabs.canReopen) return t("palette.notNow");
+    if (id === "save_all" && unsaved(tabs, allTabs, changed).length === 0) return t("palette.notNow");
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
     if (isTreeCommand(id) && id !== "new_folder" && selected !== null && isTeam(selected.id)) return t("palette.notNow");
     if (isTeamCommand(id) && teamSelected === null) return t("palette.noTeam");
@@ -233,9 +246,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     const result = await commands.closeWindow();
     if (result.status === "error") setFailure(result.error);
   };
-  const close = (closing: Closing) => {
-    if (closing === "window") void closeWindow();
-    else setTabs((now) => closed(now, closing));
+  const close = async (closing: Closing) => {
+    if (closing === "window") await closeWindow();
+    else await closedTabs.close(closing);
   };
   /** Asks about what would be lost: of the window, only what is not kept for the next time. */
   const askToClose = async (closing: Closing) => {
@@ -247,19 +260,44 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         return;
       }
     }
-    const lost = unsaved(tabs, closing === "window" ? tabs.tabs.map((tab) => tab.id) : closing, changed);
-    if (lost.length > 0) setDialog({ kind: "discard", lost, closing });
-    else close(closing);
+    const lost = unsaved(tabs, closing === "window" ? allTabs : closing, changed);
+    if (lost.length === 0) {
+      void close(closing);
+      return;
+    }
+    const secrets = closing === "window" ? null : await commands.onlyInTabs(openTabItems({ ...tabs, tabs: lost }, changed));
+    const names = secrets?.status === "ok" ? [...new Set(secrets.data.flat())] : [];
+    setDialog({ kind: "discard", lost, names, closing });
   };
-  /** Saves a tab, asking what it needs to, and then closes what was to be closed. */
-  const save = async (tab: Draft, closing: Closing | null, over = false) => {
+  /** Saves a tab, asking what it needs to, and then goes on with what was next. */
+  const save = async (tab: Draft, next: Next | null, over = false) => {
     if (tab.place.kind === "new") {
-      setDialog({ kind: "save", tab, closing });
+      setDialog({ kind: "save", tab, next });
       return;
     }
     const outcome = await requests.save(tab.id, over);
-    if (outcome === "changed") setDialog({ kind: "overwrite", tab, closing });
-    else if (outcome === "saved" && closing !== null) close(closing);
+    if (outcome === "changed") setDialog({ kind: "overwrite", tab, next });
+    else if (outcome === "saved") goOn(next);
+  };
+  /** Of the tabs to be saved, asks about the first one that is still there. */
+  const goOn = (next: Next | null) => {
+    if (next === null) return;
+    if (next.kind === "close") {
+      void close(next.closing);
+      return;
+    }
+    const [tab] = unsaved(tabsState.now(), next.ids, changed);
+    if (tab === undefined) return;
+    setTabs((now) => activated(now, tab.id));
+    void save(tab, { kind: "save", ids: next.ids.filter((id) => id !== tab.id) });
+  };
+  /** Saves every tab that has something else than its file. First those that need no question. */
+  const saveAll = async () => {
+    const ask: number[] = [];
+    for (const { id, place } of unsaved(tabs, allTabs, changed)) {
+      if (place.kind === "new" || (await requests.save(id, false)) === "changed") ask.push(id);
+    }
+    goOn({ kind: "save", ids: ask });
   };
 
   // What the commands of the tree act on: what is selected there, while it is there.
@@ -390,6 +428,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       }
     }
   };
+  const duplicateTab = (id: number) => setTabs((now) => duplicated(now, id));
+  const pinTab = (id: number) => setTabs((now) => pinned(now, id, now.tabs.some((tab) => tab.id === id && !tab.pinned)));
   const run = (id: CommandId) => {
     if (needsTab(id) && tabs.active === null) return;
     switch (id) {
@@ -399,6 +439,44 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "save_request": {
         const tab = tabs.tabs.find((one) => one.id === tabs.active);
         if (tab !== undefined) void save(tab, null);
+        return;
+      }
+      case "save_all":
+        void saveAll();
+        return;
+      case "toggle_auto_save":
+        void commands.changeSetting({ kind: "editorAutoSave", value: !settings.editorAutoSave }).then((result) => {
+          // The settings say what is wrong with their file.
+          if (result.status === "error") setDialog({ kind: "settings", category: "editor" });
+        });
+        return;
+      case "reopen_tab":
+        void closedTabs.reopen();
+        return;
+      case "duplicate_tab":
+        if (tabs.active !== null) duplicateTab(tabs.active);
+        return;
+      case "pin_tab":
+        if (tabs.active !== null) pinTab(tabs.active);
+        return;
+      case "move_tab_right":
+      case "move_tab_left": {
+        const { active } = tabs;
+        const step = id === "move_tab_right" ? 1 : -1;
+        if (active !== null) setTabs((now) => moved(now, active, now.tabs.findIndex((tab) => tab.id === active) + step));
+        return;
+      }
+      case "go_to_tab_1":
+      case "go_to_tab_2":
+      case "go_to_tab_3":
+      case "go_to_tab_4":
+      case "go_to_tab_5":
+      case "go_to_tab_6":
+      case "go_to_tab_7":
+      case "go_to_tab_8":
+      case "last_tab": {
+        const tab = tabs.tabs.at(tabNumber(id) ?? -1);
+        if (tab !== undefined) setTabs((now) => activated(now, tab.id));
         return;
       }
       case "paste_curl":
@@ -595,6 +673,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           <CommandPalette
             mode={dialog.mode}
             unavailable={unavailable}
+            isOn={(id) => (id === "toggle_auto_save" ? settings.editorAutoSave : null)}
             onMode={(mode) => setDialog({ kind: "palette", mode })}
             onCancel={() => setDialog(null)}
             onRun={(id) => {
@@ -619,27 +698,39 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           />
         );
       case "discard": {
-        const { closing, lost } = dialog;
+        const { closing, lost, names } = dialog;
         const several = lost.length > 1;
         const [only] = several ? [] : lost;
+        // The window closes with all that was closed: nothing can be opened again.
+        const text = () => {
+          const what = { count: lost.length, name: only && tabName(t, only) };
+          if (closing === "window") return several ? t("discard.textSeveral", what) : t("discard.text", what);
+          const again = several ? t("discard.againSeveral", what) : t("discard.again", what);
+          return names.length === 0 ? again : t("discard.without", { again, names: names.join(", ") });
+        };
         return (
           <ConfirmDialog
             title={several ? t("discard.titleSeveral", { count: lost.length }) : t("discard.title")}
-            text={several ? t("discard.textSeveral", { count: lost.length }) : t("discard.text", { name: only && tabName(t, only) })}
-            confirm={t("discard.confirm")}
+            text={text()}
+            confirm={closing === "window" ? t("discard.confirm") : t("discard.confirmTab")}
             cancel={t("discard.cancel")}
             other={
               only && {
                 label: t("discard.save"),
                 onSelect: () => {
                   setDialog(null);
-                  void save(only, closing);
+                  void save(only, { kind: "close", closing });
                 },
               }
             }
             onConfirm={() => {
-              setDialog(null);
-              close(closing);
+              if (closing === "window") {
+                setDialog(null);
+                void close(closing);
+                return;
+              }
+              // The question goes with the tabs, not before them.
+              void close(closing).finally(() => setDialog(null));
             }}
             onCancel={() => setDialog(null)}
           />
@@ -655,14 +746,14 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             cancel={t("discard.cancel")}
             onConfirm={() => {
               setDialog(null);
-              close("window");
+              void close("window");
             }}
             onCancel={() => setDialog(null)}
           />
         );
       }
       case "save": {
-        const { tab, closing } = dialog;
+        const { tab, next } = dialog;
         const { tree } = requests;
         if (tree === null) return null;
         const wanted = (tab.place.kind === "new" ? tab.place.folder : null) ?? folderSelected(requests.view);
@@ -680,7 +771,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               const failure = await requests.saveNew(tab.id, place, name);
               if (failure === null) {
                 setDialog(null);
-                if (closing !== null) close(closing);
+                goOn(next);
               }
               return failure;
             }}
@@ -689,7 +780,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         );
       }
       case "overwrite": {
-        const { tab, closing } = dialog;
+        const { tab, next } = dialog;
         const gone = changeOf(tab, changed)?.kind === "gone";
         const name = tabName(t, tab);
         return (
@@ -700,7 +791,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             cancel={t("dialog.cancel")}
             onConfirm={() => {
               setDialog(null);
-              void save(tab, closing, true);
+              void save(tab, next, true);
             }}
             onCancel={() => setDialog(null)}
           />
@@ -999,6 +1090,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             onMove={(id, to) => setTabs((now) => moved(now, id, to))}
             onCopyCurl={(id) => copyAs("copyCurl", id)}
             onCopyCode={(id) => copyAs("copyCode", id)}
+            onDuplicate={duplicateTab}
+            onPin={pinTab}
+            onReopen={closedTabs.canReopen ? () => run("reopen_tab") : null}
           />
           {open.status === "error" && open.error.kind !== "noPersonalFolder" && (
             <p className="notice" role="alert">

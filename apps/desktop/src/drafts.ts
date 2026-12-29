@@ -6,6 +6,7 @@ import type {
   AuthItem,
   BodyKeptItem,
   ChangedItem_Serialize as ChangedItem,
+  ClosedItem_Serialize as ClosedItem,
   DraftItem,
   EditedItem_Serialize as EditedItem,
   NamedFileItem,
@@ -14,6 +15,7 @@ import type {
   PastedItem_Serialize as PastedItem,
   PastItem_Serialize as PastItem,
   RelocatedItem,
+  ReopenedItem_Serialize as ReopenedItem,
   RestoredItem_Serialize as RestoredItem,
   RowItem_Serialize as RowItem,
   SavedNewItem_Serialize as SavedNewItem,
@@ -105,6 +107,8 @@ export type PastedReport = Pick<PastedItem, "shell" | "leftOut" | "variables"> &
 export type Draft = Written & {
   readonly id: number;
   readonly place: Place;
+  /** Before the others, and left open when those are closed. */
+  readonly pinned: boolean;
   /** Counts the times that its file was read again: its editor starts again with each. */
   readonly reading: number;
   /** Of the command it was made from, until the person closes it. */
@@ -138,13 +142,19 @@ const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: 
 const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header" };
 const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", nextRow: 1 };
 
-/** A new draft, in front, at the end of the strip; for the folder `folder`, or for none. */
-export function opened(tabs: Tabs, folder: string | null = null): Tabs {
-  const taken = new Set(tabs.tabs.map(({ place }) => (place.kind === "new" ? place.number : 0)));
+/** The lowest number that no new request has in its name. */
+function freeNumber({ tabs }: Tabs): number {
+  const taken = new Set(tabs.map(({ place }) => (place.kind === "new" ? place.number : 0)));
   let number = 1;
   while (taken.has(number)) number += 1;
+  return number;
+}
+
+/** A new draft, in front, at the end of the strip; for the folder `folder`, or for none. */
+export function opened(tabs: Tabs, folder: string | null = null): Tabs {
+  const number = freeNumber(tabs);
   const id = tabs.nextId;
-  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, reading: 0, pasted: null, missing: [], past: null }], active: id, nextId: id + 1 };
+  return { tabs: [...tabs.tabs, { ...BLANK, id, place: { kind: "new", number, folder }, pinned: false, reading: 0, pasted: null, missing: [], past: null }], active: id, nextId: id + 1 };
 }
 
 /** The files that a body takes from this computer. */
@@ -260,30 +270,82 @@ function placeOf({ id: request, name, version, credentials }: OpenedItem, says: 
   return { kind: "saved", request, name, version, credentials, was: editedItem(says) };
 }
 
+/** A tab as the core kept it. */
+function comingBack({ place, written, missing, pinned }: RestoredItem, id: number): Draft {
+  const own = written === null ? null : writtenIn(written.edited, written.others);
+  const tab = { id, pinned, reading: 0, pasted: null, missing, past: null };
+  switch (place.kind) {
+    case "new":
+      return { ...(own ?? BLANK), ...tab, place };
+    case "saved": {
+      const says = writtenIn(place.opened.edited);
+      return { ...(own ?? says), ...tab, place: placeOf(place.opened, says) };
+    }
+    case "lost": {
+      // What its file said is not known any more: all that the tab has is only there.
+      const { request } = place;
+      const name = request.slice(request.lastIndexOf("/") + 1);
+      return { ...(own ?? BLANK), ...tab, place: { kind: "saved", request, name, version: 0, credentials: [], was: editedItem(BLANK) } };
+    }
+    default: {
+      const unknown: never = place;
+      return unknown;
+    }
+  }
+}
+
+/** With a tab that was closed in front again, where it was. A request is open once: when it is
+ *  open already that one comes to the front, and what the closed one had written, if anything,
+ *  comes back as a new request. */
+export function reopened(tabs: Tabs, { tab: item, at }: ReopenedItem): Tabs {
+  const id = tabs.nextId;
+  const back = comingBack(item, id);
+  const { place } = back;
+  const open = place.kind === "saved" ? tabOf(tabs, place.request) : undefined;
+  if (open !== undefined && item.written === null) return activated(tabs, open.id);
+  const isTaken = open !== undefined || (place.kind === "new" && tabs.tabs.some((tab) => tab.place.kind === "new" && tab.place.number === place.number));
+  const tab: Draft = isTaken ? { ...back, place: { kind: "new", number: freeNumber(tabs), folder: folderOf(place) } } : back;
+  return moved({ tabs: [...tabs.tabs, tab], active: id, nextId: id + 1 }, id, at);
+}
+
+/** What the core is given of the tabs `ids`, which are closed, to open them again. A new one with
+ *  nothing written is not. */
+export function closedItems(tabs: Tabs, ids: readonly number[], changed: readonly ChangedItem[]): ClosedItem[] {
+  const items = openTabItems(tabs, changed);
+  return tabs.tabs.flatMap((tab, at) => {
+    const item = items[at];
+    const isBlank = tab.place.kind === "new" && tab.past === null && !isChanged(tab);
+    return item === undefined || isBlank || !ids.includes(tab.id) ? [] : [{ tab: item, at }];
+  });
+}
+
+/** With another tab like `id` beside it, in front: a new request, in the same folder. */
+export function duplicated(tabs: Tabs, id: number): Tabs {
+  const at = tabs.tabs.findIndex((tab) => tab.id === id);
+  const tab = tabs.tabs[at];
+  if (tab === undefined) return tabs;
+  const place: Place = { kind: "new", number: freeNumber(tabs), folder: folderOf(tab.place) };
+  const copy: Draft = { ...tab, id: tabs.nextId, place, pinned: false, reading: 0, past: null };
+  return moved({ tabs: [...tabs.tabs, copy], active: copy.id, nextId: copy.id + 1 }, copy.id, at + 1);
+}
+
+/** Tab `id` pinned, after the others that are, or not any more, before the others that are not. */
+export function pinned(tabs: Tabs, id: number, isPinned: boolean): Tabs {
+  const all = { ...tabs, tabs: tabs.tabs.map((tab) => (tab.id === id ? { ...tab, pinned: isPinned } : tab)) };
+  return moved(all, id, all.tabs.filter((tab) => tab.pinned && tab.id !== id).length);
+}
+
+/** Where tab `id` can go, asked to go to `to`: the ones that are pinned are always first. */
+export function placeFor(tabs: Tabs, id: number, to: number): number {
+  const rest = tabs.tabs.filter((tab) => tab.id !== id);
+  const pinned = rest.filter((tab) => tab.pinned).length;
+  const isPinned = tabs.tabs.some((tab) => tab.id === id && tab.pinned);
+  return isPinned ? Math.max(0, Math.min(to, pinned)) : Math.max(pinned, Math.min(to, rest.length));
+}
+
 /** The tabs that were open when the app ended, as the core kept them. */
 export function restored(items: readonly RestoredItem[]): Tabs {
-  const tabs = items.map(({ place, written, missing }, at): Draft => {
-    const own = written === null ? null : writtenIn(written.edited, written.others);
-    const tab = { id: at + 1, reading: 0, pasted: null, missing, past: null };
-    switch (place.kind) {
-      case "new":
-        return { ...(own ?? BLANK), ...tab, place };
-      case "saved": {
-        const says = writtenIn(place.opened.edited);
-        return { ...(own ?? says), ...tab, place: placeOf(place.opened, says) };
-      }
-      case "lost": {
-        // What its file said is not known any more: all that the tab has is only there.
-        const { request } = place;
-        const name = request.slice(request.lastIndexOf("/") + 1);
-        return { ...(own ?? BLANK), ...tab, place: { kind: "saved", request, name, version: 0, credentials: [], was: editedItem(BLANK) } };
-      }
-      default: {
-        const unknown: never = place;
-        return unknown;
-      }
-    }
-  });
+  const tabs = items.map((item, at) => comingBack(item, at + 1));
   const active = items.findIndex((item) => item.active);
   return { tabs, active: (tabs[active] ?? tabs[tabs.length - 1])?.id ?? null, nextId: tabs.length + 1 };
 }
@@ -307,6 +369,7 @@ export function openTabItems(tabs: Tabs, changed: readonly ChangedItem[]): OpenT
     return {
       place: isNew ? { kind: "new", number: place.number, folder: place.folder } : { kind: "saved", shown: { id: place.request, version: place.version } },
       active: tab.id === tabs.active,
+      pinned: tab.pinned,
       written: isNew || own.has(tab) ? { edited: editedItem(tab), others: otherBodies(tab.body) } : null,
       missing: [...tab.missing],
     };
@@ -322,7 +385,7 @@ export function shown(tabs: Tabs, item: OpenedItem, over = false): Tabs {
   const written = writtenIn(says);
   const place = placeOf(item, written);
   const id = found?.id ?? tabs.nextId;
-  const tab: Draft = { ...written, id, place, reading: (found?.reading ?? 0) + 1, pasted: null, missing: [], past: null };
+  const tab: Draft = { ...written, id, place, pinned: found?.pinned ?? false, reading: (found?.reading ?? 0) + 1, pasted: null, missing: [], past: null };
   if (found === undefined) return { tabs: [...tabs.tabs, tab], active: id, nextId: id + 1 };
   return { ...tabs, tabs: tabs.tabs.map((one) => (one.id === id ? tab : one)), active: id };
 }
@@ -668,12 +731,12 @@ export function closed(tabs: Tabs, ids: readonly number[]): Tabs {
   return { ...tabs, tabs: left, active: (after ?? left[left.length - 1])?.id ?? null };
 }
 
-/** Tab `id` moved to position `to` (counted after it is taken out). */
+/** Tab `id` moved to position `to` (counted after it is taken out), or as near as it can go. */
 export function moved(tabs: Tabs, id: number, to: number): Tabs {
   const tab = tabs.tabs.find((one) => one.id === id);
   if (tab === undefined) return tabs;
   const rest = tabs.tabs.filter((one) => one.id !== id);
-  const at = Math.max(0, Math.min(to, rest.length));
+  const at = placeFor(tabs, id, to);
   return { ...tabs, tabs: [...rest.slice(0, at), tab, ...rest.slice(at)] };
 }
 
@@ -689,4 +752,10 @@ export function cycled(tabs: Tabs, step: 1 | -1): Tabs {
  *  tab shows of a file that is `gone` is only there. */
 export function unsaved(tabs: Tabs, ids: readonly number[], changed: readonly ChangedItem[] = []): readonly Draft[] {
   return tabs.tabs.filter((tab) => ids.includes(tab.id) && (isChanged(tab) || changeOf(tab, changed)?.kind === "gone"));
+}
+
+/** The tabs that can be saved on their own: those of a request whose file is as they read it, with
+ *  something else written. */
+export function waitingToSave(tabs: Tabs, changed: readonly ChangedItem[]): readonly Draft[] {
+  return tabs.tabs.filter((tab) => tab.place.kind === "saved" && isChanged(tab) && changeOf(tab, changed) === null);
 }

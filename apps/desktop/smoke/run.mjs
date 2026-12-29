@@ -199,7 +199,7 @@ async function fillFiles(files) {
 async function loseTab() {
   await page.press("W", { ctrl: true });
   await page.waitForDialog(texts.en.discard.title);
-  await page.clickButton(texts.en.discard.confirm);
+  await page.clickButton(texts.en.discard.confirmTab);
   await page.waitForNoDialog();
 }
 
@@ -570,6 +570,120 @@ const steps = [
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
       rmSync(join(apis, "big"), { recursive: true });
       rmSync(join(personal, "environments/found.toml"));
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
+    },
+  ],
+  [
+    "tabs are pinned, moved, duplicated, opened again and saved, by the keyboard",
+    async () => {
+      const { discard, tabs, request, palette, dialog, save } = texts.en;
+      const fileOf = (name) => join(apis, `shop/orders/${name}.toml`);
+      const says = (name) => readFileSync(fileOf(name), "utf8");
+      for (const name of ["one", "two"]) writeFileSync(fileOf(name), `schema_version = 1\nname = "Tab ${name}"\nmethod = "GET"\nurl = "/${name}"\n`);
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "    Tab one", "    Tab two"]);
+      const goTo = async (name) => {
+        await page.press("D", { ctrl: true, shift: true });
+        await page.replaceIn("dialog[open] .palette-search", name);
+        await page.press("Enter");
+        await page.waitForNoDialog();
+      };
+      await goTo("tab one");
+      await page.waitForTabs(["Tab one*"]);
+      await goTo("tab two");
+      await page.waitForTabs(["Tab one", "Tab two*"]);
+
+      await page.press("P", { ctrl: true, alt: true });
+      await page.waitForTabs(["Tab two*", "Tab one"]);
+      await page.waitFor("its pin", `document.querySelector('.tab[data-active=true] .tab-pin')?.getAttribute('aria-label') === ${JSON.stringify(tabs.unpinOf.replace("{{name}}", "Tab two"))}`);
+      // One that is not pinned never goes before one that is.
+      await page.press("2", { ctrl: true });
+      await page.waitForTabs(["Tab two", "Tab one*"]);
+      await page.press("PageUp", { ctrl: true, shift: true });
+      await page.press("D", { ctrl: true, alt: true });
+      await page.waitForTabs(["Tab two", "Tab one", "New request 1*"]);
+      expect((await driver.evaluate(`document.querySelector('.tab-panel:not([hidden]) .request-address').value`)) === "/one", "the copy is another request");
+      await page.press("PageUp", { ctrl: true, shift: true });
+      await page.waitForTabs(["Tab two", "New request 1*", "Tab one"]);
+      await page.press("PageDown", { ctrl: true, shift: true });
+      await page.waitForTabs(["Tab two", "Tab one", "New request 1*"]);
+      await page.press("1", { ctrl: true });
+      await page.waitForTabs(["Tab two*", "Tab one", "New request 1"]);
+      await page.press("9", { ctrl: true });
+      await page.waitForTabs(["Tab two", "Tab one", "New request 1*"]);
+      await page.accessible("a tab that is pinned");
+      await page.shot("56-tabs-light");
+
+      // What may be secret does not come back, and the person is told before.
+      const address = (ends) => page.waitFor(`the address ${ends}`, `document.querySelector('.tab-panel:not([hidden]) .request-address').value.endsWith(${JSON.stringify(ends)})`);
+      await page.replace(".request-address", "/copy?api_key=hunter2&page=7");
+      await page.press("W", { ctrl: true });
+      await page.waitForDialog(discard.without.replace("{{again}}", discard.again.replace("{{name}}", "New request 1")).replace("{{names}}", "api_key"));
+      await page.accessible("the question before closing a tab with a secret");
+      await page.shot("57-close-light");
+      await page.clickButton(discard.confirmTab);
+      await page.waitForNoDialog();
+      await page.waitForTabs(["Tab two", "Tab one*"]);
+      await page.press("1", { ctrl: true });
+      await page.press("T", { ctrl: true, shift: true });
+      await page.waitForTabs(["Tab two", "Tab one", "New request 1*"]);
+      await address("page=7");
+      expect(!(await driver.evaluate("document.body.innerHTML + [...document.querySelectorAll('input')].map((field) => field.value).join()")).includes("hunter2"), "the secret came back");
+      await page.waitFor("what did not come back", `document.querySelector('.tab-panel:not([hidden]) .request-notice')?.textContent.includes(${JSON.stringify(request.missing.replace("{{names}}", "api_key"))})`);
+
+      // All at once: what has a file goes to it, and then the new one asks where.
+      await page.press("1", { ctrl: true });
+      await page.replace(".request-address", "/two-saved");
+      await page.press("2", { ctrl: true });
+      await page.replace(".request-address", "/one-saved");
+      await page.press("S", { ctrl: true, alt: true });
+      await page.waitForDialog(save.title);
+      expect(says("one").includes("/one-saved") && says("two").includes("/two-saved"), "the tabs were not saved");
+      await page.waitForTabs(["Tab two", "Tab one", "New request 1*"]);
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+
+      const autoSave = async (now) => {
+        await page.press("P", { ctrl: true, shift: true });
+        await page.replaceIn("dialog[open] .palette-search", palette.commands.toggle_auto_save);
+        await page.waitFor("whether it is on", `document.querySelector('dialog[open] [role=option] .palette-keys')?.textContent === ${JSON.stringify(now)}`);
+        await page.press("Enter");
+        await page.waitForNoDialog();
+      };
+      const holds = async (name, text) => {
+        for (const deadline = Date.now() + 10_000; !says(name).includes(text); await sleep(100)) expect(Date.now() < deadline, `${name} was not saved:\n${says(name)}`);
+      };
+      await autoSave(palette.off);
+      await saved("auto_save = true");
+      await page.press("2", { ctrl: true });
+      await page.replace(".request-address", "/one-alone");
+      await holds("one", "/one-alone");
+      await page.waitFor("nothing left to save", "!document.querySelector('.tab[data-active=true] .tab-changed')");
+      // Never over what somebody else wrote, though the page has not heard of it.
+      writeFileSync(fileOf("one"), says("one").replace("/one-alone", "/one-theirs"));
+      await page.replace(".request-address", "/one-mine");
+      await page.waitFor("that its file changed", `document.querySelector('.tab-panel:not([hidden]) .request-notice')?.textContent.includes(${JSON.stringify(request.file.another)})`);
+      expect(says("one").includes("/one-theirs"), `it was written over:\n${says("one")}`);
+      // Nor what may be secret.
+      await page.press("1", { ctrl: true });
+      await page.replace(".request-address", "/two?api_key=hunter3");
+      const waits = request.notSaved.replace("{{detail}}", tabs.mayBeSecret.replace("{{names}}", "api_key"));
+      await page.waitFor("why it is not saved", `document.querySelector('.tab-panel:not([hidden]) .request-notice-error')?.textContent === ${JSON.stringify(waits)}`);
+      await page.accessible("why a tab is not saved on its own");
+      await page.shot("58-not-alone-light");
+      expect(!says("two").includes("hunter3"), "a secret was saved on its own");
+      await page.press("S", { ctrl: true });
+      await holds("two", "hunter3");
+      await autoSave(palette.on);
+      await saved("auto_save = false");
+
+      await page.press("W", { ctrl: true });
+      await page.waitForTabs(["Tab one*", "New request 1"]);
+      await loseTab();
+      await page.waitForTabs(["New request 1*"]);
+      await loseTab();
+      for (const name of ["one", "two"]) rmSync(fileOf(name));
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one"]);
     },
@@ -1553,8 +1667,8 @@ const steps = [
       expect(server.asked("/events") === 1, "a stream was asked for again");
       // The next steps want a tab with nothing written.
       await page.clickButton("Close New request 2", { label: true });
-      await page.waitForDialog(texts.en.discard.confirm);
-      await page.clickButton(texts.en.discard.confirm);
+      await page.waitForDialog(texts.en.discard.confirmTab);
+      await page.clickButton(texts.en.discard.confirmTab);
       await page.waitForNoDialog();
       await page.clickButton("New request", { label: true });
       await page.waitForTabs(["New request 1", "New request 2*"]);
@@ -1713,6 +1827,8 @@ const steps = [
       await page.fill("Font size, in pixels", "16");
       await page.press("Enter");
       await saved("font_size = 16");
+      await page.accessible("the editor's settings in the dark theme");
+      await page.shot("59-settings-editor-dark");
       await page.waitFor("the editor's letters at 16px", `getComputedStyle(document.querySelector('.tab-panel:not([hidden]) .cm-editor')).fontSize === '16px'`);
       await page.clickButton("Shortcuts");
       await page.accessible("the shortcuts in the dark theme");
@@ -1964,11 +2080,18 @@ const steps = [
       await page.clickButton("Cerrar Petición nueva 2", { label: true });
       await page.waitForTabs(["Petición nueva 1*"]);
       await page.clickButton("Cerrar Petición nueva 1", { label: true });
-      await page.waitForDialog("Se perderá lo escrito en «Petición nueva 1».");
+      await page.waitForDialog(texts.es.discard.again.replace("{{name}}", "Petición nueva 1"));
       await page.accessible("the question before closing");
+      await page.shot("57-close-dark-spanish");
       await page.clickButton("Mantener abierto");
       await page.waitForNoDialog();
       await page.waitForTabs(["Petición nueva 1*"]);
+      await page.press("P", { ctrl: true, alt: true });
+      await page.waitFor("its pin", "document.querySelector('.tab-pin')");
+      await page.accessible("a tab that is pinned, in dark");
+      await page.shot("56-tabs-dark-spanish");
+      await page.press("P", { ctrl: true, alt: true });
+      await page.waitFor("no pin", "!document.querySelector('.tab-pin')");
     },
   ],
   [
@@ -2047,8 +2170,8 @@ const steps = [
 
       for (const name of ["Petición nueva 1", "First one", "Petición nueva 2"]) {
         await page.clickButton(`Cerrar ${name}`, { label: true });
-        await page.waitForDialog(`Se perderá lo escrito en «${name}».`);
-        await page.clickButton("Cerrar y perderlo");
+        await page.waitForDialog(texts.es.discard.again.replace("{{name}}", name));
+        await page.clickButton(texts.es.discard.confirmTab);
         await page.waitForNoDialog();
       }
       await page.waitFor("the welcome screen in Spanish", `document.querySelector('.welcome-text')?.textContent.startsWith('Un cliente HTTP')`);
@@ -2159,8 +2282,8 @@ const steps = [
       expect(files().length === 0, `the earlier body's file is still there: ${files().join(", ")}`);
       expect(server.asked("/big") === 1 && server.asked("/endless") === 1, "a request was sent twice");
       await page.clickButton("Cerrar Petición nueva 1", { label: true });
-      await page.waitForDialog("Se perderá lo escrito en «Petición nueva 1».");
-      await page.clickButton("Cerrar y perderlo");
+      await page.waitForDialog(texts.es.discard.again.replace("{{name}}", "Petición nueva 1"));
+      await page.clickButton(texts.es.discard.confirmTab);
       await page.waitForNoDialog();
     },
   ],
