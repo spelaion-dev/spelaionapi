@@ -143,7 +143,7 @@ pub(super) fn other_methods(outgoing: &Outgoing) -> BTreeSet<String> {
         all.contains(&name.as_str()) || all.contains(&name.replace('_', "-").as_str())
     };
     let headers = outgoing.sent_headers();
-    let query = outgoing.sent_query();
+    let query = outgoing.sent_query().chain(outgoing.sent_fields());
     headers
         .filter(|(name, _)| named(name, &HEADERS))
         .chain(query.filter(|(name, _)| named(name, &PARAMETERS)))

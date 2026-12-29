@@ -5,25 +5,29 @@
 //!
 //! - `access`: what the person lets agents use, `api/agents.toml`.
 //! - `audit`: what they asked for, `api/audit.db`.
+//! - `keys`: what may be a key in an address.
+//! - `places`: where the person's files are, which is not told.
 //! - `sending`: a send with nobody to look at it, and what is told of its answer.
 //!
 //! What a request has to pass to be sent is in `environments` (`agent_guard`).
 
 mod access;
 mod audit;
+mod keys;
+mod places;
 mod sending;
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
-use std::sync::Arc;
+use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
-use percent_encoding::percent_decode_str;
 use serde::Serialize;
 use spelaion_files::secret_reading::SecretSources;
 use tokio::sync::Semaphore;
+use tokio::time::Instant;
 
-use crate::collections::{Folder, ResolveError, around_variables};
+use crate::collections::{Folder, ResolveError};
 use crate::environments::{
     NotForAgent, OpenError, Ready, RequestOf, SavedRequest, Unsent, is_read,
 };
@@ -36,6 +40,8 @@ use crate::send::{Draft, SendError, address_with};
 use crate::settings::load_settings;
 use crate::trust::TrustedFolders;
 use access::Access;
+use keys::without_keys;
+use places::Places;
 
 pub use access::ACCESS_FILE;
 pub use audit::{AUDIT_FILE, Asked, Audit, AuditError, Call, CallEnd};
@@ -60,6 +66,10 @@ pub struct AgentLimits {
     pub received: u64,
     /// Bytes of its body that are told.
     pub body: usize,
+    /// How many calls can come together. The ones after them wait.
+    pub calls: u32,
+    /// How often there is room for one more.
+    pub every: Duration,
 }
 
 impl Default for AgentLimits {
@@ -69,11 +79,23 @@ impl Default for AgentLimits {
             sending: Duration::from_secs(60),
             received: 32 * 1024 * 1024,
             body: 64 * 1024,
+            calls: 60,
+            every: Duration::from_secs(1),
         }
     }
 }
 
-/// Why an agent was not given what it asked for. It holds no secret.
+/// Why an agent was not given what it asked for, and how it is told: its text has no path of the
+/// person's, nor the proxy or the SSH servers that they go by. The audit has them.
+#[derive(Debug, thiserror::Error)]
+#[error("{said}")]
+pub struct Refusal {
+    pub why: Box<Refused>,
+    said: String,
+}
+
+/// Why an agent was not given what it asked for. It holds no secret. An agent is told it as its
+/// [`Refusal`] says it.
 #[derive(Debug, thiserror::Error)]
 pub enum Refused {
     /// The same whether it is not there or the person did not let agents use it: an agent does
@@ -99,6 +121,11 @@ pub enum Refused {
     Failed(Box<SendError>),
     #[error("{0}")]
     Stopped(Stopped),
+    #[error(
+        "the agent's program cancelled it. If it was already on its way, the server may have \
+         received the request"
+    )]
+    Cancelled,
     #[error("{0}")]
     Arguments(String),
     /// Nothing is done without it.
@@ -115,7 +142,7 @@ impl Refused {
     fn end(&self) -> CallEnd {
         let detail = self.to_string();
         match self {
-            Self::Failed(_) | Self::Stopped(_) => CallEnd::Failed { detail },
+            Self::Failed(_) | Self::Stopped(_) | Self::Cancelled => CallEnd::Failed { detail },
             Self::NotAllowed
             | Self::Access(_)
             | Self::Request(_)
@@ -176,6 +203,28 @@ pub struct Agents {
     limits: AgentLimits,
     audit: Arc<Audit>,
     turns: Semaphore,
+    pace: Pace,
+}
+
+/// How often the server can be called. Each call stays in the audit, so with no limit an agent
+/// could fill the disk.
+struct Pace {
+    /// When all the room that was taken is there again.
+    free: Mutex<Instant>,
+}
+
+impl Pace {
+    /// Takes the room of one call, and waits until there is.
+    async fn turn(&self, limits: AgentLimits) {
+        let now = Instant::now();
+        let free = {
+            let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
+            *free = now.max(*free) + limits.every;
+            *free
+        };
+        let at_once = limits.every * limits.calls.max(1);
+        tokio::time::sleep(free.duration_since(now).saturating_sub(at_once)).await;
+    }
 }
 
 impl Agents {
@@ -194,11 +243,14 @@ impl Agents {
             limits,
             audit: Arc::new(Audit::open(personal)?),
             turns: Semaphore::new(MOST_AT_ONCE),
+            pace: Pace {
+                free: Mutex::new(Instant::now()),
+            },
         })
     }
 
     /// The saved requests that agents can use now.
-    pub async fn list(&self, asked: Asked, sought: ListRequests) -> Result<Listing, Refused> {
+    pub async fn list(&self, asked: Asked, sought: ListRequests) -> Result<Listing, Refusal> {
         let personal = self.personal.clone();
         let work = async {
             let listing = blocking(move || listing(&personal, &sought)).await??;
@@ -207,8 +259,13 @@ impl Agents {
         self.audited(asked, work).await
     }
 
-    /// Sends, once, the saved request that `asked` names in the environment that it names.
-    pub async fn send(&self, asked: Asked) -> Result<Answered, Refused> {
+    /// Sends, once, the saved request that `asked` names in the environment that it names. It is
+    /// stopped if `cancelled` ends, or if the person takes back what they let agents use.
+    pub async fn send(
+        &self,
+        asked: Asked,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<Answered, Refusal> {
         let (request, environment) = (asked.request.clone(), asked.environment.clone());
         let work = async {
             let (Some(request), Some(environment)) = (request, environment) else {
@@ -218,6 +275,7 @@ impl Agents {
             let (personal, sources) = (self.personal.clone(), self.sources.clone());
             let whole = self.limits.sending;
             let system = self.system.clone();
+            let ids = (request.clone(), environment.clone());
             let preparing = blocking(move || {
                 // Read each time, as the app does. If it does not load, nothing is sent.
                 let says = load_settings(&personal).ok().map(|says| says.proxy);
@@ -227,24 +285,85 @@ impl Agents {
             // What is ready late is dropped, and nothing of it is sent.
             let ready = tokio::time::timeout(self.limits.preparing, preparing).await;
             let ready = ready.map_err(|_| Refused::SlowToPrepare)???;
-            let answered = sending::send(ready, self.limits).await?;
+            // What is dropped is cut.
+            let answered = tokio::select! {
+                () = self.taken_back(&ids) => return Err(Refused::Stopped(Stopped::TakenBack)),
+                answered = sending::send(ready, self.limits) => answered?,
+            };
+            if !self.is_allowed(&ids).await {
+                return Err(Refused::Stopped(Stopped::TakenBack));
+            }
             let status = answered.status;
             Ok((answered, CallEnd::Answered { status }))
+        };
+        let work = async {
+            tokio::select! {
+                biased;
+                () = cancelled => Err(Refused::Cancelled),
+                done = work => done,
+            }
         };
         self.audited(asked, work).await
     }
 
+    /// Whether the person lets agents use a request in an environment, as their file is now.
+    async fn is_allowed(&self, (request, environment): &(String, String)) -> bool {
+        let (personal, request, environment) =
+            (self.personal.clone(), request.clone(), environment.clone());
+        let look = move || {
+            Access::load(&personal).is_ok_and(|access| access.allows(&request, &environment))
+        };
+        blocking(look).await.unwrap_or(false)
+    }
+
+    /// Ends when they do not any more.
+    async fn taken_back(&self, ids: &(String, String)) {
+        const EVERY: Duration = Duration::from_secs(1);
+        while self.is_allowed(ids).await {
+            tokio::time::sleep(EVERY).await;
+        }
+    }
+
     /// A call that asks for nothing that there is: `why` goes to the audit too.
-    pub async fn refuse(&self, asked: Asked, why: String) -> Refused {
+    pub async fn refuse(&self, asked: Asked, why: String) -> Refusal {
         let work = async { Err::<((), CallEnd), _>(Refused::Arguments(why)) };
         match self.audited(asked, work).await {
-            Ok(()) => Refused::Broken,
-            Err(refused) => refused,
+            Ok(()) => self.refusal(Refused::Broken).await,
+            Err(refusal) => refusal,
+        }
+    }
+
+    /// `why`, as an agent is told it.
+    async fn refusal(&self, why: Refused) -> Refusal {
+        let said = match &why {
+            Refused::Failed(error) => {
+                let mut error = error.clone();
+                error.problem.hide_the_way(HIDDEN);
+                error.to_string()
+            }
+            other => other.to_string(),
+        };
+        let personal = self.personal.clone();
+        let said = blocking(move || Places::of(&personal).out_of(&said)).await;
+        let said = said.unwrap_or_else(|broken| broken.to_string());
+        let why = Box::new(why);
+        Refusal { why, said }
+    }
+
+    async fn audited<T>(
+        &self,
+        asked: Asked,
+        work: impl Future<Output = Result<(T, CallEnd), Refused>>,
+    ) -> Result<T, Refusal> {
+        self.pace.turn(self.limits).await;
+        match self.written_down(asked, work).await {
+            Ok(result) => Ok(result),
+            Err(why) => Err(self.refusal(why).await),
         }
     }
 
     /// Does `work` once the audit has what was asked, and gives its result once it has the end.
-    async fn audited<T>(
+    async fn written_down<T>(
         &self,
         asked: Asked,
         work: impl Future<Output = Result<(T, CallEnd), Refused>>,
@@ -393,57 +512,6 @@ fn prepared(
         proxy,
     };
     Ok(unsent.prepare_for_agent(whole, sources)?)
-}
-
-/// `address` without what may be a key in its path: `https://a.test/bot123:x/getMe`, or the hook of
-/// a chat. The person sees it, as it is their file. It errs on the side of hiding: to send a
-/// request its id is enough.
-fn without_keys(address: &str) -> String {
-    let hide = |text: &str| if is_a_key(text) { HIDDEN } else { text }.to_owned();
-    in_path(address, hide)
-}
-
-/// What `without_keys` hides of `address`, to look for it in what comes back. Also what a key is
-/// made of: a server can say `bot123:x` or only `x`.
-fn keys_in(address: &str) -> Vec<String> {
-    let mut keys = Vec::new();
-    in_path(address, |text| {
-        let says = percent_decode_str(text).decode_utf8_lossy();
-        if is_a_key(text) {
-            keys.push(text.to_owned());
-            keys.push(says.clone().into_owned());
-            let parts = says.split([':', '=', ';', ',']).filter(|one| is_a_key(one));
-            keys.extend(parts.map(str::to_owned));
-        }
-        String::new()
-    });
-    keys
-}
-
-fn is_a_key(text: &str) -> bool {
-    /// Shorter ones cannot be told from a word.
-    const SHORTEST: usize = 16;
-    let has = |is_one: fn(&char) -> bool| text.chars().any(|c| is_one(&c));
-    text.chars().count() >= SHORTEST
-        && (has(char::is_ascii_digit)
-            || has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase))
-}
-
-/// `address` with each part of its path, but its variables, as `write` leaves it.
-fn in_path(address: &str, mut write: impl FnMut(&str) -> String) -> String {
-    let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
-    // Its server is no secret.
-    let start = path.find("://").map_or(0, |at| at + 3);
-    let start = path[start..]
-        .find(['/', '\\'])
-        .map_or(path.len(), |at| start + at);
-    let mut now = path[..start].to_owned();
-    for part in path[start..].split_inclusive(['/', '\\']) {
-        let own = part.trim_end_matches(['/', '\\']);
-        now.push_str(&around_variables(own, &mut write));
-        now.push_str(&part[own.len()..]);
-    }
-    now + query
 }
 
 fn shown(text: &str) -> String {

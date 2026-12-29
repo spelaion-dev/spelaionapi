@@ -828,9 +828,12 @@ async fn what_the_way_would_ask_stops_what_an_agent_sends() {
             environment: Some("e".into()),
             ..AskedByAgent::default()
         };
-        let refused = agents.send(asked).await.unwrap_err();
+        let refused = agents
+            .send(asked, std::future::pending())
+            .await
+            .unwrap_err();
         assert!(
-            matches!(refused, Refused::Stopped(stopped) if stopped == why),
+            matches!(*refused.why, Refused::Stopped(stopped) if stopped == why),
             "{refused:?}"
         );
         assert_eq!(person.personal().join("known_hosts").exists(), is_known);

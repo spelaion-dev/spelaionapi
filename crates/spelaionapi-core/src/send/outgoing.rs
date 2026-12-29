@@ -3,8 +3,8 @@
 use std::fmt;
 
 use hyper::header::{
-    ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue,
-    TRANSFER_ENCODING, USER_AGENT,
+    ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
+    HeaderValue, TRANSFER_ENCODING, USER_AGENT,
 };
 use hyper::http::uri::{Authority, PathAndQuery};
 use hyper::{Method, Uri};
@@ -170,6 +170,21 @@ impl Outgoing {
         form_urlencoded::parse(query.as_bytes()).into_owned()
     }
 
+    /// The fields of its body, if it is a form: the ones that are written, and not a file.
+    pub(crate) fn sent_fields(&self) -> Vec<(String, String)> {
+        let kind = self.headers.get(CONTENT_TYPE);
+        let kind = kind.map(|kind| String::from_utf8_lossy(kind.as_bytes()).to_ascii_lowercase());
+        let kind = kind.unwrap_or_default();
+        if kind.contains("application/x-www-form-urlencoded") {
+            let written = self.body.written();
+            form_urlencoded::parse(&written).into_owned().collect()
+        } else if kind.contains("multipart/form-data") {
+            fields_of_parts(&String::from_utf8_lossy(&self.body.written()))
+        } else {
+            Vec::new()
+        }
+    }
+
     pub fn method(&self) -> &str {
         self.method.as_str()
     }
@@ -193,6 +208,17 @@ impl Outgoing {
             .path_and_query(self.target.clone())
             .build()
     }
+}
+
+/// The name of each part of a `multipart/form-data`, and the first line of what it has.
+fn fields_of_parts(body: &str) -> Vec<(String, String)> {
+    let field = |after: &str| {
+        let (name, rest) = after.split_once('"')?;
+        let (_, value) = rest.split_once("\r\n\r\n")?;
+        let line = value.lines().next().unwrap_or_default();
+        Some((name.to_owned(), line.to_owned()))
+    };
+    body.split(" name=\"").skip(1).filter_map(field).collect()
 }
 
 pub(crate) fn read_method(method: &str) -> Result<Method, OutgoingProblem> {

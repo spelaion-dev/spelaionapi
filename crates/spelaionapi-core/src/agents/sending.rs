@@ -7,7 +7,8 @@ use std::fmt;
 use serde::Serialize;
 use tokio::time::{Instant, timeout_at};
 
-use super::{AgentLimits, Refused, blocking, keys_in, shortened, without_keys};
+use super::keys::{keys_in, keys_in_header, without_keys, without_keys_in_header};
+use super::{AgentLimits, Refused, blocking, shortened};
 use crate::environments::Ready;
 use crate::history::{BodyKept, Trace};
 use crate::send::{Answer, Client, Cut, Head, NotFollowed, RouteQuestion, SendProblem, SendState};
@@ -27,6 +28,8 @@ pub enum Stopped {
     RouteSecret,
     TookTooLong,
     TooBig,
+    /// The person does not let agents use it any more.
+    TakenBack,
 }
 
 impl fmt::Display for Stopped {
@@ -45,6 +48,10 @@ impl fmt::Display for Stopped {
             Self::TooBig => {
                 "it was stopped: its answer is too big. The server received the request"
             }
+            Self::TakenBack => {
+                "it was stopped: the person does not let agents use it any more. The server may \
+                 have received the request"
+            }
         })
     }
 }
@@ -57,6 +64,9 @@ pub enum BodyTold {
     Start,
     /// It is not text, and a secret could not be found in it.
     NotText,
+    /// It came in an encoding that is not taken off, or in too many: its headers say which. A
+    /// secret could not be found in it.
+    Encoded,
     /// It was sent with a secret that is too short to be found in it. Nor are its headers told.
     MayHaveSecret,
 }
@@ -143,11 +153,11 @@ pub(super) async fn send(ready: Ready, limits: AgentLimits) -> Result<Answered, 
         sending.cancel();
     }
     let state = sending.ended().await;
-    blocking(move || told(&trace, &state, unverified, stopped, limits)).await?
+    blocking(move || told(trace, &state, unverified, stopped, limits)).await?
 }
 
 fn told(
-    trace: &Trace,
+    mut trace: Trace,
     state: &SendState,
     unverified: bool,
     stopped: Option<Stopped>,
@@ -155,11 +165,20 @@ fn told(
 ) -> Result<Answered, Refused> {
     // The history does not keep why a stream was cut.
     let stopped = stopped.or_else(|| is_too_long(state).then_some(Stopped::TooBig));
+    // An answer that points somewhere gives keys too, and the last one repeats them.
+    for key in keys_of_the_way(state) {
+        trace.also_hides("path", &key);
+    }
+    let is_encoded = matches!(state, SendState::Done(answer) if answer.head.is_still_encoded());
     let told = trace.told(state).map_err(|_| Refused::Broken)?;
     let (state, kept) = told.ok_or(Refused::Broken)?;
     match state {
         SendState::Done(answer) => {
-            let (body, body_told) = body_of(&answer, kept, limits.body)?;
+            let (body, body_told) = if is_encoded {
+                (None, BodyTold::Encoded)
+            } else {
+                body_of(&answer, kept, limits.body)?
+            };
             let Head {
                 status,
                 reason,
@@ -214,19 +233,38 @@ fn told(
     }
 }
 
+fn is_address(header: &str) -> bool {
+    ["location", "content-location"]
+        .iter()
+        .any(|one| header.eq_ignore_ascii_case(one))
+}
+
 /// One that says an address can have a key of the server's own.
 fn header_without_keys(name: &str, value: &str) -> String {
-    let is_address = ["location", "content-location"]
-        .iter()
-        .any(|one| name.eq_ignore_ascii_case(one));
-    if !is_address {
-        value.to_owned()
-    } else if value.contains("://") {
-        without_keys(value)
+    if is_address(name) {
+        without_keys_in_header(value)
     } else {
-        // `x/y` is a path here, and its first part no server.
-        without_keys(&format!("/{value}"))[1..].to_owned()
+        value.to_owned()
     }
+}
+
+/// The keys in the addresses that the answers pointed to, followed or not.
+fn keys_of_the_way(state: &SendState) -> Vec<String> {
+    let (hops, headers) = match state {
+        SendState::Done(answer) => (&answer.hops, &*answer.head.headers),
+        SendState::Failed(failure) => (&failure.hops, [].as_slice()),
+        SendState::Preparing
+        | SendState::Connecting { .. }
+        | SendState::Asking(_)
+        | SendState::Waiting
+        | SendState::Downloading { .. }
+        | SendState::Cancelled => return Vec::new(),
+    };
+    let headers = headers.iter().filter(|(name, _)| is_address(name));
+    let followed = hops.iter().flat_map(|hop| keys_in(&hop.address));
+    followed
+        .chain(headers.flat_map(|(_, value)| keys_in_header(value)))
+        .collect()
 }
 
 /// Whether its body took too much once it was decoded.

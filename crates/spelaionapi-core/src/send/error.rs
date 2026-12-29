@@ -149,6 +149,34 @@ impl fmt::Display for Limit {
 }
 
 impl SendProblem {
+    /// Puts `hidden` for who the way to the server goes by: the proxy or the SSH servers, and who
+    /// the person is there. Whose server it is stays.
+    pub(crate) fn hide_the_way(&mut self, hidden: &str) {
+        let mut hide = |text: &mut String| hidden.clone_into(text);
+        match self {
+            Self::Route(error) => error.each_text(&mut hide),
+            Self::Proxy(problem) => problem.each_text(&mut hide),
+            Self::NotReachedFromProxy { proxy, detail, .. } => {
+                hide(proxy);
+                hide(detail);
+            }
+            Self::NotReachedFromRoute { detail, .. } => hide(detail),
+            Self::NameNotFound { .. }
+            | Self::NotReached { .. }
+            | Self::Tls { .. }
+            | Self::FileCut { .. }
+            | Self::FileUnread { .. }
+            | Self::Lost { .. }
+            | Self::NotHttp { .. }
+            | Self::HeadersTooLarge
+            | Self::NotDecoded { .. }
+            | Self::NotKept { .. }
+            | Self::TooLong
+            | Self::TimedOut { .. }
+            | Self::Internal => {}
+        }
+    }
+
     /// Everything in it that is not ours: a name, or what the system or a library said.
     pub(crate) fn each_text(&mut self, change: &mut dyn FnMut(&mut String)) {
         match self {
