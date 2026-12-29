@@ -359,11 +359,13 @@ async fn a_body_goes_on_only_to_its_own_server() {
 #[tokio::test]
 async fn no_session_reaches_another_server_in_an_address() {
     const SESSION: &str = "abcdef123456";
+    // Short, and with a letter: no port has it in it.
+    const PIN: &str = "9k7";
     let (other, there) = pointing(vec![]).await;
     let to = |rest: &str| found(at(&other, rest));
     let (server, _) = pointing(vec![
         ("/typed", to(&format!("/x?session={SESSION}"))),
-        ("/pin", to("/x?pin=907")),
+        ("/pin", to(&format!("/x?pin={PIN}"))),
         (
             "/set",
             format!("200 OK\r\nSet-Cookie: sid={SESSION}; Path=/"),
@@ -388,7 +390,7 @@ async fn no_session_reaches_another_server_in_an_address() {
     let pin = Draft {
         auth: Some(Auth::ApiKey {
             name: "pin".into(),
-            value: "907".into(),
+            value: PIN.into(),
             place: ApiKeyPlace::Query,
         }),
         ..get_of(&at(&server, "/pin"))
@@ -609,7 +611,8 @@ async fn another_server_is_verified_and_is_not_told_who_this_is() {
             ours.note(format!("{:?}", request.headers().get("cookie")));
             let at: usize = request.uri().path()[1..].parse().unwrap();
             let mut headers = HeaderMap::new();
-            let cookie = HeaderValue::from_static("sid=1234; Secure; Path=/");
+            // With letters: the port of another server, which is any one, cannot have it in it.
+            let cookie = HeaderValue::from_static("sid=set-by-the-server; Secure; Path=/");
             headers.insert(SET_COOKIE, cookie);
             if let Some(to) = to.get(at) {
                 headers.insert(LOCATION, to.parse().unwrap());
@@ -648,12 +651,12 @@ async fn another_server_is_verified_and_is_not_told_who_this_is() {
         assert_eq!(*why, reason, "{environment}");
         assert_eq!(asks_who.seen.times(""), 0);
         // By HTTP/2 it went as any other.
-        assert!(heard.last().contains("sid=1234"));
+        assert!(heard.last().contains("sid=set-by-the-server"));
     }
     person.environment("two", "[tls]\nauthorities = [\"ca.pem\"]");
     let answer = person.get(&address(1), Some("two")).await;
     assert_eq!(answer.head.status, 200);
     assert!(answer.hops[0].elsewhere);
     // `localhost` is this machine: nobody reads it on the way.
-    assert!(in_clear.last().contains("Cookie: sid=1234"));
+    assert!(in_clear.last().contains("Cookie: sid=set-by-the-server"));
 }
