@@ -53,6 +53,7 @@ impl Conversation {
             known,
             left: MOST_PLACES,
             is_theirs: false,
+            is_cut: false,
             names: HashMap::new(),
             secrets: Vec::new(),
         };
@@ -122,6 +123,8 @@ struct Hiding {
     left: usize,
     /// Whether what is read now was said by the server.
     is_theirs: bool,
+    /// Whether what is read now is only the start of what there was.
+    is_cut: bool,
     /// How each name is told, once it is known.
     names: HashMap<String, String>,
     secrets: Vec<String>,
@@ -343,7 +346,7 @@ fn in_parts(text: &str, content_type: &str) -> Vec<Found> {
 impl Hiding {
     /// Where `text` has one that is known.
     fn known_in(&mut self, text: &str) -> Vec<Found> {
-        self.known.places_within(text, &mut self.left)
+        self.known.places_in(text, self.is_cut, &mut self.left)
     }
 
     /// What it is called, if that says nothing itself.
@@ -586,14 +589,21 @@ impl Hiding {
         joined(told)
     }
 
+    /// The path of an `address`, if none of it can be told.
+    fn path_of(&self, address: &str) -> Option<Found> {
+        let is_hidden = self.known.hides_path();
+        is_hidden.then(|| whole("", 0..end_of_path(address)))
+    }
+
     /// The path and the query that were asked for.
     fn target(&mut self, target: &str, follows: bool) -> Text {
         // What a server said that comes next is as its `Location`.
-        let found = if follows {
+        let mut found = if follows {
             in_header("location", target)
         } else {
             in_target(target)
         };
+        found.extend(self.path_of(target));
         self.without(target, found, "")
     }
 
@@ -616,7 +626,14 @@ impl Hiding {
             _ if may_be_secret(name, value) && self.can_tell => {
                 self.taken_out(value, places_in_value(name, value), name)
             }
-            _ => self.without(value, in_header(name, value), name),
+            _ => {
+                let mut found = in_header(name, value);
+                // A server that sends to another path says the one that was asked for too.
+                if is_location(name) {
+                    found.extend(self.path_of(value));
+                }
+                self.without(value, found, name)
+            }
         });
         joined(told)
     }
@@ -639,6 +656,10 @@ impl Hiding {
         // One of the environment can be several of them.
         let known = self.known_in(value).into_iter();
         found.extend(known.filter(|one| !one.name.is_empty()));
+        if self.left == 0 {
+            // Any place may have one.
+            found.push(whole("", 0..value.len()));
+        }
         self.taken_out(value, found, "Cookie")
     }
 
@@ -672,10 +693,9 @@ impl Hiding {
         {
             found.extend(in_pairs(text));
         }
-        if body.is_cut {
-            found.extend(self.known.cut_in(text));
-        }
+        self.is_cut = body.is_cut;
         let pieces = self.without(text, found, "");
+        self.is_cut = false;
         self.cut(pieces, body, told)
     }
 
@@ -749,4 +769,34 @@ fn joined(pieces: Text) -> Text {
         }
     }
     all
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// All of the header can be one secret, with its names.
+    #[test]
+    fn with_no_places_left_nothing_of_a_cookie_is_told() {
+        let mut known = KnownSecrets::default();
+        known.add("session", "sid=abc; x=1");
+        for left in [MOST_PLACES, 1, 0] {
+            let mut hiding = Hiding {
+                can_tell: true,
+                lower: BTreeSet::new(),
+                known: known.clone(),
+                left,
+                is_theirs: false,
+                is_cut: false,
+                names: HashMap::new(),
+                secrets: Vec::new(),
+            };
+            let told = hiding.header("Cookie", "sid=abc; x=1", false);
+            let [Piece::Said(name), Piece::Hidden { .. }] = &told[..] else {
+                panic!("{left}: {told:?}");
+            };
+            assert_eq!(name, "Cookie:");
+            assert_eq!(hiding.secrets, ["sid=abc; x=1"]);
+        }
+    }
 }

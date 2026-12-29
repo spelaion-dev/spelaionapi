@@ -190,3 +190,8 @@ search for all of it (`known_secrets.rs`): it takes about the same with ten text
 thousand. One of several lines is looked for with LF and with CRLF: a body is sent with LF. When only
 the start of a text is kept, what is at its end is hidden if a secret starts so. A server can write
 what makes the search stop in millions of places: past ten million, all that is left is hidden.
+
+What is hidden of a request before it is sent (`environments/preview.rs`) is hidden once it went too.
+So what a variable has is a secret of the send when it is used as one, by the name of its header,
+parameter or field, as if it were written there: a path does not say those names, nor may a server
+that repeats the value. One that is too short to be found in a path hides all of the path.

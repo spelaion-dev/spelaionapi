@@ -50,6 +50,9 @@ const START: usize = 64;
 /// the same letters again and again in it and in a cookie.
 pub(crate) const MOST_PLACES: usize = 10_000_000;
 
+/// How much of a long one is compared in the time of looking at one place more, in bytes.
+const AT_ONCE: usize = 1024;
+
 /// Secrets, by the name that each one is told by, in the ways that are not undone to look for
 /// them. It has no `Debug`.
 type Forms = BTreeSet<(String, String)>;
@@ -65,6 +68,8 @@ pub(crate) struct KnownSecrets {
     /// The whole value of each cookie and of each parameter that was written: one may be a
     /// session, and none is a piece of another text.
     values: Forms,
+    /// Whether the path that is asked for has one that cannot be found there.
+    is_in_path: bool,
     /// All of them, to look for them at once. Made when one is looked for, and not there again
     /// once another one is added.
     search: OnceLock<Arc<Search>>,
@@ -92,6 +97,7 @@ struct Sought {
     kind: Kind,
     /// What it is told by.
     name: String,
+    start: Start,
     /// What goes after its start.
     rest: Vec<u8>,
 }
@@ -191,51 +197,44 @@ impl KnownSecrets {
         });
     }
 
+    /// The path that is asked for has one, and it is too short, or too common, to be found: none of
+    /// the path can be told.
+    pub fn hide_path(&mut self) {
+        self.is_in_path = true;
+    }
+
+    pub fn hides_path(&self) -> bool {
+        self.is_in_path
+    }
+
+    /// Whether nothing of `text` would be told.
+    pub fn is_all_of(&self, text: &str) -> bool {
+        let found = self.found_in(text, &[Kind::Whole, Kind::Part]);
+        matches!(&found[..], [Found { at, .. }] if *at == (0..text.len()))
+    }
+
     /// Whether every one can be found: one that is too short cannot, and then nothing that came
     /// back is kept.
     pub fn can_be_found(&self) -> bool {
         self.short.is_empty()
     }
 
-    /// `text`, which came back, without them.
+    /// `text`, which came back alone, without them.
     pub fn out_of(&self, text: &str) -> String {
-        replaced(text, &self.places_in(text), HIDDEN)
+        self.out_of_one(text, false, &mut MOST_PLACES.clone())
     }
 
-    /// The same, of a `text` that is only the start of what came.
-    pub fn out_of_start(&self, text: &str) -> String {
-        let mut found = self.places_in(text);
-        found.extend(self.cut_in(text));
-        replaced(text, &in_order(found), HIDDEN)
+    /// The same of one of many texts, without the ones of [`Self::places_in`].
+    pub fn out_of_one(&self, text: &str, is_cut: bool, left: &mut usize) -> String {
+        replaced(text, &self.places_in(text, is_cut, left), HIDDEN)
     }
 
-    /// Where `text`, which is only the start of what went or came, has the start of one that its end
-    /// cuts. The rest, which it would be known by, is not there.
-    pub fn cut_in(&self, text: &str) -> Vec<Found> {
-        let all = self.whole.iter().chain(&self.parts);
-        let all: Vec<(&str, Start)> = all
-            .map(|(name, form)| (&**name, Start::of(form.as_bytes())))
-            .collect();
-        let mut found = Vec::new();
-        each_undone(text, |written| {
-            for (name, form) in &all {
-                if let Some(start) = written.cuts(form) {
-                    found.push(found_at(name, start..text.len()));
-                }
-            }
-        });
-        in_order(found)
-    }
-
-    /// Where `text`, which went or came, has them.
-    pub fn places_in(&self, text: &str) -> Vec<Found> {
-        self.found_in(text, &[Kind::Whole, Kind::Part])
-    }
-
-    /// The same, of one of many texts: what may be one is looked at in no more places of all of them
-    /// than there are `left`, and with none left all of a text is one.
-    pub fn places_within(&self, text: &str, left: &mut usize) -> Vec<Found> {
-        self.found_within(text, &[Kind::Whole, Kind::Part], left)
+    /// Where `text`, one of the many that went or came, has them. When it `is_cut` it is only the
+    /// start of what there was, and what its end leaves of one is found too: the rest, which it
+    /// would be known by, is not there. What may be one is looked at in no more places of all of
+    /// the texts than there are `left`, and with none left all of a text is one.
+    pub fn places_in(&self, text: &str, is_cut: bool, left: &mut usize) -> Vec<Found> {
+        self.found_within(text, &[Kind::Whole, Kind::Part], is_cut, left)
     }
 
     /// How many texts are looked for.
@@ -275,14 +274,20 @@ impl KnownSecrets {
     /// another way is undone, whoever wrote it, and looked for in that.
     fn found_in(&self, text: &str, kinds: &[Kind]) -> Vec<Found> {
         let mut left = MOST_PLACES;
-        self.found_within(text, kinds, &mut left)
+        self.found_within(text, kinds, false, &mut left)
     }
 
-    fn found_within(&self, text: &str, kinds: &[Kind], left: &mut usize) -> Vec<Found> {
+    fn found_within(
+        &self,
+        text: &str,
+        kinds: &[Kind],
+        is_cut: bool,
+        left: &mut usize,
+    ) -> Vec<Found> {
         let search = self.search.get_or_init(|| Arc::new(Search::of(self)));
         let mut found = Vec::new();
         each_undone(text, |written| {
-            found.extend(search.found_in(written, kinds, left));
+            found.extend(search.found_in(written, kinds, is_cut, left));
         });
         if *left == 0 {
             // Not all of it was looked at: any place may have one.
@@ -308,6 +313,7 @@ impl Search {
                 texts.push(Sought {
                     kind,
                     name: name.clone(),
+                    start: Start::of(start.to_vec()),
                     rest: rest.to_vec(),
                 });
             }
@@ -321,24 +327,49 @@ impl Search {
     }
 
     /// Looks in no more places than there are `left`: with none left, some were not looked at.
-    fn found_in(&self, written: &Written, kinds: &[Kind], left: &mut usize) -> Vec<Found> {
+    fn found_in(
+        &self,
+        written: &Written,
+        kinds: &[Kind],
+        is_cut: bool,
+        left: &mut usize,
+    ) -> Vec<Found> {
         let Some(starts) = &self.starts else {
             *left = 0;
             return Vec::new();
         };
         let mut found: Vec<Found> = Vec::new();
+        let is_sought = |one: &&Sought| kinds.contains(&one.kind);
+        if is_cut {
+            // The end can leave less than the start that the search has.
+            for one in self.texts.iter().filter(is_sought) {
+                *left = left.saturating_sub(1);
+                if let Some(at) = written.cut_from(&one.start) {
+                    found.push(found_at(&one.name, at));
+                }
+            }
+            found = in_order(found);
+        }
         // One can start inside another.
         for one in starts.find_overlapping_iter(&written.bytes) {
-            *left = left.saturating_sub(1);
+            let sought = &self.texts[one.pattern()];
+            let Sought { name, rest, .. } = sought;
+            let after = &written.bytes[one.end()..];
+            *left = left.saturating_sub(1 + rest.len().min(after.len()) / AT_ONCE);
             if *left == 0 {
                 break;
             }
-            let Sought { kind, name, rest } = &self.texts[one.pattern()];
-            if !kinds.contains(kind) || !written.bytes[one.end()..].starts_with(rest) {
+            if !is_sought(&sought) {
                 continue;
             }
-            let last = one.end() + rest.len() - 1;
-            let at = written.at[one.start()].start..written.at[last].end;
+            let end = if after.starts_with(rest) {
+                one.end() + rest.len()
+            } else if is_cut && written.cuts(one.end(), rest) {
+                written.bytes.len()
+            } else {
+                continue;
+            };
+            let at = written.at[one.start()].start..written.at[end - 1].end;
             // The ones that end where another does are in it.
             let is_in = |other: &Found| other.at.start <= at.start && at.end <= other.at.end;
             if !found.last().is_some_and(is_in) {
@@ -494,23 +525,28 @@ enum Undoing {
     Html,
 }
 
-/// A text that is looked for by how it starts.
-struct Start<'a> {
-    text: &'a [u8],
+/// Whether a letter that is written as others may start with it.
+fn is_mark(byte: &u8) -> bool {
+    matches!(byte, b'\\' | b'%' | b'&')
+}
+
+/// How a text that is looked for starts.
+struct Start {
+    text: Vec<u8>,
     /// For each length of it, how much of its end is its start too: where to go on from when the
     /// next letter is another one.
     again: Vec<usize>,
 }
 
-impl<'a> Start<'a> {
-    fn of(text: &'a [u8]) -> Self {
+impl Start {
+    fn of(text: Vec<u8>) -> Self {
         let mut start = Self {
-            text,
             again: vec![0; text.len()],
+            text,
         };
         let mut len = 0;
-        for (at, byte) in text.iter().enumerate().skip(1) {
-            len = start.after(len, *byte);
+        for at in 1..start.text.len() {
+            len = start.after(len, start.text[at]);
             start.again[at] = len;
         }
         start
@@ -539,15 +575,31 @@ impl Written {
         }
     }
 
-    /// Where the first part of `form` starts that goes up to the end, or up to a letter that is
-    /// written as others and that the end cuts.
-    fn cuts(&self, form: &Start) -> Option<usize> {
-        let half = self.bytes.len().saturating_sub(HALF_LETTER);
+    /// Where what the end can leave of a letter that is written as others starts.
+    fn half(&self) -> usize {
+        self.bytes.len().saturating_sub(HALF_LETTER)
+    }
+
+    /// Whether what there is `from` there up to the end, or up to a letter that is written as others
+    /// and that the end cuts, is how `rest` starts.
+    fn cuts(&self, from: usize, rest: &[u8]) -> bool {
+        let sure = self.half().max(from);
+        let Some(rest) = rest.strip_prefix(&self.bytes[from..sure]) else {
+            return false;
+        };
+        let end = &self.bytes[sure..];
+        let same = end.iter().zip(rest).take_while(|(a, b)| a == b).count();
+        same == end.len() || end[..=same].iter().any(is_mark)
+    }
+
+    /// Where the first part of `form` is that goes up to the same.
+    fn cut_from(&self, form: &Start) -> Option<Range<usize>> {
+        let half = self.half();
         let from = half.saturating_sub(form.text.len());
         let mut starts = Vec::new();
         let mut len = 0;
         for (at, byte) in self.bytes.iter().enumerate().skip(from) {
-            if len > 0 && at >= half && matches!(byte, b'\\' | b'%' | b'&') {
+            if len > 0 && at >= half && is_mark(byte) {
                 starts.push(at - len);
             }
             len = form.after(len, *byte);
@@ -556,7 +608,7 @@ impl Written {
             starts.push(self.bytes.len() - len);
         }
         let first = starts.into_iter().min()?;
-        Some(self.at[first].start)
+        Some(self.at[first].start..self.at.last()?.end)
     }
 
     /// `None` when it has nothing to undo.
@@ -659,6 +711,12 @@ mod tests {
     use url::form_urlencoded;
 
     use super::*;
+
+    impl KnownSecrets {
+        fn out_of_start(&self, text: &str) -> String {
+            self.out_of_one(text, true, &mut MOST_PLACES.clone())
+        }
+    }
 
     #[test]
     fn a_secret_is_found_however_it_is_written() {
@@ -938,6 +996,12 @@ mod tests {
         // Also of one that is only a part of what was written.
         known.add_written("x", "ana:s3cret-of-ana");
         assert_eq!(known.out_of_start("say s3cret-o"), "say ***");
+        // Of a long one, all that there is has to be of it.
+        let long: String = (0..60).map(|at| format!("k{at:03}")).collect();
+        known.add("x", &long);
+        assert_eq!(known.out_of_start(&long[..231]), HIDDEN);
+        let other = format!("{}{}{}", &long[..64], "-".repeat(100), &long[164..231]);
+        assert_eq!(known.out_of_start(&other), other);
     }
 
     /// Every place where one is, found without a search: one text after another, each one in all
@@ -1080,7 +1144,7 @@ mod tests {
         known.add("x", "hunter2");
         let mut left = 3;
         let mut out = |text: &str| {
-            let found = known.places_within(text, &mut left);
+            let found = known.places_in(text, false, &mut left);
             replaced(text, &found, HIDDEN)
         };
         assert_eq!(out("a hunter2"), "a ***");

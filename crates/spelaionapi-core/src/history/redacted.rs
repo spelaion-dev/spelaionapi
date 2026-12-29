@@ -2,6 +2,7 @@
 //! back, and what may be one in what the server says. Only what is made here goes to the store.
 //! Kept apart so that a change here needs a person (`.github/CODEOWNERS`).
 
+use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
@@ -11,13 +12,13 @@ use spelaion_files::FileOf;
 
 use crate::body::Body as AnswerBody;
 use crate::collections::{
-    Auth, Body, Content, Part, Row, around_variables, has_made_up, has_mistyped, replaced,
-    variable_names,
+    Auth, Body, Content, Part, Row, around_variables, encoded_in_path, has_made_up, has_mistyped,
+    replaced, variable_names,
 };
 use crate::environments::{Unsent, Values};
 use crate::folders::id_in_team;
-use crate::known_secrets::{HIDDEN, KnownSecrets};
-use crate::secrets::Hiding;
+use crate::known_secrets::{HIDDEN, KnownSecrets, MOST_PLACES};
+use crate::secrets::{Hiding, is_secret_name};
 use crate::send::{
     DraftProblem, Head, Hop, NotFollowed, SendError, SendState, SentSecrets, Timings, Way, Whole,
     secrets_of,
@@ -210,6 +211,14 @@ impl Trace {
         for (name, secret) in secrets_of(&whole.given.auth, replace)? {
             known.add(&name, &secret);
         }
+        for (name, value) in &draft.path {
+            if is_secret_name(name)
+                && whole.address().contains(&format!("{{{name}}}"))
+                && !known.is_all_of(&encoded_in_path(&replace(value)?))
+            {
+                known.hide_path();
+            }
+        }
 
         let mut missing = hiding.hidden;
         let mut out_of = |text: &str| {
@@ -305,7 +314,15 @@ impl Trace {
                 }
             }
         }
-        let out = |text: &str| known.out_of(text);
+        // In no more places of all that came than of one text.
+        let left = Cell::new(MOST_PLACES);
+        let out_of = |text: &str, is_cut: bool| {
+            let mut now = left.get();
+            let told = known.out_of_one(text, is_cut, &mut now);
+            left.set(now);
+            told
+        };
+        let out = |text: &str| out_of(text, false);
         // One that is too short to be looked for may be anywhere in what came back.
         let can_tell = known.can_be_found();
         // An address is what a server said.
@@ -353,7 +370,7 @@ impl Trace {
                 } else if !can_tell {
                     KeptBody::none(BodyKept::MayHaveSecret)
                 } else {
-                    body_without(&known, &answer.body)
+                    body_without(out_of, &answer.body)
                 };
                 let mut head = (*answer.head).clone();
                 if !(responses && can_tell) {
@@ -394,10 +411,8 @@ fn in_what_is_sent(written: &KeptRequest, whole: &Whole, values: &Values) -> Hid
         auth: Some(whole.given.auth.clone()),
         ..written.clone()
     };
-    let worth = |name: &str| {
-        let is_left = || format!("{{{{{name}}}}}");
-        Some(values.text(name).unwrap_or_else(is_left))
-    };
+    let left = |name: &str| format!("{{{{{name}}}}}");
+    let worth = |name: &str| Some(values.text(name).unwrap_or_else(|| left(name)));
     sent.each_text(&mut |text| {
         if let Ok(now) = replaced(text, worth) {
             *text = now;
@@ -405,6 +420,14 @@ fn in_what_is_sent(written: &KeptRequest, whole: &Whole, values: &Values) -> Hid
     });
     let mut hiding = Hiding::new("");
     hiding.address(&sent.address);
+    // After the server they go encoded: a `&` that one has ends nothing there.
+    let encoded = |name: &str| {
+        let text = values.text(name).map(|text| encoded_in_path(&text));
+        Some(text.unwrap_or_else(|| left(name)))
+    };
+    if let Ok(address) = replaced(&whole.address(), encoded) {
+        hiding.address(&address);
+    }
     for (name, value) in &sent.path {
         hiding.value(name, value);
     }
@@ -419,7 +442,7 @@ fn in_what_is_sent(written: &KeptRequest, whole: &Whole, values: &Values) -> Hid
 }
 
 /// What is kept of `body`, without what is `known`.
-fn body_without(known: &KnownSecrets, body: &AnswerBody) -> KeptBody {
+fn body_without(out_of: impl Fn(&str, bool) -> String, body: &AnswerBody) -> KeptBody {
     let Ok(mut bytes) = body.bytes(0, MOST_BODY + PAST_IT) else {
         return KeptBody::none(BodyKept::NotText);
     };
@@ -438,12 +461,7 @@ fn body_without(known: &KnownSecrets, body: &AnswerBody) -> KeptBody {
     if text.contains('\0') {
         return KeptBody::none(BodyKept::NotText);
     }
-    let out = if is_cut {
-        known.out_of_start(&text)
-    } else {
-        known.out_of(&text)
-    };
-    let mut told = Hiding::new(HIDDEN).whole_body(&out);
+    let mut told = Hiding::new(HIDDEN).whole_body(&out_of(&text, is_cut));
     let mut most = MOST_BODY;
     if is_cut {
         most = most.min(told.len().saturating_sub(PAST_IT));

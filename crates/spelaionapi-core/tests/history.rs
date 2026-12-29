@@ -63,7 +63,7 @@ impl Person {
                 "name = \"Testing\"\n[variables]\nkept = {{ secret = \"env:KEPT\" }}\n\
                  pin = {{ secret = \"env:PIN\" }}\npassword = \"{PLAIN}\"\nteam = \"{PLAIN}\"\n\
                  word = {{ secret = \"env:WORD\" }}\nlines = {{ secret = \"env:LINES\" }}\n\
-                 long = {{ secret = \"env:LONG\" }}"
+                 long = {{ secret = \"env:LONG\" }}\nused = \"us3d&as-a-s3cret\""
             ),
         );
         let history = History::open(dir.path()).unwrap();
@@ -713,6 +713,50 @@ async fn a_secret_that_goes_past_what_is_kept_of_an_answer_leaves_none_of_it() {
         for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
             let bytes = std::fs::read(file.unwrap().path()).unwrap();
             assert!(!has(&bytes, &start), "{start} is there");
+        }
+    }
+}
+
+/// Nothing says that the variable is a secret but where it is used, and the server says it alone.
+#[tokio::test]
+async fn what_a_variable_has_is_not_kept_when_it_is_used_as_a_secret() {
+    const USED: &str = "us3d&as-a-s3cret";
+    let server = server(move |mut talk| async move {
+        talk.head().await.unwrap();
+        talk.answer(&format!("{USED} is not the one")).await;
+    })
+    .await;
+    let json = Content::Text {
+        text: "{\"password\": \"{{used}}\"}".into(),
+        variables: true,
+    };
+    let in_path = Draft {
+        path: [("token".to_owned(), "{{used}}".to_owned())].into(),
+        ..to(&server, "/a/{token}")
+    };
+    let in_header = Draft {
+        headers: vec![Row::new("X-Api-Key", "{{used}}")],
+        ..to(&server, "/a")
+    };
+    let in_body = Draft {
+        body: Some(Body::Json(json)),
+        ..to(&server, "/a")
+    };
+    for draft in [
+        in_path,
+        in_header,
+        in_body,
+        to(&server, "/a?token={{used}}"),
+    ] {
+        let person = Person::new();
+        let (past, came) = person.send(draft, "", true).await;
+        assert!(came.contains(USED), "{came}");
+        assert_eq!(past.body, BodyKept::Whole);
+        for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            for part in USED.split('&') {
+                assert!(!has(&bytes, part), "{part} is there");
+            }
         }
     }
 }

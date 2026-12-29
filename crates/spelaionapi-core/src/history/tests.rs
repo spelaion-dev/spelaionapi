@@ -232,6 +232,41 @@ fn what_the_system_says_of_a_failure_has_no_secret() {
     assert_eq!(failure.error.problem, SendProblem::NotHttp { detail });
 }
 
+/// A header that is made to take long is hidden, and so is all that is looked at after it.
+#[test]
+fn all_that_came_is_looked_at_in_no_more_places_than_one_text() {
+    // Each word is the start of the next one.
+    let words: Vec<String> = (4..300).map(|len| "a".repeat(len)).collect();
+    let trace = trace(&format!("http://a/?token={}", words.join(":")));
+    let head = Head {
+        status: 200,
+        reason: "OK".into(),
+        version: HttpVersion::Http1_1,
+        headers: vec![
+            ("X-First".into(), "hello".into()),
+            ("X-Long".into(), "a".repeat(60_000)),
+            ("X-Last".into(), "hello".into()),
+        ],
+    };
+    let answer = Answer::new(Arc::new(head), Body::of(b"hello").unwrap(), 9, timings());
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    history
+        .keep(&trace, &SendState::Done(Arc::new(answer)), true)
+        .unwrap();
+    let SendState::Done(kept) = history.past(1).unwrap().unwrap().state else {
+        panic!("it ended in another way");
+    };
+    assert_eq!(kept.body.bytes(0, 100).unwrap(), b"hello");
+    let values: Vec<&str> = kept
+        .head
+        .headers
+        .iter()
+        .map(|(_, value)| &**value)
+        .collect();
+    assert_eq!(values, ["hello", "***", "***"]);
+}
+
 #[test]
 fn one_that_has_not_ended_is_not_kept_and_one_that_was_stopped_is() {
     let dir = tempfile::tempdir().unwrap();

@@ -26,6 +26,10 @@ use spelaionapi_core::send::{Client, Draft, Outgoing, Payload, SendState, Terms,
 const KEPT: &str = "kept&s3cr+t/\"<'=é";
 /// The same, that can be in a name.
 const PLAIN: &str = "plain-in-the-file";
+/// What a variable has that nothing says to be a secret, but for where it is used.
+const USED: &str = "us3d&as-a-s3cret";
+/// The same, that is too short to be looked for.
+const BRIEF: &str = "~7";
 /// Two lines, as a program of Windows writes them.
 const LINES: &str = "l1ne-one of it\r\nl1ne-two of it\r\n";
 
@@ -219,7 +223,8 @@ impl Person {
             &format!(
                 "name = \"Testing\"\n[variables]\nkept = {{ secret = \"env:KEPT\" }}\n\
                  pin = {{ secret = \"env:PIN\" }}\nplain = {{ secret = \"env:PLAIN\" }}\nteam = \"{PLAIN}\"\n\
-                 lines = {{ secret = \"env:LINES\" }}\nlong = {{ secret = \"env:LONG\" }}"
+                 lines = {{ secret = \"env:LINES\" }}\nlong = {{ secret = \"env:LONG\" }}\n\
+                 used = \"{USED}\"\nbrief = \"{BRIEF}\""
             ),
         );
         person.write("apis/c/_folder.toml", "");
@@ -232,20 +237,33 @@ impl Person {
         std::fs::write(file, format!("schema_version = 1\n{text}")).unwrap();
     }
 
-    /// Sends `draft` as the app does, and waits for what was said.
-    async fn send(&self, draft: Draft) -> Arc<Conversation> {
+    fn unsent(&self, draft: Draft) -> Unsent {
         let files = CollectionsFolder::new(self.dir.path(), FileOf::Person);
         let environment = EnvironmentsFolder::personal(self.dir.path())
             .open("e")
             .unwrap();
-        let unsent = Unsent {
+        Unsent {
             draft,
             given: Some(files.given_in("c").unwrap()),
             environment: Some(environment),
             request: RequestOf::New,
             proxy: PersonsProxy::directly(),
             trusted: None,
+        }
+    }
+
+    /// All that is shown of `draft` before it is sent.
+    fn seen(&self, draft: Draft) -> String {
+        let sources = SecretSources {
+            environment: Arc::new(|name| panic!("{name} was read")),
+            ..SecretSources::system()
         };
+        let seen = self.unsent(draft).preview(&self.client, &sources);
+        format!("{:?}", seen.unwrap())
+    }
+
+    /// Sends `draft` as the app does, and waits for what was said.
+    async fn send(&self, draft: Draft) -> Arc<Conversation> {
         let sources = SecretSources {
             environment: Arc::new(|name| match name {
                 "KEPT" => Some(KEPT.to_owned()),
@@ -257,7 +275,7 @@ impl Person {
             }),
             ..SecretSources::system()
         };
-        let Step::Ready(ready) = unsent.prepare(&sources).unwrap() else {
+        let Step::Ready(ready) = self.unsent(draft).prepare(&sources).unwrap() else {
             panic!("it asks");
         };
         let (mut sending, _) = ready.send(&self.client);
@@ -1543,7 +1561,12 @@ async fn a_secret_of_several_lines_is_hidden_however_they_end() {
 #[tokio::test]
 async fn a_secret_that_goes_past_what_is_kept_of_a_body_shows_none_of_it() {
     let person = Person::new();
-    let (server, _) = noting(ok).await;
+    // What ends as a secret starts is one only where something was cut.
+    let (server, _) = noting(|_, _| {
+        let head = "HTTP/1.1 200 OK\r\nX-End: as k0".to_owned();
+        (head, String::new())
+    })
+    .await;
     let before = "ordinary ".repeat(7_000);
     let drafts = everywhere(&server, "{{long}}");
     for draft in drafts
@@ -1557,6 +1580,8 @@ async fn a_secret_that_goes_past_what_is_kept_of_a_body_shows_none_of_it() {
         for part in ["k00000", "k00001", "k08999"] {
             assert!(!all.contains(part), "{part} is told");
         }
+        let came = lines(&conversation.exchanges[0].came);
+        assert!(came.contains(&"X-End: as k0".to_owned()), "{came:?}");
         // And it says that there was one.
         let shown = shown.text.unwrap();
         assert!(matches!(shown.last(), Some(Piece::Hidden { name, .. }) if name == "long"));
@@ -1581,17 +1606,23 @@ async fn a_secret_that_goes_past_what_is_kept_of_a_body_shows_none_of_it() {
 async fn a_server_cannot_keep_it_busy_with_what_it_writes() {
     const NESTED: &str = "%25252561 \\\\\\\\n &amp;amp;amp; %255c%2526amp; ";
     type Word = fn(usize, usize) -> String;
-    let person = Person::new();
     let other: Word = |at, word| format!("w{at}{word:03}x{word:03}");
     // Each one is the start of the next one.
     let longer: Word = |at, word| "a1".repeat(4 + at * 14 + word);
+    // A `;` would end it.
+    const AGAIN: &str = "%25252561\\\\\\\\n%255c%2526";
     let longest: Word = |at, word| match word {
-        0 => format!("{at}{}", NESTED.replace(' ', "").repeat(1_300)),
+        0 => format!("{at}{}", AGAIN.repeat(2_000)),
+        _ => format!("w{at}{word:03}"),
+    };
+    let the_same: Word = |at, word| match word {
+        0 => AGAIN.repeat(2_000),
         _ => format!("w{at}{word:03}"),
     };
     let all = "a1".repeat(200);
     let names = |at: usize| format!("\r\nx{at:05}-a1a1a:");
     let long_body = format!("{all}{NESTED}").repeat(300);
+    let the_same_body = AGAIN.repeat(5_000);
     for (what, word, filler, body, is_told) in [
         ("a long body", other, "a ".to_owned(), &*long_body, true),
         ("read in every way", other, NESTED.repeat(20), "", true),
@@ -1607,9 +1638,23 @@ async fn a_server_cannot_keep_it_busy_with_what_it_writes() {
             longer,
             (0..100).map(names).collect(),
             "",
+            true,
+        ),
+        ("as long as an answer", longest, "a ".to_owned(), "", true),
+        (
+            "a body that is cut",
+            longest,
+            "a ".to_owned(),
+            &*long_body,
+            true,
+        ),
+        (
+            "the same again",
+            the_same,
+            "a ".to_owned(),
+            &*the_same_body,
             false,
         ),
-        ("as long as an answer", longest, "a ".to_owned(), "", false),
     ] {
         let (server, _) = noting(move |head, _| {
             let at: usize = head[0].split(['/', ' ']).nth(2).unwrap().parse().unwrap();
@@ -1631,6 +1676,7 @@ async fn a_server_cannot_keep_it_busy_with_what_it_writes() {
             body: Some(Body::Text(text(body))),
             ..to(&server, "/0")
         };
+        let person = Person::new();
         let from = std::time::Instant::now();
         let conversation = person.send(draft).await;
         println!("{what}: {:?}", from.elapsed());
@@ -1648,4 +1694,173 @@ async fn a_server_cannot_keep_it_busy_with_what_it_writes() {
             from.elapsed()
         );
     }
+}
+
+/// `value` in each place that says that it is a secret, by its name or by what it is for.
+fn used_as_one(server: &Server, value: &str) -> Vec<(&'static str, Draft)> {
+    let basic = |username: &str, password: &str| Auth::Basic {
+        username: username.into(),
+        password: password.into(),
+    };
+    let key = |place| Auth::ApiKey {
+        name: "k".into(),
+        value: value.into(),
+        place,
+    };
+    let with = |body: Body| Draft {
+        body: Some(body),
+        ..to(server, "/")
+    };
+    let headers = |name: &str, value: String| Draft {
+        headers: vec![row(name, &value)],
+        ..to(server, "/")
+    };
+    let asks = |auth: Auth| Draft {
+        auth: Some(auth),
+        ..to(server, "/")
+    };
+    let part = Part {
+        name: "password".into(),
+        value: Some(value.into()),
+        file: None,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    vec![
+        (
+            "the path",
+            Draft {
+                path: [("token".to_owned(), value.to_owned())].into(),
+                ..to(server, "/a/{token}/b")
+            },
+        ),
+        (
+            "the query",
+            to(
+                server,
+                &format!("/?token={}&b=1", value.replace('&', "%26")),
+            ),
+        ),
+        ("a header", headers("X-Api-Key", value.to_owned())),
+        ("a part of one", headers("X-Api-Key", format!("v1 {value}"))),
+        (
+            "Authorization",
+            headers("Authorization", format!("Bearer {value}")),
+        ),
+        ("a cookie", headers("Cookie", format!("sid={value}; b=2"))),
+        ("a user", asks(basic(value, ""))),
+        ("a password", asks(basic("ada", value))),
+        (
+            "a token",
+            asks(Auth::Bearer {
+                token: value.into(),
+            }),
+        ),
+        ("a key in a header", asks(key(ApiKeyPlace::Header))),
+        ("a key in the query", asks(key(ApiKeyPlace::Query))),
+        (
+            "a JSON",
+            with(Body::Json(text(format!("{{\"password\": \"{value}\"}}")))),
+        ),
+        (
+            "a form",
+            with(Body::Form {
+                fields: vec![row("pin", value)],
+            }),
+        ),
+        ("a part", with(Body::Multipart { parts: vec![part] })),
+    ]
+}
+
+/// What is hidden of a request before it is sent is not told once it went, nor when the server says
+/// it again: neither what is written there nor what a variable has.
+#[tokio::test]
+async fn what_is_hidden_before_it_is_sent_is_hidden_after_too() {
+    let (all_of_it, _) = noting(telltale).await;
+    // With nothing around it that says what it is.
+    let (alone, _) = noting(|_, _| {
+        let head = format!("HTTP/1.1 200 {USED}\r\nX-Alone: it is {USED}");
+        (head, String::new())
+    })
+    .await;
+    let mut told = Vec::new();
+    for (says, server) in [("all of it", &all_of_it), ("it alone", &alone)] {
+        for written in ["{{used}}", USED] {
+            for (place, draft) in used_as_one(server, written) {
+                let person = Person::new();
+                let before = person.seen(draft.clone());
+                assert!(!before.contains(USED), "{written} in {place}: {before}");
+                let all = all_of(&*person.send(draft).await).to_lowercase();
+                let mut ways = ways(USED);
+                ways.extend(USED.split('&').map(str::to_owned));
+                if ways.iter().any(|way| all.contains(&way.to_lowercase())) {
+                    told.push(format!("{written} in {place}, and the server says {says}"));
+                }
+            }
+        }
+    }
+    assert!(told.is_empty(), "{told:#?}");
+
+    // Where nothing says that it is one, both tell it.
+    let person = Person::new();
+    let draft = Draft {
+        path: [("id".to_owned(), "{{used}}".to_owned())].into(),
+        ..to(&all_of_it, "/a/{id}/b")
+    };
+    let encoded = USED.replace('&', "%26");
+    assert!(person.seen(draft.clone()).contains(&encoded));
+    let conversation = person.send(draft).await;
+    let sent = lines(&conversation.exchanges[0].sent);
+    assert_eq!(sent[0], format!("POST /a/{encoded}/b HTTP/1.1"));
+}
+
+/// One that is too short to be looked for is not told where it went. In a path nothing says its
+/// name, so none of the path is told.
+#[tokio::test]
+async fn one_that_is_too_short_to_be_found_is_hidden_where_it_was_written() {
+    let (server, got) = noting(ok).await;
+    for written in ["{{brief}}", BRIEF] {
+        for (place, draft) in used_as_one(&server, written) {
+            let person = Person::new();
+            let before = person.seen(draft.clone());
+            assert!(!before.contains(BRIEF), "{written} in {place}: {before}");
+            let conversation = person.send(draft).await;
+            let all = all_of(&conversation);
+            assert!(!all.contains(BRIEF), "{written} in {place}: {all}");
+            let (head, _) = got.lock().unwrap().pop().unwrap();
+            let sent = &conversation.exchanges[0].sent;
+            assert_eq!(
+                whole_lines(&conversation, sent),
+                head,
+                "{written} in {place}"
+            );
+        }
+    }
+
+    // The usual answer to a path that lacks its last `/`.
+    let (server, _) = noting(|head, body| {
+        let asked = head[0].split(' ').nth(1).unwrap();
+        if asked.ends_with('/') {
+            return ok(head, body);
+        }
+        let again = format!("HTTP/1.1 301 Moved Permanently\r\nLocation: {asked}/");
+        (again, String::new())
+    })
+    .await;
+    let draft = Draft {
+        method: "GET".into(),
+        path: [("token".to_owned(), "{{brief}}".to_owned())].into(),
+        options: Options {
+            follow_redirects: Some(true),
+            ..Options::default()
+        },
+        ..to(&server, "/a/{token}?b=1")
+    };
+    let conversation = Person::new().send(draft).await;
+    assert_eq!(conversation.exchanges.len(), 2);
+    let all = all_of(&conversation);
+    assert!(!all.contains(BRIEF), "{all}");
+    let sent = lines(&conversation.exchanges[0].sent);
+    assert_eq!(sent[0], "GET ***?b=1 HTTP/1.1");
 }
