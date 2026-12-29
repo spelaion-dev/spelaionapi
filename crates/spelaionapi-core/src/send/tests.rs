@@ -6,10 +6,14 @@ use std::time::Duration;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error, ServerConfig, SignatureScheme};
+use spelaion_files::Secret;
 use tokio::net::TcpListener;
 
 use super::tls::TlsConfigs;
 use super::*;
+use crate::known_secrets::KnownSecrets;
+use crate::proxy::tests::NoKeychain;
+use crate::proxy::{ProxySource, ProxyType};
 
 /// How long a verification blocks when nobody lets it go. Far more than a slow machine takes to
 /// end a send: one that ends later was waiting for it.
@@ -264,4 +268,34 @@ async fn a_file_that_is_cut_while_it_is_sent_is_named() {
         (Phase::Upload, Arrival::Maybe)
     );
     assert!(read.await.unwrap() < BIG);
+}
+
+/// Whoever is told a password may repeat it, also when nobody waits for them any more.
+#[tokio::test]
+async fn what_a_proxy_is_told_is_known_though_its_connection_never_opens() {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let route = Route::by_proxy(ProxyPart {
+        kind: ProxyType::Socks5,
+        host: "127.0.0.1".into(),
+        port: listener.local_addr().unwrap().port(),
+        from: ProxySource::Own,
+        user: Some("me".into()),
+        password: Some(Secret::new("proxied-by-me")),
+        entry: None,
+        keychain: Arc::new(NoKeychain),
+    });
+    let terms = Terms {
+        route: Some(route),
+        ..Terms::default()
+    };
+    let outgoing = Outgoing::new("GET", "http://inside.test/", &[], Payload::default()).unwrap();
+    let mut sending = Client::new().send(outgoing, terms);
+    let secrets = sending.secrets();
+    // It says nothing to who greets it.
+    let (_silent, _) = listener.accept().await.unwrap();
+    sending.cancel();
+    assert!(matches!(sending.ended().await, SendState::Cancelled));
+    let mut known = KnownSecrets::default();
+    secrets.add_to(&mut known);
+    assert_eq!(known.out_of("no proxied-by-me here"), "no *** here");
 }

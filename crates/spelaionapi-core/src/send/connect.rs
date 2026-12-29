@@ -23,6 +23,7 @@ use super::outgoing::Server;
 use super::payload::Upload;
 use super::pulse::{ASKED_AFTER, Heard, Pulse};
 use super::route::{Opened, Routes};
+use super::sent_secrets::SentSecrets;
 use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
 
 /// Between the start of one address and the next (RFC 8305).
@@ -85,12 +86,29 @@ impl Connection {
     }
 }
 
-/// Opens a connection to `server`, by `route` if there is one.
+/// Opens a connection to the server of `key`, by its route if there is one. What whoever is on the
+/// way is told is noted in `secrets` before it is, and is not in the error: they may repeat it as
+/// they say why it failed.
 pub(super) async fn open(
     key: Key,
     routes: Arc<Routes>,
     configs: Arc<TlsConfigs>,
+    secrets: SentSecrets,
     lifecycle: Arc<Lifecycle>,
+) -> Result<Connection, SendError> {
+    // Apart from the ones of the request, of which nothing goes yet.
+    let told = SentSecrets::default();
+    secrets.note_way(&told);
+    let opened = open_noting(key, &routes, &configs, &told, &lifecycle).await;
+    opened.map_err(|error| told.out_of(error))
+}
+
+async fn open_noting(
+    key: Key,
+    routes: &Arc<Routes>,
+    configs: &TlsConfigs,
+    told: &SentSecrets,
+    lifecycle: &Arc<Lifecycle>,
 ) -> Result<Connection, SendError> {
     let Key {
         environment,
@@ -100,11 +118,11 @@ pub(super) async fn open(
         tls,
     } = key;
     let Some(route) = route else {
-        let stream = directly(&server, &lifecycle).await?;
-        return speak(stream, &server, &tls, &configs, &lifecycle).await;
+        let stream = directly(&server, lifecycle).await?;
+        return speak(stream, &server, &tls, configs, lifecycle).await;
     };
     let way = routes
-        .way_to(&environment, &route, &server, forwards, &lifecycle)
+        .way_to(&environment, &route, &server, forwards, told, lifecycle)
         .await?;
     // Its name is looked up at the far end, and never here: what is asked of this network would
     // say where the person goes, and another server could have that name in it.
@@ -116,7 +134,7 @@ pub(super) async fn open(
     } else {
         lifecycle.connecting(ConnectPhase::Tcp);
         let stream = routes.stream(&way, &server).await?;
-        speak(stream, &server, &tls, &configs, &lifecycle).await?
+        speak(stream, &server, &tls, configs, lifecycle).await?
     };
     Ok(Connection {
         way: Some(way),

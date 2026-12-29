@@ -10,7 +10,7 @@ mod address;
 mod settings;
 mod skips;
 #[cfg(test)]
-mod tests;
+pub(crate) mod tests;
 
 use std::fmt;
 use std::net::IpAddr;

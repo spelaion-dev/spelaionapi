@@ -999,6 +999,8 @@ async fn what_a_proxy_repeats_is_neither_shown_in_an_error_nor_kept() {
         ("http://inside.test/", "done"),
         ("https://far.test/", "failed"),
         ("http://far.test/", "done"),
+        // By the connection of the first one: nothing is opened, and nobody is told of again.
+        ("http://inside.test/", "done, again"),
     ] {
         let Step::Ready(ready) = person.step(None, to(address)).unwrap() else {
             panic!("it asks");
@@ -1013,7 +1015,9 @@ async fn what_a_proxy_repeats_is_neither_shown_in_an_error_nor_kept() {
         };
         match &ended {
             SendState::Done(answer) => {
-                assert_eq!(way, "done", "{address}");
+                let is_again = answer.timings.route.is_none();
+                let done = if is_again { "done, again" } else { "done" };
+                assert_eq!(way, done, "{address}");
                 let came = answer.head.reason.clone() + &text(answer);
                 assert!(came.contains(&pair), "{address}");
             }

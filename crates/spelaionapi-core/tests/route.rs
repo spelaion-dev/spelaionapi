@@ -14,8 +14,9 @@ use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
+use russh::Disconnect;
 use russh::keys::{Algorithm, PrivateKey};
-use russh::server::{Auth, ChannelOpenHandle, Msg, Session};
+use russh::server::{Auth, ChannelOpenHandle, Msg, Response, Session};
 use servers::{Server, parrot, text};
 use spelaion_files::Secret;
 use spelaion_files::keychain::{Keychain, KeychainError};
@@ -24,6 +25,7 @@ use spelaionapi_core::collections::Options;
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, RequestOf, Step, TunnelProblem, Unsent,
 };
+use spelaionapi_core::history::History;
 use spelaionapi_core::send::{
     Answer, Arrival, Asked, Client, Draft, Failure, Phase, RouteAnswer, RouteProblem,
     RouteQuestion, RouteStep, SendProblem, SendState, Sending,
@@ -457,15 +459,15 @@ impl Person {
 }
 
 /// An HTTP proxy that wants the password that it is told, and goes to `server` for `*.test`.
-/// `far.test` it does not reach, and of `silent.test` it says nothing.
+/// `far.test` it does not reach, of `silent.test` it says nothing, and `repeats.test` it does not
+/// reach either, and says so with what it was told.
 async fn http_proxy(server: &Server, password: Arc<Mutex<String>>) -> u16 {
-    use base64::Engine as _;
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let (port, to) = (listener.local_addr().unwrap().port(), server.port);
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
             let pair = format!("me:{}", password.lock().unwrap());
-            let right = base64::engine::general_purpose::STANDARD.encode(pair);
+            let right = base64_of(&pair);
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 let mut head = String::new();
@@ -475,13 +477,15 @@ async fn http_proxy(server: &Server, password: Arc<Mutex<String>>) -> u16 {
                     }
                 }
                 let says = if !head.contains(&format!("Basic {right}\r\n")) {
-                    "407 Who are you"
+                    "407 Who are you".to_owned()
+                } else if head.starts_with("CONNECT repeats.test") {
+                    format!("502 Basic {right} of {pair}")
                 } else if head.starts_with("CONNECT far.test") {
-                    "502 Not there"
+                    "502 Not there".to_owned()
                 } else if head.starts_with("CONNECT silent.test") {
                     return std::future::pending().await;
                 } else {
-                    "200 Go on"
+                    "200 Go on".to_owned()
                 };
                 let says = format!("HTTP/1.1 {says}\r\n\r\n");
                 let _ = stream.get_mut().write_all(says.as_bytes()).await;
@@ -493,6 +497,11 @@ async fn http_proxy(server: &Server, password: Arc<Mutex<String>>) -> u16 {
         }
     });
     port
+}
+
+fn base64_of(text: &str) -> String {
+    use base64::Engine as _;
+    base64::engine::general_purpose::STANDARD.encode(text)
 }
 
 const PROXY_ENTRY: &str = "~/tunnel/way/proxy/password";
@@ -595,8 +604,20 @@ struct BastionNow {
     open: AtomicUsize,
     /// It says nothing to who asks for a server.
     is_silent: AtomicBool,
+    /// It closes on whoever it has let in, and says why with the password that it was told.
+    repeats: AtomicBool,
     to: u16,
     waiting: Mutex<Vec<ChannelOpenHandle>>,
+}
+
+impl BastionNow {
+    fn takes(&self, password: &str) -> Auth {
+        if password != *self.password.lock().unwrap() {
+            return Auth::reject();
+        }
+        self.logins.fetch_add(1, Ordering::SeqCst);
+        Auth::Accept
+    }
 }
 
 #[derive(Clone)]
@@ -606,11 +627,32 @@ impl russh::server::Handler for Attends {
     type Error = russh::Error;
 
     async fn auth_password(&mut self, _user: &str, password: &str) -> Result<Auth, Self::Error> {
-        if password != *self.0.password.lock().unwrap() {
-            return Ok(Auth::reject());
+        Ok(self.0.takes(password))
+    }
+
+    async fn auth_keyboard_interactive<'a>(
+        &'a mut self,
+        _user: &str,
+        _submethods: &str,
+        response: Option<Response<'a>>,
+    ) -> Result<Auth, Self::Error> {
+        let Some(mut said) = response else {
+            return Ok(Auth::Partial {
+                name: "".into(),
+                instructions: "".into(),
+                prompts: vec![("Password: ".into(), false)].into(),
+            });
+        };
+        let said = said.next().unwrap_or_default();
+        Ok(self.0.takes(std::str::from_utf8(&said).unwrap()))
+    }
+
+    async fn auth_succeeded(&mut self, session: &mut Session) -> Result<(), Self::Error> {
+        if self.0.repeats.load(Ordering::SeqCst) {
+            let why = format!("no {} here", self.0.password.lock().unwrap());
+            session.disconnect(Disconnect::ByApplication, &why, "")?;
         }
-        self.0.logins.fetch_add(1, Ordering::SeqCst);
-        Ok(Auth::Accept)
+        Ok(())
     }
 
     async fn channel_open_direct_tcpip(
@@ -653,6 +695,7 @@ impl Bastion {
             logins: AtomicUsize::new(0),
             open: AtomicUsize::new(0),
             is_silent: AtomicBool::new(false),
+            repeats: AtomicBool::new(false),
             to: server.port,
             waiting: Mutex::default(),
         });
@@ -768,6 +811,106 @@ async fn a_kept_password_that_a_hop_refuses_now_is_asked_for() {
     let kept: Vec<_> = person.kept().into_values().collect();
     assert_eq!(kept, ["the-next-one"]);
     done(&person.again().send("e", to)).await;
+}
+
+impl Person {
+    /// Sends, answers each question with `secret`, keeps how it ended, which is badly, and says
+    /// what is shown of it. Neither that nor what is kept has any of `secrets`.
+    async fn fails_without_saying(&self, secret: &str, secrets: &[&str]) -> String {
+        let folder = EnvironmentsFolder::personal(&self.personal());
+        let Step::Ready(ready) = self.step(&folder, "e", "http://inside.test/").unwrap() else {
+            panic!("it asks");
+        };
+        let history = History::open(&self.personal()).unwrap();
+        let (sending, trace) = ready.send(&self.client);
+        let ended = loop {
+            match next(&sending).await {
+                Ok(question) => says(&sending, &question, typed(secret, false)).await,
+                Err(ended) => break ended,
+            }
+        };
+        let SendState::Failed(failure) = &ended else {
+            panic!("{ended:?}");
+        };
+        let shown = format!("{} {failure:?}", failure.error);
+        history.keep(&trace, &ended, true).unwrap();
+        let [last] = &history.list(None, 1).unwrap()[..] else {
+            panic!("it was not kept");
+        };
+        let kept = history.past(last.id).unwrap().unwrap();
+        let mut said = vec![("shown".to_owned(), shown.clone())];
+        said.push(("kept".to_owned(), format!("{:?}", kept.state)));
+        for file in std::fs::read_dir(self.personal().join("api")).unwrap() {
+            let file = file.unwrap().path();
+            let bytes = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
+            said.push((file.display().to_string(), bytes));
+        }
+        for (what, said) in said {
+            for secret in secrets {
+                assert!(!said.contains(secret), "{secret} is in {what}: {shown}");
+            }
+        }
+        shown
+    }
+}
+
+/// The way fails before it is open, and by then the proxy has been told.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_proxy_repeats_as_it_refuses_a_hop_is_neither_shown_nor_kept() {
+    let server = parrot().await;
+    let port = http_proxy(&server, Arc::new(Mutex::new(PASSWORD.into()))).await;
+    let pair = base64_of(&format!("me:{PASSWORD}"));
+    for is_kept in [true, false] {
+        let person = Person::new();
+        person.environment("e");
+        let password = "password = { secret = \"keychain\" }\n";
+        let password = if is_kept { password } else { "" };
+        person.profile(&format!(
+            "[proxy]\ntype = \"http\"\nhost = \"127.0.0.1\"\nport = {port}\nuser = \"me\"\n\
+             {password}[[hops]]\nhost = \"repeats.test\"\nuser = \"me\"\nauth = [\"password\"]"
+        ));
+        if is_kept {
+            person
+                .keychain
+                .set(PROXY_ENTRY, &Secret::new(PASSWORD))
+                .unwrap();
+        }
+        for _ in 0..2 {
+            let shown = person
+                .fails_without_saying(PASSWORD, &[PASSWORD, &pair])
+                .await;
+            assert!(shown.contains("502 "), "{shown}");
+        }
+    }
+}
+
+/// So can an SSH server, of the password that it let the person in with.
+#[tokio::test(flavor = "multi_thread")]
+async fn what_a_hop_repeats_as_it_leaves_is_neither_shown_nor_kept() {
+    let server = parrot().await;
+    let bastion = Bastion::to(&server).await;
+    // One from the keychain, and the ones that are typed: when it is asked for here, and when the
+    // server asks.
+    let kept = bastion.person(true);
+    let ended = kept.sends_with(PASSWORD).await;
+    assert!(matches!(ended, SendState::Done(_)), "{ended:?}");
+    let types = |auth: &str| {
+        let person = bastion.person(true);
+        let port = bastion.port;
+        person.profile(&format!(
+            "[[hops]]\nhost = \"127.0.0.1\"\nport = {port}\nuser = \"me\"\nauth = [\"{auth}\"]"
+        ));
+        person
+    };
+    bastion.now.repeats.store(true, Ordering::SeqCst);
+    for (person, typed) in [
+        (kept.again(), "never asked for"),
+        (types("password"), PASSWORD),
+        (types("keyboard-interactive"), PASSWORD),
+    ] {
+        let shown = person.fails_without_saying(typed, &[PASSWORD]).await;
+        assert!(shown.contains("no *** here"), "{shown}");
+    }
 }
 
 #[tokio::test(flavor = "multi_thread")]
