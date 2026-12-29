@@ -17,7 +17,7 @@ use std::time::Duration;
 use russh::Disconnect;
 use russh::keys::{Algorithm, PrivateKey};
 use russh::server::{Auth, ChannelOpenHandle, Msg, Response, Session};
-use servers::{Server, parrot, text};
+use servers::{Server, parrot, server, text};
 use spelaion_files::Secret;
 use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::secret_reading::SecretSources;
@@ -25,7 +25,7 @@ use spelaionapi_core::collections::Options;
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, RequestOf, Step, TunnelProblem, Unsent,
 };
-use spelaionapi_core::history::History;
+use spelaionapi_core::history::{BodyKept, History, Past};
 use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{
     Answer, Arrival, Asked, Client, Draft, Failure, Phase, RouteAnswer, RouteProblem,
@@ -815,11 +815,10 @@ async fn a_kept_password_that_a_hop_refuses_now_is_asked_for() {
 }
 
 impl Person {
-    /// Sends, answers each question with `secret`, keeps how it ended, which is badly, and says
-    /// what is shown of it. Neither that nor what is kept has any of `secrets`.
-    async fn fails_without_saying(&self, secret: &str, secrets: &[&str]) -> String {
+    /// Sends, answers each question with `secret`, and says how it ended, and what is kept of it.
+    async fn ends(&self, address: &str, secret: &str) -> (SendState, Past) {
         let folder = EnvironmentsFolder::personal(&self.personal());
-        let Step::Ready(ready) = self.step(&folder, "e", "http://inside.test/").unwrap() else {
+        let Step::Ready(ready) = self.step(&folder, "e", address).unwrap() else {
             panic!("it asks");
         };
         let history = History::open(&self.personal()).unwrap();
@@ -830,15 +829,21 @@ impl Person {
                 Err(ended) => break ended,
             }
         };
-        let SendState::Failed(failure) = &ended else {
-            panic!("{ended:?}");
-        };
-        let shown = format!("{} {failure:?}", failure.error);
         history.keep(&trace, &ended, true).unwrap();
         let [last] = &history.list(None, 1).unwrap()[..] else {
             panic!("it was not kept");
         };
-        let kept = history.past(last.id).unwrap().unwrap();
+        (ended, history.past(last.id).unwrap().unwrap())
+    }
+
+    /// The same of one that ends badly: what is shown of it. Neither that nor what is kept has any
+    /// of `secrets`.
+    async fn fails_without_saying(&self, secret: &str, secrets: &[&str]) -> String {
+        let (ended, kept) = self.ends("http://inside.test/", secret).await;
+        let SendState::Failed(failure) = &ended else {
+            panic!("{ended:?}");
+        };
+        let shown = format!("{} {failure:?}", failure.error);
         let mut said = vec![("shown".to_owned(), shown.clone())];
         said.push(("kept".to_owned(), format!("{:?}", kept.state)));
         for file in std::fs::read_dir(self.personal().join("api")).unwrap() {
@@ -911,6 +916,43 @@ async fn what_a_hop_repeats_as_it_leaves_is_neither_shown_nor_kept() {
     ] {
         let shown = person.fails_without_saying(typed, &[PASSWORD]).await;
         assert!(shown.contains("no *** here"), "{shown}");
+    }
+}
+
+/// The server that answers is never told it: what it says is its own, also when it is a word of any
+/// text, or one so short that it could not be looked for.
+#[tokio::test(flavor = "multi_thread")]
+async fn the_password_of_a_hop_changes_nothing_of_an_answer() {
+    const SAID: &str = "{\"role\": \"admin\", \"first\": \"abc\"}";
+    let server = server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            if head[0].starts_with("GET /go ") {
+                let to = "Location: http://other.test/admin/abc\r\nContent-Length: 0";
+                talk.write(format!("HTTP/1.1 302 Found\r\n{to}\r\n\r\n"))
+                    .await;
+            } else {
+                talk.answer(SAID).await;
+            }
+        }
+    })
+    .await;
+    for password in ["admin", "abc"] {
+        let bastion = Bastion::to(&server).await;
+        *bastion.now.password.lock().unwrap() = password.into();
+        let person = bastion.person(true);
+        let (ended, kept) = person.ends("http://inside.test/go", password).await;
+        for state in [&ended, &kept.state] {
+            let SendState::Done(answer) = state else {
+                panic!("{password}: {state:?}");
+            };
+            assert_eq!(answer.not_followed, None, "{password}");
+            assert_eq!(text(answer), SAID, "{password}");
+            let [hop] = &answer.hops[..] else {
+                panic!("{password}: {:?}", answer.hops);
+            };
+            assert_eq!(hop.address, "http://other.test/admin/abc", "{password}");
+        }
+        assert_eq!(kept.body, BodyKept::Whole, "{password}");
     }
 }
 

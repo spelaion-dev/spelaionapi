@@ -1,8 +1,12 @@
 //! The secrets of a send that are known only once it is on its way: the cookies that go with it, and
-//! the passwords that the proxy and the SSH servers that it goes by are told. What comes back may
-//! have them. Whoever keeps or shows any of it takes them out first, and asks for them then: more
-//! may have gone since (`add_to`). Kept apart so that a change here needs a person
-//! (`.github/CODEOWNERS`).
+//! the passwords that the proxy and the SSH servers that it goes by are told. Kept apart so that a
+//! change here needs a person (`.github/CODEOWNERS`).
+//!
+//! What comes back may have the cookies, and the proxy's password, since a proxy can answer in the
+//! server's place. Whoever keeps or shows any of it takes them out first, and asks for them then:
+//! more may have gone since (`add_to`). An SSH server only carries what others say, so its password
+//! is looked for just in what it says itself, as the way fails (`out_of`): an answer has it by
+//! chance alone, as `admin`.
 //!
 //! Each one is noted before whoever is told it can say anything: a connection that fails halfway
 //! has told it too.
@@ -59,8 +63,8 @@ impl SentSecrets {
     }
 
     /// What an SSH server asked with a question of its own. It may be which way to be let in the
-    /// person wants, `1`, and then nothing that came back would be kept: one that is too short to
-    /// be looked for is not noted.
+    /// person wants, `1`, and then no error with a `1` would say why: one that is too short to be
+    /// looked for is not noted.
     pub(super) fn note_answer(&self, answer: &Secret) {
         if answer.expose().len() >= SHORTEST {
             self.note_hop(answer);
@@ -72,14 +76,25 @@ impl SentSecrets {
         self.all().push(Sent::Way(way.clone()));
     }
 
-    /// Adds the ones that have gone until now to what is `known`.
+    /// Adds to what is `known` the ones that have gone until now and may come back in an answer.
     pub fn add_to(&self, known: &mut KnownSecrets) {
         for sent in self.all().iter() {
             match sent {
                 Sent::Cookies(cookies) => known.add_written("", cookies),
                 Sent::Proxy { user, password } => known.add_basic(user, password.expose()),
-                Sent::Hop(password) => known.add("", password.expose()),
+                Sent::Hop(_) => {}
                 Sent::Way(way) => way.add_to(known),
+            }
+        }
+    }
+
+    /// Adds the others: the ones that only an SSH server can repeat.
+    fn add_hops_to(&self, known: &mut KnownSecrets) {
+        for sent in self.all().iter() {
+            match sent {
+                Sent::Hop(password) => known.add("", password.expose()),
+                Sent::Way(way) => way.add_hops_to(known),
+                Sent::Cookies(_) | Sent::Proxy { .. } => {}
             }
         }
     }
@@ -117,6 +132,7 @@ impl SentSecrets {
         if let Some(said) = said {
             let mut known = KnownSecrets::default();
             self.add_to(&mut known);
+            self.add_hops_to(&mut known);
             if known.can_be_found() {
                 *said = known.out_of(said);
             } else if known.may_be_in(said) {
@@ -135,7 +151,7 @@ mod tests {
 
     /// Whoever hides them has a clone since before anything went.
     #[test]
-    fn all_that_has_gone_is_known_whatever_it_is() {
+    fn all_that_may_come_back_is_known_whatever_it_is() {
         let sent = SentSecrets::default();
         let hides = sent.clone();
         let out_of = |text: &str| {
@@ -154,8 +170,9 @@ mod tests {
         sent.note_way(&way);
         way.note_proxy("me", &Secret::new("proxied-by-me"));
         assert_eq!(out_of(said), "***, ***, ***, h0p-of-mine");
+        // Whoever answers was never told it.
         way.note_hop(&Secret::new("h0p-of-mine"));
-        assert_eq!(out_of(said), "***, ***, ***, ***");
+        assert_eq!(out_of(said), "***, ***, ***, h0p-of-mine");
     }
 
     #[test]
