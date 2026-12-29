@@ -20,6 +20,8 @@ pub enum Look {
     Text,
     /// Text that can be laid out again (`Answer::formatted`).
     Formatted(Format),
+    /// Text that is a table (`Body::csv_table`).
+    Csv,
     Picture(Picture),
 }
 
@@ -100,6 +102,7 @@ impl Look {
         match &*essence {
             "application/json" | "text/json" => Self::Formatted(Format::Json),
             "application/xml" | "text/xml" => Self::Formatted(Format::Xml),
+            "text/csv" | "application/csv" | "text/tab-separated-values" => Self::Csv,
             // What a server says when it does not know.
             "" | "text/plain" | "application/octet-stream" => {
                 let start = start.strip_prefix(b"\xef\xbb\xbf").unwrap_or(start);
@@ -124,11 +127,12 @@ pub(crate) fn extension(content_type: &str, look: Look) -> String {
     let known = match look {
         Look::Picture(picture) => picture.extension(),
         Look::Formatted(Format::Json) => "json",
-        Look::Text | Look::Formatted(Format::Xml) => match &*essence(content_type) {
+        Look::Text | Look::Csv | Look::Formatted(Format::Xml) => match &*essence(content_type) {
             "application/x-ndjson" | "application/jsonl" => "jsonl",
             "text/html" => "html",
             "text/css" => "css",
-            "text/csv" => "csv",
+            "text/csv" | "application/csv" => "csv",
+            "text/tab-separated-values" => "tsv",
             "text/javascript" | "application/javascript" => "js",
             "text/markdown" => "md",
             "image/svg+xml" => "svg",
@@ -196,6 +200,7 @@ mod tests {
             ("application/x-ndjson", "{}\n{}", Look::Text),
             ("text/plain", "hello", Look::Text),
             ("text/css", "[a] {}", Look::Text),
+            ("text/csv; header=present", "[a],b", Look::Csv),
             ("", "", Look::Text),
         ] {
             assert_eq!(Look::of(content_type, start.as_bytes()), look, "{start}");
@@ -255,6 +260,8 @@ mod tests {
             ("text/xml", XML, ".xml"),
             ("image/svg+xml", XML, ".svg"),
             ("text/html; charset=utf-8", Look::Text, ".html"),
+            ("text/csv", Look::Csv, ".csv"),
+            ("text/tab-separated-values", Look::Csv, ".tsv"),
             ("text/x-anything", Look::Text, ".txt"),
             ("text/html", Look::Picture(Picture::Jpeg), ".jpg"),
             ("application/pdf", Look::Text, ".pdf"),

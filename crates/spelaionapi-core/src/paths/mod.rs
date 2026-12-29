@@ -20,8 +20,9 @@ use std::sync::atomic::{AtomicBool, Ordering};
 
 use crate::body::{Body, Format, Joining, NotFormatted};
 use json::JsonPath;
+pub(crate) use json::Number;
 pub use recent::{KeptAs, RecentPath, keep_path, moved_paths, recent_paths};
-use tree::Tree;
+pub(crate) use tree::{Id, Kind, Tree, unquoted};
 use xml::{Piece, XmlPath};
 
 /// The longest path, in characters.
@@ -123,20 +124,20 @@ impl Stop {
 }
 
 /// Asks now and then whether to stop: every time would cost more than what is being done.
-struct Watch {
+pub(crate) struct Watch {
     stop: Stop,
     looks: Cell<u32>,
 }
 
 impl Watch {
-    fn new(stop: &Stop) -> Self {
+    pub fn new(stop: &Stop) -> Self {
         Self {
             stop: stop.clone(),
             looks: Cell::new(0),
         }
     }
 
-    fn look(&self) -> Result<(), NotFound> {
+    pub fn look(&self) -> Result<(), NotFound> {
         let looks = self.looks.get().wrapping_add(1);
         self.looks.set(looks);
         if looks.is_multiple_of(4096) {
@@ -178,6 +179,19 @@ impl BodyPath {
                 at: problem.at.map(|at| at + before),
                 ..problem
             })
+    }
+
+    /// The values that it finds in a JSON, and whether it could only ever find one.
+    pub(crate) fn find_in(
+        &self,
+        tree: &Tree<'_>,
+        watch: &Watch,
+    ) -> Result<(Vec<Id>, bool), NotFound> {
+        match &self.kind {
+            PathKind::Json(path) => Ok((path.find(tree, watch)?, path.finds_one())),
+            // It is not read for a JSON.
+            PathKind::Xml(_) => Err(NotFound::Malformed),
+        }
     }
 }
 
@@ -306,8 +320,8 @@ fn xml_text(bytes: Vec<u8>) -> String {
 }
 
 impl Body {
-    /// The whole of it, when it is not too long for a path.
-    fn for_paths(&self) -> Result<Vec<u8>, NotFound> {
+    /// The whole of it, when it is not too long to be read at once.
+    pub(crate) fn whole(&self) -> Result<Vec<u8>, NotFound> {
         if self.len() > MOST_BYTES {
             return Err(NotFound::TooLong);
         }
@@ -319,7 +333,7 @@ impl Body {
     pub fn matches(&self, path: &BodyPath, stop: &Stop) -> Result<Matches, NotFound> {
         let watch = Watch::new(stop);
         watch.now()?;
-        let text = self.for_paths()?;
+        let text = self.whole()?;
         match &path.kind {
             PathKind::Json(path) => {
                 let tree = Tree::read(&text, &watch)?;
@@ -353,7 +367,7 @@ impl Body {
         let Some(offset) = self.offset_at(row, column)? else {
             return Ok(None);
         };
-        let text = self.for_paths()?;
+        let text = self.whole()?;
         match format {
             Format::Json => {
                 let tree = Tree::read(&text, &Watch::new(&Stop::default()))?;

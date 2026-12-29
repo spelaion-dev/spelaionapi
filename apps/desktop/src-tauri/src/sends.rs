@@ -20,6 +20,7 @@ use spelaionapi_core::send::{
     OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
     SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
 };
+use spelaionapi_core::table::{Arranged, Table};
 use spelaionapi_desktop_macros::command;
 use tauri::ipc::Channel;
 use tauri::{AppHandle, State};
@@ -46,21 +47,65 @@ struct Open {
     last: u32,
     sends: HashMap<u32, One>,
     /// Of the answers of `sends`.
-    filters: HashMap<u32, Filter>,
+    filters: HashMap<u32, Made<Body>>,
+    tables: HashMap<u32, Made<SeenTable>>,
 }
 
-/// The path that is looked for in an answer. Letting it go stops it.
-struct Filter {
+/// A table of an answer, and which of its rows are seen.
+#[derive(Clone)]
+pub struct SeenTable {
+    pub table: Arc<Table>,
+    pub arranged: Arc<Arranged>,
+}
+
+/// What is made of an answer and takes a while: what a path finds in it, or a table. Letting it
+/// go stops it.
+struct Made<T> {
     /// Of the last one that was asked for.
     number: u32,
     stop: Stop,
-    /// What was found by the last one that found something, with its number.
-    made: Option<(u32, Body)>,
+    /// The last one that ended well, with its number.
+    last: Option<(u32, T)>,
 }
 
-impl Drop for Filter {
+impl<T> Drop for Made<T> {
     fn drop(&mut self) {
         self.stop.stop();
+    }
+}
+
+impl<T> Made<T> {
+    /// Another one is made for `send`, instead of the one that was being made: `stop` stops it.
+    fn start(all: &mut HashMap<u32, Self>, send: u32, number: u32, stop: Stop) {
+        let last = all.get_mut(&send).and_then(|made| made.last.take());
+        let made = Self { number, stop, last };
+        all.insert(send, made);
+    }
+
+    /// Keeps the one with this number, unless nobody waits for it any more.
+    fn end(&mut self, number: u32, one: T) -> CmdResult<()> {
+        if self.number != number {
+            return Err(CommandError::NoAnswer);
+        }
+        self.last = Some((number, one));
+        Ok(())
+    }
+
+    fn numbered(&self, number: u32) -> CmdResult<&T> {
+        let last = self.last.as_ref().filter(|(made, _)| *made == number);
+        last.map(|(_, one)| one).ok_or(CommandError::NoAnswer)
+    }
+}
+
+impl Open {
+    /// The number of what is going to be made of the answer of `send`.
+    fn next_of(&mut self, send: u32) -> CmdResult<u32> {
+        // Its tab may be closed by now.
+        if !self.sends.contains_key(&send) {
+            return Err(CommandError::NoAnswer);
+        }
+        self.last += 1;
+        Ok(self.last)
     }
 }
 
@@ -143,9 +188,8 @@ impl Sends {
         let filtered = match view {
             BodyViewItem::Filtered { filter } => {
                 let open = self.open();
-                let made = open.filters.get(&send).and_then(|it| it.made.as_ref());
-                let made = made.filter(|(number, _)| *number == filter);
-                Some(made.ok_or(CommandError::NoAnswer)?.1.clone())
+                let made = open.filters.get(&send).ok_or(CommandError::NoAnswer)?;
+                Some(made.numbered(filter)?.clone())
             }
             BodyViewItem::Raw
             | BodyViewItem::Formatted
@@ -172,30 +216,53 @@ impl Sends {
     /// stopped. Says its number.
     pub fn filtering(&self, send: u32, stop: Stop) -> CmdResult<u32> {
         let mut open = self.open();
-        // Its tab may be closed by now.
-        if !open.sends.contains_key(&send) {
-            return Err(CommandError::NoAnswer);
-        }
-        open.last += 1;
-        let number = open.last;
-        let made = open.filters.get_mut(&send).and_then(|it| it.made.take());
-        let filter = Filter { number, stop, made };
-        open.filters.insert(send, filter);
+        let number = open.next_of(send)?;
+        Made::start(&mut open.filters, send, number, stop);
         Ok(number)
     }
 
     /// Keeps what the path `number` found, unless nobody waits for it any more.
     pub fn filtered(&self, send: u32, number: u32, body: Body) -> CmdResult<()> {
         let mut open = self.open();
-        let filter = open.filters.get_mut(&send);
-        let filter = filter.filter(|filter| filter.number == number);
-        let filter = filter.ok_or(CommandError::NoAnswer)?;
-        filter.made = Some((number, body));
-        Ok(())
+        let made = open.filters.get_mut(&send);
+        made.ok_or(CommandError::NoAnswer)?.end(number, body)
     }
 
     pub fn stop_filter(&self, send: u32) {
         let stopped = self.open().filters.remove(&send);
+        drop(stopped);
+    }
+
+    /// The same as `filtering`, for a table of the answer of `send`.
+    pub fn tabling(&self, send: u32, stop: Stop) -> CmdResult<u32> {
+        let mut open = self.open();
+        let number = open.next_of(send)?;
+        Made::start(&mut open.tables, send, number, stop);
+        Ok(number)
+    }
+
+    pub fn tabled(&self, send: u32, number: u32, table: SeenTable) -> CmdResult<()> {
+        let mut open = self.open();
+        let made = open.tables.get_mut(&send);
+        made.ok_or(CommandError::NoAnswer)?.end(number, table)
+    }
+
+    pub fn table(&self, send: u32, number: u32) -> CmdResult<SeenTable> {
+        let open = self.open();
+        let made = open.tables.get(&send).ok_or(CommandError::NoAnswer)?;
+        made.numbered(number).cloned()
+    }
+
+    /// The last table that was made of it, whichever of its rows are seen.
+    pub fn any_table(&self, send: u32) -> CmdResult<Arc<Table>> {
+        let open = self.open();
+        let made = open.tables.get(&send).and_then(|made| made.last.as_ref());
+        let (_, seen) = made.ok_or(CommandError::NoAnswer)?;
+        Ok(seen.table.clone())
+    }
+
+    pub fn stop_table(&self, send: u32) {
+        let stopped = self.open().tables.remove(&send);
         drop(stopped);
     }
 }
@@ -1179,6 +1246,7 @@ pub async fn cancel_send(send: u32, sends: State<'_, Sends>) -> CmdResult<bool> 
 #[command]
 pub async fn forget_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
     sends.stop_filter(send);
+    sends.stop_table(send);
     let forgotten = sends.open().sends.remove(&send);
     drop(forgotten);
     Ok(())
@@ -1225,7 +1293,7 @@ mod tests {
         let made = |sends: &Sends| {
             let open = sends.open();
             let filter = open.filters.get(&1)?;
-            filter.made.as_ref().map(|(number, _)| *number)
+            filter.last.as_ref().map(|(number, _)| *number)
         };
         assert_eq!(made(&sends), Some(one));
         sends.filtered(1, two, body()).unwrap();
@@ -1235,6 +1303,26 @@ mod tests {
         assert_eq!(sends.filtered(1, two, body()), Err(CommandError::NoAnswer));
         let gone = sends.filtering(2, Stop::default());
         assert_eq!(gone, Err(CommandError::NoAnswer));
+    }
+
+    #[test]
+    fn a_table_is_read_until_another_is_made_of_it() {
+        let sends = with(1, One::Past(SendState::Cancelled));
+        let stop = Stop::default();
+        let body = Body::of(b"a\n1\n2").unwrap();
+        let table = SeenTable {
+            table: Arc::new(body.csv_table(&stop).unwrap()),
+            arranged: Arc::new(Arranged::AS_IT_CAME),
+        };
+        let one = sends.tabling(1, stop.clone()).unwrap();
+        sends.tabled(1, one, table.clone()).unwrap();
+        let two = sends.tabling(1, Stop::default()).unwrap();
+        assert!(stop.is_stopped() && sends.table(1, one).is_ok());
+        assert!(sends.table(1, two).is_err());
+        sends.tabled(1, two, table).unwrap();
+        assert!(sends.table(1, one).is_err() && sends.table(1, two).is_ok());
+        sends.stop_table(1);
+        assert!(sends.table(1, two).is_err());
     }
 
     #[test]

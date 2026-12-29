@@ -1,32 +1,44 @@
 //! A body written to a file that the person chose.
 
+use std::fs::File;
 use std::io::{self, Write};
 use std::path::Path;
 
 use super::{BLOCK, Body};
 
+/// Makes a file at `path` with what `write` puts in it. What was there is replaced only once all
+/// of it is written.
+pub(crate) fn write_new(
+    path: &Path,
+    write: impl FnOnce(&mut File) -> io::Result<()>,
+) -> io::Result<()> {
+    let folder = path
+        .parent()
+        .filter(|folder| !folder.as_os_str().is_empty());
+    let mut builder = tempfile::Builder::new();
+    builder.prefix(".spelaionapi-");
+    // As any other new file: a temporary one is only for who makes it.
+    #[cfg(unix)]
+    builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
+    let mut file = builder.tempfile_in(folder.unwrap_or(Path::new(".")))?;
+    write(file.as_file_mut())?;
+    file.as_file().sync_all()?;
+    file.persist(path).map_err(|error| error.error)?;
+    Ok(())
+}
+
 impl Body {
-    /// Writes it whole to `path`, as it came and out of its encoding. What was there is replaced
-    /// only once all of it is written.
+    /// Writes it whole to `path`, as it came and out of its encoding.
     pub fn save(&self, path: &Path) -> io::Result<()> {
-        let folder = path
-            .parent()
-            .filter(|folder| !folder.as_os_str().is_empty());
-        let mut builder = tempfile::Builder::new();
-        builder.prefix(".spelaionapi-");
-        // As any other new file: a temporary one is only for who makes it.
-        #[cfg(unix)]
-        builder.permissions(std::os::unix::fs::PermissionsExt::from_mode(0o666));
-        let mut file = builder.tempfile_in(folder.unwrap_or(Path::new(".")))?;
-        let mut at = 0;
-        while at < self.len() {
-            let block = self.bytes(at, BLOCK)?;
-            at += block.len() as u64;
-            file.write_all(&block)?;
-        }
-        file.as_file().sync_all()?;
-        file.persist(path).map_err(|error| error.error)?;
-        Ok(())
+        write_new(path, |file| {
+            let mut at = 0;
+            while at < self.len() {
+                let block = self.bytes(at, BLOCK)?;
+                at += block.len() as u64;
+                file.write_all(&block)?;
+            }
+            Ok(())
+        })
     }
 }
 

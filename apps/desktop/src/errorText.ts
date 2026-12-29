@@ -658,6 +658,8 @@ export function errorText(t: Say, error: CommandError): string {
       return searchProblemText(t, error.problem);
     case "noPath":
       return pathProblemText(t, error.problem);
+    case "noTable":
+      return t(`answer.noTable.${error.problem.kind}`);
     case "notFormatted":
       return notFormattedText(t, error.problem);
     case "notShown":

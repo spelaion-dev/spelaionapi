@@ -70,6 +70,30 @@ export const commands = {
 	 */
 	keepPath: (request: string | null, known: RecentPathItem[], path: string, keptAs: KeptAsItem) => typedError<RecentPathItem[], CommandError_Serialize>(__TAURI_INVOKE("keep_path", { request, known, path, keptAs })),
 	/**
+	 *  Reads an answer as a table: the list that a path finds in it, or itself with no path. The one
+	 *  before stays until this one is read.
+	 */
+	makeTable: (send: number, path: string | null) => typedError<TableItem, CommandError_Serialize>(__TAURI_INVOKE("make_table", { send, path })),
+	/**
+	 *  Has only the rows of its table with a text in some cell, whatever its case, by the order of a
+	 *  column. An empty text is in every row, and with no `sort` they go as they came.
+	 */
+	arrangeTable: (send: number, filter: string, sort: SortItem | null) => typedError<TableItem, CommandError_Serialize>(__TAURI_INVOKE("arrange_table", { send, filter, sort })),
+	/**  Stops reading an answer as a table, and lets go of the one there is. */
+	stopTable: (send: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("stop_table", { send })),
+	tableColumns: (send: number, table: number) => typedError<ColumnItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("table_columns", { send, table })),
+	/**  The cells of a window of a table. */
+	readTable: (send: number, table: number, window: TableWindowItem) => typedError<TableRowItem[], CommandError_Serialize>(__TAURI_INVOKE("read_table", { send, table, window })),
+	/**  The rows that are seen of a table as CSV, to be copied. */
+	copyTable: (send: number, table: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("copy_table", { send, table })),
+	/**  The whole of a cell; `null` when there is nothing in it. */
+	copyCell: (send: number, table: number, row: number, column: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("copy_cell", { send, table, row, column })),
+	/**
+	 *  Asks the person for a file, in the system's own dialog, and writes to it the rows that are
+	 *  seen of a table as CSV. Answers with the file, or `null` when the person closed the dialog.
+	 */
+	saveTable: (send: number, table: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("save_table", { send, table })),
+	/**
 	 *  An answer's picture as a `data:` address, the only kind of picture that the page's policy lets
 	 *  it draw. Its type is what its bytes are, never what the server says.
 	 */
@@ -483,6 +507,15 @@ export type BodyWindowItem = {
 	count: number,
 };
 
+export type CellItem = {
+	kind: CellKindItem,
+	/**  Only its start, when it `is_cut`. */
+	text: string,
+	isCut: boolean,
+};
+
+export type CellKindItem = "text" | "number" | "bool" | "null" | "inside";
+
 export type ChangeItem = ChangeItem_Serialize | ChangeItem_Deserialize;
 
 export type ChangeItem_Deserialize = {
@@ -541,6 +574,22 @@ export type CodeItem = {
 };
 
 export type CodeLanguageItem = "python" | "javaScript" | "go" | "java" | "cSharp" | "php" | "ruby" | "kotlin" | "powerShell" | "swift" | "c" | "rust" | "wget" | "http";
+
+export type ColumnItem = ColumnItem_Serialize | ColumnItem_Deserialize;
+
+export type ColumnItem_Deserialize = {
+	/**  `null`: the header of the CSV has no name for it. */
+	name?: string | null,
+	/**  How many characters its longest value has, of the first rows, and its name. */
+	longest: number,
+};
+
+export type ColumnItem_Serialize = {
+	/**  `null`: the header of the CSV has no name for it. */
+	name: string | null,
+	/**  How many characters its longest value has, of the first rows, and its name. */
+	longest: number,
+};
 
 /**  Why a command failed. `kind` tells the variants apart on the wire. */
 export type CommandError = CommandError_Serialize | CommandError_Deserialize;
@@ -614,6 +663,8 @@ review: number } |
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  A path finds nothing that can be shown in the answer: why. */
 { kind: "noPath"; problem: PathProblemItem_Deserialize } | 
+/**  The answer, or what a path finds in it, is not shown as a table: why. */
+{ kind: "noTable"; problem: NoTableItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
 { kind: "notFormatted"; problem: NotFormattedItem } | 
 /**  The answer's picture cannot be drawn. It can still be saved. */
@@ -692,6 +743,8 @@ review: number } |
 { kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  A path finds nothing that can be shown in the answer: why. */
 { kind: "noPath"; problem: PathProblemItem_Serialize } | 
+/**  The answer, or what a path finds in it, is not shown as a table: why. */
+{ kind: "noTable"; problem: NoTableItem } | 
 /**  The answer cannot be laid out to be read. It is still there as it came. */
 { kind: "notFormatted"; problem: NotFormattedItem } | 
 /**  The answer's picture cannot be drawn. It can still be saved. */
@@ -1271,7 +1324,7 @@ export type ListedItem_Serialize = {
 };
 
 /**  What a body can be shown as. */
-export type LookItem = "text" | "json" | "xml" | "picture";
+export type LookItem = "text" | "json" | "xml" | "csv" | "picture";
 
 export type MistakeItem = { kind: "empty" } | { kind: "tooLong" } | { kind: "written" } | { kind: "function"; name: string } | { kind: "variable" } | { kind: "tooDeep" };
 
@@ -1320,6 +1373,13 @@ unverified: boolean } |
 to: string; 
 /**  That server is not verified. */
 unverified: boolean };
+
+/**  Why there is no table. */
+export type NoTableItem = 
+/**  It is not a list of objects, nor a CSV. */
+{ kind: "notList" } | { kind: "tooWide" } | { kind: "tooLarge" } | { kind: "stopped" } | 
+/**  To be copied: it can be saved. */
+{ kind: "tooLongToCopy" };
 
 /**  Why a text is no command to paste. */
 export type NotCurlItem = "anotherCommand" | "noAddress";
@@ -2111,6 +2171,11 @@ export type SizeItem = {
 	rows: number,
 };
 
+export type SortItem = {
+	column: number,
+	descending: boolean,
+};
+
 /**  What has come of an answer that is a stream of events. They are read by `read_body`. */
 export type StreamItem = StreamItem_Serialize | StreamItem_Deserialize;
 
@@ -2136,6 +2201,30 @@ export type StreamItem_Serialize = {
 	raw: SizeItem,
 	/**  The text of a language model; `null` when there is nothing of one. */
 	joined: SizeItem | null,
+};
+
+/**  A table with the rows that are seen of it. */
+export type TableItem = {
+	/**  What it is called by. Arranging it makes another. */
+	table: number,
+	/**  How many are seen, of `rows`. */
+	seen: number,
+	rows: number,
+};
+
+export type TableRowItem = {
+	/**  Its place in the list, from 0, however it is arranged. */
+	place: number,
+	/**  One for each column of the window. `null`: this one has no such field. */
+	cells: (CellItem | null)[],
+};
+
+export type TableWindowItem = {
+	/**  The first row of the ones that are seen, from 0. */
+	first: number,
+	count: number,
+	firstColumn: number,
+	columns: number,
 };
 
 /**  What can be gone to. */

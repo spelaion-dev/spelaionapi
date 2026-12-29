@@ -136,8 +136,11 @@
      letters. */
   --body-search-w: 280px;
   --body-path-w: 320px;
+  --table-filter-w: 200px;
   --body-font-size: var(--text-md);
   --body-row-h: 20px;
+  /* What `TableViewer` leaves at each side of a value. */
+  --table-pad: 1ch;
   /* The names of an answer's timings. */
   --facts-name-w: 200px;
   /* The welcome screen's column. */
@@ -160,6 +163,8 @@
   --settings-field-w: 360px;
   --settings-number-w: 160px;
   /* Stacking order, lowest first. */
+  /* What stays in its place while the rest of its own box scrolls. */
+  --z-fixed: 1;
   --z-dialog: 10;
   --z-popover: 20;
   /* Motion */
@@ -1988,6 +1993,9 @@ select.rows-field {
 .body-search-field {
   width: var(--body-search-w);
 }
+.body-search-field.table-filter {
+  width: var(--table-filter-w);
+}
 .body-search-outcome {
   margin: 0 var(--space-xs);
   color: var(--muted);
@@ -2095,6 +2103,75 @@ select.rows-field {
   color: var(--fg);
   background: var(--warning-soft);
   outline: var(--hairline) solid var(--accent);
+}
+/* A table of an answer (`TableViewer`): only the cells in sight are in the page, each one at its
+   place. The names stay at the top, and the number of each row at the left. */
+.table-view {
+  position: relative;
+}
+.table-row {
+  position: relative;
+  height: var(--body-row-h);
+}
+.table-row:not(.table-head):hover {
+  background: var(--hover);
+}
+.table-head {
+  z-index: var(--z-fixed);
+  background: var(--panel);
+}
+.table-number {
+  position: sticky;
+  left: 0;
+  z-index: var(--z-fixed);
+  width: var(--table-number-w);
+  height: 100%;
+  padding-inline-end: var(--table-pad);
+  border-right: var(--hairline) solid var(--line);
+  color: var(--muted);
+  background: var(--editor-bg);
+  text-align: end;
+  user-select: none;
+}
+.table-head > .table-number {
+  background: var(--panel);
+}
+.table-cell {
+  position: absolute;
+  top: 0;
+  height: 100%;
+  overflow: hidden;
+  padding: 0 var(--table-pad);
+  border-right: var(--hairline) solid var(--line);
+  border-bottom: var(--hairline) solid var(--line);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  unicode-bidi: isolate;
+}
+.table-cell[data-kind="number"] {
+  text-align: end;
+}
+.table-cell[data-kind="null"] {
+  color: var(--muted);
+}
+.table-name {
+  display: flex;
+  gap: var(--table-pad);
+  cursor: pointer;
+}
+.table-name:hover {
+  background: var(--hover);
+}
+.table-text {
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+.table-view:focus-visible {
+  outline: none;
+}
+.table-view:focus-visible .table-here {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
 }
 /* An answer's picture, whole. */
 .body-picture {

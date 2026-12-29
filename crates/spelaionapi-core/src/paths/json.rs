@@ -223,13 +223,13 @@ fn finds_one(segments: &[Segment]) -> bool {
 
 /// A number of the body or of the path. A whole one is compared by every digit.
 #[derive(Debug, Clone, Copy)]
-enum Number {
+pub(crate) enum Number {
     Whole(i128),
     Other(f64),
 }
 
 impl Number {
-    fn of(raw: &[u8]) -> Self {
+    pub fn of(raw: &[u8]) -> Self {
         let text = str::from_utf8(raw).unwrap_or_default();
         match text.parse() {
             Ok(whole) => Self::Whole(whole),
@@ -237,15 +237,30 @@ impl Number {
         }
     }
 
-    fn compared(self, other: Self) -> Option<Ordering> {
-        let float = |number| match number {
+    fn float(self) -> f64 {
+        match self {
             Self::Whole(whole) => whole as f64,
             Self::Other(other) => other,
-        };
+        }
+    }
+
+    fn compared(self, other: Self) -> Option<Ordering> {
         match (self, other) {
             (Self::Whole(one), Self::Whole(other)) => Some(one.cmp(&other)),
-            (one, other) => float(one).partial_cmp(&float(other)),
+            (one, other) => one.float().partial_cmp(&other.float()),
         }
+    }
+
+    /// The order to sort by. `compared` is not one: two whole numbers can be different, and both
+    /// the same as a third that has less digits.
+    pub fn in_order(self, other: Self) -> Ordering {
+        let same = || match (self, other) {
+            (Self::Whole(one), Self::Whole(other)) => one.cmp(&other),
+            (Self::Whole(_), Self::Other(_)) => Ordering::Less,
+            (Self::Other(_), Self::Whole(_)) => Ordering::Greater,
+            (Self::Other(_), Self::Other(_)) => Ordering::Equal,
+        };
+        self.float().total_cmp(&other.float()).then_with(same)
     }
 }
 

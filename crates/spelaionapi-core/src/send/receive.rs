@@ -143,7 +143,7 @@ impl Answer {
     pub fn formatted(&self) -> Result<Body, NotFormatted> {
         let make = || match self.look() {
             Look::Formatted(format) => self.body.laid_out(format),
-            Look::Text | Look::Picture(_) => Err(NotFormatted::NotOne),
+            Look::Text | Look::Csv | Look::Picture(_) => Err(NotFormatted::NotOne),
         };
         self.formatted.get_or_init(make).clone()
     }

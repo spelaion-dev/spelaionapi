@@ -14,6 +14,7 @@ use crate::postman::NotPostmanItem;
 use crate::problems::{FileProblemItem, SettingProblemItem};
 use crate::requests::SaveProblemItem;
 use crate::sends::DraftProblemItem;
+use crate::tables::NoTableItem;
 
 /// What every command returns.
 pub type CmdResult<T> = Result<T, CommandError>;
@@ -119,6 +120,9 @@ pub enum CommandError {
     /// A path finds nothing that can be shown in the answer: why.
     #[error("the path was not followed: {problem:?}")]
     NoPath { problem: PathProblemItem },
+    /// The answer, or what a path finds in it, is not shown as a table: why.
+    #[error("there is no table: {problem:?}")]
+    NoTable { problem: NoTableItem },
     /// The answer cannot be laid out to be read. It is still there as it came.
     #[error("the answer is not laid out: {problem:?}")]
     NotFormatted { problem: NotFormattedItem },

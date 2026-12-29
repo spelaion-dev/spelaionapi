@@ -2,6 +2,8 @@
 //! read: the page has a window of its rows at a time. A picture is the one thing that is given
 //! whole, to be drawn, and never a large one.
 
+use std::io;
+use std::path::Path;
 use std::time::Duration;
 
 use base64::Engine as _;
@@ -28,6 +30,7 @@ pub enum LookItem {
     Text,
     Json,
     Xml,
+    Csv,
     Picture,
 }
 
@@ -37,6 +40,7 @@ impl From<Look> for LookItem {
             Look::Text => Self::Text,
             Look::Formatted(Format::Json) => Self::Json,
             Look::Formatted(Format::Xml) => Self::Xml,
+            Look::Csv => Self::Csv,
             Look::Picture(_) => Self::Picture,
         }
     }
@@ -563,11 +567,24 @@ pub async fn save_body(
     sends: State<'_, Sends>,
 ) -> CmdResult<Option<String>> {
     let answer = sends.answer(send)?;
+    save_as(&window, answer.file_name(), move |path| {
+        answer.body.save(path)
+    })
+    .await
+}
+
+/// Asks the person for a file, called `name` unless they say otherwise, and has it written.
+/// Answers with the file, or `None` when the person closed the dialog.
+pub(crate) async fn save_as(
+    window: &WebviewWindow,
+    name: String,
+    write: impl FnOnce(&Path) -> io::Result<()> + Send + 'static,
+) -> CmdResult<Option<String>> {
     let dialog = window
         .dialog()
         .file()
-        .set_parent(&window)
-        .set_file_name(answer.file_name());
+        .set_parent(window)
+        .set_file_name(name);
     blocking(move || {
         let not_saved = |detail| CommandError::NotSaved { detail };
         let Some(chosen) = dialog.blocking_save_file() else {
@@ -576,10 +593,7 @@ pub async fn save_body(
         let path = chosen
             .into_path()
             .map_err(|error| not_saved(error.to_string()))?;
-        answer
-            .body
-            .save(&path)
-            .map_err(|error| not_saved(error.to_string()))?;
+        write(&path).map_err(|error| not_saved(error.to_string()))?;
         Ok(Some(path.display().to_string()))
     })
     .await
