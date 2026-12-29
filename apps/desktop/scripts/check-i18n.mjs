@@ -55,6 +55,20 @@ export function localeProblems(locales) {
   return problems;
 }
 
+/** The words that a thing is not called by in a language, and the one that it is. */
+const ONE_WORD = { es: [[/\bficheros?\b/iu, "archivo"]] };
+
+/** Where a text calls a thing by a word that is not its own. */
+export function wordProblems(locales) {
+  return Object.entries(ONE_WORD).flatMap(([locale, words]) =>
+    Object.entries(locales[locale] ?? {}).flatMap(([ns, table]) =>
+      Object.entries(flatten(table)).flatMap(([key, text]) =>
+        words.filter(([wrong]) => wrong.test(text)).map(([wrong, word]) => `${locale}: ${ns}:${key} says "${text.match(wrong)[0]}", and here it is "${word}"`),
+      ),
+    ),
+  );
+}
+
 /** The literal keys a source file asks for that the English locale lacks. A file's namespaces
  *  are the ones its `useTranslation(...)` names; keys built at run time are not checked. */
 export function missingKeys(code, locale) {
@@ -89,14 +103,14 @@ function main() {
     return Object.fromEntries(files.map((f) => [f.replace(/\.json$/, ""), JSON.parse(readFileSync(join(dir, f), "utf8"))]));
   };
   const locales = Object.fromEntries(LOCALES.map((locale) => [locale, read(locale)]));
-  const problems = localeProblems(locales);
+  const problems = [...localeProblems(locales), ...wordProblems(locales)];
   for (const file of sources(src)) {
     for (const key of missingKeys(readFileSync(file, "utf8"), locales.en)) {
       problems.push(`${relative(src, file).replaceAll("\\", "/")}: asks for ${key}, which en lacks`);
     }
   }
   if (problems.length > 0) {
-    console.error(`Translations are incomplete (every text needs English and Spanish):\n${problems.join("\n")}`);
+    console.error(`The translations are not right (every text needs English and Spanish, and each thing has one word):\n${problems.join("\n")}`);
     process.exitCode = 1;
   } else {
     console.log(`Translations: ${LOCALES.join(" and ")} have the same texts.`);

@@ -38,7 +38,9 @@ case " $* " in
 esac
 `;
 
-function machine(t) {
+/** `limit`: the seconds that a download gets. Only who waits for it to be reached has a short one: a
+ *  busy computer needs more than one to start what is not slow. */
+function machine(t, limit = 120) {
   const fake = mkdtempSync(join(tmpdir(), "system-packages-")).replaceAll("\\", "/");
   t.after(() => rmSync(fake, { recursive: true, force: true }));
   for (const folder of ["bin", "mirror", "archives", "kept"]) mkdirSync(join(fake, folder));
@@ -53,7 +55,7 @@ function machine(t) {
   writeFileSync(join(fake, "mirrors"), "near\nfar\nfarther\n");
   const run = (...args) =>
     new Promise((done) => {
-      const env = { ...process.env, FAKE: fake, APT_ARCHIVES: `${fake}/archives`, APT_MIRRORS: `${fake}/mirrors`, APT_LIMIT: "1" };
+      const env = { ...process.env, FAKE: fake, APT_ARCHIVES: `${fake}/archives`, APT_MIRRORS: `${fake}/mirrors`, APT_LIMIT: String(limit) };
       // Its own programs go first, whatever Git Bash puts in PATH.
       const args_ = ["-c", 'PATH="$(cd "$FAKE/bin" && pwd):$PATH" exec bash "$@"', "bash", SCRIPT.replaceAll("\\", "/"), ...args];
       execFile(BASH, args_, { env }, (error, stdout, stderr) => done({ code: error === null ? 0 : error.code, stdout, stderr }));
@@ -110,13 +112,13 @@ test("a kept package that is not the one of the signed index is never installed"
 });
 
 test("a download that does not end is cut and tried with another mirror, and not for ever", { skip }, async (t) => {
-  const { install, installed, slow, mirrors } = machine(t);
+  const { install, installed, slow, mirrors } = machine(t, 3);
   slow(1);
   assert.equal((await install()).code, 0);
   assert.equal(installed(), ALL);
   assert.equal(mirrors(), "far\nfarther\n");
 
-  const never = machine(t);
+  const never = machine(t, 1);
   never.slow(99);
   assert.equal((await never.install()).code, 1);
   assert.equal(never.installed(), "");

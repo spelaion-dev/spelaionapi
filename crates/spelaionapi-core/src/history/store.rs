@@ -198,6 +198,16 @@ fn make_room(database: &Connection, most: usize) -> Result<(), HistoryError> {
     Ok(())
 }
 
+/// What came of asking for the old ones to be deleted.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OldSends {
+    /// There was none.
+    None,
+    Deleted,
+    /// It was being done already: whoever does it knows how it ends.
+    BeingDeleted,
+}
+
 /// What was sent before. Every call waits for the disk.
 pub struct History {
     database: Mutex<Connection>,
@@ -312,17 +322,20 @@ impl History {
         Ok(Some(id))
     }
 
-    /// Deletes what was sent before what `since` says, in milliseconds since 1970, and says
-    /// whether there was any. It is asked before each part, as the person can choose another time
-    /// meanwhile: with `None` nothing more goes. While this is being done, to ask for it again
-    /// does nothing.
-    pub fn delete_old(&self, since: impl Fn() -> Option<i64>) -> Result<bool, HistoryError> {
+    /// Deletes what was sent before what `since` says, in milliseconds since 1970. It is asked
+    /// before each part, as the person can choose another time meanwhile: with `None` nothing more
+    /// goes. While this is being done, to ask for it again does nothing.
+    pub fn delete_old(&self, since: impl Fn() -> Option<i64>) -> Result<OldSends, HistoryError> {
         let _deleting = match self.deleting_old.try_lock() {
             Ok(guard) => guard,
             Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return Ok(false),
+            Err(TryLockError::WouldBlock) => return Ok(OldSends::BeingDeleted),
         };
-        self.delete_in_parts(i64::MAX, since)
+        Ok(if self.delete_in_parts(i64::MAX, since)? {
+            OldSends::Deleted
+        } else {
+            OldSends::None
+        })
     }
 
     /// Deletes, up to the one `last`, what was sent before what `since` says. Between two parts

@@ -317,9 +317,12 @@ fn what_is_too_old_is_deleted_and_nothing_of_it_is_left() {
         })
         .collect();
     written_in(dir.path(), &format!("values {}", rows.join(", ")));
-    assert!(!history.delete_old(|| Some(0)).unwrap());
+    assert_eq!(history.delete_old(|| Some(0)).unwrap(), OldSends::None);
     assert_eq!(found(&history, "ancient", None).len(), 100);
-    assert!(history.delete_old(|| Some(10_000)).unwrap());
+    assert_eq!(
+        history.delete_old(|| Some(10_000)).unwrap(),
+        OldSends::Deleted
+    );
     assert!(found(&history, "ancient", None).is_empty());
     assert_eq!(history.list(None, 999).unwrap().len(), 333);
     let bytes = std::fs::read(dir.path().join("api/history.db")).unwrap();
@@ -409,14 +412,15 @@ fn while_the_old_ones_are_deleted_others_are_kept_and_listed() {
     let kept = Mutex::new(Vec::new());
     let since = || {
         // To ask for it again while it is done waits for nothing.
-        assert!(!history.delete_old(|| panic!("it began again")).unwrap());
+        let again = history.delete_old(|| panic!("it began again"));
+        assert_eq!(again.unwrap(), OldSends::BeingDeleted);
         let id = history.keep(&trace("http://a"), &SendState::Cancelled, true);
         let id = id.unwrap().unwrap();
         assert_eq!(history.list(None, 1).unwrap()[0].id, id);
         kept.lock().unwrap().push(id);
         Some(10_000)
     };
-    assert!(history.delete_old(since).unwrap());
+    assert_eq!(history.delete_old(since).unwrap(), OldSends::Deleted);
     let kept = kept.into_inner().unwrap();
     assert_eq!(kept.len(), 2);
     let left = history.list(None, usize::MAX).unwrap();
@@ -432,11 +436,37 @@ fn to_choose_another_time_changes_what_is_being_deleted() {
     let asked = AtomicUsize::new(0);
     // After the first part, for ever.
     let since = || (asked.fetch_add(1, Ordering::Relaxed) == 0).then_some(10_000);
-    assert!(history.delete_old(since).unwrap());
+    assert_eq!(history.delete_old(since).unwrap(), OldSends::Deleted);
     let left = || history.list(None, usize::MAX).unwrap().len();
     assert_eq!(left(), 2 * PART);
-    assert!(!history.delete_old(|| None).unwrap());
+    assert_eq!(history.delete_old(|| None).unwrap(), OldSends::None);
     assert_eq!(left(), 2 * PART);
+}
+
+/// The list is what is left, and the rest goes when it can.
+#[test]
+fn a_deletion_that_fails_half_way_leaves_the_rest_and_can_be_asked_for_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    many_in(dir.path(), 3 * PART);
+    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
+    let refuse = format!(
+        "create trigger refuse before delete on sends when old.id = {}
+         begin select raise(abort, 'no'); end",
+        PART + 1
+    );
+    database.execute_batch(&refuse).unwrap();
+    assert!(history.clear().is_err());
+    let left = history.list(None, usize::MAX).unwrap();
+    assert_eq!(left.len(), 2 * PART);
+    // Nor are the old ones, and it is not taken for being done still.
+    assert!(history.delete_old(|| Some(10_000)).is_err());
+    assert_eq!(history.list(None, usize::MAX).unwrap().len(), 2 * PART);
+    database.execute_batch("drop trigger refuse").unwrap();
+    let old = history.delete_old(|| Some(10_000));
+    assert_eq!(old.unwrap(), OldSends::Deleted);
+    history.clear().unwrap();
+    assert!(history.list(None, 1).unwrap().is_empty());
 }
 
 /// What `work` asks of the database: the steps that it goes through, in thousands, and the rows

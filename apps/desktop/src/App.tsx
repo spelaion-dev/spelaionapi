@@ -138,10 +138,13 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const keepNow = useKeeping(tabsState, changed, open.status === "ok" && open.data !== null);
   const closedTabs = useClosedTabs(tabsState, changed);
   useAutoSave(tabsState, changed, settings.editorAutoSave, requests.saveOnItsOwn);
-  const history = useHistory(panel.kind === "history");
+  const history = useHistory(panel.kind === "history", settings.historyKeepFor);
   /** How many times its command was run: each one takes the focus to it. */
   const [historyAsked, setHistoryAsked] = useState(0);
   const [dialog, setDialog] = useState<Open | null>(null);
+  /** What something that ends later goes by: the person may have closed the one that asked for it. */
+  const dialogNow = useRef(dialog);
+  dialogNow.current = dialog;
   /** What the sends of the tabs ask, each after the one before. */
   const [asks, setAsks] = useState<readonly { readonly tab: number; readonly ask: Ask }[]>([]);
   const onAsk = useCallback((tab: number, ask: Ask | null) => {
@@ -1056,20 +1059,27 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             environment={environment.name}
             taken={variables?.all.map(({ name }) => name) ?? []}
             onMake={async (name, place) => {
+              // The dialog says it, or the window if it was closed meanwhile.
+              const say = (why: string) => {
+                if (dialogNow.current === dialog) return why;
+                setNotDone(why);
+                return null;
+              };
+              setNotDone(null);
               const opened = await commands.openEnvironment(environment.id);
-              if (opened.status === "error") return errorText(t, opened.error);
+              if (opened.status === "error") return say(errorText(t, opened.error));
               const says = opened.data;
               // Somebody else may have written it since.
-              if (Object.keys(says.variables).some((one) => one.toLowerCase() === name.toLowerCase())) return t("variables.exists", { name });
+              if (Object.keys(says.variables).some((one) => one.toLowerCase() === name.toLowerCase())) return say(t("variables.exists", { name }));
               const isKept = place === "keychain";
               const value: ValueItem = isKept ? { kind: "secret", value: place } : { kind: "text", value: asWritten(selected.text) };
               const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: value } }, isKept ? [{ name, secret: selected.text }] : [], []);
               await refreshEnvironments();
-              if (result.status === "error") return errorText(t, result.error);
-              if (!selected.isThere()) return t("variables.notWritten", { name, written: `{{${name}}}` });
+              if (result.status === "error") return say(errorText(t, result.error));
+              if (!selected.isThere()) return say(t("variables.notWritten", { name, written: `{{${name}}}` }));
               // The dialog has to be gone before: while it is there the field is inert, and what
               // is written in it is lost. The next frame may come before React has taken it away.
-              flushSync(() => setDialog(null));
+              flushSync(() => setDialog((now) => (now === dialog ? null : now)));
               selected.replace(`{{${name}}}`);
               return null;
             }}
