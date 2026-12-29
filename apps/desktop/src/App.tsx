@@ -1066,6 +1066,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: value } }, isKept ? [{ name, secret: selected.text }] : [], []);
               await refreshEnvironments();
               if (result.status === "error") return errorText(t, result.error);
+              if (!selected.isThere()) return t("variables.notWritten", { name, written: `{{${name}}}` });
               // The dialog has to be gone before: while it is there the field is inert, and what
               // is written in it is lost. The next frame may come before React has taken it away.
               flushSync(() => setDialog(null));

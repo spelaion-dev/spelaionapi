@@ -3,7 +3,7 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -83,7 +83,7 @@ pub(super) const TAKEN: &str =
      where body is not null or json_extract(request, '$.body') is not null";
 const OLDEST_BODIES: &str = "select id, octet_length(request) + coalesce(octet_length(body), 0)
      from sends indexed by sends_bodies
-     where body is not null or json_extract(request, '$.body') is not null
+     where id > ?1 and (body is not null or json_extract(request, '$.body') is not null)
      order by id";
 const DROP_BODIES: &str = "update sends set
          body = null,
@@ -97,6 +97,9 @@ const DROP_BODIES: &str = "update sends set
 /// The sends that are deleted at once. While they are written nobody else can read the file, so
 /// many are deleted in parts.
 pub(super) const PART: usize = 5_000;
+/// What the bodies of a part take, in bytes, give or take one: to write over them is most of the
+/// time.
+pub(super) const PART_BODIES: usize = 10 * 1024 * 1024;
 const DELETE_PART: &str = "delete from sends where id in (
          select id from sends indexed by sends_listed
          where id > ?1 and id <= ?2 and at_ms < ?3 order by id limit ?4)
@@ -183,7 +186,7 @@ fn make_room(database: &Connection, most: usize) -> Result<(), HistoryError> {
     }
     let mut last = 0i64;
     let mut query = database.prepare(OLDEST_BODIES)?;
-    let mut rows = query.query([])?;
+    let mut rows = query.query([0i64])?;
     while over > 0
         && let Some(row) = rows.next()?
     {
@@ -198,6 +201,8 @@ fn make_room(database: &Connection, most: usize) -> Result<(), HistoryError> {
 /// What was sent before. Every call waits for the disk.
 pub struct History {
     database: Mutex<Connection>,
+    /// Held while the old ones are deleted.
+    deleting_old: Mutex<()>,
 }
 
 impl History {
@@ -228,6 +233,7 @@ impl History {
         change.commit()?;
         Ok(Self {
             database: Mutex::new(database),
+            deleting_old: Mutex::new(()),
         })
     }
 
@@ -306,34 +312,72 @@ impl History {
         Ok(Some(id))
     }
 
-    /// Deletes what was sent before `at`, in milliseconds since 1970.
-    pub fn delete_before(&self, at: i64) -> Result<(), HistoryError> {
-        self.delete_in_parts(i64::MAX, at)
+    /// Deletes what was sent before what `since` says, in milliseconds since 1970, and says
+    /// whether there was any. It is asked before each part, as the person can choose another time
+    /// meanwhile: with `None` nothing more goes. While this is being done, to ask for it again
+    /// does nothing.
+    pub fn delete_old(&self, since: impl Fn() -> Option<i64>) -> Result<bool, HistoryError> {
+        let _deleting = match self.deleting_old.try_lock() {
+            Ok(guard) => guard,
+            Err(TryLockError::Poisoned(error)) => error.into_inner(),
+            Err(TryLockError::WouldBlock) => return Ok(false),
+        };
+        self.delete_in_parts(i64::MAX, since)
     }
 
-    /// Deletes, up to the one `last`, what was sent before `at`. Between two parts the file is let
-    /// go for as long as it was held: another SpelaionAPI that waits for it only looks now and
-    /// then, and would find it held again and again. One that is kept meanwhile stays.
-    fn delete_in_parts(&self, last: i64, at: i64) -> Result<(), HistoryError> {
+    /// Deletes, up to the one `last`, what was sent before what `since` says. Between two parts
+    /// the file is let go for as long as it was held: another SpelaionAPI that waits for it only
+    /// looks now and then, and would find it held again and again. One that is kept meanwhile
+    /// stays.
+    fn delete_in_parts(
+        &self,
+        last: i64,
+        since: impl Fn() -> Option<i64>,
+    ) -> Result<bool, HistoryError> {
         let mut after = 0;
-        loop {
+        let mut any = false;
+        while let Some(at) = since() {
             let started = Instant::now();
-            let deleted = self.delete_part(after, last, at)?;
+            let (deleted, next) = self.delete_part(after, last, at)?;
             let held = started.elapsed();
-            match deleted.iter().max() {
-                Some(id) if deleted.len() == PART => after = *id,
-                Some(_) | None => return Ok(()),
-            }
+            any |= deleted > 0;
+            let Some(next) = next else { break };
+            after = next;
             std::thread::sleep(held);
         }
+        Ok(any)
     }
 
-    fn delete_part(&self, after: i64, last: i64, at: i64) -> Result<Vec<i64>, HistoryError> {
+    /// How many went, and the one after which there may be more.
+    fn delete_part(
+        &self,
+        after: i64,
+        last: i64,
+        at: i64,
+    ) -> Result<(usize, Option<i64>), HistoryError> {
         let database = self.database();
+        let mut query = database.prepare(OLDEST_BODIES)?;
+        let mut rows = query.query([after])?;
+        let mut left = as_number(PART_BODIES);
+        let mut end = last;
+        while let Some(row) = rows.next()? {
+            left -= row.get::<_, i64>(1)?;
+            if left <= 0 {
+                end = last.min(row.get(0)?);
+                break;
+            }
+        }
+        drop(rows);
         let mut query = database.prepare(DELETE_PART)?;
         let deleted =
-            query.query_map(params![after, last, at, as_number(PART)], |row| row.get(0))?;
-        Ok(deleted.collect::<Result<_, _>>()?)
+            query.query_map(params![after, end, at, as_number(PART)], |row| row.get(0))?;
+        let deleted: Vec<i64> = deleted.collect::<Result<_, _>>()?;
+        let next = if deleted.len() == PART {
+            deleted.iter().max().copied()
+        } else {
+            (end < last).then_some(end)
+        };
+        Ok((deleted.len(), next))
     }
 
     /// The last ones first, up to `count`, from the one before `before`.
@@ -439,7 +483,7 @@ impl History {
                 .query_row("select coalesce(max(id), 0) from sends", [], |row| {
                     row.get(0)
                 })?;
-        self.delete_in_parts(last, i64::MAX)?;
+        self.delete_in_parts(last, || Some(i64::MAX))?;
         self.database().execute_batch("vacuum")?;
         Ok(())
     }

@@ -1282,7 +1282,9 @@ export type HistoryChangeItem =
 /**  One ended, and is not there. */
 { kind: "notKept"; problem: HistoryProblemItem } | 
 /**  The person deleted something of it. */
-{ kind: "deleted" };
+{ kind: "deleted" } | 
+/**  What was too old went, or could not go. */
+{ kind: "oldDeleted" };
 
 /**  What the history has now is not what it had. */
 export type HistoryChanged = {
@@ -1296,6 +1298,8 @@ export type HistoryPageItem_Deserialize = {
 	sends: ListedItem_Deserialize[],
 	/**  Whether there are older ones. */
 	more: boolean,
+	/**  Why what is too old is still there. */
+	oldNotDeleted?: HistoryProblemItem | null,
 };
 
 export type HistoryPageItem_Serialize = {
@@ -1303,6 +1307,8 @@ export type HistoryPageItem_Serialize = {
 	sends: ListedItem_Serialize[],
 	/**  Whether there are older ones. */
 	more: boolean,
+	/**  Why what is too old is still there. */
+	oldNotDeleted: HistoryProblemItem | null,
 };
 
 /**  Why the history could not be read or written. */
