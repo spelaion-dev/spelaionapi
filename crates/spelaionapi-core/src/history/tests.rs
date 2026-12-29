@@ -1,6 +1,7 @@
 //! What the store lets go of, and what it does not touch.
 
 use std::path::Path;
+use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
@@ -8,7 +9,7 @@ use rusqlite::Connection;
 use spelaion_files::secret_reading::SecretSources;
 
 use super::redacted::MOST_BODY;
-use super::store::{FIND, TAKEN};
+use super::store::{FIND, PART, TAKEN};
 use super::*;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
@@ -321,6 +322,56 @@ fn what_is_too_old_is_deleted_and_nothing_of_it_is_left() {
     let bytes = std::fs::read(dir.path().join("api/history.db")).unwrap();
     assert!(bytes.windows(6).any(|window| window == b"recent"));
     assert!(!bytes.windows(7).any(|window| window == b"ancient"));
+}
+
+/// Whoever else reads the file waits for each write whole, so none may be of all of them.
+#[test]
+fn many_are_deleted_in_parts() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    let many = 3 * PART;
+    // One of each five is not old.
+    written_in(
+        dir.path(),
+        &format!(
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < {many})
+             select iif(i % 5 = 0, 10_000, 1) as column1, null as column2, null as column3,
+                 'GET' as column4, 'https://a.test/' || i as column5, 200 as column6,
+                 '{{}}' as column7
+             from n"
+        ),
+    );
+    /// How many rows each write of `work` had.
+    fn writes(history: &History, work: impl FnOnce()) -> Vec<usize> {
+        let rows = Arc::new(AtomicUsize::new(0));
+        let writes = Arc::new(Mutex::new(Vec::new()));
+        {
+            let mut database = history.database();
+            let count = rows.clone();
+            let hook = move |_, _: &str, _: &str, _| {
+                count.fetch_add(1, Ordering::Relaxed);
+            };
+            database.update_hook(Some(hook)).unwrap();
+            let writes = writes.clone();
+            let hook = move || {
+                let rows = rows.swap(0, Ordering::Relaxed);
+                writes.lock().unwrap().push(rows);
+                false
+            };
+            database.commit_hook(Some(hook)).unwrap();
+        }
+        work();
+        let mut database = history.database();
+        database.commit_hook(None::<fn() -> bool>).unwrap();
+        let found = writes.lock().unwrap().clone();
+        found.into_iter().filter(|rows| *rows > 0).collect()
+    }
+    let old = writes(&history, || history.delete_before(10_000).unwrap());
+    assert_eq!(old, [PART, PART, 2 * PART / 5]);
+    assert_eq!(history.list(None, usize::MAX).unwrap().len(), 3 * PART / 5);
+    let rest = writes(&history, || history.clear().unwrap());
+    assert_eq!(rest, [3 * PART / 5]);
+    assert!(history.list(None, 1).unwrap().is_empty());
 }
 
 /// What `work` asks of the database: the steps that it goes through, in thousands, and the rows
