@@ -322,7 +322,11 @@ function notPostmanText(t: Say, problem: NotPostmanItem): string {
     case "oldFormat":
     case "tooLarge":
     case "tooMany":
+    case "swagger":
+    case "saysTooMuch":
       return t(`postman.not.${problem.kind}`);
+    case "openapiVersion":
+      return t("postman.not.openapiVersion", { version: problem.version });
     default: {
       const unknown: never = problem;
       return unknown;

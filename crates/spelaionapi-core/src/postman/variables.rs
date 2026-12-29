@@ -14,7 +14,7 @@ use crate::secrets::is_secret_name;
 /// The name of each variable here. Two of them never differ only in their case: a keychain may
 /// ignore it.
 #[derive(Default)]
-pub(super) struct Names {
+pub(crate) struct Names {
     /// By the name that it has in Postman, and by the collection when each has its own.
     ours: BTreeMap<(Option<usize>, String), String>,
     /// The names, in Postman, of what is not the same in two collections.

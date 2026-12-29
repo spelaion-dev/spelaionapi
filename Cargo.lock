@@ -5556,6 +5556,7 @@ dependencies = [
  "hyper",
  "hyper-util",
  "imagesize",
+ "indexmap 2.15.0",
  "ipnet",
  "jsonpath-rust",
  "memchr",

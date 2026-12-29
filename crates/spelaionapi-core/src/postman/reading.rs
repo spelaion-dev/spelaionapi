@@ -16,14 +16,15 @@ use super::work::{A_ROW, Work};
 use super::{Import, NewEnvironment, NewVariable, What, Worth, starts};
 use crate::collections::variable_names;
 
-/// Why a file cannot be imported: one of Postman's, or of the other programs' (`importing`).
+/// Why a file cannot be imported: one of Postman's, or of the other programs', or an OpenAPI
+/// (`importing`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotPostman {
     #[error("it is not a JSON: {detail}")]
     NotJson { detail: String },
     #[error("it is not a YAML: {detail}")]
     NotYaml { detail: String },
-    #[error("it is neither a collection nor an environment that can be read")]
+    #[error("it is neither a collection nor an environment that can be read, nor an OpenAPI")]
     Neither,
     #[error("it is a collection of the format v1: export it as v2.1")]
     OldFormat,
@@ -33,6 +34,12 @@ pub enum NotPostman {
     TooMany,
     #[error("it cannot be read: {detail}")]
     Unreadable { detail: String },
+    #[error("it is a Swagger 2.0, and only OpenAPI 3.0 and 3.1 are read")]
+    Swagger,
+    #[error("it is an OpenAPI {version}, and only 3.0 and 3.1 are read")]
+    OpenapiVersion { version: String },
+    #[error("it describes more than can be written")]
+    SaysTooMuch,
 }
 
 /// Nothing is imported when one of the files is not read.

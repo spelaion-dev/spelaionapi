@@ -266,6 +266,44 @@ async function readOthers(postman, shot) {
   return said;
 }
 
+/** An OpenAPI in two files, with a secret as an example and a server that is the test's. */
+function openapiFile() {
+  const folder = join(top, "openapi");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(
+    join(folder, "pets.yaml"),
+    `openapi: 3.1.0
+info: { title: Smoke pets, version: 1.0.0 }
+servers:
+  - { url: "${server.address}", description: Local }
+  - { url: "https://pets.example/v1", description: Live }
+security: [{ session: [] }]
+paths:
+  /echo:
+    post:
+      tags: [Pets, Shop]
+      summary: Add a pet
+      operationId: addPet
+      requestBody:
+        content:
+          application/json: { schema: { $ref: "models.yaml#/Pet" } }
+      callbacks: { added: {} }
+  /echo-of-openapi/{petId}:
+    get:
+      tags: [Pets]
+      summary: See a pet
+      parameters:
+        - { name: petId, in: path, required: true, example: 7 }
+        - { name: X-Api-Key, in: header, required: true, example: hunter-of-openapi }
+components:
+  securitySchemes:
+    session: { type: http, scheme: bearer }
+`,
+  );
+  writeFileSync(join(folder, "models.yaml"), "Pet:\n  type: object\n  properties:\n    name: { type: string, examples: [Luna] }\n    legs: { type: integer, default: 4 }\n");
+  return join(folder, "pets.yaml");
+}
+
 /** Writes the files to import in the open dialog, one on each line. */
 async function fillFiles(files) {
   await driver.evaluate(`(() => { const e = document.querySelector('dialog[open] textarea');
@@ -2189,6 +2227,73 @@ const steps = [
     },
   ],
   [
+    "an OpenAPI arrives as a collection with an environment for each server, and its other file is read only when it is said",
+    async () => {
+      const { postman, palette, ask, environment } = texts.en;
+      const says = (...all) => all.map((text) => `document.querySelector('dialog[open]').textContent.includes(${JSON.stringify(text)})`).join(" && ");
+      const had = readdirSync(join(personal, "environments"));
+      const environments = () => readdirSync(join(personal, "environments")).filter((one) => !had.includes(one));
+      const folders = (count) => postman.folders.replace("{{count}}", count);
+      await page.press("T", { ctrl: true });
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.import_postman);
+      await page.press("Enter");
+      await page.waitForDialog(postman.title);
+      await fillFiles([openapiFile()]);
+      await page.clickButton(postman.read);
+      await page.waitForDialog(postman.leftOut);
+      await page.waitFor("the other file asked about", says("Smoke pets", "Local", "Live", postman.otherFiles, "models.yaml", postman.secretsAsked, folders(1)));
+      expect(!(await driver.evaluate(says("hunter"))), "the dialog shows a secret");
+      expect(!(await driver.evaluate(says(postman.secretsGo + postman.keychain))), "it asks where to keep secrets that have no value");
+      await page.accessible("what an OpenAPI has");
+      await page.shot("83-import-openapi-light");
+      await page.clickButton(postman.readOtherFiles);
+      await page.waitFor("the other file read", `!(${says(postman.otherFiles)})`);
+      await driver.evaluate("document.querySelector('dialog[open] [data-value=path]').click()");
+      await page.waitFor("a folder for each path", says(folders(2)));
+      await driver.evaluate("document.querySelector('dialog[open] [data-value=tag]').click()");
+      await page.waitFor("a folder for each tag", says(folders(1)));
+      expect(!existsSync(join(apis, "smoke-pets")), "reading wrote a file");
+      await page.clickButton(postman.import);
+      await page.waitForNoDialog();
+      const file = await waitForFile("smoke-pets/pets/add-a-pet.toml", "/echo");
+      expect(file.includes("Luna"), `the example of the other file is not in\n${file}`);
+      const made = [file, written("smoke-pets/_folder.toml"), written("smoke-pets/pets/see-a-pet.toml"), ...environments().map((name) => readFileSync(join(personal, "environments", name), "utf8"))];
+      expect(environments().length === 2, `the environments that came are ${environments().join(", ")}`);
+      for (const text of made) expect(!text.includes("hunter"), `a secret is in\n${text}`);
+      expect(server.asked("/echo-of-openapi/7") === 0, "an import sent something");
+
+      // It is sent to the server that is chosen.
+      await page.press("E", { ctrl: true, shift: true });
+      await page.replaceIn(".tree-filter-field", "add a pet");
+      await page.press("Enter");
+      await page.waitFor("the request in a tab", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value.endsWith('/echo')`);
+      // With more than one, the person says which.
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      await page.clickButton("Smoke pets (Local)");
+      await page.sendByCommand();
+      await page.waitForDialog(ask.secretsTitle);
+      await page.replaceIn("dialog[open] input", "hunter2");
+      await page.press("Enter");
+      await page.waitForNoDialog();
+      await page.waitForAnswer("200 OK");
+      const { method, headers, body } = await echoed();
+      expect(method === "POST" && headers.includes("Bearer hunter2") && JSON.parse(body).name === "Luna" && JSON.parse(body).legs === 4, `the server got ${method} ${headers.join(" ")} ${body}`);
+
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      await page.clickButton(environment.none);
+      await page.replaceIn(".tree-filter-field", "");
+      await page.press("W", { ctrl: true });
+      await page.waitForTabs(["New request 1*"]);
+      await page.press("W", { ctrl: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "smoke-pets"), { recursive: true });
+      for (const one of environments()) rmSync(join(personal, "environments", one));
+      await page.comeBack();
+      await page.waitFor("the collection gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Smoke pets')`);
+    },
+  ],
+  [
     "a request is written in a tab, and a second one opens beside it",
     async () => {
       await page.press("T", { ctrl: true });
@@ -3198,6 +3303,13 @@ const steps = [
       await driver.evaluate("document.querySelector('dialog[open] details').open = true");
       await page.accessible("what an import has, in the dark theme");
       await page.shot("55-import-dark-spanish");
+      await page.clickButton(postman.back);
+      await page.waitForDialog(postman.files);
+      await fillFiles([openapiFile()]);
+      await page.clickButton(postman.read);
+      await page.waitForDialog(postman.otherFiles);
+      await page.accessible("what an OpenAPI has, in the dark theme");
+      await page.shot("84-import-openapi-dark-spanish");
       await page.press("Escape");
       await page.waitForNoDialog();
       const { finder } = texts.es;

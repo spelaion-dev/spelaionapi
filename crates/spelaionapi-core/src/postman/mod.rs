@@ -32,8 +32,8 @@ pub(crate) use reading::{
     text_of,
 };
 pub use reading::{NotPostman, NotRead, read_postman, read_postman_files};
-pub(crate) use secret_places::for_people;
-pub(crate) use variables::{as_variable, is_one as is_name};
+pub(crate) use secret_places::{TakenOut, description, for_people};
+pub(crate) use variables::{Names, as_variable, is_one as is_name};
 pub(crate) use work::{A_ROW, AGAIN, Work};
 pub use writing::{SecretsGo, Written};
 
@@ -117,6 +117,15 @@ impl Import {
         self.collections.iter().map(count).collect()
     }
 
+    /// Whether there is a secret to keep: one that is asked for has nowhere to go.
+    pub fn has_secrets_to_keep(&self) -> bool {
+        let mut all = self.environments.iter().flat_map(|one| &one.variables);
+        all.any(|variable| match variable.worth {
+            Worth::Secret(_) => true,
+            Worth::Text(_) | Worth::Asked => false,
+        })
+    }
+
     pub fn environments(&self) -> Vec<EnvironmentCount> {
         let is_secret = |variable: &&NewVariable| match variable.worth {
             Worth::Text(_) => false,
@@ -136,7 +145,7 @@ impl Import {
     }
 }
 
-/// Something that is not here as it was in Postman, or in the program that it comes from.
+/// Something that is not here as it was in Postman, or in what it comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
     /// The names of what it is in, from the collection in.
@@ -217,4 +226,22 @@ pub enum What {
     Part(String),
     /// A file, a folder or a request that could not be read, by its name.
     NotRead(String),
+    /// Something of a file or of an address that an OpenAPI names, and that was not read.
+    Elsewhere(String),
+    /// A reference that leads to nothing.
+    NotThere(String),
+    /// Another type, example or shape of a body: only the first is here.
+    OtherBody(String),
+    /// An example that would be too long: it stops where it can.
+    BodyCut,
+    /// Another tag of an operation, which is in the folder of the first.
+    OtherTag(String),
+    /// Another way to say who sends: only one is here.
+    OtherAuth(String),
+    /// A token that a service gives, by the name of what asks for it: it has to be written.
+    TokenAsked(String),
+    /// A variable of the address of a server, which has the value that it had by default.
+    ServerVariable(String),
+    /// The address of a server that does not say which one it is.
+    NoHost(String),
 }

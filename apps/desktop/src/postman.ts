@@ -23,6 +23,7 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "verificationOff":
     case "certificate":
     case "proxy":
+    case "bodyCut":
       return null;
     case "examples":
     case "checks":
@@ -44,6 +45,14 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "takenFromAnswer":
     case "part":
     case "notRead":
+    case "elsewhere":
+    case "notThere":
+    case "otherBody":
+    case "otherTag":
+    case "otherAuth":
+    case "tokenAsked":
+    case "serverVariable":
+    case "noHost":
       return what.name;
     case "renamed":
     case "folderVariableMoved":

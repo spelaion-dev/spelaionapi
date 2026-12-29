@@ -55,15 +55,15 @@ impl Arrived {
     pub fn try_of(texts: &[&str]) -> Result<Self, NotPostman> {
         let mut files = Files::default();
         for text in texts {
-            files.add(text)?;
+            files.add(text, None, &Choices::default())?;
         }
-        Ok(Self::new(files.together()?))
+        Ok(Self::new(files.together()?.import))
     }
 
     /// Files and folders of the disk.
     pub fn read(paths: &[&Path]) -> Self {
-        match read_files(paths) {
-            Ok(import) => Self::new(import),
+        match read_files(paths, &Choices::default()) {
+            Ok(read) => Self::new(read.import),
             Err(error) => panic!("{error}"),
         }
     }
@@ -272,17 +272,25 @@ info: { name: B }
 config: { environments: [{ name: Local, variables: [{ name: host, value: http://b.example }] }] }
 items: [{ info: { name: One, type: http }, http: { method: GET, url: "{{host}}/b" } }]
 "#;
+const OPENAPI: &str = r#"
+openapi: 3.1.0
+info: { title: Local }
+servers: [{ url: "http://o.example" }]
+paths: { /o: { get: { summary: One } } }
+"#;
 
 /// Each one is known by what it says, and none of them has the variables of another.
 #[test]
 fn files_of_each_program_arrive_together() {
-    let arrived = Arrived::of(&[POSTMAN, INSOMNIA, BRUNO, POSTMANS]);
-    let names = ["Local (P)", "Local (I)", "Local (B)"];
+    let arrived = Arrived::of(&[OPENAPI, POSTMAN, INSOMNIA, BRUNO, POSTMANS]);
+    // The one of an OpenAPI is called as its collection.
+    let names = ["Local (P)", "Local (I)", "Local (B)", "Local"];
     assert_eq!(arrived.environments(), names);
     for (environment, at, sent) in [
         (names[0], "P/One", "GET http://p.example/p\n"),
         (names[1], "I/One", "GET http://i.example/i\n"),
         (names[2], "B/One", "GET http://b.example/b\n"),
+        (names[3], "Local/One", "GET http://o.example/o\n"),
     ] {
         assert_eq!(arrived.sends(environment, at), sent);
     }
@@ -308,14 +316,14 @@ fn a_file_that_is_not_read_stops_all_of_them() {
         ("one.bru", format!("vars {{\n  password: {SECRET}\n}}")),
         ("empty.yaml", String::new()),
     ] {
-        let error = read_files(&[&fine, &put(name, &text)])
+        let error = read_files(&[&fine, &put(name, &text)], &Choices::default())
             .map(|_| ())
             .unwrap_err();
         assert!(error.file.ends_with(name), "{error}");
         assert!(!error.to_string().contains(SECRET), "{error}");
         assert!(!format!("{error:?}").contains(SECRET));
     }
-    let error = read_files(&[folder.path().join("none.yaml")])
+    let error = read_files(&[folder.path().join("none.yaml")], &Choices::default())
         .map(|_| ())
         .unwrap_err();
     assert!(matches!(error.problem, NotPostman::Unreadable { .. }));
@@ -475,7 +483,9 @@ fn nothing_grows_without_end() {
         let text = file.to_string();
         let started = std::time::Instant::now();
         let mut files = Files::default();
-        let read = files.add(&text).and_then(|()| files.together());
+        let read = files
+            .add(&text, None, &Choices::default())
+            .and_then(|()| files.together());
         assert!(
             started.elapsed().as_secs() < 60,
             "{name}: {:?}",

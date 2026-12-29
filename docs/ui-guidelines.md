@@ -170,9 +170,11 @@ a time.
   request has not is said over it (`PastedNotice`), one line for each. A copy hides what may be
   secret and says what it hid: showing it is asked for each time. A copy as code is the same dialog
   with the language, and also says what that language cannot send.
-- **An import from Postman, Insomnia or Bruno** (`PostmanDialog`, one for all) says what the files have, where their secrets go and what
+- **An import** (`PostmanDialog`, one for all) says what the files have, where their secrets go and what
   does not arrive, by kind and with its place, before anything is written. It only makes new
-  collections and environments.
+  collections and environments. The same dialog brings an OpenAPI, with what can be chosen of it
+  there: folders by tag or by path, and the name of each request. The other files that it names are
+  shown, and read only when the person says so.
 - **Saving** (Ctrl+S) writes only what changed. The first time it asks for a name and a folder, and
   says that a password written in the tab is saved too: it names the headers and parameters whose
   credential would be in the file as text.

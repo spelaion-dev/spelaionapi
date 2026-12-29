@@ -33,6 +33,8 @@ hyper-util = { version = "0.1", features = ["tokio"] }
 hayro = "0.10"
 # How many pixels a picture has, before a window draws it.
 imagesize = { version = "0.15", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
+# The fields of an OpenAPI in the order in which it has them.
+indexmap = "2"
 # The networks that go without a proxy: `10.0.0.0/8`.
 ipnet = "2"
 # It reads a JSONPath (RFC 9535); the core looks for what it finds. Its errors are `pest`'s, which

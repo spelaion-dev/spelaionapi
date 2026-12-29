@@ -19,6 +19,7 @@
 /crates/spelaionapi-core/src/importing/  @petilolz @frglez
 /crates/spelaionapi-core/src/insomnia/  @petilolz @frglez
 /crates/spelaionapi-core/src/bruno/    @petilolz @frglez
+/crates/spelaionapi-core/src/openapi/  @petilolz @frglez
 
 # What `spelaionapi check` refuses in a team's folder.
 /crates/spelaionapi-core/src/check/  @petilolz @frglez
