@@ -300,8 +300,13 @@ impl Draft {
         if given.as_ref().is_some_and(|given| !given.can_be_sent()) {
             return Err(DraftProblem::NotTrusted);
         }
-        let worth = |name: &str| values.get(name);
         let whole = self.whole(given, |value| values.has_secret_in(value))?;
+        self.made(whole, values)
+    }
+
+    /// The same, of what goes together already.
+    pub(crate) fn made(&self, whole: Whole, values: &Values) -> Result<Made, DraftProblem> {
+        let worth = |name: &str| values.get(name);
         let address = whole.address();
         let start = whole.start().to_owned();
         let files = self.body.iter().flat_map(|b| content::values_of(b).files);
@@ -310,9 +315,11 @@ impl Draft {
         let given = whole.given;
 
         let mut headers: Vec<(String, String)> = Vec::new();
-        for row in given.headers {
+        let mut from: Vec<HeaderFrom> = Vec::new();
+        for (row, file) in given.headers.into_iter().zip(given.header_files) {
             let value = replaced(&row.value.unwrap_or_default(), worth)?;
             headers.push((row.name, value));
+            from.push(file.map_or(HeaderFrom::Request, HeaderFrom::Folder));
         }
 
         let start = replaced(&start, worth)?;
@@ -339,7 +346,10 @@ impl Draft {
         let mut in_query = String::new();
         match auth::written(&given.auth, |value| Ok(replaced(value, worth)?))? {
             None => {}
-            Some(auth::Written::Header { name, value }) => headers.push((name, value)),
+            Some(auth::Written::Header { name, value }) => {
+                headers.push((name, value));
+                from.push(HeaderFrom::Auth(given.auth_file));
+            }
             Some(auth::Written::Parameter { pair }) => in_query = pair,
         }
 
@@ -368,14 +378,16 @@ impl Draft {
             .filter(|_| in_parts || given_type.is_none())
             .map(|own| ("Content-Type".to_owned(), own));
         let instead = own_type.is_some();
-        let headers: Vec<_> = own_type
+        let (headers, from): (Vec<_>, Vec<_>) = own_type
+            .map(|own| (own, HeaderFrom::Body))
             .into_iter()
             .chain(
-                headers
-                    .into_iter()
-                    .filter(|(name, _)| !(instead && is_type(name))),
+                (headers.into_iter().zip(from))
+                    .filter(|((name, _), _)| !(instead && is_type(name))),
             )
-            .collect();
+            .unzip();
+        let from = headers.iter().map(|(name, _)| name.clone()).zip(from);
+        let from = from.collect();
         let outgoing = Outgoing::new(&self.method, &address, &headers, written.payload)?;
         // `{{a}}//b.test` goes to `b.test` when `a` is `https:`, and a review takes it for a path.
         if !outgoing.is_for_server_of(&start) {
@@ -389,6 +401,7 @@ impl Draft {
         };
         Ok(Made {
             outgoing,
+            from,
             limits,
             follows: given.follows,
         })
@@ -398,9 +411,27 @@ impl Draft {
 /// What a draft is sent as.
 pub(crate) struct Made {
     pub outgoing: Outgoing,
+    /// Who gives each header that somebody wrote, by its name and in order.
+    pub from: Vec<(String, HeaderFrom)>,
     pub limits: Limits,
     /// Whether an answer that points somewhere else is followed.
     pub follows: bool,
+}
+
+/// Who gives a header that is sent.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum HeaderFrom {
+    /// It is written in the request.
+    Request,
+    /// The folder of this file.
+    Folder(PathBuf),
+    /// How the request says who sends it: itself or, with a file, its folder.
+    Auth(Option<PathBuf>),
+    /// The type of its body.
+    Body,
+    Cookies,
+    /// The app, in every request.
+    App,
 }
 
 /// A tab with what its folders give.
@@ -411,6 +442,13 @@ pub(crate) struct Whole {
 }
 
 impl Whole {
+    /// With `written` as its whole address, whatever its folders say.
+    pub fn at(self, written: String) -> Self {
+        let mut given = self.given;
+        given.base_url = None;
+        Self { written, given }
+    }
+
     /// After the `base_url`, if it goes there.
     pub fn address(&self) -> String {
         match &self.given.base_url {
@@ -433,7 +471,7 @@ impl Whole {
 
 /// `address` before its path, as whoever reads an address finds it: `https:/a.test` and
 /// `https:\\a.test` say a server too, and what is taken out of an address hides none.
-fn up_to_path(address: &str) -> String {
+pub(crate) fn up_to_path(address: &str) -> String {
     let read = address.replace(['\t', '\n', '\r'], "");
     let after_scheme = read.find(':').map_or(0, |at| at + 1);
     let slashes = |c: char| matches!(c, '/' | '\\');

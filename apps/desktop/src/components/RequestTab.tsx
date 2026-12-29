@@ -45,6 +45,7 @@ import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
 import { OptionsSection } from "./OptionsSection";
+import { HeadersGiven, RequestPreview } from "./RequestPreview";
 import { PartsTable, PathTable, RowsTable } from "./RowsTable";
 import { RowsText } from "./RowsText";
 import { Segmented } from "./Segmented";
@@ -88,7 +89,7 @@ export type TabHandle = {
   readonly reviewed: () => void;
 };
 
-type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables";
+type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables" | "preview";
 
 /** The send whose answer has a body to save, if there is one. */
 function savable(view: SendView): number | null {
@@ -269,6 +270,7 @@ export const RequestTab = memo(function RequestTab({
   const editor = useRef<EditorHandle>(null);
 
   const item = draftItem(draft, environments?.state.active ?? null);
+  const after = view.kind === "sent" ? view.state.kind : view.kind;
   const send = () => {
     if (environments === null || underWay(view)) return;
     // Who sends it wants to see what it gets.
@@ -385,6 +387,7 @@ export const RequestTab = memo(function RequestTab({
     ["body", hasBody(body) ? t("request.bodyWith", { kind }) : t("request.body")],
     ["options", t("request.options")],
     ["variables", t("request.variables")],
+    ["preview", t("request.preview")],
   ];
   /** How the table of the section in front is edited, when it has one. */
   const howEdited = (
@@ -563,11 +566,13 @@ export const RequestTab = memo(function RequestTab({
                     onMove={moveIn("header")}
                   />
                 )}
+                {active && environments !== null && <HeadersGiven draft={item} environments={environments} after={after} />}
               </div>
             )}
             {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
             {section === "options" && <OptionsSection redirects={redirects} times={draft.times} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} onTimes={(times) => write(() => ({ times }))} />}
             {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
+            {section === "preview" && active && environments !== null && <RequestPreview draft={item} environments={environments} after={after} />}
             {section === "body" && notChosen !== null && (
               <p className="field-error request-refused" role="alert">
                 {errorText(t, notChosen)}

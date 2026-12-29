@@ -24,6 +24,7 @@ mod page_window;
 mod panics;
 mod paths;
 mod postman;
+mod preview;
 mod problems;
 mod proxy;
 mod requests;
@@ -112,6 +113,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             environments::delete_environment,
             environments::variables_used,
             environments::variables_of,
+            preview::preview_request,
             cookies::list_cookies,
             cookies::read_cookie,
             cookies::read_set_cookie,

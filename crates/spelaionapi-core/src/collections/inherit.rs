@@ -150,7 +150,11 @@ pub(crate) struct Together {
     pub base_url: Option<String>,
     /// The ones that are sent.
     pub headers: Vec<Row>,
+    /// For each of those, the file of the folder that gives it; `None`, the request has it.
+    pub header_files: Vec<Option<PathBuf>>,
     pub auth: Auth,
+    /// The same, of the authentication.
+    pub auth_file: Option<PathBuf>,
     /// What a folder gives that may be secret, among those headers and as the authentication.
     pub credentials: Vec<GivenCredential>,
     /// The `base_url` of each folder that gives one of those headers, or the authentication.
@@ -313,6 +317,10 @@ impl Inherited {
         let origins = origins.chain(self.auth.iter().map(|auth| &auth.origin));
         Together {
             own_servers: origins.filter_map(own_server).collect(),
+            header_files: (self.headers.iter())
+                .map(|header| header.origin.file())
+                .collect(),
+            auth_file: self.auth.as_ref().and_then(|auth| auth.origin.file()),
             base_url: self.base_url.map(|base| base.value),
             headers: self
                 .headers

@@ -166,6 +166,11 @@ impl Outgoing {
         })
     }
 
+    /// What its `Host` says.
+    pub(crate) fn host(&self) -> &str {
+        self.authority.as_str()
+    }
+
     /// Its query, decoded.
     pub(crate) fn sent_query(&self) -> impl Iterator<Item = (String, String)> {
         let query = self.target.query().unwrap_or_default();
@@ -185,6 +190,10 @@ impl Outgoing {
         } else {
             Vec::new()
         }
+    }
+
+    pub(crate) fn body(&self) -> &Payload {
+        &self.body
     }
 
     pub fn method(&self) -> &str {

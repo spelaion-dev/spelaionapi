@@ -2024,6 +2024,18 @@ select.rows-field {
   color: var(--danger-fg);
   font-family: var(--font-ui);
 }
+/* What a request would be sent as. */
+.preview-caption {
+  margin: 0;
+}
+.preview-body {
+  margin: 0;
+  padding: var(--space-xs) var(--space-lg) var(--space-lg);
+  font-family: var(--font-code);
+  font-size: var(--text-md);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+}
 /* What is wrong with the file of a request, over it. */
 .request-notice {
   display: flex;

@@ -165,6 +165,7 @@
     "fileType": "Solo dice qué es si lo dice una cabecera «Content-Type».",
     "credentials": "Está en el archivo de esta petición como texto, para quien lo lea: {{names}}.",
     "variables": "Variables",
+    "preview": "Vista previa",
     "auth": "Autenticación",
     "authWith": "Autenticación ({{kind}})",
     "options": "Opciones",
@@ -1067,6 +1068,23 @@
     "tunnel": "Perfil de red",
     "directly": "Ninguno: directamente",
     "tunnelHelp": "El proxy y los servidores SSH por los que pasan sus peticiones. Cada uno es un archivo de la carpeta «tunnels» de tu carpeta personal, compartido con SpelaionSSH y SpelaionDB."
+  },
+  "preview": {
+    "also": "También se envían",
+    "givenBy": "Viene de",
+    "from": {
+      "request": "Esta petición",
+      "folder": "Carpeta «{{folder}}»",
+      "auth": "Autenticación",
+      "authOf": "Autenticación de «{{folder}}»",
+      "body": "El tipo del cuerpo",
+      "cookies": "Las cookies guardadas",
+      "app": "La aplicación"
+    },
+    "hidden": "(oculto: puede ser un secreto)",
+    "whenSent": "(se sabe al enviarla)",
+    "file": "(lo que tiene {{file}}: {{size}})",
+    "noBody": "Se envía sin cuerpo."
   },
   "variables": {
     "caption": "Variables de la petición",

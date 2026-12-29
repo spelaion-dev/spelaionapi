@@ -94,6 +94,15 @@ impl From<DraftProblem> for NotSent {
     }
 }
 
+impl NotSent {
+    pub(super) fn of_a_value(error: ValueError) -> Self {
+        match error {
+            ValueError::None { name } => DraftProblem::Variable { name }.into(),
+            error => Self::Value(error),
+        }
+    }
+}
+
 /// A request that can be sent. What it holds may be secret.
 #[derive(Debug)]
 pub struct Ready {
@@ -235,11 +244,9 @@ impl Unsent {
         Ok(uses.names.into_iter().map(worth).collect())
     }
 
-    fn with(
-        mut self,
-        typed: BTreeMap<String, Secret>,
-        sources: &SecretSources,
-    ) -> Result<Step, NotSent> {
+    /// Whether it can be sent there, by whose it is and by what is trusted, and the network
+    /// profile that it goes through. Reads no secret.
+    pub(super) fn vetted(&mut self, sources: &SecretSources) -> Result<Way, NotSent> {
         // Before anything: that they are of the same team is what lets one be looked at for both.
         let beside = self.given.as_ref().and_then(Inherited::beside);
         if let Some(environment) = &self.environment
@@ -257,6 +264,15 @@ impl Unsent {
         if let (Some(given), Some(vetted)) = (&mut self.given, &vetted) {
             given.vetted(vetted.clone());
         }
+        Ok(Way { tunnel, vetted })
+    }
+
+    fn with(
+        mut self,
+        typed: BTreeMap<String, Secret>,
+        sources: &SecretSources,
+    ) -> Result<Step, NotSent> {
+        let Way { tunnel, vetted } = self.vetted(sources)?;
         let Some(environment) = self.environment.clone() else {
             let values = Values::default();
             let given = self.given.clone();
@@ -283,10 +299,7 @@ impl Unsent {
             return Err(DraftProblem::Mistyped.into());
         }
         let (values, asked) =
-            read_values(&environment, &uses, &typed, sources).map_err(|error| match error {
-                ValueError::None { name } => DraftProblem::Variable { name }.into(),
-                error => NotSent::Value(error),
-            })?;
+            read_values(&environment, &uses, &typed, sources).map_err(NotSent::of_a_value)?;
         send_guard::check_places(&self.draft, &uses, &values)?;
         if !asked.is_empty() {
             return Ok(Step::AskSecrets(Box::new(SecretsAsked {
@@ -299,6 +312,7 @@ impl Unsent {
             outgoing,
             limits,
             follows,
+            ..
         } = self.draft.outgoing_with(self.given.clone(), &values)?;
         check_hosts(&environment, &values, &outgoing, sources)?;
         // In clear there is nobody to verify, nor anybody to show a certificate to.
@@ -333,6 +347,13 @@ impl Unsent {
     }
 }
 
+/// What is known of an [`Unsent`] once it was vetted.
+pub(super) struct Way {
+    /// Its network profile, or what is wrong with it; `None`, it is in no environment.
+    tunnel: Option<Result<Option<Named>, NotSent>>,
+    vetted: Option<Arc<Vetted>>,
+}
+
 fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {
     if follows {
         let known = trace.known().clone();
@@ -346,7 +367,7 @@ fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {
     }
 }
 
-fn check_hosts(
+pub(super) fn check_hosts(
     environment: &OpenEnvironment,
     values: &Values,
     outgoing: &Outgoing,

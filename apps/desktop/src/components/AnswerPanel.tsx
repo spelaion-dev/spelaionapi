@@ -322,7 +322,7 @@ function Shown({
 }
 
 /** What scrolls under the bar, by the keyboard too. */
-function Page({ label, children }: { label: string; children: ReactNode }) {
+export function Page({ label, children }: { label: string; children: ReactNode }) {
   return (
     <div className="answer-page" role="region" aria-label={label} tabIndex={0}>
       {children}

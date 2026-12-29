@@ -28,6 +28,11 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | `testing/system-proxy` | The script that sets the proxy of GitHub's own runners in each way that a person can, and checks what the app reads. It refuses to run anywhere else. Another does the same from inside the AppImage of a release. |
 | `spikes` | Throwaway code behind an ADR's evidence. Each is its own Cargo workspace: the product never depends on one, and CI does not build them. |
 
+What would be sent can be seen before it is (`environments/preview.rs` in the core): the same code
+as a send makes it, with a word in the place of each secret from the start, so none is read, no
+program is run and nothing goes out. Each secret, and what may be one, is told by the name of its
+variable. A test compares what is shown with what arrives, header by header.
+
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag
 ([ADR-001](adr/0001-shared-code.md)): `spelaion-transport`, the proxies and SSH hops, and
 `spelaion-files`, the files a team shares with the other products. The core depends on both.

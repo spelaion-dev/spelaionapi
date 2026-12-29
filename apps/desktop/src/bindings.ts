@@ -259,6 +259,11 @@ export const commands = {
 	 *  worth there. Reads no secret.
 	 */
 	variablesOf: (environment: string | null) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_of", { environment })),
+	/**
+	 *  What a tab's request would be sent as, with what its folders give and the cookies that would
+	 *  go with it. Sends nothing and reads no secret.
+	 */
+	previewRequest: (draft: DraftItem_Deserialize) => typedError<PreviewItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("preview_request", { draft })),
 	/**  The cookies of an environment; with `null`, the ones of what is sent in none. */
 	listCookies: (environment: string | null) => typedError<CookieItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_cookies", { environment })),
 	/**  What one of them is worth; `null` when it is not there any more. */
@@ -1400,6 +1405,19 @@ export type FoundItem = {
 	length: number,
 };
 
+/**  Who gives a header. A folder is told by its name. */
+export type HeaderFromItem = HeaderFromItem_Serialize | HeaderFromItem_Deserialize;
+
+/**  Who gives a header. A folder is told by its name. */
+export type HeaderFromItem_Deserialize = { kind: "request" } | { kind: "folder"; folder: string } | 
+/**  `folder` is the one that says who sends it; `null`, the request does. */
+{ kind: "auth"; folder?: string | null } | { kind: "body" } | { kind: "cookies" } | { kind: "app" };
+
+/**  Who gives a header. A folder is told by its name. */
+export type HeaderFromItem_Serialize = { kind: "request" } | { kind: "folder"; folder: string } | 
+/**  `folder` is the one that says who sends it; `null`, the request does. */
+{ kind: "auth"; folder: string | null } | { kind: "body" } | { kind: "cookies" } | { kind: "app" };
+
 export type HeaderItem = {
 	name: string,
 	value: string,
@@ -1410,6 +1428,20 @@ export type HeaderRowItem = {
 	value: string,
 	/**  `false`: it is not sent. */
 	enabled: boolean,
+};
+
+export type HeaderShownItem = HeaderShownItem_Serialize | HeaderShownItem_Deserialize;
+
+export type HeaderShownItem_Deserialize = {
+	name: string,
+	value: PieceItem[],
+	from: HeaderFromItem_Deserialize,
+};
+
+export type HeaderShownItem_Serialize = {
+	name: string,
+	value: PieceItem[],
+	from: HeaderFromItem_Serialize,
 };
 
 export type HistoryChangeItem = 
@@ -1931,6 +1963,15 @@ export type PdfPageItem = {
 
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
 
+/**  A piece of what is sent. */
+export type PieceItem = { kind: "text"; text: string } | 
+/**  A secret, or what may be one, by the name of its variable. */
+{ kind: "variable"; name: string } | { kind: "hidden" } | { kind: "whenSent" } | 
+/**  What a file has. */
+{ kind: "file"; path: string; 
+/**  In bytes. */
+length: number };
+
 /**  A place of a body. */
 export type PlaceItem = {
 	/**  From 0. */
@@ -2007,6 +2048,22 @@ export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples
 
 /**  What is not here as it was in its program, or in the document that it comes from. */
 export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string };
+
+export type PreviewItem = PreviewItem_Serialize | PreviewItem_Deserialize;
+
+export type PreviewItem_Deserialize = {
+	method: string,
+	address: PieceItem[],
+	headers: HeaderShownItem_Deserialize[],
+	body: PieceItem[],
+};
+
+export type PreviewItem_Serialize = {
+	method: string,
+	address: PieceItem[],
+	headers: HeaderShownItem_Serialize[],
+	body: PieceItem[],
+};
 
 /**  Why a file did not load. */
 export type ProblemReasonItem = ProblemReasonItem_Serialize | ProblemReasonItem_Deserialize;
