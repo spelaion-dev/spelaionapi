@@ -840,6 +840,109 @@ fn a_link_is_not_followed() {
     arrived.tells("C", &What::NotRead("in".into()));
 }
 
+/// Asking what a link leads to is following it: with one to another computer, Windows connects to
+/// it. So each is told, and says the same whether it leads to a folder or to nothing.
+#[test]
+fn where_a_link_leads_is_not_asked() {
+    let outside = Disk::of(&[("a.bru", &format!("get {{\n  url: http://{SECRET}\n}}\n"))]);
+    let nowhere = outside.at("nowhere");
+    for to in [outside.0.path(), &nowhere] {
+        for (at, place) in [
+            ("in", "C"),
+            ("notes.txt", "C"),
+            ("a.bru", "C"),
+            ("collection.bru", "C"),
+            ("environments", "C"),
+            ("sub/in", "C/sub"),
+            ("sub/folder.bru", "C/sub"),
+        ] {
+            let disk = Disk::of(&[
+                ("bruno.json", "{ \"name\": \"C\" }"),
+                ("sub/b.bru", "get {\n  url: http://a.example\n}\n"),
+            ]);
+            assert!(link(to, &disk.at(at)), "no link could be made");
+            let arrived = disk.import();
+            arrived.hides(SECRET);
+            assert_eq!(arrived.import.collections()[0].requests, 1, "{at}");
+            let name = at.rsplit('/').next().unwrap();
+            let told = format!("{place}: NotRead({name:?})");
+            assert_eq!(arrived.told(), [told], "{at} to {}", to.display());
+        }
+        for at in ["environments/in", "environments/in.bru"] {
+            let disk = Disk::of(&[
+                ("bruno.json", "{ \"name\": \"C\" }"),
+                ("environments/e.bru", "vars {\n  a: 1\n}\n"),
+            ]);
+            assert!(link(to, &disk.at(at)), "no link could be made");
+            let arrived = disk.import();
+            arrived.hides(SECRET);
+            let name = at.rsplit('/').next().unwrap();
+            assert_eq!(arrived.told(), [format!("C: NotRead({name:?})")], "{at}");
+        }
+        // One that is not of the collection says nothing.
+        let disk = Disk::of(&[("bruno.json", SHOP)]);
+        let before = disk.import().told();
+        for at in ["node_modules", "old", ".git"] {
+            assert!(link(to, &disk.at(at)), "no link could be made");
+        }
+        assert_eq!(disk.import().told(), before);
+    }
+}
+
+/// The main file of a collection is one more of what somebody else wrote.
+#[test]
+fn a_main_file_that_is_a_link_is_not_followed() {
+    let outside = Disk::of(&[
+        ("bruno.json", "{ \"name\": \"Outside\" }"),
+        ("a.bru", &format!("get {{\n  url: http://{SECRET}\n}}\n")),
+    ]);
+    let nowhere = outside.at("nowhere");
+    for to in [outside.0.path(), &nowhere] {
+        for at in [
+            "bruno.json",
+            "opencollection.yml",
+            "collection.bru",
+            "a.bru",
+        ] {
+            let disk = Disk::of(&[]);
+            assert!(link(to, &disk.at(at)), "no link could be made");
+            let read = crate::importing::read_files(&[disk.at(at)]);
+            let problem = read.map(|_| ()).unwrap_err().problem;
+            assert_eq!(problem, NotPostman::Neither, "{at} to {}", to.display());
+        }
+    }
+    // With another that is not a link, the collection is there.
+    let disk = Disk::of(&[(
+        "opencollection.yml",
+        "opencollection: 1.0.0\ninfo:\n  name: C\n",
+    )]);
+    assert!(
+        link(&nowhere, &disk.at("bruno.json")),
+        "no link could be made"
+    );
+    let arrived = Arrived::read(&[&disk.at("bruno.json")]);
+    assert_eq!(arrived.told(), ["C: NotRead(\"bruno.json\")"]);
+}
+
+/// The one that somebody chooses is theirs, as a folder of theirs that is in another disk.
+#[test]
+fn a_link_that_is_chosen_is_followed() {
+    let own = Disk::of(&[
+        ("bruno.json", "{ \"name\": \"C\" }"),
+        ("a.bru", "get {\n  url: http://a.example\n}\n"),
+    ]);
+    let disk = Disk::of(&[]);
+    assert!(
+        link(own.0.path(), &disk.at("shop")),
+        "no link could be made"
+    );
+    for chosen in [disk.at("shop"), disk.at("shop").join("bruno.json")] {
+        let arrived = Arrived::read(&[&chosen]);
+        assert_eq!(arrived.import.collections()[0].requests, 1);
+        assert_eq!(arrived.told(), [""; 0]);
+    }
+}
+
 #[cfg(unix)]
 fn link(to: &Path, at: &Path) -> bool {
     std::os::unix::fs::symlink(to, at).is_ok()
@@ -848,6 +951,8 @@ fn link(to: &Path, at: &Path) -> bool {
 /// A junction: anybody can make one.
 #[cfg(windows)]
 fn link(to: &Path, at: &Path) -> bool {
+    // What is after a `/` is an option for it.
+    let at: std::path::PathBuf = at.components().collect();
     let mut command = std::process::Command::new("cmd");
     command.args(["/c", "mklink", "/J"]).arg(at).arg(to);
     command.output().is_ok_and(|made| made.status.success())
