@@ -30,7 +30,9 @@ The first release will be v0.1.
 
 ## Out of scope
 Accounts and a cloud, JavaScript scripts, mocks, monitors, API design, load tests, a built-in AI
-assistant, plugins, mobile and web.
+assistant, plugins, flows drawn with boxes, capturing traffic, screens made by a collection, a
+public catalogue of APIs, an extension for editors, mobile and web. Why, and what there is instead:
+[ADR-005](docs/adr/0005-out-of-scope.md).
 
 ## Contributing
 See [`CONTRIBUTING.md`](CONTRIBUTING.md). Security problems: [`SECURITY.md`](SECURITY.md).
