@@ -215,6 +215,49 @@ function postmanFiles() {
   });
 }
 
+/** What a file of each of the other programs has: a folder of Bruno's, by its main file, and an
+ *  export of Insomnia's. */
+function otherFiles() {
+  const folder = join(top, "bruno");
+  const files = {
+    "bruno/bruno.json": '{ "version": "1", "name": "Smoke stock", "type": "collection" }',
+    "bruno/collection.bru": "auth {\n  mode: bearer\n}\n\nauth:bearer {\n  token: {{token}}\n}\n",
+    "bruno/items/list.bru": "meta {\n  name: List\n  type: http\n}\n\nget {\n  url: {{base}}/echo-of-bruno\n  auth: inherit\n}\n\ntests {\n  steal(1)\n}\n",
+    "bruno/live.bru": "meta {\n  name: Live\n  type: ws\n}\n",
+    "bruno/environments/Local.bru": `vars {\n  base: ${server.address}\n  token: hunter-of-bruno\n}\n`,
+    "insomnia.yaml": [
+      "type: collection.insomnia.rest/5.0",
+      "name: Smoke mail",
+      "collection:",
+      "  - name: Inbox",
+      "    environment: { box: in }",
+      "    children:",
+      `      - { name: Read, method: GET, url: "{{ _.base }}/echo-of-insomnia/{{ _.box }}", meta: { id: req_1 }, authentication: { type: bearer, token: hunter-of-insomnia } }`,
+      "environments: { name: Base, data: { base: http://localhost } }",
+    ].join("\n"),
+  };
+  for (const [name, text] of Object.entries(files)) {
+    mkdirSync(join(top, name, ".."), { recursive: true });
+    writeFileSync(join(top, name), text);
+  }
+  return [join(folder, "bruno.json"), join(top, "insomnia.yaml")];
+}
+
+/** Reads files of the other programs in the open dialog, says what the dialog shows of them, and
+ *  goes back to where they are chosen. */
+async function readOthers(postman, shot) {
+  await fillFiles(otherFiles());
+  await page.clickButton(postman.read);
+  await page.waitForDialog(postman.leftOut);
+  const said = await driver.evaluate("document.querySelector('dialog[open]').textContent");
+  await driver.evaluate("document.querySelectorAll('dialog[open] details').forEach((one) => { one.open = true; })");
+  await page.accessible("what an import of the other programs has");
+  await page.shot(shot);
+  await page.clickButton(postman.back);
+  await page.waitForDialog(postman.files);
+  return said;
+}
+
 /** Writes the files to import in the open dialog, one on each line. */
 async function fillFiles(files) {
   await driver.evaluate(`(() => { const e = document.querySelector('dialog[open] textarea');
@@ -1904,9 +1947,14 @@ const steps = [
       await page.waitForDialog(postman.title);
       await driver.typeInto(await page.mark("the files", `document.querySelector('${list}')`), join(personal, "api/settings.toml"));
       await page.clickButton(postman.read);
-      await page.waitFor("why it is not read", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes('settings.toml: it is not a JSON file')`);
+      await page.waitFor("why it is not read", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes('settings.toml: it is neither ')`);
       await page.accessible("the dialog that asks for the files");
       await page.shot("53-import-files-light");
+      const others = await readOthers(postman, "58-import-others-light");
+      const all = ["Smoke stock", "Smoke mail", "Local", "Smoke stock / items / List", "Smoke stock / Live: WebSocket", "box → box", "token"];
+      expect(all.every((one) => others.includes(one)), `the dialog says\n${others}`);
+      expect(!others.includes("hunter") && !others.includes("steal"), "the dialog shows a secret or a script");
+      expect(!existsSync(join(apis, "smoke-stock")), "reading wrote a file");
       await fillFiles(files);
       await page.clickButton(postman.read);
       await page.waitForDialog(postman.leftOut);
@@ -2962,6 +3010,7 @@ const steps = [
       await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.es.palette.commands.import_postman);
       await page.press("Enter");
       await page.waitForDialog(postman.title);
+      await readOthers(postman, "58-import-others-dark-spanish");
       await fillFiles(postmanFiles());
       await page.clickButton(postman.read);
       await page.waitForDialog(postman.leftOut);

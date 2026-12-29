@@ -125,7 +125,7 @@ pub(super) fn named_in(text: &str) -> Vec<(Range<usize>, &str)> {
 
 /// Whether what is between `{{` and `}}` is a variable for Postman, and not a mark of a template
 /// that is sent as it is (`{{#if}}`).
-fn is_one(name: &str) -> bool {
+pub(crate) fn is_one(name: &str) -> bool {
     let name = name.trim();
     !name.is_empty()
         && !name.contains(['{', '}', '\n', '"'])
@@ -133,7 +133,7 @@ fn is_one(name: &str) -> bool {
 }
 
 /// `X-Api-Key` stays, and `my token` is `my_token`.
-fn as_variable(name: &str) -> String {
+pub(crate) fn as_variable(name: &str) -> String {
     let mut written = String::new();
     for letter in name.trim().chars().take(60) {
         if letter.is_ascii_alphanumeric() || matches!(letter, '_' | '-' | '.') {
@@ -159,6 +159,11 @@ pub(super) struct Given {
     pub of_environment: Option<String>,
     pub value: String,
     pub is_secret: bool,
+    /// Another place says so of the same one: it is, unless it is a server.
+    pub is_secret_elsewhere: bool,
+    /// Others that have a part of its value, or all of it, written again: if one is a secret it
+    /// is so too, and the other way round.
+    pub with: Vec<String>,
 }
 
 /// What is known of the variables besides their file.
@@ -197,7 +202,11 @@ impl Uses {
             }
             found
         };
-        let every = |one: &Given| names_in(&one.value);
+        let every = |one: &Given| {
+            let mut names = names_in(&one.value);
+            names.extend(one.with.iter().cloned());
+            names
+        };
         let mut named = self.named.clone();
         for one in all.values() {
             // An address is no secret because of its name, and what it has may be.
@@ -206,6 +215,9 @@ impl Uses {
             named.extend(left_to_variables(name, &one.value));
             if one.is_secret {
                 named.extend(every(one));
+            }
+            if one.is_secret_elsewhere {
+                named.insert(one.name.clone());
             }
         }
         Self {
@@ -399,8 +411,22 @@ fn read<'a>(
             read(other, all, uses, inside, known);
         }
     }
+    let mut is_with_a_secret = false;
+    for name in &one.with {
+        if let Some(other) = all.get(name.as_str()) {
+            read(other, all, uses, inside, known);
+            is_with_a_secret |= match known.get(name.as_str()) {
+                Some(worth) => worth.as_ref().is_some_and(|(_, is_secret)| *is_secret),
+                // One in too many others: nobody has looked at it.
+                None => true,
+            };
+        }
+    }
     inside.pop();
-    let worth = put_in(one, &used, uses, known);
+    let mut worth = put_in(one, &used, uses, known);
+    if let Some((_, is_secret)) = &mut worth {
+        *is_secret |= is_with_a_secret;
+    }
     known.insert(&one.name, worth);
 }
 

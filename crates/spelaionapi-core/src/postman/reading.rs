@@ -13,17 +13,21 @@ use super::variables::{Given, Uses, named_in, without_users, worth, worth_of_all
 use super::{Import, NewEnvironment, NewVariable, What, Worth};
 use crate::collections::variable_names;
 
-/// Why a file is not one of Postman's that can be read.
+/// Why a file cannot be imported: one of Postman's, or of the other programs' (`importing`).
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
 pub enum NotPostman {
     #[error("it is not a JSON: {detail}")]
     NotJson { detail: String },
-    #[error("it is neither a collection nor an environment of Postman's")]
+    #[error("it is not a YAML: {detail}")]
+    NotYaml { detail: String },
+    #[error("it is neither a collection nor an environment that can be read")]
     Neither,
     #[error("it is a collection of the format v1: export it as v2.1")]
     OldFormat,
     #[error("it has more than {} MB", LARGEST / 1024 / 1024)]
     TooLarge,
+    #[error("it has more files, or folders in folders, than a collection has")]
+    TooMany,
     #[error("it cannot be read: {detail}")]
     Unreadable { detail: String },
 }
@@ -37,7 +41,7 @@ pub struct NotRead {
 }
 
 /// A larger one is no collection that somebody wrote.
-const LARGEST: u64 = 64 * 1024 * 1024;
+pub(crate) const LARGEST: u64 = 64 * 1024 * 1024;
 
 /// Reads the files of a collection and of its environments, together: each environment gets the
 /// variables of the collections.
@@ -55,7 +59,7 @@ pub fn read_postman_files(files: &[impl AsRef<Path>]) -> Result<Import, NotRead>
     read_postman(&texts)
 }
 
-fn read_file(file: &Path) -> Result<String, NotPostman> {
+pub(crate) fn read_file(file: &Path) -> Result<String, NotPostman> {
     let unreadable = |error: std::io::Error| NotPostman::Unreadable {
         detail: error.to_string(),
     };
@@ -75,7 +79,7 @@ fn read_file(file: &Path) -> Result<String, NotPostman> {
     })
 }
 
-enum Kind {
+pub(crate) enum Kind {
     Collection(Value),
     Environment(Value),
 }
@@ -103,6 +107,11 @@ fn kind_of(text: &str) -> Result<Kind, NotPostman> {
         // Its place, and not what is there: it may be a secret.
         detail: format!("line {}, column {}", error.line(), error.column()),
     })?;
+    kind_in(says)
+}
+
+/// Which one of Postman's `says` is.
+pub(crate) fn kind_in(says: Value) -> Result<Kind, NotPostman> {
     // As Postman's API gives them.
     let says = match (says.get("collection"), says.get("environment")) {
         (Some(inside), _) | (None, Some(inside)) if inside.is_object() => inside.clone(),
@@ -121,7 +130,7 @@ fn kind_of(text: &str) -> Result<Kind, NotPostman> {
 }
 
 /// A value as a text; nothing for what is none.
-pub(super) fn text_of(value: &Value) -> String {
+pub(crate) fn text_of(value: &Value) -> String {
     match value {
         Value::String(text) => text.clone(),
         Value::Null => String::new(),
@@ -129,18 +138,18 @@ pub(super) fn text_of(value: &Value) -> String {
     }
 }
 
-pub(super) fn list<'a>(says: &'a Value, field: &str) -> &'a [Value] {
+pub(crate) fn list<'a>(says: &'a Value, field: &str) -> &'a [Value] {
     says.get(field)
         .and_then(Value::as_array)
         .map_or(&[], Vec::as_slice)
 }
 
-pub(super) fn is_true(says: &Value, field: &str) -> bool {
+pub(crate) fn is_true(says: &Value, field: &str) -> bool {
     says.get(field).and_then(Value::as_bool) == Some(true)
 }
 
 /// What people see: in one line, and never empty.
-pub(super) fn name_of(name: Option<&Value>) -> String {
+pub(crate) fn name_of(name: Option<&Value>) -> String {
     let name = for_people(&name.map(text_of).unwrap_or_default());
     let name = name.split_whitespace().collect::<Vec<_>>().join(" ");
     if name.is_empty() {
@@ -155,6 +164,10 @@ struct Row {
     key: String,
     value: String,
     is_secret: bool,
+    /// What another program's files say: here alone it is not known to be one, and the others
+    /// that have a part of its value.
+    is_secret_elsewhere: bool,
+    with: Vec<String>,
 }
 
 /// The variables of `rows`, once each: the last one that is on.
@@ -176,6 +189,12 @@ fn given(rows: &[Value], reader: &mut Reader, place: &[String]) -> Vec<Row> {
         found.push(Row {
             value: row.get("value").map(text_of).unwrap_or_default(),
             is_secret: row.get("type").and_then(Value::as_str) == Some("secret"),
+            is_secret_elsewhere: reader.has_more && is_true(row, "secretElsewhere"),
+            with: list(row, "with")
+                .iter()
+                .filter(|_| reader.has_more)
+                .map(text_of)
+                .collect(),
             key,
         });
     }
@@ -268,12 +287,15 @@ fn apart(collections: &[Read<'_>], environments: &[(String, Vec<Row>)]) -> BTree
 /// Postman, and the ones of the collections. Here a variable is always of an environment.
 fn all_of(rows: &[Row], collections: &[Read<'_>], reader: &mut Reader) -> Vec<Given> {
     let mut found: Vec<Given> = Vec::new();
+    let mut there: BTreeSet<String> = BTreeSet::new();
     let mut add = |reader: &mut Reader, row: &Row, is_environments: bool| {
         let name = reader.names.of(&row.key);
-        if !found.iter().any(|there| there.name == name) {
+        if there.insert(name.clone()) {
             found.push(Given {
                 value: reader.names.written(&row.value),
                 is_secret: row.is_secret,
+                is_secret_elsewhere: row.is_secret_elsewhere,
+                with: row.with.iter().map(|name| reader.names.of(name)).collect(),
                 of_environment: is_environments.then(|| row.key.clone()),
                 name,
             });
@@ -298,8 +320,21 @@ fn all_of(rows: &[Row], collections: &[Read<'_>], reader: &mut Reader) -> Vec<Gi
     found
 }
 
-fn put_together(collections: &[Value], environments: &[Value]) -> Import {
-    let mut reader = Reader::default();
+pub(crate) fn put_together(collections: &[Value], environments: &[Value]) -> Import {
+    put_together_with(Reader::default(), collections, environments)
+}
+
+/// The same, of what another program's files say, written as Postman's: a folder can have
+/// headers, and what is sent, how long to wait.
+pub(crate) fn put_together_more(collections: &[Value], environments: &[Value]) -> Import {
+    let reader = Reader {
+        has_more: true,
+        ..Reader::default()
+    };
+    put_together_with(reader, collections, environments)
+}
+
+fn put_together_with(mut reader: Reader, collections: &[Value], environments: &[Value]) -> Import {
     let mut theirs: Vec<(String, Vec<Row>)> = Vec::new();
     for says in environments {
         let name = name_of(says.get("name"));

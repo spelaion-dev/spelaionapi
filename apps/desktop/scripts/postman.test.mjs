@@ -25,3 +25,18 @@ test("what does not arrive is told by its kind, each with where it was", () => {
     { kind: "dynamic", items: ["postman.changed|$guid|dynamic.guid"] },
   ]);
 });
+
+test("what only the other programs have is told with its name too", () => {
+  const groups = groupsOf(say, () => "", [
+    { place: ["Shop"], what: { kind: "folderVariableMoved", from: "host", to: "host_2" } },
+    { place: ["Shop", "Live"], what: { kind: "requestKind", name: "WebSocket" } },
+    { place: ["Shop"], what: { kind: "checks", count: 3 } },
+    { place: ["Shop"], what: { kind: "takenFromAnswer", name: "last" } },
+    { place: ["Shop"], what: { kind: "part", name: "tags" } },
+    { place: [], what: { kind: "notRead", name: "one.bru" } },
+  ]);
+  assert.deepEqual(
+    groups.map(({ items }) => items[0]),
+    ["postman.detailed|Shop|postman.changed|host|host_2", "postman.detailed|Shop / Live|WebSocket", "postman.detailed|Shop|3", "postman.detailed|Shop|last", "postman.detailed|Shop|tags", "one.bru"],
+  );
+});

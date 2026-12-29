@@ -23,7 +23,13 @@ use spelaion_files::Secret;
 use crate::collections::{FolderDefaults, Request};
 use crate::problem::FileProblem;
 
+pub(crate) use reading::{
+    Kind, LARGEST, is_true, kind_in, list, name_of, put_together, put_together_more, read_file,
+    text_of,
+};
 pub use reading::{NotPostman, NotRead, read_postman, read_postman_files};
+pub(crate) use secret_places::for_people;
+pub(crate) use variables::{as_variable, is_one as is_name};
 pub use writing::{SecretsGo, Written};
 
 /// What some files of Postman's have, still in no file of ours. It has their secrets: it has no
@@ -125,7 +131,7 @@ impl Import {
     }
 }
 
-/// Something that is not here as it was in Postman.
+/// Something that is not here as it was in Postman, or in the program that it comes from.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct LeftOut {
     /// The names of what it is in, from the collection in.
@@ -158,6 +164,11 @@ pub enum What {
     VariableOff(String),
     /// A variable of a folder or of a request alone: here all are of an environment.
     FolderVariable(String),
+    /// One of those, which is one of each environment now, with a name that no other has.
+    FolderVariableMoved {
+        from: String,
+        to: String,
+    },
     /// Two variables, or a name that cannot be one here.
     Renamed {
         from: String,
@@ -168,6 +179,8 @@ pub enum What {
         from: String,
         to: String,
     },
+    /// A variable of the path of an address that is more than one part of it. Here it is one.
+    PathVariable(String),
     /// A variable whose value has another one that has none.
     Nested(String),
     /// The address of a server, in this variable, had a user and a password in it.
@@ -186,4 +199,14 @@ pub enum What {
     Proxy,
     /// A whole request, which could not be one here.
     Refused(FileProblem),
+    /// A whole request of a kind that is not here, by the name that its program gives it.
+    RequestKind(String),
+    /// So many checks of what is answered.
+    Checks(usize),
+    /// A variable that was taken out of an answer.
+    TakenFromAnswer(String),
+    /// A part that has no place here, by the name that its program gives it.
+    Part(String),
+    /// A file, a folder or a request that could not be read, by its name.
+    NotRead(String),
 }

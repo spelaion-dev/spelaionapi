@@ -106,7 +106,7 @@ pub enum CommandError {
     /// What was pasted is no cURL command that a request can be made of.
     #[error("it is no cURL command: {problem:?}")]
     NotCurl { problem: NotCurlItem },
-    /// A file is not one of Postman's that can be read. Nothing was written.
+    /// A file is not one that can be imported. Nothing was written.
     #[error("{file}: {problem:?}")]
     NotPostman {
         file: String,

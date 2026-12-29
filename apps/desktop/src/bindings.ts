@@ -296,7 +296,10 @@ export const commands = {
 	 *  they closed it. Nothing of them is read.
 	 */
 	choosePostmanFiles: () => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("choose_postman_files")),
-	/**  Reads some files of Postman's, and says what they have. Nothing is written. */
+	/**
+	 *  Reads some files, or the folder that one is the main file of, and says what they have. Nothing
+	 *  is written.
+	 */
 	readPostman: (files: string[]) => typedError<PostmanItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_postman", { files })),
 	/**  Writes what was read, in new collections and environments: all of it, or nothing. */
 	importPostman: (turn: number, secrets: SecretsGoItem) => typedError<ImportedItem, CommandError_Serialize>(__TAURI_INVOKE("import_postman", { turn, secrets })),
@@ -732,7 +735,7 @@ review: number } |
 { kind: "history"; problem: HistoryProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
-/**  A file is not one of Postman's that can be read. Nothing was written. */
+/**  A file is not one that can be imported. Nothing was written. */
 { kind: "notPostman"; file: string; problem: NotPostmanItem } | 
 /**  What the page showed is no longer here: another was read, or it was written. */
 { kind: "nothingRead" } | 
@@ -830,7 +833,7 @@ review: number } |
 { kind: "history"; problem: HistoryProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
-/**  A file is not one of Postman's that can be read. Nothing was written. */
+/**  A file is not one that can be imported. Nothing was written. */
 { kind: "notPostman"; file: string; problem: NotPostmanItem } | 
 /**  What the page showed is no longer here: another was read, or it was written. */
 { kind: "nothingRead" } | 
@@ -1532,8 +1535,8 @@ export type NotInEnvironmentItem_Serialize =
 /**  The network profile that it goes through cannot be used. */
 { kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
 
-/**  Why a file is not one of Postman's that can be read. */
-export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "unreadable"; detail: string };
+/**  Why a file is not one that can be imported. */
+export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "notYaml"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "tooMany" } | { kind: "unreadable"; detail: string };
 
 /**  Why a picture, or what is drawn, is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
@@ -1747,10 +1750,10 @@ export type PostmanEnvironmentItem = {
 	secrets: string[],
 };
 
-/**  What some files of Postman's have, before anything is written. */
+/**  What some files have, before anything is written. */
 export type PostmanItem = PostmanItem_Serialize | PostmanItem_Deserialize;
 
-/**  What some files of Postman's have, before anything is written. */
+/**  What some files have, before anything is written. */
 export type PostmanItem_Deserialize = {
 	/**  What it is written by. */
 	turn: number,
@@ -1761,7 +1764,7 @@ export type PostmanItem_Deserialize = {
 	noValue: string[],
 };
 
-/**  What some files of Postman's have, before anything is written. */
+/**  What some files have, before anything is written. */
 export type PostmanItem_Serialize = {
 	/**  What it is written by. */
 	turn: number,
@@ -1786,14 +1789,14 @@ export type PostmanLeftOutItem_Serialize = {
 	what: PostmanWhatItem_Serialize,
 };
 
-/**  What is not here as it was in Postman. */
+/**  What is not here as it was in its program. */
 export type PostmanWhatItem = PostmanWhatItem_Serialize | PostmanWhatItem_Deserialize;
 
-/**  What is not here as it was in Postman. */
-export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Deserialize };
+/**  What is not here as it was in its program. */
+export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Deserialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string };
 
-/**  What is not here as it was in Postman. */
-export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize };
+/**  What is not here as it was in its program. */
+export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string };
 
 /**  Why a file did not load. */
 export type ProblemReasonItem = ProblemReasonItem_Serialize | ProblemReasonItem_Deserialize;

@@ -58,6 +58,21 @@ impl Values {
         values
     }
 
+    /// Each with its name, and whether it is a secret.
+    #[cfg(test)]
+    pub fn of(all: impl IntoIterator<Item = (String, String, bool)>) -> Self {
+        let mut values = Self::default();
+        for (name, value, is_secret) in all {
+            let worth = if is_secret {
+                Worth::Secret(Secret::new(value))
+            } else {
+                Worth::Text(value)
+            };
+            values.by_name.insert(name, worth);
+        }
+        values
+    }
+
     pub fn get(&self, name: &str) -> Option<String> {
         Some(match self.by_name.get(name)? {
             Worth::Text(text) => text.clone(),

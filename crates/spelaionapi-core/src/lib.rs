@@ -5,6 +5,7 @@
 
 pub mod auto_save;
 pub mod body;
+mod bruno;
 pub mod captures;
 pub mod check;
 pub mod code;
@@ -16,6 +17,8 @@ pub mod environments;
 pub mod finder;
 pub mod folders;
 pub mod history;
+pub mod importing;
+mod insomnia;
 mod known_secrets;
 pub mod open_tabs;
 pub mod paths;

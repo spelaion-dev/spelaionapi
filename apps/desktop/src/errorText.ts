@@ -309,15 +309,17 @@ export function fileProblemText(t: Say, problem: FileProblemItem): string {
   return t("problems.at", { place, reason: reasonText(t, problem.reason) });
 }
 
-/** Why a file is not one of Postman's that can be read. */
+/** Why a file is not one that can be imported. */
 function notPostmanText(t: Say, problem: NotPostmanItem): string {
   switch (problem.kind) {
     case "notJson":
+    case "notYaml":
     case "unreadable":
       return t(`postman.not.${problem.kind}`, { detail: problem.detail });
     case "neither":
     case "oldFormat":
     case "tooLarge":
+    case "tooMany":
       return t(`postman.not.${problem.kind}`);
     default: {
       const unknown: never = problem;
