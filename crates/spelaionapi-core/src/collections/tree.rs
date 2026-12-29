@@ -8,7 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use spelaion_files::atomic::NewFileMode;
 use spelaion_files::{FileOf, is_hidden_char};
 
-use super::guard::{Beside, BodyFileProblem, is_link, link_to_all, open_body_file};
+use super::guard::{Beside, BodyFileProblem, is_folder, is_link, link_to_all, open_body_file};
 use super::inherit::{Inherited, ResolveError};
 use super::model::{Body, Content, FolderDefaults, Request};
 use super::reading::{
@@ -287,7 +287,10 @@ impl CollectionsFolder {
                 .folder_to_save_in(Some(&id[..end]))
                 .map_err(|_| ResolveError::NoFolder { id: id.to_owned() })?;
             let file = folder.join(DEFAULTS_FILE);
-            let said = if file.is_file() {
+            // A team's link says that something is there, and is refused with nothing asked of
+            // where it goes.
+            let is_there = (self.of == FileOf::Team && is_link(&file)) || file.is_file();
+            let said = if is_there {
                 defaults(file, self.of)
             } else {
                 Defaults::None
@@ -338,13 +341,14 @@ impl CollectionsFolder {
         let mut path = self.apis.clone();
         for name in id.into_iter().flat_map(|id| id.split('/')) {
             path.push(name);
+            // First: whether it is there would be asked to where it goes.
+            if is_read(name) && is_link(&path) {
+                return Err(SaveError::Link { file: path });
+            }
             if !is_read(name) || !(path.exists() || works_everywhere(name)) {
                 return Err(SaveError::BadName {
                     name: name.to_owned(),
                 });
-            }
-            if is_link(&path) {
-                return Err(SaveError::Link { file: path });
             }
         }
         Ok(path)
@@ -511,7 +515,7 @@ impl Reader {
     fn entry(&mut self, entry: &DirEntry) -> io::Result<Option<Found>> {
         let path = entry.path();
         let kind = entry.file_type()?;
-        let is_folder = path.is_dir();
+        let is_folder = is_folder(&path);
         let Some(name) = entry.file_name().to_str().map(str::to_owned) else {
             // Another program's, unless it is where a request would be.
             if is_folder || entry.file_name().to_string_lossy().ends_with(EXTENSION) {

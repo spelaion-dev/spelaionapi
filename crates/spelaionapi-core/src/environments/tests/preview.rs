@@ -696,7 +696,7 @@ fn seeing_it_neither_opens_nor_copies_the_file_of_its_body() {
         assert_eq!(preview(&person, draft).unwrap_err(), refused);
     }
 
-    // A team's is a copy when it is sent, and is read to be compared with what is trusted.
+    // A team's is a copy when it is sent, and is compared with what is trusted.
     let file = person.dir.path().join("one/.spelaion/apis/c/large.bin");
     person.write(
         "one/.spelaion/apis/c/r.toml",
@@ -738,7 +738,22 @@ fn seeing_it_neither_opens_nor_copies_the_file_of_its_body() {
     std::fs::write(&file, "123456").unwrap();
     let refused = send().map(|_| ()).unwrap_err();
     assert!(matches!(refused, NotSent::NotTrusted(_)), "{refused}");
-    assert_eq!(see().unwrap_err(), refused);
+    let holding = held(&file);
+    let seen = see().unwrap_err();
+    assert!(matches!(seen, NotSent::NotTrusted(_)), "{seen}");
+    drop(holding);
+    #[cfg(unix)]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        std::fs::set_permissions(&file, std::fs::Permissions::from_mode(0o600)).unwrap();
+    }
+    // Nothing is trusted by a yes to what was seen: nobody read it.
+    let NotSent::NotTrusted(review) = seen else {
+        unreachable!("it was told apart above");
+    };
+    let trusted = TrustedFolders::new(&person.personal());
+    trusted.trust(&review).unwrap();
+    assert_eq!(send().map(|_| ()).unwrap_err(), refused);
     std::fs::write(&file, "54321").unwrap();
     let refused = send().map(|_| ()).unwrap_err();
     assert!(matches!(refused, NotSent::NotTrusted(_)), "{refused}");

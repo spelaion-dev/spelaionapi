@@ -13,7 +13,7 @@ use super::folder::OpenEnvironment;
 use super::model::Tls;
 use super::preparing::{NotSent, persons_variables};
 use super::reading::{EnvironmentProblem, InvalidEnvironment};
-use crate::collections::{body_file_stays_inside, is_link};
+use crate::collections::{body_file_stays_inside, is_link, without_leaving};
 use crate::send::{
     CertificateDer, ClientIdentity, DraftProblem, IdentityProblem, PrivateKeyDer, TlsSettings,
 };
@@ -220,10 +220,15 @@ fn authority(
     match of {
         FileOf::Person => Ok(named),
         FileOf::Team => {
-            if !is_beside(file) || is_link(beside) || is_link(folder) {
+            if !is_beside(file) || is_link(folder) || is_link(beside) {
                 return Err(TlsFileProblem::Outside);
             }
-            let real = |path: &Path| path.canonicalize().map_err(|error| unread(&error));
+            // Each link is looked at before it is followed: one can go to another machine.
+            let real = |path: &Path| {
+                let path = without_leaving(path, Some(folder)).map_err(|error| unread(&error))?;
+                let path = path.ok_or(TlsFileProblem::Outside)?;
+                path.canonicalize().map_err(|error| unread(&error))
+            };
             // What is opened is where the links end, and not a name that has them.
             let named = real(&named)?;
             if named.starts_with(real(beside)?) {

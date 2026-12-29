@@ -19,7 +19,7 @@ use super::snapshots::{
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
     Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, FolderDefaults, Inherited,
-    Request, open_body_file, see_body_file, start_of_address, variable_names,
+    Request, open_body_file, see_body_file, start_of_address, variable_names, without_leaving,
 };
 use crate::environments::{
     Environment, EnvironmentsFolder, KNOWN_HOSTS_FILE, OpenEnvironment, TeamsTunnel, Value,
@@ -119,17 +119,22 @@ fn changed_file(item: String, before: Option<&Contents>, now: Contents) -> Optio
     if before == Some(&now) {
         return None;
     }
-    let bytes = |contents: &Contents| Said::Bytes(contents.bytes);
-    Some(Reviewed {
+    let bytes = now.bytes;
+    Some(another_file(item, before, bytes, Now::Has(now)))
+}
+
+/// `item`, which has `bytes` now, and was `before` when it was trusted.
+fn another_file(item: String, before: Option<&Contents>, bytes: u64, now: Now) -> Reviewed {
+    Reviewed {
         item,
         changes: vec![Change {
             field: String::new(),
-            before: before.map(bytes),
-            after: Some(bytes(&now)),
+            before: before.map(|before| Said::Bytes(before.bytes)),
+            after: Some(Said::Bytes(bytes)),
             kind: Kind::Any,
         }],
-        now: Now::Has(now),
-    })
+        now,
+    }
 }
 
 /// What was looked at, and what of it is not as it was trusted.
@@ -239,21 +244,21 @@ impl Comparing {
         }
     }
 
-    /// The same, when it is only going to be seen, each time that the person stops writing: one
-    /// that has as many bytes as what was trusted is not read. Whether they are the same ones is
-    /// found out when it is sent.
+    /// The same, when it is only going to be seen, each time that the person stops writing: by how
+    /// many bytes each one has, with none read. Whether they are the same ones is found out when
+    /// it is sent.
     fn seen_body(&mut self, body: Option<&Body>, beside: &Beside) {
         for file in files_of(body) {
-            let Ok((_, len)) = see_body_file(file, Some(beside)) else {
+            // One that cannot be seen is told by what is seen next.
+            let Ok((_, Some(len))) = see_body_file(file, Some(beside)) else {
                 continue;
             };
             let item = body_item(beside, file);
             let before = self.kept.as_ref().and_then(|kept| kept.files.get(&item));
-            if before.map(|before| before.bytes) == len {
-                continue;
-            }
-            if let Ok((_, mut opened)) = open_body_file(file, Some(beside)) {
-                self.has(item, &mut opened);
+            let is_the_same = before.is_some_and(|before| before.bytes == len);
+            if !is_the_same && self.seen.insert(item.clone()) {
+                let changed = another_file(item, before, len, Now::NotRead);
+                self.items.push(changed);
             }
         }
     }
@@ -435,12 +440,18 @@ impl TrustedFolders {
         }
         // What is gone gives nothing any more, and that can change what is sent too.
         let items = comparing.kept.iter().flat_map(|kept| kept.items.keys());
+        // What goes to another machine is not looked for there: it is refused as it is.
+        let is_there = |item: &str| match without_leaving(&folder.join(item), Some(folder)) {
+            Ok(Some(path)) => path.exists(),
+            Ok(None) => true,
+            Err(_) => false,
+        };
         let is_gone = |item: &&String| match item.strip_prefix(&type_item("")) {
             Some(id) => types.as_ref().is_some_and(|types| !types.contains_key(id)),
             None => {
                 (item.ends_with(&format!("/{DEFAULTS_FILE}"))
                     || item.starts_with(&format!("{TUNNELS_DIR}/")))
-                    && !comparing.root.as_path().join(item).exists()
+                    && !is_there(item)
             }
         };
         let gone: Vec<String> = items.filter(is_gone).cloned().collect();
