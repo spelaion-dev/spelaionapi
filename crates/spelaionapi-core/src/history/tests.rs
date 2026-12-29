@@ -6,12 +6,14 @@ use std::time::{Duration, Instant};
 use rusqlite::Connection;
 use spelaion_files::secret_reading::SecretSources;
 
-use super::redacted::MOST_BODY;
+use super::redacted::{MOST_BODY, MOST_GIVEN};
 use super::store::FIND;
 use super::*;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
-use crate::send::{Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, Timings};
+use crate::send::{
+    Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, SentCookies, Timings,
+};
 
 fn trace(address: &str) -> Trace {
     trace_with(address, None)
@@ -56,9 +58,13 @@ fn answered(body: &[u8]) -> SendState {
 }
 
 fn kept_of(state: &SendState) -> (String, BodyKept) {
+    kept_with(&trace("http://a"), state)
+}
+
+fn kept_with(trace: &Trace, state: &SendState) -> (String, BodyKept) {
     let dir = tempfile::tempdir().unwrap();
     let history = History::open(dir.path()).unwrap();
-    history.keep(&trace("http://a"), state, true).unwrap();
+    history.keep(trace, state, true).unwrap();
     let past = history.past(1).unwrap().unwrap();
     let SendState::Done(answer) = past.state else {
         panic!("it ended in another way");
@@ -182,6 +188,53 @@ fn what_the_system_says_of_a_failure_has_no_secret() {
     };
     let detail = "it said ***".to_owned();
     assert_eq!(failure.error.problem, SendProblem::NotHttp { detail });
+}
+
+/// The last one that is looked for, and one byte more.
+#[test]
+fn with_more_cookies_than_are_looked_for_nothing_that_came_is_told() {
+    const LAST: &str = "hunter2-the-last";
+    for (len, is_kept) in [(MOST_GIVEN, true), (MOST_GIVEN + 1, false)] {
+        let cookies = SentCookies::default();
+        let filled = len - "s=:".len() - LAST.len();
+        let sent = format!(
+            "s={}:{LAST}",
+            "a1".repeat(filled.div_ceil(2)).split_at(filled).0
+        );
+        assert_eq!(sent.len(), len);
+        // It went twice, and is the same one.
+        cookies.note(&sent);
+        cookies.note(&sent);
+        let trace = trace("http://a").sent_now(false, cookies);
+
+        let came = answered(format!("it said {LAST}").as_bytes());
+        let (text, body) = kept_with(&trace, &came);
+        let dir = tempfile::tempdir().unwrap();
+        let history = History::open(dir.path()).unwrap();
+        let detail = format!("it said {LAST}");
+        let state = SendState::Failed(Arc::new(Failure {
+            error: SendError {
+                phase: Phase::Wait,
+                problem: SendProblem::NotHttp { detail },
+                arrival: Arrival::Maybe,
+            },
+            timings: timings(),
+            hops: Vec::new(),
+        }));
+        history.keep(&trace, &state, true).unwrap();
+        let SendState::Failed(failure) = history.past(1).unwrap().unwrap().state else {
+            panic!("it ended in another way");
+        };
+        let detail = if is_kept { "it said ***" } else { "" }.to_owned();
+        assert_eq!(text, detail);
+        let kept = if is_kept {
+            BodyKept::Whole
+        } else {
+            BodyKept::MayHaveSecret
+        };
+        assert_eq!(body, kept);
+        assert_eq!(failure.error.problem, SendProblem::NotHttp { detail });
+    }
 }
 
 #[test]

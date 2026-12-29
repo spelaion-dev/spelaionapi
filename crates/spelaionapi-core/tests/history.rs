@@ -666,3 +666,183 @@ async fn a_secret_that_goes_past_what_is_kept_of_an_answer_leaves_none_of_it() {
         }
     }
 }
+
+/// The words of a cookie of 4 KB, which nobody else says.
+fn words_of(cookie: usize) -> Vec<String> {
+    let mut words = Vec::new();
+    let mut len = 0;
+    while len < 4_000 {
+        let number = (cookie * 1_000 + words.len() + 1) as u64;
+        let word = format!("w{:016x}", number.wrapping_mul(0x9e37_79b9_7f4a_7c15));
+        let word = word[..6 + words.len() % 8].to_owned();
+        len += word.len() + 1;
+        words.push(word);
+    }
+    words
+}
+
+/// `/30/5`: gives thirty cookies in five redirects, some in each one, and then answers with every
+/// word of the cookies that it is sent.
+async fn generous() -> Server {
+    server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            let asked = head[0].split(' ').nth(1).unwrap();
+            let mut numbers = asked.split('/').skip(1).map(|one| one.parse().unwrap());
+            let (gives, left): (usize, usize) = (numbers.next().unwrap(), numbers.next().unwrap());
+            if left == 0 {
+                let cookies = head.iter().find_map(|line| line.split_once("ookie: "));
+                let cookies = cookies.unwrap().1;
+                let words = cookies.split(';').flat_map(|one| {
+                    let (_, value) = one.split_once('=').unwrap();
+                    value.split(':')
+                });
+                let words: Vec<&str> = words.collect();
+                let said: String = words.iter().map(|word| format!("got {word}\n")).collect();
+                talk.write(format!(
+                    "HTTP/1.1 200 {}\r\nX-Echo: {}\r\nContent-Length: {}\r\n\r\n{said}",
+                    words[0],
+                    words[1..4].join(" "),
+                    said.len()
+                ))
+                .await;
+                continue;
+            }
+            let rest = gives - gives.div_ceil(left);
+            let given: String = (rest..gives)
+                .map(|one| format!("Set-Cookie: c{one}={}; Path=/\r\n", words_of(one).join(":")))
+                .collect();
+            let next = format!("/{rest}/{}", left - 1);
+            talk.write(format!(
+                "HTTP/1.1 302 Found\r\nLocation: {next}\r\n{given}Content-Length: 0\r\n\r\n"
+            ))
+            .await;
+        }
+    })
+    .await
+}
+
+#[tokio::test]
+async fn large_cookies_are_not_kept_nor_keep_the_history_busy() {
+    let server = generous().await;
+    // The ones that were given before go again after each redirect, and count once.
+    for (path, cookies, is_kept) in [("/10/6", 10, true), ("/100/4", 100, false)] {
+        let person = Person::new();
+        let start = std::time::Instant::now();
+        let (past, came) = person.send(to(&server, path), "", true).await;
+        // One text after another, it took minutes.
+        assert!(start.elapsed().as_secs() < 60, "{:?}", start.elapsed());
+        let words: Vec<String> = (0..cookies).flat_map(words_of).collect();
+        assert_eq!(came.lines().count(), words.len(), "not all of them came");
+        let SendState::Done(answer) = past.state else {
+            panic!("it ended in another way");
+        };
+        let head = &answer.head;
+        if is_kept {
+            let kept = String::from_utf8(answer.body.bytes(0, 1 << 20).unwrap()).unwrap();
+            assert_eq!(kept, "got ***\n".repeat(words.len()));
+            assert_eq!(past.body, BodyKept::Whole);
+            assert_eq!(answer.hops.len(), 6);
+            assert_eq!(head.reason, "***");
+            let echo = head.headers.iter().find(|(name, _)| name == "x-echo");
+            assert_eq!(echo.unwrap().1, "*** *** ***");
+        } else {
+            assert_eq!(past.body, BodyKept::MayHaveSecret);
+            assert!(head.headers.is_empty() && head.reason.is_empty());
+            assert!(answer.body.is_empty() && answer.hops.is_empty());
+        }
+        for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            for word in words.iter().step_by(words.len() / 60) {
+                assert!(!has(&bytes, word), "{word} is there");
+            }
+        }
+    }
+}
+
+/// Its body usually has the address too.
+#[tokio::test]
+async fn nor_is_the_long_code_of_a_redirect_that_was_not_followed() {
+    let server = server(|mut talk| async move {
+        let head = talk.head().await.unwrap();
+        let many: usize = head[0].split(['/', ' ']).nth(2).unwrap().parse().unwrap();
+        let words: Vec<String> = (0..many).flat_map(words_of).collect();
+        let said: String = words.iter().map(|word| format!("got {word}\n")).collect();
+        talk.write(format!(
+            "HTTP/1.1 302 Found\r\nLocation: https://a.test/?a={}\r\nX-Echo: {}\r\n\
+             Content-Length: {}\r\n\r\n{said}",
+            words.join(":"),
+            words[0],
+            said.len()
+        ))
+        .await;
+    })
+    .await;
+    for (many, is_kept) in [(2, true), (20, false)] {
+        let person = Person::new();
+        let mut draft = to(&server, &format!("/{many}"));
+        draft.options.follow_redirects = Some(false);
+        let (past, came) = person.send(draft, "", true).await;
+        let words: Vec<String> = (0..many).flat_map(words_of).collect();
+        assert!(came.contains(words.last().unwrap()));
+        let SendState::Done(answer) = past.state else {
+            panic!("it ended in another way");
+        };
+        let kept = String::from_utf8(answer.body.bytes(0, 1 << 20).unwrap()).unwrap();
+        if is_kept {
+            assert_eq!(kept, "got ***\n".repeat(words.len()));
+        } else {
+            assert_eq!(past.body, BodyKept::MayHaveSecret);
+            assert!(answer.head.headers.is_empty() && kept.is_empty());
+        }
+        for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            for word in words.iter().step_by(words.len() / 60) {
+                assert!(!has(&bytes, word), "{word} is there");
+            }
+        }
+    }
+}
+
+/// The address that it was sent on to has one of the cookies in it, and then nothing answers.
+#[tokio::test]
+async fn nor_does_a_send_that_failed_tell_them() {
+    let server = server(|mut talk| async move {
+        let head = talk.head().await.unwrap();
+        if head.iter().any(|line| line.contains("ookie: ")) {
+            return;
+        }
+        let many: usize = head[0].split(['/', ' ']).nth(2).unwrap().parse().unwrap();
+        let given: String = (0..many)
+            .map(|one| format!("Set-Cookie: c{one}={}\r\n", words_of(one).join(":")))
+            .collect();
+        let next = &words_of(0)[9];
+        talk.write(format!(
+            "HTTP/1.1 302 Found\r\nLocation: /of/{next}\r\n{given}Content-Length: 0\r\n\
+             Connection: close\r\n\r\n"
+        ))
+        .await;
+    })
+    .await;
+    for (many, is_kept) in [(3, true), (25, false)] {
+        let person = Person::new();
+        let (past, _) = person
+            .send(to(&server, &format!("/{many}")), "", true)
+            .await;
+        let SendState::Failed(failure) = past.state else {
+            panic!("it ended in another way");
+        };
+        if is_kept {
+            let [hop] = &failure.hops[..] else {
+                panic!("it was sent on once");
+            };
+            assert!(hop.address.ends_with("/of/***"), "{}", hop.address);
+        } else {
+            assert!(failure.hops.is_empty());
+        }
+        let word = &words_of(0)[9];
+        for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+            let bytes = std::fs::read(file.unwrap().path()).unwrap();
+            assert!(!has(&bytes, word), "{word} is there");
+        }
+    }
+}

@@ -1158,7 +1158,7 @@
       "start": "Solo se guardó el principio de la respuesta.",
       "notText": "El cuerpo no era texto, así que no se guardó.",
       "turnedOff": "Los ajustes dicen que las respuestas no se guardan.",
-      "mayHaveSecret": "La respuesta no se guardó: un secreto que se envió es demasiado corto para encontrarlo en ella.",
+      "mayHaveSecret": "La respuesta no se guardó: puede tener un secreto que se envió, y no se pueden buscar todos. Alguno es demasiado corto, o hay demasiadas cookies.",
       "madeRoom": "El cuerpo dejó sitio a otros más recientes."
     },
     "missing": "Lo que puede ser secreto no se guarda en el historial. Hay que volver a escribir: {{names}}.",

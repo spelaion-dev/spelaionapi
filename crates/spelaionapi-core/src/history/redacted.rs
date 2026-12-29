@@ -2,7 +2,7 @@
 //! back, and what may be one in what the server says. Only what is made here goes to the store.
 //! Kept apart so that a change here needs a person (`.github/CODEOWNERS`).
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::time::{SystemTime, UNIX_EPOCH};
 
@@ -26,6 +26,9 @@ pub(super) const MOST_BODY: usize = 256 * 1024;
 /// Read past that and dropped: what has only the shape of a secret may not have it when the end
 /// cuts it.
 const PAST_IT: usize = 32 * 1024;
+/// The most that is looked for of what a server gave and went back to it, or that goes on to
+/// another address, in bytes: the server decides how much. Hardly any takes a header half as long.
+pub(super) const MOST_GIVEN: usize = 64 * 1024;
 /// The most that a request may take, as it is written.
 const MOST_REQUEST: usize = 1024 * 1024;
 
@@ -278,10 +281,7 @@ impl Trace {
 
     /// How it ended, without its secrets. `None` when it has not.
     pub(super) fn end(&self, state: &SendState, responses: bool) -> Option<(End, KeptBody)> {
-        let mut known = self.known.clone();
-        for cookies in self.cookies.all() {
-            known.add_written("", &cookies);
-        }
+        let mut given: BTreeSet<String> = self.cookies.all().into_iter().collect();
         // The code of a redirect that was not followed: its body usually has the address too.
         if let SendState::Done(answer) = state
             && (300..400).contains(&answer.head.status)
@@ -298,13 +298,22 @@ impl Trace {
                 for (_, value) in
                     url::form_urlencoded::parse(after.replace(['?', '#'], "&").as_bytes())
                 {
-                    known.add_written("", &value);
+                    given.insert(value.into_owned());
                 }
             }
         }
+        // After a redirect, most of the cookies are the ones that went before.
+        let once: BTreeSet<&str> = given.iter().flat_map(|one| one.split(';')).collect();
+        let are_few = once.iter().map(|one| one.len()).sum::<usize>() <= MOST_GIVEN;
+        let mut known = self.known.clone();
+        if are_few {
+            for one in &given {
+                known.add_written("", one);
+            }
+        }
         let out = |text: &str| known.out_of(text);
-        // One that is too short to be looked for may be anywhere in what came back.
-        let can_tell = known.can_be_found();
+        // One that is too short to be looked for, or that is not, may be anywhere in what came back.
+        let can_tell = are_few && known.can_be_found();
         // An address is what a server said.
         let hops_of = |hops: &[Hop]| -> Vec<Hop> {
             if !(responses && can_tell) {
@@ -483,7 +492,8 @@ pub enum BodyKept {
     NotText,
     /// The person said so. Nor are its headers.
     TurnedOff,
-    /// It was sent with a secret that is too short to be found there. Nor are its headers.
+    /// It was sent with a secret that is too short to be found there, or with more cookies than
+    /// are looked for. Nor are its headers.
     MayHaveSecret,
     /// It gave its place to newer ones.
     MadeRoom,

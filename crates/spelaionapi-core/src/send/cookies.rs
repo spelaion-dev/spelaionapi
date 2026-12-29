@@ -77,7 +77,7 @@ impl fmt::Debug for SentCookies {
 }
 
 impl SentCookies {
-    pub(super) fn note(&self, cookies: &str) {
+    pub(crate) fn note(&self, cookies: &str) {
         let mut all = self.0.lock().unwrap_or_else(PoisonError::into_inner);
         all.push(cookies.to_owned());
     }

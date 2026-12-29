@@ -1158,7 +1158,7 @@
       "start": "Only the start of the response was kept.",
       "notText": "The body was not text, so it was not kept.",
       "turnedOff": "The settings say that responses are not kept.",
-      "mayHaveSecret": "The response was not kept: a secret that was sent is too short to be found in it.",
+      "mayHaveSecret": "The response was not kept: it may have a secret that was sent, and not all of them can be looked for. One is too short, or there are too many cookies.",
       "madeRoom": "The body made room for newer ones."
     },
     "missing": "What may be secret is not kept in the history. To be written again: {{names}}.",

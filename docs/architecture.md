@@ -64,3 +64,5 @@ search for all of it (`known_secrets.rs`): it takes about the same with ten text
 thousand. One of several lines is looked for with LF and with CRLF: a body is sent with LF. When only
 the start of a text is kept, what is at its end is hidden if a secret starts so. A server can write
 what makes the search stop in millions of places: past ten million, all that is left is hidden.
+And when the cookies that went, or the code of a redirect, are more than 64 KB, the history keeps
+nothing of what came back, as with a secret that is too short.
