@@ -9,7 +9,7 @@ use rusqlite::Connection;
 use spelaion_files::secret_reading::SecretSources;
 
 use super::redacted::MOST_BODY;
-use super::store::{FIND, PART, TAKEN};
+use super::store::{FIND, PART, PART_BODIES, TAKEN};
 use super::*;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
@@ -317,9 +317,9 @@ fn what_is_too_old_is_deleted_and_nothing_of_it_is_left() {
         })
         .collect();
     written_in(dir.path(), &format!("values {}", rows.join(", ")));
-    history.delete_before(0).unwrap();
+    assert!(!history.delete_old(|| Some(0)).unwrap());
     assert_eq!(found(&history, "ancient", None).len(), 100);
-    history.delete_before(10_000).unwrap();
+    assert!(history.delete_old(|| Some(10_000)).unwrap());
     assert!(found(&history, "ancient", None).is_empty());
     assert_eq!(history.list(None, 999).unwrap().len(), 333);
     let bytes = std::fs::read(dir.path().join("api/history.db")).unwrap();
@@ -332,18 +332,8 @@ fn what_is_too_old_is_deleted_and_nothing_of_it_is_left() {
 fn many_are_deleted_in_parts() {
     let dir = tempfile::tempdir().unwrap();
     let history = History::open(dir.path()).unwrap();
-    let many = 3 * PART;
     // One of each five is not old.
-    written_in(
-        dir.path(),
-        &format!(
-            "with recursive n(i) as (select 1 union all select i + 1 from n where i < {many})
-             select iif(i % 5 = 0, 10_000, 1) as column1, null as column2, null as column3,
-                 'GET' as column4, 'https://a.test/' || i as column5, 200 as column6,
-                 '{{}}' as column7
-             from n"
-        ),
-    );
+    many_in(dir.path(), 3 * PART);
     /// How many rows each write of `work` had.
     fn writes(history: &History, work: impl FnOnce()) -> Vec<usize> {
         let rows = Arc::new(AtomicUsize::new(0));
@@ -369,12 +359,84 @@ fn many_are_deleted_in_parts() {
         let found = writes.lock().unwrap().clone();
         found.into_iter().filter(|rows| *rows > 0).collect()
     }
-    let old = writes(&history, || history.delete_before(10_000).unwrap());
+    let old = writes(&history, || {
+        history.delete_old(|| Some(10_000)).unwrap();
+    });
     assert_eq!(old, [PART, PART, 2 * PART / 5]);
     assert_eq!(history.list(None, usize::MAX).unwrap().len(), 3 * PART / 5);
     let rest = writes(&history, || history.clear().unwrap());
     assert_eq!(rest, [3 * PART / 5]);
     assert!(history.list(None, 1).unwrap().is_empty());
+    // With large bodies there are fewer in each.
+    many_in(dir.path(), 10);
+    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
+    let body = "x".repeat(PART_BODIES / 4);
+    let large = "update sends set body = ?1";
+    database.execute(large, [body]).unwrap();
+    drop(database);
+    let old = writes(&history, || {
+        history.delete_old(|| Some(10_000)).unwrap();
+    });
+    // The fifth and the tenth are not old.
+    assert_eq!(old, [4, 3, 1]);
+    history.clear().unwrap();
+    many_in(dir.path(), 2 * PART + 1);
+    let all = writes(&history, || history.clear().unwrap());
+    assert_eq!(all, [PART, PART, 1]);
+    assert!(history.list(None, 1).unwrap().is_empty());
+}
+
+/// `many` sends that end in `/1`, `/2`…: one of each five is of 10,000, and the others of 1.
+fn many_in(folder: &Path, many: usize) {
+    written_in(
+        folder,
+        &format!(
+            "with recursive n(i) as (select 1 union all select i + 1 from n where i < {many})
+             select iif(i % 5 = 0, 10_000, 1) as column1, null as column2, null as column3,
+                 'GET' as column4, 'https://a.test/' || i as column5, 200 as column6,
+                 '{{}}' as column7
+             from n"
+        ),
+    );
+}
+
+/// Between two parts the history is as any other: it is listed, and one that ends is kept.
+#[test]
+fn while_the_old_ones_are_deleted_others_are_kept_and_listed() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    many_in(dir.path(), 2 * PART);
+    let kept = Mutex::new(Vec::new());
+    let since = || {
+        // To ask for it again while it is done waits for nothing.
+        assert!(!history.delete_old(|| panic!("it began again")).unwrap());
+        let id = history.keep(&trace("http://a"), &SendState::Cancelled, true);
+        let id = id.unwrap().unwrap();
+        assert_eq!(history.list(None, 1).unwrap()[0].id, id);
+        kept.lock().unwrap().push(id);
+        Some(10_000)
+    };
+    assert!(history.delete_old(since).unwrap());
+    let kept = kept.into_inner().unwrap();
+    assert_eq!(kept.len(), 2);
+    let left = history.list(None, usize::MAX).unwrap();
+    assert_eq!(left.len(), 2 * PART / 5 + kept.len());
+    assert!(kept.iter().all(|id| left.iter().any(|one| one.id == *id)));
+}
+
+#[test]
+fn to_choose_another_time_changes_what_is_being_deleted() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    many_in(dir.path(), 3 * PART);
+    let asked = AtomicUsize::new(0);
+    // After the first part, for ever.
+    let since = || (asked.fetch_add(1, Ordering::Relaxed) == 0).then_some(10_000);
+    assert!(history.delete_old(since).unwrap());
+    let left = || history.list(None, usize::MAX).unwrap().len();
+    assert_eq!(left(), 2 * PART);
+    assert!(!history.delete_old(|| None).unwrap());
+    assert_eq!(left(), 2 * PART);
 }
 
 /// What `work` asks of the database: the steps that it goes through, in thousands, and the rows

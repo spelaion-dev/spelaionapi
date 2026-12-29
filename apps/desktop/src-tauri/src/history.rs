@@ -2,7 +2,7 @@
 //! them opened again in a tab. Opening one sends nothing.
 
 use std::collections::HashMap;
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{SystemTime, UNIX_EPOCH};
 
 use serde::{Deserialize, Serialize};
@@ -30,6 +30,8 @@ const PAGE: usize = 100;
 #[derive(Clone, Default)]
 pub struct Histories {
     open: Arc<Mutex<Option<Arc<History>>>>,
+    /// Why what is too old is still there.
+    old_not_deleted: Arc<Mutex<Option<HistoryProblemItem>>>,
 }
 
 impl Histories {
@@ -41,7 +43,6 @@ impl Histories {
         }
         let personal = personal_folder().ok_or(CommandError::NoPersonalFolder)?;
         let history = Arc::new(History::open(&personal)?);
-        delete_old(&history)?;
         *open = Some(history.clone());
         Ok(history)
     }
@@ -54,27 +55,43 @@ impl Histories {
         let histories = self.clone();
         blocking(move || Ok(work(&*histories.get()?)?)).await
     }
+
+    fn old_not_deleted(&self) -> MutexGuard<'_, Option<HistoryProblemItem>> {
+        let problem = self.old_not_deleted.lock();
+        problem.unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// Deletes what is too old, in parts: meanwhile the rest can be read and kept.
+    async fn delete_old(&self, app: &AppHandle) {
+        if since().is_none() && self.old_not_deleted().is_none() {
+            return;
+        }
+        let deleted = self.on(|history| history.delete_old(since)).await;
+        let (any, problem) = match deleted {
+            Ok(any) => (any, None),
+            Err(error) => (false, Some(error.into())),
+        };
+        let before = std::mem::replace(&mut *self.old_not_deleted(), problem.clone());
+        if any || before != problem {
+            tell(app, HistoryChangeItem::OldDeleted);
+        }
+    }
 }
 
 /// Deletes what is there for longer than the person wants. Not when they say for how long: who
 /// goes through what there is to choose has not chosen yet.
-fn delete_old(history: &History) -> Result<(), HistoryError> {
-    let Some(time) = settings::current().history.keep_for.time() else {
-        return Ok(());
-    };
+fn since() -> Option<i64> {
+    let time = settings::current().history.keep_for.time()?;
     let now = SystemTime::now().duration_since(UNIX_EPOCH);
     let since = now.unwrap_or_default().saturating_sub(time);
-    history.delete_before(i64::try_from(since.as_millis()).unwrap_or(0))
+    Some(i64::try_from(since.as_millis()).unwrap_or(0))
 }
 
-/// The app opens: what is too old goes, though nobody looks at the history. What cannot be deleted
-/// now is told when something is asked of it.
+/// The app opens: what is too old goes, though nobody looks at the history. If it cannot be
+/// deleted, the list says so.
 pub(crate) fn start(app: &AppHandle) {
-    if settings::current().history.keep_for.time().is_none() {
-        return;
-    }
-    let histories = app.state::<Histories>().inner().clone();
-    tauri::async_runtime::spawn(async move { histories.on(|_| Ok(())).await });
+    let (app, histories) = (app.clone(), app.state::<Histories>().inner().clone());
+    tauri::async_runtime::spawn(async move { histories.delete_old(&app).await });
 }
 
 /// Why the history could not be read or written.
@@ -104,6 +121,17 @@ impl From<HistoryError> for HistoryProblemItem {
     }
 }
 
+impl From<CommandError> for HistoryProblemItem {
+    fn from(error: CommandError) -> Self {
+        if let CommandError::History { problem } = error {
+            return problem;
+        }
+        Self::System {
+            detail: error.to_string(),
+        }
+    }
+}
+
 impl From<HistoryError> for CommandError {
     fn from(error: HistoryError) -> Self {
         Self::History {
@@ -128,6 +156,8 @@ pub enum HistoryChangeItem {
     NotKept { problem: HistoryProblemItem },
     /// The person deleted something of it.
     Deleted,
+    /// What was too old went, or could not go.
+    OldDeleted,
 }
 
 /// How a send ended, in a line.
@@ -188,6 +218,8 @@ pub struct HistoryPageItem {
     pub sends: Vec<ListedItem>,
     /// Whether there are older ones.
     pub more: bool,
+    /// Why what is too old is still there.
+    pub old_not_deleted: Option<HistoryProblemItem>,
 }
 
 /// How much is kept of an answer's body, or why there is none.
@@ -312,12 +344,10 @@ pub(crate) fn keep(app: AppHandle, send: u32) -> impl FnOnce(Trace, SendState) +
         tauri::async_runtime::spawn(async move {
             let kept = histories
                 .on(move |history| {
-                    delete_old(history)?;
                     let responses = settings::current().history.keep_responses;
                     history.keep(&trace, &state, responses)
                 })
                 .await;
-            let not_kept = |problem| HistoryChangeItem::NotKept { problem };
             let change = match kept {
                 Ok(Some(id)) => HistoryChangeItem::Kept {
                     send,
@@ -325,12 +355,13 @@ pub(crate) fn keep(app: AppHandle, send: u32) -> impl FnOnce(Trace, SendState) +
                 },
                 // It has not ended.
                 Ok(None) => return,
-                Err(CommandError::History { problem }) => not_kept(problem),
-                Err(error) => not_kept(HistoryProblemItem::System {
-                    detail: error.to_string(),
-                }),
+                Err(error) => HistoryChangeItem::NotKept {
+                    problem: error.into(),
+                },
             };
             tell(&app, change);
+            // After it is kept: deleting many takes a while, and the app may be closed meanwhile.
+            histories.delete_old(&app).await;
         });
     }
 }
@@ -357,6 +388,7 @@ pub async fn list_history(
     Ok(HistoryPageItem {
         sends: sends.into_iter().map(ListedItem::from).collect(),
         more,
+        old_not_deleted: histories.old_not_deleted().clone(),
     })
 }
 

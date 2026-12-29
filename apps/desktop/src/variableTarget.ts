@@ -11,6 +11,8 @@ export type Selected = {
   readonly called: string;
   /** Whether the field is one that hides what is typed. */
   readonly isSecret: boolean;
+  /** Whether its field is still there, to write over it. */
+  readonly isThere: () => boolean;
   /** Writes `text` over it, as if it was typed: it can be undone. */
   readonly replace: (text: string) => void;
 };

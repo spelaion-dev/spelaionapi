@@ -1072,6 +1072,7 @@
     "without": "With no value here: {{names}}",
     "see": "See “{{name}}”",
     "make": "Make a variable…",
+    "notWritten": "“{{name}}” was made, but the field that had the text is not there any more. Write {{written}} where you want it.",
     "noEnvironment": "No environment is chosen",
     "hasVariables": "It has a variable inside already",
     "cut": "Cut",

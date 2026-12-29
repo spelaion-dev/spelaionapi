@@ -35,7 +35,7 @@ export type HistoryState = {
   readonly clear: () => void;
 };
 
-type Page = { readonly sends: readonly ListedItem[]; readonly more: boolean; readonly of: SoughtItem };
+type Page = { readonly sends: readonly ListedItem[]; readonly more: boolean; readonly oldNotDeleted: HistoryProblemItem | null; readonly of: SoughtItem };
 
 /** The history, read while it is `shown` and again each time that a send ends. */
 export function useHistory(shown: boolean): HistoryState {
@@ -59,8 +59,8 @@ export function useHistory(shown: boolean): HistoryState {
       return;
     }
     setError(null);
-    const { sends, more } = result.data;
-    setPage((now) => ({ sends: before === null || now === null ? sends : [...now.sends, ...sends], more, of: sought }));
+    const { sends, more, oldNotDeleted } = result.data;
+    setPage((now) => ({ sends: before === null || now === null ? sends : [...now.sends, ...sends], more, oldNotDeleted, of: sought }));
   }, [sought]);
   useEffect(() => {
     const later = setTimeout(() => setSought((now) => (now.text === text ? now : { ...now, text })), SOUGHT_AFTER_MS);
@@ -85,6 +85,8 @@ export function useHistory(shown: boolean): HistoryState {
         // Who deleted it reads it again.
         case "deleted":
           return;
+        case "oldDeleted":
+          break;
         default: {
           const unknown: never = change;
           return unknown;
@@ -99,7 +101,8 @@ export function useHistory(shown: boolean): HistoryState {
   const remove = async (command: () => Promise<{ readonly status: "ok" } | { readonly status: "error"; readonly error: CommandError }>) => {
     const result = await command();
     setNotDeleted(result.status === "error" ? result.error : null);
-    if (result.status === "ok") await latest.current.read(null);
+    // Though it failed: a part may be gone.
+    await latest.current.read(null);
   };
   const last = page?.sends[page.sends.length - 1];
   return {
@@ -118,7 +121,7 @@ export function useHistory(shown: boolean): HistoryState {
     sends: page?.sends ?? null,
     more: page?.more ?? false,
     error,
-    notDeleted,
+    notDeleted: notDeleted ?? (shown && page?.oldNotDeleted ? { kind: "history", problem: page.oldNotDeleted } : null),
     notKept,
     older: () => {
       if (last !== undefined && page?.of === sought) void read(last.id);
