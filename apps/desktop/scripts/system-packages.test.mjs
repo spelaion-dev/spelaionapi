@@ -13,7 +13,12 @@ import { fileURLToPath } from "node:url";
 const SCRIPT = fileURLToPath(new URL("../../../.github/actions/system-packages/packages.sh", import.meta.url));
 // On Windows, `bash` alone can be the one of WSL, which does not see these folders.
 const BASH = process.platform === "win32" ? "C:/Program Files/Git/bin/bash.exe" : "bash";
-const skip = process.platform === "win32" && !existsSync(BASH) ? "there is no Git Bash here" : false;
+function whySkip(platform) {
+  // The script only runs on CI's Linux machines, with GNU tools such as `timeout`.
+  if (platform === "darwin") return "macOS does not have the GNU tools that the script needs";
+  return platform === "win32" && !existsSync(BASH) ? "there is no Git Bash here" : false;
+}
+const skip = whySkip(process.platform);
 
 const PACKAGES = { "one_1%3a2.0_amd64.deb": "what one has", "two_3_all.deb": "what two has" };
 
