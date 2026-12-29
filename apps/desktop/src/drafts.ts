@@ -5,6 +5,7 @@ import { type Address, addressOf, partsOf, pathNames, type Row, withAddress } fr
 import type {
   AuthItem,
   BodyKeptItem,
+  CaptureItem_Serialize as CaptureItem,
   ChangedItem_Serialize as ChangedItem,
   ClosedItem_Serialize as ClosedItem,
   DraftItem,
@@ -32,7 +33,25 @@ export type Written = Address & {
   readonly auth: DraftAuth;
   readonly body: DraftBody;
   readonly redirects: Redirects;
+  readonly captures: readonly CaptureRow[];
 };
+
+/** A value that is taken of the answer, for the variable `name`. */
+export type CaptureRow = {
+  readonly id: number;
+  readonly name: string;
+  readonly from: CaptureItem["from"];
+  /** The path or the name; what has none keeps the one that was written for another. */
+  readonly at: string;
+  readonly matches: string;
+  readonly secret: boolean;
+  readonly description: string | null;
+};
+/** Where a value can be, in the order that the page offers it. */
+export const CAPTURE_FROM = ["json", "xml", "header", "cookie", "body", "status"] as const satisfies readonly CaptureItem["from"][];
+
+/** Whether it is said where in it the value is: the body and the status are one. */
+export const hasPlace = (from: CaptureItem["from"]): boolean => from !== "body" && from !== "status";
 
 /** Whether redirects are followed. `inherit`: what its folder says. */
 export type Redirects = "inherit" | "follow" | "stay";
@@ -140,7 +159,7 @@ export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
 const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
 const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header" };
-const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", nextRow: 1 };
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", captures: [], nextRow: 1 };
 
 /** The lowest number that no new request has in its name. */
 function freeNumber({ tabs }: Tabs): number {
@@ -171,7 +190,7 @@ export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs 
   const address = withAddress(BLANK, item.address);
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), redirects: "inherit", nextRow };
+  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), redirects: "inherit", captures: [], nextRow };
   const { shell, leftOut, variables } = item;
   const report: PastedReport = { shell, leftOut, variables, files: filesOf(item.body) };
   const says = report.leftOut.length + report.variables.length + report.files.length > 0;
@@ -188,7 +207,8 @@ export function openedAgain(tabs: Tabs, item: PastItem, isThere: (folder: string
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
   const path = Object.fromEntries(Object.entries(item.path).map(([name, value]) => [name, value ?? ""]));
-  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), nextRow };
+  const captures = item.capture.map((capture): CaptureRow => ({ id: nextRow++, ...capture }));
+  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), captures, nextRow };
   const past: Past = { id, at, environment, withoutBody, kept, was: editedItem(written) };
   return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? { ...tab, ...written, missing, past } : tab)) };
 }
@@ -209,11 +229,11 @@ export function tabOf(tabs: Tabs, request: string): Draft | undefined {
   return tabs.tabs.find(({ place }) => place.kind === "saved" && place.request === request);
 }
 
-function writtenIn({ method, url, query, path, headers, auth, body, followRedirects }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
+function writtenIn({ method, url, query, path, headers, auth, body, followRedirects, capture }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
   const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth), redirects: writtenRedirects(followRedirects) };
+  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth), redirects: writtenRedirects(followRedirects), captures: capture.map((one): CaptureRow => ({ id: nextRow++, ...one })) };
   const all = others.reduce<DraftBody>((all, other) => ({ ...writtenBody(other, row, all), kind: all.kind }), writtenBody(body, row));
   return { ...written, body: all, nextRow };
 }
@@ -501,14 +521,15 @@ export function edited(tabs: Tabs, id: number, write: (now: Written) => Partial<
 
 const BLANK_ROW: Omit<Row, "id"> = { name: "", value: "", enabled: true, description: null };
 export const BLANK_PART: Omit<PartRow, "id"> = { ...BLANK_ROW, isFile: false, file: "", contentType: "" };
+export const BLANK_CAPTURE: Omit<CaptureRow, "id"> = { name: "", from: "json", at: "", matches: "", secret: false, description: null };
 
 /** With a row changed; one that is not there is a new one at the end. */
-function withRow<T extends Row>(rows: readonly T[], blank: Omit<T, "id">, id: number, change: Partial<Omit<T, "id">>): readonly T[] {
+function withRow<T extends { readonly id: number }>(rows: readonly T[], blank: Omit<T, "id">, id: number, change: Partial<Omit<T, "id">>): readonly T[] {
   if (rows.some((row) => row.id === id)) return rows.map((row) => (row.id === id ? { ...row, ...change } : row));
   return [...rows, { ...blank, id, ...change } as T];
 }
 
-const without = <T extends Row>(rows: readonly T[], id: number) => rows.filter((row) => row.id !== id);
+const without = <T extends { readonly id: number }>(rows: readonly T[], id: number) => rows.filter((row) => row.id !== id);
 const rowAfter = (now: Written, id: number) => Math.max(now.nextRow, id + 1);
 
 /** With a header changed; `id` can be `nextRow`, for a new one at the end. As the ones below. */
@@ -535,6 +556,19 @@ export function withPart(now: Written, id: number, change: Partial<Omit<PartRow,
 
 export function withoutPart(now: Written, id: number): Partial<Written> {
   return { body: { ...now.body, parts: without(now.body.parts, id) } };
+}
+
+/** With what is taken of the answer changed. */
+export function withCapture(now: Written, id: number, change: Partial<Omit<CaptureRow, "id">>): Partial<Written> {
+  return { captures: withRow(now.captures, BLANK_CAPTURE, id, change), nextRow: rowAfter(now, id) };
+}
+
+export function withoutCapture(now: Written, id: number): Partial<Written> {
+  return { captures: without(now.captures, id) };
+}
+
+export function isWrittenCapture({ name, from, at, matches, secret }: CaptureRow): boolean {
+  return name !== "" || from !== BLANK_CAPTURE.from || at !== "" || matches !== "" || secret;
 }
 
 /** Whether a row has something written. */
@@ -581,6 +615,10 @@ const partItem = (part: PartRow) => ({
   file: part.isFile ? part.file : null,
   contentType: part.contentType === "" ? null : part.contentType,
 });
+
+function captureItems(captures: readonly CaptureRow[]): CaptureItem[] {
+  return captures.filter(isWrittenCapture).map(({ name, from, at, matches, secret, description }) => ({ name, from, at: hasPlace(from) ? at : "", matches, secret, description }));
+}
 
 function bodyItem({ kind, text, variables, fromFile, file, fields, parts }: DraftBody): EditedItem["body"] {
   switch (kind) {
@@ -629,7 +667,7 @@ export function folderOf(place: Place): string | null {
 
 /** What the core is asked to send, and in which environment. */
 export function draftItem(draft: Draft, environment: string | null = null): DraftItem {
-  const { method, address, headers, auth, body, redirects, place } = draft;
+  const { method, address, headers, auth, body, redirects, captures, place } = draft;
   return {
     method,
     address,
@@ -638,6 +676,7 @@ export function draftItem(draft: Draft, environment: string | null = null): Draf
     auth: authItem(auth),
     body: bodyItem(body),
     followRedirects: redirectsItem(redirects),
+    capture: captureItems(captures),
     folder: folderOf(place),
     saved: place.kind === "saved" ? { id: place.request, version: place.version } : null,
     environment,
@@ -654,12 +693,20 @@ export function editedItem(written: Written): EditedItem {
     auth: authItem(written.auth),
     body: bodyItem(written.body),
     followRedirects: redirectsItem(written.redirects),
+    capture: captureItems(written.captures),
   };
 }
 
 function sameRows(some: readonly RowItem[], others: readonly RowItem[]): boolean {
   const same = (a: RowItem, b: RowItem | undefined) => a.name === b?.name && a.value === b.value && a.enabled === b.enabled && a.description === b.description;
   return some.length === others.length && some.every((row, at) => same(row, others[at]));
+}
+
+/** Their order says nothing: a file has them by their name. */
+function sameCaptures(some: readonly CaptureItem[], others: readonly CaptureItem[]): boolean {
+  // Both were made by `captureItems`, with their fields in the same order.
+  const all = (captures: readonly CaptureItem[]) => captures.map((one) => JSON.stringify(one)).sort();
+  return some.length === others.length && JSON.stringify(all(some)) === JSON.stringify(all(others));
 }
 
 function isNoBody(body: EditedItem["body"]): boolean {
@@ -698,7 +745,7 @@ export function isChanged(tab: Draft): boolean {
     const { text, file, fields, parts } = tab.body;
     const { username, password, token, keyName, keyValue } = tab.auth;
     if ([username, password, token, keyName, keyValue].some((one) => one !== "")) return true;
-    return tab.redirects !== "inherit" || tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
+    return tab.redirects !== "inherit" || tab.captures.some(isWrittenCapture) || tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }
   return !sameRequest(tab, tab.place.was);
 }
@@ -714,6 +761,7 @@ function sameRequest(tab: Draft, was: EditedItem): boolean {
     names.every((name) => now.path[name] === was.path[name]) &&
     sameRows(now.query, was.query) &&
     sameRows(now.headers, was.headers) &&
+    sameCaptures(now.capture, was.capture) &&
     // Both as `authItem` makes them, with their fields in the same order.
     JSON.stringify(now.auth) === JSON.stringify(authItem(writtenAuth(was.auth))) &&
     sameBody(now.body, was.body)

@@ -170,13 +170,26 @@ pub(super) fn can_use(beside: Option<&Beside>, environment: &OpenEnvironment) ->
 
 /// A secret goes in a value that is sent, and not where it would be told: the name of a file is
 /// in its problems and in the parts of a body, and the one of a host is asked to other servers.
-/// Every variable of `uses` has a value or, if it is a secret, may still be asked for.
+/// What was captured is what a server said, which chooses neither: it would say where the rest of
+/// the request goes, with its secrets, or which file of this computer is sent. Every variable of
+/// `uses` has a value or, if it is a secret, may still be asked for.
 pub(super) fn check_places(draft: &Draft, uses: &Uses, values: &Values) -> Result<(), NotSent> {
+    let is_captured = |name: &&String| values.is_captured(name);
+    if let Some(name) = uses.in_files.iter().find(is_captured) {
+        return Err(NotSent::CapturedInFileName { name: name.clone() });
+    }
+    // One that says for which server a folder's credential is says where it goes, too.
+    let mut of_a_server = uses.in_server.iter().chain(&uses.to_compare);
+    if let Some(name) = of_a_server.find(is_captured) {
+        return Err(NotSent::CapturedInServer { name: name.clone() });
+    }
     let is_secret = |name: &&String| values.text(name).is_none();
     if let Some(name) = uses.in_files.iter().find(is_secret) {
         return Err(NotSent::SecretInFileName { name: name.clone() });
     }
-    match draft.unknown_in_server(uses, |name| values.text(name)) {
+    let worth = |name: &str| values.text(name).filter(|_| !values.is_captured(name));
+    match draft.unknown_in_server(uses, worth) {
+        Some(name) if values.is_captured(&name) => Err(NotSent::CapturedInServer { name }),
         Some(name) => Err(NotSent::SecretInHost { name }),
         None => Ok(()),
     }

@@ -34,8 +34,10 @@ import {
   shownItems,
   unsaved,
   waitingToSave,
+  withCapture,
   withField,
   withHeader,
+  withoutCapture,
   withoutField,
   withoutPart,
   withPart,
@@ -173,6 +175,7 @@ const file = {
   auth: null,
   body: { type: "text", kind: "json", text: "{}", variables: false },
   followRedirects: null,
+  capture: [],
 };
 const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, credentials: [], edited: { ...file, ...change } });
 const open = (change) => shown(NO_TABS, item(change));
@@ -288,6 +291,48 @@ test("whether redirects are followed is what the file says until it is edited", 
   assert.ok(isChanged(type(opened(NO_TABS), () => ({ redirects: "stay" })).tabs[0]));
 });
 
+const taken = (name, change = {}) => ({ name, from: "json", at: "", matches: "", secret: false, description: null, ...change });
+
+test("what is taken of the answer is what the file says until it is edited", () => {
+  const capture = [taken("id", { at: "$.id", description: "Which" }), taken("state", { from: "status" }), taken("token", { from: "header", at: "X-Token", matches: "^.+$", secret: true })];
+  const tabs = open({ capture });
+  const [tab] = tabs.tabs;
+  assert.deepEqual([editedItem(tab).capture, draftItem(tab).capture], [capture, capture]);
+  assert.equal(isChanged(tab), false);
+  const ids = [...tab.query, ...tab.headers, ...tab.captures].map(({ id }) => id);
+  assert.ok(new Set(ids).size === ids.length && ids.every((id) => id < tab.nextRow), "each row has an id of its own");
+  for (const change of [{ name: "other" }, { from: "xml" }, { at: "$.a" }, { matches: "a" }, { secret: true }]) {
+    assert.ok(isChanged(type(tabs, (now) => withCapture(now, tab.captures[0].id, change)).tabs[0]), JSON.stringify(change));
+  }
+  assert.ok(isChanged(type(tabs, (now) => withoutCapture(now, tab.captures[1].id)).tabs[0]));
+});
+
+test("a capture that is written is kept, whatever it lacks", () => {
+  const add = (tabs, change) => type(tabs, (now) => withCapture(now, now.nextRow, change));
+  let tabs = add(add(add(open(), { name: "b", at: "$.b" }), { at: "$.no_name" }), { name: "a", at: "$.a" });
+  const names = (tab) => editedItem(tab).capture.map(({ name }) => name);
+  // The core says what is wrong with the one that has no name.
+  assert.deepEqual(names(tabs.tabs[0]), ["b", "", "a"]);
+  tabs = type(tabs, (now) => withoutCapture(now, now.captures[1].id));
+  // Its file has them by their name, and says the same.
+  const item = { id: "shop/search", name: "Search", version: 2, credentials: [], edited: editedItem(tabs.tabs[0]) };
+  const [after] = saved(tabs, tabs.tabs[0].id, { ...item, edited: { ...item.edited, capture: [...item.edited.capture].reverse() } }, item.edited).tabs;
+  assert.equal(isChanged(after), false);
+  const [again] = readAgain(tabs, { ...item, edited: { ...item.edited, capture: [...item.edited.capture].reverse() } }, true).tabs;
+  assert.equal(isChanged({ ...tabs.tabs[0], place: again.place }), false, "the order says nothing");
+  assert.equal(isChanged(type(opened(NO_TABS), (now) => withCapture(now, now.nextRow, { at: "$.a" })).tabs[0]), true, "it is not closed without asking");
+  assert.equal(isChanged(type(opened(NO_TABS), (now) => withCapture(now, now.nextRow, { name: "" })).tabs[0]), false);
+});
+
+test("a capture that has no path keeps the one that was written for another", () => {
+  let tabs = open({ capture: [taken("a", { at: "$.a" })] });
+  const from = (from) => type(tabs, (now) => withCapture(now, now.captures[0].id, { from }));
+  tabs = from("status");
+  assert.deepEqual(draftItem(tabs.tabs[0]).capture, [taken("a", { from: "status" })]);
+  tabs = from("json");
+  assert.equal(isChanged(tabs.tabs[0]), false);
+});
+
 const past = (change = {}) => ({
   id: 7,
   at: 1,
@@ -300,6 +345,7 @@ const past = (change = {}) => ({
   auth: AUTHS[2],
   body: { type: "text", kind: "json", text: "{}", variables: false },
   followRedirects: false,
+  capture: [taken("token", { at: "$.token", secret: true })],
   missing: ["X-Token"],
   withoutBody: false,
   kept: "whole",
@@ -317,6 +363,7 @@ test("a send of the history opens in a tab of its own, which has nothing to save
   assert.deepEqual({ method, address, path, auth, body }, { method: "POST", address: "https://a.test/{id}?q=1", path: { id: "7" }, auth: AUTHS[2], body: past().body });
   assert.equal(headers[0].name, "X-A");
   assert.equal(draftItem(tab).followRedirects, false);
+  assert.deepEqual(draftItem(tab).capture, past().capture);
   assert.ok(!isChanged(tab));
   assert.ok(isChanged(edited(tabs, 2, () => ({ method: "PUT" })).tabs[1]));
   // The same one again is another tab: the first may have been written in.

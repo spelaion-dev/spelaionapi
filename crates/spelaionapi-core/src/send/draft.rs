@@ -10,8 +10,9 @@ use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Row, Together,
-    encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced, variable_names,
+    Auth, Body, BodyFileProblem, Inherited, NamedCapture, NotReplaced, Options, PathProblem,
+    RequestProblem, Row, Together, before_path, encoded_in_path, fill_path, has_mistyped,
+    replace_in_address, replaced, split_address, variable_names,
 };
 use crate::environments::Values;
 use crate::trust::FileNow;
@@ -32,6 +33,8 @@ pub struct Draft {
     /// As its file says; `None`, its folder's.
     pub auth: Option<Auth>,
     pub options: Options,
+    /// What is taken of its answer.
+    pub capture: Vec<NamedCapture>,
 }
 
 impl fmt::Debug for Draft {
@@ -86,6 +89,14 @@ pub enum DraftProblem {
     /// The same, of a file of its body.
     #[error("a file of the body is not as it was trusted")]
     FileNotTrusted(Box<FileNow>),
+    /// What it would take of its answer cannot be looked for.
+    #[error("the capture of `{name}`: {problem}")]
+    Capture {
+        name: String,
+        problem: RequestProblem,
+    },
+    #[error("two captures are of the variable `{name}`")]
+    CapturedTwice { name: String },
 }
 
 /// What the values of `auth` say, in the order they are looked at.
@@ -106,6 +117,9 @@ pub(crate) struct Uses {
     pub address: String,
     /// The ones of the name of a file.
     pub in_files: Vec<String>,
+    /// The ones of what its address has before the path, where a value is written as it is, and
+    /// of its `Host`, which says who it is for behind the address.
+    pub in_server: Vec<String>,
     /// The ones that only say which server a folder's credential is for. They are not sent.
     pub to_compare: Vec<String>,
     /// Whether there is a `{{` that starts none.
@@ -150,6 +164,17 @@ impl Draft {
         for text in self.texts(&whole.given) {
             uses.add(text);
         }
+        // With no scheme it is not an address, and that is what is told.
+        let (path, _) = split_query(&uses.address);
+        if split_address(path.trim_start()).is_some() {
+            let names = variable_names(before_path(path)).into_iter();
+            uses.in_server = names.map(str::to_owned).collect();
+        }
+        let is_host = |row: &&Row| row.name.eq_ignore_ascii_case("host");
+        for host in whole.given.headers.iter().filter(is_host) {
+            let names = variable_names(host.value.as_deref().unwrap_or_default());
+            uses.in_server.extend(names.into_iter().map(str::to_owned));
+        }
         for file in self
             .body
             .iter()
@@ -178,8 +203,7 @@ impl Draft {
             let at = uses.names.iter().position(|own| own == name)?;
             Some(worth(name).unwrap_or_else(|| word(at)))
         };
-        let address = &uses.address;
-        let (path, _) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+        let (path, _) = split_query(&uses.address);
         let mut in_path = BTreeMap::new();
         for (name, value) in &self.path {
             in_path.insert(name.clone(), replaced(value, with_words).ok()?);
@@ -257,7 +281,7 @@ impl Draft {
         }
 
         // A brace after the path is a character as any other.
-        let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+        let (path, query) = split_query(&address);
         let path = replace_in_address(path, worth).map_err(|problem| match problem {
             NotReplaced::Left(left) => DraftProblem::from(left),
             NotReplaced::Path(problem) => problem.into(),
@@ -356,6 +380,11 @@ impl Whole {
             Some(_) | None => self.written.clone(),
         }
     }
+}
+
+/// `address` before its query, and from it on.
+fn split_query(address: &str) -> (&str, &str) {
+    address.split_at(address.find(['?', '#']).unwrap_or(address.len()))
 }
 
 /// `address` before its path, as whoever reads an address finds it: `https:/a.test` and

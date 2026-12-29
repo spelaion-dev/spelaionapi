@@ -16,7 +16,7 @@ use spelaion_files::reference::ReferenceProblem;
 use spelaion_files::secret_programs::ProgramHow;
 use spelaion_files::secret_reading::{SecretError, SecretSources};
 use spelaion_files::types::Tone;
-use spelaionapi_core::collections::{Row, SaveError};
+use spelaionapi_core::collections::SaveError;
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
     NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt, Shown, Tls,
@@ -30,6 +30,7 @@ use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 
 use crate::answers::blocking;
+use crate::captures::NotTakenItem;
 use crate::error::{CmdResult, CommandError};
 use crate::folders::{folders, trusted};
 use crate::problems::FileProblemItem;
@@ -393,7 +394,8 @@ pub async fn choose_certificate_file(window: WebviewWindow) -> CmdResult<Option<
     Ok(chosen.map(|path| path.display().to_string()))
 }
 
-/// Deletes an environment, and the secrets that are only its own. Its cookies go with it.
+/// Deletes an environment, and the secrets that are only its own. Its cookies go with it, and what was
+/// captured in it.
 #[command]
 pub async fn delete_environment(id: String, sends: State<'_, Sends>) -> CmdResult<()> {
     let key = key(Some(&id))?;
@@ -404,6 +406,7 @@ pub async fn delete_environment(id: String, sends: State<'_, Sends>) -> CmdResul
             .map_err(CommandError::from)
     })
     .await?;
+    sends.client().captures().clear(&key);
     sends.client().clear_cookies(key);
     Ok(())
 }
@@ -420,6 +423,17 @@ pub enum WorthItem {
     /// Where it is read when it is sent.
     Secret {
         reference: String,
+    },
+    /// What an answer gave for it, with the number that `forget_captured` takes.
+    Captured {
+        id: u32,
+        /// `null`: it is a secret, or it may be one.
+        text: Option<String>,
+    },
+    /// The last answer that it was looked for in did not have it.
+    NotCaptured {
+        id: u32,
+        why: NotTakenItem,
     },
     /// Nothing gives it a value.
     None,
@@ -438,6 +452,11 @@ impl From<Shown> for WorthItem {
             Shown::Text(text) => Self::Text { text },
             Shown::Hidden => Self::Hidden,
             Shown::Secret { reference } => Self::Secret { reference },
+            Shown::Captured { id, text } => Self::Captured { id, text },
+            Shown::NotCaptured { id, why } => Self::NotCaptured {
+                id,
+                why: why.into(),
+            },
             Shown::None => Self::None,
             Shown::Missing(missing) => Self::Missing { missing },
             Shown::UserFile(problem) => Self::UserFile {
@@ -460,54 +479,62 @@ pub struct UsedVariableItem {
 pub async fn variables_used(
     draft: DraftItem,
     requests: State<'_, Requests>,
+    sends: State<'_, Sends>,
 ) -> CmdResult<Vec<UsedVariableItem>> {
-    let unsent = unsent(draft, &requests).await?;
-    blocking(move || told(unsent, &SecretSources::system())).await
-}
-
-/// Every variable that a request can use where it would be sent, in order, and what each one is
-/// worth there. Reads no secret.
-#[command]
-pub async fn variables_of(environment: Option<String>) -> CmdResult<Vec<UsedVariableItem>> {
-    blocking(move || match opened(environment.as_deref())? {
-        Some(environment) => all_variables(environment, &SecretSources::system()),
-        None => Ok(Vec::new()),
+    let unsent = unsent(draft, &requests, &sends).await?;
+    blocking(move || {
+        let used = unsent
+            .variables(&SecretSources::system())
+            .map_err(NotSent::Draft)?;
+        Ok(told(used))
     })
     .await
 }
 
-/// What can be told of a variable is the core's to say, of those that a request uses: this one
-/// uses them all, and is never sent.
-fn all_variables(
-    environment: OpenEnvironment,
-    sources: &SecretSources,
+/// Every variable that a request of `folder` could use where it would be sent, in order, and what
+/// each one is worth there. Reads no secret.
+#[command]
+pub async fn variables_of(
+    environment: Option<String>,
+    folder: Option<String>,
+    requests: State<'_, Requests>,
+    sends: State<'_, Sends>,
 ) -> CmdResult<Vec<UsedVariableItem>> {
-    let names = environment.says.variables.keys();
-    let all: String = names.map(|name| format!("{{{{{name}}}}}")).collect();
-    let request = Unsent {
-        draft: Draft {
-            headers: vec![Row::new("all", all)],
-            ..Draft::default()
-        },
-        given: None,
-        environment: Some(environment),
-        request: RequestOf::New,
-        trusted: None,
+    let captures = sends.client().captures();
+    // It says whose the request is. What is wrong with it is told when something is sent.
+    let given = match folder {
+        Some(folder) => Requests::to_send(&requests, folder, None).await.ok(),
+        None => None,
     };
-    told(request, sources)
+    blocking(move || {
+        let request = Unsent {
+            draft: Draft::default(),
+            given: given.map(|(_, given)| given),
+            environment: opened(environment.as_deref())?,
+            request: RequestOf::New,
+            trusted: None,
+            captures,
+        };
+        Ok(told(request.all_variables(&SecretSources::system())))
+    })
+    .await
 }
 
-fn told(unsent: Unsent, sources: &SecretSources) -> CmdResult<Vec<UsedVariableItem>> {
-    let used = unsent.variables(sources).map_err(NotSent::Draft)?;
+fn told(variables: Vec<(String, Shown)>) -> Vec<UsedVariableItem> {
     let item = |(name, shown): (String, Shown)| UsedVariableItem {
         name,
         worth: shown.into(),
     };
-    Ok(used.into_iter().map(item).collect())
+    variables.into_iter().map(item).collect()
 }
 
 /// What a tab has, with what its file and its folders say, and the environment that it names.
-pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> CmdResult<Unsent> {
+pub(crate) async fn unsent(
+    draft: DraftItem,
+    requests: &State<'_, Requests>,
+    sends: &State<'_, Sends>,
+) -> CmdResult<Unsent> {
+    let captures = sends.client().captures();
     let (says, given) = match draft.folder.clone() {
         Some(folder) => {
             let (says, given) = Requests::to_send(requests, folder, draft.saved.clone()).await?;
@@ -534,6 +561,7 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
             trusted: Some(trusted()?),
             draft: draft.with(says),
             given,
+            captures,
         })
     })
     .await
@@ -765,6 +793,17 @@ pub enum NotInEnvironmentItem {
     Folder {
         detail: String,
     },
+    /// The last answer that the variable was looked for in did not have it.
+    NotCaptured {
+        name: String,
+        why: NotTakenItem,
+    },
+    CapturedInFileName {
+        name: String,
+    },
+    CapturedInServer {
+        name: String,
+    },
     AnotherTeams,
     /// Something of the team in `folder` has to be reviewed first.
     NotTrusted {
@@ -840,6 +879,16 @@ impl From<NotSent> for CommandError {
                 name,
                 problem: error.into(),
             },
+            NotSent::Value(ValueError::NotCaptured { name, why }) => {
+                NotInEnvironmentItem::NotCaptured {
+                    name,
+                    why: why.into(),
+                }
+            }
+            NotSent::CapturedInFileName { name } => {
+                NotInEnvironmentItem::CapturedInFileName { name }
+            }
+            NotSent::CapturedInServer { name } => NotInEnvironmentItem::CapturedInServer { name },
             NotSent::AnotherTeams => NotInEnvironmentItem::AnotherTeams,
             NotSent::NotTrusted(review) => NotInEnvironmentItem::NotTrusted {
                 folder: review.root().display().to_string(),
@@ -900,6 +949,7 @@ impl From<ChangeError> for CommandError {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use spelaionapi_core::captures::Captures;
     use spelaionapi_core::environments::EnvironmentsFolder;
 
     #[test]
@@ -914,7 +964,15 @@ mod tests {
         );
         std::fs::write(dir.path().join("environments/e.toml"), text).unwrap();
         let folder = EnvironmentsFolder::personal(dir.path());
-        let told = all_variables(folder.open("e").unwrap(), &SecretSources::system()).unwrap();
+        let request = Unsent {
+            draft: Draft::default(),
+            given: None,
+            environment: Some(folder.open("e").unwrap()),
+            request: RequestOf::New,
+            trusted: None,
+            captures: Captures::default(),
+        };
+        let told = told(request.all_variables(&SecretSources::system()));
         assert_eq!(told.len(), 1_002);
         let worth = |name: &str| &told.iter().find(|one| one.name == name).unwrap().worth;
         let text = "7".to_owned();

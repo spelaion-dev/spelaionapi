@@ -20,6 +20,7 @@ use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
+use crate::captures::CaptureResultItem;
 use crate::drawings::DrawingItem;
 use crate::error::{CmdResult, CommandError};
 use crate::sends::{NotFollowedItem, PhaseItem, SendErrorItem, Sends, ToRead};
@@ -252,6 +253,8 @@ pub struct AnswerItem {
     pub cut: Option<CutItem>,
     /// What it can be drawn as, if it is not a picture.
     pub drawing: Option<DrawingItem>,
+    /// What the request took of it for the ones sent after it.
+    pub captures: Vec<CaptureResultItem>,
 }
 
 impl From<&Answer> for AnswerItem {
@@ -276,6 +279,11 @@ impl From<&Answer> for AnswerItem {
             stream: answer.events.as_ref().map(StreamItem::from),
             cut: answer.cut.as_ref().map(CutItem::from),
             drawing: answer.drawing().map(DrawingItem::from),
+            captures: answer
+                .captures
+                .iter()
+                .map(CaptureResultItem::from)
+                .collect(),
         }
     }
 }

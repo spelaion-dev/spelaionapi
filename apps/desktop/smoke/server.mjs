@@ -25,6 +25,9 @@ function* lines() {
 }
 
 /** What a shop has to send. */
+/** What `/session` gives, to be found wherever it should not be. */
+export const SESSION = "opened-by-the-smoke-4417";
+
 const ORDERS = {
   orders: [
     { id: 1001, customer: { name: "Ana Prado", city: "Lugo" }, total: 24.5, paid: true, lines: [{ product: "Tea", units: 2 }] },
@@ -188,6 +191,10 @@ export async function serve() {
       case "/login":
         response.writeHead(302, { location: "/home?code=1", "set-cookie": "sid=minted; Path=/; HttpOnly" });
         response.end();
+        return;
+      case "/session":
+        response.setHeader("content-type", "application/json");
+        response.end(JSON.stringify({ session: SESSION, order: { id: 4021 } }));
         return;
       case "/away":
         // The same one by another name, which is another server for who asks.

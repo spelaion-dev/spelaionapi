@@ -5,6 +5,7 @@ import { worthText } from "../environmentTexts";
 import { errorText } from "../errorText";
 import type { Environments } from "../useEnvironments";
 import { hasValue, type Worth } from "../useVariables";
+import { Icon } from "./Icons";
 
 /** How long the person stops writing before the core is asked again, in milliseconds. */
 const WAIT = 200;
@@ -15,15 +16,21 @@ type Used = { readonly kind: "asking" } | { readonly kind: "failed"; readonly er
 export function WorthText({ worth }: { worth: Worth }) {
   const { t } = useTranslation("shell");
   const text = worthText(t, worth);
-  if (worth.kind === "text" && worth.text !== "") return text;
+  if ((worth.kind === "text" || worth.kind === "captured") && worth.text) return text;
   return <span className={hasValue(worth) ? "variable-note" : "variable-problem"}>{text}</span>;
 }
 
 /** The variables that the request uses and what each one is worth where it would be sent. The
- *  core says them, and gives no secret. */
-export function UsedVariables({ draft, environments }: { draft: DraftItem; environments: Environments }) {
+ *  core says them, and gives no secret. `captured` counts the times that what was captured has
+ *  changed, and `onCaptured` that it does here. */
+export function UsedVariables({ draft, environments, captured, onCaptured }: { draft: DraftItem; environments: Environments; captured: number; onCaptured: () => void }) {
   const { t } = useTranslation("shell");
   const [used, setUsed] = useState<Used>({ kind: "asking" });
+  const forget = async (id: number) => {
+    const result = await commands.forgetCaptured(draft.environment ?? null, id);
+    if (result.status === "error") setUsed({ kind: "failed", error: result.error });
+    else onCaptured();
+  };
   const asked = JSON.stringify(draft);
   useEffect(() => {
     let isLast = true;
@@ -36,7 +43,7 @@ export function UsedVariables({ draft, environments }: { draft: DraftItem; envir
       isLast = false;
       clearTimeout(timer);
     };
-  }, [asked, environments]);
+  }, [asked, environments, captured]);
   switch (used.kind) {
     case "asking":
       return <div className="request-section" />;
@@ -49,7 +56,7 @@ export function UsedVariables({ draft, environments }: { draft: DraftItem; envir
     case "known":
       if (used.variables.length === 0) return <p className="request-section answer-empty">{t("variables.nothing", { example: "{{name}}" })}</p>;
       return (
-        <div className="request-section">
+        <div className="request-section" tabIndex={-1}>
           <table className="rows">
             <caption className="visually-hidden">{t("variables.caption")}</caption>
             <thead>
@@ -58,6 +65,9 @@ export function UsedVariables({ draft, environments }: { draft: DraftItem; envir
                   {t("rows.name")}
                 </th>
                 <th scope="col">{t("rows.value")}</th>
+                <th scope="col" className="rows-tool">
+                  <span className="visually-hidden">{t("variables.forget")}</span>
+                </th>
               </tr>
             </thead>
             <tbody>
@@ -68,6 +78,24 @@ export function UsedVariables({ draft, environments }: { draft: DraftItem; envir
                   </th>
                   <td className="rows-fixed">
                     <WorthText worth={worth} />
+                    {worth.kind === "captured" && worth.text !== null && <p className="field-help">{t("variables.captured")}</p>}
+                  </td>
+                  <td className="rows-tool">
+                    {(worth.kind === "captured" || worth.kind === "notCaptured") && (
+                      <button
+                        type="button"
+                        className="icon-button"
+                        aria-label={t("variables.forgetOf", { name })}
+                        title={t("variables.forget")}
+                        onClick={(event) => {
+                          // The button goes away with what it forgets.
+                          event.currentTarget.closest<HTMLElement>(".request-section")?.focus();
+                          void forget(worth.id);
+                        }}
+                      >
+                        <Icon name="remove" />
+                      </button>
+                    )}
                   </td>
                 </tr>
               ))}

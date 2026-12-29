@@ -13,7 +13,9 @@ use spelaion_files::{FileOf, Secret};
 
 use super::model::Environment;
 use super::reading::{EnvironmentProblem, check_new, invalid, parse_environment};
-use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secrets, references_in};
+use super::secret_values::{
+    Changed, Renamed, forget_secrets, is_a_secret, is_own, keep_secrets, references_in,
+};
 use super::tls_files::{authority_files, check_authorities};
 use super::tunnel;
 use super::types::{EnvironmentType, Types};
@@ -126,6 +128,11 @@ impl OpenEnvironment {
     /// Where its own file is, and what it names from there.
     pub(super) fn beside(&self) -> PathBuf {
         self.from.all()
+    }
+
+    /// Whether the variable `name` is a secret here.
+    pub(super) fn has_secret(&self, name: &str) -> bool {
+        is_a_secret(self.says.variables.get(name))
     }
 
     /// What tells it from any other, for the connections that are kept open: two folders can

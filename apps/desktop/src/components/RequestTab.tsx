@@ -18,9 +18,12 @@ import {
   isCurl,
   isText,
   isWritten,
+  isWrittenCapture,
   METHODS,
+  withCapture,
   withField,
   withHeader,
+  withoutCapture,
   withoutField,
   withoutHeader,
   withoutPart,
@@ -45,7 +48,7 @@ import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
 import { OptionsSection } from "./OptionsSection";
-import { PartsTable, PathTable, RowsTable } from "./RowsTable";
+import { CapturesTable, PartsTable, PathTable, RowsTable } from "./RowsTable";
 import { RowsText } from "./RowsText";
 import { Segmented } from "./Segmented";
 import type { SendAnswer } from "./SendDialogs";
@@ -88,7 +91,7 @@ export type TabHandle = {
   readonly reviewed: () => void;
 };
 
-type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables";
+type Section = "parameters" | "headers" | "auth" | "body" | "captures" | "options" | "variables";
 
 /** The send whose answer has a body to save, if there is one. */
 function savable(view: SendView): number | null {
@@ -120,6 +123,8 @@ function isOfAddress(error: CommandError): boolean {
     case "keyInHeader":
     case "bodyFile":
     case "typeOfParts":
+    case "capture":
+    case "capturedTwice":
     case "notTrusted":
     case "credentialElsewhere":
       return false;
@@ -151,6 +156,8 @@ export const RequestTab = memo(function RequestTab({
   onShowSent,
   answerLayout,
   onAnswerSize,
+  captured,
+  onCaptured,
 }: {
   draft: Draft;
   active: boolean;
@@ -178,6 +185,9 @@ export const RequestTab = memo(function RequestTab({
   answerLayout: AnswerLayout;
   /** Keeps what an answer has of its tab in `place`, in percent. */
   onAnswerSize: (place: AnswerPlace, percent: number) => void;
+  /** How many times what was captured, here or in another tab, has changed. */
+  captured: number;
+  onCaptured: () => void;
 }) {
   const { t, i18n } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
@@ -192,11 +202,12 @@ export const RequestTab = memo(function RequestTab({
   sends.current ??= new TabSends(CORE, (next) => {
     setView(next);
     if (next.kind === "asked") setSaving({ kind: "none" });
+    if (next.kind === "sent" && next.past === undefined && next.state.kind === "done" && next.state.answer.captures.length > 0) onCaptured();
   });
   // Its answer goes with the tab.
   useEffect(() => () => sends.current?.forget(), []);
 
-  const { id, method, address, query, path, headers, auth, body, redirects, nextRow, place, past } = draft;
+  const { id, method, address, query, path, headers, auth, body, redirects, captures, nextRow, place, past } = draft;
   const request = place.kind === "saved" ? place.request : null;
   const paths = useRecentPaths(request, view.kind === "sent");
   const recall = (find: () => Promise<PastId | null>) =>
@@ -381,6 +392,7 @@ export const RequestTab = memo(function RequestTab({
     ["headers", counted(t("request.headers"), count(headers))],
     ["auth", auth.kind === "inherit" ? t("request.auth") : t("request.authWith", { kind: t(`auth.kinds.${auth.kind}`) })],
     ["body", hasBody(body) ? t("request.bodyWith", { kind }) : t("request.body")],
+    ["captures", counted(t("request.captures"), captures.filter(isWrittenCapture).length)],
     ["options", t("request.options")],
     ["variables", t("request.variables")],
   ];
@@ -564,8 +576,19 @@ export const RequestTab = memo(function RequestTab({
               </div>
             )}
             {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
+            {section === "captures" && (
+              <div className="request-section">
+                <CapturesTable
+                  captures={captures}
+                  nextRow={nextRow}
+                  onChange={(row, change) => write((now) => withCapture(now, row, change))}
+                  onRemove={(row) => write((now) => withoutCapture(now, row))}
+                />
+                <p className="rows-help field-help">{t("capture.help", { example: "{{name}}" })}</p>
+              </div>
+            )}
             {section === "options" && <OptionsSection redirects={redirects} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} />}
-            {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
+            {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} captured={captured} onCaptured={onCaptured} />}
             {section === "body" && notChosen !== null && (
               <p className="field-error request-refused" role="alert">
                 {errorText(t, notChosen)}

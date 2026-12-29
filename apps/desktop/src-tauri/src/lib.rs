@@ -7,6 +7,7 @@
 //! `npm run check` fails on a command declared otherwise.
 
 mod answers;
+mod captures;
 mod code;
 mod cookies;
 mod curl;
@@ -109,6 +110,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             cookies::read_cookie,
             cookies::delete_cookie,
             cookies::clear_cookies,
+            captures::forget_captured,
             history::list_history,
             history::beside_past,
             history::open_past,

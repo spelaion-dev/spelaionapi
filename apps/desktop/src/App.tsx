@@ -26,7 +26,7 @@ import { TabStrip } from "./components/TabStrip";
 import { TitleBar } from "./components/TitleBar";
 import { VariablesProvider, type VariablesHandle } from "./components/Variables";
 import { WelcomeScreen } from "./components/WelcomeScreen";
-import { activated, changeOf, cycled, type Draft, draftItem, duplicated, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, openTabItems, pasted, pinned, restored, unsaved, type Written } from "./drafts";
+import { activated, changeOf, cycled, type Draft, draftItem, duplicated, edited, editedItem, folderOf, moved, NO_TABS, noticeClosed, opened, openedAgain, openTabItems, pasted, pinned, restored, unsaved, type Written } from "./drafts";
 import { asWritten, savedOf, tunnelsOf, typesOf } from "./environments";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
@@ -138,7 +138,11 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   }, []);
   const blocked = dialog !== null || asks.length > 0;
   const { environments, problem: environmentsProblem, refresh: refreshEnvironments, choose: chooseEnvironment } = useEnvironments();
-  const variables = useVariables(environments);
+  /** How many times what was captured has changed. */
+  const [captured, setCaptured] = useState(0);
+  const onCaptured = useCallback(() => setCaptured((times) => times + 1), []);
+  const placeInFront = tabs.tabs.find((tab) => tab.id === tabs.active)?.place;
+  const variables = useVariables(environments, placeInFront === undefined ? null : folderOf(placeInFront), captured);
   /** The field where variables are written that had the focus last. */
   const inField = useRef<VariablesHandle>(null);
   /** What could not be done with an environment, in words. */
@@ -187,7 +191,6 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     focusTab(inFront);
   }, [inFront, focusTab]);
   // The requests that were in front last are found before the others.
-  const placeInFront = tabs.tabs.find((tab) => tab.id === inFront)?.place;
   const requestInFront = placeInFront?.kind === "saved" ? placeInFront.request : null;
   useEffect(() => {
     if (requestInFront !== null) markUsed({ kind: "request", id: requestInFront });
@@ -1172,7 +1175,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           )}
           <div className="workspace">
             {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
-            <VariablesProvider variables={variables} handle={inField} onEditEnvironment={environmentActions.edit} onChanged={refreshEnvironments} onMake={onMakeVariable}>
+            <VariablesProvider variables={variables} handle={inField} onEditEnvironment={environmentActions.edit} onChanged={refreshEnvironments} onCaptured={onCaptured} onMake={onMakeVariable}>
               {tabs.tabs.map((tab) => (
                 <RequestTab
                   key={tab.id}
@@ -1191,8 +1194,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
                   onPasteCurl={onPasteCurl}
                   onCloseNotice={onCloseNotice}
                   onShowSent={onShowSent}
-                answerLayout={answerLayout}
-                onAnswerSize={onAnswerSize}
+                  captured={captured}
+                  onCaptured={onCaptured}
+                  answerLayout={answerLayout}
+                  onAnswerSize={onAnswerSize}
                 />
               ))}
             </VariablesProvider>

@@ -11,6 +11,7 @@ import type {
   HistoryProblemItem,
   NotFormattedItem,
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
+  NotTakenItem,
   NotPostmanItem,
   NotShownItem,
   PathProblemItem_Serialize as PathProblemItem,
@@ -216,6 +217,31 @@ function tunnelProblemText(t: Say, problem: TunnelProblemItem): string {
   }
 }
 
+/** Why a response gave no value for a variable. */
+export function notTakenText(t: Say, why: NotTakenItem): string {
+  switch (why.kind) {
+    case "noPrefix":
+      return t("capture.not.noPrefix", { name: why.name });
+    case "notThere":
+    case "null":
+    case "noMatch":
+    case "notJson":
+    case "notXml":
+    case "valueTooLong":
+    case "bodyTooLong":
+    case "bodyTooDeep":
+    case "tooMuch":
+    case "notFollowed":
+    case "stopped":
+    case "notRead":
+      return t(`capture.not.${why.kind}`);
+    default: {
+      const unknown: never = why;
+      return unknown;
+    }
+  }
+}
+
 /** Why a request is not sent in its environment. */
 function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
   switch (problem.kind) {
@@ -230,8 +256,12 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t(`inEnvironment.${problem.kind}`, { name: problem.name, problem: secretProblemText(t, problem.problem) });
     case "folder":
       return t("inEnvironment.folder", { detail: problem.detail });
+    case "notCaptured":
+      return t("inEnvironment.notCaptured", { name: problem.name, why: notTakenText(t, problem.why) });
     case "secretInFileName":
     case "secretInHost":
+    case "capturedInFileName":
+    case "capturedInServer":
       return t(`inEnvironment.${problem.kind}`, { name: problem.name });
     case "secretElsewhere":
       return t("inEnvironment.secretElsewhere", { names: problem.names.join(", "), to: problem.to });
@@ -379,6 +409,10 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":
       return t("draft.typeOfParts");
+    case "capture":
+      return t("draft.capture", { name: problem.name, problem: requestProblemText(t, problem.problem) });
+    case "capturedTwice":
+      return t("draft.capturedTwice", { name: problem.name });
     case "notTrusted":
       return t("draft.notTrusted");
     case "credentialElsewhere":
@@ -446,7 +480,8 @@ function saveProblemText(t: Say, problem: SaveProblemItem): string {
     case "bodyFileNotTrusted":
       return t(`notSaved.${problem.kind}`, { file: problem.file });
     case "badName":
-      return t("notSaved.badName", { name: problem.name });
+    case "capturedTwice":
+      return t(`notSaved.${problem.kind}`, { name: problem.name });
     case "system":
     case "wouldNotReadBack":
       return t(`notSaved.${problem.kind}`, { file: problem.file, detail: problem.detail });

@@ -32,7 +32,7 @@ pub fn save(files: &Folders, tab: &OpenTab) -> Result<AutoSaved, SaveError> {
     if !names.is_empty() {
         return Ok(AutoSaved::MayBeSecret(names));
     }
-    let now: Request = written.edited.clone().over(Some(is));
+    let now: Request = written.edited.clone().over(Some(is))?;
     files.save_request(id, Some(is), Some(was), &now)?;
     Ok(AutoSaved::Saved)
 }
@@ -46,7 +46,9 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::collections::{Auth, Body, Content, Edited, Row};
+    use crate::collections::{
+        Auth, Body, Capture, CaptureFrom, Content, Edited, NamedCapture, Row,
+    };
     use crate::open_tabs::Written;
 
     type Change = fn(&mut Edited);
@@ -172,6 +174,24 @@ mod tests {
             assert_eq!(saved, AutoSaved::MayBeSecret(vec![name.to_owned()]));
             assert_eq!(person.says(), SAYS, "{name}");
         }
+        // Nor in what is taken of its answer, which goes to its file when it has none.
+        let capture = |description: &str| {
+            let mut says = Capture::new(CaptureFrom::Body);
+            says.description = Some(description.into());
+            vec![NamedCapture {
+                name: "token".into(),
+                says,
+            }]
+        };
+        let tab = person.tab(|edited| edited.capture = capture("sk-hunter2hunter2hunter2"));
+        let saved = save(&person.files, &tab).unwrap();
+        assert!(matches!(saved, AutoSaved::MayBeSecret(_)));
+        assert_eq!(person.says(), SAYS);
+        let tab = person.tab(|edited| edited.capture = capture("For the next ones"));
+        assert_eq!(save(&person.files, &tab).unwrap(), AutoSaved::Saved);
+        assert!(person.says().contains("[capture]"));
+        fs::write(person.file(), SAYS).unwrap();
+
         // A variable is not the secret.
         let tab = person.tab(|edited| {
             edited.headers[0] = Row::new("Authorization", "Bearer {{token}}");

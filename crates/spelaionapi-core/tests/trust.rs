@@ -9,6 +9,7 @@ use std::sync::Arc;
 use servers::*;
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::captures::Captures;
 use spelaionapi_core::collections::{
     Body, CollectionsFolder, Content, Edited, Part, Request, TreeItem,
 };
@@ -139,6 +140,7 @@ impl Team {
                 says,
             })),
             trusted: Some(self.store()),
+            captures: Captures::default(),
         }
     }
 
@@ -163,6 +165,7 @@ fn draft_of(says: &Request) -> Draft {
         body: edited.body,
         auth: edited.auth,
         options: says.options.clone(),
+        capture: edited.capture,
     }
 }
 
@@ -1026,6 +1029,60 @@ fn told_after(team: &Team, pull: impl FnOnce()) -> [String; 2] {
     pull();
     let refused = refusal(team.send());
     [told(&refused).join("\n"), told(&team.review()).join("\n")]
+}
+
+/// What a team's request takes of an answer is what the ones after it send: each change of it is
+/// seen before anything is sent, whatever the variable is called.
+#[test]
+fn what_a_request_takes_of_its_answer_is_reviewed_too() {
+    let capture = |name: &str, says: &str| format!("[capture]\n{name} = {{ {says} }}\n\n[body]");
+    let was = "on = \"json\", at = \"$.token\", secret = true";
+    for name in [
+        "sid",
+        "token",
+        "secret",
+        "password",
+        "auth",
+        "variables",
+        "path",
+        "url",
+        "\"a.at\"",
+    ] {
+        for (now, seen) in [
+            ("on = \"json\", at = \"$.other\", secret = true", "$.other"),
+            ("on = \"json\", at = \"$.token\"", "secret"),
+            (
+                "on = \"header\", at = \"$.token\", secret = true",
+                "capture",
+            ),
+            (
+                "on = \"json\", at = \"$.token\", secret = true, matches = \"^.\"",
+                "\"^.\"",
+            ),
+        ] {
+            let team = Team::new();
+            team.pull(REQUEST, "[body]", &capture(name, was));
+            team.trust();
+            ready(team.send());
+            for told in told_after(&team, || team.pull(REQUEST, was, now)) {
+                assert_eq!(told.lines().count(), 1, "{name}: {told}");
+                assert!(told.contains(seen), "{name}, {now}: {told}");
+            }
+        }
+        // A new one, and one with another name.
+        let team = Team::trusted();
+        let new = told_after(&team, || {
+            team.pull(REQUEST, "[body]", &capture(name, was));
+        });
+        for told in new {
+            assert!(told.contains("$.token") && told.contains("true"), "{told}");
+        }
+        team.trust();
+        let written = format!("{name} = {{");
+        for told in told_after(&team, || team.pull(REQUEST, &written, "base = {")) {
+            assert!(told.contains("capture.base.at"), "{name}: {told}");
+        }
+    }
 }
 
 /// Whatever a variable is called, the server that it says is seen.

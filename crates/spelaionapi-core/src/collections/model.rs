@@ -288,8 +288,10 @@ fn one_of(schema: &mut Schema) {
     }
 }
 
+// It is read as this only from what the app keeps of its own: a request's file goes by what checks
+// it (`reading.rs`).
 /// A value of an answer, for the requests that are sent after it (`docs/capture.md`).
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[schemars(extend("unevaluatedProperties" = false))]
 pub struct Capture {
     #[serde(flatten)]
@@ -314,10 +316,47 @@ impl Capture {
             description: None,
         }
     }
+
+    /// Every text that a person wrote in it.
+    pub(crate) fn each_text(&mut self, change: &mut dyn FnMut(&mut String)) {
+        let Self {
+            from,
+            matches,
+            secret: _,
+            description,
+        } = self;
+        match from {
+            CaptureFrom::Json { at }
+            | CaptureFrom::Xml { at }
+            | CaptureFrom::Header { at }
+            | CaptureFrom::Cookie { at } => change(at),
+            CaptureFrom::Body | CaptureFrom::Status => {}
+        }
+        matches.iter_mut().for_each(&mut *change);
+        description.iter_mut().for_each(change);
+    }
+}
+
+/// A capture as a tab has it, where two can be of the same variable until they are saved.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct NamedCapture {
+    /// The variable's.
+    pub name: String,
+    pub says: Capture,
+}
+
+impl NamedCapture {
+    pub fn all_of(request: &Request) -> Vec<Self> {
+        let one = |(name, says): (&String, &Capture)| Self {
+            name: name.clone(),
+            says: says.clone(),
+        };
+        request.capture.iter().map(one).collect()
+    }
 }
 
 /// Where in an answer a value is. None of it has variables.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "on", rename_all = "snake_case")]
 pub enum CaptureFrom {
     /// In a body that is JSON.

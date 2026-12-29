@@ -10,8 +10,10 @@ use serde::{Deserialize, Serialize};
 use spelaion_files::FileOf;
 
 use crate::body::Body as AnswerBody;
+use crate::captures::{CapturedNow, Captures, may_be_shown};
 use crate::collections::{
-    Auth, Body, Content, Part, Row, around_variables, has_mistyped, replaced, variable_names,
+    Auth, Body, Content, NamedCapture, Part, Row, around_variables, has_mistyped, replaced,
+    variable_names,
 };
 use crate::environments::{Unsent, Values};
 use crate::folders::id_in_team;
@@ -42,6 +44,9 @@ pub struct KeptRequest {
     /// Whether it said that redirects are followed. `None`: what its folder says.
     #[serde(default)]
     pub follow_redirects: Option<bool>,
+    /// What it said that is taken of its answer. Never what was taken.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub capture: Vec<NamedCapture>,
     /// What it had and is not here, by its name.
     pub missing: Vec<String>,
     /// Whether it had a body that is not here: it was too big, or gave its place to newer ones.
@@ -76,6 +81,7 @@ impl KeptRequest {
             auth,
             body,
             follow_redirects: _,
+            capture,
             missing: _,
             without_body: _,
         } = self;
@@ -91,6 +97,10 @@ impl KeptRequest {
             .collect();
         for header in headers {
             row(header, change);
+        }
+        for NamedCapture { name, says } in capture {
+            change(name);
+            says.each_text(change);
         }
         match auth {
             None | Some(Auth::None) => {}
@@ -152,6 +162,11 @@ pub struct Trace {
     known: KnownSecrets,
     /// The ones that went with it, which are known once they are sent.
     cookies: SentCookies,
+    /// What it took of its answer, which is in what came back.
+    captured: CapturedNow,
+    /// What the ones before it took, by the key of its environment: a server may say it again.
+    captures: Captures,
+    key: Option<String>,
 }
 
 /// It has the secrets that were sent.
@@ -169,6 +184,7 @@ impl Trace {
             environment,
             request,
             trusted: _,
+            captures,
         } = unsent;
         let whole = draft.whole(given.clone(), |value| values.has_secret_in(value))?;
         let mut known = values.known();
@@ -189,6 +205,7 @@ impl Trace {
             auth: draft.auth.clone(),
             body: draft.body.clone(),
             follow_redirects: draft.options.follow_redirects,
+            capture: draft.capture.clone(),
             missing: Vec::new(),
             without_body: false,
         };
@@ -202,6 +219,9 @@ impl Trace {
         }
         if let Some(body) = &mut kept.body {
             hiding.body(body);
+        }
+        for one in &mut kept.capture {
+            hiding.capture(&mut one.says);
         }
         for written in theirs.taken().iter().chain(hiding.taken()) {
             known.add_written("", written);
@@ -258,6 +278,9 @@ impl Trace {
             request: kept,
             known,
             cookies: SentCookies::default(),
+            captured: CapturedNow::default(),
+            captures: captures.clone(),
+            key: unsent.place().environment,
         })
     }
 
@@ -266,9 +289,15 @@ impl Trace {
     }
 
     /// The person may have taken a while to say yes to it.
-    pub(crate) fn sent_now(self, unverified: bool, cookies: SentCookies) -> Self {
+    pub(crate) fn sent_now(
+        self,
+        unverified: bool,
+        cookies: SentCookies,
+        captured: CapturedNow,
+    ) -> Self {
         Self {
             cookies,
+            captured,
             at: now(),
             unverified,
             ..self
@@ -280,6 +309,16 @@ impl Trace {
         let mut known = self.known.clone();
         for cookies in self.cookies.all() {
             known.add_written("", &cookies);
+        }
+        for (name, value) in self.captures.hidden(&self.key) {
+            known.add_unsent(&name, value.expose());
+        }
+        for (name, value, is_secret) in self.captured.all() {
+            if is_secret {
+                known.add(&name, value.expose());
+            } else if !may_be_shown(&name, value.expose()) {
+                known.add_written(&name, value.expose());
+            }
         }
         // The code of a redirect that was not followed: its body usually has the address too.
         if let SendState::Done(answer) = state

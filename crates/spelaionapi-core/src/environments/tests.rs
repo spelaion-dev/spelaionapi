@@ -11,6 +11,7 @@ use spelaion_files::secret_programs::{ProgramFailure, Programs};
 use spelaion_files::secret_reading::SecretSources;
 
 use super::*;
+use crate::captures::Captures;
 use crate::collections::{Body, CollectionsFolder, Content, Part, Row};
 use crate::problem::ProblemReason;
 use crate::send::{Draft, DraftProblem};
@@ -161,6 +162,7 @@ impl Person {
             environment: Some(self.folder().open("e").unwrap()),
             request: RequestOf::New,
             trusted: None,
+            captures: Captures::default(),
         }
     }
 
@@ -748,6 +750,7 @@ fn a_teams_environment_starts_no_program_and_has_its_own_entries() {
         environment: Some(folder.open("e").unwrap()),
         request: RequestOf::New,
         trusted: Some(TrustedFolders::new(&person.personal())),
+        captures: Captures::default(),
     };
     let Step::AskSecrets(asked) = unsent.prepare(&person.sources()).unwrap() else {
         panic!("it read one of the person's");
@@ -788,6 +791,7 @@ fn a_teams_request_never_uses_the_environment_of_another() {
             environment: Some(folder.open("e").unwrap()),
             request: RequestOf::New,
             trusted: Some(TrustedFolders::new(&person.personal())),
+            captures: Captures::default(),
         };
         unsent.prepare(&person.sources()).map(ready).map(|_| ())
     };

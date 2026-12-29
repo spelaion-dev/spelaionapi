@@ -21,6 +21,7 @@ use crate::body::{
     Body, Coding, Drawing, Events, Kind, Look, NotFormatted, StoreError, extension, store,
     store_events,
 };
+use crate::captures::CaptureResult;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum HttpVersion {
@@ -89,6 +90,8 @@ pub struct Answer {
     /// The body as the events that it is, if it came as a stream.
     pub events: Option<Events>,
     pub cut: Option<Cut>,
+    /// What its request took of it, by the name of each variable.
+    pub captures: Vec<CaptureResult>,
     /// The body laid out to be read, once somebody has asked for it.
     formatted: OnceLock<Result<Body, NotFormatted>>,
 }
@@ -104,6 +107,7 @@ impl Answer {
             not_followed: None,
             events: None,
             cut: None,
+            captures: Vec::new(),
             formatted: OnceLock::new(),
         }
     }
@@ -115,6 +119,10 @@ impl Answer {
             not_followed,
             ..self
         }
+    }
+
+    pub(crate) fn with(self, captures: Vec<CaptureResult>) -> Self {
+        Self { captures, ..self }
     }
 
     /// One that came as a stream, and `cut` if it was not to its end.

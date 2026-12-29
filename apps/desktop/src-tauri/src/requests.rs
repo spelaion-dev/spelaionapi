@@ -13,8 +13,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
-    ResolveError, Row, SaveError, TreeItem,
+    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, NamedCapture, Part,
+    Request, ResolveError, Row, SaveError, TreeItem,
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
@@ -26,6 +26,7 @@ use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
 
 use crate::answers::blocking;
+use crate::captures::CaptureItem;
 use crate::error::{CmdResult, CommandError};
 use crate::finder::Finding;
 use crate::folders::{folders, place};
@@ -287,6 +288,8 @@ pub struct EditedItem {
     pub body: BodyItem,
     /// Whether redirects are followed. `null`: what its folder says.
     pub follow_redirects: Option<bool>,
+    /// What it takes of its answer.
+    pub capture: Vec<CaptureItem>,
 }
 
 /// How a request says who sends it. It may hold a secret: it has no `Debug`.
@@ -472,6 +475,10 @@ pub enum SaveProblemItem {
     BodyFileNotTrusted {
         file: String,
     },
+    /// Two captures are of the same variable.
+    CapturedTwice {
+        name: String,
+    },
     Link {
         file: String,
     },
@@ -505,6 +512,7 @@ impl From<SaveError> for CommandError {
             SaveError::NotOpen => SaveProblemItem::NotOpen,
             SaveError::BodyFile { file, .. } => SaveProblemItem::BodyFile { file },
             SaveError::BodyFileNotTrusted { file } => SaveProblemItem::BodyFileNotTrusted { file },
+            SaveError::CapturedTwice { name } => SaveProblemItem::CapturedTwice { name },
             SaveError::Link { file } => SaveProblemItem::Link { file: shown(file) },
             SaveError::Io { file, source } => SaveProblemItem::System {
                 file: shown(file),
@@ -686,6 +694,7 @@ impl From<Edited> for EditedItem {
             auth: edited.auth.as_ref().map(AuthItem::from),
             body: edited.body.as_ref().map_or(BodyItem::None, BodyItem::from),
             follow_redirects: edited.follow_redirects,
+            capture: edited.capture.iter().map(CaptureItem::from).collect(),
         }
     }
 }
@@ -701,6 +710,7 @@ impl From<EditedItem> for Edited {
             auth: edited.auth.map(Auth::from),
             body: edited.body.into(),
             follow_redirects: edited.follow_redirects,
+            capture: edited.capture.into_iter().map(NamedCapture::from).collect(),
         }
     }
 }
@@ -867,7 +877,7 @@ fn save(
     // What the tab cannot show, such as its name, is in no file once this one is gone.
     let last = || known.last(&id);
     let under = was.as_ref().or_else(last);
-    let now = Edited::from(edited).over(under);
+    let now = Edited::from(edited).over(under)?;
     // Of a team, what the tab was shown says whether what it has can be trusted.
     files.save_request(&id, was.as_ref(), known.shown(&id, version), &now)?;
     // As the file has it: a body with other line ends, for one.
@@ -964,7 +974,7 @@ fn save_new(
     from: Option<&str>,
     mut named: Vec<String>,
 ) -> CmdResult<SavedNewItem> {
-    let request = Edited::from(edited).over(None);
+    let request = Edited::from(edited).over(None)?;
     let (folder, new) = match place {
         WhereItem::Folder { id } => (id, false),
         WhereItem::NewCollection { name } => (files.create_folder(None, &name)?, true),
@@ -1402,9 +1412,13 @@ mod tests {
             std::fs::write(person.dir.path().join("apis/c/d.toml"), text).unwrap();
             let was = person.files.read_request("c/d");
             let was = was.unwrap_or_else(|e| panic!("{body}: {e}")).unwrap();
-            let now = Edited::from(EditedItem::from(Edited::of(&was))).over(Some(&was));
+            let now = Edited::from(EditedItem::from(Edited::of(&was)))
+                .over(Some(&was))
+                .unwrap();
             assert!(now == was, "{body}");
-            let new = Edited::from(EditedItem::from(Edited::of(&was))).over(None);
+            let new = Edited::from(EditedItem::from(Edited::of(&was)))
+                .over(None)
+                .unwrap();
             assert!(new.body == was.body, "{body}");
         }
     }
@@ -1453,6 +1467,7 @@ mod tests {
             headers: Vec::new(),
             body: BodyItem::File { file: file.into() },
             follow_redirects: None,
+            capture: Vec::new(),
         }
     }
 

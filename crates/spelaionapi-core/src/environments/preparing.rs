@@ -2,7 +2,7 @@
 //! what it is allowed is checked (`send_guard`); and a guarded environment asks. Each step has
 //! all that the next one needs, so that what is sent is what was looked at.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -18,11 +18,13 @@ use super::send_guard::{self, Question};
 use super::tls_files::{TlsFileProblem, tls_after_clear, tls_settings};
 use super::tunnel::{self, Named, TunnelProblem};
 use super::types::Asks;
+use crate::captures::{Captured, Captures, Capturing, Place, Whose};
 use crate::collections::{Beside, Inherited, Request};
 use crate::history::Trace;
 use crate::problem::FileProblem;
 use crate::send::{
     Client, Draft, DraftProblem, Following, Made, Outgoing, Redirects, Sending, Terms, TlsSettings,
+    Uses,
 };
 use crate::trust::{Review, TrustError, TrustedFolders, Used, Vetted};
 
@@ -53,6 +55,12 @@ pub enum NotSent {
     SecretInFileName { name: String },
     #[error("the secret of `{name}` cannot be the name of a host")]
     SecretInHost { name: String },
+    /// It is what a server said.
+    #[error("the captured variable `{name}` cannot be in the name of a file")]
+    CapturedInFileName { name: String },
+    /// The same: it does not say where the rest of the request goes, nor its `Host`.
+    #[error("the captured variable `{name}` cannot say which server a request goes to")]
+    CapturedInServer { name: String },
     #[error("{} cannot go to {to}: it is not in the environment's `hosts`", names.join(", "))]
     SecretElsewhere {
         /// The variables'.
@@ -119,8 +127,10 @@ impl Ready {
     /// Sends it, once. The trace is what the history keeps of it, once it ends.
     pub fn send(self, client: &Client) -> (Sending, Trace) {
         let unverified = self.is_unverified();
+        let captured = self.terms.capturing.as_ref().map(Capturing::now);
         let sending = client.send(self.outgoing, self.terms);
-        let trace = self.trace.sent_now(unverified, sending.cookies());
+        let captured = captured.unwrap_or_default();
+        let trace = self.trace.sent_now(unverified, sending.cookies(), captured);
         (sending, trace)
     }
 }
@@ -146,6 +156,8 @@ pub struct Unsent {
     pub request: RequestOf,
     /// What the person trusts. With `None`, nothing of a team is sent.
     pub trusted: Option<TrustedFolders>,
+    /// What the answers before gave: the client's that sends it.
+    pub captures: Captures,
 }
 
 /// Which request a tab has. What a team's file says is reviewed, so one that comes from a file has
@@ -205,6 +217,30 @@ impl Unsent {
         }
     }
 
+    /// From where it takes values of its answer, and reads the ones that were taken.
+    pub(crate) fn place(&self) -> Place {
+        let beside = self.given.as_ref().and_then(Inherited::beside);
+        let whose = match beside {
+            Some(beside) if beside.of == FileOf::Team => {
+                let folder = beside.apis.parent().unwrap_or(&beside.apis);
+                let real = folder.canonicalize();
+                Whose::Team(real.unwrap_or_else(|_| folder.to_path_buf()))
+            }
+            Some(_) | None => Whose::Person,
+        };
+        let environment = self.environment.as_ref();
+        Place {
+            environment: environment.map(OpenEnvironment::key),
+            is_teams: environment.is_some_and(|own| own.of() == FileOf::Team),
+            whose,
+        }
+    }
+
+    fn captured(&self) -> impl Fn(&str) -> Option<Captured> + use<> {
+        let (captures, place) = (self.captures.clone(), self.place());
+        move |name| captures.get(&place, name)
+    }
+
     /// Reads its secrets and opens its files, which can take a while and must not be on an
     /// async runtime's thread. Sends nothing.
     pub fn prepare(self, sources: &SecretSources) -> Result<Step, NotSent> {
@@ -213,13 +249,29 @@ impl Unsent {
 
     /// The variables that it uses, in order, and what each one is worth. Reads no secret.
     pub fn variables(self, sources: &SecretSources) -> Result<Vec<(String, Shown)>, DraftProblem> {
+        let captured = self.captured();
         let uses = self.draft.uses(self.given)?;
         let environment = self.environment.as_ref();
         let worth = |name: String| {
-            let shown = shown(environment, &name, sources);
+            let shown = shown(environment, captured(&name), &name, sources);
             (name, shown)
         };
         Ok(uses.names.into_iter().map(worth).collect())
+    }
+
+    /// Every variable that it could use where it would be sent, in order, and what each one is
+    /// worth: the environment's, and what it can read of what was taken there. Reads no secret.
+    pub fn all_variables(&self, sources: &SecretSources) -> Vec<(String, Shown)> {
+        let captured = self.captured();
+        let environment = self.environment.as_ref();
+        let own = environment.map(|own| own.says.variables.keys().cloned());
+        let mut names: BTreeSet<String> = own.into_iter().flatten().collect();
+        names.extend(self.captures.names(&self.place()));
+        let worth = |name: String| {
+            let shown = shown(environment, captured(&name), &name, sources);
+            (name, shown)
+        };
+        names.into_iter().map(worth).collect()
     }
 
     fn with(
@@ -244,14 +296,31 @@ impl Unsent {
         if let (Some(given), Some(vetted)) = (&mut self.given, &vetted) {
             given.vetted(vetted.clone());
         }
+        let uses = self.draft.uses(self.given.clone());
+        let capturing =
+            Capturing::new(&self.draft.capture, &self.captures, self.place(), |name| {
+                let environment = self.environment.as_ref();
+                environment.is_some_and(|own| own.has_secret(name))
+            })?;
+        let read = |uses: &Uses| {
+            let environment = self.environment.as_ref();
+            let (values, asked) = read_values(environment, uses, &typed, self.captured(), sources)
+                .map_err(|error| match error {
+                    ValueError::None { name } => DraftProblem::Variable { name }.into(),
+                    error => NotSent::Value(error),
+                })?;
+            send_guard::check_places(&self.draft, uses, &values)?;
+            Ok::<_, NotSent>((values, asked))
+        };
         let Some(environment) = self.environment.clone() else {
-            let values = Values::default();
+            let (values, _) = read(&uses?)?;
             let given = self.given.clone();
             let made = self.draft.outgoing_with(given, &values)?;
             let trace = Trace::of(&self, &values)?;
             let terms = Terms {
                 limits: made.limits,
                 redirects: redirects(made.follows, &trace, Asks::default()),
+                capturing,
                 ..Terms::default()
             };
             return Ok(Step::Ready(Box::new(Ready {
@@ -264,16 +333,11 @@ impl Unsent {
             Some(tunnel) => Some(tunnel::usable(tunnel, &environment, sources)?),
             None => None,
         };
-        let uses = self.draft.uses(self.given.clone())?;
+        let uses = uses?;
         if uses.has_mistyped {
             return Err(DraftProblem::Mistyped.into());
         }
-        let (values, asked) =
-            read_values(&environment, &uses, &typed, sources).map_err(|error| match error {
-                ValueError::None { name } => DraftProblem::Variable { name }.into(),
-                error => NotSent::Value(error),
-            })?;
-        send_guard::check_places(&self.draft, &uses, &values)?;
+        let (values, asked) = read(&uses)?;
         if !asked.is_empty() {
             return Ok(Step::AskSecrets(Box::new(SecretsAsked {
                 unsent: self,
@@ -307,6 +371,7 @@ impl Unsent {
             tls,
             limits,
             redirects: redirects(follows, &trace, asks.unwrap_or_default()),
+            capturing,
         };
         let ready = Ready {
             outgoing,

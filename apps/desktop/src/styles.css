@@ -1631,6 +1631,10 @@ input.rows-description {
 select.rows-field {
   font-family: var(--font-ui);
 }
+.rows .rows-secret {
+  width: calc(2 * var(--bar-h));
+  padding-inline: var(--space-md);
+}
 .rows-note {
   padding-inline: var(--space-md);
 }
@@ -1657,6 +1661,9 @@ select.rows-field {
 /* What comes first is in line with the bars above. */
 .rows :is(th, td):first-child:not(.rows-tool) {
   padding-inline-start: var(--space-lg);
+}
+.rows td:first-child > .rows-field {
+  padding-inline-start: 0;
 }
 .rows .rows-tool {
   width: var(--bar-h);
@@ -2175,6 +2182,9 @@ select.rows-field {
   padding: var(--space-md) var(--space-lg);
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+.answer-note-problem {
+  color: var(--danger-fg);
 }
 .answer-page {
   flex: 1;

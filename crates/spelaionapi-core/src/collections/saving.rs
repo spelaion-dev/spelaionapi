@@ -65,6 +65,9 @@ pub enum SaveError {
     #[error("the file {file:?} of its body is not as it was trusted in the team's folder")]
     BodyFileNotTrusted { file: String },
 
+    #[error("two captures are of the variable `{name}`")]
+    CapturedTwice { name: String },
+
     /// What is behind it may be outside the team's folder.
     #[error("{}: not saved, it is a link", file.display())]
     Link { file: PathBuf },
