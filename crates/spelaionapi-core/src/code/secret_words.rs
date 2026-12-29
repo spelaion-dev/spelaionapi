@@ -7,7 +7,9 @@ use std::cell::{Cell, RefCell};
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
 use std::ops::Range;
+use std::sync::LazyLock;
 
+use regex::Regex;
 use spelaion_files::Secret;
 
 use super::k6::NotWritten;
@@ -36,7 +38,50 @@ pub(super) struct SecretWords {
     asked: Vec<Asked>,
     /// What is a secret anywhere in the program.
     known: Known,
+    /// Where what is being taken out is.
+    place: Place,
 }
+
+/// Where a secret was found, which says how much its name does.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Place {
+    /// Where nothing but a secret goes.
+    Credential,
+    /// A header or a parameter of an address.
+    Named,
+    /// What is sent, and in a list has the names of its fields: `{"key": "status"}`.
+    Data,
+}
+
+impl Place {
+    /// Whether what is called `name` there is a secret in any other place too.
+    fn is_sure(self, name: &str) -> bool {
+        match self {
+            Self::Credential => true,
+            Self::Named => !is_name_of_a_field(name),
+            Self::Data => !is_name_of_a_field(name) && !name.trim().eq_ignore_ascii_case("key"),
+        }
+    }
+}
+
+/// Whether what is called `name` says a field, and not a secret, whatever it is in.
+fn is_name_of_a_field(name: &str) -> bool {
+    let letters = name.chars().filter(|c| c.is_alphanumeric());
+    let whole: String = letters.flat_map(char::to_lowercase).collect();
+    matches!(
+        &*whole,
+        "sortkey" | "primarykey" | "cachekey" | "partitionkey"
+    )
+}
+
+/// A date with its time or without it, or how long something takes. A name can go before it.
+static DATE: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"(?:^|[=:])(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?",
+        r"|\d{8}T\d{4,6}Z?|P(?:\d+[YMWD])+(?:T(?:\d+[HMS])+)?|PT(?:\d+[HMS])+)$",
+    ))
+    .expect("a regular expression")
+});
 
 #[derive(Clone)]
 struct Asked {
@@ -45,6 +90,8 @@ struct Asked {
     /// What it was called where it was found.
     called: String,
     of: Of,
+    /// Some place that had it says that it is a secret, and not only the name of a field.
+    is_sure: bool,
 }
 
 #[derive(Clone)]
@@ -220,6 +267,7 @@ impl SecretWords {
             start: format!("k6x{:016x}{:016x}x", random(), random()),
             asked: Vec::new(),
             known,
+            place: Place::Credential,
         }
     }
 
@@ -284,7 +332,13 @@ impl SecretWords {
     fn ask(&mut self, called: &str, of: Of) -> usize {
         let name = self.new_name(called);
         let called = called.to_owned();
-        self.asked.push(Asked { name, called, of });
+        let is_sure = self.place.is_sure(&called);
+        self.asked.push(Asked {
+            name,
+            called,
+            of,
+            is_sure,
+        });
         self.asked.len() - 1
     }
 
@@ -332,7 +386,10 @@ impl SecretWords {
     fn taken(&mut self, called: &str, secret: &str) -> usize {
         let is_it = |asked: &Asked| matches!(&asked.of, Of::Written(own) if own.expose() == secret);
         match self.asked.iter().position(is_it) {
-            Some(at) => at,
+            Some(at) => {
+                self.asked[at].is_sure |= self.place.is_sure(called);
+                at
+            }
             None => self.ask(called, Of::Written(Secret::new(secret))),
         }
     }
@@ -399,7 +456,10 @@ impl SecretWords {
         let found = places_in_value(name, value);
         if found.is_empty() && value.contains("://") {
             // Where somebody comes from: `Referer: https://a/?token=…`.
-            return self.address(value);
+            let place = std::mem::replace(&mut self.place, Place::Named);
+            let now = self.address(value);
+            self.place = place;
+            return now;
         }
         self.cut(value, found, is_document(value))
     }
@@ -416,15 +476,19 @@ impl SecretWords {
 
     /// Leaves a variable in the place of each secret that is written in `parts`.
     pub fn take_out(&mut self, parts: &mut Parts) {
+        self.place = Place::Named;
         parts.address = self.address(&parts.address);
+        self.rows(&mut parts.headers);
+        self.place = Place::Credential;
+        self.auth(&mut parts.auth);
+        self.place = Place::Data;
         for (name, value) in &mut parts.path {
             *value = self.value(name, value);
         }
-        self.rows(&mut parts.headers);
-        self.auth(&mut parts.auth);
         if let Some(body) = &mut parts.body {
             self.body(body);
         }
+        self.place = Place::Credential;
     }
 
     /// An address, with its query as it is written.
@@ -680,22 +744,42 @@ impl SecretWords {
     }
 }
 
-/// What is written as a secret in `each`, by what it is called there.
-fn written_in(each: &mut [Parts]) -> Vec<(String, Secret)> {
+/// A secret, by what it is called where it was found.
+type Called = (String, Secret);
+
+/// One that is written, by what it is called there, and whether it is one in any other place too.
+type Written = (String, Secret, bool);
+
+/// What is written as a secret in `each`, which is left without it.
+fn written_in(each: &mut [Parts]) -> Vec<Written> {
     let mut words = SecretWords::new(Known::default());
     for parts in each {
         words.take_out(parts);
     }
-    let one = |Asked { called, of, .. }: Asked| match of {
-        Of::Written(says) => Some((called, says)),
+    let one = |asked: Asked| match asked.of {
+        Of::Written(says) => Some((asked.called, says, asked.is_sure)),
         Of::Variable(_) => None,
     };
     words.asked.into_iter().filter_map(one).collect()
 }
 
+/// The ones that are a secret anywhere, and of the others what can be nothing else.
+fn sure_of(all: Vec<Written>) -> (Vec<Called>, Vec<Called>) {
+    let (mut sure, mut others) = (Vec::new(), Vec::new());
+    for (called, says, is_sure) in all {
+        if is_sure {
+            sure.push((called, says));
+        } else {
+            let certain = certain_in(says.expose()).into_iter();
+            others.extend(certain.map(|one| (called.clone(), Secret::new(one))));
+        }
+    }
+    (sure, others)
+}
+
 /// The secrets of `text`, which is written for people: only what can be nothing else. After `Auth:`
 /// there can be the name of a header, a path or a variable.
-fn said_in(text: &str) -> Vec<(String, Secret)> {
+fn said_in(text: &str) -> Vec<Called> {
     let mut own = String::new();
     around_variables(text, |text| {
         own.push_str(text);
@@ -704,18 +788,20 @@ fn said_in(text: &str) -> Vec<(String, Secret)> {
     });
     let mut all = Vec::new();
     for Found { name, at, .. } in places_in_text(&own) {
-        let place = own[at].trim_matches(['"', '\'']);
-        let has_its_shape =
-            by_shape(place).any(|one| one.name.is_empty() && one.at.len() == place.len());
-        if has_its_shape {
-            all.push((name, Secret::new(place)));
-            continue;
-        }
-        let pieces = pieces(place).into_iter().chain([place.to_owned()]);
-        let secrets = pieces.filter(|piece| is_nothing_else(piece));
-        all.extend(secrets.map(|piece| (name.clone(), Secret::new(piece))));
+        let secrets = certain_in(own[at].trim_matches(['"', '\''])).into_iter();
+        all.extend(secrets.map(|one| (name.clone(), Secret::new(one))));
     }
     all
+}
+
+/// What of `text`, that may be a secret, can be nothing else.
+fn certain_in(text: &str) -> Vec<String> {
+    let is_all = |one: Found| one.name.is_empty() && one.at.len() == text.len();
+    if by_shape(text).any(is_all) {
+        return vec![text.to_owned()];
+    }
+    let pieces = pieces(text).into_iter().chain([text.to_owned()]);
+    pieces.filter(|piece| is_nothing_else(piece)).collect()
 }
 
 /// Whether `word` is a secret wherever it is written, and no path, name, number or date. The
@@ -746,12 +832,21 @@ fn is_nothing_else(word: &str) -> bool {
 /// that cannot be sent counts too.
 pub(super) fn known_in_all(all: Vec<Parts>, saved: &Saved, texts: &Texts) -> Known {
     let mut each: Vec<Parts> = all.into_iter().flat_map(one_by_one).collect();
-    let written = written_in(&mut each);
+    let (written, fields) = sure_of(written_in(&mut each));
     let mut beside: Vec<Parts> = saved.parts().into_iter().flat_map(one_by_one).collect();
-    let mut others = written_in(&mut beside);
+    let (mut others, of_others) = sure_of(written_in(&mut beside));
     // Nobody sends it: a word would be taken out of where it is by chance.
     others.retain(|(_, says)| can_be_looked_for(says.expose()));
+    others.extend(fields.into_iter().chain(of_others));
     others.extend(saved.texts().iter().flat_map(|text| said_in(text)));
+    let (fields, may_be): (Vec<_>, Vec<_>) = texts
+        .may_be
+        .iter()
+        .partition(|(name, _)| is_name_of_a_field(name));
+    for (name, says) in fields {
+        let certain = certain_in(says.expose()).into_iter();
+        others.extend(certain.map(|one| (name.clone(), Secret::new(one))));
+    }
     each.append(&mut beside);
     each.retain(has_variables);
 
@@ -759,7 +854,7 @@ pub(super) fn known_in_all(all: Vec<Parts>, saved: &Saved, texts: &Texts) -> Kno
     let told = texts.told.iter().filter(|(_, worth)| !worth.is_empty());
     let told: BTreeMap<String, String> = told.map(|(a, b)| (a.clone(), b.clone())).collect();
     let mut said = BTreeSet::new();
-    for (_, says) in written.iter().chain(&texts.may_be).chain(&others) {
+    for (_, says) in written.iter().chain(may_be.iter().copied()).chain(&others) {
         said.extend(said_by(says.expose()));
     }
     let is_told = |name: &&String| told.contains_key(*name);
@@ -768,7 +863,12 @@ pub(super) fn known_in_all(all: Vec<Parts>, saved: &Saved, texts: &Texts) -> Kno
         let before = secret.len();
         for parts in &each {
             // What is wrong with it is told when its request is written.
-            let _ = find_used(parts, |name| told.get(name).cloned(), &mut secret);
+            let _ = find_used(
+                parts,
+                |name| told.get(name).cloned(),
+                secret_anywhere,
+                &mut secret,
+            );
         }
         for worth in secret.iter().filter_map(|name| told.get(name)) {
             said.extend(said_by(worth));
@@ -788,10 +888,7 @@ pub(super) fn known_in_all(all: Vec<Parts>, saved: &Saved, texts: &Texts) -> Kno
     let of_told = secret
         .iter()
         .filter_map(|name| Some((name, told.get(name)?.as_str())));
-    let of_others = texts
-        .may_be
-        .iter()
-        .map(|(name, says)| (name, says.expose()));
+    let of_others = may_be.iter().map(|(name, says)| (name, says.expose()));
     let of_variables: Vec<(&String, &str)> = of_others.chain(of_told).collect();
     for (name, says) in &of_variables {
         known.add(name, Of::Variable((*name).clone()), says);
@@ -870,7 +967,7 @@ fn is_only_a_secret(word: &str) -> bool {
     let is_a_place = word.contains(['/', '.'])
         && !(is_long && has(|c| c.is_ascii_uppercase()) && has(|c| c.is_ascii_lowercase()));
     let is_odd = has(|c| c.is_ascii_digit()) || has(|c| "!#$%^*+~\\".contains(c));
-    word.len() >= 6 && !is_a_place && has(char::is_alphabetic) && is_odd
+    word.len() >= 6 && !DATE.is_match(word) && !is_a_place && has(char::is_alphabetic) && is_odd
 }
 
 /// Whether it leaves something to a variable, or it is not known.
@@ -927,7 +1024,7 @@ pub(super) fn used_as_secrets(
     known: &BTreeSet<String>,
 ) -> Result<BTreeSet<String>, NotWritten> {
     let mut secret = known.clone();
-    find_used(parts, told, &mut secret)?;
+    find_used(parts, told, secret_in_it, &mut secret)?;
     let own = RefCell::new(BTreeSet::new());
     parts.with(|name| {
         own.borrow_mut().insert(name.to_owned());
@@ -937,10 +1034,30 @@ pub(super) fn used_as_secrets(
     Ok(secret)
 }
 
-/// Adds them to `secret`, also the ones that were found before an error.
+/// What was found to be secret, each with whether it is in any other place too, and the names of
+/// all.
+type Taken = (Vec<(String, bool)>, Vec<String>);
+
+/// In a request, by itself.
+fn secret_in_it(parts: &Parts) -> Taken {
+    let hiding = seen_by_hiding(parts);
+    let taken = hiding.taken().iter().map(|text| (text.clone(), true));
+    (taken.collect(), hiding.hidden)
+}
+
+/// For all of the others.
+fn secret_anywhere(parts: &Parts) -> Taken {
+    let written = written_in(&mut [parts.clone()]).into_iter();
+    let taken = written.map(|(_, says, is_sure)| (says.expose().to_owned(), is_sure));
+    (taken.collect(), Vec::new())
+}
+
+/// Adds them to `secret`, also the ones that were found before an error. `look` finds what is
+/// secret once they are worth something.
 fn find_used(
     parts: &Parts,
     told: impl Fn(&str) -> Option<String>,
+    look: impl Fn(&Parts) -> Taken,
     secret: &mut BTreeSet<String>,
 ) -> Result<(), NotWritten> {
     loop {
@@ -959,21 +1076,20 @@ fn find_used(
                 };
                 Some(used.entry(name.to_owned()).or_insert(worth).clone())
             })?;
-            let hiding = seen_by_hiding(&seen);
-            let taken = hiding.taken();
-            if taken.is_empty() {
-                continue;
-            }
+            let (taken, names) = look(&seen);
+            let is_in = |(name, worth): &(String, String)| {
+                let is_certain = || told(name).is_some_and(|own| !certain_in(&own).is_empty());
+                let mut with = taken.iter().filter(|(text, _)| text.contains(worth));
+                !worth.is_empty() && with.any(|(_, is_sure)| *is_sure || is_certain())
+            };
             let used = used.into_inner().into_iter();
-            let is_in =
-                |worth: &String| !worth.is_empty() && taken.iter().any(|text| text.contains(worth));
-            secret.extend(used.filter(|(_, worth)| is_in(worth)).map(|(name, _)| name));
-            if secret.len() == before {
-                return Err(NotWritten::Secret {
-                    names: hiding.hidden,
-                });
+            secret.extend(used.filter(is_in).map(|(name, _)| name));
+            if secret.len() > before {
+                break;
             }
-            break;
+            if taken.iter().any(|(_, is_sure)| *is_sure) {
+                return Err(NotWritten::Secret { names });
+            }
         }
         if secret.len() == before {
             return Ok(());
