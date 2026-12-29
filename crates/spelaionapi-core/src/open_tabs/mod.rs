@@ -524,6 +524,30 @@ mod tests {
 
     /// `again` fails when the file that is written has `hunter2`.
     #[test]
+    fn a_secret_inside_a_value_with_a_plain_name_is_not_written() {
+        for (value, name) in [
+            ("https://john.doe:1234 hunter2@a.test/x", "user:password"),
+            ("https://ana maria: hunter2@a.test", "user:password"),
+            ("https://a.test/?token=hunter2&b=1", "token"),
+            ("Server=a.test;Password=hunter2;b=1", "Password"),
+        ] {
+            let person = Person::new();
+            let fields = vec![Row::new("note", value)];
+            let edited = Edited {
+                url: "https://a.test".into(),
+                query: fields.clone(),
+                path: [("note".to_owned(), value.to_owned())].into(),
+                headers: fields.clone(),
+                body: Some(Body::Form { fields }),
+                ..blank()
+            };
+            let (_, lost) = person.again(&[new_tab(edited, Vec::new())]);
+            assert_eq!(lost, [[name]], "{value}");
+        }
+    }
+
+    /// `again` fails when the file that is written has `hunter2`.
+    #[test]
     fn the_credential_of_a_tab_is_not_written_and_its_variables_are() {
         let person = Person::new();
         let key = |value: &str, place| Auth::ApiKey {

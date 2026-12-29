@@ -545,6 +545,27 @@ fn a_secret_is_not_kept_and_its_change_is_seen() {
     );
 }
 
+/// The same in a variable that has a plain name.
+#[test]
+fn a_secret_inside_a_variable_with_a_plain_name_is_not_kept() {
+    for value in [
+        "https://john.doe:1234 hunter2@a.test/x",
+        "https://ana maria: hunter2@a.test",
+        "https://a.test/?token=hunter2&b=1",
+        "Server=a.test;Password=hunter2;b=1",
+    ] {
+        let team = Team::new();
+        team.write(LIVE, &format!("[variables]\nnote = \"{value}\""));
+        team.says("shop/orders/import");
+        let review = team.review();
+        assert!(!format!("{review:?}").contains("hunter2"), "{review:?}");
+        // Where it goes is still seen.
+        assert!(told(&review).join("\n").contains("a.test"), "{review:?}");
+        team.trust();
+        assert!(!team.kept().contains("hunter2"), "{value}");
+    }
+}
+
 /// The name of a secret does not hide where something goes.
 #[test]
 fn an_address_is_seen_whatever_it_is_called() {

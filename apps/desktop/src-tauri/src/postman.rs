@@ -151,6 +151,9 @@ pub enum PostmanWhatItem {
     UserOfServer {
         name: String,
     },
+    SecretOfServer {
+        name: String,
+    },
     TooLong {
         name: String,
     },
@@ -213,6 +216,7 @@ impl From<&What> for PostmanWhatItem {
             What::PathVariable(name) => Self::PathVariable { name: own(name) },
             What::Nested(name) => Self::Nested { name: own(name) },
             What::UserOfServer(name) => Self::UserOfServer { name: own(name) },
+            What::SecretOfServer(name) => Self::SecretOfServer { name: own(name) },
             What::TooLong(name) => Self::TooLong { name: own(name) },
             What::Braces => Self::Braces,
             What::Fragment => Self::Fragment,

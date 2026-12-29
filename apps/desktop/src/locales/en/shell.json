@@ -1308,6 +1308,7 @@
       "pathVariable": "Variables in the middle of an address with a “/” in their value: here it is sent encoded",
       "nested": "Variables made of others that have no value",
       "userOfServer": "Addresses in a variable that had a user and a password, which were taken out: say them in the authorization tab",
+      "secretOfServer": "Addresses in a variable with a secret after the `?`, which stays written in the file of the environment",
       "tooLong": "Secrets that are too long for the system's keychain: they are asked for",
       "braces": "Texts with two braces that start no variable: they have to be changed before they are sent",
       "fragment": "What was after the # of an address, which is never sent",

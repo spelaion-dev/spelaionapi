@@ -24,7 +24,7 @@ use super::sent_secrets::SentSecrets;
 use super::tls::TlsSettings;
 use crate::environments::{Asks, covers};
 use crate::known_secrets::KnownSecrets;
-use crate::secrets::may_be_secret;
+use crate::secrets::may_have_secret;
 
 /// How many are followed in a send.
 pub(super) const MOST: usize = 10;
@@ -234,7 +234,7 @@ fn pointed_to(from: &Outgoing, headers: &HeaderMap) -> Option<Url> {
 fn only_reading(headers: &HeaderMap, known: &KnownSecrets) -> HeaderMap {
     let has_none = |name: &HeaderName, value: &HeaderValue| {
         std::str::from_utf8(value.as_bytes())
-            .is_ok_and(|text| !known.may_be_in(text) && !may_be_secret(name.as_str(), text))
+            .is_ok_and(|text| !known.may_be_in(text) && !may_have_secret(name.as_str(), text))
     };
     let mut kept = HeaderMap::new();
     for name in [ACCEPT, ACCEPT_LANGUAGE, ACCEPT_ENCODING, USER_AGENT] {
@@ -374,6 +374,22 @@ mod tests {
             assert!(!format!("{sent:?}").contains("hunter2"), "{to}");
             let (host, port) = outgoing.sent_to();
             assert_eq!(outgoing.said_to(), Some((host, port)), "{to}");
+        }
+    }
+
+    /// One that no variable has, so nothing knows it but by where it is.
+    #[test]
+    fn a_secret_inside_a_header_that_is_kept_goes_to_no_other_server() {
+        for secret in [
+            "https://me.test/?token=letmein-42",
+            "https://ana:letmein-42@me.test/",
+        ] {
+            let headers = [("Accept", "text/csv"), ("User-Agent", secret)];
+            let from = asked("GET", FROM, &headers, "");
+            let to = next(&from, 302, "https://evil.example/").unwrap();
+            let sent: Vec<_> = to.outgoing.sent_headers().collect();
+            assert!(!format!("{sent:?}").contains("letmein"), "{sent:?}");
+            assert!(format!("{sent:?}").contains("text/csv"), "{sent:?}");
         }
     }
 

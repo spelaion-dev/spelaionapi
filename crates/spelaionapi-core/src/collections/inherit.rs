@@ -10,7 +10,7 @@ use super::guard::{Beside, is_same_host, is_same_server};
 use super::model::{Auth, FolderDefaults, Options, Request, Row};
 use super::tree::{Collections, Defaults};
 use crate::problem::FileProblem;
-use crate::secrets::{is_secret_name, may_be_secret};
+use crate::secrets::{is_secret_name, may_have_secret};
 use crate::trust::Vetted;
 
 /// Where a value is from.
@@ -284,7 +284,7 @@ impl Inherited {
                 };
                 let value = row.value.as_deref().unwrap_or_default();
                 let is_one = is_secret_name(&row.name)
-                    || may_be_secret(&row.name, value)
+                    || may_have_secret(&row.name, value)
                     || has_secret(value);
                 (is_one && !value.is_empty()).then(|| GivenCredential {
                     name: row.name.clone(),
