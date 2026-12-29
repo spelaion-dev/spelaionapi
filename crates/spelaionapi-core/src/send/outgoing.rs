@@ -105,7 +105,8 @@ impl Outgoing {
         usual_headers(&mut sent);
         // hyper says the length of a body that has something. Some servers refuse a POST that
         // does not say it has nothing.
-        if body.len() == 0 && [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
+        let is_empty = body.has_known_len() && body.len() == 0;
+        if is_empty && [Method::POST, Method::PUT, Method::PATCH].contains(&method) {
             sent.insert(CONTENT_LENGTH, HeaderValue::from_static("0"));
         }
         Ok(Self {

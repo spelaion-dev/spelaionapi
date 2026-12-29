@@ -220,6 +220,9 @@ pub(super) struct Usable {
     named: Named,
     way: ProfileWay,
     identity_files: Vec<Option<PathBuf>>,
+    /// Where each password is, and what it is called in the profile.
+    proxy_password: Password,
+    hop_passwords: Vec<Password>,
 }
 
 /// Whether all of it can be done, before any secret is read for it.
@@ -265,12 +268,46 @@ pub(super) fn usable(
     let identity_files = files
         .map(Option::transpose)
         .collect::<Result<_, _>>()
-        .map_err(refused)?;
+        .map_err(&refused)?;
+    let (proxy_password, hop_passwords) = passwords(&named, &way).map_err(&refused)?;
     Ok(Usable {
         named,
         way,
         identity_files,
+        proxy_password,
+        hop_passwords,
     })
+}
+
+type Password = Option<(String, SecretSource)>;
+
+/// Where the passwords of the proxy and of each hop are. Reads none.
+fn passwords(named: &Named, way: &ProfileWay) -> Result<(Password, Vec<Password>), TunnelProblem> {
+    let from = references_in(&named.folder, named.of).map_err(|error| TunnelProblem::Folder {
+        detail: error.to_string(),
+    })?;
+    let scope: KeychainScope = from.scope();
+    let find = |field: String, password: Option<&PasswordRef>, own: String| {
+        let Some(password) = password else {
+            return Ok(None);
+        };
+        match secret_source(&password.secret, &from, &own) {
+            Ok(source) => Ok(Some((field, source))),
+            Err(problem) => Err(TunnelProblem::Reference { field, problem }),
+        }
+    };
+    let proxy = way.proxy.as_ref().and_then(|one| one.password.as_ref());
+    let own = scope.proxy_password(&named.name);
+    let proxy = find("proxy.password".to_owned(), proxy, own)?;
+    let hops = way.hops.iter().enumerate().map(|(n, hop)| {
+        let own = scope.hop_password(&named.name, n);
+        find(
+            format!("hops.{}.password", n + 1),
+            hop.password.as_ref(),
+            own,
+        )
+    });
+    Ok((proxy, hops.collect::<Result<_, _>>()?))
 }
 
 /// The texts that can have variables: not a password, which says where one is, nor a program.
@@ -321,26 +358,15 @@ impl Usable {
         let Named {
             name,
             says,
-            of,
-            folder,
             file,
             team_hosts,
+            ..
         } = self.named;
-        let from = references_in(&folder, of).map_err(|error| TunnelProblem::Folder {
-            detail: error.to_string(),
-        })?;
-        let scope: KeychainScope = from.scope();
         // The password, and where what they type can be kept.
-        let read = |field: String, password: Option<&PasswordRef>, own: String| {
-            let Some(password) = password else {
+        let read = |password: Password| {
+            let Some((field, source)) = password else {
                 return Ok((None, None));
             };
-            let source = secret_source(&password.secret, &from, &own).map_err(|problem| {
-                TunnelProblem::Reference {
-                    field: field.clone(),
-                    problem,
-                }
-            })?;
             match read_secret(&source, &[], sources) {
                 Ok(ReadSecret::Found(secret)) => {
                     // One that is refused is asked for, and the new one goes in its place.
@@ -361,9 +387,7 @@ impl Usable {
         let (proxy, proxy_entry) = match &self.way.proxy {
             None => (None, None),
             Some(proxy) => {
-                let own = scope.proxy_password(&name);
-                let field = "proxy.password".to_owned();
-                let (password, entry) = read(field, proxy.password.as_ref(), own)?;
+                let (password, entry) = read(self.proxy_password)?;
                 let spec = ProxySpec {
                     kind: match proxy.kind {
                         ProfileProxyKind::Socks5 => transport::ProxyKind::Socks5,
@@ -380,10 +404,10 @@ impl Usable {
         };
         let mut hops = Vec::new();
         let mut hop_entries = Vec::new();
-        for (n, (hop, identity_file)) in self.way.hops.iter().zip(self.identity_files).enumerate() {
-            let own = scope.hop_password(&name, n);
-            let field = format!("hops.{}.password", n + 1);
-            let (password, entry) = read(field, hop.password.as_ref(), own)?;
+        let each =
+            (self.way.hops.iter()).zip(self.identity_files.into_iter().zip(self.hop_passwords));
+        for (hop, (identity_file, password)) in each {
+            let (password, entry) = read(password)?;
             hops.push(hop_spec(hop, identity_file, password));
             hop_entries.push(entry);
         }

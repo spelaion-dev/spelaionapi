@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use super::Limits;
 use super::auth_secret::{self as auth, check_auth};
-use super::content::{self, Written};
+use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
     Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Request, Row,
@@ -186,14 +186,14 @@ fn encoded_in_query(text: &str, is_name: bool) -> String {
 impl Draft {
     /// In no folder and in no environment. Opens the files of its body, which can take a while.
     pub fn outgoing(&self) -> Result<Outgoing, DraftProblem> {
-        self.outgoing_with(None, &Values::default())
+        self.outgoing_with(None, &Values::default(), For::Sending)
             .map(|made| made.outgoing)
     }
 
     /// With what its folders give, and how long it may take, in no environment. Opens the files
     /// of its body too.
     pub fn outgoing_in(&self, given: Inherited) -> Result<(Outgoing, Limits), DraftProblem> {
-        self.outgoing_with(Some(given), &Values::default())
+        self.outgoing_with(Some(given), &Values::default(), For::Sending)
             .map(|made| (made.outgoing, made.limits))
     }
 
@@ -290,22 +290,28 @@ impl Draft {
         Ok(Whole { written, given })
     }
 
-    /// With its variables as `values` says, in what its folders give. Opens the files of its
-    /// body.
+    /// With its variables as `values` says, in what its folders give. To be sent, opens the
+    /// files of its body.
     pub(crate) fn outgoing_with(
         &self,
         given: Option<Inherited>,
         values: &Values,
+        made_for: For,
     ) -> Result<Made, DraftProblem> {
         if given.as_ref().is_some_and(|given| !given.can_be_sent()) {
             return Err(DraftProblem::NotTrusted);
         }
         let whole = self.whole(given, |value| values.has_secret_in(value))?;
-        self.made(whole, values)
+        self.made(whole, values, made_for)
     }
 
     /// The same, of what goes together already.
-    pub(crate) fn made(&self, whole: Whole, values: &Values) -> Result<Made, DraftProblem> {
+    pub(crate) fn made(
+        &self,
+        whole: Whole,
+        values: &Values,
+        made_for: For,
+    ) -> Result<Made, DraftProblem> {
         let worth = |name: &str| values.get(name);
         let address = whole.address();
         let start = whole.start().to_owned();
@@ -367,7 +373,7 @@ impl Draft {
             Some(body) => {
                 let given_type = given_type.map(|(_, value)| value.as_str());
                 let body = content::with_values(body, worth)?;
-                content::write(&body, given.beside.as_ref(), given_type)?
+                content::write(&body, given.beside.as_ref(), given_type, made_for)?
             }
         };
         // A header says what the body is, unless it is in parts: then it lacks what separates
@@ -632,7 +638,7 @@ mod tests {
         let send = |base: &str, address: &str, a: &str, b: &str| {
             let values = Values::of_texts([("a", a), ("b", b)]);
             let given = Inherited::of_base_url(base);
-            let made = draft(address).outgoing_with(Some(given), &values);
+            let made = draft(address).outgoing_with(Some(given), &values, For::Sending);
             made.map(|made| made.outgoing.address())
         };
         for (base, address, a, b) in [
@@ -871,7 +877,7 @@ mod tests {
             let outer = format!("{base}\nauth = {auth}");
             let values = Values::of_a_secret("p", "hunter2");
             let to = |draft: &Draft, outer: &str, inner: &str| {
-                let sent = draft.outgoing_with(Some(given(outer, inner)), &values);
+                let sent = draft.outgoing_with(Some(given(outer, inner)), &values, For::Sending);
                 sent.map(|_| ())
             };
             let is_elsewhere = |told: &Result<(), DraftProblem>| {

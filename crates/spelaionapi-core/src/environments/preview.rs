@@ -14,7 +14,7 @@ use super::send_guard;
 use crate::collections::{Auth, Body, Row, variable_names};
 use crate::secrets::{Hiding, is_secret_name};
 use crate::send::{
-    BodyShown, Client, Draft, DraftProblem, HeaderFrom, Made, Uses, Whole, up_to_path,
+    BodyShown, Client, Draft, DraftProblem, For, HeaderFrom, Made, Uses, Whole, up_to_path,
 };
 
 /// In the place of what may be a secret and is written in the request.
@@ -57,8 +57,8 @@ pub enum BodyPiece {
     /// What this file has.
     File {
         path: PathBuf,
-        /// In bytes.
-        len: u64,
+        /// In bytes. `None`: it is in another machine, which was not asked.
+        len: Option<u64>,
     },
 }
 
@@ -119,10 +119,14 @@ impl Words {
 }
 
 impl Unsent {
-    /// What it would be sent as, or why it would not be. Opens the files of its body, which can
-    /// take a while. `client` says which cookies would go with it.
+    /// What it would be sent as, or why it would not be. The files of its body are not copied, nor
+    /// opened but for a team's that is not as it was trusted, and another machine is asked for
+    /// nothing. `client` says which cookies would go with it.
     pub fn preview(mut self, client: &Client, sources: &SecretSources) -> Result<Preview, NotSent> {
-        self.vetted(sources)?;
+        let way = self.vetted(sources, For::Seeing)?;
+        if let Some(environment) = &self.environment {
+            way.check(environment, sources)?;
+        }
         let uses = self.draft.uses(self.given.clone())?;
         let mut words = Words {
             names: uses.names.clone(),
@@ -142,7 +146,7 @@ impl Unsent {
         if self.environment.is_some() {
             send_guard::check_places(&self.draft, &uses, &known)?;
         }
-        let sent = self.draft.outgoing_with(self.given.clone(), &known)?;
+        let sent = (self.draft).outgoing_with(self.given.clone(), &known, For::Seeing)?;
         if let Some(environment) = &self.environment {
             check_hosts(environment, &known, &sent.outgoing, sources)?;
         }
@@ -154,7 +158,7 @@ impl Unsent {
         let told = told(&self.draft, &whole, &uses, values()?, &words);
         let (draft, whole) = without_secrets(&self.draft, whole);
         let auth = whole.given.auth.clone();
-        let made = draft.made(whole, &told)?;
+        let made = draft.made(whole, &told, For::Seeing)?;
 
         words.boundary = boundary_of(&draft, &made);
         let length = length_of(&sent, &known);
@@ -288,6 +292,7 @@ fn length_of(sent: &Made, known: &Values) -> Option<Piece> {
         BodyShown::File { .. } => false,
     });
     match body.len() {
+        _ if !body.has_known_len() => Some(Piece::WhenSent),
         // The request says it itself, if it has to.
         0 => None,
         _ if has_secret => Some(Piece::WhenSent),

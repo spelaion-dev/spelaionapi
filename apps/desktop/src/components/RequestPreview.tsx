@@ -1,7 +1,7 @@
 import { useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText } from "../amounts";
-import { commands, type CommandError_Serialize as CommandError, type DraftItem, type HeaderFromItem, type HeaderShownItem, type PieceItem, type PreviewItem } from "../bindings";
+import { commands, type CommandError_Serialize as CommandError, type DraftItem, type HeaderFromItem, type HeaderShownItem_Serialize as HeaderShownItem, type PieceItem_Serialize as PieceItem, type PreviewItem_Serialize as PreviewItem } from "../bindings";
 import { errorText } from "../errorText";
 import type { Environments } from "../useEnvironments";
 import { Page } from "./AnswerPanel";
@@ -49,7 +49,11 @@ function Piece({ piece }: { piece: PieceItem }) {
     case "whenSent":
       return <span className="variable-note">{t("preview.whenSent")}</span>;
     case "file":
-      return <span className="variable-note">{t("preview.file", { file: piece.path, size: sizeText(piece.length, i18n.language) })}</span>;
+      return (
+        <span className="variable-note">
+          {piece.length === null ? t("preview.fileElsewhere", { file: piece.path }) : t("preview.file", { file: piece.path, size: sizeText(piece.length, i18n.language) })}
+        </span>
+      );
     default: {
       const unknown: never = piece;
       return unknown;

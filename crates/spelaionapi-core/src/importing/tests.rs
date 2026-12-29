@@ -216,7 +216,11 @@ impl Arrived {
             options: says.options.clone(),
         };
         let given = folder.given_in(&last.id).unwrap();
-        let made = match draft.outgoing_with(Some(given), &Values::of(self.values(environment))) {
+        let made = match draft.outgoing_with(
+            Some(given),
+            &Values::of(self.values(environment)),
+            crate::send::For::Sending,
+        ) {
             Ok(made) => made.outgoing,
             Err(problem) => return problem.to_string(),
         };

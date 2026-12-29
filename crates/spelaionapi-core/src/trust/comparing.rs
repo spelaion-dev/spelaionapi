@@ -13,19 +13,20 @@ use spelaion_files::types::{CONNECTION_TYPES_FILE, TypeConfig};
 
 use super::kept::{KeptFolder, TrustError, TrustedFolders, root_of};
 use super::snapshots::{
-    Contents, FOR_PEOPLE, For, differences, known_hosts, read_whole, said_of_server, snapshot,
+    self, Contents, FOR_PEOPLE, differences, known_hosts, read_whole, said_of_server, snapshot,
     variable_field,
 };
 use super::{Change, Now, Review, Reviewed, Said};
 use crate::collections::{
     Beside, Body, CollectionsFolder, DEFAULTS_FILE, Defaults, Folder, FolderDefaults, Inherited,
-    Request, open_body_file, start_of_address, variable_names,
+    Request, open_body_file, see_body_file, start_of_address, variable_names,
 };
 use crate::environments::{
     Environment, EnvironmentsFolder, KNOWN_HOSTS_FILE, OpenEnvironment, TeamsTunnel, Value,
     team_known_hosts, team_profiles,
 };
 use crate::secrets::Kind;
+use crate::send::For;
 
 /// A file of a team that is not as it was trusted, with what it has now.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -183,16 +184,18 @@ impl Comparing {
         let place = format!("{}\n{item}", self.root);
         let now = match says {
             None => None,
-            Some(says) => Some(snapshot(says, skip, &place, For::Keeping).ok_or_else(|| {
-                TrustError::File {
-                    file: self.root.as_path().join(&item),
-                    detail: "what it says cannot be compared".to_owned(),
-                }
-            })?),
+            Some(says) => Some(
+                snapshot(says, skip, &place, snapshots::For::Keeping).ok_or_else(|| {
+                    TrustError::File {
+                        file: self.root.as_path().join(&item),
+                        detail: "what it says cannot be compared".to_owned(),
+                    }
+                })?,
+            ),
         };
         let before = self.items.len();
         self.says_now(item, now);
-        let seen = || snapshot(says?, skip, &place, For::Reading);
+        let seen = || snapshot(says?, skip, &place, snapshots::For::Reading);
         if let Some(changed) = self.items.get_mut(before)
             && let Some(seen) = seen()
         {
@@ -232,6 +235,25 @@ impl Comparing {
         for file in files_of(body) {
             if let Ok((_, mut opened)) = open_body_file(file, Some(beside)) {
                 self.has(body_item(beside, file), &mut opened);
+            }
+        }
+    }
+
+    /// The same, when it is only going to be seen, each time that the person stops writing: one
+    /// that has as many bytes as what was trusted is not read. Whether they are the same ones is
+    /// found out when it is sent.
+    fn seen_body(&mut self, body: Option<&Body>, beside: &Beside) {
+        for file in files_of(body) {
+            let Ok((_, len)) = see_body_file(file, Some(beside)) else {
+                continue;
+            };
+            let item = body_item(beside, file);
+            let before = self.kept.as_ref().and_then(|kept| kept.files.get(&item));
+            if before.map(|before| before.bytes) == len {
+                continue;
+            }
+            if let Ok((_, mut opened)) = open_body_file(file, Some(beside)) {
+                self.has(item, &mut opened);
             }
         }
     }
@@ -277,7 +299,7 @@ impl Comparing {
             .collect();
         for (item, says) in std::mem::take(&mut self.environments) {
             let place = format!("{}\n{item}", self.root);
-            let Some(now) = snapshot(&says, &FOR_PEOPLE, &place, For::Keeping) else {
+            let Some(now) = snapshot(&says, &FOR_PEOPLE, &place, snapshots::For::Keeping) else {
                 continue;
             };
             for (name, value) in &says.variables {
@@ -378,6 +400,7 @@ pub(crate) struct Used<'a> {
     /// Where the person sends it: a request of their own can go where a team's variable says.
     pub address: &'a str,
     pub body: Option<&'a Body>,
+    pub made_for: For,
     /// When it is the team's.
     pub environment: Option<&'a OpenEnvironment>,
     /// The network profile that a team's environment names, whoever's it is.
@@ -457,7 +480,10 @@ impl TrustedFolders {
                 comparing.request(id, says)?;
             }
             if let Some(beside) = given.beside() {
-                comparing.body(used.body, beside);
+                match used.made_for {
+                    For::Sending => comparing.body(used.body, beside),
+                    For::Seeing => comparing.seen_body(used.body, beside),
+                }
             }
         }
         // Without having been trusted there is no yes to go on with, even if there is nothing to

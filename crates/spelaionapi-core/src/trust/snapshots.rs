@@ -944,7 +944,11 @@ mod tests {
                     address: address.to_owned(),
                     ..Draft::default()
                 };
-                let made = draft.outgoing_with(base.map(Inherited::of_base_url), &values);
+                let made = draft.outgoing_with(
+                    base.map(Inherited::of_base_url),
+                    &values,
+                    crate::send::For::Sending,
+                );
                 let to = made.ok()?.outgoing.to();
                 let is_it = |one: &&str| to.contains(&one.to_lowercase());
                 [KEY, JWT, NAMED].into_iter().find(is_it)
