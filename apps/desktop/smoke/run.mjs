@@ -709,8 +709,10 @@ const steps = [
     async () => {
       const { request, rows, draft } = texts.en;
       writeFileSync(join(apis, "shop/orders/photo.png"), "not really a picture");
-      await driver.evaluate(`[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click()`);
+      // A click gives the focus to the tree. With it on nothing, the address takes it a moment after the tab is there, and the key can come before.
+      await driver.evaluate(`(() => { document.querySelector('.request-tree').focus(); [...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === 'First one').click(); })()`);
       await page.waitForTabs(["First one*"]);
+      expect(await driver.evaluate(`document.activeElement.matches('.request-tree')`), "a click took the focus from the tree");
       await page.press("Enter");
       await page.waitFor("the focus in the request", `document.activeElement?.matches('.request-address')`);
       await chooseIn(".request-method", "POST");
