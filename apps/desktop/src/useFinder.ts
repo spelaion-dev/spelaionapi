@@ -1,8 +1,18 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { commands, type CommandError_Serialize as CommandError, type FindInItem as FindIn, type HitsItem_Serialize as Hits } from "./bindings";
+import { commands, type CommandError_Serialize as CommandError, type FindInItem as FindIn, type HitsItem_Serialize as Hits, type TargetItem } from "./bindings";
 
 /** What was found, and for what. */
 export type Found = { readonly text: string; readonly lookIn: FindIn; readonly hits: Hits };
+
+/** What was used is told to the core one at a time, in order, and nothing is looked for until it
+ *  knows: what was just chosen is the first one the next time, however soon that is. */
+let marked: Promise<unknown> = Promise.resolve();
+
+/** The person uses `target` now. */
+export function markUsed(target: TargetItem): void {
+  const mark = () => commands.markUsed(target);
+  marked = marked.then(mark, mark);
+}
 
 /** What the core finds as `text` is written; `lookIn` is `null` while nothing is looked for. The
  *  last answer stays until the next one comes, and `once` waits for the one to what is written
@@ -20,6 +30,7 @@ export function useFinder(text: string, lookIn: FindIn | null) {
     if (lookIn === null) return;
     void (async () => {
       const opened = await (ready.current ??= commands.openFinder());
+      await marked.catch(() => {});
       if (mine !== turn.current) return;
       const result = opened.status === "error" ? opened : await commands.find(text, lookIn);
       if (mine !== turn.current) return;
