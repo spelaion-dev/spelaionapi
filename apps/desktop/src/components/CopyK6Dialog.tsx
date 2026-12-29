@@ -34,6 +34,8 @@ export function CopyK6Dialog({
   const [timesText, setTimes] = useState("1");
   const [secondsText, setSeconds] = useState("60");
   const [script, setScript] = useState<ScriptItem | null>(null);
+  // While it is, what is shown is the one before: its numbers are others.
+  const [isWriting, setWriting] = useState(true);
   const [problem, setProblem] = useState<string | null>(null);
   const [done, setDone] = useState(false);
   const [times, seconds] = [numberIn(timesText), numberIn(secondsText)];
@@ -41,12 +43,14 @@ export function CopyK6Dialog({
   useEffect(() => {
     let isLast = true;
     setDone(false);
+    setWriting(true);
     if (times === null || seconds === null) {
       setScript(null);
       return;
     }
     void onWrite(times, seconds).then((result) => {
       if (!isLast) return;
+      setWriting(false);
       setScript(result.status === "ok" ? result.data : null);
       setProblem(result.status === "ok" ? null : errorText(t, result.error));
     });
@@ -139,7 +143,7 @@ export function CopyK6Dialog({
           <button type="button" className="button" onClick={onCancel}>
             {t("dialog.close")}
           </button>
-          <button type="button" className="button button-primary" disabled={!hasText} onClick={() => void copy()}>
+          <button type="button" className="button button-primary" disabled={!hasText || isWriting} onClick={() => void copy()}>
             {t("curl.copy")}
           </button>
         </div>
