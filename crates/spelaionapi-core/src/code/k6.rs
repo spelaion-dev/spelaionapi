@@ -508,6 +508,7 @@ mod tests {
     use super::*;
     use crate::collections::{ApiKeyPlace, Auth, Body, Content, Part, Row};
     use crate::environments::EnvironmentsFolder;
+    use crate::real_folder::real_folder;
 
     const RUNS: Runs = Runs {
         times: 5,
@@ -708,7 +709,7 @@ export default function () {
 
     #[test]
     fn nothing_of_a_team_is_written_before_it_is_trusted() {
-        let (personal, repository) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        let (personal, repository) = (tempfile::tempdir().unwrap(), real_folder());
         write(&repository.path().join(".spelaion"), &SHOP[..4]);
         write(personal.path(), &SHOP[4..]);
         let folders = Folders::new(personal.path());
@@ -724,6 +725,81 @@ export default function () {
             let is_it = matches!(why, NotWritten::NotSent(NotSent::NotTrusted(_)));
             assert!(is_it, "{name}: {why}");
         }
+    }
+
+    /// Links a folder: on Windows with a junction, which needs no permission.
+    fn link_folder(link: &Path, to: &Path) {
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(to, link).unwrap();
+        #[cfg(windows)]
+        {
+            let mut made = std::process::Command::new("cmd");
+            let made = made.args(["/C", "mklink", "/J"]);
+            let made = made.args([link, to].map(|path| path.to_str().unwrap().replace('/', "\\")));
+            assert!(made.output().unwrap().status.success());
+        }
+    }
+
+    /// A pull can put a link in a team's folder. All is still there, as it was trusted: whatever
+    /// goes through the link finds it.
+    #[test]
+    fn nothing_that_is_behind_a_link_of_a_team_is_written() {
+        let (personal, all) = (tempfile::tempdir().unwrap(), real_folder());
+        let repository = all.path().join("repo");
+        let team = repository.join(".spelaion");
+        write(&team, &SHOP[..2]);
+        let photo = SHOP[2].1.replace("photo.png", "inside/photo.png");
+        write(&team, &[("apis/shop/photo.toml", &photo)]);
+        write(&team, &[("apis/shop/inside/photo.png", "png")]);
+        write(personal.path(), &SHOP[4..]);
+        let folders = Folders::new(personal.path());
+        let id = folders.open(&repository).unwrap().id_of("shop");
+        let live = folders.open_environment("live").unwrap();
+        let trusted = TrustedFolders::new(personal.path());
+        trusted.trust(&trusted.review(&team).unwrap()).unwrap();
+        let written = || {
+            let found = requests_in(&folders, &id, Some(&live), &trusted)?;
+            Some(copy_as_k6(found, RUNS, &SecretSources::system()).requests)
+        };
+        assert_eq!(written(), Some(2));
+        let away = all.path().join("away");
+        for (linked, expected) in [
+            (team.join("apis/shop/inside"), Some(1)),
+            (team.join("apis/shop"), None),
+            (team.join("apis"), None),
+            (team.clone(), None),
+            (repository.clone(), None),
+        ] {
+            std::fs::rename(&linked, &away).unwrap();
+            link_folder(&linked, &away);
+            assert_eq!(written(), expected, "{}", linked.display());
+            #[cfg(unix)]
+            std::fs::remove_file(&linked).unwrap();
+            #[cfg(windows)]
+            std::fs::remove_dir(&linked).unwrap();
+            std::fs::rename(&away, &linked).unwrap();
+        }
+        assert_eq!(written(), Some(2));
+    }
+
+    /// What a variable gives to the server of an address, with who sends in it.
+    #[test]
+    fn who_sends_to_the_server_of_a_variable_is_not_in_it() {
+        let personal = tempfile::tempdir().unwrap();
+        let environment = "schema_version = 1\n[variables]\nhost = \"ana:hunter2@a.test\"\n";
+        let request = "schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.test/x\"\n\
+                       headers = [{ name = \"X-A\", value = \"{{host}}\" }]\n";
+        write(
+            personal.path(),
+            &[
+                ("environments/e.toml", environment),
+                ("apis/one/a.toml", request),
+            ],
+        );
+        let script = script(personal.path(), "one", Some("e"));
+        assert_eq!(script.requests, 1, "{:?}", script.left_out);
+        assert!(!format!("{script:?}").contains("hunter"), "{}", script.text);
+        assert_eq!(script.asked, ["API_HOST"]);
     }
 
     #[test]
