@@ -14,13 +14,13 @@ use super::variables::{Names, named_in};
 use super::{NewVariable, Worth};
 use crate::collections::{around_variables, variable_names, variables_in};
 use crate::secrets::{
-    DEEPEST, Found, by_shape, in_order, is_scheme, places_in_body, places_in_text, places_in_value,
-    places_in_variable, replaced,
+    DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_text,
+    places_in_value_with, places_in_variable, replaced,
 };
 
 /// The secrets taken out so far. No `Debug`.
 #[derive(Default)]
-pub(super) struct TakenOut {
+pub(crate) struct TakenOut {
     pub variables: Vec<NewVariable>,
     /// Which of them have a secret, by a number made of it: there can be thousands.
     by_secret: std::collections::HashMap<u64, Vec<usize>>,
@@ -30,6 +30,8 @@ pub(super) struct TakenOut {
     pub credentials: BTreeSet<String>,
     /// The same, when it is the name of a place that says so: a header, a parameter or a field.
     pub named: BTreeSet<String>,
+    /// The names that the document says that are of a secret, whatever they look like.
+    pub said: Said,
 }
 
 impl TakenOut {
@@ -64,7 +66,7 @@ impl TakenOut {
         let mut now = String::with_capacity(text.len());
         let mut from = 0;
         for one in in_order(found) {
-            let inside = text_around(&text[one.at.clone()], &one, strings);
+            let inside = text_around(&text[one.at.clone()], &one, strings, &self.said);
             let Found { name, at, .. } = one;
             now.push_str(&in_strings(&text[from..at.start], strings));
             from = at.end;
@@ -104,21 +106,27 @@ impl TakenOut {
 
     /// The value of what is called `name`: a header, a parameter, a field.
     pub fn value(&mut self, names: &mut Names, name: &str, value: &str) -> String {
-        self.named
-            .extend(left_to(value, |value| places_in_value(name, value)));
-        self.cut(names, value, places_in_value(name, value), 0)
+        let said = &self.said;
+        let look = |value: &str| places_in_value_with(name, value, said);
+        let (left, found) = (left_to(value, look, said), look(value));
+        self.named.extend(left);
+        self.cut(names, value, found, 0)
     }
 
     /// A body, whatever it is.
     pub fn text(&mut self, names: &mut Names, text: &str) -> String {
-        self.named.extend(left_to(text, places_in_body));
-        self.cut(names, text, places_in_body(text), 0)
+        let said = &self.said;
+        let look = |text: &str| places_in_body_with(text, said);
+        let (left, found) = (left_to(text, look, said), look(text));
+        self.named.extend(left);
+        self.cut(names, text, found, 0)
     }
 
     /// An address without its query.
     pub fn address(&mut self, names: &mut Names, address: &str) -> String {
         let found = |address: &str| by_shape(address).collect();
-        self.named.extend(left_to(address, found));
+        let left = left_to(address, found, &self.said);
+        self.named.extend(left);
         self.cut(names, address, found(address), 0)
     }
 
@@ -158,12 +166,17 @@ fn in_strings(text: &str, times: usize) -> Cow<'_, str> {
 /// What the string `place`, which is in `strings` others, says and what is secret in that, when
 /// it is a text that has it. With nothing, the whole of it is: so is one that is too far in, as
 /// each string that it is in can write it twice as long.
-fn text_around(place: &str, found: &Found, strings: usize) -> Option<(String, Vec<Found>)> {
+fn text_around(
+    place: &str,
+    found: &Found,
+    strings: usize,
+    said: &Said,
+) -> Option<(String, Vec<Found>)> {
     if !found.is_around || strings >= DEEPEST {
         return None;
     }
     let says: String = serde_json::from_str(place).ok()?;
-    let inside = places_in_body(&says);
+    let inside = places_in_body_with(&says, said);
     (!inside.is_empty()).then_some((says, inside))
 }
 
@@ -174,12 +187,13 @@ const DIGITS: usize = 8;
 
 /// The variables that `value`, of the variable `name`, leaves a secret to.
 pub(super) fn left_to_variables(name: &str, value: &str) -> BTreeSet<String> {
-    left_to(value, |value| places_in_variable(name, value))
+    let look = |value: &str| places_in_variable(name, value);
+    left_to(value, look, &Said::default())
 }
 
 /// The variables that are in the places that `look` finds in `text`. It takes one that is left to
 /// a variable for no secret: with another thing there, it is found as any other.
-fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>) -> BTreeSet<String> {
+fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>, said: &Said) -> BTreeSet<String> {
     let text = text.replace(MARK, "");
     let names = named_in(&text);
     let mut left = BTreeSet::new();
@@ -201,7 +215,7 @@ fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>) -> BTreeSet<String> {
     while let Some((text, found, strings)) = places.pop() {
         for one in in_order(found) {
             let place = &text[one.at.clone()];
-            if let Some((inside, found)) = text_around(place, &one, strings) {
+            if let Some((inside, found)) = text_around(place, &one, strings, said) {
                 places.push((inside, found, strings + 1));
                 continue;
             }
@@ -379,7 +393,7 @@ fn in_layout(text: &str) -> Vec<Found> {
 
 /// A description, for people. Somebody writes there who to log in as: what has the name of a
 /// secret is taken out too, and not only what looks like one.
-pub(super) fn description(text: &str) -> String {
+pub(crate) fn description(text: &str) -> String {
     let mut found = places_in_text(text);
     // `**Password**: x` names it as `Password: x` does. A `\` can be between a name and its `:`,
     // and each place is where it was.

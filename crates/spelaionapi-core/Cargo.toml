@@ -18,6 +18,7 @@ hyper = { workspace = true }
 hyper-util = { workspace = true }
 hayro = { workspace = true }
 imagesize = { workspace = true }
+indexmap = { workspace = true }
 ipnet = { workspace = true }
 jsonpath-rust = { workspace = true }
 memchr = { workspace = true }

@@ -1,8 +1,8 @@
-//! YAML that comes from anybody: as the JSON that it says, or where it stops being one. An
+//! YAML that comes from anybody: as what it says, or where it stops being one. An
 //! alias names what is already there, so a short text can say more than fits in a computer:
 //! there is a limit to all that it grows to.
 
-use serde_json::Value;
+use serde::de::DeserializeOwned;
 use serde_saphyr::{DuplicateKeyPolicy, MergeKeyPolicy, NonFiniteFloatPolicy};
 
 /// More values than these are no collection that somebody wrote.
@@ -12,7 +12,7 @@ const MOST_AGAIN: usize = 100_000;
 
 /// What `text` says. The error is the place where it cannot be read, and never what is there: it
 /// may be a secret.
-pub(crate) fn read(text: &str) -> Result<Value, String> {
+pub(crate) fn read<T: DeserializeOwned>(text: &str) -> Result<T, String> {
     let options = serde_saphyr::options! {
         budget: serde_saphyr::budget! {
             max_nodes: MOST_VALUES,
@@ -40,8 +40,11 @@ pub(crate) fn read(text: &str) -> Result<Value, String> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
-    use serde_json::json;
+    use serde_json::{Value, json};
+
+    fn read(text: &str) -> Result<Value, String> {
+        super::read(text)
+    }
 
     #[test]
     fn it_says_what_is_written() {

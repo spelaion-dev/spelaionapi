@@ -1,7 +1,7 @@
 //! What other programs have, as ours: which one each file is of, and what every one of them
-//! needs (API-114). Postman's files are read in `postman`, Insomnia's in `insomnia` and Bruno's
-//! in `bruno`. What the last two have is said as Postman says it and read there, so one place
-//! alone decides what is a secret.
+//! needs (API-114). Postman's files are read in `postman`, Insomnia's in `insomnia`, Bruno's in
+//! `bruno` and an OpenAPI in `openapi`. What Insomnia and Bruno have is said as Postman says it
+//! and read there, so one place alone decides what is a secret.
 //!
 //! - `yaml`: a YAML that comes from anybody, with a limit to what it grows to.
 //! - `levels`: folders and requests, with what each gives to what is in it.
@@ -26,8 +26,9 @@ pub(crate) use levels::{
 };
 pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};
 
+use crate::openapi::{Choices, Described};
 use crate::postman::{Import, Kind, NotPostman, NotRead, kind_in, put_together, read_file};
-use crate::{bruno, insomnia};
+use crate::{bruno, insomnia, openapi};
 
 /// What has been read of each program, still apart.
 #[derive(Default)]
@@ -36,11 +37,21 @@ struct Files {
     environments: Vec<Value>,
     insomnia: Vec<Value>,
     bruno: Vec<Theirs>,
+    openapi: Vec<Import>,
+    described: Option<Described>,
 }
 
-/// Reads some files of Postman's, of Insomnia's or of Bruno's, and the folders of Bruno's
-/// collections, together. Nothing is written, and nothing that they name is read.
-pub fn read_files(files: &[impl AsRef<Path>]) -> Result<Import, NotRead> {
+/// What some files have, still in no file of ours.
+pub struct ReadFiles {
+    pub import: Import,
+    /// When one of them is an OpenAPI.
+    pub described: Option<Described>,
+}
+
+/// Reads some files of Postman's, of Insomnia's or of Bruno's, the folders of Bruno's collections,
+/// and some OpenAPI as `choices` says, together. Nothing is written, and nothing that they name
+/// is read unless `choices` has it.
+pub fn read_files(files: &[impl AsRef<Path>], choices: &Choices) -> Result<ReadFiles, NotRead> {
     let mut found = Files::default();
     for file in files {
         let file = file.as_ref();
@@ -48,7 +59,7 @@ pub fn read_files(files: &[impl AsRef<Path>]) -> Result<Import, NotRead> {
             Some(folder) => bruno::read_folder(&folder).map(|own| found.bruno.push(own)),
             // Its collection is what says it.
             None if bruno::is_a_part(file) => Err(NotPostman::Neither),
-            None => read_file(file).and_then(|text| found.add(&text)),
+            None => read_file(file).and_then(|text| found.add(&text, Some(file), choices)),
         };
         read.map_err(|problem| NotRead {
             file: file.display().to_string(),
@@ -65,7 +76,13 @@ pub fn read_files(files: &[impl AsRef<Path>]) -> Result<Import, NotRead> {
 }
 
 impl Files {
-    fn add(&mut self, text: &str) -> Result<(), NotPostman> {
+    /// What `text` says, which is in the file `path`.
+    fn add(
+        &mut self,
+        text: &str,
+        path: Option<&Path>,
+        choices: &Choices,
+    ) -> Result<(), NotPostman> {
         let text = text.trim_start_matches('\u{feff}');
         let is_json = text.trim_start().starts_with(['{', '[']);
         let says: Value = if is_json {
@@ -80,6 +97,15 @@ impl Files {
             self.insomnia.push(says);
         } else if bruno::is_one(&says) {
             self.bruno.push(bruno::read_whole(&says)?);
+        } else if openapi::is_one(&says) {
+            // It is read again: there, its fields are in their order.
+            drop(says);
+            let (import, described) = openapi::read(openapi::parsed(text)?, path, choices)?;
+            self.openapi.push(import);
+            let files = &mut self.described.get_or_insert_default().files;
+            files.extend(described.files);
+            files.sort();
+            files.dedup();
         } else {
             match kind_in(says)? {
                 Kind::Collection(says) => self.collections.push(says),
@@ -89,7 +115,7 @@ impl Files {
         Ok(())
     }
 
-    fn together(self) -> Result<Import, NotPostman> {
+    fn together(self) -> Result<ReadFiles, NotPostman> {
         let mut all = Vec::new();
         if !self.collections.is_empty() || !self.environments.is_empty() {
             all.push(put_together(&self.collections, &self.environments)?);
@@ -103,7 +129,11 @@ impl Files {
         for (theirs, language) in insomnia.chain(bruno) {
             all.push(levels::import(theirs, language)?);
         }
-        Ok(joined(all))
+        all.extend(self.openapi);
+        Ok(ReadFiles {
+            import: joined(all),
+            described: self.described,
+        })
     }
 }
 

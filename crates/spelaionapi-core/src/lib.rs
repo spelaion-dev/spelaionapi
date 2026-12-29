@@ -23,6 +23,7 @@ mod insomnia;
 mod known_secrets;
 pub mod mcp_clients;
 pub mod open_tabs;
+pub mod openapi;
 pub mod paths;
 mod personal;
 pub mod postman;

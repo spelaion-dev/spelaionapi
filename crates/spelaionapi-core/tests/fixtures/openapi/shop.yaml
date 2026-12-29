@@ -1,0 +1,150 @@
+# A shop that does not exist, with a little of all that an OpenAPI can say.
+openapi: 3.1.0
+info:
+  title: Pet shop
+  version: 1.2.0
+  description: What the shop can do.
+servers:
+  - url: https://{region}.shop.example/v1
+    description: Live
+    variables:
+      region: { default: eu, enum: [eu, us] }
+  - url: https://test.shop.example/v1/
+    description: Test
+security:
+  - shopToken: []
+tags:
+  - name: Pets
+    description: All about **pets**
+  - name: Orders
+paths:
+  /pets:
+    get:
+      tags: [Pets, Search]
+      summary: Find pets
+      security: []
+      parameters:
+        - name: status
+          in: query
+          required: true
+          schema: { type: string, enum: [available, sold] }
+        - name: tag
+          in: query
+          description: |
+            One or more.
+            With no order.
+          example: [small, brown]
+          schema: { type: array, items: { type: string } }
+        - { name: limit, in: query, schema: { type: integer, default: 20 } }
+        - { name: near, in: query, schema: { type: string } }
+        - { name: X-Trace, in: header, schema: { type: string } }
+        - { name: visit, in: cookie, schema: { type: string } }
+      responses:
+        "200":
+          description: The pets
+          content:
+            application/json:
+              examples:
+                one: { value: [{ id: 1 }] }
+                none: { value: [] }
+        default: { $ref: "https://example.com/errors.yaml#/any" }
+  /pets/{petId}:
+    parameters:
+      - $ref: "#/components/parameters/petId"
+    get:
+      tags: [Pets]
+      summary: See a pet
+      responses: { "200": { description: The pet } }
+  /orders:
+    post:
+      tags: [Orders]
+      summary: Create an order
+      security:
+        - shopToken: []
+          app_key: []
+        - basic: []
+      requestBody:
+        content:
+          application/xml: { schema: { $ref: "#/components/schemas/Order" } }
+          application/json: { schema: { $ref: "#/components/schemas/Order" } }
+      callbacks:
+        ready: { "{$request.body#/url}": { post: {} } }
+      responses: { "201": { description: Created } }
+  /orders/{orderId}/receipt:
+    put:
+      tags: [Orders]
+      summary: Upload the receipt of an order
+      deprecated: true
+      parameters:
+        - { name: orderId, in: path, required: true, schema: { type: string } }
+      requestBody:
+        content:
+          multipart/form-data:
+            schema:
+              type: object
+              properties:
+                title: { type: string }
+                picture: { type: string, contentMediaType: image/png }
+            encoding:
+              picture: { contentType: image/png }
+      responses: { "204": { description: Uploaded } }
+  /login:
+    post:
+      tags: [Users]
+      summary: Log in
+      security: []
+      requestBody:
+        content:
+          application/x-www-form-urlencoded:
+            schema:
+              type: object
+              properties:
+                user: { type: string, example: ana }
+                password: { type: string, format: password, example: hunter2 }
+      responses: { "200": { description: In } }
+  /health:
+    get:
+      security: []
+      responses: { "200": { description: Well } }
+webhooks:
+  sold: { post: {} }
+components:
+  parameters:
+    petId: { name: petId, in: path, required: true, example: 42 }
+  securitySchemes:
+    shopToken: { type: http, scheme: bearer }
+    app_key: { type: apiKey, in: header, name: X-App }
+    basic: { type: http, scheme: basic }
+  schemas:
+    Order:
+      allOf:
+        - $ref: "#/components/schemas/Base"
+        - type: object
+          required: [payment]
+          properties:
+            payment:
+              oneOf:
+                - $ref: "#/components/schemas/Card"
+                - $ref: "#/components/schemas/Transfer"
+              discriminator:
+                propertyName: kind
+                mapping: { card: "#/components/schemas/Card" }
+            lines:
+              type: array
+              items: { $ref: "#/components/schemas/Line" }
+    Base:
+      type: object
+      properties:
+        id: { type: integer, readOnly: true }
+        pet: { type: integer, examples: [42] }
+        note: { type: [string, "null"], default: Ring the bell }
+        before: { $ref: "#/components/schemas/Order" }
+    Card:
+      type: object
+      properties: { kind: { type: string }, holder: { type: string } }
+    Transfer:
+      type: object
+      properties: { kind: { type: string }, iban: { type: string } }
+    Line:
+      type: object
+      properties: { sku: { type: string }, amount: { type: integer, minimum: 1 } }

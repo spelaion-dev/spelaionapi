@@ -1,7 +1,7 @@
-//! The collections and environments of Postman, of Insomnia and of Bruno, brought here. The core
-//! reads them (`spelaionapi_core::importing`) and writes them (`spelaionapi_core::postman`); what
-//! was read stays here between the two, and the page only gets what there is of it: a name or a
-//! count, and never what a secret is worth.
+//! The collections and environments of Postman, of Insomnia and of Bruno, and what an OpenAPI
+//! describes, brought here. The core reads them (`spelaionapi_core::importing`) and writes them
+//! (`spelaionapi_core::postman`); what was read stays here between the two, and the page only gets
+//! what there is of it: a name or a count, and never what a secret is worth.
 
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
@@ -13,7 +13,8 @@ use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::CollectionsFolder;
 use spelaionapi_core::environments::EnvironmentsFolder;
-use spelaionapi_core::importing::read_files;
+use spelaionapi_core::importing::{ReadFiles, read_files};
+use spelaionapi_core::openapi::{Choices, FoldersBy, NamedBy};
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::postman::{Import, LeftOut, NotPostman, SecretsGo, What};
 use spelaionapi_desktop_macros::command;
@@ -68,9 +69,61 @@ pub struct PostmanItem {
     pub turn: u32,
     pub collections: Vec<PostmanCollectionItem>,
     pub environments: Vec<PostmanEnvironmentItem>,
+    /// Whether one of the secrets has a value, which has to go somewhere.
+    pub has_secrets_to_keep: bool,
     pub left_out: Vec<PostmanLeftOutItem>,
     /// The variables that the requests use and that no environment has.
     pub no_value: Vec<String>,
+    /// When one of the files is an OpenAPI: what can be chosen of it.
+    pub openapi: Option<OpenapiItem>,
+}
+
+/// What there is to ask of an OpenAPI.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct OpenapiItem {
+    /// The other files that it names, in its folder, and that were not read.
+    pub files: Vec<String>,
+}
+
+/// How the person wants what an OpenAPI describes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, Type)]
+pub struct OpenapiChoicesItem {
+    pub folders: FoldersByItem,
+    pub names: NamedByItem,
+    /// The other files that can be read, of the ones that `OpenapiItem` has.
+    pub files: Vec<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum FoldersByItem {
+    Tag,
+    Path,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum NamedByItem {
+    Summary,
+    OperationId,
+    Address,
+}
+
+impl From<OpenapiChoicesItem> for Choices {
+    fn from(item: OpenapiChoicesItem) -> Self {
+        Self {
+            folders: match item.folders {
+                FoldersByItem::Tag => FoldersBy::Tag,
+                FoldersByItem::Path => FoldersBy::Path,
+            },
+            names: match item.names {
+                NamedByItem::Summary => NamedBy::Summary,
+                NamedByItem::OperationId => NamedBy::OperationId,
+                NamedByItem::Address => NamedBy::Address,
+            },
+            files: item.files,
+        }
+    }
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -98,7 +151,7 @@ pub struct PostmanLeftOutItem {
     pub what: PostmanWhatItem,
 }
 
-/// What is not here as it was in its program.
+/// What is not here as it was in its program, or in the document that it comes from.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum PostmanWhatItem {
@@ -184,6 +237,31 @@ pub enum PostmanWhatItem {
     NotRead {
         name: String,
     },
+    Elsewhere {
+        name: String,
+    },
+    NotThere {
+        name: String,
+    },
+    OtherBody {
+        name: String,
+    },
+    BodyCut,
+    OtherTag {
+        name: String,
+    },
+    OtherAuth {
+        name: String,
+    },
+    TokenAsked {
+        name: String,
+    },
+    ServerVariable {
+        name: String,
+    },
+    NoHost {
+        name: String,
+    },
 }
 
 impl From<&What> for PostmanWhatItem {
@@ -232,6 +310,15 @@ impl From<&What> for PostmanWhatItem {
             What::TakenFromAnswer(name) => Self::TakenFromAnswer { name: own(name) },
             What::Part(name) => Self::Part { name: own(name) },
             What::NotRead(name) => Self::NotRead { name: own(name) },
+            What::Elsewhere(name) => Self::Elsewhere { name: own(name) },
+            What::NotThere(name) => Self::NotThere { name: own(name) },
+            What::OtherBody(name) => Self::OtherBody { name: own(name) },
+            What::BodyCut => Self::BodyCut,
+            What::OtherTag(name) => Self::OtherTag { name: own(name) },
+            What::OtherAuth(name) => Self::OtherAuth { name: own(name) },
+            What::TokenAsked(name) => Self::TokenAsked { name: own(name) },
+            What::ServerVariable(name) => Self::ServerVariable { name: own(name) },
+            What::NoHost(name) => Self::NoHost { name: own(name) },
         }
     }
 }
@@ -246,7 +333,7 @@ impl From<&LeftOut> for PostmanLeftOutItem {
 }
 
 impl PostmanItem {
-    fn of(import: &Import) -> Self {
+    fn of(ReadFiles { import, described }: &ReadFiles) -> Self {
         let collections = import.collections().into_iter();
         let environments = import.environments().into_iter();
         Self {
@@ -265,8 +352,12 @@ impl PostmanItem {
                     secrets: one.secrets,
                 })
                 .collect(),
+            has_secrets_to_keep: import.has_secrets_to_keep(),
             left_out: import.left_out.iter().map(Into::into).collect(),
             no_value: import.no_value.clone(),
+            openapi: described.as_ref().map(|described| OpenapiItem {
+                files: described.files.clone(),
+            }),
         }
     }
 }
@@ -282,6 +373,9 @@ pub enum NotPostmanItem {
     TooLarge,
     TooMany,
     Unreadable { detail: String },
+    Swagger,
+    OpenapiVersion { version: String },
+    SaysTooMuch,
 }
 
 impl From<NotPostman> for NotPostmanItem {
@@ -294,6 +388,9 @@ impl From<NotPostman> for NotPostmanItem {
             NotPostman::TooLarge => Self::TooLarge,
             NotPostman::TooMany => Self::TooMany,
             NotPostman::Unreadable { detail } => Self::Unreadable { detail },
+            NotPostman::Swagger => Self::Swagger,
+            NotPostman::OpenapiVersion { version } => Self::OpenapiVersion { version },
+            NotPostman::SaysTooMuch => Self::SaysTooMuch,
         }
     }
 }
@@ -332,22 +429,24 @@ pub async fn choose_postman_files(window: WebviewWindow) -> CmdResult<Vec<String
         .collect())
 }
 
-/// Reads some files, or the folder that one is the main file of, and says what they have. Nothing
-/// is written.
+/// Reads some files, or the folder that one is the main file of, and an OpenAPI as `choices`
+/// says. It says what they have, and nothing is written.
 #[command]
 pub async fn read_postman(
     files: Vec<String>,
+    choices: OpenapiChoicesItem,
     reading: State<'_, ReadImport>,
 ) -> CmdResult<PostmanItem> {
     let reading = reading.inner().clone();
     blocking(move || {
         let files: Vec<PathBuf> = files.into_iter().map(PathBuf::from).collect();
-        let import = read_files(&files).map_err(|error| CommandError::NotPostman {
-            file: error.file,
-            problem: error.problem.into(),
-        })?;
-        let shown = PostmanItem::of(&import);
-        let turn = reading.keep(import);
+        let read =
+            read_files(&files, &choices.into()).map_err(|error| CommandError::NotPostman {
+                file: error.file,
+                problem: error.problem.into(),
+            })?;
+        let shown = PostmanItem::of(&read);
+        let turn = reading.keep(read.import);
         Ok(PostmanItem { turn, ..shown })
     })
     .await

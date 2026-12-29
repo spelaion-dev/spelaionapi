@@ -1,0 +1,591 @@
+//! The document, and the other files that it names. One that somebody else wrote could name any
+//! file of the person's to have it sent: only what is a JSON or a YAML inside the document's own
+//! folder can be read, and only once the person has said yes to that one. An address is never
+//! asked for.
+
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::path::{Path, PathBuf};
+use std::sync::OnceLock;
+
+use url::form_urlencoded;
+
+use super::node::{Fields, Node};
+use crate::collections::{is_link, works_everywhere};
+use crate::importing::yaml;
+use crate::postman::{LARGEST, NotPostman, read_file};
+use crate::secrets::Said;
+
+/// Files that a document can be in. One with more is told what is not read.
+const MOST_FILES: usize = 200;
+/// References that only say where another one is.
+const MOST_STEPS: usize = 32;
+
+/// Whether `text` is written as a JSON, and not as a YAML.
+fn is_json(text: &str) -> bool {
+    let text = text.trim_start_matches('\u{feff}');
+    text.trim_start().starts_with(['{', '['])
+}
+
+/// What `text` says, whether it is a JSON or a YAML.
+pub(crate) fn parsed(text: &str) -> Result<Node, NotPostman> {
+    let text = text.trim_start_matches('\u{feff}');
+    if is_json(text) {
+        serde_json::from_str(text).map_err(|error| NotPostman::NotJson {
+            // Its place, and not what is there: it may be a secret.
+            detail: format!("line {}, column {}", error.line(), error.column()),
+        })
+    } else {
+        yaml::read(text).map_err(|detail| NotPostman::NotYaml { detail })
+    }
+}
+
+/// A place of one of the files.
+#[derive(Clone, Copy)]
+pub(super) struct At<'a> {
+    file: usize,
+    pub node: &'a Node,
+}
+
+impl<'a> At<'a> {
+    fn of(self, node: &'a Node) -> Self {
+        Self { node, ..self }
+    }
+
+    pub fn get(self, field: &str) -> Option<Self> {
+        self.node.get(field).map(|node| self.of(node))
+    }
+
+    pub fn text(self, field: &str) -> Option<&'a str> {
+        self.node.get(field)?.as_text()
+    }
+
+    pub fn is_true(self, field: &str) -> bool {
+        self.node.get(field) == Some(&Node::Bool(true))
+    }
+
+    /// What is in the list `field`; nothing when it is none.
+    pub fn list(self, field: &str) -> impl Iterator<Item = Self> {
+        let list = match self.node.get(field) {
+            Some(Node::List(list)) => list.as_slice(),
+            Some(_) | None => &[],
+        };
+        list.iter().map(move |node| self.of(node))
+    }
+
+    /// The fields of what is in `field`, in order.
+    pub fn fields(self, field: &str) -> impl Iterator<Item = (&'a str, Self)> {
+        let fields = self.node.get(field).and_then(as_fields);
+        let fields = fields.into_iter().flatten();
+        fields.map(move |(name, node)| (name.as_str(), self.of(node)))
+    }
+
+    /// Which place it is, while the documents are there.
+    pub fn id(self) -> usize {
+        std::ptr::from_ref(self.node).addr()
+    }
+
+    pub fn is_same(self, other: Self) -> bool {
+        std::ptr::eq(self.node, other.node)
+    }
+}
+
+/// What the document says that is a password.
+#[derive(Default)]
+pub(super) struct Passwords {
+    /// The names of the fields and of the parameters. What has one of them is a secret in any
+    /// example, whatever the schema of that one says.
+    pub names: Said,
+    schemas: HashSet<usize>,
+    /// Those that have one inside, whatever it is called.
+    maps: HashSet<usize>,
+}
+
+impl Passwords {
+    /// Whether a value of `schema` is one, or has nothing but them.
+    pub fn has(&self, schema: At<'_>) -> bool {
+        self.schemas.contains(&schema.id())
+    }
+
+    /// Whether what `schema` describes can have one in a field with any name.
+    pub fn has_a_map(&self, schema: At<'_>) -> bool {
+        self.maps.contains(&schema.id())
+    }
+}
+
+fn as_fields(node: &Node) -> Option<&Fields> {
+    match node {
+        Node::Fields(fields) => Some(fields),
+        Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) | Node::List(_) => None,
+    }
+}
+
+/// Why a reference leads nowhere.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(super) enum Lost {
+    /// It is in a file that was not read, or in an address: it was told once already.
+    Elsewhere,
+    /// The document does not have it, or it only leads to itself.
+    NotThere(String),
+}
+
+/// A document with the files of it that were read.
+pub(super) struct Documents {
+    /// Each with its path from the folder of the first one, with `/`.
+    files: Vec<(String, Node)>,
+    /// The files that it names and that can be read, if the person says so.
+    pub can_ask: Vec<String>,
+    /// What it names that was not read: those files, others and addresses.
+    pub not_read: Vec<String>,
+    /// The files that the person said yes to, and that cannot be read.
+    pub failed: Vec<String>,
+    passwords: OnceLock<Passwords>,
+}
+
+impl Documents {
+    /// `first` is the document, in the file `path` when it is in one. Of the others, only the
+    /// ones of `allowed` are read.
+    pub fn new(first: Node, path: Option<&Path>, allowed: &[String]) -> Self {
+        let own = path.and_then(Path::file_name);
+        let own = own.map(|own| own.to_string_lossy().into_owned());
+        let folder = path.map(|path| match path.parent() {
+            Some(folder) if !folder.as_os_str().is_empty() => folder.to_path_buf(),
+            Some(_) | None => PathBuf::from("."),
+        });
+        let mut documents = Self {
+            files: vec![(own.unwrap_or_default(), first)],
+            can_ask: Vec::new(),
+            not_read: Vec::new(),
+            failed: Vec::new(),
+            passwords: OnceLock::new(),
+        };
+        let mut seen = BTreeSet::new();
+        let mut left = LARGEST;
+        let mut at = 0;
+        while let Some((from, node)) = documents.files.get(at) {
+            at += 1;
+            let mut named = Vec::new();
+            for reference in references(node) {
+                let (file, _) = split(reference);
+                if file.is_empty() {
+                    continue;
+                }
+                match (inside(from, file), &folder) {
+                    (Some(name), Some(_)) => named.push((name, true)),
+                    (Some(_), None) | (None, _) => named.push((file.to_owned(), false)),
+                }
+            }
+            for (name, can_be) in named {
+                if documents.is_read(&name) || !seen.insert(name.clone()) {
+                    continue;
+                }
+                let folder = folder.as_deref().filter(|_| can_be);
+                let Some(folder) = folder.filter(|folder| stays_in(folder, &name)) else {
+                    documents.not_read.push(name);
+                    continue;
+                };
+                if !allowed.contains(&name) {
+                    if documents.can_ask.len() < MOST_FILES {
+                        documents.can_ask.push(name.clone());
+                    }
+                    documents.not_read.push(name);
+                    continue;
+                }
+                if documents.files.len() >= MOST_FILES {
+                    documents.not_read.push(name);
+                    continue;
+                }
+                match read_one(folder, &name, &mut left) {
+                    Some(node) => documents.files.push((name, node)),
+                    None => documents.failed.push(name),
+                }
+            }
+        }
+        documents
+    }
+
+    fn is_read(&self, name: &str) -> bool {
+        self.files.iter().any(|(own, _)| own == name)
+    }
+
+    pub fn first(&self) -> At<'_> {
+        self.whole(0)
+    }
+
+    /// What the document says that is a password, wherever it says it.
+    pub fn passwords(&self) -> &Passwords {
+        self.passwords.get_or_init(|| self.look_for_passwords())
+    }
+
+    fn look_for_passwords(&self) -> Passwords {
+        let mut all = Vec::new();
+        let mut left: Vec<At<'_>> = (0..self.files.len()).map(|file| self.whole(file)).collect();
+        while let Some(at) = left.pop() {
+            match at.node {
+                Node::Fields(fields) => {
+                    all.push(at);
+                    left.extend(fields.values().map(|node| at.of(node)));
+                }
+                Node::List(list) => left.extend(list.iter().map(|node| at.of(node))),
+                Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) => {}
+            }
+        }
+        // From each one that says it, to all that are made of it.
+        let mut made_of: Uses = HashMap::new();
+        let mut left = Vec::new();
+        for at in &all {
+            if at.text("format") == Some("password") {
+                left.push(at.id());
+            }
+            let items = at.get("items").into_iter().chain(at.list("prefixItems"));
+            for one in self.of_the_same(*at).into_iter().chain(items) {
+                made_of.entry(one.id()).or_default().push(at.id());
+            }
+        }
+        let schemas = all_that_use(left, &made_of);
+        // From each one with a map of them, to all that have it inside.
+        let mut left = Vec::new();
+        for at in &all {
+            let of_any_name = at.fields("patternProperties").map(|(_, schema)| schema);
+            for one in at
+                .get("additionalProperties")
+                .into_iter()
+                .chain(of_any_name)
+            {
+                if schemas.contains(&one.id()) {
+                    left.push(at.id());
+                }
+                made_of.entry(one.id()).or_default().push(at.id());
+            }
+            for (_, field) in at.fields("properties") {
+                made_of.entry(field.id()).or_default().push(at.id());
+            }
+        }
+        let maps = all_that_use(left, &made_of);
+        let mut names = Said::default();
+        for at in &all {
+            for (name, field) in at.fields("properties") {
+                if schemas.contains(&field.id()) {
+                    for name in self.names_of(name, field) {
+                        names.insert(&name);
+                    }
+                }
+            }
+            // A parameter.
+            if let (Some(name), Some(_)) = (at.text("name"), at.text("in")) {
+                let of_media = at
+                    .fields("content")
+                    .filter_map(|(_, media)| media.get("schema"));
+                let mut own = at.get("schema").into_iter().chain(of_media);
+                if own.any(|schema| schemas.contains(&schema.id())) {
+                    names.insert(name);
+                }
+            }
+        }
+        Passwords {
+            names,
+            schemas,
+            maps,
+        }
+    }
+
+    /// The other schemas that say what the same value as in `schema` is.
+    pub fn of_the_same<'a>(&'a self, schema: At<'a>) -> Vec<At<'a>> {
+        let reference = schema.text("$ref");
+        let there = reference.and_then(|reference| self.find(schema, reference).ok());
+        let lists = ["allOf", "oneOf", "anyOf"].into_iter();
+        let one = ["then", "else"].into_iter();
+        let others = lists.flat_map(|field| schema.list(field));
+        let others = others.chain(one.filter_map(|field| schema.get(field)));
+        there.into_iter().chain(others).collect()
+    }
+
+    /// All that the field `name` is called: an XML can have another name for it, and for each one
+    /// of a list.
+    fn names_of(&self, name: &str, field: At<'_>) -> Vec<String> {
+        let mut names = vec![name.to_owned()];
+        let ends = self.follow(field).ok();
+        let items = ends.and_then(|ends| self.follow(ends.get("items")?).ok());
+        for xml in ends
+            .into_iter()
+            .chain(items)
+            .filter_map(|one| one.get("xml"))
+        {
+            let own = xml.text("name").unwrap_or(name);
+            names.extend(xml.text("prefix").map(|prefix| format!("{prefix}:{own}")));
+            names.push(own.to_owned());
+        }
+        names
+    }
+
+    fn whole(&self, file: usize) -> At<'_> {
+        At {
+            file,
+            node: &self.files[file].1,
+        }
+    }
+
+    /// Where `at` is once it is not only a reference to another place.
+    pub fn follow<'a>(&'a self, at: At<'a>) -> Result<At<'a>, Lost> {
+        let mut now = at;
+        for _ in 0..MOST_STEPS {
+            let Some(reference) = now.text("$ref") else {
+                return Ok(now);
+            };
+            now = self.find(now, reference)?;
+        }
+        let first = at.text("$ref").unwrap_or_default();
+        Err(Lost::NotThere(first.to_owned()))
+    }
+
+    /// The place that `reference`, written in `from`, says.
+    pub fn find<'a>(&'a self, from: At<'a>, reference: &str) -> Result<At<'a>, Lost> {
+        let (name, place) = split(reference);
+        let file = if name.is_empty() {
+            from.file
+        } else {
+            let name = inside(&self.files[from.file].0, name).ok_or(Lost::Elsewhere)?;
+            let is_it = |(own, _): &(String, Node)| *own == name;
+            self.files.iter().position(is_it).ok_or(Lost::Elsewhere)?
+        };
+        let whole = self.whole(file);
+        let not_there = || Lost::NotThere(reference.to_owned());
+        let place = decoded(place);
+        if place.is_empty() {
+            return Ok(whole);
+        }
+        let place = place.strip_prefix('/').ok_or_else(not_there)?;
+        let mut now = whole;
+        for step in place.split('/') {
+            let step = step.replace("~1", "/").replace("~0", "~");
+            let next = match now.node {
+                Node::Fields(fields) => fields.get(&step),
+                Node::List(list) => step.parse().ok().and_then(|at: usize| list.get(at)),
+                Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) => None,
+            };
+            now = now.of(next.ok_or_else(not_there)?);
+        }
+        Ok(now)
+    }
+}
+
+/// The places that use each one.
+type Uses = HashMap<usize, Vec<usize>>;
+
+/// Those of `first`, what uses them, what uses that, and so on.
+fn all_that_use(first: Vec<usize>, uses: &Uses) -> HashSet<usize> {
+    let mut found = HashSet::new();
+    let mut left = first;
+    while let Some(one) = left.pop() {
+        if found.insert(one) {
+            left.extend(uses.get(&one).into_iter().flatten());
+        }
+    }
+    found
+}
+
+/// The file and the place in it.
+fn split(reference: &str) -> (&str, &str) {
+    reference.split_once('#').unwrap_or((reference, ""))
+}
+
+fn decoded(text: &str) -> String {
+    let one = text.replace('+', "%2B").replace('&', "%26");
+    let one = format!("a={one}");
+    let read = form_urlencoded::parse(one.as_bytes()).next();
+    read.map(|(_, read)| read.into_owned()).unwrap_or_default()
+}
+
+/// All that `node` refers to, wherever it is, once each.
+fn references(node: &Node) -> BTreeSet<&str> {
+    let mut found = BTreeSet::new();
+    let mut left = vec![node];
+    while let Some(node) = left.pop() {
+        match node {
+            Node::Fields(fields) => {
+                found.extend(fields.get("$ref").and_then(Node::as_text));
+                left.extend(fields.values());
+            }
+            Node::List(list) => left.extend(list),
+            Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) => {}
+        }
+    }
+    found
+}
+
+/// The file that `named` is when `from` names it, from the folder of the document. `None`: it is
+/// out of it, an address, or not one that a description can be in.
+fn inside(from: &str, named: &str) -> Option<String> {
+    let named = decoded(named);
+    // On Windows `\` separates too, and `:` starts at a drive or names a stream.
+    if named.starts_with('/') || named.contains(['\\', ':', '\0']) {
+        return None;
+    }
+    let mut parts: Vec<&str> = from.split('/').collect();
+    parts.pop();
+    for part in named.split('/') {
+        match part {
+            "" | "." => {}
+            ".." => {
+                parts.pop()?;
+            }
+            _ if works_everywhere(part) => parts.push(part),
+            _ => return None,
+        }
+    }
+    let own = parts.last()?.to_lowercase();
+    let can_be = [".json", ".yaml", ".yml"];
+    can_be
+        .iter()
+        .any(|end| own.ends_with(end))
+        .then(|| parts.join("/"))
+}
+
+/// Whether no link takes `name` out of `folder`. What is not there stays.
+fn stays_in(folder: &Path, name: &str) -> bool {
+    let mut path = folder.to_path_buf();
+    name.split('/').all(|part| {
+        path.push(part);
+        !is_link(&path)
+    })
+}
+
+/// Reads the file `name`, taking what it has from what is `left` for all of them.
+fn read_one(folder: &Path, name: &str, left: &mut u64) -> Option<Node> {
+    let path = folder.join(name.split('/').collect::<PathBuf>());
+    // What is opened is where it really is, and not a name that could lead elsewhere.
+    let path = path.canonicalize().ok()?;
+    if !path.starts_with(folder.canonicalize().ok()?) {
+        return None;
+    }
+    if std::fs::metadata(&path).ok()?.len() > *left {
+        return None;
+    }
+    let text = read_file(&path).ok()?;
+    *left = left.saturating_sub(text.len() as u64);
+    parsed(&text).ok()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn node(text: &str) -> Node {
+        parsed(text).unwrap_or_else(|error| panic!("{error}"))
+    }
+
+    #[test]
+    fn a_reference_is_followed_to_where_it_ends() {
+        let first = node(
+            r##"{ "a": { "$ref": "#/b/x~1y%20z" }, "b": { "x/y z": { "$ref": "#/c/1" } }, "c": [0, { "it": 1 }],
+                "round": { "$ref": "#/trip" }, "trip": { "$ref": "#/round" }, "gone": { "$ref": "#/no" }, "named": { "$ref": "#there" } }"##,
+        );
+        let documents = Documents::new(first, None, &[]);
+        let at = |field: &str| documents.follow(documents.first().get(field).unwrap());
+        assert!(at("a").is_ok_and(|at| at.get("it").is_some()));
+        for (field, lost) in [("round", "#/trip"), ("gone", "#/no"), ("named", "#there")] {
+            let lost = Lost::NotThere(lost.to_owned());
+            assert_eq!(at(field).err(), Some(lost), "{field}");
+        }
+    }
+
+    #[test]
+    fn only_a_description_of_the_same_folder_can_be_read() {
+        for (from, named, is) in [
+            ("api.yaml", "pets.yaml", Some("pets.yaml")),
+            (
+                "api.yaml",
+                "./a/../b/pets%20one.JSON",
+                Some("b/pets one.JSON"),
+            ),
+            ("a/one.yaml", "../two.yml", Some("two.yml")),
+            ("api.yaml", "../two.yml", None),
+            ("a/one.yaml", "../../two.yml", None),
+            ("api.yaml", "a/%2e%2e/%2E%2E/two.yml", None),
+            ("api.yaml", "/etc/two.yml", None),
+            ("api.yaml", "//server/share/two.yml", None),
+            ("api.yaml", "\\\\server\\share\\two.yml", None),
+            ("api.yaml", "%5C%5Cserver%5Ctwo.yml", None),
+            ("api.yaml", "C:/two.yml", None),
+            ("api.yaml", "file:///c:/two.yml", None),
+            ("api.yaml", "https://example.com/two.yml", None),
+            ("api.yaml", ".. /two.yml", None),
+            ("api.yaml", "NUL.yml", None),
+            ("api.yaml", "two.yml::$DATA", None),
+            ("api.yaml", "a%00.yml", None),
+            ("api.yaml", ".ssh/id_ed25519", None),
+            ("api.yaml", ".env", None),
+            ("api.yaml", "", None),
+        ] {
+            assert_eq!(inside(from, named).as_deref(), is, "{named}");
+        }
+    }
+
+    #[test]
+    fn a_file_is_read_only_with_a_yes_and_asks_for_its_own() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("docs");
+        std::fs::create_dir_all(folder.join("more")).unwrap();
+        let write = |name: &str, text: &str| std::fs::write(folder.join(name), text).unwrap();
+        write("more/pets.yaml", "a: { $ref: 'deep.json#/x' }\n");
+        write("more/deep.json", r#"{ "x": { "it": 1 } }"#);
+        std::fs::write(dir.path().join("out.yaml"), "a: 1").unwrap();
+        let text = "a: { $ref: 'more/pets.yaml#/a' }\nb: { $ref: '../out.yaml' }\nc: { $ref: 'https://example.com/x.yaml' }\nd: { $ref: gone.yaml }\n";
+        let path = folder.join("api.yaml");
+        let read = |allowed: &[&str]| {
+            let allowed: Vec<String> = allowed.iter().map(|name| (*name).to_owned()).collect();
+            Documents::new(node(text), Some(&path), &allowed)
+        };
+        let none = read(&[]);
+        assert_eq!(none.can_ask, ["gone.yaml", "more/pets.yaml"]);
+        assert_eq!(none.files.len(), 1);
+        assert_eq!(none.not_read.len(), 4);
+        let a = none.first().get("a").unwrap();
+        assert_eq!(none.follow(a).err(), Some(Lost::Elsewhere));
+
+        // A yes to what is outside changes nothing.
+        let outside = [
+            "more/pets.yaml",
+            "../out.yaml",
+            "https://example.com/x.yaml",
+        ];
+        let one = read(&outside);
+        assert_eq!(one.can_ask, ["gone.yaml", "more/deep.json"]);
+        assert_eq!(one.files.len(), 2);
+
+        let all = read(&["more/pets.yaml", "more/deep.json", "gone.yaml"]);
+        assert_eq!(all.failed, ["gone.yaml"]);
+        assert!(all.can_ask.is_empty());
+        let a = all.first().get("a").unwrap();
+        assert!(all.follow(a).is_ok_and(|at| at.get("it").is_some()));
+    }
+
+    #[test]
+    fn a_link_does_not_lead_out_of_the_folder() {
+        let dir = tempfile::tempdir().unwrap();
+        let folder = dir.path().join("docs");
+        std::fs::create_dir_all(&folder).unwrap();
+        let private = dir.path().join("private");
+        std::fs::create_dir_all(&private).unwrap();
+        std::fs::write(private.join("keys.yaml"), "a: 1").unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&private, folder.join("more")).unwrap();
+        // A junction needs no permission, unlike a link.
+        #[cfg(windows)]
+        assert!(
+            std::process::Command::new("cmd")
+                .args(["/C", "mklink", "/J"])
+                .arg(folder.join("more"))
+                .arg(&private)
+                .output()
+                .unwrap()
+                .status
+                .success()
+        );
+        let text = node("a: { $ref: 'more/keys.yaml#/a' }\n");
+        let allowed = ["more/keys.yaml".to_owned()];
+        let read = Documents::new(text, Some(&folder.join("api.yaml")), &allowed);
+        assert_eq!(read.files.len(), 1);
+        assert!(read.can_ask.is_empty());
+        assert_eq!(read.not_read, ["more/keys.yaml"]);
+    }
+}

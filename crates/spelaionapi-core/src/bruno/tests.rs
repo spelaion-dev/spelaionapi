@@ -3,6 +3,7 @@ use std::path::Path;
 use serde_json::json;
 
 use crate::importing::tests::{Arrived, SECRET};
+use crate::openapi::Choices;
 use crate::postman::{NotPostman, What};
 
 /// A folder of the disk, with these files in it.
@@ -32,7 +33,7 @@ impl Disk {
     }
 
     fn problem(&self) -> NotPostman {
-        let read = crate::importing::read_files(&[self.0.path()]);
+        let read = crate::importing::read_files(&[self.0.path()], &Choices::default());
         read.map(|_| ()).unwrap_err().problem
     }
 }
@@ -258,7 +259,7 @@ fn a_collection_is_chosen_by_its_folder_or_by_its_main_file() {
         assert_eq!(arrived.import.collections()[0].requests, 2, "{main}");
     }
     let disk = Disk::of(BRU);
-    let one = crate::importing::read_files(&[disk.at("live.bru")]);
+    let one = crate::importing::read_files(&[disk.at("live.bru")], &Choices::default());
     assert_eq!(one.map(|_| ()).unwrap_err().problem, NotPostman::Neither);
     // One that is in no collection.
     assert_eq!(Disk::of(&[("a.txt", "")]).problem(), NotPostman::Neither);
@@ -906,7 +907,7 @@ fn a_main_file_that_is_a_link_is_not_followed() {
         ] {
             let disk = Disk::of(&[]);
             assert!(link(to, &disk.at(at)), "no link could be made");
-            let read = crate::importing::read_files(&[disk.at(at)]);
+            let read = crate::importing::read_files(&[disk.at(at)], &Choices::default());
             let problem = read.map(|_| ()).unwrap_err().problem;
             assert_eq!(problem, NotPostman::Neither, "{at} to {}", to.display());
         }
