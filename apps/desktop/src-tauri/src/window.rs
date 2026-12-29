@@ -1,6 +1,7 @@
 //! The app's window: built from `tauri.conf.json`, titled and made full screen by its page, and
 //! closed only once its page has had the chance to ask about what is not saved.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -68,11 +69,33 @@ impl Closing {
 }
 
 #[derive(Default)]
-pub struct WindowClosing(Mutex<Closing>);
+pub struct WindowClosing {
+    closing: Mutex<Closing>,
+    /// Something is being done that must not be cut in the middle.
+    held: AtomicBool,
+}
 
 impl WindowClosing {
     fn now(&self) -> MutexGuard<'_, Closing> {
-        self.0.lock().unwrap_or_else(PoisonError::into_inner)
+        self.closing.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// The window does not close until what this gives goes.
+    pub(crate) fn hold(&self) -> HeldOpen<'_> {
+        self.held.store(true, Ordering::Relaxed);
+        HeldOpen(self)
+    }
+
+    fn is_held(&self) -> bool {
+        self.held.load(Ordering::Relaxed)
+    }
+}
+
+pub(crate) struct HeldOpen<'a>(&'a WindowClosing);
+
+impl Drop for HeldOpen<'_> {
+    fn drop(&mut self) {
+        self.0.held.store(false, Ordering::Relaxed);
     }
 }
 
@@ -112,6 +135,10 @@ pub(crate) fn on_window_event(window: &tauri::Window, event: &tauri::WindowEvent
     let tauri::WindowEvent::CloseRequested { api, .. } = event else {
         return;
     };
+    if window.state::<WindowClosing>().is_held() {
+        api.prevent_close();
+        return;
+    }
     let told = Instant::now();
     let close = window.state::<WindowClosing>().now().asked(told);
     match close {
@@ -172,15 +199,31 @@ pub async fn close_request_heard(closing: tauri::State<'_, WindowClosing>) -> Cm
     Ok(())
 }
 
-/// Closes the window: its page has asked what it had to.
+/// Closes the window: its page has asked what it had to. One that is held open stays.
 #[command]
-pub async fn close_window(window: WebviewWindow) -> CmdResult<()> {
+pub async fn close_window(
+    window: WebviewWindow,
+    closing: tauri::State<'_, WindowClosing>,
+) -> CmdResult<()> {
+    if closing.is_held() {
+        return Ok(());
+    }
     window.destroy().map_err(refused)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_window_is_held_open_only_while_something_must_end() {
+        let closing = WindowClosing::default();
+        assert!(!closing.is_held());
+        let held = closing.hold();
+        assert!(closing.is_held());
+        drop(held);
+        assert!(!closing.is_held());
+    }
 
     #[test]
     fn a_window_whose_page_never_started_closes_at_once() {

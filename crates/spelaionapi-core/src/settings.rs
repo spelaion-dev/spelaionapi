@@ -46,6 +46,8 @@ pub struct Settings {
     pub history: HistorySettings,
     #[serde(default)]
     pub response: ResponseSettings,
+    #[serde(default)]
+    pub updates: UpdateSettings,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
     /// keys away. An id no command has is kept: a newer version may have written it.
     #[serde(default)]
@@ -60,6 +62,7 @@ impl Default for Settings {
             editor: EditorSettings::default(),
             history: HistorySettings::default(),
             response: ResponseSettings::default(),
+            updates: UpdateSettings::default(),
             shortcuts: BTreeMap::new(),
         }
     }
@@ -200,6 +203,22 @@ pub enum ResponsePlace {
     Beside,
 }
 
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct UpdateSettings {
+    /// Whether the app looks for a newer version of itself when it starts. It installs none
+    /// until the person says so.
+    pub check_on_start: bool,
+}
+
+impl Default for UpdateSettings {
+    fn default() -> Self {
+        Self {
+            check_on_start: true,
+        }
+    }
+}
+
 /// One setting changed, as the person changes them: one at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingChange {
@@ -219,6 +238,7 @@ pub enum SettingChange {
         place: ResponsePlace,
         percent: u16,
     },
+    UpdatesCheckOnStart(bool),
     /// A command's keys: `""` takes them away, and `None` puts back its default.
     Shortcut {
         command: String,
@@ -244,6 +264,7 @@ impl SettingChange {
                 ResponsePlace::Below => settings.response.size_below = percent,
                 ResponsePlace::Beside => settings.response.size_beside = percent,
             },
+            Self::UpdatesCheckOnStart(checks) => settings.updates.check_on_start = checks,
             Self::Shortcut {
                 command,
                 keys: Some(keys),
@@ -556,6 +577,7 @@ mod tests {
         expected.response.place = ResponsePlace::Beside;
         expected.response.size_below = 80;
         expected.response.size_beside = 20;
+        expected.updates.check_on_start = false;
         expected
             .shortcuts
             .insert("full_screen".into(), "Ctrl+Shift+F".into());
@@ -578,6 +600,7 @@ mod tests {
                 place: ResponsePlace::Beside,
                 percent: 20,
             },
+            SettingChange::UpdatesCheckOnStart(false),
             shortcut("full_screen", Some("Ctrl+Shift+F")),
         ] {
             change_setting(dir.path(), change).unwrap();

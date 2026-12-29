@@ -5,10 +5,12 @@ import { errorText, fileProblemText } from "../errorText";
 import { keysNow, keysOf } from "../keymap";
 import { rovingTarget } from "../roving";
 import { fieldOf, SETTINGS_CATEGORIES, type SettingChange, type Settings, type SettingsCategory, wholeNumber } from "../settings";
+import type { Offer, UpdateState } from "../updates";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
 import { Segmented } from "./Segmented";
 import { ShortcutsPage } from "./ShortcutsPage";
+import { UpdateStatus } from "./Updates";
 
 /** Settings: its categories on the left and the chosen one on the right. Each change is saved as
  *  it is made; one the core refuses is said at its control, and what is shown goes back to what
@@ -17,14 +19,20 @@ export function SettingsDialog({
   category,
   settings,
   problem,
+  update,
   onCategory,
+  onCheckUpdate,
+  onUpdate,
   onClose,
 }: {
   category: SettingsCategory;
   settings: Settings;
   /** The file does not load: the defaults apply, and nothing is saved until it is fixed. */
   problem: FileProblemItem | null;
+  update: UpdateState;
   onCategory: (category: SettingsCategory) => void;
+  onCheckUpdate: () => void;
+  onUpdate: (offer: Offer) => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation("shell");
@@ -163,6 +171,14 @@ export function SettingsDialog({
         );
       case "shortcuts":
         return <ShortcutsPage settings={settings} onSave={set} />;
+      case "updates":
+        return (
+          <div className="form">
+            <UpdateStatus update={update} onCheck={onCheckUpdate} onUpdate={onUpdate} />
+            <Check id={`${id}-updates`} label={t("updates.checkOnStart")} checked={settings.updatesCheckOnStart} onChange={(value) => set({ kind: "updatesCheckOnStart", value })} />
+            <p className="field-help">{t("updates.help")}</p>
+          </div>
+        );
       default: {
         const unknown: never = category;
         return unknown;

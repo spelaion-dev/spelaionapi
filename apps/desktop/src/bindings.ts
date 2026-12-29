@@ -311,6 +311,19 @@ export const commands = {
 	changeSetting: (change: SettingChangeItem_Deserialize) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("change_setting", { change })),
 	/**  The page has drawn for the first time. */
 	pageReady: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("page_ready")),
+	/**  Looks for a newer version of the app. */
+	checkForUpdate: () => typedError<UpdateCheckItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("check_for_update")),
+	/**
+	 *  Downloads `version`, the update that the last check offered, and checks that it is what
+	 *  SpelaionAPI's key signed for that version. Nothing is installed yet.
+	 */
+	downloadUpdate: (version: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("download_update", { version })),
+	/**
+	 *  Installs `version`, which was downloaded, and the app starts again as that version. When it
+	 *  cannot, the app goes on as it was. Meanwhile its window does not close: ending halfway could
+	 *  leave half a program.
+	 */
+	installUpdate: (version: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("install_update", { version })),
 	/**  The window's title, as the system's task switcher shows it. */
 	setWindowTitle: (title: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("set_window_title", { title })),
 	toggleFullScreen: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("toggle_full_screen")),
@@ -321,7 +334,7 @@ export const commands = {
 	pageClosesWindow: (closes: boolean) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("page_closes_window", { closes })),
 	/**  The page heard that the person closes the window: from here on it is the page's. */
 	closeRequestHeard: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("close_request_heard")),
-	/**  Closes the window: its page has asked what it had to. */
+	/**  Closes the window: its page has asked what it had to. One that is held open stays. */
 	closeWindow: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("close_window")),
 };
 
@@ -329,6 +342,7 @@ export const commands = {
 export const events = {
 	historyChanged: makeEvent<HistoryChanged, HistoryChanged>("history-changed"),
 	settingsChanged: makeEvent<SettingsChanged, SettingsChanged>("settings-changed"),
+	updateProgress: makeEvent<UpdateProgress_Serialize, UpdateProgress_Deserialize>("update-progress"),
 	windowCloseRequested: makeEvent<WindowCloseRequested, WindowCloseRequested>("window-close-requested"),
 };
 
@@ -724,7 +738,23 @@ review: number } |
 /**  The body could not be read from where it is kept: what the system said. */
 { kind: "notRead"; detail: string } | 
 /**  The system refused something of the window: what it said. */
-{ kind: "window"; detail: string };
+{ kind: "window"; detail: string } | 
+/**  Looking for an update failed (no connection, GitHub did not answer): why. */
+{ kind: "updateCheckFailed"; detail: string } | 
+/**  The update to install is not the one the last check offered. Nothing was installed. */
+{ kind: "updateGone" } | 
+/**
+ *  Another copy of the app runs, and installing the update would close it without asking.
+ *  Nothing was installed.
+ */
+{ kind: "updateNotAlone" } | 
+/**
+ *  The update arrived and is not what SpelaionAPI's key signed for that version: it may have
+ *  been tampered with. Nothing was installed.
+ */
+{ kind: "updateRefused"; version: string; detail: string } | 
+/**  The update could not be downloaded or installed: why. */
+{ kind: "updateFailed"; detail: string };
 
 /**  Why a command failed. `kind` tells the variants apart on the wire. */
 export type CommandError_Serialize = 
@@ -804,7 +834,23 @@ review: number } |
 /**  The body could not be read from where it is kept: what the system said. */
 { kind: "notRead"; detail: string } | 
 /**  The system refused something of the window: what it said. */
-{ kind: "window"; detail: string };
+{ kind: "window"; detail: string } | 
+/**  Looking for an update failed (no connection, GitHub did not answer): why. */
+{ kind: "updateCheckFailed"; detail: string } | 
+/**  The update to install is not the one the last check offered. Nothing was installed. */
+{ kind: "updateGone" } | 
+/**
+ *  Another copy of the app runs, and installing the update would close it without asking.
+ *  Nothing was installed.
+ */
+{ kind: "updateNotAlone" } | 
+/**
+ *  The update arrived and is not what SpelaionAPI's key signed for that version: it may have
+ *  been tampered with. Nothing was installed.
+ */
+{ kind: "updateRefused"; version: string; detail: string } | 
+/**  The update could not be downloaded or installed: why. */
+{ kind: "updateFailed"; detail: string };
 
 export type ConnectPhaseItem = "route" | "dns" | "tcp" | "tls";
 
@@ -2163,7 +2209,7 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
 	percent: number,
-} } | 
+} } | { kind: "updatesCheckOnStart"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -2179,7 +2225,7 @@ export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | 
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
 	percent: number,
-} } | 
+} } | { kind: "updatesCheckOnStart"; value: boolean } | 
 /**  A command's keys: `""` takes them away, `null` puts back its default. */
 { kind: "shortcut"; value: {
 	command: string,
@@ -2214,6 +2260,8 @@ export type SettingsItem = {
 	/**  How much of its tab a response has below the request, in percent, and then beside it. */
 	responseSizeBelow: number,
 	responseSizeBeside: number,
+	/**  Whether the app looks for a newer version of itself when it starts. */
+	updatesCheckOnStart: boolean,
 	/**
 	 *  The person's own keys for the app's commands, by command id; `""` takes a command's
 	 *  keys away.
@@ -2463,6 +2511,46 @@ export type TypedSecretItem = {
 };
 
 export type UnreachedItem = "refused" | "noAnswer" | "noRoute" | "other";
+
+/**  What a check found. */
+export type UpdateCheckItem = UpdateCheckItem_Serialize | UpdateCheckItem_Deserialize;
+
+/**  What a check found. */
+export type UpdateCheckItem_Deserialize = 
+/**  This build cannot update itself: the release workflow did not make it. */
+{ kind: "notConfigured"; current: string } | { kind: "upToDate"; current: string } | 
+/**  A newer version, kept until the person installs it or another check is made. */
+{ kind: "available"; current: string; version: string; 
+/**  The release's notes, as it says them. */
+notes?: string | null };
+
+/**  What a check found. */
+export type UpdateCheckItem_Serialize = 
+/**  This build cannot update itself: the release workflow did not make it. */
+{ kind: "notConfigured"; current: string } | { kind: "upToDate"; current: string } | 
+/**  A newer version, kept until the person installs it or another check is made. */
+{ kind: "available"; current: string; version: string; 
+/**  The release's notes, as it says them. */
+notes: string | null };
+
+/**  How much of the update has arrived. */
+export type UpdateProgress = UpdateProgress_Serialize | UpdateProgress_Deserialize;
+
+/**  How much of the update has arrived. */
+export type UpdateProgress_Deserialize = {
+	/**  In bytes. */
+	received: number,
+	/**  Its size, when the server says it. */
+	total?: number | null,
+};
+
+/**  How much of the update has arrived. */
+export type UpdateProgress_Serialize = {
+	/**  In bytes. */
+	received: number,
+	/**  Its size, when the server says it. */
+	total: number | null,
+};
 
 export type UsedVariableItem = UsedVariableItem_Serialize | UsedVariableItem_Deserialize;
 

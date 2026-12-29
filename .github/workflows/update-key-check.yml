@@ -1,0 +1,50 @@
+# Whether the secret that signs the updates is the key that the app trusts, before a release
+# depends on it: by hand, on `main` (docs/releasing.md, "The update key").
+#
+# Versions: actions are pinned to a commit, the same ones as ci.yml: bump them together.
+name: Update key check
+
+on:
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  check:
+    name: The secret signs for the app's public key
+    if: github.ref == 'refs/heads/main'
+    environment: release-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - working-directory: apps/desktop
+        run: npm ci --ignore-scripts
+      - name: Sign a file with the secret, and verify it with the public key
+        working-directory: apps/desktop
+        shell: bash
+        env:
+          TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_UPDATE_KEY }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ secrets.RELEASE_UPDATE_KEY_PASSWORD }}
+        run: |
+          set -euo pipefail
+          if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Set RELEASE_UPDATE_KEY in the release-signing environment (docs/releasing.md)."
+            exit 1
+          fi
+          probe="$RUNNER_TEMP/update-key-probe.txt"
+          echo "SpelaionAPI update key check, run $GITHUB_RUN_ID" > "$probe"
+          # The CLI reads the key and its password from the environment.
+          if ! ./node_modules/.bin/tauri signer sign --app-version 0.0.0 "$probe" > /dev/null 2> /dev/null; then
+            echo "::error::The secret did not sign: a wrong password, or not a Tauri update key."
+            exit 1
+          fi
+          unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
+          node scripts/release.mjs verify-signature "$probe" "$probe.sig"
+          echo "The secret is the key whose public half is in tauri.update.conf.json." >> "$GITHUB_STEP_SUMMARY"

@@ -25,6 +25,17 @@ pub struct Keeping {
     tabs: Arc<Mutex<Option<OpenTabs>>>,
 }
 
+impl Keeping {
+    /// Lets the file go, as it was last kept: the app starts again, and the one that starts is to
+    /// find it free.
+    pub fn let_go(&self) {
+        self.tabs
+            .lock()
+            .unwrap_or_else(PoisonError::into_inner)
+            .take();
+    }
+}
+
 /// The tabs that were closed since the app started, which the core has without their secrets.
 #[derive(Clone, Default)]
 pub struct Closed {
