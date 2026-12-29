@@ -38,8 +38,9 @@ const TYPED: [&str; 9] = [
 const MINTED: [&str; 3] = ["minted-token", "minted-cookie", "minted-in-location"];
 
 struct Person {
-    dir: tempfile::TempDir,
     history: History,
+    /// The last one: Windows does not delete a folder while the history in it is open.
+    dir: tempfile::TempDir,
 }
 
 impl Person {
@@ -59,7 +60,7 @@ impl Person {
             ),
         );
         let history = History::open(dir.path()).unwrap();
-        Self { dir, history }
+        Self { history, dir }
     }
 
     /// Sends `draft` in the environment, and keeps it. The server always says `KEPT`, so every

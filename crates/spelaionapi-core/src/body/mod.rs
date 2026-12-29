@@ -308,6 +308,21 @@ fn write_all_at(file: &File, mut bytes: &[u8], mut at: u64) -> io::Result<()> {
     Ok(())
 }
 
+/// How many names are tried for a file before its folder is taken for one that cannot be written.
+const NAMES: usize = 5;
+
+/// What `make` makes, which takes another name each time. It already does so by itself for a name
+/// that is a file's, but Windows says of one that is a folder's that access is denied.
+fn with_a_free_name<T>(mut make: impl FnMut() -> io::Result<T>) -> io::Result<T> {
+    for _ in 1..NAMES {
+        match make() {
+            Err(error) if error.kind() == io::ErrorKind::PermissionDenied => {}
+            made => return made,
+        }
+    }
+    make()
+}
+
 /// A body as it arrives.
 struct Writer {
     folder: PathBuf,
@@ -347,7 +362,7 @@ impl Writer {
         if let Place::Memory(all) = &mut self.place
             && all.len() + bytes.len() > self.in_memory
         {
-            let file = tempfile::tempfile_in(&self.folder)?;
+            let file = with_a_free_name(|| tempfile::tempfile_in(&self.folder))?;
             write_all_at(&file, all, 0)?;
             self.place = Place::File(Arc::new(file));
         }
@@ -424,6 +439,35 @@ mod tests {
             }
         }
         bodies
+    }
+
+    #[test]
+    fn a_name_that_is_taken_leaves_no_body_out() {
+        // What Windows says of it, which is the reason for all this.
+        #[cfg(windows)]
+        {
+            let folder = tempfile::tempdir().unwrap();
+            let made = File::create_new(folder.path()).map(drop);
+            assert_eq!(made.unwrap_err().kind(), io::ErrorKind::PermissionDenied);
+        }
+        let after = |denied: usize, then: Result<(), io::ErrorKind>| {
+            let mut tried = 0;
+            let made = with_a_free_name(|| {
+                tried += 1;
+                if tried <= denied {
+                    return Err(io::ErrorKind::PermissionDenied.into());
+                }
+                then.map_err(io::Error::from)
+            });
+            (made.map_err(|error| error.kind()), tried)
+        };
+        assert_eq!(after(0, Ok(())), (Ok(()), 1));
+        assert_eq!(after(NAMES - 1, Ok(())), (Ok(()), NAMES));
+        // A folder that nobody can write in is said to be so, and anything else at once.
+        let denied = io::ErrorKind::PermissionDenied;
+        assert_eq!(after(usize::MAX, Ok(())), (Err(denied), NAMES));
+        let full = io::ErrorKind::StorageFull;
+        assert_eq!(after(1, Err(full)), (Err(full), 2));
     }
 
     fn text(rows: &[Row]) -> Vec<(Option<u64>, &str)> {
