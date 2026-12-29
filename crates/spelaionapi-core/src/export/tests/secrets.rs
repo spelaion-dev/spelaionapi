@@ -768,26 +768,82 @@ fn a_secret_that_is_only_hidden_is_one_in_an_environment_too() {
     assert!(leaks.is_empty(), "{leaks:#?}");
 }
 
+/// What a person writes of a collection that is no secret, and how it goes.
+const SAID: [(&str, &str); 14] = [
+    ("Auth: X-Api-Key", "Auth: …"),
+    ("Token: /oauth2/token", "Token: …"),
+    ("Primary key: user_id", "Primary key: …"),
+    ("Token: valid for 3600 seconds", "Token: …"),
+    ("Token: 3600", "Token: …"),
+    ("Primary key: address_line_1", "Primary key: …"),
+    ("Token: sha256_base64_v2", "Token: …"),
+    ("Auth: OAuth2ClientCredentials", "Auth: …"),
+    ("Key: $.data[0].user_id", "Key: …"),
+    ("Token: v1/users/2/oauth2", "Token: …"),
+    ("Token: https://a.example/oauth2/token", "Token: …"),
+    (
+        "See https://b.example/?key=user_id",
+        "See https://b.example/?key=…",
+    ),
+    ("Token: ask ana2@corp.example for one", "Token: …"),
+    ("Password: valid until 2026-12-31", "Password: …"),
+];
+
+/// A collection that has all of those words where they are no secret.
+fn with_ordinary_words(description: &str, comment: &str) -> Person {
+    let request = format!(
+        r#"# {comment}
+description = "{description}"
+method = "POST"
+url = "https://a.example/oauth2/token"
+query = [{{ name = "sort", value = "user_id" }}, {{ name = "expires", value = "3600" }}]
+headers = [{{ name = "X-Api-Key", value = "{{{{key}}}}" }}, {{ name = "X-Until", value = "2026-12-31" }}]
+[body]
+type = "json"
+text = '{{"user_id": 1, "sort": "user_id", "address_line_1": "a", "by": "sha256_base64_v2", "kind": "OAuth2ClientCredentials", "at": "$.data[0].user_id", "in": "v1/users/2/oauth2", "who": "ana2@corp.example", "see": "https://a.example/oauth2/token"}}'
+[capture]
+id = {{ on = "json", at = "$.data[0].user_id" }}
+"#
+    );
+    let folder = format!(
+        "# {comment}\ndescription = \"{description}\"\n[auth]\ntype = \"api_key\"\nname = \"X-Api-Key\"\nvalue = \"{{{{key}}}}\"\nplace = \"header\""
+    );
+    let environment = format!(
+        "# {comment}\ndescription = \"{description}\"\n[variables]\nkey = {{ secret = \"prompt\" }}\ntimeout = \"3600\"\npath = \"/oauth2/token\"\nid = \"user_id\"\nheader = \"X-Api-Key\"\nstate = \"valid\"\nuntil = \"2026-12-31\""
+    );
+    Person::new(&[
+        ("apis/api/a.toml", &*request),
+        ("apis/api/_folder.toml", &*folder),
+        ("environments/live.toml", &*environment),
+    ])
+}
+
 #[test]
-fn a_password_that_is_a_word_is_known_in_a_sentence_too() {
-    let person = Person::new(&[
-        (
-            "apis/api/a.toml",
-            "method = \"GET\"\nurl = \"https://a.example\"\ndescription = \"Password: sesame, for the admin\"",
-        ),
-        (
-            "environments/live.toml",
-            "[variables]\nadmin = \"sesame\"\nwho = \"admin\"",
-        ),
-    ]);
-    for format in [Format::Postman, Format::Files] {
-        let export = person.export(&["live"], format);
-        for (name, bytes) in files_of(&export) {
-            let text = String::from_utf8_lossy(&bytes);
-            assert!(!text.contains("sesame"), "{format:?} {name}: {text}");
+fn what_is_only_said_beside_the_name_of_a_secret_changes_nothing_else() {
+    let mut wrong = Vec::new();
+    for (said, goes) in SAID {
+        let person = with_ordinary_words(said, said);
+        // The same collection, with what is hidden there written already.
+        let same = with_ordinary_words(goes, goes);
+        for format in ALL {
+            let export = person.export(&["live"], format);
+            let expected = same.export(&["live"], format);
+            assert_eq!(export.requests, 1, "{said}: {:?}", export.left_out);
+            assert_eq!(expected.secrets, ["key"], "{said}: {format:?}");
+            let (now, then) = (files_of(&export), files_of(&expected));
+            for (name, bytes) in &then {
+                let own = now.get(name).map(|own| String::from_utf8_lossy(own));
+                let text = String::from_utf8_lossy(bytes);
+                if own.as_deref() != Some(&*text) {
+                    wrong.push(format!("{said}: {format:?} {name}\n{own:?}\n{text:?}"));
+                }
+            }
+            if (now.len(), &export.secrets) != (then.len(), &expected.secrets) {
+                wrong.push(format!("{said}: {format:?} {:?}", export.secrets));
+            }
         }
-        assert_eq!(export.secrets, ["admin"], "{format:?}");
     }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n\n"));
 }
 
 #[test]

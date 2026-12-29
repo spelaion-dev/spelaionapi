@@ -5,7 +5,9 @@
 //! It goes over everything twice. What is found the first time, by its name or by its shape, is
 //! known the second one, and is taken out of wherever else it is written too: a password that is
 //! also in a description, or in the address. One that is only hidden, or whose file does not go,
-//! is known as any other: whatever takes something out has to `notice` it.
+//! is known as any other: whatever takes something out has to `notice` it. What a person wrote in
+//! a sentence is another thing: after `Primary key:` there is the name of a field. It is hidden
+//! there, and looked for anywhere else only when it can be nothing but a secret.
 
 use std::borrow::Cow;
 use std::collections::{BTreeMap, BTreeSet};
@@ -32,8 +34,8 @@ use crate::postman::secret_places::{
 use crate::postman::variables::Names;
 use crate::postman::{NewVariable, Worth};
 use crate::secrets::{
-    Found, Hiding, by_shape, in_address, in_order, is_scheme, may_be_secret, places_in_text,
-    places_in_value, replaced,
+    Found, Hiding, by_shape, in_address, in_order, may_be_secret, places_in_text, places_in_value,
+    replaced,
 };
 
 /// A body as large as this is not written by hand, and is not read to look for a secret.
@@ -79,57 +81,46 @@ fn can_be_looked_for(secret: &str) -> bool {
     secret.len() >= if is_a_word { 12 } else { 6 }
 }
 
-/// What may be the secret in `text`, where others are words around it: after `Password:` it is all
-/// the line that is taken.
-fn pieces(text: &str) -> BTreeSet<&str> {
-    let is_one = |piece: &&str| {
-        let has = |is: fn(char) -> bool| piece.chars().any(is);
-        let is_path = piece.contains('/')
-            && !(piece.len() >= 20
-                && !piece.starts_with('/')
-                && !piece.contains('.')
-                && has(|c| c.is_ascii_uppercase())
-                && has(|c| c.is_ascii_lowercase()));
-        piece.len() >= 4 && !is_path && has(|c| c.is_ascii_digit() || is_a_sign(c))
-    };
-    if text.split_whitespace().nth(1).is_none() && !text.contains([',', ';', '/', '|']) {
-        return BTreeSet::new();
-    }
-    text.split_whitespace()
-        .take(MOST_WORDS)
-        .flat_map(|word| {
-            let inside = word.split([',', ';', '=', '&', '|', '/']);
-            std::iter::once(word).chain(inside)
-        })
-        .flat_map(|piece| [piece, piece.trim_matches(is_around)])
-        .filter(is_one)
-        .collect()
-}
-
-/// The word that is just after the name of a secret, which is likely to be all of it.
-fn first_word(text: &str) -> Option<&str> {
-    let mut words = text.split_whitespace();
-    let word = words.next()?.trim_matches(is_around);
-    (words.next().is_some() && word.len() >= 4 && !is_scheme(word)).then_some(word)
-}
-
-/// What is beside a word in a sentence.
-fn is_around(c: char) -> bool {
-    c.is_whitespace() || "\"'`,;:.()[]{}<>_".contains(c)
-}
-
 /// More than these are no line that somebody wrote a password in.
 const MOST_WORDS: usize = 200;
 
-/// Whether `c` is in passwords, and in no word of a sentence.
-fn is_a_sign(c: char) -> bool {
-    "!#$%^&*+?~\\".contains(c)
+/// The words of `text`, and what is between their signs, that can be nothing but a secret.
+fn only_secrets_in(text: &str) -> BTreeSet<String> {
+    let around = |c: char| "\"'`,;:.()[]{}<>_*".contains(c);
+    let mut found: BTreeSet<String> = by_shape(text).map(|one| text[one.at].to_owned()).collect();
+    for word in text.split_whitespace().take(MOST_WORDS) {
+        for piece in std::iter::once(word).chain(word.split([',', ';', '=', '&', '|'])) {
+            for piece in [piece, piece.trim_matches(around)] {
+                let is_one = |said: &String| is_only_a_secret(said);
+                if !is_a_place(piece) {
+                    found.extend(readings(piece).into_iter().filter(is_one));
+                }
+            }
+        }
+    }
+    found
 }
 
-/// Whether one of `pieces` is found nowhere by chance: `OAuth2` is.
-fn is_only_a_secret(piece: &str) -> bool {
-    let has = |is: fn(char) -> bool| piece.chars().any(is);
-    has(char::is_alphabetic) && has(|c| c.is_ascii_digit()) && (has(is_a_sign) || piece.len() >= 12)
+/// Whether `text` is a path or an address, of the web or in a JSON.
+fn is_a_place(text: &str) -> bool {
+    text.contains('/') || text.contains('\\') || text.starts_with("$.") || text.starts_with("$[")
+}
+
+/// Whether `text` is no word, name, number nor date: it has a sign that none of them has, or its
+/// letters and digits come one after the other, as in what a program made. `address_line_1`,
+/// `OAuth2ClientCredentials` and `sha256_base64_v2` are names.
+fn is_only_a_secret(text: &str) -> bool {
+    if text.contains(char::is_whitespace) || is_a_place(text) || !can_be_looked_for(text) {
+        return false;
+    }
+    let has = |is: fn(char) -> bool| text.chars().any(is);
+    let after_a_digit = text
+        .as_bytes()
+        .windows(2)
+        .filter(|two| two[0].is_ascii_digit() && two[1].is_ascii_alphabetic());
+    has(char::is_alphabetic)
+        && has(|c| c.is_ascii_digit())
+        && (has(|c| "!$^~#".contains(c)) || (text.len() >= 12 && after_a_digit.count() >= 2))
 }
 
 /// Whether there is something secret in what `look` gives to it.
@@ -234,23 +225,23 @@ impl Cleaner {
             .any(|text| !self.known.places(text).is_empty())
     }
 
-    /// The same for one that is written with something around it, as in a sentence.
+    /// The same for one that was where a secret is: all of it is one, however short, and what is
+    /// in it may be too, as in `password=x user=ana`.
     fn learn_written(&mut self, name: &str, secret: &str) {
         if secret.trim().is_empty() || self.learnt.contains_key(secret) {
             return;
         }
         self.learnt.insert(secret.to_owned(), name.to_owned());
         self.learn(name, secret);
-        let all = readings(secret);
-        for piece in all.iter().flat_map(|text| pieces(text)) {
-            self.whole.extend(readings(piece));
-            if is_only_a_secret(piece) {
-                self.learn(name, piece);
-            }
+        self.whole.extend(readings(secret));
+        self.learn_said(name, secret);
+    }
+
+    /// The same for what a person wrote in a sentence, beside the name of a secret.
+    fn learn_said(&mut self, name: &str, said: &str) {
+        for secret in only_secrets_in(said) {
+            self.learn_written(name, &secret);
         }
-        let first = all.iter().filter_map(|text| first_word(text));
-        self.whole.extend(first.map(str::to_owned));
-        self.whole.extend(all);
     }
 
     /// All that was taken out is a secret wherever it is.
@@ -263,21 +254,8 @@ impl Cleaner {
     /// The places `found` of `text` have a secret, and no variable will be there: it is learnt
     /// here or nowhere.
     fn notice(&mut self, text: &str, found: Vec<Found>) {
-        if found.is_empty() {
-            return;
-        }
-        let mut all: Vec<(String, String)> = found
-            .iter()
-            // What is as a variable can be only a text.
-            .filter(|one| text[one.at.clone()].contains("{{"))
-            .map(|one| ("secret".to_owned(), text[one.at.clone()].to_owned()))
-            .collect();
-        let mut apart = TakenOut::default();
-        apart.cut(&mut Names::default(), text, found, 0);
-        all.extend(secrets_in(&apart));
-        for (name, secret) in all {
+        for (name, secret) in secrets_at(text, found) {
             self.learn_written(&name, &secret);
-            self.learn_written(&name, &without_layout(&secret));
         }
     }
 
@@ -285,14 +263,18 @@ impl Cleaner {
     fn notice_described(&mut self, text: &str) {
         let mut found = places_in_description(text);
         found.extend(in_parameters(text));
-        self.notice(text, found);
+        for (name, said) in secrets_at(text, found) {
+            self.learn_said(&name, &said);
+            self.learn_said(&name, &without_layout(&said));
+        }
     }
 
-    /// The same for what has no variables and is no description: a name.
+    /// The same for a name, where only a shape says that there is one.
     fn notice_shapes(&mut self, text: &str) {
-        let mut found: Vec<Found> = by_shape(text).collect();
-        found.extend(in_parameters(text));
-        self.notice(text, found);
+        self.notice(text, by_shape(text).collect());
+        for (name, said) in secrets_at(text, in_parameters(text)) {
+            self.learn_said(&name, &said);
+        }
     }
 
     /// The secrets of the comments of `file`, one of ours; of all of it when it does not load,
@@ -915,6 +897,23 @@ impl Cleaner {
         }
         Ok(())
     }
+}
+
+/// The secrets that are in the places `found` of `text`, each with the name that it is told by.
+fn secrets_at(text: &str, found: Vec<Found>) -> Vec<(String, String)> {
+    if found.is_empty() {
+        return Vec::new();
+    }
+    let mut all: Vec<(String, String)> = found
+        .iter()
+        // What is as a variable can be only a text.
+        .filter(|one| text[one.at.clone()].contains("{{"))
+        .map(|one| ("secret".to_owned(), text[one.at.clone()].to_owned()))
+        .collect();
+    let mut apart = TakenOut::default();
+    apart.cut(&mut Names::default(), text, found, 0);
+    all.extend(secrets_in(&apart));
+    all
 }
 
 /// The secrets of `taken`, with the names of their variables.
