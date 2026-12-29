@@ -34,6 +34,10 @@ const ORDERS = {
   next: null,
 };
 
+/** A long list, whose objects do not have the same fields. */
+export const MANY = 100_000;
+const many = () => JSON.stringify(Array.from({ length: MANY }, (_, at) => ({ id: at, name: `user ${at}`, [`field ${at % 300}`]: at % 97, ...(at % 2 ? { in: { x: null } } : {}) })));
+
 /** The picture's size. */
 export const PICTURE = { width: 160, height: 100 };
 
@@ -127,6 +131,14 @@ export async function serve() {
       case "/orders":
         response.setHeader("content-type", "application/json");
         response.end(JSON.stringify(ORDERS));
+        return;
+      case "/many":
+        response.setHeader("content-type", "application/json");
+        response.end(many());
+        return;
+      case "/orders.csv":
+        response.setHeader("content-type", "text/csv; charset=utf-8");
+        response.end('order;city;total\n1001;Lugo;24.5\n1002;"Cádiz; the port";8\n1003;Lugo;61.2;late\n');
         return;
       case "/feed":
         response.setHeader("content-type", "application/xml");

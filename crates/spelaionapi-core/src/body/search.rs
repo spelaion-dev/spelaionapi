@@ -46,6 +46,10 @@ impl SearchText {
         let past = length * 4;
         Ok(Self { regex, past })
     }
+
+    pub(crate) fn is_in(&self, text: &str) -> bool {
+        self.regex.is_match(text.as_bytes())
+    }
 }
 
 /// Where to start looking from. Past an end it goes on from the other one.

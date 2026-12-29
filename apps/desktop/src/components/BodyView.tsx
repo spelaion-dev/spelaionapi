@@ -7,6 +7,7 @@ import type { RecentPaths } from "../useRecentPaths";
 import { Icon } from "./Icons";
 import { PathField, PathOfPlace, PathProblem, useFilter } from "./PathFilter";
 import { Segmented } from "./Segmented";
+import { TableView } from "./TableView";
 
 /** How long something takes before it is said that it goes on. */
 const SAID_AFTER_MS = 300;
@@ -20,18 +21,24 @@ type Formatted =
   | { readonly kind: "made"; readonly size: SizeItem }
   | { readonly kind: "failed"; readonly error: CommandError };
 
-type Shown = "raw" | "formatted" | "picture";
+/** What the person chose, whatever the answer is: `best` is the first one that it has. */
+export type ShownAs = "best" | "raw" | "table";
 
-/** The best way to show an answer's body, besides as it came. */
-function bestView({ look }: AnswerItem): Shown {
+type Shown = "raw" | "formatted" | "picture" | "table";
+
+/** The ways to show an answer's body, the best one first. */
+function viewsOf({ look }: AnswerItem): readonly [Shown, ...Shown[]] {
   switch (look) {
     case "text":
-      return "raw";
+      return ["raw"];
     case "json":
+      return ["formatted", "table", "raw"];
     case "xml":
-      return "formatted";
+      return ["formatted", "raw"];
+    case "csv":
+      return ["table", "raw"];
     case "picture":
-      return "picture";
+      return ["picture", "raw"];
     default: {
       const unknown: never = look;
       return unknown;
@@ -44,31 +51,34 @@ function bestView({ look }: AnswerItem): Shown {
 export function BodyView({
   send,
   answer,
-  raw,
+  shownAs,
   path: chosenPath,
   paths,
   fontSize,
-  onRaw,
+  onShownAs,
   onPath,
 }: {
   send: number;
   answer: AnswerItem;
-  raw: boolean;
+  shownAs: ShownAs;
   /** What to show of it; empty for all. */
   path: string;
   paths: RecentPaths;
   fontSize: number;
-  onRaw: (raw: boolean) => void;
+  onShownAs: (shownAs: ShownAs) => void;
   onPath: (path: string) => void;
 }) {
   const { t } = useTranslation("shell");
   const problemId = useId();
-  const best = bestView(answer);
+  const all = viewsOf(answer);
+  const [best] = all;
   // Only what can be laid out has paths.
   const hasPaths = best === "formatted";
   const path = hasPaths ? chosenPath : "";
   const filter = useFilter(send, path, paths);
-  const shown = raw ? "raw" : best;
+  // What a path finds is laid out, or a table: it did not come so.
+  const views = filter.found === null ? all : all.filter((view) => view !== "raw");
+  const shown = views.find((view) => view === shownAs) ?? best;
 
   const [formatted, setFormatted] = useState<Formatted>({ kind: "making", long: false });
   useEffect(() => {
@@ -89,22 +99,33 @@ export function BodyView({
   // Which of the core's two bodies has its rows in sight: one that cannot be laid out is shown as
   // it came.
   const laidOut = shown === "formatted" && formatted.kind !== "failed";
-  const whole = shown === "picture" ? null : !laidOut ? answer : formatted.kind === "made" ? formatted.size : null;
+  const whole = shown === "picture" || shown === "table" ? null : !laidOut ? answer : formatted.kind === "made" ? formatted.size : null;
   const { found } = filter;
   const size = filter.isFirst ? null : (found ?? whole);
   const view = useMemo((): BodyViewItem => (found !== null ? { filtered: { filter: found.filter } } : laidOut ? "formatted" : "raw"), [found, laidOut]);
 
-  const views = best !== "raw" && found === null && (
+  const choice = views.length > 1 && (
     <Segmented
       label={t("answer.views")}
-      value={shown === "raw" ? "raw" : "best"}
-      options={[
-        ["best", best === "picture" ? t("answer.picture") : t("answer.formatted")],
-        ["raw", t("answer.raw")],
-      ]}
-      onChange={(to) => onRaw(to === "raw")}
+      value={shown === best ? "best" : shown}
+      options={views.map((view) => [view === best ? "best" : view, t(view === "table" ? "answer.tableView" : `answer.${view}`)])}
+      onChange={(to) => onShownAs(to === "raw" || to === "table" ? to : "best")}
     />
   );
+  const pathField = hasPaths && <PathField look={answer.look} path={path} filter={filter} paths={paths} problemId={problemId} onPath={onPath} />;
+  const pathSays = (
+    <>
+      <PathProblem id={problemId} filter={filter} />
+      {found?.found === 0 && <p className="answer-empty">{t("answer.path.nothing")}</p>}
+    </>
+  );
+  if (shown === "table") {
+    return (
+      <TableView send={send} path={filter.isFirst || found?.found === 0 ? null : filter.path} fontSize={fontSize} views={choice} pathField={pathField}>
+        {pathSays}
+      </TableView>
+    );
+  }
   return (
     <BodyRows
       send={send}
@@ -112,11 +133,10 @@ export function BodyView({
       size={size}
       hasPlaces={hasPaths && found === null}
       fontSize={fontSize}
-      views={views}
-      path={hasPaths && <PathField look={answer.look} path={path} filter={filter} paths={paths} problemId={problemId} onPath={onPath} />}
+      views={choice}
+      path={pathField}
     >
-      <PathProblem id={problemId} filter={filter} />
-      {found?.found === 0 && <p className="answer-empty">{t("answer.path.nothing")}</p>}
+      {pathSays}
       {shown === "picture" && <Picture send={send} />}
       {shown === "formatted" && found === null && formatted.kind === "making" && formatted.long && (
         <p className="answer-empty" role="status">

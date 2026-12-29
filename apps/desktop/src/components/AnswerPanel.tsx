@@ -5,7 +5,7 @@ import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as Comm
 import { errorText, sendErrorText } from "../errorText";
 import { type Tone, toneOf } from "../sends";
 import type { RecentPaths } from "../useRecentPaths";
-import { BodyView } from "./BodyView";
+import { BodyView, type ShownAs } from "./BodyView";
 import { UnverifiedMark } from "./EnvironmentPicker";
 import { EventsView } from "./EventsView";
 import { Icon } from "./Icons";
@@ -16,8 +16,8 @@ type Section = "body" | "headers" | "timings";
 /** What of an answer is in sight: the tab keeps it from one answer to the next. */
 export type AnswerView = {
   readonly section: Section;
-  /** The body as it came, and not laid out nor drawn. */
-  readonly raw: boolean;
+  /** How the body is shown, when it can be. */
+  readonly shownAs: ShownAs;
   /** The path of what is shown of a body that has them; empty for all of it. */
   readonly path: string;
   /** Of a stream, the text that a language model says in it, and not its events. */
@@ -242,9 +242,9 @@ function Shown({
       send={send}
       stream={stream}
       coming={state.kind === "downloading"}
-      wanted={view.raw ? "raw" : view.joined ? "joined" : "events"}
+      wanted={view.shownAs === "raw" ? "raw" : view.joined ? "joined" : "events"}
       fontSize={fontSize}
-      onShown={(shown) => onView(shown === "raw" ? { raw: true } : { raw: false, joined: shown === "joined" })}
+      onShown={(shown) => onView(shown === "raw" ? { shownAs: "raw" } : { shownAs: "best", joined: shown === "joined" })}
     />
   );
   if (state.kind === "downloading") return state.stream === null ? null : events(state.stream);
@@ -257,11 +257,11 @@ function Shown({
         <BodyView
           send={send}
           answer={answer}
-          raw={view.raw}
+          shownAs={view.shownAs}
           path={view.path}
           paths={paths}
           fontSize={fontSize}
-          onRaw={(raw) => onView({ raw })}
+          onShownAs={(shownAs) => onView({ shownAs })}
           onPath={(path) => onView({ path })}
         />
       );

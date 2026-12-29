@@ -14,7 +14,7 @@ use crate::body::is_json_word;
 const MOST_VALUES: usize = 40_000_000;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
-pub(super) enum Kind {
+pub(crate) enum Kind {
     Object,
     Array,
     Text,
@@ -25,7 +25,7 @@ pub(super) enum Kind {
 }
 
 /// The number of a value, in the order of the text.
-pub(super) type Id = u32;
+pub(crate) type Id = u32;
 
 #[derive(Debug, Clone, Copy)]
 struct Value {
@@ -39,7 +39,7 @@ struct Value {
     kind: Kind,
 }
 
-pub(super) struct Tree<'a> {
+pub(crate) struct Tree<'a> {
     text: &'a [u8],
     values: Vec<Value>,
     /// More than one when the body has several, one after another.
@@ -295,7 +295,7 @@ fn closing(kind: Kind) -> u8 {
 
 /// What `quoted` says. Half of a character written as `\ud800`, which JSON allows and means
 /// nothing, leaves it as it is written.
-pub(super) fn unquoted(quoted: &[u8]) -> Cow<'_, str> {
+pub(crate) fn unquoted(quoted: &[u8]) -> Cow<'_, str> {
     let inside = quoted
         .get(1..quoted.len().saturating_sub(1))
         .unwrap_or_default();

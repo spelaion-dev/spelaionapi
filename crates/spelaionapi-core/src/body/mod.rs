@@ -26,6 +26,7 @@ use look::START;
 pub(crate) use look::extension;
 pub use look::{Look, NotShown, Picture};
 use rows::{Counter, Cutter, Rows, Span};
+pub(crate) use save::write_new;
 pub use search::{Found, MAX_SEARCH, SearchProblem, SearchText, Start};
 
 /// What a body may weigh before it goes to a file.

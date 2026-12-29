@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { EVENTS, LINES, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
+import { EVENTS, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -1615,6 +1615,98 @@ const steps = [
       await starts('<feed xmlns:m="urn:media">');
       await page.choose(views, "raw");
       await page.waitFor("the feed as it came", `document.querySelector('.tab-panel:not([hidden]) .body-text')?.textContent.startsWith('<feed xmlns:m="urn:media"><entry')`);
+      await page.choose(views, "best");
+    },
+  ],
+  [
+    "a list is shown as a table that is sorted, filtered and copied, however long it is",
+    async () => {
+      const { views, path, table, noTable } = texts.en.answer;
+      const inFront = (selector) => `document.querySelector('.tab-panel:not([hidden]) ${selector}')`;
+      /** The cells in sight, row by row, each one by its place: the ones in the page are in the order in which they came into sight. */
+      const cells = `[...document.querySelectorAll('.tab-panel:not([hidden]) .table-row')].sort((a, b) => a.ariaRowIndex - b.ariaRowIndex).map((row) => [...row.querySelectorAll('.table-cell')].sort((a, b) => a.ariaColIndex - b.ariaColIndex).map((cell) => (cell.querySelector('.table-text') ?? cell).textContent).join('|'))`;
+      const shown = (rows) => page.waitFor(`the table ${rows.join(" / ")}`, `JSON.stringify(${cells}) === ${JSON.stringify(JSON.stringify(rows))}`);
+      const amount = (text) => page.waitFor(text, `${inFront(".body-search-outcome")}?.textContent === ${JSON.stringify(text)}`);
+      const name = async (text) => page.mark(`the column ${text}`, `[...document.querySelectorAll('.tab-panel:not([hidden]) .table-name')].find((one) => one.title === ${JSON.stringify(text)})`);
+      const sort = async (text) => driver.evaluate(`document.querySelector(${JSON.stringify(await name(text))}).click()`);
+      // The person's own clipboard is never touched.
+      await driver.evaluate(`Object.defineProperty(navigator.clipboard, 'writeText', { configurable: true, value: async (text) => { window.copiedBySmoke = text; } })`);
+      const copied = (text) => page.waitFor(`${JSON.stringify(text)} copied`, `window.copiedBySmoke === ${JSON.stringify(text)}`);
+
+      await page.sendTo(`${server.address}/orders`);
+      await page.choose(views, "table");
+      await page.waitFor("why there is no table", `[...document.querySelectorAll('.tab-panel:not([hidden]) .answer-empty')].some((said) => said.textContent === ${JSON.stringify(noTable.notList)})`);
+      await driver.pressKey(await page.replace(".body-path-field", "$.orders"), "Enter");
+      const names = "id|customer|total|paid|lines";
+      const [ana, luis, marta] = [
+        '1001|{"name":"Ana Prado","city":"Lugo"}|24.5|true|[{"product":"Tea","units":2}]',
+        '1002|{"name":"Luis Vega","city":"Cádiz"}|8|false|[{"product":"Bread","units":1}]',
+        '1003|{"name":"Marta Gil","city":"Lugo"}|61.2|true|[{"product":"Honey","units":3},{"product":"Tea","units":1}]',
+      ];
+      await shown([names, ana, luis, marta]);
+      await amount(table.rows.replace("{{amount}}", "3"));
+      await sort("total");
+      await shown([names, luis, ana, marta]);
+      await sort("total");
+      await shown([names, marta, ana, luis]);
+      await page.accessible("an answer as a table");
+      await page.shot("36-table-light");
+      await page.replace(".body-search-field", "LUGO");
+      await shown([names, marta, ana]);
+      await amount(table.seen.replace("{{amount}}", "2").replace("{{rows}}", "3"));
+      await page.clickButton(table.copy, { label: true });
+      await copied(`id,customer,total,paid,lines\r\n${[
+        '1003,"{""name"":""Marta Gil"",""city"":""Lugo""}",61.2,true,"[{""product"":""Honey"",""units"":3},{""product"":""Tea"",""units"":1}]"',
+        '1001,"{""name"":""Ana Prado"",""city"":""Lugo""}",24.5,true,"[{""product"":""Tea"",""units"":2}]"',
+      ].join("\r\n")}\r\n`);
+      // By the keyboard: a cell, its value, and its column.
+      const grid = await page.inFront(".table-view");
+      await driver.pressKey(grid, "ArrowDown");
+      await page.waitFor("the cell in sight of who listens", `document.getElementById(document.querySelector(${JSON.stringify(grid)}).getAttribute('aria-activedescendant'))?.textContent === '61.2'`);
+      await driver.pressKey(grid, "C", { ctrl: true });
+      await copied("61.2");
+      await driver.pressKey(grid, "ArrowUp");
+      await driver.pressKey(grid, "Enter");
+      await shown([names, ana, marta]);
+      await page.clickButton(path.clear, { label: true });
+
+      await page.sendTo(`${server.address}/orders.csv`);
+      await shown(["order|city|total|Column 4", "1001|Lugo|24.5|", "1002|Cádiz; the port|8|", "1003|Lugo|61.2|late"]);
+
+      await page.sendTo(`${server.address}/many`);
+      await page.choose(views, "table");
+      await amount(table.rows.replace("{{amount}}", MANY.toLocaleString("en")));
+      expect((await driver.evaluate("document.querySelectorAll('.table-cell').length")) < 1000, "cells out of sight are in the page");
+      // From a turn of the scroll to the cells laid out, which is what the frame waits for.
+      const scrolled = () =>
+        driver.evaluate(`(async () => {
+          const view = ${inFront(".table-view")};
+          const times = [];
+          for (const [down, right] of [[0.1, 0], [0.5, 0], [0.5, 0.5], [0.5001, 0.5], [0.9, 1], [1, 1], [0, 0]]) {
+            await new Promise((next) => requestAnimationFrame(() => setTimeout(next, 50)));
+            const start = performance.now();
+            view.scrollTop = down * view.scrollHeight;
+            view.scrollLeft = right * view.scrollWidth;
+            view.dispatchEvent(new Event('scroll'));
+            view.getBoundingClientRect();
+            times.push(performance.now() - start);
+          }
+          return times;
+        })()`);
+      const { middle, times } = await quickest(scrolled, { limit: 16, rounds: 5 });
+      const said = times.map((round) => round.map((time) => time.toFixed(1)).join(", ")).join(" | ");
+      log(`a table of ${MANY} objects scrolled in ${middle.toFixed(1)} ms: ${said}`);
+      expect(middle < 16, `scrolling took ${middle.toFixed(1)} ms at its quickest: ${said}`);
+      const long = await page.inFront(".table-view");
+      await driver.pressKey(long, "End", { ctrl: true });
+      const last = (text) => page.waitFor(`the last row, ${text}`, `(() => { const row = [...document.querySelectorAll('.tab-panel:not([hidden]) .table-row')].find((one) => one.ariaRowIndex === '${MANY + 1}'); return row?.getBoundingClientRect().bottom <= document.querySelector(${JSON.stringify(long)}).getBoundingClientRect().bottom + 1 && row.querySelector('.table-number').textContent === '${text}'; })()`);
+      await last(String(MANY));
+      await driver.pressKey(long, "Home", { ctrl: true });
+      await sort("id");
+      await sort("id");
+      await page.waitFor("the last one first", `${cells}[1]?.startsWith('${MANY - 1}|user ${MANY - 1}|')`);
+      await page.replace(".body-search-field", "user 777");
+      await amount(table.seen.replace("{{amount}}", "111").replace("{{rows}}", MANY.toLocaleString("en")));
       await page.choose(views, "best");
     },
   ],

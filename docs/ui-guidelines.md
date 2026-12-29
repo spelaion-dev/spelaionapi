@@ -225,6 +225,14 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   a menu, the pinned ones first. One that takes long says so and can be stopped.
 - **The way to a place.** A click on a row, or a match of the search, shows under the rows the way
   to it from the root, to be copied as a path. Alt with the up and down arrows goes row by row.
+- **A table** (`TableView`) is how a CSV is shown first, and another way to see a JSON whose list
+  is its own or is chosen by the path. One that has no list says so, and what to write. Only the
+  cells in sight are in the page, drawn by `TableViewer` and never through React: the names stay at
+  the top and the number that each row came with at the left, and a value that is longer than its
+  column is cut, and is whole in its title and when it is copied. A click on a name sorts by it, up,
+  down and as it came; a field in the place of the search leaves only the rows with a text. The
+  arrows, Page Up, Page Down, Home and End go from cell to cell, Enter on a name sorts, and Ctrl+C
+  copies the cell. Copying and saving as CSV take the rows that are left, in their order.
 - **Saving** opens the system's own dialog, from the app and never from the page, and writes the
   body as it came. The name it offers has nothing of what the server says.
 

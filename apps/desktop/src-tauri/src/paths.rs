@@ -77,7 +77,7 @@ fn units(path: &str, bytes: usize) -> usize {
     before.map(|(_, letter)| letter.len_utf16()).sum()
 }
 
-fn not_written(path: &str, problem: PathProblem) -> CommandError {
+pub(crate) fn not_written(path: &str, problem: PathProblem) -> CommandError {
     CommandError::NoPath {
         problem: PathProblemItem::Written {
             at: problem.at.map(|at| units(path, at)),
@@ -86,7 +86,7 @@ fn not_written(path: &str, problem: PathProblem) -> CommandError {
     }
 }
 
-fn not_found(path: &str, problem: NotFound) -> CommandError {
+pub(crate) fn not_found(path: &str, problem: NotFound) -> CommandError {
     let problem = match problem {
         NotFound::Stopped => PathProblemItem::Stopped,
         NotFound::Malformed => PathProblemItem::Malformed,
@@ -106,7 +106,7 @@ fn not_found(path: &str, problem: NotFound) -> CommandError {
 fn format_of(answer: &Answer) -> CmdResult<Format> {
     match answer.look() {
         Look::Formatted(format) => Ok(format),
-        Look::Text | Look::Picture(_) => Err(CommandError::NoPath {
+        Look::Text | Look::Csv | Look::Picture(_) => Err(CommandError::NoPath {
             problem: PathProblemItem::NotOne,
         }),
     }

@@ -16,13 +16,17 @@ export type Filter = {
   readonly looking: Looking;
   /** What the last path found; `null` while the whole answer is what is shown. */
   readonly found: FilteredItem | null;
+  /** The path that found it; empty while the whole answer is what is shown. */
+  readonly path: string;
   /** The answer came with a path to look for in it, which has not ended yet. */
   readonly isFirst: boolean;
 };
 
+const WHOLE: Filter = { looking: IDLE, found: null, path: "", isFirst: false };
+
 /** What `path` finds in an answer: the core looks for it, and keeps it. */
 export function useFilter(send: number, path: string, paths: RecentPaths): Filter {
-  const [filter, setFilter] = useState<Filter>({ looking: IDLE, found: null, isFirst: path !== "" });
+  const [filter, setFilter] = useState<Filter>({ ...WHOLE, isFirst: path !== "" });
   const keep = useRef(paths.keep);
   keep.current = paths.keep;
   useEffect(() => {
@@ -33,9 +37,9 @@ export function useFilter(send: number, path: string, paths: RecentPaths): Filte
     void commands.filterBody(send, path).then((result) => {
       clearTimeout(saying);
       if (gone) return;
-      if (result.status === "error") setFilter({ looking: { kind: "failed", error: result.error }, found: null, isFirst: false });
+      if (result.status === "error") setFilter({ ...WHOLE, looking: { kind: "failed", error: result.error } });
       else {
-        setFilter({ looking: IDLE, found: result.data, isFirst: false });
+        setFilter({ looking: IDLE, found: result.data, path, isFirst: false });
         keep.current(path, "used");
       }
     });
@@ -50,7 +54,7 @@ export function useFilter(send: number, path: string, paths: RecentPaths): Filte
     // Another path takes the place of the one before by itself: this is when there is none.
     return () => {
       void commands.stopFilter(send);
-      setFilter({ looking: IDLE, found: null, isFirst: false });
+      setFilter(WHOLE);
     };
   }, [send, isOn]);
   return filter;

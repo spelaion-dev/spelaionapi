@@ -25,6 +25,7 @@ mod problems;
 mod requests;
 mod sends;
 mod settings;
+mod tables;
 mod window;
 
 pub use error::{CmdResult, CommandError};
@@ -49,6 +50,14 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             paths::place_in_body,
             paths::recent_paths,
             paths::keep_path,
+            tables::make_table,
+            tables::arrange_table,
+            tables::stop_table,
+            tables::table_columns,
+            tables::read_table,
+            tables::copy_table,
+            tables::copy_cell,
+            tables::save_table,
             answers::read_picture,
             answers::save_body,
             folders::choose_folder,
