@@ -15,7 +15,7 @@ use super::{NotFound, PathProblem, Watch};
 /// How many nodes a path can look at before it is asked again whether to stop: the library does
 /// not stop by itself. Each time it starts from the beginning with more, so the ones before add a
 /// tenth to it.
-const LOOKS: [usize; 4] = [1_000_000, 10_000_000, 100_000_000, 1_000_000_000];
+const LOOKS: [usize; 3] = [1_000_000, 10_000_000, 100_000_000];
 
 /// What the library says when it has looked at as many as it was let.
 pub(super) const SPENT: &str = "node visit budget";

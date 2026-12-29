@@ -313,7 +313,7 @@
       "malformed": "La respuesta no está bien escrita y no se puede buscar una ruta en ella.",
       "tooLong": "La respuesta es demasiado larga para buscar una ruta en ella.",
       "tooDeep": "La respuesta tiene demasiadas cosas unas dentro de otras para buscar una ruta en ella.",
-      "tooMany": "La ruta encuentra demasiado: escribe una que encuentre menos.",
+      "tooMany": "La ruta pide demasiado a esta respuesta: escribe una más concreta.",
       "notRun": "Esta ruta no se puede seguir: {{detail}}."
     },
     "place": {

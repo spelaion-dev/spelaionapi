@@ -929,12 +929,6 @@ export type FileProblemItem_Serialize = {
 	reason: ProblemReasonItem_Serialize,
 };
 
-/**  Where something is looked for. */
-export type FindInItem = 
-/**  In the name, the method, the address and the folders above. */
-"names" | 
-/**  In what requests and folders have written. */
-"inside";
 /**  What a path found in an answer: a body of its own, laid out to be read. */
 export type FilteredItem = {
 	/**  The number that `BodyViewItem` calls it by. */
@@ -944,6 +938,13 @@ export type FilteredItem = {
 	length: number,
 	rows: number,
 };
+
+/**  Where something is looked for. */
+export type FindInItem = 
+/**  In the name, the method, the address and the folders above. */
+"names" | 
+/**  In what requests and folders have written. */
+"inside";
 
 export type FolderItem = FolderItem_Serialize | FolderItem_Deserialize;
 

@@ -313,7 +313,7 @@
       "malformed": "The response is not well written, so no path can be looked for in it.",
       "tooLong": "The response is too long to look for a path in it.",
       "tooDeep": "The response has too many things one inside another to look for a path in it.",
-      "tooMany": "The path finds too much: write one that finds less.",
+      "tooMany": "The path asks for too much of this response: write a more exact one.",
       "notRun": "This path cannot be followed: {{detail}}."
     },
     "place": {
