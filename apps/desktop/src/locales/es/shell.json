@@ -167,6 +167,7 @@
     "auth": "Autenticación",
     "authWith": "Autenticación ({{kind}})",
     "options": "Opciones",
+    "captures": "Capturas",
     "wrongJson": {
       "place": "Línea {{line}}, columna {{column}}: {{what}}",
       "value": "aquí falta un valor.",
@@ -245,6 +246,20 @@
       "moveOf": "Mover la parte {{row}}",
       "descriptionOf": "Descripción de la parte {{row}}",
       "textHelp": "Un valor que empieza por < es el nombre de un fichero, y ;type= debajo de una fila es su tipo de contenido."
+    },
+    "capture": {
+      "caption": "Lo que se captura de la respuesta",
+      "variable": "Variable",
+      "from": "De",
+      "at": "Ruta o nombre",
+      "matches": "Expresión regular",
+      "secret": "Secreto",
+      "nameOf": "Variable de la captura {{row}}",
+      "fromOf": "De dónde se toma la captura {{row}}",
+      "atOf": "Ruta o nombre de la captura {{row}}",
+      "matchesOf": "Expresión regular de la captura {{row}}",
+      "secretOf": "La captura {{row}} es un secreto",
+      "removeOf": "Quitar la captura {{row}}"
     }
   },
   "draft": {
@@ -272,6 +287,8 @@
       "unreadable": "El fichero «{{file}}» del cuerpo no se puede leer: {{detail}}. No se ha enviado nada."
     },
     "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas.",
+    "capture": "La captura «{{name}}»: {{problem}}. No se ha enviado nada.",
+    "capturedTwice": "Hay dos capturas para la variable «{{name}}»: deja solo una. No se ha enviado nada.",
     "notTrusted": "Algo de la carpeta del equipo es nuevo o ha cambiado desde que confiaste en ella. Revísalo antes de enviar esto.",
     "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada.",
     "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada.",
@@ -291,6 +308,7 @@
     "exists": "Ya hay un archivo en {{file}}.",
     "link": "{{file}} es un enlace a otro sitio: ahí no se escribe nada.",
     "badName": "«{{name}}» no puede ser el nombre de un archivo.",
+    "capturedTwice": "Hay dos capturas para la variable «{{name}}»: deja solo una.",
     "system": "{{file}}: {{detail}}",
     "wouldNotReadBack": "{{file}} se quedó como estaba: escrito, no habría dicho lo mismo ({{detail}})."
   },
@@ -368,6 +386,7 @@
     "sections": "Partes de la respuesta",
     "bodySection": "Cuerpo",
     "headers": "Cabeceras",
+    "captures": "Capturas",
     "timings": "Tiempos",
     "total": "Total",
     "reused": "La conexión ya estaba abierta.",
@@ -973,6 +992,11 @@
     "empty": "Vacía",
     "hidden": "Oculto: puede ser un secreto",
     "secret": "Secreto ({{reference}})",
+    "captured": "Capturado de una respuesta",
+    "capturedHidden": "Capturado de una respuesta y oculto: puede ser un secreto",
+    "notCaptured": "Sin capturar: {{why}}",
+    "forget": "Olvidar",
+    "forgetOf": "Olvidar lo capturado para «{{name}}»",
     "none": "Aquí no tiene valor",
     "missing": "Necesita {{names}}, que no tiene valor",
     "without": "Aquí sin valor: {{names}}",
@@ -997,6 +1021,36 @@
     "makeConfirm": "Crear la variable",
     "badName": "Solo letras, números, «_», «-» y «.».",
     "exists": "El entorno ya tiene «{{name}}»."
+  },
+  "capture": {
+    "help": "Cuando llega la respuesta, cada valor pasa a su variable, y las peticiones que se envían después en el mismo entorno lo usan como {{example}}. Los valores se conservan solo hasta que se cierra SpelaionAPI.",
+    "from": {
+      "json": "JSON",
+      "xml": "XML",
+      "header": "Cabecera",
+      "cookie": "Cookie",
+      "body": "Cuerpo",
+      "status": "Estado"
+    },
+    "notCaptured": "«{{name}}» no se ha capturado: {{why}}.",
+    "notCapturedAll": "No se han capturado: {{names}}. En Capturas está el porqué.",
+    "nothing": "Sin capturar: {{why}}",
+    "firstOf": "El primero de {{amount}}",
+    "not": {
+      "notThere": "la respuesta no tiene nada ahí",
+      "null": "la respuesta tiene null ahí",
+      "noMatch": "la expresión regular no encuentra nada en lo que hay ahí",
+      "notJson": "el cuerpo de la respuesta no es JSON",
+      "notXml": "el cuerpo de la respuesta no es XML",
+      "noPrefix": "el cuerpo no tiene el prefijo «{{name}}»",
+      "valueTooLong": "lo que hay ahí es demasiado largo: como mucho, 64 KB",
+      "bodyTooLong": "el cuerpo es demasiado largo para buscarlo ahí",
+      "bodyTooDeep": "el cuerpo tiene demasiadas cosas unas dentro de otras",
+      "tooMuch": "la ruta pide demasiado al cuerpo",
+      "notFollowed": "la ruta no se ha podido seguir",
+      "stopped": "ha tardado demasiado y se ha detenido",
+      "notRead": "el cuerpo no se ha podido leer"
+    }
   },
   "ask": {
     "secretsTitle": "Hace falta un secreto",
@@ -1039,6 +1093,9 @@
     "trust": "No se ha podido leer en qué confías: {{detail}}. No se ha enviado nada.",
     "secretInFileName": "«{{name}}» es un secreto, y no puede ir en el nombre de un fichero. No se ha enviado nada.",
     "secretInHost": "«{{name}}» es un secreto, y no puede ir en el nombre del servidor. No se ha enviado nada.",
+    "notCaptured": "«{{name}}» no tiene valor: la última petición que la captura no lo encontró, porque {{why}}. No se ha enviado nada.",
+    "capturedInFileName": "«{{name}}» se capturó de una respuesta, y no puede ir en el nombre de un fichero. No se ha enviado nada.",
+    "capturedInServer": "«{{name}}» se capturó de una respuesta, y una respuesta no puede decir a qué servidor se envía algo. No se ha enviado nada.",
     "secretElsewhere": "{{to}} no es uno de los servidores a los que pueden ir los secretos de este entorno, y la petición lleva: {{names}}. No se ha enviado nada.",
     "notHost": "«{{host}}», entre los servidores a los que pueden ir los secretos de este entorno, no es un servidor. No se ha enviado nada.",
     "changed": "El entorno ha cambiado después de preguntar. No se ha enviado nada: envíala otra vez para verlo como está ahora.",

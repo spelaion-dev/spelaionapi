@@ -5,6 +5,9 @@
 //! share of time or of memory. It can take a while: outside a test, call it where blocking is
 //! allowed.
 
+mod captured_secrets;
+mod capturing;
+
 use std::fmt;
 
 use regex::{Regex, RegexBuilder};
@@ -13,6 +16,10 @@ use crate::body::{Body, Format};
 use crate::collections::{Capture, CaptureFrom, RequestProblem, is_token, variables_in};
 use crate::paths::{BodyPath, Mistake, NotFound, PathProblem, Stop};
 use crate::send::Head;
+
+pub use captured_secrets::Captures;
+pub(crate) use captured_secrets::{Captured, CapturedNow, Place, Whose, may_be_shown};
+pub use capturing::{CaptureResult, Capturing, ShownValue};
 
 /// The longest value that is taken, in bytes: a token, not a document.
 pub const LONGEST_VALUE: usize = 64 * 1024;

@@ -11,7 +11,8 @@ use super::error::{Arrival, SendError, SendProblem};
 use super::receive::{Answer, Cut, Head};
 use super::redirects::{Hop, NotFollowed};
 use super::route_questions::{Asked, RouteAnswer, RouteQuestion, Waiting};
-use crate::body::Events;
+use crate::body::{Body, Events};
+use crate::captures::CaptureResult;
 
 /// How often a download says how much has arrived.
 pub(super) const PROGRESS: Duration = Duration::from_millis(100);
@@ -422,8 +423,16 @@ impl Lifecycle {
         }
     }
 
-    /// The stream ended, by itself or by `cut`. `false`: the answer was not one.
-    pub fn stream_ended(&self, cut: Option<Cut>) -> bool {
+    /// What has come of the answer, if it is a stream.
+    pub fn stream(&self) -> Option<(Arc<Head>, Body)> {
+        let clock = self.clock();
+        let stream = clock.stream.as_ref()?;
+        Some((stream.head.clone(), stream.events.raw()))
+    }
+
+    /// The stream ended, by itself or by `cut`, and its request took `captures` of it. `false`:
+    /// the answer was not one.
+    pub fn stream_ended(&self, cut: Option<Cut>, captures: Vec<CaptureResult>) -> bool {
         let Some(stream) = self.clock().stream.take() else {
             return false;
         };
@@ -434,6 +443,7 @@ impl Lifecycle {
             Answer::new(stream.head, body, stream.received, timings)
                 .after(hops, stream.not_followed)
                 .of_stream(stream.events, cut)
+                .with(captures)
         });
         true
     }
@@ -452,6 +462,11 @@ impl Lifecycle {
             received,
             events: None,
         });
+    }
+
+    /// The last piece of the answer is here: what is done with it after is not of its time.
+    pub fn ended(&self) {
+        self.clock().stop(Instant::now());
     }
 
     fn stopped(&self) -> (Timings, Vec<Hop>) {
@@ -480,7 +495,7 @@ impl Lifecycle {
     /// One whose answer is a stream has what had come: nothing is asked for again.
     pub fn failed(&self, mut error: SendError) {
         self.waiting.close();
-        if self.stream_ended(Some(Cut::Failed(error.clone()))) {
+        if self.stream_ended(Some(Cut::Failed(error.clone())), Vec::new()) {
             return;
         }
         let (timings, hops) = self.stopped();
@@ -497,7 +512,7 @@ impl Lifecycle {
 
     pub fn cancelled(&self) {
         self.waiting.close();
-        if !self.stream_ended(Some(Cut::Stopped)) {
+        if !self.stream_ended(Some(Cut::Stopped), Vec::new()) {
             self.go(SendState::Cancelled);
         }
     }

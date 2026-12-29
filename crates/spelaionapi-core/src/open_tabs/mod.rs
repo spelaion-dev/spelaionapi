@@ -324,7 +324,10 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row};
+    use crate::collections::{
+        ApiKeyPlace, Auth, Capture, CaptureFrom, CollectionsFolder, Content, NamedCapture, Part,
+        Row,
+    };
 
     struct Person {
         dir: tempfile::TempDir,
@@ -424,6 +427,7 @@ mod tests {
             auth: None,
             body: None,
             follow_redirects: None,
+            capture: Vec::new(),
         }
     }
 
@@ -520,6 +524,68 @@ mod tests {
         let (back, lost) = person.again(&[again]);
         assert_eq!(lost, [[""; 0]]);
         assert_eq!(back[0].missing, names);
+    }
+
+    fn capture(name: &str, from: CaptureFrom) -> NamedCapture {
+        NamedCapture {
+            name: name.into(),
+            says: Capture::new(from),
+        }
+    }
+
+    #[test]
+    fn what_is_taken_of_an_answer_comes_back_as_it_was_written() {
+        let person = Person::new();
+        let at = String::from;
+        let mut whole = capture("token", CaptureFrom::Json { at: at("$.token") });
+        whole.says.matches = Some("^(.+)$".into());
+        whole.says.secret = true;
+        whole.says.description = Some("For the next ones".into());
+        let edited = Edited {
+            capture: vec![
+                whole,
+                // Half written, and one that is there twice.
+                capture("", CaptureFrom::Xml { at: at("//a[") }),
+                capture("b", CaptureFrom::Header { at: at("X-A") }),
+                capture("b", CaptureFrom::Cookie { at: at("") }),
+                capture("c", CaptureFrom::Body),
+                capture("a", CaptureFrom::Status),
+            ],
+            ..blank()
+        };
+        let tab = new_tab(edited, Vec::new());
+        let (back, lost) = person.again(std::slice::from_ref(&tab));
+        assert!(back[0].written == tab.written);
+        assert_eq!(lost, [[""; 0]]);
+    }
+
+    /// `again` fails when the file that is written has `hunter`.
+    #[test]
+    fn a_secret_in_what_is_taken_of_an_answer_is_not_written() {
+        let person = Person::new();
+        let says = |secret: &str| {
+            format!(
+                "schema_version = 1\nmethod = \"GET\"\nurl = \"http://a\"\n[capture]\n\
+                 it = {{ on = \"body\", matches = \"token=(.+)\", description = \"{secret}\" }}\n"
+            )
+        };
+        let token = "As in sk-hunter2hunter2hunter2";
+        person.write(&says("Which"));
+        let tab = |text: &str| {
+            person.tab(|edited| edited.capture[0].says.description = Some(text.into()))
+        };
+        let (back, lost) = person.again(&[tab(token)]);
+        assert_eq!(lost[0].len(), 1, "{lost:?}");
+        let written = back[0].written.as_ref().unwrap();
+        // The expression only names one.
+        let kept = &written.edited.capture[0].says;
+        assert_eq!(kept.matches.as_deref(), Some("token=(.+)"));
+        // One that its file has is there again, and is written nowhere else.
+        person.write(&says(token));
+        let tab = person.tab(|edited| edited.method = "PUT".into());
+        let (back, lost) = person.again(std::slice::from_ref(&tab));
+        assert_eq!(lost, [[""; 0]]);
+        assert!(back[0].written == tab.written);
     }
 
     /// `again` fails when the file that is written has `hunter2`.

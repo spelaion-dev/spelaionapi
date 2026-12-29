@@ -1,8 +1,8 @@
 import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
-import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
-import { errorText, sendErrorText } from "../errorText";
+import type { AnswerItem_Serialize as AnswerItem, CaptureResultItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
+import { errorText, notTakenText, sendErrorText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
 import { type Tone, toneOf } from "../sends";
 import type { RecentPaths } from "../useRecentPaths";
@@ -12,7 +12,7 @@ import { EventsView } from "./EventsView";
 import { Icon, type IconName } from "./Icons";
 import { Segmented } from "./Segmented";
 
-type Section = "body" | "headers" | "timings";
+type Section = "body" | "headers" | "captures" | "timings";
 
 /** What of an answer is in sight: the tab keeps it from one answer to the next. */
 export type AnswerView = {
@@ -116,6 +116,9 @@ export function AnswerPanel({
     }
   };
   const { status, tone, detail, underWay } = said();
+  const captures = state.kind === "done" ? state.answer.captures : [];
+  // The one before may have taken something, and this one nothing.
+  const section = view.section === "captures" && captures.length === 0 ? "body" : view.section;
 
   return (
     // It takes the focus of what goes away from it (`AnswerSplit`).
@@ -136,10 +139,11 @@ export function AnswerPanel({
             <Segmented
               className="answer-end"
               label={t("answer.sections")}
-              value={view.section}
+              value={section}
               options={[
                 ["body", t("answer.bodySection")],
                 ["headers", t("counted", { label: t("answer.headers"), amount: state.answer.headers.length })],
+                ...(captures.length === 0 ? [] : [["captures", t("counted", { label: t("answer.captures"), amount: captures.length })] as const]),
                 ["timings", t("answer.timings")],
               ]}
               onChange={(section) => onView({ section })}
@@ -164,10 +168,11 @@ export function AnswerPanel({
         </p>
       )}
       {state.kind === "done" && state.answer.cut !== null && <CutShort cut={state.answer.cut} />}
+      <NotCaptured captures={captures} />
       <Saved saving={saving} />
       {state.kind === "failed" && <Failed state={state} />}
       {(state.kind === "done" || state.kind === "downloading") && (
-        <Shown key={send} send={send} state={state} view={view} paths={paths} fontSize={fontSize} onView={onView} />
+        <Shown key={send} send={send} state={state} view={{ ...view, section }} paths={paths} fontSize={fontSize} onView={onView} />
       )}
     </section>
   );
@@ -190,6 +195,19 @@ function Steps({ steps: { onOlder, onNewer, onAll } }: { steps: AnswerSteps }) {
       {button("newer_response", "newer", t("answer.newer"), onNewer)}
       {button("show_request_history", "history", t("answer.all"), onAll)}
     </div>
+  );
+}
+
+/** The variables that this answer had nothing for: the next request that needs one is not sent. */
+function NotCaptured({ captures }: { captures: readonly CaptureResultItem[] }) {
+  const { t } = useTranslation("shell");
+  const not = captures.flatMap(({ name, took }) => (took.kind === "notTaken" ? [{ name, why: took.why }] : []));
+  const [first] = not;
+  if (first === undefined) return null;
+  return (
+    <p className="answer-note answer-note-problem" role="alert">
+      {not.length === 1 ? t("capture.notCaptured", { name: first.name, why: notTakenText(t, first.why) }) : t("capture.notCapturedAll", { names: not.map(({ name }) => name).join(", ") })}
+    </p>
   );
 }
 
@@ -306,6 +324,12 @@ function Shown({
           <Headers headers={answer.headers} />
         </Page>
       );
+    case "captures":
+      return (
+        <Page label={t("answer.captures")}>
+          <Captures captures={answer.captures} />
+        </Page>
+      );
     case "timings":
       return (
         <Page label={t("answer.timings")}>
@@ -354,6 +378,58 @@ function Headers({ headers }: { headers: readonly HeaderItem[] }) {
       </tbody>
     </table>
   );
+}
+
+/** What each variable got of the answer. */
+function Captures({ captures }: { captures: readonly CaptureResultItem[] }) {
+  const { t } = useTranslation("shell");
+  return (
+    <table className="rows">
+      <caption className="visually-hidden">{t("answer.captures")}</caption>
+      <thead>
+        <tr>
+          <th scope="col" className="rows-name">
+            {t("rows.capture.variable")}
+          </th>
+          <th scope="col">{t("rows.value")}</th>
+        </tr>
+      </thead>
+      <tbody>
+        {captures.map(({ name, took }) => (
+          <tr key={name}>
+            <th scope="row" className="rows-fixed">
+              {name}
+            </th>
+            <td className="rows-fixed">
+              <Took took={took} />
+            </td>
+          </tr>
+        ))}
+      </tbody>
+    </table>
+  );
+}
+
+function Took({ took }: { took: CaptureResultItem["took"] }) {
+  const { t } = useTranslation("shell");
+  switch (took.kind) {
+    case "taken":
+    case "hidden": {
+      const note = took.kind === "hidden" ? t("variables.hidden") : took.text === "" ? t("variables.empty") : null;
+      return (
+        <>
+          {note === null ? took.kind === "taken" && took.text : <span className="variable-note">{note}</span>}
+          {took.found > 1 && <p className="field-help">{t("capture.firstOf", { amount: took.found })}</p>}
+        </>
+      );
+    }
+    case "notTaken":
+      return <span className="variable-problem">{t("capture.nothing", { why: notTakenText(t, took.why) })}</span>;
+    default: {
+      const unknown: never = took;
+      return unknown;
+    }
+  }
 }
 
 type Fact = readonly [name: string, value: string];

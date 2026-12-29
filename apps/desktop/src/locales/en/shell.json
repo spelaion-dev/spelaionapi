@@ -167,6 +167,7 @@
     "auth": "Authentication",
     "authWith": "Authentication ({{kind}})",
     "options": "Options",
+    "captures": "Captures",
     "wrongJson": {
       "place": "Line {{line}}, column {{column}}: {{what}}",
       "value": "a value is missing here.",
@@ -245,6 +246,20 @@
       "moveOf": "Move part {{row}}",
       "descriptionOf": "Description of part {{row}}",
       "textHelp": "A value that starts with < is the name of a file, and ;type= under a row is its content type."
+    },
+    "capture": {
+      "caption": "What is captured from the response",
+      "variable": "Variable",
+      "from": "From",
+      "at": "Path or name",
+      "matches": "Regular expression",
+      "secret": "Secret",
+      "nameOf": "Variable of capture {{row}}",
+      "fromOf": "Where capture {{row}} is taken from",
+      "atOf": "Path or name of capture {{row}}",
+      "matchesOf": "Regular expression of capture {{row}}",
+      "secretOf": "Capture {{row}} is a secret",
+      "removeOf": "Remove capture {{row}}"
     }
   },
   "draft": {
@@ -272,6 +287,8 @@
       "unreadable": "The file “{{file}}” of the body cannot be read: {{detail}}. Nothing was sent."
     },
     "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them.",
+    "capture": "The capture “{{name}}”: {{problem}}. Nothing was sent.",
+    "capturedTwice": "Two captures are for the variable “{{name}}”: leave only one. Nothing was sent.",
     "notTrusted": "Something of the team's folder is new or has changed since you trusted it. Review it before you send this.",
     "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent.",
     "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
@@ -291,6 +308,7 @@
     "exists": "There is already a file in {{file}}.",
     "link": "{{file}} is a link to somewhere else: nothing is written there.",
     "badName": "“{{name}}” cannot be the name of a file.",
+    "capturedTwice": "Two captures are for the variable “{{name}}”: leave only one.",
     "system": "{{file}}: {{detail}}",
     "wouldNotReadBack": "{{file}} was left as it was: written, it would not have said the same ({{detail}})."
   },
@@ -368,6 +386,7 @@
     "sections": "Parts of the response",
     "bodySection": "Body",
     "headers": "Headers",
+    "captures": "Captures",
     "timings": "Timings",
     "total": "Total",
     "reused": "The connection was already open.",
@@ -973,6 +992,11 @@
     "empty": "Empty",
     "hidden": "Hidden: it may be a secret",
     "secret": "Secret ({{reference}})",
+    "captured": "Captured from a response",
+    "capturedHidden": "Captured from a response, and hidden: it may be a secret",
+    "notCaptured": "Not captured: {{why}}",
+    "forget": "Forget",
+    "forgetOf": "Forget what was captured for “{{name}}”",
     "none": "It has no value here",
     "missing": "It needs {{names}}, which has no value",
     "without": "With no value here: {{names}}",
@@ -997,6 +1021,36 @@
     "makeConfirm": "Make the variable",
     "badName": "Only letters, digits, “_”, “-” and “.”.",
     "exists": "The environment already has “{{name}}”."
+  },
+  "capture": {
+    "help": "When the response arrives, each value goes to its variable, and the requests sent after it in the same environment use it as {{example}}. The values are kept only until SpelaionAPI closes.",
+    "from": {
+      "json": "JSON",
+      "xml": "XML",
+      "header": "Header",
+      "cookie": "Cookie",
+      "body": "Body",
+      "status": "Status"
+    },
+    "notCaptured": "“{{name}}” was not captured: {{why}}.",
+    "notCapturedAll": "These were not captured: {{names}}. Captures says why.",
+    "nothing": "Not captured: {{why}}",
+    "firstOf": "The first of {{amount}}",
+    "not": {
+      "notThere": "there is nothing there in the response",
+      "null": "the response has null there",
+      "noMatch": "the regular expression finds nothing in what is there",
+      "notJson": "the body of the response is not JSON",
+      "notXml": "the body of the response is not XML",
+      "noPrefix": "the body has no prefix “{{name}}”",
+      "valueTooLong": "what is there is too long: 64 KB at most",
+      "bodyTooLong": "the body is too long to look for it there",
+      "bodyTooDeep": "the body has too many things one inside another",
+      "tooMuch": "the path asks for too much of the body",
+      "notFollowed": "the path could not be followed",
+      "stopped": "it took too long and was stopped",
+      "notRead": "the body could not be read"
+    }
   },
   "ask": {
     "secretsTitle": "A secret is needed",
@@ -1039,6 +1093,9 @@
     "trust": "What you trust could not be read: {{detail}}. Nothing was sent.",
     "secretInFileName": "“{{name}}” is a secret, and it cannot be in the name of a file. Nothing was sent.",
     "secretInHost": "“{{name}}” is a secret, and it cannot be in the name of the server. Nothing was sent.",
+    "notCaptured": "“{{name}}” has no value: the last request that captures it did not find it, because {{why}}. Nothing was sent.",
+    "capturedInFileName": "“{{name}}” was captured from a response, and it cannot be in the name of a file. Nothing was sent.",
+    "capturedInServer": "“{{name}}” was captured from a response, and a response cannot say which server something is sent to. Nothing was sent.",
     "secretElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and the request has: {{names}}. Nothing was sent.",
     "notHost": "“{{host}}”, among the servers that the secrets of this environment can go to, is not a server. Nothing was sent.",
     "changed": "The environment changed after it asked. Nothing was sent: send it again to see it as it is now.",

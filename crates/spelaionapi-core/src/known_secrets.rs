@@ -60,6 +60,12 @@ impl KnownSecrets {
         }
     }
 
+    /// One that was not sent, and that the server may know. If it is too short to be found it is
+    /// left: whatever comes back would have it.
+    pub fn add_unsent(&mut self, name: &str, secret: &str) {
+        add_forms(&mut self.whole, name, secret);
+    }
+
     /// One that was written in a request, with what is around it there: a scheme, its quotes, the
     /// names of a cookie. What is found by a name can be a word that says nothing.
     pub fn add_written(&mut self, name: &str, written: &str) {

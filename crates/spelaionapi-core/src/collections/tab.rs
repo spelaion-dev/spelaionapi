@@ -3,7 +3,8 @@
 
 use std::collections::BTreeMap;
 
-use super::model::{Auth, Body, Content, Part, Request, Row};
+use super::model::{Auth, Body, Content, NamedCapture, Part, Request, Row};
+use super::saving::SaveError;
 
 /// What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -21,6 +22,8 @@ pub struct Edited {
     pub body: Option<Body>,
     /// Whether an answer that points somewhere else is followed. `None`: what its folder says.
     pub follow_redirects: Option<bool>,
+    /// What is taken of its answer.
+    pub capture: Vec<NamedCapture>,
 }
 
 impl Edited {
@@ -35,11 +38,13 @@ impl Edited {
             auth: request.auth.clone(),
             body: request.body.clone(),
             follow_redirects: request.options.follow_redirects,
+            capture: NamedCapture::all_of(request),
         }
     }
 
-    /// The request it makes of `was`, which is what its file says; `None` for a new one.
-    pub fn over(self, was: Option<&Request>) -> Request {
+    /// The request it makes of `was`, which is what its file says; `None` for a new one. No file
+    /// can say two captures of the same variable.
+    pub fn over(self, was: Option<&Request>) -> Result<Request, SaveError> {
         let Self {
             method,
             url,
@@ -49,6 +54,7 @@ impl Edited {
             auth,
             mut body,
             follow_redirects,
+            capture,
         } = self;
         let mut request = was.cloned().unwrap_or_else(|| Request::new("", ""));
         // A header that is turned off needs no value, and a tab does not tell none from an empty
@@ -74,9 +80,16 @@ impl Edited {
                 }
             }
         }
+        request.capture = BTreeMap::new();
+        for NamedCapture { name, says } in capture {
+            if request.capture.contains_key(&name) {
+                return Err(SaveError::CapturedTwice { name });
+            }
+            request.capture.insert(name, says);
+        }
         request.options.follow_redirects = follow_redirects;
         request.body = body.filter(|body| !is_blank(body) || request.body.as_ref() == Some(body));
-        Request {
+        Ok(Request {
             method,
             url,
             query,
@@ -84,7 +97,7 @@ impl Edited {
             headers,
             auth,
             ..request
-        }
+        })
     }
 }
 

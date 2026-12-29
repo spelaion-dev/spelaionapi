@@ -7,7 +7,7 @@ use std::path::{Path, PathBuf};
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Collections, CollectionsFolder, Content,
-    Defaults, Edited, Folder, FolderDefaults, InvalidRequest, Origin, Part, Request,
+    Defaults, Edited, Folder, FolderDefaults, InvalidRequest, NamedCapture, Origin, Part, Request,
     RequestProblem, ResolveError, Row, SaveError, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
@@ -1852,6 +1852,7 @@ fn in_a_tab(request: &Request) -> Edited {
         auth: request.auth.clone(),
         body,
         follow_redirects: request.options.follow_redirects,
+        capture: NamedCapture::all_of(request),
     }
 }
 
@@ -1880,7 +1881,7 @@ fn a_tab_that_changed_nothing_makes_the_same_request() {
         "shop/parts",
     ] {
         let was = team.request(id);
-        assert!(in_a_tab(&was).over(Some(&was)) == was, "{id}");
+        assert!(in_a_tab(&was).over(Some(&was)).unwrap() == was, "{id}");
     }
 }
 
@@ -1892,7 +1893,7 @@ fn a_tab_changes_one_line_and_keeps_what_it_does_not_show() {
     let was = team.request(id);
     let mut edited = in_a_tab(&was);
     edited.query[1].value = Some("sent".into());
-    let now = edited.over(Some(&was));
+    let now = edited.over(Some(&was)).unwrap();
     assert_eq!(
         (&now.description, &now.options),
         (&was.description, &was.options)
@@ -1908,9 +1909,9 @@ fn a_tab_changes_one_line_and_keeps_what_it_does_not_show() {
     };
     let mut edited = in_a_tab(&was);
     edited.body = text("");
-    assert_eq!(edited.clone().over(None).body, None);
+    assert_eq!(edited.clone().over(None).unwrap().body, None);
     edited.body = text("<a/>");
-    assert!(edited.clone().over(None).body.is_some());
+    assert!(edited.clone().over(None).unwrap().body.is_some());
     let file = String::new();
     for nothing in [
         Body::Form { fields: vec![] },
@@ -1919,7 +1920,7 @@ fn a_tab_changes_one_line_and_keeps_what_it_does_not_show() {
         Body::File { file },
     ] {
         edited.body = Some(nothing);
-        assert_eq!(edited.clone().over(None).body, None);
+        assert_eq!(edited.clone().over(None).unwrap().body, None);
     }
 }
 
@@ -1932,7 +1933,7 @@ fn the_authentication_of_a_tab_is_saved_and_a_secret_typed_in_it_is_not() {
     let save = |auth| {
         let mut edited = in_a_tab(&was);
         edited.auth = auth;
-        let now = edited.over(Some(&was));
+        let now = edited.over(Some(&was)).unwrap();
         team.folder().save_request(id, Some(&was), &now)
     };
     let key = |value: &str| Auth::ApiKey {

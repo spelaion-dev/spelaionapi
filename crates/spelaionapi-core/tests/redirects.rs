@@ -13,6 +13,7 @@ use hyper::header::{HeaderMap, HeaderValue, LOCATION, SET_COOKIE};
 use servers::*;
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::captures::Captures;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Options, Row,
 };
@@ -128,6 +129,7 @@ impl Person {
             environment: environment.map(|id| folder.open(id).unwrap()),
             request: RequestOf::New,
             trusted: None,
+            captures: Captures::default(),
         };
         let sources = SecretSources {
             environment: Arc::new(|name| (name == "KEPT").then(|| SECRET.to_owned())),

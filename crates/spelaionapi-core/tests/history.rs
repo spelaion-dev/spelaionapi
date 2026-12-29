@@ -11,8 +11,10 @@ use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
 use servers::*;
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::captures::Captures;
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Part, Request, Row,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, CollectionsFolder, Content, NamedCapture, Part,
+    Request, Row,
 };
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, SavedRequest, Step, Unsent};
 use spelaionapi_core::history::{BodyKept, History, Outcome, Past, Sought};
@@ -86,6 +88,7 @@ impl Person {
                 says: Request::new("GET", "/"),
             })),
             trusted: None,
+            captures: Captures::default(),
         };
         let sources = SecretSources {
             environment: Arc::new(|name| match name {
@@ -468,6 +471,15 @@ async fn what_is_kept_can_be_sent_as_it_was_and_is_not_sent_by_seeing_it() {
             text: "{\"a\": \"{{password}}\"}".into(),
             variables: true,
         })),
+        // It names a secret, and has none.
+        capture: vec![NamedCapture {
+            name: "token".into(),
+            says: Capture {
+                matches: Some("token=(.+)".into()),
+                secret: true,
+                ..Capture::new(CaptureFrom::Body)
+            },
+        }],
         ..to(&server, "/u/{id}?q=a%20b")
     };
     let (past, _) = person.send(draft.clone(), "", true).await;
@@ -484,6 +496,7 @@ async fn what_is_kept_can_be_sent_as_it_was_and_is_not_sent_by_seeing_it() {
         (draft.address, draft.path, draft.headers)
     );
     assert_eq!((kept.auth, kept.body), (draft.auth, draft.body));
+    assert_eq!(kept.capture, draft.capture);
     assert!(kept.missing.is_empty() && !kept.without_body);
 }
 

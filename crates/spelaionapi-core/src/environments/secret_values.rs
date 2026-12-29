@@ -19,10 +19,11 @@ use spelaion_files::{FileOf, Secret};
 
 use super::folder::OpenEnvironment;
 use super::model::{SecretAt, Value};
+use crate::captures::{Captured, NotTaken, may_be_shown};
 use crate::collections::variable_names;
 use crate::known_secrets::KnownSecrets;
 use crate::problem::FileProblem;
-use crate::secrets::{is_secret_name, may_be_secret};
+use crate::secrets::is_secret_name;
 use crate::send::Uses;
 
 /// What each variable of a send is worth. It may hold secrets: it has no `Debug`.
@@ -31,6 +32,8 @@ pub(crate) struct Values {
     by_name: BTreeMap<String, Worth>,
     /// The texts that may be a secret too, by the variable's name.
     may_be: Vec<(String, String)>,
+    /// The names of the ones that an answer gave, and not the environment.
+    captured: BTreeSet<String>,
 }
 
 enum Worth {
@@ -67,6 +70,10 @@ impl Values {
             Worth::Text(_) => None,
             Worth::Secret(secret) => Some(secret),
         }
+    }
+
+    pub fn is_captured(&self, name: &str) -> bool {
+        self.captured.contains(name)
     }
 
     /// Whether `value`, before it is replaced, has a secret of these.
@@ -118,6 +125,9 @@ impl AskedSecret {
 pub enum ValueError {
     #[error("the variable `{name}` has no value")]
     None { name: String },
+    /// The last answer that it was looked for in did not have it.
+    #[error("the variable `{name}` was not captured: {why}")]
+    NotCaptured { name: String, why: NotTaken },
     /// `${user.<name>}` and `${env:<NAME>}` of its text that are worth nothing.
     #[error("the variable `{name}` needs {}", missing.join(", "))]
     Missing { name: String, missing: Vec<String> },
@@ -177,20 +187,46 @@ pub(super) fn is_own(value: Option<&Value>) -> bool {
 }
 
 /// What the variables that `uses` names are worth in `environment`, and which ones the person has to say.
-/// `typed` has what they already said.
+/// `typed` has what they already said, and `captured` what an answer gave for one: it goes before
+/// what the environment says, and is never read again for variables of its own.
 pub(super) fn read_values(
-    environment: &OpenEnvironment,
+    environment: Option<&OpenEnvironment>,
     uses: &Uses,
     typed: &BTreeMap<String, Secret>,
+    captured: impl Fn(&str) -> Option<Captured>,
     sources: &SecretSources,
 ) -> Result<(Values, Vec<AskedSecret>), ValueError> {
     // Before any secret is read, which may ask to unlock the keychain or start a program.
     let mut values = Values::default();
     let mut secrets = Vec::new();
+    let says = |name: &str| {
+        let own = environment?;
+        Some((own, own.says.variables.get(name)?))
+    };
     for name in &uses.names {
-        match environment.says.variables.get(name) {
+        let own = says(name);
+        if let Some(captured) = captured(name) {
+            let is_secret = captured.is_secret || is_a_secret(own.map(|(_, value)| value));
+            let value = captured.took.map_err(|why| ValueError::NotCaptured {
+                name: name.clone(),
+                why,
+            })?;
+            let worth = if is_secret {
+                Worth::Secret(value)
+            } else {
+                let text = value.expose().to_owned();
+                if !may_be_shown(name, &text) {
+                    values.may_be.push((name.clone(), text.clone()));
+                }
+                Worth::Text(text)
+            };
+            values.by_name.insert(name.clone(), worth);
+            values.captured.insert(name.clone());
+            continue;
+        }
+        match own {
             None => return Err(ValueError::None { name: name.clone() }),
-            Some(Value::Text(text)) => {
+            Some((environment, Value::Text(text))) => {
                 let from = text;
                 let text = expanded(name, from, environment.personal(), sources)?;
                 if !may_be_told(name, from, &text) {
@@ -198,21 +234,22 @@ pub(super) fn read_values(
                 }
                 values.by_name.insert(name.clone(), Worth::Text(text));
             }
-            Some(Value::Secret(at)) => secrets.push((name, &at.secret)),
+            Some((_, Value::Secret(at))) => secrets.push((name, &at.secret)),
         }
     }
     // Nothing is asked for one that is not sent: what it is compared with is then not known.
     for name in &uses.to_compare {
-        if let Some(Value::Text(text)) = environment.says.variables.get(name)
+        if !values.is_captured(name)
+            && let Some((environment, Value::Text(text))) = says(name)
             && let Ok(text) = expanded(name, text, environment.personal(), sources)
         {
             values.by_name.insert(name.clone(), Worth::Text(text));
         }
     }
     let mut asked = Vec::new();
-    if secrets.is_empty() {
+    let Some(environment) = environment.filter(|_| !secrets.is_empty()) else {
         return Ok((values, asked));
-    }
+    };
     let file = references_in(environment.folder(), environment.of()).map_err(|error| {
         ValueError::Folder {
             detail: error.to_string(),
@@ -247,6 +284,13 @@ pub(super) fn read_values(
         }
     }
     Ok((values, asked))
+}
+
+pub(super) fn is_a_secret(value: Option<&Value>) -> bool {
+    match value {
+        Some(Value::Secret(_)) => true,
+        Some(Value::Text(_)) | None => false,
+    }
 }
 
 /// `text`, of the variable `name`, with its `${…}` replaced.
@@ -289,6 +333,17 @@ pub enum Shown {
     Secret {
         reference: String,
     },
+    /// What an answer gave for it, with its number among the captured ones. With no text, it is a
+    /// secret or may be one.
+    Captured {
+        id: u32,
+        text: Option<String>,
+    },
+    /// The last answer that it was looked for in did not have it.
+    NotCaptured {
+        id: u32,
+        why: NotTaken,
+    },
     /// Nothing gives it a value here.
     None,
     /// `${…}` that are worth nothing.
@@ -303,15 +358,34 @@ fn may_be_told(name: &str, text: &str, worth: &str) -> bool {
         Variable::User(name) | Variable::Env(name) => is_secret_name(name),
     };
     let takes_one = vars::variables(text).is_ok_and(|all| all.iter().any(is_of_a_secret));
-    !(takes_one || is_secret_name(name) || may_be_secret(name, worth))
+    !takes_one && may_be_shown(name, worth)
 }
 
 /// Reads no secret.
 pub(super) fn shown(
     environment: Option<&OpenEnvironment>,
+    captured: Option<Captured>,
     name: &str,
     sources: &SecretSources,
 ) -> Shown {
+    if let Some(Captured {
+        id,
+        took,
+        is_secret,
+        ..
+    }) = captured
+    {
+        let own = environment.and_then(|own| own.says.variables.get(name));
+        let is_secret = is_secret || is_a_secret(own);
+        return match took {
+            Err(why) => Shown::NotCaptured { id, why },
+            Ok(value) => {
+                let is_shown = !is_secret && may_be_shown(name, value.expose());
+                let text = is_shown.then(|| value.expose().to_owned());
+                Shown::Captured { id, text }
+            }
+        };
+    }
     let Some((environment, value)) =
         environment.and_then(|own| Some((own, own.says.variables.get(name)?)))
     else {
@@ -328,6 +402,7 @@ pub(super) fn shown(
             Err(ValueError::UserFile(problem)) => Shown::UserFile(problem),
             Err(
                 ValueError::None { .. }
+                | ValueError::NotCaptured { .. }
                 | ValueError::Reference { .. }
                 | ValueError::Secret { .. }
                 | ValueError::Folder { .. },

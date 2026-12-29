@@ -15,7 +15,7 @@ use regex::Regex;
 
 use url::form_urlencoded;
 
-use crate::collections::{Auth, Body, Content, Row, variables_in};
+use crate::collections::{Auth, Body, Capture, Content, Row, variables_in};
 
 /// What a secret of a known issuer looks like, whatever it is called.
 static SHAPES: LazyLock<Regex> = LazyLock::new(|| {
@@ -939,6 +939,12 @@ impl Hiding {
         let (found, _) = found_in(text);
         self.told_all(text, &found);
         !found.is_empty()
+    }
+
+    /// What is taken of an answer. Only what has the shape of a secret: an expression that looks
+    /// for a token names it, and has none.
+    pub fn capture(&mut self, capture: &mut Capture) {
+        capture.each_text(&mut |text| *text = self.name(text, text));
     }
 
     pub fn rows(&mut self, rows: &mut [Row]) {

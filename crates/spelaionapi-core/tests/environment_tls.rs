@@ -14,6 +14,7 @@ use spelaion_files::keychain::SystemKeychain;
 use spelaion_files::secret_programs::SystemPrograms;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::ProblemReason;
+use spelaionapi_core::captures::Captures;
 use spelaionapi_core::environments::{
     EnvironmentProblem as Wrong, EnvironmentsFolder, NotSent, OpenError, Ready, RequestOf, Step,
     TlsFileProblem as Problem, Unsent,
@@ -107,6 +108,7 @@ fn prepare_with(
         environment,
         request: RequestOf::New,
         trusted: Some(trusted(folder)),
+        captures: Captures::default(),
     };
     match unsent.prepare(&sources(client))? {
         Step::Ready(ready) => Ok(*ready),

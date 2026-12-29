@@ -38,6 +38,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::body::Body;
+use crate::captures::{CaptureResult, Captures, Capturing};
 use connect::{Connection, Sender, has_too_many, open};
 use cookies::Cookies;
 use error::chain;
@@ -81,6 +82,8 @@ pub struct Terms {
     pub tls: TlsSettings,
     pub limits: Limits,
     pub redirects: Redirects,
+    /// What is taken of the answer for the requests after it. `None`: nothing.
+    pub capturing: Option<Capturing>,
 }
 
 /// How long a send may take, without what the person takes to answer.
@@ -102,8 +105,8 @@ impl Default for Limits {
     }
 }
 
-/// Sends requests, and keeps connections open between them, and the cookies that the servers
-/// set. Clones share both.
+/// Sends requests, and keeps connections open between them, the cookies that the servers set and
+/// what is captured of their answers. Clones share all of it.
 #[derive(Clone, Default)]
 pub struct Client {
     shared: Arc<Shared>,
@@ -115,6 +118,7 @@ struct Shared {
     routes: Arc<Routes>,
     tls: Arc<TlsConfigs>,
     cookies: Cookies,
+    captures: Captures,
 }
 
 /// A send under way. Dropping it cancels it.
@@ -158,6 +162,11 @@ impl Client {
             cookies,
             waiting,
         }
+    }
+
+    /// What its requests took of their answers, which is what the ones after them are given.
+    pub fn captures(&self) -> Captures {
+        self.shared.captures.clone()
     }
 
     /// The cookies of an environment, by its key; with `None`, the ones of what is sent in none.
@@ -285,10 +294,11 @@ impl Passed {
 async fn run(
     shared: &Shared,
     outgoing: Outgoing,
-    terms: Terms,
+    mut terms: Terms,
     cookies: &SentCookies,
     lifecycle: &Arc<Lifecycle>,
 ) {
+    let capturing = terms.capturing.take();
     let whole = terms
         .limits
         .whole
@@ -299,13 +309,31 @@ async fn run(
             body,
             received,
             not_followed,
-        }) => lifecycle.done(|timings, hops| {
-            Answer::new(head, body, received, timings).after(hops, not_followed)
-        }),
+        }) => {
+            lifecycle.ended();
+            let captures = take(capturing, &head, &body).await;
+            lifecycle.done(|timings, hops| {
+                let answer = Answer::new(head, body, received, timings);
+                answer.after(hops, not_followed).with(captures)
+            });
+        }
         Ok(Ended::Stream) => {
-            lifecycle.stream_ended(None);
+            lifecycle.ended();
+            let captures = match lifecycle.stream() {
+                Some((head, body)) => take(capturing, &head, &body).await,
+                None => Vec::new(),
+            };
+            lifecycle.stream_ended(None, captures);
         }
         Err(error) => lifecycle.failed(error),
+    }
+}
+
+/// What its request takes of an answer that is here to its end.
+async fn take(capturing: Option<Capturing>, head: &Arc<Head>, body: &Body) -> Vec<CaptureResult> {
+    match capturing {
+        Some(capturing) => capturing.take(head, body).await,
+        None => Vec::new(),
     }
 }
 

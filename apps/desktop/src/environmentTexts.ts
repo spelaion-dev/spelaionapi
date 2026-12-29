@@ -2,7 +2,7 @@
 // in the interface's language.
 import type { TFunction } from "i18next";
 import type { EnvironmentTypeItem_Serialize as EnvironmentTypeItem, UsedVariableItem_Serialize as UsedVariableItem } from "./bindings";
-import { fileProblemText } from "./errorText";
+import { fileProblemText, notTakenText } from "./errorText";
 
 export function typeName(t: TFunction<"shell">, { id, name }: EnvironmentTypeItem): string {
   if (name !== null) return name;
@@ -26,6 +26,11 @@ export function worthText(t: TFunction<"shell">, worth: UsedVariableItem["worth"
       return t("variables.hidden");
     case "secret":
       return t("variables.secret", { reference: worth.reference });
+    case "captured":
+      if (worth.text === null) return t("variables.capturedHidden");
+      return worth.text === "" ? t("variables.empty") : worth.text;
+    case "notCaptured":
+      return t("variables.notCaptured", { why: notTakenText(t, worth.why) });
     case "none":
       return t("variables.none");
     case "missing":

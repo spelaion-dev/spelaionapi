@@ -9,6 +9,7 @@ use spelaion_files::secret_reading::SecretSources;
 use super::redacted::MOST_BODY;
 use super::store::FIND;
 use super::*;
+use crate::captures::Captures;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
 use crate::send::{Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, Timings};
@@ -30,6 +31,7 @@ fn trace_with(address: &str, body: Option<collections::Body>) -> Trace {
         environment: None,
         request: RequestOf::New,
         trusted: None,
+        captures: Captures::default(),
     };
     match unsent.prepare(&SecretSources::system()).unwrap() {
         Step::Ready(ready) => ready.into_trace(),

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::Written;
-use crate::collections::{Auth, Body, Edited, Request, Row};
+use crate::collections::{Auth, Body, Capture, Edited, NamedCapture, Request, Row};
 use crate::secrets::Hiding;
 
 /// A part of a request that is written in one piece.
@@ -42,6 +42,12 @@ struct KeptOptions {
     follow_redirects: Option<bool>,
 }
 
+#[derive(Serialize, Deserialize)]
+struct KeptCapture {
+    name: String,
+    capture: Whole<Capture>,
+}
+
 /// What a tab has, as it is written.
 #[derive(Serialize, Deserialize)]
 pub(super) struct Kept {
@@ -61,6 +67,9 @@ pub(super) struct Kept {
     /// `None`: as `auth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     options: Option<KeptOptions>,
+    /// `None`: as `auth`.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    capture: Option<Vec<KeptCapture>>,
     #[serde(default)]
     others: Vec<Body>,
 }
@@ -122,6 +131,7 @@ impl Kept {
             auth,
             body,
             follow_redirects,
+            capture,
         } = edited;
         let mut missing = Vec::new();
         let kept = Self {
@@ -162,6 +172,20 @@ impl Kept {
             options: Some(KeptOptions {
                 follow_redirects: *follow_redirects,
             }),
+            capture: Some(
+                capture
+                    .iter()
+                    .map(|NamedCapture { name, says }| KeptCapture {
+                        name: name.clone(),
+                        capture: whole(
+                            says,
+                            file.and_then(|f| f.capture.get(name)),
+                            &mut missing,
+                            Hiding::capture,
+                        ),
+                    })
+                    .collect(),
+            ),
             others: others
                 .iter()
                 .map(|body| whole(body, None, &mut missing, |h, body| h.body(body)).says)
@@ -227,6 +251,17 @@ impl Kept {
                 Some(KeptOptions { follow_redirects }) => follow_redirects,
                 None => file.and_then(|f| f.options.follow_redirects),
             },
+            capture: match self.capture {
+                Some(kept) => kept
+                    .into_iter()
+                    .map(|KeptCapture { name, capture }| {
+                        let own = file.and_then(|f| f.capture.get(&name));
+                        let says = whole(capture, own, &mut missing);
+                        NamedCapture { name, says }
+                    })
+                    .collect(),
+                None => file.map(NamedCapture::all_of).unwrap_or_default(),
+            },
         };
         let others = self.others;
         (Written { edited, others }, missing)
@@ -250,6 +285,9 @@ pub(super) fn seen(request: &Request) -> Option<String> {
     }
     if let Some(body) = &mut request.body {
         hiding.body(body);
+    }
+    for capture in request.capture.values_mut() {
+        hiding.capture(capture);
     }
     toml::to_string(&request).ok()
 }

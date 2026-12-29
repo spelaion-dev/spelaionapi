@@ -72,6 +72,7 @@ mod tests {
                     auth: None,
                     body: None,
                     follow_redirects: None,
+                    capture: Vec::new(),
                 },
                 others: Vec::new(),
             }),

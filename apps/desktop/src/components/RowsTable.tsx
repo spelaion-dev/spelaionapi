@@ -1,7 +1,7 @@
 import type { KeyboardEvent } from "react";
 import { useTranslation } from "react-i18next";
 import type { Row } from "../address";
-import { BLANK_PART, type PartRow } from "../drafts";
+import { BLANK_CAPTURE, BLANK_PART, CAPTURE_FROM, type CaptureRow, hasPlace, type PartRow } from "../drafts";
 import { CONTENT_TYPES, HEADER_NAMES, valuesOf } from "../headers";
 import type { RowsKind } from "../rowsText";
 import { useRowDrag } from "../useRowDrag";
@@ -96,15 +96,15 @@ function NameCell({ label, value, suggestions, onChange }: { label: string; valu
 
 const NAME_FIELD = "rows-field rows-field-name";
 
-function ValueCell({ label, called, value, suggestions, onChange }: { label: string; called: string; value: string; suggestions?: readonly string[]; onChange: (value: string) => void }) {
+function ValueCell({ label, called, value, takesVariables = true, suggestions, onChange }: { label: string; called: string; value: string; takesVariables?: boolean; suggestions?: readonly string[]; onChange: (value: string) => void }) {
   return (
     <td>
-      {hasLines(value) ? <LinesField label={label} value={value} /> : <VariableField className="rows-field" aria-label={label} called={called} value={value} suggestions={suggestions ?? []} onChange={onChange} />}
+      {hasLines(value) ? <LinesField label={label} value={value} /> : <VariableField className="rows-field" aria-label={label} called={called} value={value} takesVariables={takesVariables} suggestions={suggestions ?? []} onChange={onChange} />}
     </td>
   );
 }
 
-function RemoveCell({ kind, row, isBlank, onRemove }: { kind: RowsKind; row: number; isBlank: boolean; onRemove: () => void }) {
+function RemoveCell({ kind, row, isBlank, onRemove }: { kind: RowsKind | "capture"; row: number; isBlank: boolean; onRemove: () => void }) {
   const { t } = useTranslation("shell");
   return (
     <td className="rows-tool">
@@ -264,6 +264,69 @@ export function PartsTable({
               <ValueCell label={t("rows.part.typeOf", { row })} called="content_type" value={contentType} suggestions={CONTENT_TYPES} onChange={(contentType) => onChange(id, { contentType })} />
               <DescriptionCell kind="part" row={row} isBlank={isBlank} description={description} onChange={(description) => onChange(id, { description })} />
               <RemoveCell kind="part" row={row} isBlank={isBlank} onRemove={() => onRemove(id)} />
+            </tr>
+          );
+        })}
+      </tbody>
+    </table>
+  );
+}
+
+/** What is taken of the answer: the variable that gets each value, and where it is. */
+export function CapturesTable({
+  captures,
+  nextRow,
+  onChange,
+  onRemove,
+}: {
+  captures: readonly CaptureRow[];
+  nextRow: number;
+  onChange: (id: number, change: Partial<Omit<CaptureRow, "id">>) => void;
+  onRemove: (id: number) => void;
+}) {
+  const { t } = useTranslation("shell");
+  return (
+    <table className="rows">
+      <caption className="visually-hidden">{t("rows.capture.caption")}</caption>
+      <thead>
+        <tr>
+          <th scope="col" className="rows-name-part">
+            {t("rows.capture.variable")}
+          </th>
+          <th scope="col" className="rows-kind">
+            {t("rows.capture.from")}
+          </th>
+          <th scope="col">{t("rows.capture.at")}</th>
+          <th scope="col" className="rows-type">
+            {t("rows.capture.matches")}
+          </th>
+          <th scope="col" className="rows-secret">
+            {t("rows.capture.secret")}
+          </th>
+          <ToolHeading>{t("rows.remove")}</ToolHeading>
+        </tr>
+      </thead>
+      <tbody>
+        {[...captures, { ...BLANK_CAPTURE, id: nextRow }].map(({ id, name, from, at, matches, secret, description }, place) => {
+          const row = place + 1;
+          return (
+            <tr key={id} title={description ?? undefined}>
+              <NameCell label={t("rows.capture.nameOf", { row })} value={name} onChange={(name) => onChange(id, { name })} />
+              <td>
+                <select className="rows-field" aria-label={t("rows.capture.fromOf", { row })} value={from} onChange={(event) => onChange(id, { from: event.target.value as CaptureRow["from"] })}>
+                  {CAPTURE_FROM.map((one) => (
+                    <option key={one} value={one}>
+                      {t(`capture.from.${one}`)}
+                    </option>
+                  ))}
+                </select>
+              </td>
+              {hasPlace(from) ? <ValueCell label={t("rows.capture.atOf", { row })} called="" takesVariables={false} value={at} onChange={(at) => onChange(id, { at })} /> : <td />}
+              <ValueCell label={t("rows.capture.matchesOf", { row })} called="" takesVariables={false} value={matches} onChange={(matches) => onChange(id, { matches })} />
+              <td className="rows-secret">
+                <input type="checkbox" aria-label={t("rows.capture.secretOf", { row })} checked={secret} onChange={(event) => onChange(id, { secret: event.target.checked })} />
+              </td>
+              <RemoveCell kind="capture" row={row} isBlank={place === captures.length} onRemove={() => onRemove(id)} />
             </tr>
           );
         })}

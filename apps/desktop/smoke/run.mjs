@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
+import { EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, SESSION, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -1493,6 +1493,69 @@ const steps = [
       await page.waitFor("the focus still in the dialog", `document.activeElement?.closest('dialog[open]') !== null`);
       await page.clickButton(dialog.close);
       await page.waitForNoDialog();
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
+    "what a request takes of its answer feeds the next one, and is written nowhere",
+    async () => {
+      const { request, answer, capture, rows, variables, inEnvironment } = texts.en;
+      const inPanel = (selector, text) => page.waitFor(text, `document.querySelector('.tab-panel:not([hidden]) ${selector}')?.textContent.includes(${JSON.stringify(text)})`);
+      const captureOf = async (row, name, at) => {
+        await page.replaceIn(rowField(rows.capture.nameOf, row), name);
+        await page.replaceIn(rowField(rows.capture.atOf, row), at);
+      };
+      await page.press("T", { ctrl: true });
+      await page.choose(request.sections, "captures");
+      await captureOf(1, "session", "$.session");
+      await captureOf(2, "order", "$.order.id");
+      await captureOf(3, "nobody", "$.nobody");
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(rowField(rows.capture.secretOf, 1)))}).click()`);
+      await page.sendTo(`${server.address}/session`);
+      await page.waitForAnswer("200 OK");
+      const isNot = capture.not.notThere;
+      await inPanel(".answer-note-problem", capture.notCaptured.replace("{{name}}", "nobody").replace("{{why}}", isNot));
+      await page.choose(answer.sections, "captures");
+      await inPanel(".answer-page", "4021");
+      await inPanel(".answer-page", variables.hidden);
+      expect(!(await driver.evaluate("document.querySelector('.tab-panel:not([hidden]) .answer-page').textContent")).includes(SESSION), "a secret that was captured is seen");
+      await page.accessible("what a request takes of its answer");
+      await page.shot("61-captures-light");
+
+      // Another one, in another tab, is sent with them.
+      await page.press("T", { ctrl: true });
+      await page.choose(request.sections, "headers");
+      await page.replaceIn(rowField(rows.header.nameOf, 1), "X-Session");
+      await page.replaceIn(rowField(rows.header.valueOf, 1), "{{session}}");
+      await page.sendTo(`${server.address}/echo-of-captures?order={{order}}`);
+      await page.waitForAnswer("200 OK");
+      const sent = await echoed();
+      expect(sent.url === "/echo-of-captures?order=4021" && sent.headers[sent.headers.indexOf("X-Session") + 1] === SESSION, `the server was sent ${JSON.stringify(sent)}`);
+      await page.choose(request.sections, "variables");
+      await inPanel(".request-section", variables.captured);
+      await page.accessible("the variables that were captured");
+      await page.shot("62-captured-variables-light");
+
+      // One that has nothing is not sent without it.
+      const asked = server.asked("/echo-of-captures");
+      await page.sendTo(`${server.address}/echo-of-captures?who={{nobody}}`);
+      await inPanel(".request-refused", inEnvironment.notCaptured.replace("{{name}}", "nobody").replace("{{why}}", isNot));
+      expect(server.asked("/echo-of-captures") === asked, "it was sent with nothing in the place of a variable");
+
+      // Everything that the app keeps is written by now, and nothing of it has the secret. What it
+      // locks for itself cannot be read, and holds nothing.
+      const files = () => readdirSync(personal, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile() && !/\.lock$|-shm$/.test(entry.name)).map(({ parentPath, name }) => [name, readFileSync(join(parentPath, name), "latin1")]);
+      const isIn = (start, text) => files().some(([name, holds]) => name.startsWith(start) && holds.includes(text));
+      for (const deadline = Date.now() + 10_000; !(isIn("history.db", "echo-of-captures") && isIn("open-tabs.toml", "$.order.id")); await sleep(100)) expect(Date.now() < deadline, "the history or the open tabs were not written");
+      const having = files().flatMap(([name, holds]) => (holds.includes(SESSION) ? [name] : []));
+      expect(having.length === 0, `a secret that was captured is written in ${having.join(", ")}`);
+
+      // Forgotten, it is worth nothing again.
+      await page.replace(".request-address", `${server.address}/echo-of-captures?order={{order}}`);
+      await page.clickButton(variables.forgetOf.replace("{{name}}", "order"), { label: true });
+      await inPanel(".request-section", variables.none);
+      await loseTab();
       await loseTab();
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
     },

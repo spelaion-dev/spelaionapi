@@ -83,6 +83,13 @@ pub(crate) fn fill_path(
     Ok(filled)
 }
 
+/// What `address`, which has no query, has before its path. Each value there is written as it is
+/// (`replace_in_address`), and one that is long enough says the path too.
+pub(crate) fn before_path(address: &str) -> &str {
+    let path = split_address(address).map_or("", |(_, path)| path);
+    &address[..address.len() - path.len()]
+}
+
 /// `address`, which has no query, with each of its variables as `worth` says. Before the path a
 /// value is what it says: it may be the whole start of an address. In the path it is one segment,
 /// as a `{name}` is.
@@ -90,8 +97,8 @@ pub(crate) fn replace_in_address(
     address: &str,
     worth: impl Fn(&str) -> Option<String>,
 ) -> Result<String, NotReplaced> {
-    let path = split_address(address).map_or("", |(_, path)| path);
-    let start = &address[..address.len() - path.len()];
+    let start = before_path(address);
+    let path = &address[start.len()..];
     // Its braces are of no `{name}`.
     let as_it_is = |name: &str| {
         let value = worth(name)?;

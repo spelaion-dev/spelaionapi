@@ -60,6 +60,7 @@ export function VariablesProvider({
   handle,
   onEditEnvironment,
   onChanged,
+  onCaptured,
   onMake,
   children,
 }: {
@@ -68,6 +69,8 @@ export function VariablesProvider({
   onEditEnvironment: (id: string) => void;
   /** The file of the environment is another now. */
   onChanged: () => Promise<void>;
+  /** What was captured is something else now. */
+  onCaptured: () => void;
   /** A text is to be a variable of the environment that is chosen. */
   onMake: (selected: Selected) => void;
   children: ReactNode;
@@ -200,6 +203,7 @@ export function VariablesProvider({
             onHold={() => setCard((now) => now && { ...now, held: true })}
             onEditEnvironment={onEditEnvironment}
             onChanged={onChanged}
+            onCaptured={onCaptured}
             onClose={() => {
               pointing.current = null;
               setCard(null);
@@ -224,6 +228,7 @@ function VariableCard({
   onHold,
   onEditEnvironment,
   onChanged,
+  onCaptured,
   onClose,
 }: {
   card: Card;
@@ -233,6 +238,7 @@ function VariableCard({
   onHold: () => void;
   onEditEnvironment: (id: string) => void;
   onChanged: () => Promise<void>;
+  onCaptured: () => void;
   onClose: () => void;
 }) {
   const { t } = useTranslation("shell");
@@ -305,6 +311,15 @@ function VariableCard({
     setFailure(null);
     setEditing({ says: result.data, value: now?.value ?? "" });
   };
+  const forget = async (captured: number) => {
+    if (busy) return;
+    setBusy(true);
+    const result = await commands.forgetCaptured(environment?.id ?? null, captured);
+    setBusy(false);
+    if (result.status === "error") return setFailure(errorText(t, result.error));
+    onCaptured();
+    close();
+  };
   const save = async (event: FormEvent) => {
     event.preventDefault();
     if (environment === null || editing === null || busy) return;
@@ -336,7 +351,7 @@ function VariableCard({
         <WorthText worth={worth} />
       </p>
       <p id={`${id}-from`} className="field-help">
-        {environment === null ? t("variables.noEnvironment") : environment.team === null ? t("variables.from", { environment: environment.name }) : t("variables.fromTeam", { environment: environment.name, team: environment.team })}
+        {worth.kind === "captured" ? t("variables.captured") : environment === null ? t("variables.noEnvironment") : environment.team === null ? t("variables.from", { environment: environment.name }) : t("variables.fromTeam", { environment: environment.name, team: environment.team })}
       </p>
       {editing !== null && environment !== null ? (
         <form className="variable-card-form" onSubmit={(event) => void save(event)}>
@@ -364,6 +379,13 @@ function VariableCard({
             </button>
           </div>
         </form>
+      ) : worth.kind === "captured" || worth.kind === "notCaptured" ? (
+        // It is worth more than what the environment says: nothing would change by writing there.
+        <div className="variable-card-actions">
+          <button type="button" className="button" onClick={() => void forget(worth.id)}>
+            {t("variables.forget")}
+          </button>
+        </div>
       ) : (
         environment !== null && (
           <div className="variable-card-actions">

@@ -124,6 +124,7 @@ impl Person {
             environment: Some(folder.open(id).unwrap()),
             request: RequestOf::New,
             trusted: Some(self.trusted()),
+            captures: self.client.captures(),
         };
         unsent.prepare(&self.sources())
     }

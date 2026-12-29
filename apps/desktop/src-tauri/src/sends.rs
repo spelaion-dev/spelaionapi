@@ -11,7 +11,9 @@ use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::body::{Body, Events};
-use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Request, Row};
+use spelaionapi_core::collections::{
+    Auth, BodyFileProblem, NamedCapture, Options, PathProblem, Request, Row,
+};
 use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
@@ -29,10 +31,12 @@ use crate::answers::{
     AnswerItem, BodyViewItem, HopItem, StreamItem, Text, TimingsItem, blocking, milliseconds,
     text_of,
 };
+use crate::captures::CaptureItem;
 use crate::environments::{EnvironmentItem, unsent};
 use crate::error::{CmdResult, CommandError};
 use crate::folders::Reviews;
 use crate::history::keep;
+use crate::problems::RequestProblemItem;
 use crate::requests::{AuthItem, BodyItem, Requests, ShownItem};
 
 /// The client, and the sends that a tab still has.
@@ -283,6 +287,8 @@ pub struct DraftItem {
     pub body: BodyItem,
     /// `null`: what its folder says.
     pub follow_redirects: Option<bool>,
+    /// What is taken of its answer.
+    pub capture: Vec<CaptureItem>,
     /// The folder it is in or will be in, whose values it takes.
     pub folder: Option<String>,
     /// The saved request it is, as the tab was given it: its file had the rest, its other options.
@@ -321,6 +327,7 @@ impl DraftItem {
             path: self.path.into_iter().collect(),
             headers: headers.collect(),
             body: self.body.into(),
+            capture: self.capture.into_iter().map(NamedCapture::from).collect(),
             auth: self.auth.map(Auth::from),
             options: Options {
                 follow_redirects: self.follow_redirects,
@@ -442,6 +449,14 @@ pub enum DraftProblemItem {
         problem: BodyFileProblemItem,
     },
     TypeOfParts,
+    /// What it takes of its answer for the variable `name` cannot be looked for.
+    Capture {
+        name: String,
+        problem: RequestProblemItem,
+    },
+    CapturedTwice {
+        name: String,
+    },
     /// Something of a team has to be reviewed first.
     NotTrusted,
     /// A folder's credential, that `file` gives for another server.
@@ -505,6 +520,11 @@ impl From<DraftProblem> for DraftProblemItem {
                 problem: problem.into(),
             },
             DraftProblem::TypeOfParts => Self::TypeOfParts,
+            DraftProblem::Capture { name, problem } => Self::Capture {
+                name,
+                problem: (&problem).into(),
+            },
+            DraftProblem::CapturedTwice { name } => Self::CapturedTwice { name },
             DraftProblem::NotTrusted | DraftProblem::FileNotTrusted(_) => Self::NotTrusted,
             DraftProblem::CredentialElsewhere { name, file } => Self::CredentialElsewhere {
                 name,
@@ -1164,7 +1184,7 @@ pub async fn send_request(
         | One::Sent(_)
         | One::Past(_)) => Err(other),
     })?;
-    let step = match unsent(draft, &requests).await {
+    let step = match unsent(draft, &requests, &sends).await {
         // Its secrets are read, and the files of its body are opened.
         Ok(unsent) => next(&reviews, move || unsent.prepare(&SecretSources::system())).await,
         Err(error) => Err(error),
@@ -1347,6 +1367,7 @@ mod tests {
             environment: None,
             request: spelaionapi_core::environments::RequestOf::New,
             trusted: None,
+            captures: spelaionapi_core::captures::Captures::default(),
         };
         for state in [One::New, One::Working] {
             let sends = with(1, state);

@@ -237,7 +237,10 @@ export const commands = {
 	 *  go to the keychain, and the one of a variable that has another name goes on with it.
 	 */
 	saveEnvironment: (id: string, was: EnvironmentSaysItem_Deserialize, now: EnvironmentSaysItem_Deserialize, typed: NewSecretItem[], renamed: RenamedVariableItem[]) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("save_environment", { id, was, now, typed, renamed })),
-	/**  Deletes an environment, and the secrets that are only its own. Its cookies go with it. */
+	/**
+	 *  Deletes an environment, and the secrets that are only its own. Its cookies go with it, and what was
+	 *  captured in it.
+	 */
 	deleteEnvironment: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_environment", { id })),
 	/**
 	 *  The variables that a tab's request uses, with what its folders give, and what each one is
@@ -245,10 +248,10 @@ export const commands = {
 	 */
 	variablesUsed: (draft: DraftItem_Deserialize) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_used", { draft })),
 	/**
-	 *  Every variable that a request can use where it would be sent, in order, and what each one is
-	 *  worth there. Reads no secret.
+	 *  Every variable that a request of `folder` could use where it would be sent, in order, and what
+	 *  each one is worth there. Reads no secret.
 	 */
-	variablesOf: (environment: string | null) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_of", { environment })),
+	variablesOf: (environment: string | null, folder: string | null) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_of", { environment, folder })),
 	/**  The cookies of an environment; with `null`, the ones of what is sent in none. */
 	listCookies: (environment: string | null) => typedError<CookieItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_cookies", { environment })),
 	/**  What one of them is worth; `null` when it is not there any more. */
@@ -256,6 +259,8 @@ export const commands = {
 	deleteCookie: (environment: string | null, id: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_cookie", { environment, id })),
 	/**  Deletes the ones of that environment, and no other's. */
 	clearCookies: (environment: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_cookies", { environment })),
+	/**  Forgets what the variable `id` got of an answer in an environment; with `null`, in none. */
+	forgetCaptured: (environment: string | null, id: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("forget_captured", { environment, id })),
 	/**  The last sends of the ones that are what is `sought`, or the ones before `before`. */
 	listHistory: (sought: SoughtItem_Deserialize, before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { sought, before })),
 	/**
@@ -363,6 +368,8 @@ export type AnswerItem_Deserialize = {
 	cut?: CutItem_Deserialize | null,
 	/**  What it can be drawn as, if it is not a picture. */
 	drawing?: DrawingItem | null,
+	/**  What the request took of it for the ones sent after it. */
+	captures: CaptureResultItem[],
 };
 
 /**  A whole answer without its body, which is read by `read_body`. */
@@ -391,6 +398,8 @@ export type AnswerItem_Serialize = {
 	cut: CutItem_Serialize | null,
 	/**  What it can be drawn as, if it is not a picture. */
 	drawing: DrawingItem | null,
+	/**  What the request took of it for the ones sent after it. */
+	captures: CaptureResultItem[],
 };
 
 export type ArrivalItem = "no" | "maybe" | "yes";
@@ -555,6 +564,45 @@ export type BodyWindowItem = {
 	/**  The first row, from 0. */
 	first: number,
 	count: number,
+};
+
+/**  Where in an answer a value is. */
+export type CaptureFromItem = "json" | "xml" | "header" | "cookie" | "body" | "status";
+
+/**  One of the captures of a request. */
+export type CaptureItem = CaptureItem_Serialize | CaptureItem_Deserialize;
+
+/**  One of the captures of a request. */
+export type CaptureItem_Deserialize = {
+	/**  The variable's. */
+	name: string,
+	from: CaptureFromItem,
+	/**  The path or the name; empty for the body and the status, which have none. */
+	at: string,
+	/**  The regular expression; empty when it has none. */
+	matches: string,
+	secret: boolean,
+	description?: string | null,
+};
+
+/**  One of the captures of a request. */
+export type CaptureItem_Serialize = {
+	/**  The variable's. */
+	name: string,
+	from: CaptureFromItem,
+	/**  The path or the name; empty for the body and the status, which have none. */
+	at: string,
+	/**  The regular expression; empty when it has none. */
+	matches: string,
+	secret: boolean,
+	description: string | null,
+};
+
+/**  What became of one of the captures of a request. */
+export type CaptureResultItem = {
+	/**  The variable's. */
+	name: string,
+	took: TookItem,
 };
 
 export type CellItem = {
@@ -875,6 +923,8 @@ export type DraftItem_Deserialize = {
 	body: BodyItem_Deserialize,
 	/**  `null`: what its folder says. */
 	followRedirects?: boolean | null,
+	/**  What is taken of its answer. */
+	capture: CaptureItem_Deserialize[],
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder?: string | null,
 	/**  The saved request it is, as the tab was given it: its file had the rest, its other options. */
@@ -896,6 +946,8 @@ export type DraftItem_Serialize = {
 	body: BodyItem_Serialize,
 	/**  `null`: what its folder says. */
 	followRedirects: boolean | null,
+	/**  What is taken of its answer. */
+	capture: CaptureItem_Serialize[],
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder: string | null,
 	/**  The saved request it is, as the tab was given it: its file had the rest, its other options. */
@@ -908,6 +960,8 @@ export type DraftItem_Serialize = {
 export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
+/**  What it takes of its answer for the variable `name` cannot be looked for. */
+{ kind: "capture"; name: string; problem: RequestProblemItem } | { kind: "capturedTwice"; name: string } | 
 /**  Something of a team has to be reviewed first. */
 { kind: "notTrusted" } | 
 /**  A folder's credential, that `file` gives for another server. */
@@ -931,6 +985,8 @@ export type EditedItem_Deserialize = {
 	body: BodyItem_Deserialize,
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects?: boolean | null,
+	/**  What it takes of its answer. */
+	capture: CaptureItem_Deserialize[],
 };
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
@@ -946,6 +1002,8 @@ export type EditedItem_Serialize = {
 	body: BodyItem_Serialize,
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects: boolean | null,
+	/**  What it takes of its answer. */
+	capture: CaptureItem_Serialize[],
 };
 
 /**  An environment as it is named where it is chosen, and where it asks. */
@@ -1452,7 +1510,9 @@ export type NotInEnvironmentItem = NotInEnvironmentItem_Serialize | NotInEnviron
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Deserialize = 
 /**  The `${…}` of a variable's text that are worth nothing. */
-{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | 
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Deserialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Deserialize } | { kind: "folder"; detail: string } | 
+/**  The last answer that the variable was looked for in did not have it. */
+{ kind: "notCaptured"; name: string; why: NotTakenItem } | { kind: "capturedInFileName"; name: string } | { kind: "capturedInServer"; name: string } | { kind: "anotherTeams" } | 
 /**  Something of the team in `folder` has to be reviewed first. */
 { kind: "notTrusted"; folder: string } | 
 /**  What the person trusts could not be read. */
@@ -1463,7 +1523,9 @@ export type NotInEnvironmentItem_Deserialize =
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
 /**  The `${…}` of a variable's text that are worth nothing. */
-{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Serialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string } | { kind: "anotherTeams" } | 
+{ kind: "missing"; name: string; missing: string[] } | { kind: "userFile"; problem: FileProblemItem_Serialize } | { kind: "reference"; name: string; problem: ReferenceProblemItem } | { kind: "secret"; name: string; problem: SecretProblemItem_Serialize } | { kind: "notKept"; name: string; problem: SecretProblemItem_Serialize } | { kind: "folder"; detail: string } | 
+/**  The last answer that the variable was looked for in did not have it. */
+{ kind: "notCaptured"; name: string; why: NotTakenItem } | { kind: "capturedInFileName"; name: string } | { kind: "capturedInServer"; name: string } | { kind: "anotherTeams" } | 
 /**  Something of the team in `folder` has to be reviewed first. */
 { kind: "notTrusted"; folder: string } | 
 /**  What the person trusts could not be read. */
@@ -1476,6 +1538,9 @@ export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "neit
 
 /**  Why a picture, or what is drawn, is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
+
+/**  Why an answer gave no value. */
+export type NotTakenItem = { kind: "notThere" } | { kind: "null" } | { kind: "noMatch" } | { kind: "notJson" } | { kind: "notXml" } | { kind: "noPrefix"; name: string } | { kind: "valueTooLong" } | { kind: "bodyTooLong" } | { kind: "bodyTooDeep" } | { kind: "tooMuch" } | { kind: "notFollowed" } | { kind: "stopped" } | { kind: "notRead" };
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
@@ -1566,6 +1631,7 @@ export type PastItem_Deserialize = {
 	body: BodyItem_Deserialize,
 	/**  `null`: what its folder says. */
 	followRedirects?: boolean | null,
+	capture: CaptureItem_Deserialize[],
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */
@@ -1590,6 +1656,7 @@ export type PastItem_Serialize = {
 	body: BodyItem_Serialize,
 	/**  `null`: what its folder says. */
 	followRedirects: boolean | null,
+	capture: CaptureItem_Serialize[],
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */
@@ -2008,7 +2075,9 @@ export type SaveProblemItem_Deserialize =
 /**  A file of its body, in the team's folder, cannot be read to copy it. */
 { kind: "bodyFile"; file: string } | 
 /**  It is not as the person trusted it. */
-{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "bodyFileNotTrusted"; file: string } | 
+/**  Two captures are of the same variable. */
+{ kind: "capturedTwice"; name: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
 
 /**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
 export type SaveProblemItem_Serialize = 
@@ -2019,7 +2088,9 @@ export type SaveProblemItem_Serialize =
 /**  A file of its body, in the team's folder, cannot be read to copy it. */
 { kind: "bodyFile"; file: string } | 
 /**  It is not as the person trusted it. */
-{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "bodyFileNotTrusted"; file: string } | 
+/**  Two captures are of the same variable. */
+{ kind: "capturedTwice"; name: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
 
 /**  A tab that is a new request now. */
 export type SavedNewItem = SavedNewItem_Serialize | SavedNewItem_Deserialize;
@@ -2410,6 +2481,13 @@ export type TlsProblemItem = "untrusted" | "expired" | "notValidYet" | "otherNam
 /**  How an environment's type looks. */
 export type ToneItem = "neutral" | "green" | "blue" | "amber" | "red";
 
+/**  What a variable got of an answer. */
+export type TookItem = { kind: "taken"; text: string; 
+/**  How many there were: this is the first. */
+found: number } | 
+/**  It is a secret, or it may be one. */
+{ kind: "hidden"; found: number } | { kind: "notTaken"; why: NotTakenItem };
+
 export type TreeItemItem = { kind: "request"; id: string } | { kind: "folder"; id: string };
 
 /**  The tree, flat: an id says where each one is. */
@@ -2502,6 +2580,12 @@ export type WorthItem_Deserialize = { kind: "text"; text: string } |
 { kind: "hidden" } | 
 /**  Where it is read when it is sent. */
 { kind: "secret"; reference: string } | 
+/**  What an answer gave for it, with the number that `forget_captured` takes. */
+{ kind: "captured"; id: number; 
+/**  `null`: it is a secret, or it may be one. */
+text?: string | null } | 
+/**  The last answer that it was looked for in did not have it. */
+{ kind: "notCaptured"; id: number; why: NotTakenItem } | 
 /**  Nothing gives it a value. */
 { kind: "none" } | 
 /**  The `${…}` of its text that are worth nothing. */
@@ -2513,6 +2597,12 @@ export type WorthItem_Serialize = { kind: "text"; text: string } |
 { kind: "hidden" } | 
 /**  Where it is read when it is sent. */
 { kind: "secret"; reference: string } | 
+/**  What an answer gave for it, with the number that `forget_captured` takes. */
+{ kind: "captured"; id: number; 
+/**  `null`: it is a secret, or it may be one. */
+text: string | null } | 
+/**  The last answer that it was looked for in did not have it. */
+{ kind: "notCaptured"; id: number; why: NotTakenItem } | 
 /**  Nothing gives it a value. */
 { kind: "none" } | 
 /**  The `${…}` of its text that are worth nothing. */

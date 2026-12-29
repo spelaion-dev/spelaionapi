@@ -7,7 +7,7 @@ export type Worth = UsedVariableItem["worth"];
 /** What each variable is worth where a request would be sent now. The core says it, and gives no
  *  secret. */
 export type Variables = {
-  /** `null`: no environment is chosen, and no variable has a value. */
+  /** `null`: none is chosen, and only what was captured without one has a value. */
   readonly environment: EnvironmentItem | null;
   /** In alphabetical order. */
   readonly all: readonly UsedVariableItem[];
@@ -21,7 +21,9 @@ export function hasValue(worth: Worth | undefined): boolean {
     case "text":
     case "hidden":
     case "secret":
+    case "captured":
       return true;
+    case "notCaptured":
     case "none":
     case "missing":
     case "userFile":
@@ -33,9 +35,10 @@ export function hasValue(worth: Worth | undefined): boolean {
   }
 }
 
-/** The variables of the environment that is chosen; `null` while they are not known, or when it
- *  does not load. They are asked for again when the environments are read again. */
-export function useVariables(environments: Environments | null): Variables | null {
+/** What a request of `folder` could use in the environment that is chosen; `null` while it is not
+ *  known, or when that does not load. It is asked for again when the environments are read again
+ *  and when what was captured is something else, which `captured` counts. */
+export function useVariables(environments: Environments | null, folder: string | null, captured: number): Variables | null {
   const [known, setKnown] = useState<{ readonly of: string | null; readonly variables: Variables } | null>(null);
   const active = environments?.state.active ?? null;
   useEffect(() => {
@@ -43,7 +46,7 @@ export function useVariables(environments: Environments | null): Variables | nul
     let isLast = true;
     const { chosen } = environments;
     const environment = chosen.kind === "one" ? chosen.environment : null;
-    void commands.variablesOf(active).then((result) => {
+    void commands.variablesOf(active, folder).then((result) => {
       if (!isLast) return;
       if (result.status === "error") return setKnown(null);
       setKnown({ of: active, variables: { environment, all: result.data, worth: new Map(result.data.map(({ name, worth }) => [name, worth])) } });
@@ -51,7 +54,7 @@ export function useVariables(environments: Environments | null): Variables | nul
     return () => {
       isLast = false;
     };
-  }, [active, environments]);
+  }, [active, environments, folder, captured]);
   // Never those of the environment that was chosen before.
   return environments !== null && known?.of === active ? known.variables : null;
 }
