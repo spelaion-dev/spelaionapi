@@ -21,7 +21,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { ELSEWHERE, EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyTo, WORDS } from "./server.mjs";
+import { ELSEWHERE, EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyThatWants, proxyTo, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -1545,6 +1545,21 @@ const steps = [
       await page.shot("66-way-light");
       await page.choose(answer.sections, "body");
       proxy.close();
+
+      // One that does not take a password as it is: it is said, and nobody is asked for it.
+      const other = await proxyThatWants("Negotiate", "NTLM");
+      await openSettings();
+      await page.select(settings.proxyType, "http");
+      await saved('type = "http"');
+      await write(settings.proxyPort, String(other.port));
+      await saved(`port = ${other.port}`);
+      await closeSettings();
+      await page.sendByCommand();
+      await page.waitForAnswer(answer.failedIn.route);
+      await inAnswer(texts.en.send.proxy.asksOtherwise.replace("{{proxy}}", `127.0.0.1:${other.port}`).replace("{{ways}}", "Negotiate, NTLM"));
+      await page.shot("68-proxy-other-way-light");
+      expect(!/proxy-authorization|\/proxied/i.test(other.heard()), `the proxy was told ${other.heard()}`);
+      other.close();
 
       // With none, the name means nothing here.
       await openSettings();

@@ -157,8 +157,23 @@ pub enum ProxyProblem {
     BadVariable { name: String },
     #[error("the proxy {proxy} asks who goes by it, and no user is said")]
     AsksWho { proxy: String },
+    /// It is not told the password: it would go as it is to who has not asked for it.
+    #[error("the proxy {proxy} asks who goes by it, and only takes {}", said(ways))]
+    AsksOtherwise {
+        proxy: String,
+        /// As it calls them: `NTLM`, `Negotiate`. None, if it does not say.
+        ways: Vec<String>,
+    },
     #[error("the proxy {proxy} did not take the password of {user}")]
     NotLetIn { proxy: String, user: String },
+}
+
+fn said(ways: &[String]) -> String {
+    if ways.is_empty() {
+        "a way that it does not say".to_owned()
+    } else {
+        format!("{}, which is not spoken here", ways.join(" or "))
+    }
 }
 
 impl ProxyProblem {
@@ -168,6 +183,10 @@ impl ProxyProblem {
             | Self::NotSpoken { scheme: text }
             | Self::BadVariable { name: text }
             | Self::AsksWho { proxy: text } => change(text),
+            Self::AsksOtherwise { proxy, ways } => {
+                change(proxy);
+                ways.iter_mut().for_each(change);
+            }
             Self::NotLetIn { proxy, user } => {
                 change(proxy);
                 change(user);

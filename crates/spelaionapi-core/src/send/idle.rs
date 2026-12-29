@@ -6,8 +6,9 @@ use std::time::{Duration, Instant};
 use hyper::HeaderMap;
 use hyper::header::HeaderName;
 
+use super::Terms;
 use super::connect::{Connection, Sender};
-use super::outgoing::Server;
+use super::outgoing::{Outgoing, Server};
 use super::route::Route;
 use super::tls::TlsSettings;
 
@@ -50,6 +51,19 @@ pub(super) struct Key {
     pub forwards: bool,
     pub server: Server,
     pub tls: TlsSettings,
+}
+
+impl Key {
+    /// Of what `outgoing` goes by when its way is `route`.
+    pub fn of(outgoing: &Outgoing, terms: &Terms, route: Option<Route>) -> Self {
+        Self {
+            environment: terms.environment.clone(),
+            forwards: route.as_ref().is_some_and(|route| route.forwards(outgoing)),
+            route,
+            server: outgoing.server.clone(),
+            tls: terms.tls.clone(),
+        }
+    }
 }
 
 struct Kept {

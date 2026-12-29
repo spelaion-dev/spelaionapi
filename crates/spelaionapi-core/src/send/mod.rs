@@ -6,6 +6,7 @@
 //! another request, which goes once too.
 
 mod auth_secret;
+mod by_proxy;
 mod connect;
 mod content;
 mod cookies;
@@ -33,14 +34,15 @@ use std::time::{Duration, SystemTime};
 
 use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
-use hyper::header::{COOKIE, HOST, HeaderValue, PROXY_AUTHORIZATION, SET_COOKIE};
-use hyper::{Request, Response, StatusCode, Uri};
+use hyper::header::{COOKIE, HOST, HeaderValue, SET_COOKIE};
+use hyper::{Request, Response, Uri};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::body::Body;
 use crate::proxy::ProxyTerms;
+use by_proxy::say_who;
 use connect::{Connection, Sender, has_too_many, open};
 use cookies::Cookies;
 use error::chain;
@@ -439,13 +441,7 @@ async fn answer_to(
     let limit = terms.limits.connect;
     let within = to_connect(limit, whole, lifecycle);
     let route = way::find(terms, outgoing, within, lifecycle).await?;
-    let key = Key {
-        environment: terms.environment.clone(),
-        forwards: route.as_ref().is_some_and(|route| route.forwards(outgoing)),
-        route,
-        server: outgoing.server.clone(),
-        tls: terms.tls.clone(),
-    };
+    let key = Key::of(outgoing, terms, route);
     // Whoever writes a `Cookie` says all that goes in it.
     let own = outgoing.headers.contains_key(COOKIE);
     let now = SystemTime::now();
@@ -462,8 +458,7 @@ async fn answer_to(
             Some(connection) => connection,
             None => connect(shared, &key, within, lifecycle).await?,
         };
-        let way = connection.way.clone();
-        if let Some(credential) = way.as_ref().and_then(Opened::credential) {
+        if let Some(credential) = connection.way.as_ref().and_then(Opened::credential) {
             secrets.note_proxy(credential);
         }
         lifecycle.sending();
@@ -477,13 +472,11 @@ async fn answer_to(
         .await
         {
             Ok((response, sent)) => {
-                // Whoever writes who goes by the proxy sees what it says of it.
-                if let Some(way) = way.filter(|_| connection.forwards)
-                    && !outgoing.headers.contains_key(PROXY_AUTHORIZATION)
-                {
-                    let let_in = response.status() != StatusCode::PROXY_AUTHENTICATION_REQUIRED;
-                    shared.routes.answered(&way, let_in).await?;
-                }
+                let routes = &shared.routes;
+                let answered = routes.answered(&connection, outgoing, response.status());
+                Deadline::hold(whole, lifecycle, answered)
+                    .await
+                    .map_err(|passed| passed.error(lifecycle.phase()))??;
                 return Ok(Answered {
                     key,
                     response,
@@ -632,13 +625,7 @@ fn write(
             cookie.set_sensitive(true);
             headers.insert(COOKIE, cookie);
         }
-        let way = connection.way.as_ref().filter(|_| connection.forwards);
-        if let Some(credential) = way.and_then(Opened::credential)
-            && !headers.contains_key(PROXY_AUTHORIZATION)
-            && let Some(value) = credential.header()
-        {
-            headers.insert(PROXY_AUTHORIZATION, value);
-        }
+        say_who(headers, connection);
     }
     request.body(upload)
 }

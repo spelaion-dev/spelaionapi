@@ -587,6 +587,13 @@ function proxyProblemText(t: Say, problem: ProxyProblemItem): { readonly text: s
       return { text: t("send.proxy.badVariable", { name: problem.name }), detail: null };
     case "asksWho":
       return { text: t("send.proxy.asksWho", { proxy: problem.proxy }), detail: null };
+    case "asksOtherwise": {
+      const { proxy, ways } = problem;
+      return {
+        text: ways.length === 0 ? t("send.proxy.asksUnsaid", { proxy }) : t("send.proxy.asksOtherwise", { proxy, ways: ways.join(", ") }),
+        detail: null,
+      };
+    }
     case "notLetIn":
       return { text: t("send.proxy.notLetIn", { proxy: problem.proxy, user: problem.user }), detail: null };
     default: {

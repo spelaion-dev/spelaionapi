@@ -22,7 +22,7 @@ use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
 use super::payload::Upload;
 use super::pulse::{ASKED_AFTER, Heard, Pulse};
-use super::route::{Opened, Route, Routes};
+use super::route::{Opened, Routes};
 use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
 
 /// Between the start of one address and the next (RFC 8305).
@@ -67,6 +67,9 @@ pub(super) struct Connection {
 impl Connection {
     /// Whether another send can go by it.
     pub fn is_good(&self) -> bool {
+        if self.way.as_ref().is_some_and(Opened::is_refused) {
+            return false;
+        }
         match &self.sender {
             Sender::Http1(sender) => !sender.is_closed(),
             Sender::Http2(sender, pulse) => !sender.is_closed() && !pulse.is_lost(),
@@ -100,7 +103,9 @@ pub(super) async fn open(
         let stream = directly(&server, &lifecycle).await?;
         return speak(stream, &server, &tls, &configs, &lifecycle).await;
     };
-    let way = open_way(&environment, &route, &routes, &lifecycle).await?;
+    let way = routes
+        .way_to(&environment, &route, &server, forwards, &lifecycle)
+        .await?;
     // Its name is looked up at the far end, and never here: what is asked of this network would
     // say where the person goes, and another server could have that name in it.
     let connection = if forwards {
@@ -118,21 +123,6 @@ pub(super) async fn open(
         forwards,
         ..connection
     })
-}
-
-async fn open_way(
-    environment: &Option<String>,
-    route: &Route,
-    routes: &Arc<Routes>,
-    lifecycle: &Arc<Lifecycle>,
-) -> Result<Opened, SendError> {
-    match routes.take(environment, route) {
-        Some(opened) => Ok(opened),
-        None => {
-            lifecycle.connecting(ConnectPhase::Route);
-            routes.open(environment, route, lifecycle).await
-        }
-    }
 }
 
 async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, SendError> {
@@ -206,7 +196,11 @@ async fn aside<T>(work: impl Future<Output = T>) -> T {
     .await
 }
 
-async fn http1<S>(stream: S, refusal: Refusal, phase: Phase) -> Result<Connection, SendError>
+pub(super) async fn http1<S>(
+    stream: S,
+    refusal: Refusal,
+    phase: Phase,
+) -> Result<Connection, SendError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {

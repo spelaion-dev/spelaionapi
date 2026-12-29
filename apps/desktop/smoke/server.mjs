@@ -338,6 +338,22 @@ export async function serve() {
   };
 }
 
+/** An HTTP proxy that lets nobody in and only takes them in `ways`. It keeps all that it hears. */
+export async function proxyThatWants(...ways) {
+  const heard = [];
+  const proxy = listen((client) => {
+    client.on("error", () => {});
+    client.on("data", (piece) => {
+      heard.push(piece.toString());
+      const offers = ways.map((way) => `Proxy-Authenticate: ${way}\r\n`).join("");
+      client.end(`HTTP/1.1 407 Who are you\r\n${offers}Content-Length: 0\r\n\r\n`);
+    });
+  });
+  proxy.listen(0, "127.0.0.1");
+  await once(proxy, "listening");
+  return { port: proxy.address().port, heard: () => heard.join(""), close: () => proxy.close() };
+}
+
 /** A SOCKS5 proxy that lets in who has `password`. Every name is the server of `address`: it says
  *  which ones it was asked for. */
 export async function proxyTo(address, password) {

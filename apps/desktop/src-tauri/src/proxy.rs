@@ -91,6 +91,11 @@ pub enum ProxyProblemItem {
     AsksWho {
         proxy: String,
     },
+    AsksOtherwise {
+        proxy: String,
+        /// As the proxy calls them. None, if it does not say.
+        ways: Vec<String>,
+    },
     NotLetIn {
         proxy: String,
         user: String,
@@ -107,6 +112,7 @@ impl From<ProxyProblem> for ProxyProblemItem {
             ProxyProblem::NotSpoken { scheme } => Self::NotSpoken { scheme },
             ProxyProblem::BadVariable { name } => Self::BadVariable { name },
             ProxyProblem::AsksWho { proxy } => Self::AsksWho { proxy },
+            ProxyProblem::AsksOtherwise { proxy, ways } => Self::AsksOtherwise { proxy, ways },
             ProxyProblem::NotLetIn { proxy, user } => Self::NotLetIn { proxy, user },
         }
     }

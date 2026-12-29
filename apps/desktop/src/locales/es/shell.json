@@ -530,6 +530,8 @@
       "notSpoken": "El proxy es del tipo «{{scheme}}», que esta aplicación no habla.",
       "badVariable": "La variable {{name}} no tiene la dirección de un proxy.",
       "asksWho": "El proxy «{{proxy}}» pide un usuario. Escríbelo en los ajustes, en Proxy.",
+      "asksOtherwise": "El proxy «{{proxy}}» pide que te identifiques con {{ways}}, que esta aplicación no habla. No se le ha enviado ninguna contraseña.",
+      "asksUnsaid": "El proxy «{{proxy}}» pide que te identifiques y no dice cómo. No se le ha enviado ninguna contraseña.",
       "notLetIn": "El proxy «{{proxy}}» no ha dejado entrar a «{{user}}»: comprueba el usuario y la contraseña."
     }
   },

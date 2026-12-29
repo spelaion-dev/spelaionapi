@@ -1831,7 +1831,9 @@ export type ProxyModeItem = "system" | "own" | "none";
 /**  Why nothing goes by a proxy, nor without it. */
 export type ProxyProblemItem = { kind: "settingsNotRead" } | { kind: "noHost" } | 
 /**  A script chooses it (PAC), and here nobody can run it. */
-{ kind: "automatic" } | { kind: "notRead"; detail: string } | { kind: "notSpoken"; scheme: string } | { kind: "badVariable"; name: string } | { kind: "asksWho"; proxy: string } | { kind: "notLetIn"; proxy: string; user: string };
+{ kind: "automatic" } | { kind: "notRead"; detail: string } | { kind: "notSpoken"; scheme: string } | { kind: "badVariable"; name: string } | { kind: "asksWho"; proxy: string } | { kind: "asksOtherwise"; proxy: string; 
+/**  As the proxy calls them. None, if it does not say. */
+ways: string[] } | { kind: "notLetIn"; proxy: string; user: string };
 
 /**  Who says that a proxy is gone through. */
 export type ProxySourceItem = 

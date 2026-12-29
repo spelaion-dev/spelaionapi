@@ -297,46 +297,139 @@ const FINE: &str = "HTTP/1.1 200 OK\r\nContent-Length: 4\r\n\r\nfine";
 struct HttpProxy {
     port: u16,
     heads: Heads,
+    rules: Arc<Mutex<Rules>>,
+}
+
+/// What it is like.
+#[derive(Clone)]
+struct Rules {
     /// The one that it wants of `me`; `None`, anybody goes by it.
-    password: Arc<Mutex<Option<String>>>,
+    password: Option<String>,
+    /// How it says that who goes by it may be told, each in a line of its own.
+    ways: &'static [&'static str],
+    tunnels: Tunnels,
+    /// What it is asked in the clear it asks of `to`, and says what that one does. It takes out
+    /// who goes by it only when it is its own to know: one that asks nobody passes it on.
+    passes_on: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum Tunnels {
+    All,
+    /// To 443 alone, as most do. It says so, with this, before it asks who goes.
+    Only443(&'static str),
+    No,
+    /// It says nothing of them, neither yes nor no.
+    Silent,
+}
+
+const FORBIDDEN: &str = "403 Not there";
+/// What Microsoft's say of a port that is not of TLS.
+const PROXY_ERROR: &str = "502 Proxy Error";
+
+impl Rules {
+    fn with(password: Option<&str>) -> Self {
+        Self {
+            password: password.map(str::to_owned),
+            ways: &["Basic realm=\"the proxy\""],
+            tunnels: Tunnels::All,
+            passes_on: false,
+        }
+    }
+
+    /// What it says to `head` before it does anything; `None`, it goes on.
+    fn refusal(&self, head: &str) -> Option<String> {
+        let not_there = match self.tunnels {
+            Tunnels::All | Tunnels::Silent => None,
+            Tunnels::Only443(says) => (!head.contains(":443 HTTP/1.1\r\n")).then_some(says),
+            Tunnels::No => Some(FORBIDDEN),
+        };
+        if let Some(says) = not_there
+            && head.starts_with("CONNECT ")
+        {
+            return Some(format!("{says}\r\nContent-Length: 0\r\n\r\n"));
+        }
+        let pair = STANDARD.encode(format!("me:{}", self.password.as_ref()?));
+        if head.contains(&format!("Proxy-Authorization: Basic {pair}\r\n")) {
+            return None;
+        }
+        let ways = self.ways.iter();
+        let ways: String = ways
+            .map(|way| format!("Proxy-Authenticate: {way}\r\n"))
+            .collect();
+        let cookie = "Set-Cookie: of=the-proxy; Domain=inside.test";
+        Some(format!(
+            "407 Who are you\r\n{ways}{cookie}\r\nContent-Length: 0\r\n\r\n"
+        ))
+    }
+}
+
+/// What the server at `to` answers to `head`, whole.
+async fn passed_on(to: u16, head: &str) -> String {
+    let server = TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+    let mut server = BufReader::new(server);
+    server.get_mut().write_all(head.as_bytes()).await.unwrap();
+    let mut answer = Heads::default().read(&mut server).await.unwrap();
+    let length = answer.lines().find_map(|line| {
+        let length = line.strip_prefix("Content-Length: ")?;
+        length.parse().ok()
+    });
+    let mut body = vec![0; length.unwrap()];
+    server.read_exact(&mut body).await.unwrap();
+    answer.push_str(&String::from_utf8(body).unwrap());
+    answer
 }
 
 async fn http_proxy(to: u16, password: Option<&str>) -> HttpProxy {
+    http_proxy_with(to, Rules::with(password)).await
+}
+
+async fn http_proxy_with(to: u16, rules: Rules) -> HttpProxy {
     let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
     let port = listener.local_addr().unwrap().port();
     let heads = Heads::default();
-    let password = Arc::new(Mutex::new(password.map(str::to_owned)));
-    let (ours, wants) = (heads.clone(), password.clone());
+    let rules = Arc::new(Mutex::new(rules));
+    let (ours, theirs) = (heads.clone(), rules.clone());
     tokio::spawn(async move {
         while let Ok((stream, _)) = listener.accept().await {
-            let (ours, wants) = (ours.clone(), wants.clone());
+            let (ours, theirs) = (ours.clone(), theirs.clone());
             tokio::spawn(async move {
                 let mut stream = BufReader::new(stream);
                 while let Some(head) = ours.read(&mut stream).await {
-                    let right = wants.lock().unwrap().as_ref().map(|password| {
-                        let pair = STANDARD.encode(format!("me:{password}"));
-                        format!("Proxy-Authorization: Basic {pair}\r\n")
-                    });
+                    let rules = theirs.lock().unwrap().clone();
                     let told: Vec<&str> = head.lines().filter(|line| !line.is_empty()).collect();
-                    let told = told.join(" | ");
                     let is_tunnel = head.starts_with("CONNECT ");
-                    let says = if right.is_some_and(|right| !head.contains(&right)) {
-                        let cookie = "Set-Cookie: of=the-proxy; Domain=inside.test";
-                        format!("407 Who are you\r\n{cookie}\r\nContent-Length: 0\r\n\r\n")
+                    if is_tunnel && rules.tunnels == Tunnels::Silent {
+                        std::future::pending::<()>().await;
+                    }
+                    let says = if let Some(refusal) = rules.refusal(&head) {
+                        format!("HTTP/1.1 {refusal}")
                     } else if head.contains("far.test") {
-                        format!("502 {told} {PASSWORD}\r\nContent-Length: 0\r\n\r\n")
+                        let told = told.join(" | ");
+                        format!("HTTP/1.1 502 {told} {PASSWORD}\r\nContent-Length: 0\r\n\r\n")
                     } else if is_tunnel {
-                        "200 Go on\r\n\r\n".to_owned()
+                        "HTTP/1.1 200 Go on\r\n\r\n".to_owned()
+                    } else if rules.passes_on {
+                        let is_its_own = |line: &&&str| {
+                            rules.password.is_some() && line.starts_with("Proxy-Authorization")
+                        };
+                        let told = told.iter().filter(|line| !is_its_own(line));
+                        let told: Vec<&str> = told.copied().collect();
+                        passed_on(to, &format!("{}\r\n\r\n", told.join("\r\n"))).await
                     } else {
+                        let told = told.join(" | ");
                         let length = told.len();
                         format!(
-                            "200 OK\r\nX-Told: {told}\r\nContent-Length: {length}\r\n\r\n{told}"
+                            "HTTP/1.1 200 OK\r\nX-Told: {told}\r\n\
+                             Content-Length: {length}\r\n\r\n{told}"
                         )
                     };
-                    let says = format!("HTTP/1.1 {says}");
                     let _ = stream.get_mut().write_all(says.as_bytes()).await;
                     if is_tunnel && says.starts_with("HTTP/1.1 200") {
-                        let mut server = TcpStream::connect(("127.0.0.1", to)).await.unwrap();
+                        // One that only asks whether it is let by goes nowhere.
+                        let Ok(mut server) = TcpStream::connect(("127.0.0.1", to)).await else {
+                            return;
+                        };
                         let _ = copy_bidirectional(&mut stream, &mut server).await;
                         return;
                     }
@@ -344,11 +437,7 @@ async fn http_proxy(to: u16, password: Option<&str>) -> HttpProxy {
             });
         }
     });
-    HttpProxy {
-        port,
-        heads,
-        password,
-    }
+    HttpProxy { port, heads, rules }
 }
 
 impl HttpProxy {
@@ -367,6 +456,15 @@ impl HttpProxy {
 
     fn entry(&self) -> String {
         format!("~/proxy/http/127.0.0.1:{}/me/password", self.port)
+    }
+
+    /// As the errors name it.
+    fn at(&self) -> String {
+        format!("127.0.0.1:{}", self.port)
+    }
+
+    fn wants(&self, password: &str) {
+        self.rules.lock().unwrap().password = Some(password.to_owned());
     }
 }
 
@@ -441,7 +539,9 @@ async fn what_goes_by_tls_goes_through_the_proxy_to_a_server_that_does_not_know_
     assert_eq!(text(&answer), "fine");
     assert_eq!(answer.way, Some(proxy.way()));
     assert!(answer.timings.tls.is_some());
-    assert_eq!(proxy.heads.lines(), ["CONNECT inside.test:443 HTTP/1.1"]);
+    // The first says nobody, to know whether it asks.
+    assert_eq!(proxy.heads.lines(), ["CONNECT inside.test:443 HTTP/1.1"; 2]);
+    assert!(!proxy.heads.all()[0].contains("Proxy-Authorization"));
     let told = told.lock().unwrap().join("");
     assert!(
         !told.contains("proxy") && !told.contains(PASSWORD),
@@ -462,10 +562,9 @@ async fn the_password_is_asked_for_with_its_proxy_and_kept_by_it() {
         can_be_kept: true,
     };
     assert_eq!(question.question, expected);
-    assert!(
-        proxy.heads.all().is_empty(),
-        "it was asked before the person"
-    );
+    // It has asked who goes by it, and has not heard of what is sent.
+    assert_eq!(proxy.heads.lines(), ["CONNECT inside.test:80 HTTP/1.1"]);
+    assert!(!proxy.heads.know_who(), "{:?}", proxy.heads.all());
     says(&sending, &question, PASSWORD).await;
     done(&sending).await;
     assert_eq!(person.kept(), [(proxy.entry(), PASSWORD.to_owned())]);
@@ -506,7 +605,7 @@ async fn a_password_that_the_proxy_does_not_take_is_not_kept_and_is_asked_for_ag
     let ended = person.sends_with("http://inside.test/", PASSWORD).await;
     assert!(matches!(ended, SendState::Done(_)), "{ended:?}");
     // The one that was right is not any more: it is asked for, and the new one takes its place.
-    *proxy.password.lock().unwrap() = Some("the-next-one".into());
+    proxy.wants("the-next-one");
     failed(&person.send("http://inside.test/")).await;
     let ended = person
         .sends_with("http://inside.test/", "the-next-one")
@@ -553,6 +652,241 @@ async fn a_server_that_asks_for_the_password_of_the_proxy_gets_nothing() {
     assert_eq!(person.kept().len(), 1);
 }
 
+/// The password would go as it is, with no TLS, to a proxy that has not asked for it like that.
+#[tokio::test]
+async fn a_proxy_that_does_not_offer_basic_is_not_told_the_password_and_nobody_is_asked_for_it() {
+    let proxy = http_proxy(0, Some(PASSWORD)).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    let kept = Secret::new(PASSWORD);
+    person.keychain.set(&proxy.entry(), &kept).unwrap();
+    let offers: [(&[&str], &[&str]); 5] = [
+        (&["NTLM"], &["NTLM"]),
+        (&["Negotiate", "NTLM"], &["Negotiate", "NTLM"]),
+        (&["Kerberos, NTLM TlRMTVNTUAAC="], &["Kerberos", "NTLM"]),
+        // It is written in it, and is not offered.
+        (
+            &["Digest realm=\"a\\\", Basic b\", nonce=\"c, Basic d\", Basic = e"],
+            &["Digest"],
+        ),
+        // It does not even say how.
+        (&[], &[]),
+    ];
+    for (offer, ways) in offers {
+        proxy.rules.lock().unwrap().ways = offer;
+        for user in ["me", ""] {
+            person.change(SettingChange::ProxyUser(user.into()));
+            for address in ["http://inside.test/", "https://inside.test/"] {
+                let failure = failed(&person.send(address)).await;
+                let expected = ProxyProblem::AsksOtherwise {
+                    proxy: proxy.at(),
+                    ways: ways.iter().map(|way| (*way).to_owned()).collect(),
+                };
+                assert_eq!(problem(&failure), &expected, "{address} as {user:?}");
+                assert_eq!(failure.error.arrival, Arrival::No);
+            }
+        }
+    }
+    // Nor the one that a variable has.
+    let variable = format!("http://me:{PASSWORD}@127.0.0.1:{}", proxy.port);
+    let mut person = person;
+    person.change(SettingChange::ProxyMode(ProxyMode::System));
+    person.variables.insert("ALL_PROXY", variable);
+    let failure = failed(&person.send("http://inside.test/")).await;
+    assert!(matches!(
+        problem(&failure),
+        ProxyProblem::AsksOtherwise { .. }
+    ));
+    assert!(!proxy.heads.know_who(), "{:?}", proxy.heads.all());
+}
+
+#[tokio::test]
+async fn a_proxy_that_offers_basic_among_others_is_told_the_password() {
+    let offers: [&[&str]; 3] = [
+        &["Negotiate", "NTLM", "Basic realm=\"the proxy\""],
+        &["Digest realm=\"a, b\", nonce=\"c\", basic realm=\"d\""],
+        &["Basic"],
+    ];
+    for ways in offers {
+        let rules = Rules {
+            ways,
+            ..Rules::with(Some(PASSWORD))
+        };
+        let proxy = http_proxy_with(0, rules).await;
+        let person = Person::with(ProxyType::Http, proxy.port, "me");
+        let ended = person.sends_with("http://inside.test/", PASSWORD).await;
+        assert!(matches!(ended, SendState::Done(_)), "{ways:?}: {ended:?}");
+    }
+}
+
+/// Whoever says a user may be where the proxy wants none, and what is not asked for is not said.
+#[tokio::test]
+async fn a_proxy_that_asks_nobody_is_told_nothing_and_nobody_is_asked() {
+    let server = destination(FINE).await;
+    let proxy = http_proxy(server.port, None).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    let kept = Secret::new(PASSWORD);
+    person.keychain.set(&proxy.entry(), &kept).unwrap();
+    done(&person.send("http://inside.test/")).await;
+    done(&person.sends(through("http://inside.test/"))).await;
+    assert!(!proxy.heads.know_who(), "{:?}", proxy.heads.all());
+    assert!(!server.heads.know_who(), "{:?}", server.heads.all());
+    // The day that it does, it is told.
+    proxy.wants(PASSWORD);
+    done(&person.send("http://another.test/")).await;
+    assert!(proxy.heads.know_who());
+}
+
+const ASKS_AS_A_PROXY: &str = "HTTP/1.1 407 Who are you\r\n\
+    Proxy-Authenticate: Basic realm=\"the server\"\r\nContent-Length: 4\r\n\r\nmine";
+
+/// What a server asked by the proxy, and not through it, says is not of the proxy: the password
+/// that it takes goes on being good.
+#[tokio::test]
+async fn a_server_that_answers_as_the_proxy_does_is_told_from_it() {
+    for tunnels in [
+        Tunnels::All,
+        Tunnels::Only443(FORBIDDEN),
+        Tunnels::Only443(PROXY_ERROR),
+    ] {
+        let server = destination(ASKS_AS_A_PROXY).await;
+        let rules = Rules {
+            tunnels,
+            passes_on: true,
+            ..Rules::with(Some(PASSWORD))
+        };
+        let proxy = http_proxy_with(server.port, rules).await;
+        let person = Person::with(ProxyType::Http, proxy.port, "me");
+        let SendState::Done(answer) = person.sends_with("http://inside.test/", PASSWORD).await
+        else {
+            panic!("it was taken for the proxy");
+        };
+        assert_eq!((answer.head.status, text(&answer).as_str()), (407, "mine"));
+        assert_eq!(answer.way, Some(proxy.way()));
+        assert_eq!(person.kept(), [(proxy.entry(), PASSWORD.to_owned())]);
+        // And with no question, by what is open and by another connection.
+        for address in ["http://inside.test/", "http://another.test/"] {
+            assert_eq!(done(&person.send(address)).await.head.status, 407);
+        }
+        // Each was asked for once.
+        let asked = server.heads.lines();
+        let asked = asked.iter().filter(|line| line.starts_with("GET "));
+        assert_eq!(asked.count(), 3, "{:?}", server.heads.lines());
+        assert!(!server.heads.know_who(), "{:?}", server.heads.all());
+
+        // One that says no user is not told that the proxy asks for one.
+        proxy.rules.lock().unwrap().password = None;
+        person.change(SettingChange::ProxyUser(String::new()));
+        let answer = done(&person.send("http://inside.test/")).await;
+        assert_eq!(answer.head.status, 407);
+    }
+}
+
+/// The worst that there can be on both sides: a server that asks for it, by a proxy that wants
+/// none and passes on all that it is told.
+#[tokio::test]
+async fn a_server_gets_no_password_by_a_proxy_that_passes_on_what_it_is_told() {
+    let server = destination(ASKS_AS_A_PROXY).await;
+    for tunnels in [Tunnels::All, Tunnels::Only443(FORBIDDEN), Tunnels::No] {
+        let rules = Rules {
+            tunnels,
+            passes_on: true,
+            ..Rules::with(None)
+        };
+        let proxy = http_proxy_with(server.port, rules).await;
+        let person = Person::with(ProxyType::Http, proxy.port, "me");
+        let kept = Secret::new(PASSWORD);
+        person.keychain.set(&proxy.entry(), &kept).unwrap();
+        for _ in 0..3 {
+            let answer = done(&person.send("http://inside.test/")).await;
+            assert_eq!((answer.head.status, text(&answer).as_str()), (407, "mine"));
+        }
+    }
+    assert!(!server.heads.know_who(), "{:?}", server.heads.all());
+    let asked = server.heads.lines();
+    let asked = asked.iter().filter(|line| line.starts_with("GET "));
+    assert_eq!(asked.count(), 9, "it was asked again");
+}
+
+/// Most take a tunnel to 443 alone, and say so before they ask who goes.
+#[tokio::test]
+async fn a_proxy_of_few_tunnels_asks_who_goes_and_does_not_keep_a_typo() {
+    for says in [FORBIDDEN, PROXY_ERROR] {
+        let rules = Rules {
+            tunnels: Tunnels::Only443(says),
+            ..Rules::with(Some(PASSWORD))
+        };
+        let proxy = http_proxy_with(0, rules).await;
+        let person = Person::with(ProxyType::Http, proxy.port, "me");
+        let SendState::Failed(failure) = person.sends_with("http://inside.test/", "a-typo").await
+        else {
+            panic!("it went on");
+        };
+        assert!(matches!(problem(&failure), ProxyProblem::NotLetIn { .. }));
+        assert!(person.kept().is_empty());
+        let ended = person.sends_with("http://inside.test/", PASSWORD).await;
+        assert!(matches!(ended, SendState::Done(_)), "{ended:?}");
+        assert_eq!(person.kept().len(), 1);
+    }
+}
+
+/// A proxy that says nothing of its tunnels cannot be told from the server: nothing is said of
+/// who answered, and a password that may be wrong is not used again.
+#[tokio::test]
+async fn when_it_cannot_be_known_who_answered_the_answer_is_shown_as_it_came() {
+    let proxy = http_proxy(0, Some(PASSWORD)).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    person.sends_with("http://inside.test/", PASSWORD).await;
+    proxy.wants("the-next-one");
+    proxy.rules.lock().unwrap().tunnels = Tunnels::No;
+    let answer = done(&person.send("http://inside.test/")).await;
+    assert_eq!(answer.head.status, 407);
+    let before = proxy.heads.all().len();
+    assert_eq!(
+        done(&person.send("http://inside.test/")).await.head.status,
+        407
+    );
+    let after = proxy.heads.all().split_off(before);
+    assert!(
+        after.iter().all(|head| !head.contains("Proxy-Auth")),
+        "{after:?}"
+    );
+    // Once it says so, the person is asked.
+    proxy.rules.lock().unwrap().tunnels = Tunnels::All;
+    let ended = person
+        .sends_with("http://another.test/", "the-next-one")
+        .await;
+    assert!(matches!(ended, SendState::Done(_)), "{ended:?}");
+}
+
+/// It may be looking for a server that is not there: who asks for a password does it at once.
+#[tokio::test]
+async fn a_proxy_that_says_nothing_is_not_waited_for() {
+    let rules = Rules {
+        tunnels: Tunnels::Silent,
+        ..Rules::with(None)
+    };
+    let proxy = http_proxy_with(0, rules).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    let since = std::time::Instant::now();
+    done(&person.send("http://inside.test:443/")).await;
+    assert!(since.elapsed() < Duration::from_secs(10));
+    assert!(!proxy.heads.know_who());
+}
+
+#[tokio::test]
+async fn a_password_that_was_refused_is_not_tried_by_the_other_connections() {
+    let proxy = http_proxy(0, Some(PASSWORD)).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    person.sends_with("http://inside.test/", PASSWORD).await;
+    let both = [(); 2].map(|()| person.send("http://inside.test/"));
+    for one in &both {
+        done(one).await;
+    }
+    proxy.wants("the-next-one");
+    failed(&person.send("http://inside.test/")).await;
+    asked(&person.send("http://inside.test/")).await;
+}
+
 /// Each request that follows finds its own way, and only the proxy is told who goes by it.
 #[tokio::test]
 async fn a_redirect_does_not_take_the_password_out_of_the_way_to_the_proxy() {
@@ -595,7 +929,7 @@ async fn the_password_of_a_proxy_is_never_told_to_another() {
     assert_eq!(person.kept().len(), 1);
 
     // Another port of the same host, as the person says it and as the system does.
-    let other = http_proxy(0, None).await;
+    let other = http_proxy(0, Some("another-password")).await;
     person.change(SettingChange::ProxyPort(other.port));
     let sending = person.send("http://inside.test/");
     assert!(matches!(&asked(&sending).await.question,
@@ -611,7 +945,7 @@ async fn the_password_of_a_proxy_is_never_told_to_another() {
     let sending = person.send("http://inside.test/");
     asked(&sending).await;
     drop(sending);
-    assert!(other.heads.all().is_empty(), "{:?}", other.heads.all());
+    assert!(!other.heads.know_who(), "{:?}", other.heads.all());
 
     // The system says the same one that it was: that one gets it, with no question.
     *person.system.proxies.lock().unwrap() = vec![format!("http://127.0.0.1:{}", proxy.port)];
@@ -642,7 +976,7 @@ async fn the_password_in_a_variable_is_for_its_proxy_and_is_never_kept() {
     );
     assert!(!told.contains(PASSWORD), "{told}");
     // One that is wrong is not asked for: the variable would still have it.
-    *proxy.password.lock().unwrap() = Some("the-next-one".into());
+    proxy.wants("the-next-one");
     let failure = failed(&person.send("http://another.test/")).await;
     assert!(matches!(problem(&failure), ProxyProblem::NotLetIn { .. }));
     // An exception does not even get to it.
