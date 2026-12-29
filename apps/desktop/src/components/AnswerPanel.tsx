@@ -118,7 +118,8 @@ export function AnswerPanel({
   const { status, tone, detail, underWay } = said();
 
   return (
-    <section className="answer" aria-label={t("answer.label")}>
+    // It takes the focus of what goes away from it (`AnswerSplit`).
+    <section className="answer" aria-label={t("answer.label")} tabIndex={-1}>
       <div className="answer-bar">
         <p className="answer-status" data-tone={tone} role="status">
           {status}

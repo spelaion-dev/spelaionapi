@@ -1938,6 +1938,29 @@ const steps = [
       await page.press("R", { ctrl: true, alt: true });
       await place("beside");
 
+      // What has the focus in an answer goes with it when it is sent again: the new one takes it. Until then it is
+      // on nothing at no moment, nor in the request, where the next key would write.
+      const parts = `[role=radiogroup][aria-label=${JSON.stringify(answer.sections)}]`;
+      for (const [what, selector] of [
+        ["its parts", `${parts} [aria-checked=true]`],
+        ["its search", ".body-search-field"],
+        ["its text", ".body-view"],
+      ]) {
+        await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(`.answer ${selector}`))}).focus()`);
+        await focused(selector);
+        await driver.evaluate(`(() => { const lost = window.focusLostBySmoke = []; const look = () => { if (window.focusLostBySmoke !== lost) return;
+          const now = document.activeElement; if (now === null || now === document.body || now.closest('.request-parts, .request-line')) lost.push(${inTab(".answer-status")}?.textContent ?? 'no answer'); requestAnimationFrame(look); }; look(); })()`);
+        const before = server.asked("/echo");
+        await page.sendByCommand();
+        for (const deadline = Date.now() + 10_000; server.asked("/echo") === before && Date.now() < deadline; ) await sleep(20);
+        expect(server.asked("/echo") === before + 1, `from ${what} it was asked ${server.asked("/echo") - before} times`);
+        await page.waitForAnswer("200 OK");
+        await focused(".answer");
+        const lost = await driver.evaluate("(() => { const lost = window.focusLostBySmoke; window.focusLostBySmoke = null; return lost; })()");
+        expect(lost.length === 0, `sent from ${what}, the focus was on nothing, or in the request, with: ${lost.join(", ")}`);
+        await page.accessible(`an answer sent again from ${what}`);
+      }
+
       if (driver.resize) {
         // The window at its smallest, with the interface at 100 % and at 150 %, and one at 150 % where both have room.
         for (const [what, width, height, where] of [
@@ -2291,7 +2314,10 @@ const steps = [
       await page.choose(texts.en.answer.views, "joined");
       await page.waitFor("the text of its pieces", `${rows}.join("") === ${JSON.stringify(WORDS.join(""))}`);
       await page.shot("31-events-text-light");
+      // The button goes with what it cancels, and its focus stays in the answer.
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".answer .answer-end"))}).focus()`);
       await page.clickButton(texts.en.answer.cancel);
+      await page.waitForFocus("the answer", "e.closest('.answer') !== null && e.getClientRects().length > 0");
       await page.waitFor("what had come, and that it was stopped", `${inAnswer(".answer-note")}?.textContent === ${JSON.stringify(texts.en.answer.stopped)} && ${rows}.join("") === ${JSON.stringify(WORDS.join(""))}`);
       await page.choose(texts.en.answer.views, "raw");
       await page.waitFor("the stream as it came", `${rows}[0] === 'event: message_start'`);
