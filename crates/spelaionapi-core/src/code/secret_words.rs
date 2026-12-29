@@ -22,7 +22,7 @@ use crate::environments::Texts;
 use crate::known_secrets::{KnownSecrets, readings};
 use crate::secrets::{
     Found, Hiding, by_shape, in_address, in_order, is_document, is_scheme, places_in_text,
-    places_in_value, replaced,
+    places_in_value, replaced, says_something_of_a_secret,
 };
 use crate::send::Parts;
 
@@ -59,7 +59,10 @@ impl Place {
         match self {
             Self::Credential => true,
             Self::Named => !is_name_of_a_field(name),
-            Self::Data => !is_name_of_a_field(name) && !name.trim().eq_ignore_ascii_case("key"),
+            Self::Data => {
+                let is_key = name.trim().eq_ignore_ascii_case("key");
+                !is_key && !is_name_of_a_field(name) && !says_something_of_a_secret(name)
+            }
         }
     }
 }
@@ -74,14 +77,50 @@ fn is_name_of_a_field(name: &str) -> bool {
     )
 }
 
-/// A date with its time or without it, or how long something takes. A name can go before it.
-static DATE: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(concat!(
-        r"(?:^|[=:])(?:\d{4}-\d{2}-\d{2}(?:[Tt ]\d{2}:\d{2}(?::\d{2}(?:[.,]\d+)?)?(?:[Zz]|[+-]\d{2}:?\d{2})?)?",
-        r"|\d{8}T\d{4,6}Z?|P(?:\d+[YMWD])+(?:T(?:\d+[HMS])+)?|PT(?:\d+[HMS])+)$",
-    ))
-    .expect("a regular expression")
+/// A date, with its time or without it: `2026-05-01T10:00:00Z`, `01/05/2026`, and as a header has
+/// it, `Fri, 01 May 2026 10:00:00 GMT`. Also as an address or a form has them: `10%3A00`.
+static DATES: LazyLock<Regex> = LazyLock::new(|| {
+    let by_number = r"(?:\d{4}SEP\d{1,2}SEP\d{1,2}|\d{1,2}SEP\d{1,2}SEP\d{4})";
+    let zone =
+        r"(?:SPACE?(?:[Zz]|UTC|GMT|[AaPp][Mm])\b|SPACE?SIGN\d{2}COLON?\d{2}|SPACE\d{2}COLON?\d{2})";
+    let time = format!(r"\d{{1,2}}COLON\d{{2}}(?:COLON\d{{2}}(?:[.,]\d+)?)?{zone}?");
+    let together = r"\d{8}[Tt]\d{4,6}[Zz]?|(?:19|20)\d{2}(?:0[1-9]|1[0-2])(?:0[1-9]|[12]\d|3[01])";
+    let day = r"(?:Mon|Tue|Wed|Thu|Fri|Sat|Sun)[a-z]*(?:,|%2C)?SPACE";
+    let month = r"(?:Jan|Feb|Mar|Apr|May|Jun|Jul|Aug|Sep|Oct|Nov|Dec)[a-z]*";
+    let by_name = format!(r"(?:{day})?\d{{1,2}}(?:SPACE|-){month}(?:SPACE|-)\d{{2,4}}");
+    let all = format!(
+        r"\b(?:{by_number}(?:(?:[Tt_]|(?:,|%2C)?SPACE){time})?|{together}|{by_name}(?:SPACE{time})?)(?:\b|$)"
+    );
+    let all = all.replace("SEP", r"(?:[-/.]|%2[Ff])");
+    let all = all.replace("SPACE", r"(?: |\+|%20)");
+    let all = all.replace("SIGN", r"(?:[-+]|%2[Bb])");
+    Regex::new(&all.replace("COLON", "(?::|%3[Aa])")).expect("a regular expression")
 });
+
+/// How long something takes: `PT15M`.
+static HOW_LONG: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"^(?:P(?:\d+[YMWD])+(?:T(?:\d+[HMS])+)?|PT(?:\d+[HMS])+)$")
+        .expect("a regular expression")
+});
+
+/// Whether all of `text` is a date.
+fn is_a_date(text: &str) -> bool {
+    let text = text.trim();
+    let mut found = DATES.find_iter(text);
+    found.any(|one| one.range() == (0..text.len()))
+}
+
+/// Whether `piece`, which was taken out of `text`, starts inside a date of it: what is after the
+/// first `:` of `2026-05-01T10:00:00Z` is in any other date too.
+fn is_of_a_date(piece: &str, text: &str) -> bool {
+    let dates: Vec<Range<usize>> = DATES.find_iter(text).map(|one| one.range()).collect();
+    let is_in = |at: usize| {
+        let mut dates = dates.iter();
+        dates.any(|date| date.contains(&at) && (at > date.start || at + piece.len() <= date.end))
+    };
+    let mut places = text.match_indices(piece).map(|(at, _)| at).peekable();
+    !piece.is_empty() && places.peek().is_some() && places.all(is_in)
+}
 
 #[derive(Clone)]
 struct Asked {
@@ -132,7 +171,7 @@ fn can_be_looked_for(secret: &str) -> bool {
 impl Known {
     fn add(&mut self, called: &str, of: Of, says: &str) {
         let is_a_word = matches!(says, "true" | "false" | "null") || is_scheme(says);
-        if is_a_word || says.trim().is_empty() || self.of(says).is_some() {
+        if is_a_word || says.trim().is_empty() || is_a_date(says) || self.of(says).is_some() {
             return;
         }
         self.found.add(&self.all.len().to_string(), says);
@@ -914,8 +953,11 @@ pub(super) fn known_in_all(all: Vec<Parts>, saved: &Saved, texts: &Texts) -> Kno
 /// All that `secret` can be read as, and the secrets that it has with something around them: who
 /// logs in, a scheme, an address, other fields.
 fn said_by(secret: &str) -> BTreeSet<String> {
+    if is_a_date(secret) {
+        return BTreeSet::new();
+    }
     let mut all = BTreeSet::from([secret.to_owned(), secret.replace("\r\n", "\n")]);
-    let mut left: Vec<String> = readings(secret).into_iter().collect();
+    let mut left = readings_but_dates(secret);
     while let Some(text) = left.pop() {
         // What is undone of what was not written so is no text, or a number of any other thing.
         let is_text = !text.chars().any(|c| c.is_control() && !c.is_whitespace());
@@ -926,12 +968,24 @@ fn said_by(secret: &str) -> BTreeSet<String> {
         for piece in pieces(&text) {
             // Each one is shorter.
             if piece.len() < text.len() {
-                left.extend(readings(&piece));
+                left.extend(readings_but_dates(&piece));
             }
         }
         all.insert(text);
     }
     all
+}
+
+/// All that `text` can be read as, but for a date and what is left of one.
+fn readings_but_dates(text: &str) -> Vec<String> {
+    let all = readings(text);
+    let is_left = |one: &&String| {
+        !is_a_date(one)
+            && !all
+                .iter()
+                .any(|from| from != *one && is_of_a_date(one, from))
+    };
+    all.iter().filter(is_left).cloned().collect()
 }
 
 /// The secrets that `text`, which is one, has inside.
@@ -956,6 +1010,7 @@ fn pieces(text: &str) -> Vec<String> {
                 .map(str::to_owned),
         );
     }
+    all.retain(|piece| !is_of_a_date(piece, text));
     all
 }
 
@@ -967,7 +1022,11 @@ fn is_only_a_secret(word: &str) -> bool {
     let is_a_place = word.contains(['/', '.'])
         && !(is_long && has(|c| c.is_ascii_uppercase()) && has(|c| c.is_ascii_lowercase()));
     let is_odd = has(|c| c.is_ascii_digit()) || has(|c| "!#$%^*+~\\".contains(c));
-    word.len() >= 6 && !DATE.is_match(word) && !is_a_place && has(char::is_alphabetic) && is_odd
+    // A name can go before it.
+    let when = [Some(word), word.split_once(['=', ':']).map(|(_, own)| own)];
+    let mut when = when.into_iter().flatten();
+    let is_when = when.any(|word| is_a_date(word) || HOW_LONG.is_match(word));
+    word.len() >= 6 && !is_when && !is_a_place && has(char::is_alphabetic) && is_odd
 }
 
 /// Whether it leaves something to a variable, or it is not known.

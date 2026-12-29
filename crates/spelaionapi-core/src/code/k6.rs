@@ -501,6 +501,8 @@ fn whole(
 
 #[cfg(test)]
 mod tests {
+    use base64::Engine as _;
+    use base64::engine::general_purpose::STANDARD;
     use std::path::Path;
 
     use super::*;
@@ -1526,6 +1528,220 @@ export default function () {
                 let script = script(personal.path(), "one", Some("e"));
                 assert_eq!(script.left_out, [], "{says}");
                 assert!(!script.text.contains(never), "{file} {says}{}", script.text);
+            }
+        }
+    }
+
+    /// The request `m`, which sends `worth` in all of its places, beside one that says
+    /// `says`: before it, after it and in another collection.
+    fn beside(says: &str, worth: &str) -> [String; 3] {
+        let request = |more: &str| {
+            let url = match more.starts_with("url") {
+                true => "",
+                false => "url = \"https://a.test/x\"\n",
+            };
+            format!("schema_version = 1\nmethod = \"POST\"\n{url}{more}")
+        };
+        let shown = request(&format!(
+            "query = [{{ name = \"by\", value = \"{worth}\" }}, {{ name = \"at\", value = \"2026-07-01T00:00:00Z\" }}, {{ name = \"of\", value = \"{{{{other}}}}\" }}]\n\
+             headers = [{{ name = \"X-By\", value = \"{worth}\" }}]\n\
+             [body]\ntype = \"json\"\ntext = '{{\"by\": \"{worth}\", \"at\": \"2026-07-01T10:00:00Z\", \"more\": \"a {worth} b\"}}'\n"
+        ));
+        let sent = |file: &str| {
+            let personal = tempfile::tempdir().unwrap();
+            let environment = format!(
+                "schema_version = 1\n[variables]\nword = \"{worth}\"\nother = \"{worth}\"\n"
+            );
+            let files = [
+                ("environments/e.toml", &*environment),
+                ("apis/one/m.toml", &shown),
+                (file, &request(says)),
+            ];
+            write(personal.path(), &files);
+            let script = script(personal.path(), "one", Some("e"));
+            // One whose `token_type` is `Bearer` is not written: the word is where a secret goes.
+            let loads = |(_, why): &(String, NotWritten)| matches!(why, NotWritten::Secret { .. });
+            assert!(script.left_out.iter().all(loads), "{:?}", script.left_out);
+            let mut all = script.text.split("  http.request(");
+            let own = all.find(|one| one.contains("tags: { name: \"m\" }"));
+            let own = own.expect(&script.text).split("});").next().unwrap();
+            own.to_owned()
+        };
+        ["apis/one/a.toml", "apis/one/z.toml", "apis/two/z.toml"].map(sent)
+    }
+
+    fn in_a_body(name: &str, value: &str) -> [String; 4] {
+        [
+            format!("[body]\ntype = \"json\"\ntext = '{{\"{name}\": \"{value}\"}}'\n"),
+            format!(
+                "[body]\ntype = \"form\"\nfields = [{{ name = \"{name}\", value = \"{value}\" }}]\n"
+            ),
+            format!(
+                "[body]\ntype = \"multipart\"\nparts = [{{ name = \"{name}\", value = \"{value}\" }}]\n"
+            ),
+            format!("[path]\n{name} = \"{value}\"\n").replace(
+                "[path]",
+                &format!("url = \"https://a.test/{{{name}}}\"\n[path]"),
+            ),
+        ]
+    }
+
+    /// `token_type` says something of a token, and what it says is in other places by chance.
+    #[test]
+    fn what_a_field_says_of_a_secret_is_looked_for_nowhere_else() {
+        for worth in [
+            "2026-05-01T10:00:00Z",
+            "2026-05-01",
+            "Bearer",
+            "true",
+            "1024",
+            "status",
+            "administrator",
+            "client_secret_post",
+        ] {
+            let [alone, ..] = beside("", worth);
+            for name in [
+                "session_start",
+                "sessionEnd",
+                "token_expires",
+                "token_type",
+                "tokenEndpoint",
+                "password_hint",
+                "password_policy",
+                "secret_name",
+                "client_secret_type",
+                "cookie_domain",
+                "auth_method",
+                "api_key_name",
+                "key_value",
+                "signature_method",
+                "credentials_provider",
+            ] {
+                // The other places are read in the same way.
+                let places = if name == "session_start" { 4 } else { 1 };
+                for says in in_a_body(name, worth).into_iter().take(places) {
+                    let all = beside(&says, worth);
+                    for beside in all {
+                        assert_eq!(beside, alone, "{says}");
+                    }
+                }
+            }
+        }
+    }
+
+    /// Whatever its field is called, whole or in parts, and however it is written.
+    #[test]
+    fn a_date_is_looked_for_nowhere_else() {
+        for date in [
+            "2026-05-01T10:00:00Z",
+            "2026-05-01T10:00:00.123Z",
+            "2026-05-01T10:00:00+02:00",
+            "2026-05-01T10:00:00.123-0500",
+            "2026-05-01 10:00:00",
+            "2026-05-01T10:00",
+            "2026-05-01",
+            "2026/05/01",
+            "20260501",
+            "20260501T100000Z",
+            "01/05/2026",
+            "1.5.2026 10:00",
+            "05/01/2026, 10:00:00 AM",
+            "Fri, 01 May 2026 10:00:00 GMT",
+            "1 May 2026",
+        ] {
+            let [alone, ..] = beside("", date);
+            for name in ["password", "session_start"] {
+                let mut all = in_a_body(name, date).to_vec();
+                all.push(format!(
+                    "query = [{{ name = \"{name}\", value = \"{date}\" }}]\n"
+                ));
+                all.push(format!(
+                    "headers = [{{ name = \"X-{name}\", value = \"{date}\" }}]\n"
+                ));
+                all.push(format!(
+                    "headers = [{{ name = \"Cookie\", value = \"{name}={date}\" }}]\n"
+                ));
+                all.push(format!(
+                    "headers = [{{ name = \"X-{name}\", value = \"a=1;by={date};c=2\" }}]\n"
+                ));
+                all.push(String::from(
+                    "[auth]\ntype = \"bearer\"\ntoken = \"{{word}}\"\n",
+                ));
+                all.push(format!("description = \"{name}: {date}\"\n"));
+                for (space, sign) in [("%20", "%2B"), ("+", "%2B")] {
+                    let written = date.replace('+', sign).replace(' ', space);
+                    let written = written.replace(':', "%3A").replace('/', "%2F");
+                    all.push(in_a_body(name, &written)[1].clone());
+                }
+                all.push(in_a_body(name, &format!("start={date}"))[1].clone());
+                // Who logs in can go before it.
+                all.push(in_a_body(name, &format!("ana:{date}"))[1].clone());
+                all.push(in_a_body(name, &STANDARD.encode(date))[1].clone());
+                for says in all {
+                    let all = beside(&says, date);
+                    for beside in all {
+                        assert_eq!(beside, alone, "{says}");
+                    }
+                }
+            }
+        }
+        // One in a secret is no reason to leave the secret.
+        for secret in [
+            "2026-05-01-hunter2",
+            "hunter2:2026-05-01T10:00:00Z",
+            "x2026-05-01",
+        ] {
+            for says in in_a_body("password", secret) {
+                let all = beside(&says, secret);
+                for beside in all {
+                    assert!(!beside.contains(secret), "{says}{beside}");
+                }
+            }
+        }
+    }
+
+    /// What ends with what a secret is called, or with what says that it is still it.
+    #[test]
+    fn a_field_that_has_the_secret_is_looked_for_anywhere() {
+        for name in [
+            "access_token",
+            "client_secret",
+            "user_password",
+            "sort_token",
+            "tokens",
+            "sessionId",
+            "session_id",
+            "password2",
+            "password_2",
+            "token_v2",
+            "password_confirmation",
+            "confirmPassword",
+            "passwordAgain",
+            "password_new",
+            "contraseña_nueva",
+            "token_value",
+            "SecretString",
+            "private_key_pem",
+            "secret_key_base",
+            "authorization_code",
+            "pin_code",
+        ] {
+            for says in in_a_body(name, "hunter22") {
+                // A name in an address has only letters.
+                if says.contains("[path]") && !name.is_ascii() {
+                    continue;
+                }
+                let all = beside(&says, "hunter22");
+                for beside in all {
+                    assert!(!beside.contains("hunter22"), "{says}{beside}");
+                }
+            }
+        }
+        // What can be nothing else is one whatever its field is called.
+        for says in in_a_body("password_hint", "hunter2xyz") {
+            let all = beside(&says, "hunter2xyz");
+            for beside in all {
+                assert!(!beside.contains("hunter2xyz"), "{says}{beside}");
             }
         }
     }
