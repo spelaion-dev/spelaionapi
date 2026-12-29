@@ -26,6 +26,8 @@ pub const INTERFACE_SIZES: [u16; 5] = [90, 100, 110, 125, 150];
 
 /// The code editor's font sizes, in pixels.
 pub const EDITOR_FONT_SIZES: RangeInclusive<u16> = 8..=32;
+/// How much of a tab the response has, in percent: the request has the rest.
+pub const RESPONSE_SIZES: RangeInclusive<u16> = 20..=80;
 
 pub fn settings_path(personal: &Path) -> PathBuf {
     personal.join(SETTINGS_FILE)
@@ -41,6 +43,8 @@ pub struct Settings {
     pub editor: EditorSettings,
     #[serde(default)]
     pub history: HistorySettings,
+    #[serde(default)]
+    pub response: ResponseSettings,
     /// The person's own keys for the app's commands, by command id; `""` takes a command's
     /// keys away. An id no command has is kept: a newer version may have written it.
     #[serde(default)]
@@ -54,6 +58,7 @@ impl Default for Settings {
             appearance: Appearance::default(),
             editor: EditorSettings::default(),
             history: HistorySettings::default(),
+            response: ResponseSettings::default(),
             shortcuts: BTreeMap::new(),
         }
     }
@@ -140,6 +145,35 @@ impl Default for HistorySettings {
     }
 }
 
+/// Where a response goes in its tab, and how much of the tab it has in each place.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(deny_unknown_fields, default)]
+pub struct ResponseSettings {
+    pub place: ResponsePlace,
+    /// In percent, in [`RESPONSE_SIZES`].
+    pub size_below: u16,
+    /// In percent, in [`RESPONSE_SIZES`].
+    pub size_beside: u16,
+}
+
+impl Default for ResponseSettings {
+    fn default() -> Self {
+        Self {
+            place: ResponsePlace::Below,
+            size_below: 50,
+            size_beside: 50,
+        }
+    }
+}
+
+/// From the request.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ResponsePlace {
+    Below,
+    Beside,
+}
+
 /// One setting changed, as the person changes them: one at a time.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum SettingChange {
@@ -152,6 +186,12 @@ pub enum SettingChange {
     EditorWordWrap(bool),
     EditorAutoSave(bool),
     HistoryKeepResponses(bool),
+    ResponsePlace(ResponsePlace),
+    /// How much of the tab the response has when it is in `place`.
+    ResponseSize {
+        place: ResponsePlace,
+        percent: u16,
+    },
     /// A command's keys: `""` takes them away, and `None` puts back its default.
     Shortcut {
         command: String,
@@ -171,6 +211,11 @@ impl SettingChange {
             Self::EditorWordWrap(wraps) => settings.editor.word_wrap = wraps,
             Self::EditorAutoSave(saves) => settings.editor.auto_save = saves,
             Self::HistoryKeepResponses(keeps) => settings.history.keep_responses = keeps,
+            Self::ResponsePlace(place) => settings.response.place = place,
+            Self::ResponseSize { place, percent } => match place {
+                ResponsePlace::Below => settings.response.size_below = percent,
+                ResponsePlace::Beside => settings.response.size_beside = percent,
+            },
             Self::Shortcut {
                 command,
                 keys: Some(keys),
@@ -194,6 +239,8 @@ pub enum SettingProblem {
     InterfaceSize { found: u16 },
     #[error("{found} is not a font size from {min} to {max}")]
     FontSize { found: u16, min: u16, max: u16 },
+    #[error("{found} is not a size from {min} to {max} percent")]
+    ResponseSize { found: u16, min: u16, max: u16 },
     #[error("{command} is not a command's id: lowercase letters, digits and _")]
     NotCommandId { command: String },
     /// The keys are not said: they are text of the file, which may be anything.
@@ -230,6 +277,21 @@ impl Settings {
                     max: *EDITOR_FONT_SIZES.end(),
                 },
             );
+        }
+        for (field, size) in [
+            ("response.size_below", self.response.size_below),
+            ("response.size_beside", self.response.size_beside),
+        ] {
+            if !RESPONSE_SIZES.contains(&size) {
+                return invalid(
+                    field,
+                    SettingProblem::ResponseSize {
+                        found: size,
+                        min: *RESPONSE_SIZES.start(),
+                        max: *RESPONSE_SIZES.end(),
+                    },
+                );
+            }
         }
         for (command, keys) in &self.shortcuts {
             let command = command.clone();
@@ -461,6 +523,10 @@ mod tests {
         expected.editor.font_size = 20;
         expected.editor.line_numbers = false;
         expected.editor.word_wrap = true;
+        expected.editor.auto_save = true;
+        expected.response.place = ResponsePlace::Beside;
+        expected.response.size_below = 80;
+        expected.response.size_beside = 20;
         expected
             .shortcuts
             .insert("full_screen".into(), "Ctrl+Shift+F".into());
@@ -472,6 +538,16 @@ mod tests {
             SettingChange::EditorFontSize(20),
             SettingChange::EditorLineNumbers(false),
             SettingChange::EditorWordWrap(true),
+            SettingChange::EditorAutoSave(true),
+            SettingChange::ResponsePlace(ResponsePlace::Beside),
+            SettingChange::ResponseSize {
+                place: ResponsePlace::Below,
+                percent: 80,
+            },
+            SettingChange::ResponseSize {
+                place: ResponsePlace::Beside,
+                percent: 20,
+            },
             shortcut("full_screen", Some("Ctrl+Shift+F")),
         ] {
             change_setting(dir.path(), change).unwrap();
@@ -590,6 +666,16 @@ mod tests {
                 problem: SettingProblem::FontSize { found: 99, .. }
             })
         ));
+        // Neither the request nor the response can be left with nothing.
+        for size in ["size_below = 0", "size_beside = 100"] {
+            assert!(matches!(
+                reason(&format!("schema_version = 1\n[response]\n{size}\n")),
+                ProblemReason::Setting(InvalidSetting {
+                    problem: SettingProblem::ResponseSize { .. },
+                    ..
+                })
+            ));
+        }
     }
 
     #[test]

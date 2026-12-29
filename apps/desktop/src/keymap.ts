@@ -3,10 +3,10 @@
 // `Ctrl+Shift+P` (Ctrl stands for Cmd on macOS), the same as the core checks them. After
 // SpelaionSSH's (`a854f14`).
 
-/** A command of the app, by the id `[shortcuts]` names it with. */
 /** Going to a tab by its place in the strip. */
 export type NumberedTab = `go_to_tab_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`;
 
+/** A command of the app, by the id `[shortcuts]` names it with. */
 export type CommandId =
   | "new_request"
   | "save_request"
@@ -17,6 +17,9 @@ export type CommandId =
   | "save_response"
   | "show_variable"
   | "make_variable"
+  | "move_response"
+  | "only_request"
+  | "only_response"
   | "paste_curl"
   | "copy_as_curl"
   | "copy_as_code"
@@ -72,6 +75,9 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "save_response", keys: "" },
   { id: "show_variable", keys: "Ctrl+." },
   { id: "make_variable", keys: "" },
+  { id: "move_response", keys: "Ctrl+Alt+L" },
+  { id: "only_request", keys: "Ctrl+Alt+R" },
+  { id: "only_response", keys: "Ctrl+Alt+M" },
   { id: "paste_curl", keys: "" },
   { id: "copy_as_curl", keys: "" },
   { id: "copy_as_code", keys: "" },
@@ -238,10 +244,10 @@ export function shownKeys(id: CommandId): string {
 }
 
 /** A command of the request in front, which it carries out itself. */
-export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "choose_environment";
+export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "only_request" | "only_response" | "choose_environment";
 
 export function isRequestCommand(id: CommandId): id is RequestCommand {
-  return id === "send_request" || id === "cancel_request" || id === "save_response" || id === "choose_environment";
+  return id === "send_request" || id === "cancel_request" || id === "save_response" || id === "only_request" || id === "only_response" || id === "choose_environment";
 }
 
 /** A command of the field that has the focus, about what is written there. */
@@ -280,6 +286,8 @@ export function needsTab(id: CommandId): boolean {
     case "save_response":
     case "show_variable":
     case "make_variable":
+    case "only_request":
+    case "only_response":
     case "copy_as_curl":
     case "copy_as_code":
     case "choose_environment":
@@ -301,6 +309,7 @@ export function needsTab(id: CommandId): boolean {
     case "last_tab":
     case "save_all":
       return true;
+    case "move_response":
     case "toggle_auto_save":
     case "reopen_tab":
     case "new_request":

@@ -86,6 +86,14 @@ transition: every duration token is `0s` there, and a new one goes in that block
     what may be secret wait for the person, and the tab says so.
 - **Workspace.** The tab in front, a raised panel 6px from the strip and the window's edges.
   With no tab, the welcome screen stands on the window's surface.
+  - *The request and its response* (`AnswerSplit`) go one below the other or side by side, as the
+    person chose. In a narrow tab the response always goes below. The address is over both.
+  - *The line between them* is dragged or moved with the arrows, and a double click puts it back. How
+    much the response has is kept for each of the two places.
+  - *One of them alone* has the whole tab until the command is given again; sending shows the
+    response. The request goes first in every arrangement, so the keys keep their order.
+  - In a narrow part a bar goes on in another line, and a low one scrolls: nothing is out of reach at
+    the smallest window with the largest interface.
 
 ## Components
 - **Buttons.** *Primary* (one per dialog or region), *secondary* (the default), *ghost* (icon
