@@ -26,7 +26,7 @@ use spelaion_transport::{ConnectOptions, HopSpec, KnownHosts, ProxySpec, RouteSp
 use super::folder::OpenEnvironment;
 use super::preparing::{NotSent, persons_variables};
 use super::secret_values::references_in;
-use crate::collections::is_link;
+use crate::collections::{is_link, link_on_the_way};
 use crate::problem::FileProblem;
 use crate::send::{Route, RouteParts, Way};
 
@@ -117,9 +117,8 @@ fn not_sent(name: &str) -> impl Fn(TunnelProblem) -> NotSent + '_ {
 /// revoked would be asked about.
 pub(crate) fn team_known_hosts(folder: &Path) -> Result<Option<String>, TunnelProblem> {
     let file = folder.join(KNOWN_HOSTS_FILE);
-    // The folder first: what is in it is looked at through it.
-    if is_link(folder) || is_link(&file) {
-        return Err(TunnelProblem::Link(file));
+    if let Some(link) = link_on_the_way(&file) {
+        return Err(TunnelProblem::Link(link));
     }
     match std::fs::read_to_string(&file) {
         // One that says nothing is as none.
@@ -145,7 +144,7 @@ pub(super) fn profiles_in(folder: &Path, of: FileOf) -> Vec<FoundProfile> {
     let tunnels = folder.join(TUNNELS_DIR);
     let mut found = match of {
         FileOf::Person => return find_profiles(&tunnels).0,
-        FileOf::Team if is_link(folder) || is_link(&tunnels) => return Vec::new(),
+        FileOf::Team if link_on_the_way(&tunnels).is_some() => return Vec::new(),
         FileOf::Team => Vec::new(),
     };
     let mut folders = vec![(tunnels, String::new())];
@@ -220,9 +219,9 @@ pub(super) fn find(environment: &OpenEnvironment, name: &str) -> Result<Named, T
     for (folder, of) in [own, (environment.personal(), FileOf::Person)] {
         let tunnels = folder.join(TUNNELS_DIR);
         if of == FileOf::Team
-            && let Some(link) = [folder, &tunnels].into_iter().find(|path| is_link(path))
+            && let Some(link) = link_on_the_way(&tunnels)
         {
-            return Err(TunnelProblem::Link(link.to_path_buf()));
+            return Err(TunnelProblem::Link(link));
         }
         // By their names as they are written, and not as each system tells them apart.
         let found = profiles_in(folder, of);

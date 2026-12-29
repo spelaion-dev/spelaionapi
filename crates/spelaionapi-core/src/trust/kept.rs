@@ -13,7 +13,7 @@ use spelaion_files::trust::Snapshot;
 
 use super::snapshots::Contents;
 use super::{Now, Review, Reviewed};
-use crate::collections::is_link;
+use crate::collections::link_on_the_way;
 
 /// In the personal folder.
 const FILE: &str = "api/trusted-folders.toml";
@@ -175,8 +175,8 @@ pub(super) fn root_of(folder: &Path) -> Result<FolderRoot, TrustError> {
         folder: folder.to_path_buf(),
         detail,
     };
-    // A pull can put one in its place, and it can go to another machine.
-    if is_link(folder) {
+    // A pull can put one in its place, or above it, and it can go to another machine.
+    if link_on_the_way(folder).is_some() {
         return Err(failed("it is a link".to_owned()));
     }
     FolderRoot::of(folder).map_err(|error| failed(error.to_string()))

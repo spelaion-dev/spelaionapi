@@ -13,7 +13,7 @@ use spelaion_files::types::{
 };
 
 use super::reading::{EnvironmentProblem, invalid};
-use crate::collections::is_link;
+use crate::collections::link_on_the_way;
 use crate::problem::FileProblem;
 
 /// The ones that are there with no file: their tone.
@@ -124,9 +124,8 @@ impl Types {
 
 fn read(folder: &Path, of: FileOf) -> Result<TypesFile, FileProblem> {
     let file = folder.join(CONNECTION_TYPES_FILE);
-    // A pull can bring one to anything of the person's, or to another machine. The folder first:
-    // what is in it is looked at through it.
-    if of == FileOf::Team && (is_link(folder) || is_link(&file)) {
+    // A pull can bring one to anything of the person's, or to another machine.
+    if of == FileOf::Team && link_on_the_way(&file).is_some() {
         let reason = invalid("", EnvironmentProblem::Link);
         return Err(FileProblem::new(&file, reason));
     }
@@ -147,7 +146,7 @@ mod tests {
 
     impl Folders {
         fn new(team: &str, person: &str) -> Self {
-            let dir = tempfile::tempdir().unwrap();
+            let dir = crate::real_folder::real_folder();
             for (folder, text) in [("team", team), ("person", person)] {
                 let folder = dir.path().join(folder);
                 std::fs::create_dir(&folder).unwrap();

@@ -4,11 +4,15 @@
 use spelaion_files::FileOf;
 use spelaion_files::profiles::{TUNNELS_DIR, find_profiles};
 
-use super::super::tunnel::{find, profiles_in};
+use super::super::secret_values::references_in;
+use super::super::send_guard::can_use;
+use super::super::tls_files::{authority_files, check_authorities};
+use super::super::tunnel::{find, profiles_in, team_known_hosts};
+use super::super::types::Types;
 use super::*;
-use crate::collections::ResolveError;
 #[cfg(windows)]
-use crate::collections::{Body, BodyFileProblem, Content, Part};
+use crate::collections::{Body, Content, Part};
+use crate::collections::{BodyFileProblem, ResolveError, SaveError};
 use crate::send::Client;
 
 const HOP: &str = "[[hops]]\nhost = \"bastion.test\"\nuser = \"ada\"\n";
@@ -256,4 +260,116 @@ fn a_teams_folder_that_becomes_a_link_is_not_looked_for() {
         let told = told.unwrap_err().to_string();
         assert!(told.contains("it is a link"), "{told}");
     }
+}
+
+/// A pull puts a link in the place of a folder that has the team's, `.spelaion` and all.
+/// Everything is still there: whatever goes through the link finds it.
+#[test]
+fn a_link_that_is_above_a_teams_folder_is_not_followed() {
+    let person = Person::new();
+    person.write("repo/services/api/.spelaion/tunnels/x.toml", HOP);
+    person.write("repo/services/api/.spelaion/connection-types.toml", "");
+    let ca = "repo/services/api/.spelaion/environments/ca.pem";
+    let hosts = "repo/services/api/.spelaion/known_hosts";
+    let team = "repo/services/api";
+    let folder = in_a_team(&person, team, "[tls]\nauthorities = [\"ca.pem\"]");
+    let at = |path: &str| person.dir.path().join(path);
+    std::fs::write(at(ca), "a").unwrap();
+    std::fs::write(at(hosts), "a.test ssh-ed25519 AAAA\n").unwrap();
+    let team = at(team).join(".spelaion");
+    let trusted = TrustedFolders::new(&person.personal());
+    trusted.trust(&trusted.review(&team).unwrap()).unwrap();
+    let requests = CollectionsFolder::new(&team, FileOf::Team);
+    let given = requests.given_in("c").unwrap();
+    let open = folder.open("e").unwrap();
+    assert!(folder.is_taken("e").unwrap());
+    assert!(team_known_hosts(&team).unwrap().is_some());
+    assert_eq!(profiles_in(&team, FileOf::Team).len(), 1);
+    assert_eq!(authority_files(&open).len(), 1);
+    find(&open, "x").unwrap();
+    references_in(&team, FileOf::Team).unwrap();
+    Types::of_the_team(&team).unwrap();
+
+    std::fs::rename(at("repo/services"), at("away")).unwrap();
+    link_folder(&at("repo/services"), &at("away"));
+    let link = at("repo/services");
+    assert_eq!(
+        team_known_hosts(&team),
+        Err(TunnelProblem::Link(link.clone()))
+    );
+    assert_eq!(profiles_in(&team, FileOf::Team), []);
+    assert_eq!(authority_files(&open), []);
+    let told = check_authorities(&team, &team.join("environments"), open.says.tls.as_ref());
+    assert_eq!(told, [("ca.pem".to_owned(), TlsFileProblem::Outside)]);
+    let told = folder.is_taken("e");
+    assert!(matches!(told, Err(SaveError::Link { .. })), "{told:?}");
+    // As it looks for them before its profiles, `known_hosts` is what it tells.
+    let told = find(&open, "x").map(|_| ());
+    assert_eq!(told, Err(TunnelProblem::Link(link)));
+    let told = references_in(&team, FileOf::Team).unwrap_err().to_string();
+    assert!(told.contains("link"), "{told}");
+    let told = Types::of_the_team(&team).unwrap_err().to_string();
+    assert!(told.contains("link"), "{told}");
+    assert!(trusted.review(&team).is_err());
+    let opened = requests.body_file("c", "_folder.toml");
+    assert_eq!(opened.map(|_| ()), Err(BodyFileProblem::Outside));
+
+    // A request that was open, with what its folders gave.
+    let unsent = Unsent {
+        draft: get("https://a.test"),
+        given: Some(given),
+        environment: Some(open),
+        request: RequestOf::New,
+        proxy: PersonsProxy::directly(),
+        trusted: Some(trusted),
+    };
+    let seen = unsent.clone().preview(&Client::new(), &person.sources());
+    let sent = unsent.prepare(&person.sources());
+    for told in [seen.map(|_| ()), sent.map(|_| ())] {
+        let told = told.unwrap_err().to_string();
+        assert!(told.contains("it is a link"), "{told}");
+    }
+}
+
+/// Nor is the person's own profile of that name taken instead, which goes another way.
+#[test]
+fn a_teams_profiles_that_are_a_link_are_not_taken_for_none() {
+    let person = Person::new();
+    person.write("personal/tunnels/x.toml", HOP);
+    let folder = in_a_team(&person, "one", "tunnel = \"x\"");
+    let open = folder.open("e").unwrap();
+    find(&open, "x").unwrap();
+    let link = person.dir.path().join("one/.spelaion/tunnels");
+    link_folder(&link, &person.personal().join("tunnels"));
+    let told = find(&open, "x").map(|_| ());
+    assert_eq!(told, Err(TunnelProblem::Link(link)));
+}
+
+/// Links a folder: on Windows with a junction, which needs no permission.
+fn link_folder(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        let mut made = std::process::Command::new("cmd");
+        let made = made.args(["/C", "mklink", "/J"]);
+        let made = made.args([link, to].map(|path| path.to_str().unwrap().replace('/', "\\")));
+        assert!(made.output().unwrap().status.success());
+    }
+}
+
+/// Whether both are of the same team is told by where they are, which is asked to nobody.
+#[test]
+fn two_of_the_same_team_are_told_without_looking_for_it() {
+    let person = Person::new();
+    let folder = in_a_team(&person, "one", "");
+    let open = folder.open("e").unwrap();
+    let beside = |team: &str| {
+        let team = person.dir.path().join(team).join(".spelaion");
+        CollectionsFolder::new(&team, FileOf::Team).beside("c")
+    };
+    let (one, two) = (beside("one"), beside("two"));
+    std::fs::remove_dir_all(person.dir.path().join("one")).unwrap();
+    assert!(can_use(Some(&one), &open));
+    assert!(!can_use(Some(&two), &open));
 }

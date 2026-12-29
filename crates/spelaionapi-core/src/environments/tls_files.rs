@@ -13,7 +13,7 @@ use super::folder::OpenEnvironment;
 use super::model::Tls;
 use super::preparing::{NotSent, persons_variables};
 use super::reading::{EnvironmentProblem, InvalidEnvironment};
-use crate::collections::{body_file_stays_inside, is_link, real_path};
+use crate::collections::{body_file_stays_inside, link_on_the_way, real_path};
 use crate::send::{
     CertificateDer, ClientIdentity, DraftProblem, IdentityProblem, PrivateKeyDer, TlsSettings,
 };
@@ -220,7 +220,7 @@ fn authority(
     match of {
         FileOf::Person => Ok(named),
         FileOf::Team => {
-            if !is_beside(file) || is_link(folder) || is_link(beside) {
+            if !is_beside(file) || link_on_the_way(beside).is_some() {
                 return Err(TlsFileProblem::Outside);
             }
             // Each link is looked at before it is followed: one can go to another machine.

@@ -22,7 +22,7 @@ use spelaion_files::{FileOf, Secret};
 use crate::collections::{
     Beside, BodyFileProblem, Collections, CollectionsFolder, Inherited, InvalidRequest, Request,
     RequestEntry, RequestProblem, ResolveError, SaveError, TreeItem, body_file_from, body_files,
-    is_link, open_body_file, real_path,
+    inside, is_link, link_on_the_way, open_body_file, real_path,
 };
 use crate::environments::{
     ChangeError, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError, Renamed,
@@ -148,13 +148,13 @@ impl TeamFolder {
 
     /// Why nothing of it can be read, when it cannot.
     pub fn problem(&self) -> Option<FileProblem> {
-        // It was not when it was opened, and a pull can put one there.
-        if is_link(&self.root) {
+        // There was none when it was opened, and a pull can put one there.
+        if let Some(link) = link_on_the_way(&self.root) {
             let reason = ProblemReason::Request(InvalidRequest {
                 field: String::new(),
                 problem: RequestProblem::LinkedFolder,
             });
-            return Some(FileProblem::new(&self.root, reason));
+            return Some(FileProblem::new(&link, reason));
         }
         std::fs::read_dir(&self.root)
             .err()
@@ -384,8 +384,8 @@ impl Brought<'_> {
         });
         // One of another machine is not of the team's, and is not looked for.
         let real = real.unwrap_or_else(|_| Some(file.to_path_buf()))?;
-        let inside = real.strip_prefix(&self.team.root).ok()?;
-        let parts = inside.iter().map(|part| part.to_string_lossy());
+        let item = inside(&real, &self.team.root)?;
+        let parts = item.iter().map(|part| part.to_string_lossy());
         Some(parts.collect::<Vec<_>>().join("/"))
     }
 
@@ -394,7 +394,7 @@ impl Brought<'_> {
     fn goes_through_theirs(&self, file: &str) -> bool {
         let is_in_it = |path: &Path| {
             let real = real_path(path, &self.team.root);
-            matches!(real, Ok(Some(real)) if real.starts_with(&self.team.root))
+            matches!(real, Ok(Some(real)) if inside(&real, &self.team.root).is_some())
         };
         !file.contains("{{") && Path::new(file).ancestors().any(is_in_it)
     }
@@ -584,6 +584,10 @@ impl Folders {
             let id = requests.create_request(&placed.id, name, &request, None)?;
             return Ok(placed.beside(id));
         };
+        // Whether a file is of the team's would be asked to where it goes.
+        if let Some(file) = link_on_the_way(&team.root) {
+            return Err(SaveError::Link { file });
+        }
         let mut brought = Brought {
             team: &team,
             theirs: self.requests_of(&team).beside(&Placed::read(from).id),

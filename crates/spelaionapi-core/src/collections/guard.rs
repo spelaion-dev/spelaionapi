@@ -281,6 +281,7 @@ fn is_on_the_same_machine(path: &Path, from: Option<&Path>) -> bool {
         Some(Component::Prefix(prefix)) => Some(prefix.as_os_str().to_owned()),
         Some(_) | None => None,
     };
+    let is_in_the_same_share = || from.is_some_and(|from| is_same_share(path, from));
     let is_known = match path.components().next() {
         Some(Component::Prefix(prefix)) => {
             let is_a_disk = match prefix.kind() {
@@ -288,7 +289,7 @@ fn is_on_the_same_machine(path: &Path, from: Option<&Path>) -> bool {
                 Prefix::Verbatim(name) => is_a_volume(&name.to_string_lossy()),
                 Prefix::VerbatimUNC(..) | Prefix::DeviceNS(_) | Prefix::UNC(..) => false,
             };
-            is_a_disk || prefix_of(path) == from.and_then(prefix_of)
+            is_a_disk || is_in_the_same_share() || prefix_of(path) == from.and_then(prefix_of)
         }
         Some(_) | None => true,
     };
@@ -301,6 +302,39 @@ fn is_on_the_same_machine(path: &Path, from: Option<&Path>) -> bool {
         }
     };
     is_known && !(cfg!(windows) && parts.any(has_question))
+}
+
+/// Whether both are in the same share of Windows, which writes it in two ways, `\\server\share` and
+/// `\\?\UNC\server\share`, and does not tell case apart in either.
+fn is_same_share(one: &Path, other: &Path) -> bool {
+    let share = |path: &Path| match path.components().next() {
+        Some(Component::Prefix(prefix)) => match prefix.kind() {
+            Prefix::UNC(server, share) | Prefix::VerbatimUNC(server, share) => {
+                Some((server.to_owned(), share.to_owned()))
+            }
+            Prefix::Disk(_)
+            | Prefix::VerbatimDisk(_)
+            | Prefix::Verbatim(_)
+            | Prefix::DeviceNS(_) => None,
+        },
+        Some(_) | None => None,
+    };
+    let (Some(one), Some(other)) = (share(one), share(other)) else {
+        return false;
+    };
+    one.0.eq_ignore_ascii_case(other.0) && one.1.eq_ignore_ascii_case(other.1)
+}
+
+/// What is after `folder` in `path`, when it is in it. Both are where they really are.
+pub(crate) fn inside(path: &Path, folder: &Path) -> Option<PathBuf> {
+    if let Ok(rest) = path.strip_prefix(folder) {
+        return Some(rest.to_path_buf());
+    }
+    // `strip_prefix` tells the case of a share apart, and only that is not the same here.
+    let without_share = |path: &Path| path.components().skip(1).collect::<PathBuf>();
+    let rest = is_same_share(path, folder).then(|| without_share(path))?;
+    let rest = rest.strip_prefix(without_share(folder)).ok()?;
+    Some(rest.to_path_buf())
 }
 
 /// Whether `name` is `Volume{…}`, with its number: a disk of this machine, as Windows names one
@@ -346,6 +380,44 @@ pub(crate) fn is_link(path: &Path) -> bool {
     std::fs::symlink_metadata(path).is_ok_and(|meta| meta.is_symlink())
 }
 
+/// The first link on the way to `path`, from the top down, or `path` itself: to ask whether what is
+/// after it is a link would be to go through it already.
+///
+/// A team's folder is kept by where it really is, with no links ([`FolderRoot`]). So one that is on
+/// the way to it was put there later, by a pull: above it too, when it is not at the top of its
+/// repository. Everything that reaches a team's folder asks this before anything else. One that is
+/// given by another path, as to `check`, is taken to where it really is first.
+///
+/// [`FolderRoot`]: spelaion_files::keychain_names::FolderRoot
+pub(crate) fn link_on_the_way(path: &Path) -> Option<PathBuf> {
+    let mut so_far = PathBuf::new();
+    path.components().find_map(|part| {
+        so_far.push(part);
+        let is_one = matches!(part, Component::Normal(_)) && is_link(&so_far);
+        (is_one && !is_a_mounted_disk(&so_far)).then(|| so_far.clone())
+    })
+}
+
+/// Whether the link `path` is a whole disk of this machine that is mounted in a folder: Windows
+/// says that one is a link too, and it can be in where a folder really is.
+fn is_a_mounted_disk(path: &Path) -> bool {
+    std::fs::read_link(path).is_ok_and(|to| {
+        let mut parts = to.components();
+        let is_a_disk = match parts.next() {
+            Some(Component::Prefix(prefix)) => match prefix.kind() {
+                Prefix::Verbatim(name) => is_a_volume(&name.to_string_lossy()),
+                Prefix::Disk(_)
+                | Prefix::VerbatimDisk(_)
+                | Prefix::UNC(..)
+                | Prefix::VerbatimUNC(..)
+                | Prefix::DeviceNS(_) => false,
+            },
+            Some(_) | None => false,
+        };
+        is_a_disk && !parts.any(|part| matches!(part, Component::Normal(_)))
+    })
+}
+
 /// Whether `path` is a folder, or a link to one. On Windows a link says itself which it is, and
 /// where it goes is not asked: it can be another machine, and a pull can bring one.
 pub(crate) fn is_folder(path: &Path) -> bool {
@@ -358,15 +430,12 @@ pub(crate) fn is_folder(path: &Path) -> bool {
 }
 
 /// The link that every request in `apis` would be read and written through, if there is one: a
-/// pull can bring `apis`, or the whole `.spelaion/` it is in, as a link to anywhere. A person's
-/// own requests are wherever they put them.
+/// pull can bring `apis`, or any folder that it is in, as a link to anywhere. A person's own
+/// requests are wherever they put them.
 pub(super) fn link_to_all(apis: &Path, of: FileOf) -> Option<PathBuf> {
     match of {
         FileOf::Person => None,
-        FileOf::Team => [apis.parent()?, apis]
-            .into_iter()
-            .find(|path| is_link(path))
-            .map(Path::to_path_buf),
+        FileOf::Team => link_on_the_way(apis),
     }
 }
 
@@ -388,7 +457,7 @@ mod tests {
     impl Made {
         fn new() -> Self {
             let made = Self {
-                dir: tempfile::tempdir().unwrap(),
+                dir: crate::real_folder::real_folder(),
             };
             for (file, text) in [
                 ("team/apis/shop/orders/a.json", "in the folder"),
@@ -578,6 +647,18 @@ mod tests {
         // A folder that is there already is being read from there.
         let team = r"\\a.invalid\s\team";
         assert!(see(&format!(r"{team}\x"), Some(team)));
+        // However each of them is written.
+        let really = r"\\?\UNC\a.invalid\s\team";
+        for (path, from) in [(r"\\A.INVALID\S\x", really), (really, r"\\A.INVALID\S\x")] {
+            assert!(see(path, Some(from)), "{path}");
+        }
+        for path in [r"\\a.invalid\other\x", r"\\b.invalid\s\x"] {
+            assert!(!see(path, Some(really)), "{path}");
+        }
+        let rest = |path: &str| inside(Path::new(path), Path::new(really));
+        assert_eq!(rest(r"\\A.invalid\S\team\c\x"), Some(r"c\x".into()));
+        assert_eq!(rest(r"\\a.invalid\s\teams\x"), None);
+        assert_eq!(rest(r"\\a.invalid\other\team\x"), None);
 
         let made = Made::new();
         let link = made.at("home/linked");
@@ -651,6 +732,21 @@ mod tests {
         }
     }
 
+    /// Above it, at it, or at none. One that is after another is not asked about.
+    #[test]
+    fn the_first_link_on_the_way_is_the_one_that_is_told() {
+        let made = Made::new();
+        assert_eq!(link_on_the_way(&made.at("team/apis/shop/b.json")), None);
+        assert_eq!(link_on_the_way(&made.at("team/gone/x")), None);
+        link_folder(&made.at("team/apis/shop/in"), &made.at("home"));
+        let deep = made.at("team/apis/shop/in/id_rsa");
+        let expected = Some(made.at("team/apis/shop/in"));
+        assert_eq!(link_on_the_way(&deep), expected);
+        fs::rename(made.at("team/apis"), made.at("away")).unwrap();
+        link_folder(&made.at("team/apis"), &made.at("away"));
+        assert_eq!(link_on_the_way(&deep), Some(made.at("team/apis")));
+    }
+
     /// As one that is mounted in a folder is named: `\\?\Volume{…}`. It is of this machine.
     #[cfg(windows)]
     #[test]
@@ -670,6 +766,11 @@ mod tests {
         link_folder(&made.at("team/apis/shop/mounted"), Path::new(&to));
         let read = made.open(FileOf::Team, "../mounted/here.json");
         assert_eq!(read.unwrap(), "here");
+        // A folder can really be in one that is mounted, whole. A part of one is a link.
+        link_folder(&made.at("disk"), Path::new(&volume));
+        assert_eq!(link_on_the_way(&made.at("disk/a")), None);
+        let part = made.at("team/apis/shop/mounted");
+        assert_eq!(link_on_the_way(&part.join("a")), Some(part));
     }
 
     #[test]

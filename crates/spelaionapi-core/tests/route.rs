@@ -6,6 +6,7 @@
 //! cargo test -p spelaionapi-core --test route -- --ignored
 //! ```
 
+mod real_folder;
 mod servers;
 
 use std::collections::BTreeMap;
@@ -71,7 +72,7 @@ struct Person {
 impl Person {
     fn new() -> Self {
         let person = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: real_folder::real_folder(),
             keychain: Arc::default(),
             client: Client::new(),
             limit: None,

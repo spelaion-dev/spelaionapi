@@ -19,7 +19,7 @@ use spelaion_files::{FileOf, Secret};
 
 use super::folder::OpenEnvironment;
 use super::model::{SecretAt, Value};
-use crate::collections::variable_names;
+use crate::collections::{link_on_the_way, variable_names};
 use crate::known_secrets::KnownSecrets;
 use crate::problem::FileProblem;
 use crate::secrets::{is_secret_name, may_be_secret, places_in_variable, secrets_of};
@@ -201,10 +201,15 @@ fn own_name(environment: &str, variable: &str) -> String {
 pub(super) fn references_in(folder: &Path, of: FileOf) -> io::Result<ReferenceIn> {
     Ok(match of {
         FileOf::Person => ReferenceIn::Person,
-        FileOf::Team => ReferenceIn::Team {
-            root: FolderRoot::of(folder.parent().unwrap_or(folder))?,
-            programs: TeamPrograms::Refuse,
-        },
+        FileOf::Team => {
+            if link_on_the_way(folder).is_some() {
+                return Err(io::Error::other("it is a link"));
+            }
+            ReferenceIn::Team {
+                root: FolderRoot::of(folder.parent().unwrap_or(folder))?,
+                programs: TeamPrograms::Refuse,
+            }
+        }
     })
 }
 

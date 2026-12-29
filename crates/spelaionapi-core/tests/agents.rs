@@ -2,6 +2,7 @@
 //! what the person did not let it use, a secret. What it is told and what the audit has are looked
 //! at each time.
 
+mod real_folder;
 mod servers;
 
 use std::path::{Path, PathBuf};
@@ -43,7 +44,7 @@ struct Person {
 impl Person {
     fn new(server: &Server) -> Self {
         let person = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: real_folder::real_folder(),
             limits: AgentLimits::default(),
             reads: Arc::default(),
             system: Vec::new(),

@@ -30,8 +30,8 @@ mod tree;
 pub use editing::{TreeItem, body_file_from};
 pub(crate) use editing::{as_file_name, body_files, given, written_name};
 pub(crate) use guard::{
-    Beside, is_folder, is_link, is_same_server, open_body_file, real_path, see_body_file,
-    to_be_sent, without_leaving,
+    Beside, inside, is_folder, is_link, is_same_server, link_on_the_way, open_body_file, real_path,
+    see_body_file, to_be_sent, without_leaving,
 };
 pub use guard::{BodyFileProblem, body_file_stays_inside};
 pub(crate) use inherit::Together;

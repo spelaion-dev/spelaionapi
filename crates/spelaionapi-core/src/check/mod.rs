@@ -127,18 +127,27 @@ pub fn check_team_folder(root: &Path) -> Result<Report, CheckError> {
         let root = root.to_path_buf();
         return Err(CheckError::NoTeamFolder { root });
     };
+    // Whoever asks chooses the way to it, and links that are on it are theirs. The rest of the core
+    // takes a team's folder by where it really is, where one is a pull's.
+    let real = folder.canonicalize().unwrap_or_else(|_| folder.clone());
     let mut check = Check {
-        folder,
+        folder: real,
         findings: Vec::new(),
     };
     let requests = check.requests();
     let environments = check.environments();
     check.files();
     let Check {
-        folder,
+        folder: real,
         mut findings,
     } = check;
     for finding in &mut findings {
+        // As they asked for it.
+        if finding.file == real {
+            finding.file.clone_from(&folder);
+        } else if let Ok(inside) = finding.file.strip_prefix(&real) {
+            finding.file = folder.join(inside);
+        }
         finding.message = written_secrets::shown(&finding.message);
     }
     findings.sort_by(|a, b| {
@@ -155,6 +164,7 @@ pub fn check_team_folder(root: &Path) -> Result<Report, CheckError> {
 }
 
 struct Check {
+    /// Where the `.spelaion/` really is.
     folder: PathBuf,
     findings: Vec<Finding>,
 }
