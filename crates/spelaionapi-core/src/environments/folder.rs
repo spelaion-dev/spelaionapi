@@ -406,6 +406,10 @@ impl EnvironmentsFolder {
     /// Makes a new one called `name`, and says its id.
     pub fn create(&self, name: &str) -> Result<String, SaveError> {
         let name = given(name)?;
+        // First: whether a name is taken would be asked to where it goes.
+        if let Some(file) = self.link() {
+            return Err(SaveError::Link { file });
+        }
         let base = as_file_name(name);
         let taken = |id: &str| {
             let file = self.all().join(format!("{id}{EXTENSION}"));

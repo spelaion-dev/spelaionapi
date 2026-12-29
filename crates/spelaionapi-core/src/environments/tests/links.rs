@@ -7,6 +7,8 @@ use spelaion_files::profiles::{TUNNELS_DIR, find_profiles};
 use super::super::tunnel::{find, profiles_in};
 use super::*;
 use crate::collections::ResolveError;
+#[cfg(windows)]
+use crate::collections::{Body, BodyFileProblem, Content, Part};
 use crate::send::Client;
 
 const HOP: &str = "[[hops]]\nhost = \"bastion.test\"\nuser = \"ada\"\n";
@@ -29,6 +31,10 @@ fn link_elsewhere(link: &Path) -> bool {
 
 /// What seeing a request in the environment `e` tells, and what sending it does.
 fn seen_and_sent(folder: &EnvironmentsFolder, person: &Person) -> [Result<(), NotSent>; 2] {
+    seen_and_sent_in(folder.open("e").unwrap(), person)
+}
+
+fn seen_and_sent_in(environment: OpenEnvironment, person: &Person) -> [Result<(), NotSent>; 2] {
     let unsent = Unsent {
         draft: Draft {
             method: "GET".into(),
@@ -36,7 +42,7 @@ fn seen_and_sent(folder: &EnvironmentsFolder, person: &Person) -> [Result<(), No
             ..Draft::default()
         },
         given: None,
-        environment: Some(folder.open("e").unwrap()),
+        environment: Some(environment),
         request: RequestOf::New,
         proxy: PersonsProxy::directly(),
         trusted: Some(TrustedFolders::new(&person.personal())),
@@ -63,6 +69,59 @@ fn an_authority_that_is_a_link_to_another_machine_is_not_asked_for() {
         panic!("{sent:?}");
     };
     assert_eq!(problem, TlsFileProblem::Outside);
+}
+
+/// A send compares them with what is trusted before anybody says yes: it would have connected there
+/// and told, after it, that the file was not found.
+#[cfg(windows)]
+#[test]
+fn a_body_s_file_that_is_a_link_to_another_machine_is_not_asked_for() {
+    let person = Person::new();
+    let folder = in_a_team(&person, "one", "");
+    let team = person.dir.path().join("one/.spelaion");
+    if !link_elsewhere(&team.join("apis/c/linked.bin")) {
+        return;
+    }
+    std::os::windows::fs::symlink_dir(r"\\nothing.invalid\s", team.join("apis/c/far")).unwrap();
+    let requests = CollectionsFolder::new(&team, FileOf::Team);
+    for file in ["linked.bin", "far/x.bin"] {
+        let part = Part {
+            name: "a".into(),
+            file: Some(file.into()),
+            value: None,
+            content_type: None,
+            enabled: true,
+            description: None,
+        };
+        let bodies = [
+            Body::File { file: file.into() },
+            Body::Json(Content::File { file: file.into() }),
+            Body::Multipart { parts: vec![part] },
+        ];
+        for body in bodies {
+            let unsent = Unsent {
+                draft: Draft {
+                    method: "POST".into(),
+                    address: "https://a.test/".into(),
+                    body: Some(body.clone()),
+                    ..Draft::default()
+                },
+                given: Some(requests.given_in("c").unwrap()),
+                environment: Some(folder.open("e").unwrap()),
+                request: RequestOf::New,
+                proxy: PersonsProxy::directly(),
+                trusted: Some(TrustedFolders::new(&person.personal())),
+            };
+            let seen = unsent.clone().preview(&Client::new(), &person.sources());
+            let sent = unsent.prepare(&person.sources());
+            for told in [seen.map(|_| ()), sent.map(|_| ())] {
+                let Err(NotSent::Draft(DraftProblem::BodyFile { problem, .. })) = told else {
+                    panic!("{body:?}: {told:?}");
+                };
+                assert_eq!(problem, BodyFileProblem::Outside, "{body:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -171,5 +230,30 @@ fn what_was_trusted_is_not_looked_for_in_another_machine() {
     assert!(trusted.review(&team).unwrap().is_as_trusted());
     if link_elsewhere(&team.join("tunnels/x.toml")) {
         assert!(trusted.review(&team).unwrap().is_as_trusted());
+    }
+}
+
+/// `.spelaion` was none when it was opened and trusted, and a pull puts one there.
+#[test]
+fn a_teams_folder_that_becomes_a_link_is_not_looked_for() {
+    let person = Person::new();
+    let folder = in_a_team(&person, "one", "");
+    let team = person.dir.path().join("one/.spelaion");
+    let open = folder.open("e").unwrap();
+    std::fs::remove_dir_all(&team).unwrap();
+    #[cfg(unix)]
+    std::os::unix::fs::symlink("/nothing.invalid/s", &team).unwrap();
+    #[cfg(windows)]
+    if let Err(error) = std::os::windows::fs::symlink_dir(r"\\nothing.invalid\s", &team) {
+        assert!(std::env::var_os("CI").is_none(), "{error}");
+        return;
+    }
+    let trusted = TrustedFolders::new(&person.personal());
+    let told = trusted.review(&team).unwrap_err().to_string();
+    assert!(told.contains("it is a link"), "{told}");
+    // Nor by what was open before.
+    for told in seen_and_sent_in(open, &person) {
+        let told = told.unwrap_err().to_string();
+        assert!(told.contains("it is a link"), "{told}");
     }
 }

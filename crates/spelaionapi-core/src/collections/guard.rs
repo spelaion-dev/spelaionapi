@@ -145,9 +145,7 @@ pub(crate) fn open_body_file(
     file: &str,
     beside: Option<&Beside>,
 ) -> Result<(PathBuf, File), BodyFileProblem> {
-    let path = place_of(file, beside, |path| {
-        path.canonicalize().map_err(|e| BodyFileProblem::from(&e))
-    })?;
+    let path = place_of(file, beside)?;
     // Before opening it: a pipe would wait for somebody to write in it.
     len_of_a_file(std::fs::metadata(&path))?;
     let opened = File::open(&path).map_err(|error| BodyFileProblem::from(&error))?;
@@ -165,11 +163,7 @@ pub(crate) fn see_body_file(
 ) -> Result<(PathBuf, Option<u64>), BodyFileProblem> {
     let from = beside.map(|beside| beside.apis.as_path());
     let here = |path: &Path| without_leaving(path, from).map_err(|e| BodyFileProblem::from(&e));
-    let path = place_of(file, beside, |path| {
-        // It cannot be inside the collection.
-        let path = here(path)?.ok_or(BodyFileProblem::Outside)?;
-        path.canonicalize().map_err(|e| BodyFileProblem::from(&e))
-    })?;
+    let path = place_of(file, beside)?;
     let real = match beside.map(|beside| beside.of) {
         // Its links were followed already.
         Some(FileOf::Team) => Some(path.clone()),
@@ -179,13 +173,9 @@ pub(crate) fn see_body_file(
     Ok((path, len.transpose()?))
 }
 
-/// Where the file that a request's body names is. `real` says where the links of a path end: a
-/// team's is where they do, and not a name that has them.
-fn place_of(
-    file: &str,
-    beside: Option<&Beside>,
-    real: impl Fn(&Path) -> Result<PathBuf, BodyFileProblem>,
-) -> Result<PathBuf, BodyFileProblem> {
+/// Where the file that a request's body names is. A team's is where its links end, and not a name
+/// that has them; none is followed to another machine, which cannot be inside the collection.
+fn place_of(file: &str, beside: Option<&Beside>) -> Result<PathBuf, BodyFileProblem> {
     if file.trim().is_empty() {
         return Err(BodyFileProblem::NoName);
     }
@@ -213,6 +203,10 @@ fn place_of(
             if is_link(&top) {
                 return Err(BodyFileProblem::Outside);
             }
+            let real = |path: &Path| {
+                let real = real_path(path, apis).map_err(|e| BodyFileProblem::from(&e))?;
+                real.ok_or(BodyFileProblem::Outside)
+            };
             let named = real(&named)?;
             if !named.starts_with(real(&top)?) {
                 return Err(BodyFileProblem::Outside);
@@ -253,6 +247,13 @@ pub(crate) fn without_leaving(path: &Path, from: Option<&Path>) -> io::Result<Op
     Err(io::Error::other("it goes through too many links"))
 }
 
+/// Where `path` really is, as the system says it. `None`: in another machine than the folder
+/// `from`, and nothing was asked of it.
+pub(crate) fn real_path(path: &Path, from: &Path) -> io::Result<Option<PathBuf>> {
+    let path = without_leaving(path, Some(from))?;
+    path.map(|path| path.canonicalize()).transpose()
+}
+
 fn with_its_first_link_followed(path: &Path) -> io::Result<Option<PathBuf>> {
     let mut parts = path.components();
     let mut so_far = PathBuf::new();
@@ -282,8 +283,12 @@ fn is_on_the_same_machine(path: &Path, from: Option<&Path>) -> bool {
     };
     let is_known = match path.components().next() {
         Some(Component::Prefix(prefix)) => {
-            matches!(prefix.kind(), Prefix::Disk(_) | Prefix::VerbatimDisk(_))
-                || prefix_of(path) == from.and_then(prefix_of)
+            let is_a_disk = match prefix.kind() {
+                Prefix::Disk(_) | Prefix::VerbatimDisk(_) => true,
+                Prefix::Verbatim(name) => is_a_volume(&name.to_string_lossy()),
+                Prefix::VerbatimUNC(..) | Prefix::DeviceNS(_) | Prefix::UNC(..) => false,
+            };
+            is_a_disk || prefix_of(path) == from.and_then(prefix_of)
         }
         Some(_) | None => true,
     };
@@ -296,6 +301,17 @@ fn is_on_the_same_machine(path: &Path, from: Option<&Path>) -> bool {
         }
     };
     is_known && !(cfg!(windows) && parts.any(has_question))
+}
+
+/// Whether `name` is `Volume{…}`, with its number: a disk of this machine, as Windows names one
+/// that is mounted in a folder.
+fn is_a_volume(name: &str) -> bool {
+    let number = name.strip_prefix("Volume{");
+    number
+        .and_then(|rest| rest.strip_suffix('}'))
+        .is_some_and(|number| {
+            number.len() == 36 && number.chars().all(|c| c.is_ascii_hexdigit() || c == '-')
+        })
 }
 
 /// Whether a `token`, a `password` or an API key's `value` leaves the secret to an environment.
@@ -548,6 +564,8 @@ mod tests {
             r"\\?\GLOBALROOT\Device\Mup\a.invalid\s\x",
             r"\??\UNC\a.invalid\s\x",
             r"C:\a\..\??\UNC\a.invalid\s\x",
+            r"\\?\Volume{a.invalid}\s\x",
+            r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}x\s\x",
         ] {
             assert!(!see(path, None), "{path}");
             assert!(!see(path, Some(r"C:\team")), "{path}");
@@ -555,6 +573,8 @@ mod tests {
         }
         assert!(see(r"C:\a\x", None));
         assert!(see(r"\\?\C:\a\x", None));
+        let volume = r"\\?\Volume{01234567-89ab-cdef-0123-456789abcdef}\a\x";
+        assert!(see(volume, None));
         // A folder that is there already is being read from there.
         let team = r"\\a.invalid\s\team";
         assert!(see(&format!(r"{team}\x"), Some(team)));
@@ -599,6 +619,57 @@ mod tests {
         };
         let (_, len) = see_body_file("linked.json", Some(&beside)).unwrap();
         assert_eq!(len, Some(17));
+    }
+
+    /// Had it been asked for, it would not be there. A review opens them so, and a send.
+    #[cfg(windows)]
+    #[test]
+    fn a_body_s_file_that_is_a_link_to_another_machine_is_not_asked_for() {
+        let made = Made::new();
+        let beside = Beside {
+            apis: made.at("team/apis"),
+            folder: "shop".into(),
+            of: FileOf::Team,
+            vetted: None,
+        };
+        let links = [("file.bin", "file.bin"), ("folder", "folder/x.bin")];
+        for (link, file) in links {
+            let link = made.at("team/apis/shop").join(link);
+            let done = match file.contains('/') {
+                true => std::os::windows::fs::symlink_dir(r"\\nothing.invalid\s", &link),
+                false => std::os::windows::fs::symlink_file(r"\\nothing.invalid\s\x", &link),
+            };
+            // Only who may make links can try this: GitHub's runners can.
+            if let Err(error) = done {
+                assert!(std::env::var_os("CI").is_none(), "{error}");
+                return;
+            }
+            let opened = open_body_file(file, Some(&beside)).map(|(path, _)| path);
+            assert_eq!(opened, Err(BodyFileProblem::Outside), "{file}");
+            let seen = see_body_file(file, Some(&beside));
+            assert_eq!(seen, Err(BodyFileProblem::Outside), "{file}");
+        }
+    }
+
+    /// As one that is mounted in a folder is named: `\\?\Volume{…}`. It is of this machine.
+    #[cfg(windows)]
+    #[test]
+    fn a_disk_that_is_named_by_its_number_is_of_this_machine() {
+        let made = Made::new();
+        let shop = made.at("team/apis/shop").canonicalize().unwrap();
+        let shop = shop.to_str().unwrap().strip_prefix(r"\\?\").unwrap();
+        let (disk, rest) = shop.split_at(2);
+        let volume = std::process::Command::new("mountvol")
+            .args([disk, "/L"])
+            .output()
+            .unwrap();
+        let volume = String::from_utf8_lossy(&volume.stdout).trim().to_owned();
+        assert!(volume.starts_with(r"\\?\Volume{"), "{volume}");
+        let to = format!("{volume}{}", rest.trim_start_matches('\\'));
+        fs::write(made.at("team/apis/shop/here.json"), "here").unwrap();
+        link_folder(&made.at("team/apis/shop/mounted"), Path::new(&to));
+        let read = made.open(FileOf::Team, "../mounted/here.json");
+        assert_eq!(read.unwrap(), "here");
     }
 
     #[test]

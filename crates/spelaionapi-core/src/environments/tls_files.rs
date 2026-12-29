@@ -13,7 +13,7 @@ use super::folder::OpenEnvironment;
 use super::model::Tls;
 use super::preparing::{NotSent, persons_variables};
 use super::reading::{EnvironmentProblem, InvalidEnvironment};
-use crate::collections::{body_file_stays_inside, is_link, without_leaving};
+use crate::collections::{body_file_stays_inside, is_link, real_path};
 use crate::send::{
     CertificateDer, ClientIdentity, DraftProblem, IdentityProblem, PrivateKeyDer, TlsSettings,
 };
@@ -225,9 +225,8 @@ fn authority(
             }
             // Each link is looked at before it is followed: one can go to another machine.
             let real = |path: &Path| {
-                let path = without_leaving(path, Some(folder)).map_err(|error| unread(&error))?;
-                let path = path.ok_or(TlsFileProblem::Outside)?;
-                path.canonicalize().map_err(|error| unread(&error))
+                let real = real_path(path, folder).map_err(|error| unread(&error))?;
+                real.ok_or(TlsFileProblem::Outside)
             };
             // What is opened is where the links end, and not a name that has them.
             let named = real(&named)?;

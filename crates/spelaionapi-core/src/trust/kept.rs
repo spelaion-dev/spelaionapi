@@ -13,6 +13,7 @@ use spelaion_files::trust::Snapshot;
 
 use super::snapshots::Contents;
 use super::{Now, Review, Reviewed};
+use crate::collections::is_link;
 
 /// In the personal folder.
 const FILE: &str = "api/trusted-folders.toml";
@@ -170,8 +171,13 @@ impl TrustedFolders {
 /// Where the team's `folder` really is: another path to it is the same folder, and another folder
 /// put in its place is not told apart but by what it has.
 pub(super) fn root_of(folder: &Path) -> Result<FolderRoot, TrustError> {
-    FolderRoot::of(folder).map_err(|error| TrustError::Folder {
+    let failed = |detail| TrustError::Folder {
         folder: folder.to_path_buf(),
-        detail: error.to_string(),
-    })
+        detail,
+    };
+    // A pull can put one in its place, and it can go to another machine.
+    if is_link(folder) {
+        return Err(failed("it is a link".to_owned()));
+    }
+    FolderRoot::of(folder).map_err(|error| failed(error.to_string()))
 }
