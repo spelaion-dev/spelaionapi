@@ -1058,7 +1058,8 @@ export type ConnectionItem = ConnectionItem_Serialize | ConnectionItem_Deseriali
 /**  How a connection was opened. */
 export type ConnectionItem_Deserialize = {
 	wasOpen: boolean,
-	byRoute: boolean,
+	/**  `null`: it went directly. */
+	way?: WayItem | null,
 	/**  The name that was looked up, and what it gave. */
 	name?: ConversationPieceItem[] | null,
 	addresses: ConversationPieceItem[][],
@@ -1072,7 +1073,8 @@ export type ConnectionItem_Deserialize = {
 /**  How a connection was opened. */
 export type ConnectionItem_Serialize = {
 	wasOpen: boolean,
-	byRoute: boolean,
+	/**  `null`: it went directly. */
+	way: WayItem | null,
 	/**  The name that was looked up, and what it gave. */
 	name: ConversationPieceItem[] | null,
 	addresses: ConversationPieceItem[][],

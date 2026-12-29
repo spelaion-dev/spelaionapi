@@ -38,16 +38,6 @@ fn long() -> String {
     (0..12_000).map(|at| format!("k{at:05}&é\"")).collect()
 }
 
-/// A text as it is shown and copied.
-fn told(text: &Text) -> String {
-    let one = |piece: &Piece| match piece {
-        Piece::Said(said) => said.clone(),
-        Piece::Hidden { .. } => "***".to_owned(),
-        Piece::File { bytes } => format!("[{bytes}]"),
-    };
-    text.iter().map(one).collect()
-}
-
 /// The same with each of its secrets, asked for one by one.
 fn whole(conversation: &Conversation, text: &Text) -> String {
     let one = |piece: &Piece| match piece {
@@ -58,10 +48,6 @@ fn whole(conversation: &Conversation, text: &Text) -> String {
     text.iter().map(one).collect()
 }
 
-fn lines(head: &Head) -> Vec<String> {
-    head.lines.iter().map(told).collect()
-}
-
 fn whole_lines(conversation: &Conversation, head: &Head) -> Vec<String> {
     let lines = head.lines.iter();
     lines.map(|line| whole(conversation, line)).collect()
@@ -70,41 +56,6 @@ fn whole_lines(conversation: &Conversation, head: &Head) -> Vec<String> {
 fn body(exchange: &Exchange) -> String {
     let body = exchange.body.as_ref().expect("it had a body");
     told(body.text.as_ref().expect("it is text"))
-}
-
-/// All that there is to see and to copy of it.
-fn all_of(conversation: &Conversation) -> String {
-    let mut all = format!("{conversation:?}\n");
-    for exchange in &conversation.exchanges {
-        let opened = &exchange.opened;
-        let mut texts: Vec<&Text> = vec![&exchange.to];
-        texts.extend(&opened.name);
-        texts.extend(&opened.addresses);
-        texts.extend(&opened.connected);
-        for says in opened
-            .certificates
-            .iter()
-            .filter_map(|one| one.says.as_ref())
-        {
-            texts.extend([&says.subject, &says.issuer]);
-            texts.extend(&says.names);
-        }
-        texts.extend(&exchange.sent.lines);
-        texts.extend(exchange.body.iter().filter_map(|body| body.text.as_ref()));
-        texts.extend(&exchange.came.lines);
-        for text in texts {
-            all += &told(text);
-            all.push('\n');
-            // What each one is called is shown too.
-            for piece in text {
-                if let Piece::Hidden { name, .. } = piece {
-                    all += name;
-                    all.push('\n');
-                }
-            }
-        }
-    }
-    all
 }
 
 /// As `openssl x509 -fingerprint -sha256` writes it.
@@ -344,7 +295,7 @@ async fn what_is_told_is_what_the_server_got_and_said_letter_by_letter() {
     );
     assert_eq!(opened.tls, None);
     assert!(opened.certificates.is_empty());
-    assert!(!opened.was_open && !opened.by_route);
+    assert!(!opened.was_open && opened.way.is_none());
 }
 
 fn super_told(text: &Text) -> String {
@@ -1813,6 +1764,87 @@ async fn what_is_hidden_before_it_is_sent_is_hidden_after_too() {
     let conversation = person.send(draft).await;
     let sent = lines(&conversation.exchanges[0].sent);
     assert_eq!(sent[0], format!("POST /a/{encoded}/b HTTP/1.1"));
+}
+
+/// Who sends an address that is inside something else, which has a plain name: its user and its
+/// password are not for whoever that is said to.
+#[tokio::test]
+async fn who_sends_an_address_inside_of_a_request_is_hidden_after_too() {
+    const INSIDE: &str = "https://ana:my hunter2@a.test/x";
+    let with = |server: &Server, body: Body| Draft {
+        body: Some(body),
+        ..to(server, "/")
+    };
+    let (all_of_it, _) = noting(telltale).await;
+    let (alone, _) = noting(|_, _| {
+        let head = "HTTP/1.1 200 OK\r\nX-Alone: it is my hunter2".to_owned();
+        (head, String::new())
+    })
+    .await;
+    let mut told = Vec::new();
+    for (says, server) in [("all of it", &all_of_it), ("it alone", &alone)] {
+        let field = || vec![row("next", INSIDE)];
+        let in_query: String = url::form_urlencoded::byte_serialize(INSIDE.as_bytes()).collect();
+        for (place, draft) in [
+            (
+                "the query",
+                to(
+                    server,
+                    &format!("/?next={}&b=1", INSIDE.replace(' ', "%20")),
+                ),
+            ),
+            (
+                "an encoded query",
+                to(server, &format!("/?next={in_query}&b=1")),
+            ),
+            (
+                "a header",
+                Draft {
+                    headers: vec![row("X-Next", INSIDE)],
+                    ..to(server, "/")
+                },
+            ),
+            ("a body", with(server, Body::Text(text(INSIDE.to_owned())))),
+            (
+                "a JSON",
+                with(
+                    server,
+                    Body::Json(text(format!("{{\"next\": \"{INSIDE}\"}}"))),
+                ),
+            ),
+            (
+                "a XML",
+                with(server, Body::Xml(text(format!("<next>{INSIDE}</next>")))),
+            ),
+            ("a form", with(server, Body::Form { fields: field() })),
+            (
+                "a part",
+                with(
+                    server,
+                    Body::Multipart {
+                        parts: vec![Part {
+                            name: "next".into(),
+                            value: Some(INSIDE.into()),
+                            file: None,
+                            content_type: None,
+                            enabled: true,
+                            description: None,
+                        }],
+                    },
+                ),
+            ),
+        ] {
+            let person = Person::new();
+            let before = person.seen(draft.clone());
+            let is_hidden = !before.contains("hunter2");
+            let all = all_of(&*person.send(draft).await);
+            told.extend(
+                (all.contains("hunter2") || !is_hidden)
+                    .then(|| format!("{place}, and the server says {says} (before: {is_hidden})")),
+            );
+        }
+    }
+    assert!(told.is_empty(), "{told:#?}");
 }
 
 /// One that is too short to be looked for is not told where it went. In a path nothing says its

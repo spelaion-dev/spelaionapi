@@ -17,6 +17,7 @@ use rustls::pki_types::CertificateDer;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
 
 use super::payload::{Payload, Sent, Upload};
+use super::way::Way;
 
 /// What is noted of the lines and headers of a request, or of its answer. A server can say a lot
 /// more than this before it is an error.
@@ -49,8 +50,8 @@ pub(crate) struct Exchange {
 pub(crate) struct Reached {
     /// It was open from another send. What follows is from when it was opened.
     pub was_open: bool,
-    /// By the environment's network profile, which looks the name up at its end.
-    pub by_route: bool,
+    /// What it goes by, which looks the name up at its end. `None`: it goes directly.
+    pub way: Option<Way>,
     /// The name that was looked up, and what it gave, in the order that they are tried.
     pub name: Option<String>,
     pub addresses: Vec<SocketAddr>,

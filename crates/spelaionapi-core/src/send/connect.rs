@@ -128,7 +128,7 @@ async fn open_noting(
         let stream = directly(&server, lifecycle, listening).await?;
         return speak(stream, &server, &tls, configs, lifecycle, listening).await;
     };
-    listening.reached(|reached| reached.by_route = true);
+    listening.reached(|reached| reached.way = Some(route.way()));
     let way = routes
         .way_to(&environment, &route, &server, forwards, told, lifecycle)
         .await?;

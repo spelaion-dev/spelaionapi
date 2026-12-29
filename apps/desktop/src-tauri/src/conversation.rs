@@ -12,6 +12,7 @@ use tauri::State;
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
+use crate::proxy::WayItem;
 use crate::sends::Sends;
 
 /// A piece of a text that has no secret in sight.
@@ -72,7 +73,8 @@ pub struct ExchangeItem {
 #[serde(rename_all = "camelCase")]
 pub struct ConnectionItem {
     pub was_open: bool,
-    pub by_route: bool,
+    /// `null`: it went directly.
+    pub way: Option<WayItem>,
     /// The name that was looked up, and what it gave.
     pub name: Option<Vec<ConversationPieceItem>>,
     pub addresses: Vec<Vec<ConversationPieceItem>>,
@@ -168,7 +170,7 @@ impl From<&Opened> for ConnectionItem {
     fn from(opened: &Opened) -> Self {
         let Opened {
             was_open,
-            by_route,
+            way,
             name,
             addresses,
             connected,
@@ -177,7 +179,7 @@ impl From<&Opened> for ConnectionItem {
         } = opened;
         Self {
             was_open: *was_open,
-            by_route: *by_route,
+            way: way.as_ref().map(WayItem::from),
             name: name.as_ref().map(text),
             addresses: texts(addresses),
             connected: connected.as_ref().map(text),

@@ -22,6 +22,7 @@ use rustls::ServerConfig;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 use rustls::server::WebPkiClientVerifier;
 use rustls::sign::{CertifiedKey, SingleCertAndKey};
+use spelaionapi_core::conversation::{Conversation, Head, Piece, Text};
 use spelaionapi_core::send::{
     Answer, Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings,
 };
@@ -545,4 +546,53 @@ pub async fn until(what: &str, holds: impl Fn() -> bool) {
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
     panic!("it never happened: {what}");
+}
+
+/// A text as it is shown and copied.
+pub fn told(text: &Text) -> String {
+    let one = |piece: &Piece| match piece {
+        Piece::Said(said) => said.clone(),
+        Piece::Hidden { .. } => "***".to_owned(),
+        Piece::File { bytes } => format!("[{bytes}]"),
+    };
+    text.iter().map(one).collect()
+}
+
+pub fn lines(head: &Head) -> Vec<String> {
+    head.lines.iter().map(told).collect()
+}
+
+/// All that there is to see and to copy of it.
+pub fn all_of(conversation: &Conversation) -> String {
+    let mut all = format!("{conversation:?}\n");
+    for exchange in &conversation.exchanges {
+        let opened = &exchange.opened;
+        let mut texts: Vec<&Text> = vec![&exchange.to];
+        texts.extend(&opened.name);
+        texts.extend(&opened.addresses);
+        texts.extend(&opened.connected);
+        for says in opened
+            .certificates
+            .iter()
+            .filter_map(|one| one.says.as_ref())
+        {
+            texts.extend([&says.subject, &says.issuer]);
+            texts.extend(&says.names);
+        }
+        texts.extend(&exchange.sent.lines);
+        texts.extend(exchange.body.iter().filter_map(|body| body.text.as_ref()));
+        texts.extend(&exchange.came.lines);
+        for text in texts {
+            all += &told(text);
+            all.push('\n');
+            // What each one is called is shown too.
+            for piece in text {
+                if let Piece::Hidden { name, .. } = piece {
+                    all += name;
+                    all.push('\n');
+                }
+            }
+        }
+    }
+    all
 }

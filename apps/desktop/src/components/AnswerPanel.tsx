@@ -1,12 +1,12 @@
-import type { TFunction } from "i18next";
 import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
-import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem, WayItem } from "../bindings";
+import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
 import { type Tone, toneOf } from "../sends";
 import type { RecentPaths } from "../useRecentPaths";
+import { wayText } from "../way";
 import { BodyView, type ShownAs } from "./BodyView";
 import { ConversationView } from "./ConversationView";
 import { UnverifiedMark } from "./EnvironmentPicker";
@@ -379,22 +379,6 @@ function Headers({ headers }: { headers: readonly HeaderItem[] }) {
       </tbody>
     </table>
   );
-}
-
-/** Which way a request went, and who said so. */
-function wayText(t: TFunction<"shell">, way: WayItem): string {
-  switch (way.kind) {
-    case "directly":
-      return t("answer.way.directly");
-    case "profile":
-      return t("answer.way.profile", { name: way.name });
-    case "proxy":
-      return t(`answer.way.${way.from}`, { address: way.address });
-    default: {
-      const unknown: never = way;
-      return unknown;
-    }
-  }
 }
 
 /** What was followed until the last request, which the parts below are of. */

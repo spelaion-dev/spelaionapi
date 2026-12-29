@@ -503,7 +503,6 @@
     "opened": "Opened",
     "wasOpen": "In an earlier send. The rest is from then.",
     "way": "Through",
-    "byRoute": "The network profile, which looks the server up at its end",
     "addresses": "Addresses of its name",
     "none": "None",
     "connected": "Connected to",

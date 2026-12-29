@@ -182,7 +182,11 @@ shape of one, and all that an address has after its path when a server says it. 
 gives, as a cookie or the code of a redirect, is looked for in the rest too, and when it gives too
 much to look for, none of its values is told. Each one is given apart, by its number, when the
 person asks for that one. With a secret that is too short to be looked for, no value is told. None
-of this is kept in the history.
+of this is kept in the history, and an agent is told none of it.
+
+What a proxy is told of who goes by it is a secret of the send (`send/sent_secrets.rs`): it goes
+with a request that is asked of the proxy itself, which may say it again. What is said to open a
+tunnel, or to know whether the proxy asks who goes, is not of the send, and is not noted.
 
 ### How the secrets of a send are looked for
 What a send must not tell is looked for in what went and came, however it is written there, in one

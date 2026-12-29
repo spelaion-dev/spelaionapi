@@ -6,6 +6,8 @@ mod redacted;
 
 use std::fmt;
 
+use crate::send::Way;
+
 /// What was said in a send that has ended, as far as it got.
 #[derive(PartialEq, Eq)]
 pub struct Conversation {
@@ -68,8 +70,8 @@ pub struct Exchange {
 pub struct Opened {
     /// It was open from another send. The rest is from when it was opened.
     pub was_open: bool,
-    /// By the environment's network profile, which looks the name up at its end.
-    pub by_route: bool,
+    /// What it went by, which looks the name up at its end. `None`: it went directly.
+    pub way: Option<Way>,
     /// The name that was looked up, and what it gave. `None`: it is written in numbers.
     pub name: Option<Text>,
     pub addresses: Vec<Text>,

@@ -12,7 +12,7 @@ const say = (language) => i18next.getFixedT(language, "shell");
 
 const said = (text) => ({ kind: "said", text });
 const hidden = (id, name) => ({ kind: "hidden", id, name });
-const CLEAR = { wasOpen: false, byRoute: false, name: null, addresses: [], connected: [said("127.0.0.1:80")], tls: null, certificates: [] };
+const CLEAR = { wasOpen: false, way: null, name: null, addresses: [], connected: [said("127.0.0.1:80")], tls: null, certificates: [] };
 const NOTHING = { lines: [], isCut: false };
 const GET = {
   to: [said("http://127.0.0.1")],
@@ -42,6 +42,7 @@ test("how it was secured is told, with each certificate", () => {
   const opened = {
     ...CLEAR,
     wasOpen: true,
+    way: { kind: "proxy", address: "http://proxy.test:3128", from: "own" },
     name: [said("a.test")],
     addresses: [[said("::1")], [said("127.0.0.1")]],
     tls: { version: "TLS 1.3", cipher: "TLS_AES_128_GCM_SHA256", protocol: "h2", isVerified: false },
@@ -53,6 +54,7 @@ test("how it was secured is told, with each certificate", () => {
   const copy = copyOf(say("en"), "en", { exchanges: [{ ...GET, opened }] });
   for (const line of [
     "*   Opened: In an earlier send. The rest is from then.",
+    "*   Through: http://proxy.test:3128, your proxy",
     "*   Addresses of its name: ::1, 127.0.0.1",
     "*   TLS version: TLS 1.3",
     "*   Cipher: TLS_AES_128_GCM_SHA256",

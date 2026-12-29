@@ -12,7 +12,7 @@ use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use servers::{Authority, Pieces, Server, VALID, secure, text};
+use servers::{Authority, Pieces, Server, VALID, all_of, lines, secure, text};
 use spelaion_files::Secret;
 use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::secret_reading::SecretSources;
@@ -1052,6 +1052,113 @@ async fn what_a_proxy_repeats_is_neither_shown_in_an_error_nor_kept() {
             assert!(!bytes.contains(secret), "{secret} is in {}", file.display());
         }
     }
+}
+
+/// What went and came is told without who goes by the proxy, which says again all that it is told.
+#[tokio::test]
+async fn the_conversation_does_not_tell_who_goes_by_the_proxy() {
+    let proxy = http_proxy(0, Some(PASSWORD)).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    let pair = STANDARD.encode(format!("me:{PASSWORD}"));
+    let tells = async |sending: &Sending| {
+        if let Ok(question) = next(sending).await {
+            says(sending, &question, PASSWORD).await;
+            next(sending).await.unwrap_err();
+        }
+        let conversation = sending.telling().unwrap().conversation();
+        let all = all_of(&conversation);
+        for secret in [PASSWORD, &pair] {
+            assert!(!all.contains(secret), "{secret}: {all}");
+        }
+        let [exchange] = &conversation.exchanges[..] else {
+            panic!("{conversation:?}");
+        };
+        assert_eq!(exchange.opened.way, Some(proxy.way()));
+        exchange.clone()
+    };
+    for was_open in [false, true] {
+        let exchange = tells(&person.send("http://inside.test/")).await;
+        assert_eq!(exchange.opened.was_open, was_open);
+        let sent = lines(&exchange.sent);
+        assert_eq!(sent[0], "GET http://inside.test/ HTTP/1.1");
+        let who = "Proxy-Authorization: Basic ***".to_owned();
+        assert!(sent.contains(&who), "{sent:?}");
+        let came = lines(&exchange.came);
+        assert!(came[1].starts_with("X-Told: GET http://inside.test/ HTTP/1.1 | "));
+        assert!(came[1].contains(" | Proxy-Authorization: "), "{came:?}");
+    }
+    // It says it in the line of the status, once as it was told and once alone.
+    let exchange = tells(&person.send("http://far.test/")).await;
+    let came = lines(&exchange.came);
+    assert!(came[0].starts_with("HTTP/1.1 502 GET http://far.test/ "));
+    assert!(came[0].ends_with(" ***"), "{came:?}");
+    // What is said to open a tunnel is not of the send, not even when there is none.
+    let exchange = tells(&person.send("https://far.test/")).await;
+    assert!(exchange.sent.lines.is_empty() && exchange.came.lines.is_empty());
+}
+
+/// By a tunnel the server is told nothing of it: if it says the password, it is the same secret.
+#[tokio::test]
+async fn the_conversation_of_a_tunnel_does_not_tell_the_password_of_the_proxy() {
+    // `me:hunter2-of-the-proxy`.
+    let server = destination(
+        "HTTP/1.1 200 OK\r\nX-Alone: it is hunter2-of-the-proxy\r\n\
+         X-Pair: bWU6aHVudGVyMi1vZi10aGUtcHJveHk=\r\nContent-Length: 0\r\n\r\n",
+    )
+    .await;
+    let proxy = http_proxy(server.port, Some(PASSWORD)).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    let kept = Secret::new(PASSWORD);
+    person.keychain.set(&proxy.entry(), &kept).unwrap();
+    for was_open in [false, true] {
+        let sending = person.sends(through("http://inside.test/"));
+        done(&sending).await;
+        let conversation = sending.telling().unwrap().conversation();
+        let exchange = &conversation.exchanges[0];
+        assert_eq!(exchange.opened.was_open, was_open);
+        assert_eq!(exchange.opened.way, Some(proxy.way()));
+        let all = all_of(&conversation).to_lowercase();
+        assert!(!all.contains("proxy-auth") && !all.contains("connect "));
+        let came = lines(&exchange.came);
+        assert_eq!(came[1..3], ["X-Alone: it is ***", "X-Pair: ***"]);
+    }
+    assert!(!server.heads.know_who(), "{:?}", server.heads.all());
+}
+
+/// Whatever the person calls what they go by, a secret in it is not told.
+#[tokio::test]
+async fn the_conversation_does_not_tell_a_secret_in_the_name_of_the_way() {
+    let proxy = http_proxy(0, None).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "");
+    let sending = person.sends(Draft {
+        headers: vec![Row::new("X-Api-Key", "127.0.0.1")],
+        ..to("http://inside.test/")
+    });
+    done(&sending).await;
+    let conversation = sending.telling().unwrap().conversation();
+    let Some(Way::Proxy { host, .. }) = &conversation.exchanges[0].opened.way else {
+        panic!("{conversation:?}");
+    };
+    assert_eq!(host, "***");
+    assert!(!all_of(&conversation).contains("127.0.0.1"));
+}
+
+/// Where one so short was would say it, so no value is told.
+#[tokio::test]
+async fn the_conversation_tells_nothing_with_a_password_that_cannot_be_found() {
+    let proxy = http_proxy(0, Some("abc")).await;
+    let person = Person::with(ProxyType::Http, proxy.port, "me");
+    let sending = person.send("http://inside.test/");
+    let question = asked(&sending).await;
+    says(&sending, &question, "abc").await;
+    done(&sending).await;
+    let conversation = sending.telling().unwrap().conversation();
+    let exchange = &conversation.exchanges[0];
+    assert_eq!(lines(&exchange.sent)[0], "GET *** HTTP/1.1");
+    let came = lines(&exchange.came);
+    assert!(came[1..].iter().all(|line| line.ends_with("***")));
+    let pair = STANDARD.encode("me:abc");
+    assert!(!all_of(&conversation).contains(&pair));
 }
 
 /// Neither a file with the name of the person's settings nor an environment says anything of it.

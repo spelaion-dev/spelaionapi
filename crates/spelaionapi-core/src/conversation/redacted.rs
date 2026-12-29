@@ -11,12 +11,12 @@ use url::form_urlencoded;
 use super::{
     Certificate, CertificateSays, Conversation, Exchange, Head, Opened, Piece, SentBody, Text, Tls,
 };
-use crate::known_secrets::{KnownSecrets, MOST_PLACES};
+use crate::known_secrets::{HIDDEN, KnownSecrets, MOST_PLACES};
 use crate::secrets::{
     Found, by_shape, in_address, in_order, may_be_secret, pairs_of, places_in_text,
-    places_in_value, said_alone, value_of_cookie,
+    places_in_value, replaced, said_alone, value_of_cookie,
 };
-use crate::send::{self, Agreed, Line, Lines, Overheard, Reached, SentSecrets, says};
+use crate::send::{self, Agreed, Line, Lines, Overheard, Reached, SentSecrets, Way, says};
 
 /// What is shown of a body, in bytes. What is kept past it lets what has the shape of a secret there
 /// be known for one.
@@ -462,7 +462,7 @@ impl Hiding {
     fn opened(&mut self, reached: Reached) -> Opened {
         let Reached {
             was_open,
-            by_route,
+            way,
             name,
             addresses,
             connected,
@@ -471,7 +471,7 @@ impl Hiding {
         } = reached;
         Opened {
             was_open,
-            by_route,
+            way: way.map(|way| self.way(way)),
             name: name.map(|name| self.place(&name)),
             addresses: addresses
                 .iter()
@@ -493,6 +493,12 @@ impl Hiding {
             ),
             certificates: shown.iter().map(|one| self.certificate(one)).collect(),
         }
+    }
+
+    /// What the person calls it, or where it is. Nobody asks for what is hidden there.
+    fn way(&mut self, mut way: Way) -> Way {
+        way.each_text(&mut |text| *text = replaced(text, &self.known_in(text), HIDDEN));
+        way
     }
 
     fn certificate(&mut self, certificate: &[u8]) -> Certificate {

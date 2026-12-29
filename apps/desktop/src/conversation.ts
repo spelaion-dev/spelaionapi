@@ -4,6 +4,7 @@
 import type { TFunction } from "i18next";
 import { sizeText, utcText } from "./amounts.ts";
 import type { CertificateItem_Serialize as CertificateItem, ConnectionItem_Serialize as ConnectionItem, ConversationItem_Serialize as ConversationItem, ExchangeItem_Serialize as ExchangeItem, HeadItem, ConversationPieceItem, SentBodyItem_Serialize as SentBodyItem } from "./bindings.ts";
+import { wayText } from "./way.ts";
 
 type Say = TFunction<"shell">;
 type Pieces = readonly ConversationPieceItem[];
@@ -25,10 +26,10 @@ function listed(all: readonly Pieces[]): Pieces {
 }
 
 function connection(t: Say, language: string, to: Pieces, opened: ConnectionItem): Part[] {
-  const { wasOpen, byRoute, name, addresses, connected, tls, certificates } = opened;
+  const { wasOpen, way, name, addresses, connected, tls, certificates } = opened;
   const facts: Fact[] = [[t("conversation.server"), to]];
   if (wasOpen) facts.push([t("conversation.opened"), said(t("conversation.wasOpen"))]);
-  if (byRoute) facts.push([t("conversation.way"), said(t("conversation.byRoute"))]);
+  if (way !== null) facts.push([t("conversation.way"), said(wayText(t, way))]);
   if (name !== null) facts.push([t("conversation.addresses"), addresses.length === 0 ? said(t("conversation.none")) : listed(addresses)]);
   if (connected !== null) facts.push([t("conversation.connected"), connected]);
   if (tls !== null) {
