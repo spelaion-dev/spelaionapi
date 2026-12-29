@@ -17,7 +17,7 @@ use redacted::{End, KeptBody};
 
 pub use redacted::{BodyKept, KeptRequest, Trace};
 pub(crate) use store::make_private;
-pub use store::{Beside, History, HistoryError, Listed, MOST_ENTRIES, Outcome, Sought};
+pub use store::{Beside, History, HistoryError, Listed, MOST_ENTRIES, OldSends, Outcome, Sought};
 
 /// A send of the history, as it can be seen again.
 pub struct Past {

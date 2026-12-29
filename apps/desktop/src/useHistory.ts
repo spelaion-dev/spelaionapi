@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import { type CommandError_Serialize as CommandError, commands, events, type HistoryProblemItem, type ListedItem, type SoughtItem } from "./bindings";
+import { type CommandError_Serialize as CommandError, commands, events, type HistoryProblemItem, type KeepForItem, type ListedItem, type SoughtItem } from "./bindings";
 
 /** What is typed is looked for once it rests: a letter more would look again through all. */
 const SOUGHT_AFTER_MS = 100;
@@ -37,8 +37,9 @@ export type HistoryState = {
 
 type Page = { readonly sends: readonly ListedItem[]; readonly more: boolean; readonly oldNotDeleted: HistoryProblemItem | null; readonly of: SoughtItem };
 
-/** The history, read while it is `shown` and again each time that a send ends. */
-export function useHistory(shown: boolean): HistoryState {
+/** The history, read while it is `shown`, and again each time that a send ends or that `keepFor`,
+ *  for how long the sends are kept, is another. */
+export function useHistory(shown: boolean, keepFor: KeepForItem): HistoryState {
   const [page, setPage] = useState<Page | null>(null);
   const [error, setError] = useState<CommandError | null>(null);
   const [notDeleted, setNotDeleted] = useState<CommandError | null>(null);
@@ -71,7 +72,7 @@ export function useHistory(shown: boolean): HistoryState {
   latest.current = { shown, read };
   useEffect(() => {
     if (shown) void read(null);
-  }, [shown, read]);
+  }, [shown, read, keepFor]);
   useEffect(() => {
     const listening = events.historyChanged.listen(({ payload }) => {
       const { change } = payload;

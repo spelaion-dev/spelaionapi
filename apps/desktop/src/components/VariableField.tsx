@@ -162,7 +162,7 @@ export function VariableField({ className, value, type = "text", called = "", ta
         if (start === end && isSecret) [start, end] = [0, value.length];
         if (start === end) return null;
         const text = value.slice(start, end);
-        return { text: read?.(text) ?? text, called, isSecret, isThere: () => input.current !== null, replace: (text) => latest.current.write(start, end, text) };
+        return { text: read?.(text) ?? text, called, isSecret, isThere: () => input.current?.value === value, replace: (text) => latest.current.write(start, end, text) };
       },
       variable: (point) => {
         const { value, isColoured, spotOf } = latest.current;

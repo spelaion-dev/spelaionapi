@@ -9,10 +9,10 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
 use spelaionapi_core::history::{
-    Beside, BodyKept, History, HistoryError, Listed, Outcome, Past, Sought, Trace,
+    Beside, BodyKept, History, HistoryError, Listed, OldSends, Outcome, Past, Sought, Trace,
 };
-use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::SendState;
+use spelaionapi_core::{KeepFor, personal_folder};
 use spelaionapi_desktop_macros::command;
 use tauri::{AppHandle, Manager, State};
 use tauri_specta::Event;
@@ -63,12 +63,17 @@ impl Histories {
 
     /// Deletes what is too old, in parts: meanwhile the rest can be read and kept.
     async fn delete_old(&self, app: &AppHandle) {
-        if since().is_none() && self.old_not_deleted().is_none() {
+        let chosen = keep_for();
+        if chosen.time().is_none() && self.old_not_deleted().is_none() {
             return;
         }
-        let deleted = self.on(|history| history.delete_old(since)).await;
+        let since = move || since(chosen, keep_for(), SystemTime::now());
+        let deleted = self.on(move |history| history.delete_old(since)).await;
         let (any, problem) = match deleted {
-            Ok(any) => (any, None),
+            Ok(OldSends::Deleted) => (true, None),
+            Ok(OldSends::None) => (false, None),
+            // Who is doing it says how it ends.
+            Ok(OldSends::BeingDeleted) => return,
             Err(error) => (false, Some(error.into())),
         };
         let before = std::mem::replace(&mut *self.old_not_deleted(), problem.clone());
@@ -78,11 +83,19 @@ impl Histories {
     }
 }
 
-/// Deletes what is there for longer than the person wants. Not when they say for how long: who
+fn keep_for() -> KeepFor {
+    settings::current().history.keep_for
+}
+
+/// Before when a send is too old, for a deletion that began when the person had `chosen` for how
+/// long they are kept. With another time `now_chosen` nothing more goes until the next send: who
 /// goes through what there is to choose has not chosen yet.
-fn since() -> Option<i64> {
-    let time = settings::current().history.keep_for.time()?;
-    let now = SystemTime::now().duration_since(UNIX_EPOCH);
+fn since(chosen: KeepFor, now_chosen: KeepFor, now: SystemTime) -> Option<i64> {
+    if chosen != now_chosen {
+        return None;
+    }
+    let time = chosen.time()?;
+    let now = now.duration_since(UNIX_EPOCH);
     let since = now.unwrap_or_default().saturating_sub(time);
     Some(i64::try_from(since.as_millis()).unwrap_or(0))
 }
@@ -384,11 +397,13 @@ pub async fn list_history(
         .on(move |history| history.find(&sought, before.map(|PastId(id)| id), PAGE + 1))
         .await?;
     let more = sends.len() > PAGE;
+    let old_not_deleted = histories.old_not_deleted().clone();
     sends.truncate(PAGE);
     Ok(HistoryPageItem {
         sends: sends.into_iter().map(ListedItem::from).collect(),
         more,
-        old_not_deleted: histories.old_not_deleted().clone(),
+        // Of what is kept always, nothing is too old.
+        old_not_deleted: old_not_deleted.filter(|_| keep_for().time().is_some()),
     })
 }
 
@@ -447,6 +462,38 @@ pub async fn delete_past(
 #[command]
 pub async fn clear_history(app: AppHandle, histories: State<'_, Histories>) -> CmdResult<()> {
     histories.on(History::clear).await?;
+    // Nothing old is there any more.
+    *histories.old_not_deleted() = None;
     tell(&app, HistoryChangeItem::Deleted);
     Ok(())
+}
+
+#[cfg(test)]
+mod tests {
+    use std::time::Duration;
+
+    use super::*;
+
+    #[test]
+    fn choosing_another_time_deletes_nothing_until_the_next_send() {
+        let day = 24 * 60 * 60;
+        let now = UNIX_EPOCH + Duration::from_secs(100 * day);
+        let all = [
+            KeepFor::Week,
+            KeepFor::Month,
+            KeepFor::Year,
+            KeepFor::Always,
+        ];
+        for chosen in all {
+            for other in all.into_iter().filter(|one| *one != chosen) {
+                assert_eq!(since(chosen, other, now), None, "{chosen:?}, {other:?}");
+            }
+        }
+        let millis = |days: u64| i64::try_from(days * day * 1000).ok();
+        assert_eq!(since(KeepFor::Week, KeepFor::Week, now), millis(93));
+        assert_eq!(since(KeepFor::Month, KeepFor::Month, now), millis(70));
+        // More than there has been since 1970.
+        assert_eq!(since(KeepFor::Year, KeepFor::Year, now), Some(0));
+        assert_eq!(since(KeepFor::Always, KeepFor::Always, now), None);
+    }
 }

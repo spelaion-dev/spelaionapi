@@ -3,12 +3,17 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import postcss from "postcss";
 import { directCommands } from "./check-commands.mjs";
-import { localeProblems, missingKeys } from "./check-i18n.mjs";
+import { localeProblems, missingKeys, wordProblems } from "./check-i18n.mjs";
 import { writtenTexts } from "./check-ui-text.mjs";
 import { codeViolations, cssViolations } from "./check-ui-tokens.mjs";
 
 const en = { shell: { title: "Connections", nested: { hide: "Hide {{what}}" } } };
 const es = { shell: { title: "Conexiones", nested: { hide: "Ocultar {{what}}" } } };
+
+test("a thing that is called by another word is found", () => {
+  const texts = { en: { shell: { open: "Fichero" } }, es: { shell: { open: "Abrir un Fichero…", all: { of: "Los ficheros" }, fine: "El archivo" } } };
+  assert.deepEqual(wordProblems(texts), ['es: shell:open says "Fichero", and here it is "archivo"', 'es: shell:all.of says "ficheros", and here it is "archivo"']);
+});
 
 test("locales that match have no problems", () => {
   assert.deepEqual(localeProblems({ en, es }), []);

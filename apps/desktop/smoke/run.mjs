@@ -1271,6 +1271,33 @@ const steps = [
       await type(rowField(rows.header.nameOf, 3), "X-Team");
       const third = rowField(rows.header.valueOf, 3);
       await type(third, "red $5 team");
+      // The dialog is closed while it is being saved, and the text changes: it is not written over,
+      // and the window says so.
+      await driver.evaluate(`(() => { const field = ${front(third)}; field.focus(); field.setSelectionRange(0, 6); })()`);
+      await runCommand(palette.commands.make_variable);
+      await page.waitForDialog(variables.makeTitle);
+      await page.fill(dialog.name, "zzz");
+      await driver.evaluate(`void (() => {
+        const real = window.realFetch = window.fetch;
+        window.fetch = async (...asked) => {
+          if (String(asked[0]).includes('save_environment')) { window.isHeld = true; await new Promise((go) => { window.letGo = go; }); }
+          return real.apply(window, asked);
+        };
+      })()`);
+      await page.press("Enter");
+      await page.waitFor("that it is being saved", "window.isHeld === true");
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
+      await page.replace(third, "blue team");
+      await holds(third, "blue team");
+      await driver.evaluate("void (window.fetch = window.realFetch, window.letGo())");
+      const lost = variables.notWritten.replace("{{name}}", "zzz").replace("{{written}}", "{{zzz}}");
+      const isLostSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.includes(${JSON.stringify(lost)}))`;
+      await page.waitFor("that the variable was not written", isLostSaid);
+      await holds(third, "blue team");
+      // A `$` alone would start a variable of the computer.
+      expect(readFileSync(file, "utf8").includes('zzz = "red $$5"'), "the variable was not made");
+      await page.replace(third, "red $5 team");
       await driver.evaluate(`(() => { const field = ${front(third)}; field.focus(); field.setSelectionRange(0, 6); })()`);
       await runCommand(palette.commands.make_variable);
       await page.waitForDialog(variables.makeTitle);
@@ -1296,6 +1323,7 @@ const steps = [
       await page.waitForNoDialog();
       await driver.evaluate("void (window.requestAnimationFrame = window.realFrame)");
       await holds(third, "{{color}} team");
+      await page.waitFor("the notice of the other one gone", `!${isLostSaid}`);
 
       // The authentication: which variable has the secret is seen, and what it is, never.
       await page.choose(request.sections, "auth");
@@ -1912,9 +1940,44 @@ const steps = [
       // It is kept before anything is deleted: closing the app meanwhile does not lose it.
       const again = counted("address like '%/people?page=3'");
       expect(again === 2, `the send is there ${again} times, and not twice`);
-      await keepFor(settings.historyAlways, 'keep_for = "always"');
-      await page.press("Escape");
+      // One that cannot be deleted is said, while it is too old for what is chosen.
+      const isSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.startsWith(${JSON.stringify(texts.en.errors.historyNotDeleted.split("{{")[0])}))`;
+      const refuse = (which) => inHistory((database) => database.exec(`create trigger refuse before delete on sends when ${which} begin select raise(abort, 'no'); end`));
+      const allow = () => inHistory((database) => database.exec("drop trigger refuse"));
+      inHistory((database) =>
+        database.exec(`insert into sends (at_ms, unverified, method, address, outcome, total_us, request, ending, body_kept)
+          values (1, 0, 'GET', 'https://a.test/old', 'cancelled', 0, '{}', '"Cancelled"', '"whole"')`),
+      );
+      refuse("old.at_ms = 1");
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".request-address"))}).focus()`);
+      await page.sendByCommand();
+      await page.waitFor("that what is too old is still there", isSaid);
+      const chosen = async (label, line, isThere) => {
+        await keepFor(label, line);
+        await page.press("Escape");
+        await page.waitForNoDialog();
+        await page.waitFor(`${isThere ? "the" : "no"} notice with ${line}`, `${isSaid} === ${isThere}`);
+      };
+      await chosen(settings.historyAlways, 'keep_for = "always"', false);
+      await chosen(settings.historyMonth, 'keep_for = "month"', true);
+      await chosen(settings.historyAlways, 'keep_for = "always"', false);
+      allow();
+
+      // What is deleted before a failure is not in the list any more, and it is said.
+      const [first, middle] = inHistory((database) => [0, 5000].map((after) => database.prepare("select id, address from sends where address like '%/users/%' order by id limit 1 offset ?").get(after)));
+      const gone = first.address.slice(first.address.indexOf("users/"));
+      await look(gone, history.found.replace("{{amount}}", "1"));
+      refuse(`old.id = ${middle.id}`);
+      await page.clickButton(history.clear, { label: true });
+      await page.waitForDialog(history.clearTitle);
+      await page.clickButton(history.clearConfirm);
       await page.waitForNoDialog();
+      await page.waitFor("that the history was not deleted whole", isSaid);
+      await says(history.nothingFound);
+      expect(counted(`id = ${middle.id}`) === 1, "what could not be deleted is not there");
+      allow();
+      await page.replaceIn(".tree-filter-field", "");
+      await page.waitFor("the rest", `${rows}.length === 100`);
 
       await page.clickButton(history.clear, { label: true });
       await page.waitForDialog(history.clearTitle);
@@ -1923,6 +1986,7 @@ const steps = [
       await page.waitForNoDialog();
       await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)})`, HISTORY_DELETED_MS);
       log(`the whole history was deleted in ${Date.now() - cleared} ms`);
+      await page.waitFor("no notice of the history", `!${isSaid}`);
       await can(answer.older, false);
       await page.press("E", { ctrl: true, shift: true });
       await page.waitFor("the tree back", `document.querySelector('.request-tree')`);

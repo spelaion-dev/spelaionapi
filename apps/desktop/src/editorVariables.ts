@@ -78,7 +78,8 @@ export function targetOf(view: EditorView): FieldTarget {
     selected: () => {
       const { from, to, empty } = view.state.selection.main;
       if (empty) return null;
-      return { text: view.state.sliceDoc(from, to), called: "", isSecret: false, isThere: () => view.dom.isConnected, replace: (text) => insert(text, from, to, "input") };
+      const { doc } = view.state;
+      return { text: view.state.sliceDoc(from, to), called: "", isSecret: false, isThere: () => view.dom.isConnected && view.state.doc.eq(doc), replace: (text) => insert(text, from, to, "input") };
     },
     variable: (point) => placed(view, point === undefined ? found(view, view.state.selection.main.head) : pointed(view, point.x, point.y)),
     insert: (text) => {
