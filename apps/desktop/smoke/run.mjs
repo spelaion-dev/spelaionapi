@@ -195,12 +195,16 @@ async function fillFiles(files) {
     e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
 
+/** How long the app may take to delete a history of 100,000 sends. It takes about a second, and
+ *  on some of GitHub's Windows machines more than 20. How fast that is belongs to API-184: once it
+ *  is done, this goes back to 20 seconds, and the wait for the file to 5. */
+const HISTORY_DELETED_MS = 90_000;
 /** Does `work` with the history's own file, closed each time: a step that fails leaves it to be
- *  deleted. */
+ *  deleted. While the app deletes many, nobody else can read it. */
 function inHistory(work) {
   const database = new DatabaseSync(join(personal, "api/history.db"));
   try {
-    database.exec("pragma busy_timeout = 5000; pragma secure_delete = on");
+    database.exec(`pragma busy_timeout = ${HISTORY_DELETED_MS}; pragma secure_delete = on`);
     return work(database);
   } finally {
     database.close();
@@ -1736,9 +1740,11 @@ const steps = [
 
       await page.clickButton(history.clear, { label: true });
       await page.waitForDialog(history.clearTitle);
+      const cleared = Date.now();
       await page.clickButton(history.clearConfirm);
       await page.waitForNoDialog();
-      await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)})`, 20_000);
+      await page.waitFor("nothing in it", `document.querySelector('aside.sidebar')?.textContent.includes(${JSON.stringify(history.empty)})`, HISTORY_DELETED_MS);
+      log(`the whole history was deleted in ${Date.now() - cleared} ms`);
       await can(answer.older, false);
       await page.press("E", { ctrl: true, shift: true });
       await page.waitFor("the tree back", `document.querySelector('.request-tree')`);
