@@ -13,6 +13,7 @@ mod curl;
 mod drawings;
 mod environments;
 mod error;
+mod export;
 mod finder;
 mod folders;
 mod history;
@@ -126,6 +127,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             postman::read_postman,
             postman::import_postman,
             postman::forget_postman,
+            export::environments_to_export,
+            export::make_export,
+            export::write_export,
+            export::forget_export,
             settings::get_settings,
             settings::settings_limits,
             settings::change_setting,
@@ -192,6 +197,7 @@ pub fn run() {
         .manage(requests::Requests::default())
         .manage(finder::Finding::default())
         .manage(postman::ReadImport::default())
+        .manage(export::MadeExport::default())
         .manage(folders::Reviews::default())
         .manage(history::Histories::default())
         .manage(open_tabs::Keeping::default())

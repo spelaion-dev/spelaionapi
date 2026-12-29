@@ -110,6 +110,11 @@ impl KnownSecrets {
         self.short.is_empty()
     }
 
+    /// Where `text` has a whole one, in any of the ways that it can be written, by its name.
+    pub fn places(&self, text: &str) -> Vec<Found> {
+        found_in(text, self.whole.iter())
+    }
+
     /// `text`, which came back, without them.
     pub fn out_of(&self, text: &str) -> String {
         let found = found_in(text, self.whole.iter().chain(&self.parts));
@@ -257,6 +262,53 @@ fn found_in<'a>(
         }
     });
     in_order(found)
+}
+
+/// Everything that `text`, a whole value, can be read as: as it is, and with each way of writing it
+/// in another text undone, one inside another. What is written as `Summer%212024` in a form is
+/// `Summer!2024` anywhere else.
+pub(crate) fn readings(text: &str) -> BTreeSet<String> {
+    let mut all = BTreeSet::new();
+    let mut left = vec![(text.trim().to_owned(), 0)];
+    while let Some((text, depth)) = left.pop() {
+        if text.is_empty() || !all.insert(text.clone()) || depth > DEEPEST {
+            continue;
+        }
+        let mut undone: Vec<Vec<u8>> = [Undoing::Backslash, Undoing::Percent, Undoing::Html]
+            .into_iter()
+            .filter_map(|how| Some(Written::of(&text).undone(how)?.bytes))
+            .collect();
+        // In a form it is a space, and one that is written as `%2B` is not.
+        let with_spaces = text.replace('+', " ");
+        undone.extend(
+            Written::of(&with_spaces)
+                .undone(Undoing::Percent)
+                .map(|one| one.bytes),
+        );
+        undone.push(with_spaces.into_bytes());
+        let inside = text.strip_prefix("<![CDATA[");
+        let inside = inside.and_then(|text| text.strip_suffix("]]>"));
+        undone.extend(inside.map(|text| text.as_bytes().to_vec()));
+        let bare = text.trim_end_matches('=');
+        undone.extend(STANDARD_NO_PAD.decode(bare));
+        undone.extend(URL_SAFE_NO_PAD.decode(bare));
+        // Who logs in goes before the password, and a key can be there alone.
+        if let Some((user, password)) = text.split_once(':')
+            && !password.starts_with("//")
+        {
+            let secret = if password.is_empty() { user } else { password };
+            undone.push(secret.as_bytes().to_vec());
+        }
+        for bytes in undone {
+            // What is undone may be no text.
+            if let Ok(text) = String::from_utf8(bytes)
+                && !text.contains('\0')
+            {
+                left.push((text.trim().to_owned(), depth + 1));
+            }
+        }
+    }
+    all
 }
 
 /// Gives `text` to `look`, as it is and with what is written in another way undone.

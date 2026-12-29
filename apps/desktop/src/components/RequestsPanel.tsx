@@ -2,7 +2,7 @@ import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fileProblemText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
-import { keyOf, requestCount, type Row, rowsOf, type Tree, type TreeView, wordsOf } from "../tree";
+import { isCollection, keyOf, requestCount, type Row, rowsOf, type Tree, type TreeView, wordsOf } from "../tree";
 import { EmptyState } from "./EmptyState";
 import { Icon, type IconName } from "./Icons";
 import { Menu, type MenuItem } from "./Menu";
@@ -95,6 +95,7 @@ export function RequestsPanel({
       { id: "rename", label: t("tree.rename"), separatorBefore: true, disabled: broken, onSelect: () => actions.rename(item) },
       { id: "duplicate", label: t("tree.duplicate"), disabled: broken, onSelect: () => actions.duplicate(item) },
       { id: "move", label: t("tree.move"), onSelect: () => actions.move(item) },
+      ...(kind === "folder" && isCollection(id) ? [{ id: "export", label: t("tree.export"), separatorBefore: true, onSelect: () => actions.exportIt(id) }] : []),
       { id: "delete", label: t("tree.delete"), separatorBefore: true, danger: true, onSelect: () => actions.remove(item) },
     ];
   };

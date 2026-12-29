@@ -240,8 +240,8 @@ impl ReviewItem {
     }
 }
 
-/// Asks the person for the folder of a repository, in the system's own dialog. `null` when they
-/// closed it. Nothing of it is read.
+/// Asks the person for a folder, a repository's or one to write in, in the system's own dialog.
+/// `null` when they closed it. Nothing of it is read.
 #[command]
 pub async fn choose_folder(window: WebviewWindow) -> CmdResult<Option<String>> {
     let dialog = window.dialog().file().set_parent(&window);

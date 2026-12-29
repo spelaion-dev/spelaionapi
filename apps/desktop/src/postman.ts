@@ -2,6 +2,7 @@
 // by kind, each with where it was.
 import type { TFunction } from "i18next";
 import type { PostmanLeftOutItem_Serialize as PostmanLeftOutItem, PostmanWhatItem_Serialize as PostmanWhatItem, ProblemReasonItem_Serialize as ProblemReasonItem } from "./bindings";
+import { type Group, grouped } from "./leftOut.ts";
 
 type Say = TFunction<"shell">;
 /** Why a request cannot be one here, in words. */
@@ -50,18 +51,7 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
   }
 }
 
-export type Group = { readonly kind: PostmanWhatItem["kind"]; readonly items: readonly string[] };
-
-/** What was left out, by its kind, in the order in which each kind comes first. */
-export function groupsOf(t: Say, reason: Reason, leftOut: readonly PostmanLeftOutItem[]): readonly Group[] {
-  const groups = new Map<PostmanWhatItem["kind"], string[]>();
-  for (const { place, what } of leftOut) {
-    const where = place.join(" / ");
-    const detail = detailOf(t, reason, what);
-    const text = detail === null ? where : where === "" ? detail : t("postman.detailed", { place: where, detail });
-    const items = groups.get(what.kind);
-    if (items === undefined) groups.set(what.kind, [text]);
-    else items.push(text);
-  }
-  return [...groups].map(([kind, items]) => ({ kind, items }));
+/** What was left out, by its kind. */
+export function groupsOf(t: Say, reason: Reason, leftOut: readonly PostmanLeftOutItem[]): readonly Group<PostmanWhatItem["kind"]>[] {
+  return grouped(t, leftOut, (what) => detailOf(t, reason, what));
 }

@@ -253,6 +253,23 @@ pub(super) fn check_authorities(
     files.iter().filter_map(problem).collect()
 }
 
+/// Whether a team's environment can say `tls`.
+pub(crate) fn is_a_teams(tls: &Tls) -> bool {
+    check_tls(tls, FileOf::Team).is_ok()
+}
+
+/// What the authority `file` has, of an environment that is in `beside`, when a team could have it
+/// there: certificates alone.
+pub(crate) fn authority_to_share(beside: &Path, file: &str) -> Option<Vec<u8>> {
+    let path = beside.join(file);
+    if !is_beside(file) || is_link(&path) {
+        return None;
+    }
+    let text = read(&path).ok()?;
+    let has_key = String::from_utf8_lossy(&text).contains("PRIVATE KEY");
+    (!has_key && certificates_in(&text).is_ok()).then_some(text)
+}
+
 /// Where `file`, with nothing left to replace, is: from the person's own environment, or whole.
 fn persons_file(environment: &OpenEnvironment, file: &str) -> Result<PathBuf, TlsFileProblem> {
     match environment.of() {

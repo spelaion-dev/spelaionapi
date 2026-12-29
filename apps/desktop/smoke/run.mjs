@@ -195,6 +195,38 @@ async function fillFiles(files) {
     e.dispatchEvent(new Event('input', { bubbles: true })); })()`);
 }
 
+/** Writes a collection with a secret in a request and another one in its environment, and opens the
+ *  dialog that exports it. Gives back what takes them out. */
+async function exportedCollection(texts) {
+  const folder = join(apis, "smoke-export");
+  const environment = join(personal, "environments/smoke-export.toml");
+  mkdirSync(folder, { recursive: true });
+  mkdirSync(join(personal, "environments"), { recursive: true });
+  writeFileSync(join(folder, "_folder.toml"), 'schema_version = 1\nname = "Smoke export"\nbase_url = "{{export-base}}"\n');
+  writeFileSync(
+    join(folder, "create.toml"),
+    'schema_version = 1\nname = "Create"\nmethod = "POST"\nurl = "/orders"\nheaders = [{ name = "X-Api-Key", value = "hunter-in-a-header" }, { name = "X-Trace", value = "{{export-token}}" }]\n[options]\nfollow_redirects = false\n',
+  );
+  writeFileSync(environment, 'schema_version = 1\nname = "Smoke staging"\n[variables]\nexport-base = "https://api.example.com"\nexport-token = { secret = "prompt" }\n');
+  await page.comeBack();
+  await openExport(texts);
+  await page.waitFor("its environment, chosen", `[...document.querySelectorAll('dialog[open] .check-field')].find((one) => one.textContent === 'Smoke staging')?.querySelector('input').checked`);
+  return async () => {
+    rmSync(folder, { recursive: true });
+    rmSync(environment);
+    await page.comeBack();
+    await page.waitFor("the collection gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Smoke export')`);
+  };
+}
+
+async function openExport({ tree, export: exporting }) {
+  const row = await page.mark("the collection", `[...document.querySelectorAll('.tree-name')].find((name) => name.textContent === 'Smoke export')`);
+  await driver.evaluate(`document.querySelector(${JSON.stringify(row)}).dispatchEvent(new MouseEvent('contextmenu', { bubbles: true, cancelable: true, clientX: 120, clientY: 120 }))`);
+  const item = await page.mark("the menu's item", `[...document.querySelectorAll('[role=menuitem]')].find((one) => one.textContent === ${JSON.stringify(tree.export)})`);
+  await driver.evaluate(`document.querySelector(${JSON.stringify(item)}).click()`);
+  await page.waitForDialog(exporting.title.replace("{{name}}", "Smoke export"));
+}
+
 /** Does `work` with the history's own file, closed each time: a step that fails leaves it to be
  *  deleted. */
 function inHistory(work) {
@@ -1818,6 +1850,52 @@ const steps = [
     },
   ],
   [
+    "a collection is exported without its secrets, what does not go is told, and no file is written over without asking",
+    async () => {
+      const { export: exporting } = texts.en;
+      const folder = join(top, "exported");
+      const file = join(folder, "smoke-export.postman_collection.json");
+      const field = "dialog[open] .file-field-name";
+      const takeOut = await exportedCollection(texts.en);
+      await page.accessible("the dialog that exports a collection");
+      await page.shot("61-export-light");
+      await page.clickButton(exporting.next);
+      await page.waitForDialog(exporting.leftOut);
+      const said = await driver.evaluate("document.querySelector('dialog[open]').textContent");
+      expect(["smoke-export.postman_collection.json", "X-Api-Key", "export-token", "Smoke export / Create"].every((one) => said.includes(one)), `the dialog says\n${said}`);
+      expect(!said.includes("hunter"), "the dialog shows a secret");
+      await driver.evaluate("document.querySelector('dialog[open] details').open = true");
+      await page.accessible("what an export has");
+      await page.shot("62-export-preview-light");
+
+      await page.replaceIn(field, folder);
+      await page.clickButton(exporting.confirm);
+      await page.waitFor("that there is no such folder", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes('exported')`);
+      mkdirSync(folder);
+      await page.clickButton(exporting.confirm);
+      await page.waitForNoDialog();
+      const names = readdirSync(folder);
+      expect(names.length === 2, `the folder has ${names.join(", ")}`);
+      for (const name of names) expect(!readFileSync(join(folder, name), "utf8").includes("hunter"), `a secret is in ${name}`);
+      expect(readFileSync(file, "utf8").includes("{{X-Api-Key}}"), "the variable of the secret is not in the file");
+
+      writeFileSync(file, "somebody's");
+      await openExport(texts.en);
+      await page.clickButton(exporting.next);
+      await page.waitForDialog(exporting.leftOut);
+      await page.replaceIn(field, folder);
+      await page.clickButton(exporting.confirm);
+      await page.waitFor("which one is there", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes('smoke-export.postman_collection.json')`);
+      expect(readFileSync(file, "utf8") === "somebody's", "a file was written over without asking");
+      await page.accessible("an export over a file that is there");
+      await page.shot("63-export-replace-light");
+      await page.clickButton(exporting.replace);
+      await page.waitForNoDialog();
+      expect(readFileSync(file, "utf8").includes("{{X-Api-Key}}"), "it was not written over");
+      await takeOut();
+    },
+  ],
+  [
     "a request is written in a tab, and a second one opens beside it",
     async () => {
       await page.press("T", { ctrl: true });
@@ -2773,6 +2851,18 @@ const steps = [
       await page.shot("55-import-dark-spanish");
       await page.press("Escape");
       await page.waitForNoDialog();
+      const exporting = texts.es.export;
+      const takeOut = await exportedCollection(texts.es);
+      await page.accessible("the dialog that exports a collection, in the dark theme");
+      await page.shot("64-export-dark-spanish");
+      await page.clickButton(exporting.next);
+      await page.waitForDialog(exporting.leftOut);
+      await driver.evaluate("document.querySelector('dialog[open] details').open = true");
+      await page.accessible("what an export has, in the dark theme");
+      await page.shot("65-export-preview-dark-spanish");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await takeOut();
       const { finder } = texts.es;
       await page.press("D", { ctrl: true, shift: true });
       await page.waitForDialog(finder.title.names);

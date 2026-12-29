@@ -50,7 +50,8 @@ ruzstd = "0.9"
 # The JSON Schemas of requests and folders, generated from their types.
 schemars = "1"
 serde = { version = "1", features = ["derive"] }
-serde_json = "1"
+# `raw_value`: a JSON that somebody wrote goes to an export as it is.
+serde_json = { version = "1", features = ["raw_value"] }
 sha2 = "0.11"
 # Shared with SpelaionSSH and SpelaionDB (ADR-001): one version for both, by tag.
 spelaion-files = { git = "https://github.com/spelaion-dev/spelaion-common", tag = "v0.3.0", features = ["secrets"] }
@@ -64,6 +65,8 @@ toml_edit = "0.25"
 # XML and XPath 1.0, with no other crate behind it and limits to what a hostile body can ask for.
 uppsala = "0.12"
 url = "2"
+# A collection in a zip, with the same `flate2` as what is received.
+zip = { version = "9", default-features = false, features = ["deflate-flate2"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

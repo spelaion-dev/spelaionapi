@@ -79,6 +79,12 @@ export function isTeam(id: string): boolean {
   return teamOf(id) === id;
 }
 
+/** Whether the folder `id` is a collection: the person's own, or right inside a team's folder. */
+export function isCollection(id: string): boolean {
+  const parent = parentOf(id);
+  return !isTeam(id) && (parent === null || isTeam(parent));
+}
+
 /** What the id `one`, of a request or a folder, is once `item` is `to`. */
 export function idAfter(item: TreeItemItem, kind: TreeItemItem["kind"], one: string, to: string): string {
   if (item.kind === kind && one === item.id) return to;

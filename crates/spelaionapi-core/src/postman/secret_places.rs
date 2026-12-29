@@ -3,7 +3,7 @@
 //! (`.github/CODEOWNERS`).
 
 use std::borrow::Cow;
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::LazyLock;
 
 use regex::Regex;
@@ -18,18 +18,22 @@ use crate::secrets::{
 
 /// The secrets taken out so far. No `Debug`.
 #[derive(Default)]
-pub(super) struct TakenOut {
+pub(crate) struct TakenOut {
     pub variables: Vec<NewVariable>,
     /// The variables that a credential is left to: what they are worth is a secret, whatever
     /// their name says.
     pub credentials: BTreeSet<String>,
     /// The same, when it is the name of a place that says so: a header, a parameter or a field.
     pub named: BTreeSet<String>,
+    /// What each place that had a secret is called, by the secret.
+    pub called: BTreeMap<String, BTreeSet<String>>,
 }
 
 impl TakenOut {
     /// The variable that has `secret`: the same one each time that it is written.
     fn variable(&mut self, names: &mut Names, called: &str, secret: &str) -> String {
+        let places = self.called.entry(secret.to_owned()).or_default();
+        places.insert(called.to_owned());
         let is_it = |one: &&NewVariable| match &one.worth {
             Worth::Secret(kept) => kept.expose() == secret,
             Worth::Text(_) | Worth::Asked => false,
@@ -49,7 +53,13 @@ impl TakenOut {
 
     /// `text` with a variable in each of the places `found`, and what they have of variables. It
     /// is in so many strings of a JSON, one in another: all that is given is written for them.
-    fn cut(&mut self, names: &mut Names, text: &str, found: Vec<Found>, strings: usize) -> String {
+    pub fn cut(
+        &mut self,
+        names: &mut Names,
+        text: &str,
+        found: Vec<Found>,
+        strings: usize,
+    ) -> String {
         let mut now = String::with_capacity(text.len());
         let mut from = 0;
         for one in in_order(found) {
@@ -210,9 +220,19 @@ fn left_to(text: &str, look: impl Fn(&str) -> Vec<Found>) -> BTreeSet<String> {
 static LAYOUT: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"[*`]+|</?[A-Za-z][^<>\n]*>").expect("a regular expression"));
 
+/// `text` with nothing that it is laid out with.
+pub(crate) fn without_layout(text: &str) -> Cow<'_, str> {
+    LAYOUT.replace_all(text, "")
+}
+
 /// A description, for people. Somebody writes there who to log in as: what has the name of a
 /// secret is taken out too, and not only what looks like one.
-pub(super) fn description(text: &str) -> String {
+pub(crate) fn description(text: &str) -> String {
+    replaced(text, &in_order(places_in_description(text)), "…")
+}
+
+/// What `description` takes out of `text`.
+pub(crate) fn places_in_description(text: &str) -> Vec<Found> {
     let mut found = places_in_text(text);
     // `**Password**: x` names it as `Password: x` does. A `\` can be between a name and its `:`,
     // and each place is where it was.
@@ -225,11 +245,11 @@ pub(super) fn description(text: &str) -> String {
         let place = plain[one.at.clone()].replace('\\', "");
         !variables_in(&place).1.trim().is_empty()
     });
-    replaced(text, &in_order(found), "…")
+    found
 }
 
 /// A name, for people: with no secret that somebody pasted there.
-pub(super) fn for_people(text: &str) -> String {
+pub(crate) fn for_people(text: &str) -> String {
     let found: Vec<Found> = in_order(by_shape(text).collect());
     replaced(text, &found, "…")
 }

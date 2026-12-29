@@ -7,6 +7,7 @@ use serde::Serialize;
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
+use crate::export::NotExportedItem;
 use crate::folders::FolderProblemItem;
 use crate::history::HistoryProblemItem;
 use crate::paths::PathProblemItem;
@@ -112,6 +113,9 @@ pub enum CommandError {
     /// What the page showed is no longer here: another was read, or it was written.
     #[error("nothing was read to be imported")]
     NothingRead,
+    /// A collection was not made in another format, or not written where the person said.
+    #[error("it was not exported: {problem:?}")]
+    NotExported { problem: NotExportedItem },
     /// The send has no whole answer: it has not ended, it failed, or it was let go.
     #[error("there is no answer")]
     NoAnswer,

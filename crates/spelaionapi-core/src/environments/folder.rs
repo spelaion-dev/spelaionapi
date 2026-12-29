@@ -18,7 +18,7 @@ use super::tls_files::{authority_files, check_authorities};
 use super::tunnel;
 use super::types::{EnvironmentType, Types};
 use crate::collections::{
-    SaveError, as_file_name, given, is_link, is_read, is_reserved, is_variable_name, save,
+    SaveError, as_file_name, as_text, given, is_link, is_read, is_reserved, is_variable_name, save,
     works_everywhere, written_name,
 };
 use crate::folders::{id_in_team, name_of_team};
@@ -161,6 +161,14 @@ pub enum ChangeError {
     /// Nor is it deleted: its file says which they are.
     #[error("not deleted, since its secrets were not: {0}")]
     SecretsNotForgotten(KeychainError),
+}
+
+/// The text of `file`, or a new one, saying `now` as an environment of a team.
+pub(crate) fn team_text(file: &Path, now: &Environment) -> Result<String, SaveError> {
+    check_new(file, now, FileOf::Team).map_err(SaveError::Invalid)?;
+    let parse = |text: &str| parse_environment(file, text, FileOf::Team);
+    let old = std::fs::read_to_string(file).ok();
+    as_text(file, old.as_deref(), now, parse).or_else(|_| as_text(file, None, now, parse))
 }
 
 impl EnvironmentsFolder {

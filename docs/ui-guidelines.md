@@ -173,6 +173,10 @@ a time.
 - **An import from Postman** (`PostmanDialog`) says what the files have, where their secrets go and what
   does not arrive, by kind and with its place, before anything is written. It only makes new
   collections and environments.
+- **An export of a collection** (`ExportDialog`, in its menu) asks for the format and the environments,
+  and then says which files it is, which secrets whoever gets it has to write and what does not go as
+  it is here. The person says in which folder. When a file is there already it names it, and its button
+  says Replace.
 - **Saving** (Ctrl+S) writes only what changed. The first time it asks for a name and a folder, and
   says that a password written in the tab is saved too: it names the headers and parameters whose
   credential would be in the file as text.

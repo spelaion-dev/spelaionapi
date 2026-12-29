@@ -13,6 +13,7 @@ mod copied;
 pub mod curl;
 pub mod drawer;
 pub mod environments;
+pub mod export;
 pub mod finder;
 pub mod folders;
 pub mod history;
