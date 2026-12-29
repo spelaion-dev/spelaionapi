@@ -4,13 +4,17 @@ import { test } from "node:test";
 import { withAddress, withParameter } from "../src/address.ts";
 import {
   changeOf,
+  closed,
+  closedItems,
   draftItem,
+  duplicated,
   edited,
   editedItem,
   filesOfTab,
   hasBody,
   isChanged,
   isCurl,
+  moved,
   named,
   namedFiles,
   NO_TABS,
@@ -19,14 +23,17 @@ import {
   openedAgain,
   openTabItems,
   pasted,
+  pinned,
   readAgain,
   relocated,
+  reopened,
   restored,
   saved,
   savedAsNew,
   shown,
   shownItems,
   unsaved,
+  waitingToSave,
   withField,
   withHeader,
   withoutField,
@@ -472,10 +479,10 @@ test("a new request is offered the end of its address as its name", () => {
  *  the requests' as they are by then. */
 function again(tabs, files = {}, changed = []) {
   return restored(
-    openTabItems(tabs, changed).map(({ place, active, written, missing }) => {
-      if (place.kind === "new") return { place, active, written, missing };
+    openTabItems(tabs, changed).map(({ place, active, pinned, written, missing }) => {
+      if (place.kind === "new") return { place, active, pinned, written, missing };
       const opened = files[place.shown.id];
-      return { place: opened === undefined ? { kind: "lost", request: place.shown.id } : { kind: "saved", opened }, active, written, missing };
+      return { place: opened === undefined ? { kind: "lost", request: place.shown.id } : { kind: "saved", opened }, active, pinned, written, missing };
     }),
   );
 }
@@ -530,4 +537,74 @@ test("a tab says what was not kept until the person closes that", () => {
   const tabs = restored([{ ...tab, missing: ["Authorization"] }]);
   assert.deepEqual(openTabItems(tabs, [])[0].missing, ["Authorization"]);
   assert.deepEqual(noticeClosed(tabs, 1, "missing").tabs[0].missing, []);
+});
+
+const ids = (tabs) => tabs.tabs.map(({ id }) => id);
+
+test("the tabs that are pinned are always the first ones", () => {
+  let tabs = [1, 2, 3, 4].reduce((tabs) => opened(tabs), NO_TABS);
+  tabs = pinned(pinned(tabs, 3, true), 2, true);
+  assert.deepEqual(ids(tabs), [3, 2, 1, 4]);
+  assert.deepEqual(ids(moved(tabs, 4, 0)), [3, 2, 4, 1]);
+  assert.deepEqual(ids(moved(tabs, 3, 3)), [2, 3, 1, 4]);
+  assert.deepEqual(ids(pinned(tabs, 3, false)), [2, 3, 1, 4]);
+  // They come back pinned.
+  assert.deepEqual(again(tabs).tabs.map((tab) => tab.pinned), [true, true, false, false]);
+  assert.equal(readAgain(pinned(shown(NO_TABS, item()), 1, true), item("PUT")).tabs[0].pinned, true);
+});
+
+test("a copy of a tab is a new request beside it, in the same folder", () => {
+  let tabs = opened(edited(shown(NO_TABS, item()), 1, () => ({ method: "PUT" })));
+  tabs = duplicated(pinned(tabs, 1, true), 1);
+  assert.deepEqual([ids(tabs), tabs.active], [[1, 3, 2], 3]);
+  const [saved, copy] = tabs.tabs;
+  assert.deepEqual(editedItem(copy), editedItem(saved));
+  const folder = saved.place.request.slice(0, saved.place.request.lastIndexOf("/"));
+  assert.deepEqual([copy.place, copy.pinned], [{ kind: "new", number: 2, folder }, false]);
+  assert.equal(duplicated(tabs, 9), tabs);
+});
+
+/** Tab `id` closed and opened again, as the core gives it back. */
+const closedAndBack = (tabs, id, files, change = (tabs) => tabs) => {
+  const [{ tab, at }] = closedItems(tabs, [id], []);
+  const { place } = tab;
+  const opened = place.kind === "saved" ? files[place.shown.id] : undefined;
+  const back = place.kind === "new" ? tab : { ...tab, place: opened ? { kind: "saved", opened } : { kind: "lost", request: place.shown.id } };
+  return reopened(change(closed(tabs, [id])), { tab: back, at, more: false });
+};
+
+test("a tab that was closed comes back where it was, in front", () => {
+  let tabs = [1, 2, 3].reduce((tabs) => opened(tabs), NO_TABS);
+  tabs = edited(tabs, 2, () => ({ method: "PUT" }));
+  tabs = edited(tabs, 2, (now) => withAddress(now, "/two"));
+  const back = closedAndBack(tabs, 2, {});
+  assert.deepEqual([ids(back), back.active, back.tabs[1].method, back.tabs[1].place.number], [[1, 4, 3], 4, "PUT", 2]);
+  // Its number is another tab's by now.
+  const taken = closedAndBack(tabs, 2, {}, (tabs) => opened(tabs));
+  assert.deepEqual(taken.tabs.map((tab) => tab.place.number), [1, 4, 3, 2]);
+  // One with nothing written is not worth it.
+  assert.deepEqual(closedItems(tabs, [1, 3], []), []);
+});
+
+test("a request that is open again already is not opened twice", () => {
+  const says = item();
+  const files = { [says.id]: says };
+  const reopen = (tabs) => closedAndBack(tabs, 1, files, (tabs) => opened(shown(tabs, says)));
+  const same = reopen(shown(NO_TABS, says));
+  assert.deepEqual([same.tabs.length, same.active], [2, 2]);
+  // What was written in the closed one is not lost, nor put over the other.
+  const mine = reopen(edited(shown(NO_TABS, says), 1, () => ({ method: "PATCH" })));
+  assert.equal(mine.tabs.length, 3);
+  const [first] = mine.tabs;
+  assert.deepEqual([first.method, first.place.kind, mine.active === first.id], ["PATCH", "new", true]);
+});
+
+test("only what a file does not have, and nobody changed there, is saved on its own", () => {
+  const says = item();
+  let tabs = opened(shown(NO_TABS, says));
+  tabs = edited(tabs, 2, () => ({ method: "PUT" }));
+  assert.deepEqual(waitingToSave(tabs, []), []);
+  tabs = edited(tabs, 1, () => ({ method: "PUT" }));
+  assert.deepEqual(waitingToSave(tabs, []).map(({ id }) => id), [1]);
+  for (const now of [{ kind: "another" }, { kind: "gone" }]) assert.deepEqual(waitingToSave(tabs, [{ id: says.id, now }]), []);
 });

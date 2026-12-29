@@ -3,6 +3,7 @@
 //!
 //! What goes where is in `docs/architecture.md`.
 
+pub mod auto_save;
 pub mod body;
 pub mod captures;
 pub mod check;

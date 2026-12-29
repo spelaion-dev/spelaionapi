@@ -4,9 +4,14 @@
 // SpelaionSSH's (`a854f14`).
 
 /** A command of the app, by the id `[shortcuts]` names it with. */
+/** Going to a tab by its place in the strip. */
+export type NumberedTab = `go_to_tab_${1 | 2 | 3 | 4 | 5 | 6 | 7 | 8}`;
+
 export type CommandId =
   | "new_request"
   | "save_request"
+  | "save_all"
+  | "toggle_auto_save"
   | "send_request"
   | "cancel_request"
   | "save_response"
@@ -42,6 +47,13 @@ export type CommandId =
   | "close_tab"
   | "next_tab"
   | "previous_tab"
+  | "reopen_tab"
+  | "duplicate_tab"
+  | "pin_tab"
+  | "move_tab_right"
+  | "move_tab_left"
+  | NumberedTab
+  | "last_tab"
   | "next_region"
   | "previous_region"
   | "full_screen";
@@ -53,6 +65,8 @@ export type CommandSpec = { readonly id: CommandId; readonly keys: string };
 export const COMMANDS: readonly CommandSpec[] = [
   { id: "new_request", keys: "Ctrl+T" },
   { id: "save_request", keys: "Ctrl+S" },
+  { id: "save_all", keys: "Ctrl+Alt+S" },
+  { id: "toggle_auto_save", keys: "" },
   { id: "send_request", keys: "Ctrl+Enter" },
   { id: "cancel_request", keys: "" },
   { id: "save_response", keys: "" },
@@ -88,6 +102,20 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "close_tab", keys: "Ctrl+W" },
   { id: "next_tab", keys: "Ctrl+PageDown" },
   { id: "previous_tab", keys: "Ctrl+PageUp" },
+  { id: "reopen_tab", keys: "Ctrl+Shift+T" },
+  { id: "duplicate_tab", keys: "Ctrl+Alt+D" },
+  { id: "pin_tab", keys: "Ctrl+Alt+P" },
+  { id: "move_tab_right", keys: "Ctrl+Shift+PageDown" },
+  { id: "move_tab_left", keys: "Ctrl+Shift+PageUp" },
+  { id: "go_to_tab_1", keys: "Ctrl+1" },
+  { id: "go_to_tab_2", keys: "Ctrl+2" },
+  { id: "go_to_tab_3", keys: "Ctrl+3" },
+  { id: "go_to_tab_4", keys: "Ctrl+4" },
+  { id: "go_to_tab_5", keys: "Ctrl+5" },
+  { id: "go_to_tab_6", keys: "Ctrl+6" },
+  { id: "go_to_tab_7", keys: "Ctrl+7" },
+  { id: "go_to_tab_8", keys: "Ctrl+8" },
+  { id: "last_tab", keys: "Ctrl+9" },
   { id: "next_region", keys: "Ctrl+F6" },
   { id: "previous_region", keys: "Ctrl+Shift+F6" },
   { id: "full_screen", keys: "F11" },
@@ -237,7 +265,13 @@ export function isTeamCommand(id: CommandId): id is TeamCommand {
   return id === "review_folder" || id === "stop_trusting" || id === "close_folder";
 }
 
-/** The commands that act on the tab in front: offered only while there is one. */
+/** Which tab of the strip a command goes to, counted from 0; `null` when it is another command. */
+export function tabNumber(id: CommandId): number | null {
+  const [, number] = /^go_to_tab_(\d)$/.exec(id) ?? [];
+  return number === undefined ? null : Number(number) - 1;
+}
+
+/** The commands that act on the tabs, or on the one in front: offered only while there is one. */
 export function needsTab(id: CommandId): boolean {
   switch (id) {
     case "save_request":
@@ -252,7 +286,23 @@ export function needsTab(id: CommandId): boolean {
     case "close_tab":
     case "next_tab":
     case "previous_tab":
+    case "duplicate_tab":
+    case "pin_tab":
+    case "move_tab_right":
+    case "move_tab_left":
+    case "go_to_tab_1":
+    case "go_to_tab_2":
+    case "go_to_tab_3":
+    case "go_to_tab_4":
+    case "go_to_tab_5":
+    case "go_to_tab_6":
+    case "go_to_tab_7":
+    case "go_to_tab_8":
+    case "last_tab":
+    case "save_all":
       return true;
+    case "toggle_auto_save":
+    case "reopen_tab":
     case "new_request":
     case "paste_curl":
     case "import_postman":

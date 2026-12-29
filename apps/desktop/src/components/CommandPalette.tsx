@@ -32,6 +32,7 @@ type Line = {
 export function CommandPalette({
   mode,
   unavailable,
+  isOn,
   onMode,
   onCancel,
   onRun,
@@ -40,6 +41,8 @@ export function CommandPalette({
   mode: PaletteMode;
   /** Why a command can do nothing now; `null` when it can. */
   unavailable: (id: CommandId) => string | null;
+  /** Whether what a command turns on and off is on; `null` when it does not. */
+  isOn: (id: CommandId) => boolean | null;
   onMode: (mode: PaletteMode) => void;
   onCancel: () => void;
   onRun: (id: CommandId) => void;
@@ -62,13 +65,15 @@ export function CommandPalette({
     const title = (command: CommandId) => t(`palette.commands.${command}`);
     return filtered(query, title).map((command) => {
       const why = unavailable(command.id);
+      const on = isOn(command.id);
+      const state = on === null ? "" : t(on ? "palette.on" : "palette.off");
       return {
         key: command.id,
         disabled: why !== null,
         shows: (
           <>
             <span className="palette-title">{title(command.id)}</span>
-            <span className="palette-keys">{why ?? shownKeys(command.id)}</span>
+            <span className="palette-keys">{why ?? [state, shownKeys(command.id)].filter((part) => part !== "").join(" · ")}</span>
           </>
         ),
         run: () => {

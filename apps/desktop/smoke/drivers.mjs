@@ -6,8 +6,8 @@
 // - `evaluate(expression)`: the value of a JavaScript expression in the page (a promise is
 //   awaited), as JSON.
 // - `typeInto(selector, text)`: real keystrokes into the element, as a person types.
-// - `pressKey(selector, key, { shift, ctrl, alt })`: a key pressed in the element: one of `KEYS`, or
-//   a letter.
+// - `pressKey(selector, key, { shift, ctrl, alt })`: a key pressed in the element: one of `KEYS`,
+//   a letter or a digit.
 // - `screenshot(file)`: a PNG of the window.
 // - `alive()`: whether what drives the app still runs (it may outlive the app on WebDriver).
 // - `ended()`: whether the app itself has ended.
@@ -27,6 +27,7 @@ const KEYS = {
   // With what it types: a form is sent by the character, not by the key.
   Enter: { code: 13, text: "\r", webdriver: "\uE007" },
   Escape: { code: 27, webdriver: "\uE00C" },
+  PageUp: { code: 33, webdriver: "\uE00E" },
   PageDown: { code: 34, webdriver: "\uE00F" },
   End: { code: 35, webdriver: "\uE010" },
   Home: { code: 36, webdriver: "\uE011" },
@@ -44,6 +45,7 @@ const KEYS = {
 function keyOf(key) {
   const named = KEYS[key];
   if (named) return { ...named, name: key };
+  if (/^\d$/.test(key)) return { code: key.charCodeAt(0), name: `Digit${key}`, webdriver: key };
   if (!/^[A-Z]$/.test(key)) throw new Error(`${key} is not a key this driver presses`);
   return { code: key.charCodeAt(0), name: `Key${key}`, webdriver: key.toLowerCase() };
 }

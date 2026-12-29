@@ -114,7 +114,13 @@
     "actions": "Actions of {{name}}",
     "changed": "With changes that are not saved",
     "copyCurl": "Copy as cURL…",
-    "copyCode": "Copy as code…"
+    "copyCode": "Copy as code…",
+    "duplicate": "Duplicate",
+    "pin": "Pin",
+    "unpin": "Unpin",
+    "unpinOf": "Unpin {{name}}",
+    "reopen": "Open again the last closed",
+    "mayBeSecret": "It has something that may be secret: {{names}}. It is not saved on its own: save it yourself if it can go to the file."
   },
   "request": {
     "method": "Method",
@@ -426,7 +432,11 @@
     "textSeveral": "What is written in {{count}} requests will be lost.",
     "confirm": "Close and lose it",
     "cancel": "Keep open",
-    "save": "Save"
+    "save": "Save",
+    "again": "What is written in “{{name}}” is in no file. You can open the tab again until the app closes.",
+    "againSeveral": "What is written in {{count}} requests is in no file. You can open their tabs again until the app closes.",
+    "without": "{{again}} What may be secret will not come back: {{names}}.",
+    "confirmTab": "Close without saving"
   },
   "forget": {
     "title": "Close and forget what may be secret?",
@@ -503,7 +513,23 @@
       "show_cookies": "Show the cookies of the environment",
       "import_postman": "Import from Postman",
       "go_to": "Go to a request, a folder or an environment",
-      "search_inside": "Search inside the requests"
+      "search_inside": "Search inside the requests",
+      "save_all": "Save all",
+      "toggle_auto_save": "Turn on or off saving on its own",
+      "reopen_tab": "Open again the last closed tab",
+      "duplicate_tab": "Duplicate the tab",
+      "pin_tab": "Pin the tab, or unpin it",
+      "move_tab_right": "Move the tab to the right",
+      "move_tab_left": "Move the tab to the left",
+      "go_to_tab_1": "Go to tab 1",
+      "go_to_tab_2": "Go to tab 2",
+      "go_to_tab_3": "Go to tab 3",
+      "go_to_tab_4": "Go to tab 4",
+      "go_to_tab_5": "Go to tab 5",
+      "go_to_tab_6": "Go to tab 6",
+      "go_to_tab_7": "Go to tab 7",
+      "go_to_tab_8": "Go to tab 8",
+      "last_tab": "Go to the last tab"
     },
     "unselected": "Needs something selected in Requests",
     "noTeam": "Needs something of a team selected in Requests",
@@ -511,7 +537,9 @@
     "not": {
       "show_variable": "Needs the cursor on a variable",
       "make_variable": "Needs text selected in a request, and an environment that is chosen"
-    }
+    },
+    "on": "On",
+    "off": "Off"
   },
   "finder": {
     "mode": "What to look for",
@@ -575,7 +603,9 @@
     "numberRange": "A whole number from {{min}} to {{max}}.",
     "fileProblem": "The settings file does not load, so the defaults apply and nothing is saved until it is fixed. {{detail}}",
     "historyKeepResponses": "Keep the responses",
-    "historyHelp": "Of each response, up to 256 KB, on this computer and without what is known or looks to be a secret. Without this, only its status and its times are kept. What is there already stays until the history is deleted."
+    "historyHelp": "Of each response, up to 256 KB, on this computer and without what is known or looks to be a secret. Without this, only its status and its times are kept. What is there already stays until the history is deleted.",
+    "editorAutoSave": "Save requests on their own",
+    "autoSaveHelp": "A second after you stop writing, in requests that have a file already. It never writes over a file that changed outside the app, nor saves what may be secret: that waits for you to save it."
   },
   "shortcuts": {
     "intro": "Change a command's keys by pressing the new ones.",

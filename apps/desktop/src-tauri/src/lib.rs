@@ -63,6 +63,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::inherited_auth,
             requests::inherited_redirects,
             requests::save_request,
+            requests::save_on_its_own,
             requests::save_new_request,
             requests::credentials_to_save,
             requests::create_folder,
@@ -77,6 +78,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             open_tabs::restore_tabs,
             open_tabs::keep_tabs,
             open_tabs::set_tabs_aside,
+            open_tabs::only_in_tabs,
+            open_tabs::close_tabs,
+            open_tabs::reopen_tab,
             environments::list_environments,
             environments::choose_environment,
             environments::choose_certificate_file,
@@ -159,6 +163,7 @@ pub fn run() {
         .manage(folders::Reviews::default())
         .manage(history::Histories::default())
         .manage(open_tabs::Keeping::default())
+        .manage(open_tabs::Closed::default())
         .manage(window::WindowClosing::default())
         .on_window_event(window::on_window_event)
         .setup(move |app| {

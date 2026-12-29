@@ -110,6 +110,8 @@ pub struct EditorSettings {
     pub font_size: u16,
     pub line_numbers: bool,
     pub word_wrap: bool,
+    /// Whether a saved request is saved again on its own while it is written (`auto_save`).
+    pub auto_save: bool,
 }
 
 impl Default for EditorSettings {
@@ -118,6 +120,7 @@ impl Default for EditorSettings {
             font_size: 13,
             line_numbers: true,
             word_wrap: false,
+            auto_save: false,
         }
     }
 }
@@ -147,6 +150,7 @@ pub enum SettingChange {
     EditorFontSize(u16),
     EditorLineNumbers(bool),
     EditorWordWrap(bool),
+    EditorAutoSave(bool),
     HistoryKeepResponses(bool),
     /// A command's keys: `""` takes them away, and `None` puts back its default.
     Shortcut {
@@ -165,6 +169,7 @@ impl SettingChange {
             Self::EditorFontSize(size) => settings.editor.font_size = size,
             Self::EditorLineNumbers(shown) => settings.editor.line_numbers = shown,
             Self::EditorWordWrap(wraps) => settings.editor.word_wrap = wraps,
+            Self::EditorAutoSave(saves) => settings.editor.auto_save = saves,
             Self::HistoryKeepResponses(keeps) => settings.history.keep_responses = keeps,
             Self::Shortcut {
                 command,

@@ -127,6 +127,32 @@ export function useRequests({ now, change }: TabsState) {
     return "failed";
   };
 
+  /** Saves the tab `id` over the request it shows when nobody asked for it: never over a file that
+   *  changed, nor with what may be secret. */
+  const saveOnItsOwn = async (id: number): Promise<void> => {
+    const { saving } = busy.current;
+    const tab = now().tabs.find((one) => one.id === id);
+    if (tab === undefined || tab.place.kind === "new" || saving.has(id)) return;
+    const { request, version } = tab.place;
+    const sent = editedItem(tab);
+    saving.add(id);
+    const result = await commands.saveOnItsOwn({ id: request, version }, sent);
+    saving.delete(id);
+    if (result.status === "error") {
+      if (result.error.kind === "request" && result.error.problem.kind === "changed") await refresh();
+      else setNotSaved({ tab: id, reason: errorText(words.current, result.error) });
+      return;
+    }
+    const outcome = result.data;
+    if (outcome.kind === "mayBeSecret") {
+      setNotSaved({ tab: id, reason: words.current("tabs.mayBeSecret", { names: outcome.names.join(", ") }) });
+      return;
+    }
+    setNotSaved((now) => (now?.tab === id ? null : now));
+    change((tabs) => saved(tabs, id, outcome.opened, sent));
+    void refresh();
+  };
+
   /** What a dialog asks for: why it could not be done, in words, or `null`. */
   const done = async (result: { readonly status: "ok"; readonly data: TreeItemItem } | { readonly status: "error"; readonly error: CommandError }) => {
     if (result.status === "error") return errorText(words.current, result.error);
@@ -233,5 +259,5 @@ export function useRequests({ now, change }: TabsState) {
     if (detail !== null) setProblem(words.current("tree.failed.move", { name, detail }));
   };
 
-  return { tree, view, setView, problem, notSaved, open, reload, save, saveNew, showNew, createFolder, rename, move, drop, duplicate, remove, showFolder, closeFolder };
+  return { tree, view, setView, problem, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, drop, duplicate, remove, showFolder, closeFolder };
 }

@@ -114,7 +114,13 @@
     "actions": "Acciones de {{name}}",
     "changed": "Con cambios sin guardar",
     "copyCurl": "Copiar como cURL…",
-    "copyCode": "Copiar como código…"
+    "copyCode": "Copiar como código…",
+    "duplicate": "Duplicar",
+    "pin": "Fijar",
+    "unpin": "Dejar de fijar",
+    "unpinOf": "Dejar de fijar {{name}}",
+    "reopen": "Volver a abrir la última cerrada",
+    "mayBeSecret": "Tiene algo que puede ser secreto: {{names}}. No se guarda automáticamente: guárdala tú si puede ir al archivo."
   },
   "request": {
     "method": "Método",
@@ -426,7 +432,11 @@
     "textSeveral": "Se perderá lo escrito en {{count}} peticiones.",
     "confirm": "Cerrar y perderlo",
     "cancel": "Mantener abierto",
-    "save": "Guardar"
+    "save": "Guardar",
+    "again": "Lo escrito en «{{name}}» no está en ningún archivo. Puedes volver a abrir la pestaña hasta que se cierre la aplicación.",
+    "againSeveral": "Lo escrito en {{count}} peticiones no está en ningún archivo. Puedes volver a abrir sus pestañas hasta que se cierre la aplicación.",
+    "without": "{{again}} Lo que puede ser secreto no volverá: {{names}}.",
+    "confirmTab": "Cerrar sin guardar"
   },
   "forget": {
     "title": "¿Cerrar y olvidar lo que puede ser secreto?",
@@ -503,7 +513,23 @@
       "show_cookies": "Mostrar las cookies del entorno",
       "import_postman": "Importar de Postman",
       "go_to": "Ir a una petición, una carpeta o un entorno",
-      "search_inside": "Buscar dentro de las peticiones"
+      "search_inside": "Buscar dentro de las peticiones",
+      "save_all": "Guardar todo",
+      "toggle_auto_save": "Activar o desactivar el guardado automático",
+      "reopen_tab": "Volver a abrir la última pestaña cerrada",
+      "duplicate_tab": "Duplicar la pestaña",
+      "pin_tab": "Fijar la pestaña, o dejar de fijarla",
+      "move_tab_right": "Mover la pestaña a la derecha",
+      "move_tab_left": "Mover la pestaña a la izquierda",
+      "go_to_tab_1": "Ir a la pestaña 1",
+      "go_to_tab_2": "Ir a la pestaña 2",
+      "go_to_tab_3": "Ir a la pestaña 3",
+      "go_to_tab_4": "Ir a la pestaña 4",
+      "go_to_tab_5": "Ir a la pestaña 5",
+      "go_to_tab_6": "Ir a la pestaña 6",
+      "go_to_tab_7": "Ir a la pestaña 7",
+      "go_to_tab_8": "Ir a la pestaña 8",
+      "last_tab": "Ir a la última pestaña"
     },
     "unselected": "Necesita algo seleccionado en Peticiones",
     "noTeam": "Necesita algo de un equipo seleccionado en Peticiones",
@@ -511,7 +537,9 @@
     "not": {
       "show_variable": "Necesita el cursor en una variable",
       "make_variable": "Necesita texto seleccionado en una petición y un entorno elegido"
-    }
+    },
+    "on": "Activado",
+    "off": "Desactivado"
   },
   "finder": {
     "mode": "Qué buscar",
@@ -575,7 +603,9 @@
     "numberRange": "Un número entero de {{min}} a {{max}}.",
     "fileProblem": "El archivo de ajustes no se puede cargar: se usan los valores por defecto y no se guarda nada hasta que se corrija. {{detail}}",
     "historyKeepResponses": "Guardar las respuestas",
-    "historyHelp": "De cada respuesta, hasta 256 KB, en este equipo y sin lo que se sabe o parece que es un secreto. Sin esto, solo se guardan su estado y sus tiempos. Lo que ya hay se queda hasta que se elimine el historial."
+    "historyHelp": "De cada respuesta, hasta 256 KB, en este equipo y sin lo que se sabe o parece que es un secreto. Sin esto, solo se guardan su estado y sus tiempos. Lo que ya hay se queda hasta que se elimine el historial.",
+    "editorAutoSave": "Guardar las peticiones automáticamente",
+    "autoSaveHelp": "Un segundo después de dejar de escribir, en las peticiones que ya tienen archivo. Nunca escribe encima de un archivo que cambió fuera de la aplicación, ni guarda lo que puede ser secreto: eso espera a que lo guardes tú."
   },
   "shortcuts": {
     "intro": "Cambia las teclas de un comando pulsando las nuevas.",

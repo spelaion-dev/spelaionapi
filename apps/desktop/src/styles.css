@@ -1361,6 +1361,10 @@ button {
 .tab-close:focus-visible {
   visibility: visible;
 }
+/* In the place of the close button, always in sight: it says that the tab is pinned. */
+.tab-pin {
+  color: inherit;
+}
 .tab-panel {
   display: flex;
   flex: 1;

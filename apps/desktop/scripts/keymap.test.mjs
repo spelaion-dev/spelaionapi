@@ -5,7 +5,7 @@ import { readFileSync } from "node:fs";
 import { resolve } from "node:path";
 import { test } from "node:test";
 import { flatten, LOCALES } from "./check-i18n.mjs";
-import { bindings, COMMANDS, commandFor, conflictOf, filtered, isRequestCommand, isShortcut, keysOf, keysText, needsTab, ownKeys, RESERVED } from "../src/keymap.ts";
+import { bindings, COMMANDS, commandFor, conflictOf, filtered, isRequestCommand, isShortcut, keysOf, keysText, needsTab, ownKeys, RESERVED, tabNumber } from "../src/keymap.ts";
 
 const press = (key, mods = {}) => ({ ctrlKey: false, metaKey: false, shiftKey: false, altKey: false, key, ...mods });
 
@@ -48,8 +48,14 @@ test("two commands never share keys, and the editor's keys are taken", () => {
   assert.ok(defaults.every((keys) => !RESERVED.includes(keys)));
 });
 
+test("a tab is gone to by its place, counted from the first", () => {
+  assert.deepEqual(["go_to_tab_1", "go_to_tab_8", "last_tab", "close_tab"].map(tabNumber), [0, 7, null, null]);
+  const current = bindings({ go_to_tab_3: "Alt+3" });
+  assert.deepEqual(["Ctrl+2", "Alt+3", "Ctrl+3", "Ctrl+9"].map((keys) => commandFor(keys, current)), ["go_to_tab_2", "go_to_tab_3", null, "last_tab"]);
+});
+
 test("only the commands on a tab need one", () => {
-  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["save_request", "send_request", "cancel_request", "save_response", "show_variable", "make_variable", "copy_as_curl", "copy_as_code", "choose_environment", "close_tab", "next_tab", "previous_tab"]);
+  assert.deepEqual(COMMANDS.filter((command) => needsTab(command.id)).map((command) => command.id), ["save_request", "save_all", "send_request", "cancel_request", "save_response", "show_variable", "make_variable", "copy_as_curl", "copy_as_code", "choose_environment", "close_tab", "next_tab", "previous_tab", "duplicate_tab", "pin_tab", "move_tab_right", "move_tab_left", ...[1, 2, 3, 4, 5, 6, 7, 8].map((number) => `go_to_tab_${number}`), "last_tab"]);
   for (const command of COMMANDS) assert.ok(needsTab(command.id) || !isRequestCommand(command.id), command.id);
 });
 
