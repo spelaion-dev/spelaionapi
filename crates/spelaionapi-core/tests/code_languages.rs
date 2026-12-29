@@ -9,7 +9,7 @@ mod servers;
 
 use std::collections::BTreeMap;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{TcpListener, TcpStream};
+use std::net::{Shutdown, TcpListener, TcpStream};
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, Sender, channel};
@@ -269,7 +269,11 @@ fn attend(stream: TcpStream, port: u16, arrived: &Sender<Arrived>) -> Option<()>
     );
     // Before it is answered: who sent it ends then.
     arrived.send(request).ok()?;
-    answers.write_all(answer.as_bytes()).ok()
+    answers.write_all(answer.as_bytes()).ok()?;
+    // Said, and not left to when this is dropped: on Windows, a program that another test starts
+    // just as this connection is accepted can have it too. It would stay open until that program
+    // ends, and then it is reset, which can take the answer with it.
+    answers.shutdown(Shutdown::Write).ok()
 }
 
 /// What each one says of itself and of the connection, and not of the request.
