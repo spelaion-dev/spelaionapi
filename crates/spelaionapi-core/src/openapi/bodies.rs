@@ -2,9 +2,9 @@
 //! made of its schema. A file is never named by the document: the person chooses it.
 
 use super::documents::{At, parsed};
-use super::node::{Fields, Node, as_json, as_xml};
+use super::node::{Fields, Node, as_json, as_xml, on_one_line};
 use super::reader::{Reader, TooMuch, is_worth, short};
-use super::samples::{LARGEST, Samples};
+use super::samples::{LARGEST, Samples, said_by};
 use crate::collections::{Body, Content, Part, Request, with_lf};
 use crate::postman::{What, for_people};
 use crate::secrets::Said;
@@ -14,24 +14,34 @@ const CHOOSE: &str = "choose-a-file";
 
 /// How a type of body is written here, the one that is chosen first before.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-enum Kind {
+pub(super) enum Kind {
     Json,
     Form,
     Multipart,
     Xml,
+    /// A JSON on each line.
+    Lines,
     Text,
     File,
+    /// Parts with no name, which have no place here.
+    Parts,
 }
 
 impl Kind {
-    fn of(media: &str) -> Self {
+    pub fn of(media: &str) -> Self {
         let media = essence(media);
         match media.as_str() {
             "application/json" | "text/json" | "*/*" | "application/*" => Self::Json,
             "application/x-www-form-urlencoded" => Self::Form,
             "multipart/form-data" => Self::Multipart,
             "application/xml" | "text/xml" => Self::Xml,
+            "application/jsonl"
+            | "application/jsonlines"
+            | "application/ndjson"
+            | "application/x-jsonlines"
+            | "application/x-ndjson" => Self::Lines,
             _ if media.ends_with("+json") => Self::Json,
+            _ if media.starts_with("multipart/") => Self::Parts,
             _ if media.starts_with("image/") => Self::File,
             _ if media.ends_with("+xml") => Self::Xml,
             _ if media.starts_with("text/") => Self::Text,
@@ -46,7 +56,7 @@ impl Kind {
             Self::Form => Some("application/x-www-form-urlencoded"),
             Self::Multipart => Some("multipart/form-data"),
             Self::Xml => Some("application/xml"),
-            Self::Text | Self::File => None,
+            Self::Lines | Self::Text | Self::File | Self::Parts => None,
         }
     }
 }
@@ -79,18 +89,36 @@ impl<'a> Reader<'a> {
             self.leave_other(place, other)?;
         }
         let kind = Kind::of(media);
+        // It can be a reference too, since 3.2.
+        let chosen = &self.follow(*chosen, place)?.unwrap_or(*chosen);
         let is_xml = kind == Kind::Xml;
         let mut own = Samples::new(self.documents, is_xml, LARGEST);
-        let written = self.example(*chosen, &mut own, place)?;
+        let written = self.example(*chosen, kind, &mut own, place)?;
         let mut written = self.of_kind(kind, written, place)?;
         let schema = chosen.get("schema");
         // It also says which fields are a file or a secret, when there is an example.
         let mut samples = Samples::new(self.documents, is_xml, self.room());
-        let made = schema.and_then(|schema| samples.of(schema, ""));
+        let mut made = schema.and_then(|schema| samples.of(schema, ""));
+        // What each one of a stream is.
+        let each = chosen.get("itemSchema");
+        let is_a_text =
+            |made: &Option<Node>| made.as_ref().is_some_and(|it| it.as_text().is_some());
+        let mut is_text = is_a_text(&made);
+        if let Some(each) = each.filter(|_| schema.is_none()) {
+            if kind == Kind::Lines {
+                let one = samples.of(each, "");
+                is_text = is_a_text(&one);
+                // Its example can be a text too, with the JSON of the line.
+                let one = self.of_kind(Kind::Json, one, place)?;
+                made = one.map(|one| Node::List(vec![one]));
+            } else if written.is_none() {
+                self.leave_part(place, "itemSchema")?;
+            }
+        }
         let is_yaml = is_yaml(media);
         let mut is_written = false;
-        if let (Some(node), Some(schema)) = (&written, schema)
-            && !own.mark_body(node, schema, is_yaml)
+        if let Some(node) = &written
+            && !own.mark_body(node, [schema, each], is_yaml)
         {
             own.is_cut = true;
             written = None;
@@ -104,13 +132,12 @@ impl<'a> Reader<'a> {
             None => {
                 // The one that a schema has is written in as many ways, and what it has inside is
                 // known only once it is read.
-                let is_text = made.as_ref().is_some_and(|made| made.as_text().is_some());
                 let made = self.of_kind(kind, made, place)?;
-                let is_known = match (&made, schema) {
-                    (Some(node), Some(schema)) if is_text => {
-                        samples.mark_body(node, schema, is_yaml)
+                let is_known = match &made {
+                    Some(node) if is_text || each.is_some() => {
+                        samples.mark_body(node, [schema, each], is_yaml)
                     }
-                    _ => true,
+                    Some(_) | None => true,
                 };
                 samples.is_cut |= !is_known;
                 made.filter(|_| is_known)
@@ -142,12 +169,25 @@ impl<'a> Reader<'a> {
             Kind::Json => Body::Json(self.json(node, &samples)?),
             Kind::Xml => Body::Xml(self.xml(&root, node, &samples, place)?),
             Kind::Form => Body::Form {
-                fields: self.form(as_fields(node), &samples.secret, place)?,
+                fields: self.form(
+                    as_fields(node),
+                    &samples.secret,
+                    chosen.get("encoding"),
+                    place,
+                )?,
             },
             Kind::Multipart => Body::Multipart {
                 parts: self.parts(as_fields(node), *chosen, &samples, place)?,
             },
+            Kind::Lines => Body::Text(self.lines(node, &samples, place)?),
             Kind::Text => Body::Text(self.text(node, &samples, is_yaml, place)?),
+            Kind::Parts => {
+                self.leave_part(place, &essence(media))?;
+                self.leave_out(place, What::File(CHOOSE.to_owned()))?;
+                Body::File {
+                    file: CHOOSE.to_owned(),
+                }
+            }
             Kind::File => match node {
                 // Lines of JSON, a YAML: something that is written.
                 Some(node) if !samples.is_file => {
@@ -173,7 +213,7 @@ impl<'a> Reader<'a> {
 
     /// The example `node` as a body of this `kind` is read. `None`: it is no such thing, which is
     /// told.
-    fn of_kind(
+    pub fn of_kind(
         &mut self,
         kind: Kind,
         node: Option<Node>,
@@ -182,7 +222,7 @@ impl<'a> Reader<'a> {
         let is_form = match kind {
             Kind::Form | Kind::Multipart => true,
             Kind::Json => false,
-            Kind::Xml | Kind::Text | Kind::File => return Ok(node),
+            Kind::Xml | Kind::Lines | Kind::Text | Kind::File | Kind::Parts => return Ok(node),
         };
         let node = match node {
             // Many write the example of a JSON as a text that has it.
@@ -206,9 +246,10 @@ impl<'a> Reader<'a> {
     }
 
     /// The example that the document has of a body, or the first of them.
-    fn example(
+    pub fn example(
         &mut self,
         media: At<'a>,
+        kind: Kind,
         samples: &mut Samples<'a>,
         place: &[String],
     ) -> Result<Option<Node>, TooMuch> {
@@ -224,8 +265,24 @@ impl<'a> Reader<'a> {
             let Some(example) = self.follow(example, place)? else {
                 continue;
             };
-            match (example.get("value"), example.text("externalValue")) {
-                (Some(value), _) => found = samples.copy(value.node),
+            // Of what is written as people see it, what the document wrote is nearer.
+            let is_text = match kind {
+                Kind::Json | Kind::Form | Kind::Multipart | Kind::Lines => false,
+                Kind::Xml | Kind::Text | Kind::File | Kind::Parts => true,
+            };
+            match (said_by(example, is_text), example.text("externalValue")) {
+                // Its parts cannot be told from what is between them.
+                (Some((_, true)), _) if kind == Kind::Multipart => {
+                    self.leave_other(place, name)?;
+                }
+                (Some((value, is_written)), _) => {
+                    found = match samples.copy(value) {
+                        Some(Node::Text(text)) if is_written && kind == Kind::Json => {
+                            Some(serde_json::from_str(&text).unwrap_or(Node::Text(text)))
+                        }
+                        found => found,
+                    };
+                }
                 (None, Some(elsewhere)) => {
                     let elsewhere = short(&for_people(elsewhere));
                     self.leave_out(place, What::Elsewhere(elsewhere))?;
@@ -270,6 +327,30 @@ impl<'a> Reader<'a> {
             }
             None => Ok(text_of(String::new(), true)),
         }
+    }
+
+    /// Each one of a list on a line of its own.
+    fn lines(
+        &mut self,
+        node: Option<Node>,
+        samples: &Samples<'a>,
+        place: &[String],
+    ) -> Result<Content, TooMuch> {
+        let all = match node {
+            Some(Node::List(all)) => all,
+            Some(Node::Text(_)) | None => return self.text(node, samples, false, place),
+            Some(one) => vec![one],
+        };
+        let mut text = String::new();
+        for one in all {
+            let one = passwords_as_texts("", one, &self.taken_out.said);
+            let json = as_json(&one, &mut |name, text| {
+                self.instead(name, text, samples.secret.contains(name))
+            });
+            text.push_str(&on_one_line(&json));
+            text.push('\n');
+        }
+        self.made(&text)
     }
 
     fn text(
@@ -346,7 +427,7 @@ impl<'a> Reader<'a> {
             let is_one = !own.contains([',', '*', '{', '\n', '\r']) && for_people(own) == own;
             is_one.then(|| own.trim().to_owned())
         };
-        let rows = self.form(values, &samples.secret, place)?;
+        let rows = self.form(values, &samples.secret, None, place)?;
         let of_a_row = |row: crate::collections::Row| Part {
             content_type: content_type(&row.name),
             name: row.name,
@@ -361,6 +442,7 @@ impl<'a> Reader<'a> {
             let row = self.form(
                 Fields::from_iter([(name, Node::Null)]),
                 &samples.secret,
+                None,
                 place,
             )?;
             for row in row {
@@ -424,7 +506,7 @@ pub(super) fn lines_of(node: &Node) -> Option<Node> {
 }
 
 /// The fields of a form that is written as it is sent.
-fn of_a_form(text: &str) -> Fields {
+pub(super) fn of_a_form(text: &str) -> Fields {
     let mut fields = Fields::new();
     for (name, value) in url::form_urlencoded::parse(text.trim().as_bytes()) {
         let value = Node::Text(value.into_owned());
@@ -444,7 +526,7 @@ fn of_a_form(text: &str) -> Fields {
     fields
 }
 
-fn as_fields(node: Option<Node>) -> Fields {
+pub(super) fn as_fields(node: Option<Node>) -> Fields {
     match node {
         Some(Node::Fields(fields)) => fields,
         Some(Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) | Node::List(_))

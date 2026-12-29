@@ -110,12 +110,25 @@ impl<'a> Reader<'a> {
         let all = first
             .get("components")
             .and_then(|all| all.get("securitySchemes"));
-        let says = match all.and_then(|all| all.get(name)) {
+        let of_a_name = |name: &str| all.and_then(|all| all.get(name));
+        let mut called = name;
+        let mut says = of_a_name(name);
+        // Since 3.2 it can be a reference, which is one only when nothing has that name.
+        if says.is_none() && name.contains(['#', '/']) {
+            says = self.documents.find(first, name).ok();
+            let last = name.rsplit('/').next().unwrap_or(name);
+            if let (Some(says), Some(own)) = (says, of_a_name(last))
+                && says.is_same(own)
+            {
+                called = last;
+            }
+        }
+        let says = match says {
             Some(says) => self.follow(says, place)?,
             None => None,
         };
         let auth = match says {
-            Some(says) => self.read_scheme(name, says)?,
+            Some(says) => self.read_scheme(called, says)?,
             None => None,
         };
         self.schemes.0.insert(name.to_owned(), auth.clone());

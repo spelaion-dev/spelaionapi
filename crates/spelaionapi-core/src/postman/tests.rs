@@ -14,6 +14,7 @@ use crate::environments::{Environment, EnvironmentsFolder, Ready, RequestOf, Ste
 use crate::importing::tests::Arrived;
 use crate::proxy::PersonsProxy;
 use crate::random_texts::random_texts;
+use crate::secrets::Said;
 use crate::send::{Client, Draft, SendState};
 
 const SECRET: &str = "hunter2-the-secret";
@@ -1495,7 +1496,7 @@ fn whatever_a_description_says_looking_at_it_ends() {
     ];
     for text in random_texts(&PIECES, 20, 10_000) {
         // Each place is of the text itself: with one that is not, this would stop.
-        description(&text);
+        description(&text, &Said::default());
     }
 }
 

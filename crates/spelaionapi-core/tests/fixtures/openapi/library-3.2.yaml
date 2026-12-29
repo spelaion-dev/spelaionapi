@@ -1,0 +1,78 @@
+# Written for the tests: a library that does not exist, with what OpenAPI 3.2 adds.
+openapi: 3.2.0
+$self: https://docs.library.example/openapi
+info: { title: Library, version: '1' }
+servers:
+  - { name: live, url: 'https://library.example/v1', description: The one that readers use }
+  - { name: trial, url: 'https://trial.library.example/v1' }
+tags:
+  - { name: books, summary: Books, description: All that can be read, kind: nav }
+  - { name: loans, summary: Loans, parent: books, kind: nav, description: Who has each book }
+  - { name: late, parent: loans }
+  - { name: partners, kind: audience }
+security: [{ 'https://docs.library.example/openapi#/components/securitySchemes/reader': [] }]
+paths:
+  /books:
+    query:
+      tags: [partners, books]
+      summary: Ask for books
+      requestBody:
+        content:
+          application/json: { $ref: '#/components/mediaTypes/question' }
+      responses: { '200': { description: The books } }
+    additionalOperations:
+      COPY: { tags: [books], summary: Copy a book }
+      purge: { summary: Forget what was asked }
+      POST: { summary: This one is not of the map }
+    post: { tags: [books], summary: Add a book }
+  /books/search:
+    get:
+      tags: [books]
+      summary: Search
+      parameters:
+        - in: querystring
+          name: all
+          required: true
+          description: What is looked for
+          content:
+            application/x-www-form-urlencoded:
+              schema:
+                required: [words, pin]
+                properties:
+                  words: { type: array, items: { type: string, examples: [river] } }
+                  pin: { type: string, format: password, example: '4417' }
+                  page: { type: integer, description: The first one is 1 }
+              encoding: { words: { style: pipeDelimited } }
+  /loans:
+    post:
+      tags: [loans]
+      summary: Lend many
+      requestBody:
+        content:
+          application/jsonl:
+            itemSchema:
+              properties: { book: { type: integer }, card_password: { type: string, example: hunter2 } }
+  /loans/late:
+    get:
+      tags: [late]
+      summary: See the late ones
+      parameters:
+        - in: querystring
+          name: filter
+          content: { application/json: { schema: { type: object } } }
+    post:
+      tags: [late]
+      summary: Write to who is late
+      requestBody:
+        content:
+          multipart/mixed:
+            itemSchema: { type: object }
+            itemEncoding: { contentType: application/json }
+components:
+  securitySchemes:
+    reader: { type: http, scheme: bearer }
+  mediaTypes:
+    question:
+      schema: { type: object }
+      examples:
+        short: { dataValue: { about: rivers }, serializedValue: '{"about":"rivers"}' }

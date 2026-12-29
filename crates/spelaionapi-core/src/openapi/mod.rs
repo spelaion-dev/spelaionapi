@@ -1,4 +1,4 @@
-//! A collection made from an OpenAPI 3.0 or 3.1 (API-32): a folder for each tag or for each part
+//! A collection made from an OpenAPI 3.0, 3.1 (API-32) or 3.2 (API-168): a folder for each tag or for each part
 //! of the paths, a request for each operation, with an example of its body, and an environment
 //! for each server. As in what is brought from Postman (`postman`), it is shown before anything
 //! is written, with all that has no place here.
@@ -14,6 +14,7 @@
 //! - `security`: who sends each request.
 //! - `servers`: an environment for each server.
 //! - `parameters` and `bodies`: what a request sends.
+//! - `tags`: the folder of each tag.
 //! - `operations`: the requests, and their folders.
 
 mod bodies;
@@ -25,6 +26,7 @@ mod reader;
 mod samples;
 mod security;
 mod servers;
+mod tags;
 #[cfg(test)]
 mod tests;
 
@@ -88,7 +90,7 @@ pub(crate) fn read(
     let version = says.get("openapi").map(Node::plain);
     let version = version.ok_or(NotPostman::Swagger)?;
     let is = |known: &str| version == known || version.starts_with(&format!("{known}."));
-    if !is("3.0") && !is("3.1") {
+    if !["3.0", "3.1", "3.2"].into_iter().any(is) {
         let version = version.chars().take(20).collect();
         return Err(NotPostman::OpenapiVersion { version });
     }

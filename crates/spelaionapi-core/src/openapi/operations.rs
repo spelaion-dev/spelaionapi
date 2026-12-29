@@ -7,6 +7,7 @@ use super::node::Node;
 use super::parameters::Path;
 use super::reader::{BASE_URL, Reader, TooMuch, named, short};
 use super::security::{Who, own_ways};
+use super::tags::Tags;
 use super::{FoldersBy, NamedBy};
 use crate::collections::{Auth, FolderDefaults, Request, could_be_a_teams};
 use crate::postman::{Import, NewFolder, NewRequest, What, for_people};
@@ -14,23 +15,23 @@ use crate::secrets::places_in_value_with;
 
 /// More than these are no API that somebody wrote.
 const MOST: usize = 20_000;
-/// Folders in folders, when they are the parts of the paths. What is deeper is in the last one.
-const DEEPEST: usize = 5;
+/// Folders in folders. What is deeper is in the last one.
+pub(super) const DEEPEST: usize = 5;
 
-const METHODS: [&str; 8] = [
-    "get", "put", "post", "delete", "options", "head", "patch", "trace",
+const METHODS: [&str; 9] = [
+    "get", "put", "post", "delete", "options", "head", "patch", "trace", "query",
 ];
 
-#[derive(Clone, Copy)]
 struct Operation<'a> {
     path: &'a str,
-    method: &'static str,
+    /// As it is sent.
+    method: String,
     /// What the path says, and what the operation does.
     of: [At<'a>; 2],
 }
 
 /// The names of the folders that a request is in.
-type Inside = Vec<String>;
+pub(super) type Inside = Vec<String>;
 
 impl<'a> Reader<'a> {
     pub fn import(mut self) -> Result<Import, TooMuch> {
@@ -56,10 +57,14 @@ impl<'a> Reader<'a> {
         let auth = (who.auth != Auth::None).then(|| who.auth.clone());
         self.who = Some(who);
 
+        let tags = match self.choices.folders {
+            FoldersBy::Tag => self.tags(&place)?,
+            FoldersBy::Path => Tags::default(),
+        };
         let shared = shared_start(&operations);
         let mut requests: BTreeMap<Inside, Vec<NewRequest>> = BTreeMap::new();
         for operation in &operations {
-            let inside = self.inside(operation, shared, &title)?;
+            let inside = self.inside(operation, &tags, shared, &title)?;
             let made = self.request(operation, &title, &inside)?;
             requests.entry(inside).or_default().extend(made);
         }
@@ -74,24 +79,17 @@ impl<'a> Reader<'a> {
             folders: Vec::new(),
             requests: Vec::new(),
         };
-        let mut about = BTreeMap::new();
-        if self.choices.folders == FoldersBy::Tag {
-            for tag in first.list("tags") {
-                let text = self.described(tag.text("description"))?;
-                about.insert(named(tag.text("name").unwrap_or_default()), text);
-            }
-        }
         for (inside, own) in requests {
             let mut folder = &mut collection;
-            for name in inside {
+            for (at, name) in inside.iter().enumerate() {
                 // They come in order: when it is there, it is the last one.
-                if folder.folders.last().is_none_or(|last| last.name != name) {
+                if folder.folders.last().is_none_or(|last| last.name != *name) {
                     folder.folders.push(NewFolder {
                         says: FolderDefaults {
-                            description: about.get(&name).cloned().flatten(),
+                            description: tags.about.get(&inside[..=at]).cloned().flatten(),
                             ..FolderDefaults::default()
                         },
-                        name,
+                        name: name.clone(),
                         folders: Vec::new(),
                         requests: Vec::new(),
                     });
@@ -120,10 +118,25 @@ impl<'a> Reader<'a> {
             let Some(item) = self.follow(item, place)? else {
                 continue;
             };
-            for method in METHODS {
-                let Some(says) = item.get(method) else {
+            let own = METHODS
+                .iter()
+                .filter_map(|method| Some((method.to_uppercase(), item.get(method)?)));
+            let mut own: Vec<(String, At<'a>)> = own.collect();
+            let fixed = own.len();
+            // Any other one, as it is sent.
+            for (method, says) in item.fields("additionalOperations") {
+                self.spend(method.len())?;
+                let is_there = own[..fixed].iter().any(|(there, _)| there == method);
+                if is_there || short(&for_people(method)) != method {
+                    self.leave_part(place, &format!("additionalOperations: {method} {path}"))?;
                     continue;
-                };
+                }
+                if found.len() + own.len() >= MOST {
+                    return Err(TooMuch);
+                }
+                own.push((method.to_owned(), says));
+            }
+            for (method, says) in own {
                 if found.len() >= MOST {
                     return Err(TooMuch);
                 }
@@ -142,19 +155,27 @@ impl<'a> Reader<'a> {
     fn inside(
         &mut self,
         operation: &Operation<'a>,
+        of_tags: &Tags<'a>,
         shared: usize,
         title: &str,
     ) -> Result<Inside, TooMuch> {
         let [_, says] = operation.of;
         match self.choices.folders {
             FoldersBy::Tag => {
-                let mut tags = says.list("tags").filter_map(|tag| tag.node.as_text());
-                let Some(first) = tags.next() else {
+                let tags = says.list("tags").filter_map(|tag| tag.node.as_text());
+                let tags: Vec<&str> = tags.collect();
+                let Some(chosen) = of_tags.place_of(&tags) else {
                     return Ok(Vec::new());
                 };
-                let inside = vec![named(first)];
+                let inside = of_tags.folder(chosen);
                 for other in tags {
-                    let place = [title.to_owned(), named(first), self.name_of(operation)];
+                    // The folder is in the one of that tag, or it is that one.
+                    if inside.starts_with(&of_tags.folder(other)) {
+                        continue;
+                    }
+                    let mut place = vec![title.to_owned()];
+                    place.extend(inside.iter().cloned());
+                    place.push(self.name_of(operation));
                     self.leave_out(&place, What::OtherTag(named(other)))?;
                 }
                 Ok(inside)
@@ -179,7 +200,7 @@ impl<'a> Reader<'a> {
 
     /// What `operation` is called by its method and its path, whose query can have a secret.
     fn address_of(&self, operation: &Operation<'a>) -> String {
-        let mut address = format!("{} ", operation.method.to_uppercase());
+        let mut address = format!("{} ", operation.method);
         for part in operation.path.split_inclusive(['?', '#', '&']) {
             let own = part.trim_end_matches(['?', '#', '&']);
             let pair = url::form_urlencoded::parse(own.as_bytes()).next();
@@ -213,7 +234,7 @@ impl<'a> Reader<'a> {
         let path = Path::read(operation.path);
         self.spend(path.url.len())?;
         let url = self.taken_out.address(&mut self.names, &path.url);
-        let mut request = Request::new(operation.method.to_uppercase(), url);
+        let mut request = Request::new(operation.method.as_str(), url);
         let summary = says.text("summary").or_else(|| item.text("summary"));
         let summary = summary.filter(|text| named(text) != name);
         let about = says
@@ -273,7 +294,9 @@ impl<'a> Reader<'a> {
             };
             has_links |= answer.fields("links").next().is_some();
             for (_, media) in answer.fields("content") {
-                self.spend(0)?;
+                let Some(media) = self.follow(media, place)? else {
+                    continue;
+                };
                 examples += usize::from(media.get("example").is_some());
                 if let Some(Node::Fields(all)) = media.get("examples").map(|at| at.node) {
                     examples += all.len();

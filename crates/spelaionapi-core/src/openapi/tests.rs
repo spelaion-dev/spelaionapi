@@ -1,3 +1,5 @@
+mod of_3_2;
+
 use std::path::PathBuf;
 
 use spelaion_files::keychain::{Keychain, KeychainError};
@@ -323,13 +325,13 @@ fn folders_can_be_the_parts_of_the_paths_and_names_what_is_chosen() {
 }
 
 #[test]
-fn json_and_yaml_of_3_0_and_3_1_are_read_and_the_rest_says_which_one_it_is() {
+fn json_and_yaml_of_3_0_to_3_2_are_read_and_the_rest_says_which_one_it_is() {
     let json = |version: &str| {
         format!(
             r#"{{ "openapi": "{version}", "info": {{ "title": "A" }}, "paths": {{ "/a": {{ "get": {{}} }} }} }}"#
         )
     };
-    for version in ["3.0.0", "3.0.4", "3.1.0", "3.1", "3.0"] {
+    for version in ["3.0.0", "3.0.4", "3.1.0", "3.1", "3.0", "3.2.0", "3.2"] {
         let import = import(&json(version));
         assert_eq!(import.collections()[0].requests, 1, "{version}");
     }
@@ -340,11 +342,13 @@ fn json_and_yaml_of_3_0_and_3_1_are_read_and_the_rest_says_which_one_it_is() {
         read(says, None, &Choices::default()).err()
     };
     assert_eq!(refused("swagger: '2.0'"), Some(NotPostman::Swagger));
-    let version = "3.10.0".to_owned();
-    assert_eq!(
-        refused(&json(&version)),
-        Some(NotPostman::OpenapiVersion { version })
-    );
+    for version in ["3.10.0", "3.3.0", "3.20", "4.0.0"] {
+        let version = version.to_owned();
+        assert_eq!(
+            refused(&json(&version)),
+            Some(NotPostman::OpenapiVersion { version })
+        );
+    }
 }
 
 #[test]
@@ -918,7 +922,72 @@ fn an_email_with_what_it_is_of_is_no_secret_in_an_example() {
     );
     assert!(text_of(&request).contains("user:ana@example.com"));
     assert!(rows(&request.headers).contains(&("X-User", "user:ana@example.com", true)));
-    assert_eq!(import.no_value.len(), 0);
+    // Nothing else is asked for: only the address of a server is there.
+    let names: Vec<&str> = variables(&import, 0)
+        .iter()
+        .map(|(name, _)| *name)
+        .collect();
+    assert_eq!(names, ["base_url"]);
+}
+
+/// What the body says that is a secret is one in the value of a parameter with a plain name, and
+/// all the rest of that value stays.
+#[test]
+fn only_the_secret_of_a_value_is_taken_out_of_it() {
+    for (example, left) in [
+        ("Server=x;mine=hunter2", "Server=x;mine={{mine}}"),
+        (
+            "https://a.test/?mine=hunter2&b=1",
+            "https://a.test/?mine={{mine}}&b=1",
+        ),
+        (
+            "https://a.test/?q=%7B%22mine%22%3A%22hunter2%22%7D&b=1",
+            "https://a.test/?q={{q}}&b=1",
+        ),
+    ] {
+        for at in ["query", "header"] {
+            let (request, _) = one(
+                &format!(
+                    "parameters: [{{ name: note, in: {at}, required: true, example: '{example}' }}], requestBody: {{ content: {{ application/json: {{ schema: {{ properties: {{ mine: {{ type: string, format: password }} }} }} }} }} }}"
+                ),
+                "",
+            );
+            let there = if at == "query" {
+                &request.query
+            } else {
+                &request.headers
+            };
+            assert!(rows(there).contains(&("note", left, true)), "{there:?}");
+        }
+    }
+}
+
+/// `mine` looks like nothing: a description has it as a secret because a schema says so.
+#[test]
+fn a_name_that_a_schema_says_is_in_no_description() {
+    let own = "requestBody: { content: { application/json: { schema: { properties: { mine: { type: string, format: password } } } } } }";
+    for says in [
+        "Send mine: 7712034 and then wait",
+        "Send **mine**: 7712034",
+        "curl https://a.test/?mine=7712034",
+        "| mine | user |\n|---|---|\n| hunter2 | ana |",
+        "| mine | hunter2 |",
+    ] {
+        let of_operation = format!("description: \"{says}\", {own}");
+        let of_parameter =
+            format!("parameters: [{{ name: note, in: query, description: \"{says}\" }}], {own}");
+        for all in [of_operation, of_parameter] {
+            let there = format!("{:?}", one(&all, "").0);
+            assert!(!there.contains("7712034"), "{there}");
+            assert!(!there.contains("hunter2"), "{there}");
+        }
+        // With nobody to say it, it is a word as any other.
+        let there = format!("{:?}", one(&format!("description: \"{says}\""), "").0);
+        assert!(
+            there.contains("7712034") || there.contains("hunter2"),
+            "{there}"
+        );
+    }
 }
 
 /// Wherever an example has one, and however it is written.
@@ -1354,11 +1423,11 @@ fn a_secret_that_is_in_a_text_is_one() {
         "requestBody: { content: { application/xml: { example: '<a><b>hunter2</b></a>', schema: { type: array, items: { $ref: '#/components/schemas/Secret' } } } } }",
         "requestBody: { content: { application/json: { example: hunter2, schema: { type: array, items: { $ref: '#/components/schemas/Secret' } } } } }",
         "requestBody: { content: { application/json: { example: { a: 'hunter2,7712034' }, schema: { properties: { a: { type: array, items: { $ref: '#/components/schemas/Secret' } } } } } } }",
-        // In the value of what has a plain name.
-        "parameters: [{ in: query, name: a, example: 'Server=x;mine=hunter2', OWN }]",
-        "parameters: [{ in: header, name: a, example: 'https://a.test/?mine=hunter2&b=1', OWN }]",
-        "parameters: [{ in: query, name: a, example: 'https://a.test/?q=%7B%22mine%22%3A%22hunter2%22%7D&b=1', OWN }]",
+        // In the value of what has a plain name: only the body says that `mine` is a secret, as a
+        // schema of the same parameter would take all its value for one.
         "parameters: [{ in: query, name: a, example: 'Server=x;mine=hunter2' }], requestBody: { content: { application/json: { OWN } } }",
+        "parameters: [{ in: header, name: a, example: 'https://a.test/?mine=hunter2&b=1' }], requestBody: { content: { application/json: { OWN } } }",
+        "parameters: [{ in: query, name: a, example: 'https://a.test/?q=%7B%22mine%22%3A%22hunter2%22%7D&b=1' }], requestBody: { content: { application/json: { OWN } } }",
         "requestBody: { content: { application/json: { example: { a: 'https://ana maria:hunter2@a.test' } } } }",
         // With other capitals.
         "requestBody: { content: { application/json: { example: { Mine: hunter2 }, OWN } } }",

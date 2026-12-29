@@ -14,7 +14,7 @@ use super::variables::{Names, named_in};
 use super::{NewVariable, Worth};
 use crate::collections::{around_variables, variable_names, variables_in};
 use crate::secrets::{
-    DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_text,
+    DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_text_with,
     places_in_value_with, places_in_variable, replaced,
 };
 
@@ -340,9 +340,12 @@ fn looks_given(word: &str) -> bool {
 
 /// The credentials that the tables of a description have, by the name of their row or of their
 /// column, and those in the line after their name.
-fn in_layout(text: &str) -> Vec<Found> {
+fn in_layout(text: &str, said: &Said) -> Vec<Found> {
     let rows = in_rows(text);
-    let is_name = |at: &Range<usize>| CREDENTIAL.is_match(&rows[at.clone()]);
+    let is_name = |at: &Range<usize>| {
+        let name = &rows[at.clone()];
+        CREDENTIAL.is_match(name) || said.contains(name)
+    };
     let is_given = |at: &Range<usize>| looks_given(&text[at.clone()]);
     let mut found = Vec::new();
     // In a table, which of its columns are called as a credential.
@@ -392,21 +395,21 @@ fn in_layout(text: &str) -> Vec<Found> {
 }
 
 /// A description, for people. Somebody writes there who to log in as: what has the name of a
-/// secret is taken out too, and not only what looks like one.
-pub(crate) fn description(text: &str) -> String {
-    let mut found = places_in_text(text);
+/// secret is taken out too, and not only what looks like one: a name that is `said` as well.
+pub(crate) fn description(text: &str, said: &Said) -> String {
+    let mut found = places_in_text_with(text, said);
     // `**Password**: x` names it as `Password: x` does. A `\` can be between a name and its `:`,
     // and each place is where it was.
     let plain = LAYOUT.replace_all(text, |marks: &regex::Captures<'_>| {
         "\\".repeat(marks[0].len())
     });
-    found.extend(places_in_text(&plain));
+    found.extend(places_in_text_with(&plain, said));
     // What is left to a variable, or is nothing but marks, is no secret.
     found.retain(|one| {
         let place = plain[one.at.clone()].replace('\\', "");
         !variables_in(&place).1.trim().is_empty()
     });
-    found.extend(in_layout(text));
+    found.extend(in_layout(text, said));
     replaced(text, &in_order(found), "…")
 }
 

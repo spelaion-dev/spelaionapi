@@ -34,9 +34,9 @@ pub enum NotPostman {
     TooMany,
     #[error("it cannot be read: {detail}")]
     Unreadable { detail: String },
-    #[error("it is a Swagger 2.0, and only OpenAPI 3.0 and 3.1 are read")]
+    #[error("it is a Swagger 2.0, and only OpenAPI 3.0, 3.1 and 3.2 are read")]
     Swagger,
-    #[error("it is an OpenAPI {version}, and only 3.0 and 3.1 are read")]
+    #[error("it is an OpenAPI {version}, and only 3.0, 3.1 and 3.2 are read")]
     OpenapiVersion { version: String },
     #[error("it describes more than can be written")]
     SaysTooMuch,

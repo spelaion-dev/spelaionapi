@@ -8,7 +8,7 @@ use serde_json::Number;
 
 use super::bodies::{lines_of, says_inside};
 use super::documents::{At, Documents, Lost, parsed};
-use super::node::{ATTRIBUTE, Fields, Node};
+use super::node::{ATTRIBUTE, Fields, Node, TEXT};
 use crate::secrets::names_in;
 
 /// What an example that the document has can take, in characters more or less.
@@ -209,12 +209,24 @@ impl<'a> Samples<'a> {
         true
     }
 
-    /// The same for the whole of a body, where a text is looked at as what it says.
-    pub fn mark_body(&mut self, node: &Node, schema: At<'a>, is_yaml: bool) -> bool {
+    /// The same for the whole of a body, where a text is looked at as what it says. It has a
+    /// schema, one for `each` of what is in it, or both.
+    pub fn mark_body(
+        &mut self,
+        node: &Node,
+        [schema, each]: [Option<At<'a>>; 2],
+        is_yaml: bool,
+    ) -> bool {
         let says = says_inside(node, is_yaml).or_else(|| lines_of(node));
-        let mut is_known = self.mark(says.as_ref().unwrap_or(node), schema, "");
-        // The schema can be of each line too.
-        if let (Some(Node::List(lines)), Some(_)) = (&says, node.as_text()) {
+        let all = says.as_ref().unwrap_or(node);
+        let lines = match all {
+            Node::List(lines) => lines.as_slice(),
+            one => std::slice::from_ref(one),
+        };
+        let mut is_known = schema.is_none_or(|schema| self.mark(all, schema, ""));
+        // In a text, the schema can be of each line too.
+        let of_lines = schema.filter(|_| node.as_text().is_some());
+        for schema in of_lines.into_iter().chain(each) {
             is_known &= lines.iter().all(|line| self.mark(line, schema, ""));
         }
         is_known
@@ -424,20 +436,34 @@ impl<'a> Samples<'a> {
                 None => name.to_owned(),
             }
         };
-        let is = |field: &str| xml.is_some_and(|xml| xml.is_true(field));
+        // Since 3.2 it says which node it is, instead of two of them.
+        let node = xml.and_then(|xml| xml.text("nodeType"));
+        let is = |node_type: &str, before: &str| match node {
+            Some(node) => node == node_type,
+            None => xml.is_some_and(|xml| xml.is_true(before)),
+        };
         if matches!(value, Node::List(_)) {
             let items = schema.get("items").and_then(|items| self.follow(items));
             let each = called(items.and_then(|items| items.get("xml")), own);
-            if is("wrapped") {
+            if is("element", "wrapped") {
                 let inside = Fields::from_iter([(each, value)]);
                 fields.insert(called(xml, own), Node::Fields(inside));
             } else {
                 fields.insert(each, value);
             }
-        } else if is("attribute") {
+        } else if is("attribute", "attribute") {
             fields.insert(format!("{ATTRIBUTE}{}", called(xml, own)), value);
         } else {
-            fields.insert(called(xml, own), value);
+            match (node, value) {
+                (Some("text" | "cdata"), value) => {
+                    fields.insert(format!("{TEXT}{own}"), value);
+                }
+                // What it has is where it would be.
+                (Some("none"), Node::Fields(inside)) => fields.extend(inside),
+                (_, value) => {
+                    fields.insert(called(xml, own), value);
+                }
+            }
         }
     }
 
@@ -466,6 +492,20 @@ impl<'a> Samples<'a> {
 
 fn has(schema: At<'_>, field: &str) -> bool {
     schema.get(field).is_some()
+}
+
+/// What the example `example` has: since 3.2 its data, and what they are once they are written.
+/// The second one goes first when `is_text`. With it, whether it is what is written.
+pub(super) fn said_by(example: At<'_>, is_text: bool) -> Option<(&Node, bool)> {
+    let said = |field: &str| Some((example.get(field)?.node, field == "serializedValue"));
+    let (first, second) = if is_text {
+        ("serializedValue", "dataValue")
+    } else {
+        ("dataValue", "serializedValue")
+    };
+    said("value")
+        .or_else(|| said(first))
+        .or_else(|| said(second))
 }
 
 /// The type of `schema`, said or not. A list of them can say that there may be nothing.
