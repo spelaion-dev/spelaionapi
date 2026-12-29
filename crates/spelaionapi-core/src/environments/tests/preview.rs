@@ -551,7 +551,8 @@ fn what_may_be_a_secret_is_not_shown() {
 fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
     let person = Person::with(
         "[variables]\nusers = \"https://a.test/users/\"\nstart = \"https://\"\n\
-         host = \"b.test\"\npath = \"/users/\"\nsign = \"@\"\napi_token = \"t0ps3cret\"",
+         host = \"b.test\"\npath = \"/users/\"\nsign = \"@\"\napi_token = \"t0ps3cret\"\n\
+         login = \"hun/ter2\"",
     );
     let shown = |address: &str| text_of(&preview(&person, get(address)).unwrap().address);
     for (address, told) in [
@@ -578,6 +579,18 @@ fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
             "{{users}}https://ana:t0ps3cret@b.test/x",
             "https://a.test/users/https://<?>@b.test/x",
         ),
+        (
+            "{{users}}https://ana:{{login}}@b.test/x",
+            "https://a.test/users/https://<?>@b.test/x",
+        ),
+        (
+            "{{users}}https://ana:t0ps3cret{{path}}@b.test",
+            "https://a.test/users/https://<?>@b.test",
+        ),
+        (
+            "https://a.test{{path}}https://ana:t0ps3cret{{path}}@b.test",
+            "https://a.test/users/https://<?>@b.test",
+        ),
     ] {
         assert_eq!(shown(address), told, "{address}");
     }
@@ -594,7 +607,9 @@ fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
         assert!(!format!("{told} {told:?}").contains("t0ps3cret"));
     }
 
-    const PIECES: [&str; 17] = [
+    const PIECES: [&str; 19] = [
+        "https://ana:typ3d",
+        "https://ana:typ3d",
         "{{path}}",
         "{{users}}",
         "{{start}}",
@@ -613,7 +628,9 @@ fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
         "ana",
         "7hunt x",
     ];
-    let mut seen = 0;
+    // Of an address that is inside another one.
+    let inside = Regex::new(r"https://ana:typ3d[^/?#\s@]*@").unwrap();
+    let (mut seen, mut hidden) = (0, 0);
     for start in ["", "{{users}}", "{{start}}{{host}}", "https://a.test"] {
         for rest in random_texts(&PIECES, 6, 1_000) {
             let address = format!("{start}{rest}");
@@ -626,6 +643,12 @@ fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
                     seen += 1;
                     let like = pattern(&told.address, &[("api_token", "t0ps3cret")]);
                     assert!(is_like(&like, &sent), "{address}: {told:?}, {sent}");
+                    let all = inside.find_iter(&address).filter(|one| one.start() > 0);
+                    let of_them = all.count();
+                    let left = text_of(&told.address).matches("typ3d").count();
+                    let written = address.matches("typ3d").count();
+                    assert!(left + of_them <= written, "{address}: {told:?}");
+                    hidden += of_them;
                 }
                 (sent, told) => {
                     assert_eq!(told.map(|_| ()), sent.map(|_| ()), "{address}");
@@ -633,7 +656,7 @@ fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
             }
         }
     }
-    assert!(seen > 500, "{seen}");
+    assert!(seen > 500 && hidden > 100, "{seen} {hidden}");
 }
 
 /// What stops a send is told when it is seen, and says no secret either.
