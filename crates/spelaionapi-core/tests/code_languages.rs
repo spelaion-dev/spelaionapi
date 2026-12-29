@@ -3,7 +3,7 @@
 //! says that it leaves out. A language that is not in this machine is said, and fails on GitHub's
 //! Linux and Windows if they have it.
 //!
-//! Rust's is run by hand, with `-- --ignored`: it brings `reqwest` from the network.
+//! Rust's brings `reqwest` from the network: it is run apart, with `-- --ignored`.
 
 mod servers;
 
@@ -140,6 +140,15 @@ fn cases(dir: &Path) -> Vec<Case> {
         }),
         case("a header with more than ASCII", "GET", "/", &|draft| {
             draft.headers = vec![Row::new("X-A", "ñ 日本 \"")];
+        }),
+        case("a sign after a \\", "GET", "/", &|draft| {
+            draft.headers = vec![Row::new("X-A", r"C:\=a\:b"), Row::new("X-B", r"\\@")];
+        }),
+        case("a sign after a \\ in basic", "GET", "/", &|draft| {
+            draft.auth = Some(Auth::Basic {
+                username: "ana".into(),
+                password: r"a\:b".into(),
+            });
         }),
         case("typed parts", "POST", "/", &|draft| {
             draft.body = Some(Body::Multipart {
@@ -389,11 +398,15 @@ fn answers(program: &str, args: &[&str], dir: &Path) -> Option<String> {
 
 /// Whether GitHub's machine, if it is one, has the language.
 fn must_be_here(language: CodeLanguage) -> bool {
-    // None has libcurl's headers, except macOS.
-    if language == CodeLanguage::C {
-        return false;
-    }
-    let is_on_linux_only = matches!(language, CodeLanguage::Swift | CodeLanguage::Wget(_));
+    let is_on_linux_only = matches!(
+        language,
+        CodeLanguage::Swift
+            | CodeLanguage::Wget(_)
+            | CodeLanguage::Httpie(_)
+            | CodeLanguage::C
+            | CodeLanguage::Dart
+            | CodeLanguage::R
+    );
     let is_here = if is_on_linux_only {
         cfg!(target_os = "linux")
     } else {
@@ -542,6 +555,23 @@ fn trials(language: CodeLanguage, root: &Path, codes: &[String]) -> Option<Vec<T
             let script = "HOME=$PWD bash main.sh; test $? -eq 8 && echo 302";
             each("main.sh", "bash", &["-c", script])
         }
+        CodeLanguage::Dart => {
+            // Flutter's own first asks whether there is a newer one.
+            let dart = std::env::var("DART").unwrap_or("dart".into());
+            answers(&dart, &["--version"], root)?;
+            each("main.dart", &dart, &["run", "main.dart"])
+        }
+        CodeLanguage::R => {
+            answers("Rscript", &["-e", "library(httr2)"], root)?;
+            each("main.R", "Rscript", &["main.R"])
+        }
+        CodeLanguage::Httpie(_) => {
+            answers("http", &["--version"], root)?;
+            // Its first line has the version before the status.
+            let script = "bash main.sh > all.txt && head -n 1 all.txt | cut -d ' ' -f 2";
+            each("main.sh", "bash", &["-c", script])
+        }
+        CodeLanguage::Agent => None,
         CodeLanguage::Http => Some(codes.iter().cloned().map(Trial::Say).collect()),
     }
 }
@@ -698,9 +728,10 @@ const AT_ONCE: usize = 3;
 /// Whether the code for `case` leaves something out. No other one does.
 fn is_left_out(language: CodeLanguage, case: &str) -> bool {
     match language {
-        CodeLanguage::Java | CodeLanguage::Kotlin | CodeLanguage::PowerShell => {
-            case == "a header with more than ASCII"
-        }
+        CodeLanguage::Java
+        | CodeLanguage::Kotlin
+        | CodeLanguage::PowerShell
+        | CodeLanguage::Dart => case == "a header with more than ASCII",
         CodeLanguage::Swift => ["get with a body", "get with parts", "a file"].contains(&case),
         CodeLanguage::Wget(_) => {
             let not_as_it_is = [
@@ -712,7 +743,21 @@ fn is_left_out(language: CodeLanguage, case: &str) -> bool {
             ];
             not_as_it_is.contains(&case)
         }
-        CodeLanguage::Http => [
+        CodeLanguage::Httpie(_) => {
+            let not_as_it_is = [
+                "parts",
+                "parts of a line",
+                "typed parts",
+                "hidden letters",
+                "a file",
+                "a sign after a \\",
+                "a sign after a \\ in basic",
+            ];
+            not_as_it_is.contains(&case)
+        }
+        // The first one has a header with nothing in it.
+        CodeLanguage::R => ["rows", "hidden letters", "a file"].contains(&case),
+        CodeLanguage::Http | CodeLanguage::Agent => [
             "parts",
             "parts of a line",
             "typed parts",
@@ -860,6 +905,21 @@ fn rust_sends_what_the_app_does() {
 #[test]
 fn wget_sends_what_the_app_does() {
     sends_what_the_app_does(CodeLanguage::Wget(Shell::Bash));
+}
+
+#[test]
+fn httpie_sends_what_the_app_does() {
+    sends_what_the_app_does(CodeLanguage::Httpie(Shell::Bash));
+}
+
+#[test]
+fn dart_sends_what_the_app_does() {
+    sends_what_the_app_does(CodeLanguage::Dart);
+}
+
+#[test]
+fn r_sends_what_the_app_does() {
+    sends_what_the_app_does(CodeLanguage::R);
 }
 
 #[test]

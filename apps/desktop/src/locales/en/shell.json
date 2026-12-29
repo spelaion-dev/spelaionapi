@@ -757,11 +757,15 @@
       "swift": "Swift (URLSession)",
       "c": "C (libcurl)",
       "rust": "Rust (reqwest)",
+      "dart": "Dart (dart:io)",
+      "r": "R (httr2)",
       "wget": "wget",
-      "http": "HTTP, as it is sent"
+      "httpie": "HTTPie",
+      "http": "HTTP, as it is sent",
+      "agent": "A text for an agent"
     },
     "leftOut": {
-      "header": "This is not in it: the header “{{name}}”. It has letters that this language would send as others.",
+      "header": "This is not in it: the header “{{name}}”. This language cannot send it as it is.",
       "body": "This is not in it: the body. What this uses to send cannot send it with this request.",
       "file": "It has the path of {{path}}, and not what the file has.",
       "noType": "The app sends the file with no type. This one always says one: application/octet-stream."

@@ -820,6 +820,7 @@ const steps = [
       for (const [language, start] of [
         ["go", "package main"],
         ["http", "POST /echo?page=1 HTTP/1.1"],
+        ["agent", "Send this HTTP request once"],
         // Written for this system's shell.
         ["wget", "--output-document=-"],
       ]) {

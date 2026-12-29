@@ -19,6 +19,8 @@ pub(super) enum Quotes {
     Swift,
     C,
     Rust,
+    Dart,
+    R,
 }
 
 /// `text` between quotes, in one line.
@@ -43,7 +45,9 @@ pub(super) fn quoted(text: &str, of: Quotes) -> String {
                 written.push(c);
             }
             // A variable, inside double quotes.
-            '$' if matches!(of, Quotes::Php | Quotes::Kotlin) => written.push_str("\\$"),
+            '$' if matches!(of, Quotes::Php | Quotes::Kotlin | Quotes::Dart) => {
+                written.push_str("\\$")
+            }
             '#' if of == Quotes::Ruby => written.push_str("\\#"),
             // Two of them and a letter are another sign in old ones.
             '?' if of == Quotes::C => written.push_str("\\?"),
@@ -74,7 +78,9 @@ fn by_its_number(c: char, of: Quotes) -> String {
             let halves = c.encode_utf16(&mut [0; 2]).to_vec();
             halves.iter().map(|half| format!("\\u{half:04x}")).collect()
         }
-        Quotes::Php | Quotes::Ruby | Quotes::Swift | Quotes::Rust => {
+        // With a small one it takes four digits.
+        Quotes::R if number > 0xffff => format!("\\U{{{number:x}}}"),
+        Quotes::Php | Quotes::Ruby | Quotes::Swift | Quotes::Rust | Quotes::Dart | Quotes::R => {
             format!("\\u{{{number:x}}}")
         }
         // By its bytes, of three digits: with fewer, the next letter could be one more.
@@ -132,7 +138,7 @@ fn pieces(text: &str) -> Vec<&str> {
 fn joined(lines: &[&str], with: &str, of: Quotes, depth: usize) -> String {
     let one = match of {
         Quotes::Go => "\t",
-        Quotes::Ruby | Quotes::JavaScript => "  ",
+        Quotes::Ruby | Quotes::JavaScript | Quotes::Dart | Quotes::R => "  ",
         Quotes::Python
         | Quotes::Java
         | Quotes::CSharp
@@ -170,6 +176,8 @@ fn joined(lines: &[&str], with: &str, of: Quotes, depth: usize) -> String {
         Quotes::Java => format!("String.join({with},\n{written})"),
         Quotes::CSharp => format!("string.Join({with},\n{written})"),
         Quotes::Kotlin => format!("listOf(\n{written},\n{outside}).joinToString({with})"),
+        Quotes::Dart => format!("[\n{written},\n{outside}].join({with})"),
+        Quotes::R => format!("paste(\n{written},\n{inside}sep = {with}\n{outside})"),
         Quotes::Swift => format!("[\n{written},\n{outside}].joined(separator: {with})"),
         Quotes::Rust => format!("[\n{written},\n{outside}]\n{outside}.join({with})"),
         // It has gone already.
