@@ -2,6 +2,7 @@
 //! decides (ADR-003), unless the terms of a send say that its server is not verified: that is
 //! asked for send by send, and never for all of them.
 
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -15,8 +16,8 @@ use rustls::crypto::CryptoProvider;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::sign::{CertifiedKey, SigningKey, SingleCertAndKey};
 use rustls::{
-    AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, Error as TlsError,
-    SignatureScheme,
+    AlertDescription, CertificateError, ClientConfig, DigitallySignedStruct, DistinguishedName,
+    Error as TlsError, ProtocolVersion, SignatureScheme,
 };
 use rustls_platform_verifier::Verifier;
 use tokio::io::{AsyncRead, AsyncWrite, ReadBuf};
@@ -24,6 +25,7 @@ use tokio_rustls::TlsConnector;
 use tokio_rustls::client::TlsStream;
 
 use super::error::{SendProblem, TlsProblem, chain};
+use super::overheard::{Agreed, Listening};
 use super::tls_certificate::PublicKey;
 
 /// How a server is verified. A connection opened with one is never used with another.
@@ -114,7 +116,7 @@ impl TlsConfigs {
             .with_safe_default_protocol_versions()
             .unwrap()
             .dangerous()
-            .with_custom_certificate_verifier(verifier)
+            .with_custom_certificate_verifier(Arc::new(Noting(verifier)))
             .with_no_client_auth();
         let made = HashMap::from([(TlsSettings::default(), Arc::new(config))]);
         Self {
@@ -156,7 +158,7 @@ fn configure(settings: &TlsSettings) -> Result<ClientConfig, TlsError> {
         // `dangerous` is how rustls takes a verifier that is not its own: this is the system's,
         // but for a send that is not verified.
         .dangerous()
-        .with_custom_certificate_verifier(verifier);
+        .with_custom_certificate_verifier(Arc::new(Noting(verifier)));
     let mut config = match identity {
         Some(ClientIdentity(identity)) => {
             // They were found to be of each other already.
@@ -167,6 +169,63 @@ fn configure(settings: &TlsSettings) -> Result<ClientConfig, TlsError> {
     };
     config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
     Ok(config)
+}
+
+tokio::task_local! {
+    /// What the server of a handshake showed. When it is not believed, nobody else says it.
+    static SHOWN: RefCell<Vec<CertificateDer<'static>>>;
+}
+
+/// Verifies as the one that it has, whatever that says, and notes what was shown.
+#[derive(Debug)]
+struct Noting(Arc<dyn ServerCertVerifier>);
+
+impl ServerCertVerifier for Noting {
+    fn verify_server_cert(
+        &self,
+        end_entity: &CertificateDer<'_>,
+        intermediates: &[CertificateDer<'_>],
+        server_name: &ServerName<'_>,
+        ocsp_response: &[u8],
+        now: UnixTime,
+    ) -> Result<ServerCertVerified, TlsError> {
+        let _ = SHOWN.try_with(|shown| {
+            let all = [end_entity].into_iter().chain(intermediates);
+            *shown.borrow_mut() = all.map(|one| one.clone().into_owned()).collect();
+        });
+        self.0
+            .verify_server_cert(end_entity, intermediates, server_name, ocsp_response, now)
+    }
+
+    fn verify_tls12_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.0.verify_tls12_signature(message, cert, dss)
+    }
+
+    fn verify_tls13_signature(
+        &self,
+        message: &[u8],
+        cert: &CertificateDer<'_>,
+        dss: &DigitallySignedStruct,
+    ) -> Result<HandshakeSignatureValid, TlsError> {
+        self.0.verify_tls13_signature(message, cert, dss)
+    }
+
+    fn supported_verify_schemes(&self) -> Vec<SignatureScheme> {
+        self.0.supported_verify_schemes()
+    }
+
+    fn requires_raw_public_keys(&self) -> bool {
+        self.0.requires_raw_public_keys()
+    }
+
+    fn root_hint_subjects(&self) -> Option<&[DistinguishedName]> {
+        self.0.root_hint_subjects()
+    }
 }
 
 /// Takes any certificate. The server still has to prove that it has the key of the one that it
@@ -277,14 +336,39 @@ impl<S> Secured<S> {
     pub fn speaks_http2(&self) -> bool {
         self.stream.get_ref().1.alpn_protocol() == Some(b"h2")
     }
+
+    fn agreed(&self, is_verified: bool) -> Option<Agreed> {
+        let connection = self.stream.get_ref().1;
+        let version = match connection.protocol_version()? {
+            ProtocolVersion::TLSv1_2 => "TLS 1.2".to_owned(),
+            ProtocolVersion::TLSv1_3 => "TLS 1.3".to_owned(),
+            // Not our enum, and this client speaks no other.
+            other => format!("{other:?}"),
+        };
+        let cipher = connection.negotiated_cipher_suite()?.suite();
+        let cipher = cipher.as_str().map_or(format!("{cipher:?}"), str::to_owned);
+        let protocol = connection.alpn_protocol();
+        Some(Agreed {
+            version,
+            // rustls says the version there too. Nobody else does.
+            cipher: match cipher.strip_prefix("TLS13_") {
+                Some(name) => format!("TLS_{name}"),
+                None => cipher,
+            },
+            protocol: protocol.map(|name| String::from_utf8_lossy(name).into_owned()),
+            is_verified,
+        })
+    }
 }
 
-/// Secures `stream` with the server `name`, or says why not.
+/// Secures `stream` with the server `name`, or says why not. What it showed is told to `listening`
+/// either way.
 pub(super) async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
     configs: &TlsConfigs,
     settings: &TlsSettings,
     name: &str,
     stream: S,
+    listening: &Listening,
 ) -> Result<Secured<S>, SendProblem> {
     let failed = |reason, detail| SendProblem::Tls {
         host: name.to_owned(),
@@ -297,15 +381,32 @@ pub(super) async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
     let server = ServerName::try_from(name.to_owned())
         .map_err(|error| failed(TlsProblem::OtherName, chain(&error)))?;
     let has_identity = settings.identity.is_some();
-    match TlsConnector::from(config).connect(server, stream).await {
-        Ok(stream) => Ok(Secured {
-            stream,
-            refusal: Refusal {
-                why: Arc::default(),
-                has_identity,
-            },
-            was_heard: false,
-        }),
+    let shaken = async {
+        let done = TlsConnector::from(config).connect(server, stream).await;
+        (done, SHOWN.with(RefCell::take))
+    };
+    let (done, shown) = SHOWN.scope(RefCell::default(), shaken).await;
+    listening.reached(|reached| reached.shown = shown);
+    match done {
+        Ok(stream) => {
+            let secured = Secured {
+                stream,
+                refusal: Refusal {
+                    why: Arc::default(),
+                    has_identity,
+                },
+                was_heard: false,
+            };
+            let connection = secured.stream.get_ref().1;
+            listening.reached(|reached| {
+                // A server that was spoken to before is not verified again, and shows nothing.
+                if let Some(shown) = connection.peer_certificates() {
+                    reached.shown = shown.to_vec();
+                }
+                reached.tls = secured.agreed(!settings.unverified);
+            });
+            Ok(secured)
+        }
         Err(error) => {
             let reason = match tls_error(&error) {
                 Some(TlsError::AlertReceived(alert)) => {

@@ -20,6 +20,7 @@ use super::error::{SendError, SendProblem, Unreached, chain};
 use super::idle::Key;
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
+use super::overheard::{Listening, Reached, Tap, Tapped};
 use super::payload::Upload;
 use super::pulse::{ASKED_AFTER, Heard, Pulse};
 use super::route::{Route, Routes};
@@ -58,6 +59,10 @@ pub(super) enum Sender {
 pub(super) struct Connection {
     pub sender: Sender,
     pub refusal: Refusal,
+    /// How it was opened.
+    pub reached: Reached,
+    /// Hears what goes and comes by it. By HTTP/2 it is not text, and nobody opens it.
+    pub tap: Tap,
 }
 
 impl Connection {
@@ -78,12 +83,14 @@ impl Connection {
     }
 }
 
-/// Opens a connection to `server`, by `route` if there is one.
+/// Opens a connection to `server`, by `route` if there is one. How far it gets is told to
+/// `listening` as it does.
 pub(super) async fn open(
     key: Key,
     routes: Arc<Routes>,
     configs: Arc<TlsConfigs>,
     lifecycle: Arc<Lifecycle>,
+    listening: Listening,
 ) -> Result<Connection, SendError> {
     let Key {
         environment,
@@ -93,12 +100,13 @@ pub(super) async fn open(
     } = key;
     match route {
         Some(route) => {
+            listening.reached(|reached| reached.by_route = true);
             let stream = by_route(&environment, &route, &server, &routes, &lifecycle).await?;
-            speak(stream, &server, &tls, &configs, &lifecycle).await
+            speak(stream, &server, &tls, &configs, &lifecycle, &listening).await
         }
         None => {
-            let stream = directly(&server, &lifecycle).await?;
-            speak(stream, &server, &tls, &configs, &lifecycle).await
+            let stream = directly(&server, &lifecycle, &listening).await?;
+            speak(stream, &server, &tls, &configs, &lifecycle, &listening).await
         }
     }
 }
@@ -123,10 +131,18 @@ async fn by_route(
     routes.stream(&opened, server).await
 }
 
-async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, SendError> {
+async fn directly(
+    server: &Server,
+    lifecycle: &Lifecycle,
+    listening: &Listening,
+) -> Result<TcpStream, SendError> {
+    if let Host::Domain(name) = &server.host {
+        listening.reached(|reached| reached.name = Some(name.clone()));
+    }
     let addresses = find(server, lifecycle).await?;
+    listening.reached(|reached| reached.addresses.clone_from(&addresses));
     lifecycle.connecting(ConnectPhase::Tcp);
-    connect(addresses).await.map_err(|error| {
+    let stream = connect(addresses).await.map_err(|error| {
         let problem = SendProblem::NotReached {
             host: server.name(),
             port: server.port,
@@ -134,7 +150,9 @@ async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, S
             detail: chain(&error),
         };
         SendError::new(Phase::Tcp, problem)
-    })
+    })?;
+    listening.reached(|reached| reached.connected = stream.peer_addr().ok());
+    Ok(stream)
 }
 
 /// HTTP over `stream`, which goes to `server`, inside TLS if it is so.
@@ -144,20 +162,21 @@ async fn speak<S>(
     tls: &TlsSettings,
     configs: &TlsConfigs,
     lifecycle: &Lifecycle,
+    listening: &Listening,
 ) -> Result<Connection, SendError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
     if !server.secure {
-        return http1(stream, Refusal::default(), Phase::Tcp).await;
+        return http1(stream, Refusal::default(), Phase::Tcp, listening).await;
     }
     lifecycle.connecting(ConnectPhase::Tls);
-    let stream = aside(secure(configs, tls, &server.name(), stream))
+    let stream = aside(secure(configs, tls, &server.name(), stream, listening))
         .await
         .map_err(|problem| SendError::new(Phase::Tls, problem))?;
     let refusal = stream.refusal.clone();
     if !stream.speaks_http2() {
-        return http1(stream, refusal, Phase::Tls).await;
+        return http1(stream, refusal, Phase::Tls, listening).await;
     }
     let (stream, pulse) = Heard::new(stream);
     let (sender, connection) = http2::Builder::new(TokioExecutor::new())
@@ -176,6 +195,8 @@ where
     Ok(Connection {
         sender: Sender::Http2(sender, pulse),
         refusal,
+        reached: listening.how(),
+        tap: Tap::default(),
     })
 }
 
@@ -192,10 +213,16 @@ async fn aside<T>(work: impl Future<Output = T>) -> T {
     .await
 }
 
-async fn http1<S>(stream: S, refusal: Refusal, phase: Phase) -> Result<Connection, SendError>
+async fn http1<S>(
+    stream: S,
+    refusal: Refusal,
+    phase: Phase,
+    listening: &Listening,
+) -> Result<Connection, SendError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    let (stream, tap) = Tapped::new(stream);
     let (sender, connection) = http1::Builder::new()
         // hyper keeps names in lower case, and old servers expect `Content-Type`.
         .title_case_headers(true)
@@ -208,6 +235,8 @@ where
     Ok(Connection {
         sender: Sender::Http1(sender),
         refusal,
+        reached: listening.how(),
+        tap,
     })
 }
 

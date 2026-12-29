@@ -162,20 +162,27 @@ fn is_left_to_variables_in_marks(value: &str) -> bool {
     variables > 0 && (rest.is_empty() || SCHEMES.contains(&rest.as_str()))
 }
 
+/// Where the value of a cookie starts, in `pair`. One that has no name is all value, and in base64
+/// it can end in `=`.
+pub(crate) fn value_of_cookie(pair: &str) -> usize {
+    /// A name with no value is not taken for one.
+    const SHORTEST: usize = 16;
+    let one = pair.trim();
+    let is_base64 = one.len() >= SHORTEST
+        && one.len().is_multiple_of(4)
+        && !one.trim_end_matches('=').contains('=');
+    let equals = pair.find('=').filter(|_| !is_base64);
+    equals.map_or(0, |at| at + 1)
+}
+
 /// Whether `value`, called `name`, may be a secret that is written there.
 pub(crate) fn may_be_secret(name: &str, value: &str) -> bool {
     if SHAPES.is_match(value) {
         return true;
     }
     if name.eq_ignore_ascii_case("cookie") {
-        let worth = |pair: &str| {
-            pair.split_once('=')
-                .map_or_else(String::new, |p| p.1.into())
-        };
-        return !value
-            .split(';')
-            .map(worth)
-            .all(|v| is_left_to_variables(&v));
+        let is_one = |pair: &str| !is_left_to_variables(&pair[value_of_cookie(pair)..]);
+        return value.split(';').any(is_one);
     }
     is_secret_name(name) && !is_left_to_variables(value)
 }
@@ -197,6 +204,44 @@ pub(crate) fn by_shape(text: &str) -> impl Iterator<Item = Found> {
         })
     });
     shapes.chain(users)
+}
+
+/// The pairs of a query or of a form, each with the sign that ends it. After a `?` another query
+/// may start, as some write them, and its first pair is apart too; but not when what goes before
+/// is a secret or a document, which can have a `?`.
+pub(crate) fn pairs_of(query: &str) -> Vec<(&str, &str)> {
+    let mut pairs = Vec::new();
+    for written in query.split_inclusive('&') {
+        let (mut pair, sign) = match written.strip_suffix('&') {
+            Some(pair) => (pair, "&"),
+            None => (written, ""),
+        };
+        while let Some(at) = pair.find(['?', '#']) {
+            let before = &pair[..at];
+            let is_whole = form_urlencoded::parse(before.as_bytes()).any(|(name, value)| {
+                (before.contains('=') && is_secret_name(&name))
+                    || is_document(&name)
+                    || is_document(&value)
+            });
+            if is_whole {
+                break;
+            }
+            pairs.push((&pair[..at], &pair[at..=at]));
+            pair = &pair[at + 1..];
+        }
+        pairs.push((pair, sign));
+    }
+    pairs
+}
+
+/// What `pair`, of a query or of a form, says when it is no name with its value: one with no `=`,
+/// or a document that nobody encoded, with a `=` of its own.
+pub(crate) fn said_alone(pair: &str) -> Option<String> {
+    let (name, value) = form_urlencoded::parse(pair.as_bytes()).next()?;
+    if !pair.contains('=') {
+        return Some(name.into_owned());
+    }
+    is_document(&name).then(|| format!("{name}={value}"))
 }
 
 /// In an address, without its query: who sends it, and what has the shape of a secret.
@@ -722,7 +767,7 @@ pub(crate) fn places_in_value(name: &str, value: &str) -> Vec<Found> {
         let mut from = 0;
         for pair in value.split_inclusive(';') {
             let written = pair.strip_suffix(';').unwrap_or(pair);
-            let start = written.find('=').map_or(0, |at| at + 1);
+            let start = value_of_cookie(written);
             if !is_left_to_variables(&written[start..]) {
                 found.push(Found {
                     name: written[..start.saturating_sub(1)].trim().to_owned(),
@@ -835,10 +880,12 @@ impl Hiding {
             return String::new();
         }
         if name.eq_ignore_ascii_case("cookie") {
-            let one = |pair: &str| match pair.split_once('=') {
-                Some((_, value)) if is_left_to_variables(value) => pair.to_owned(),
-                Some((name, _)) => format!("{name}={}", self.instead),
-                None => self.instead.to_owned(),
+            let one = |pair: &str| {
+                let (name, value) = pair.split_at(value_of_cookie(pair));
+                if is_left_to_variables(value) {
+                    return pair.to_owned();
+                }
+                format!("{name}{}", self.instead)
             };
             return value.split(';').map(one).collect::<Vec<_>>().join(";");
         }
@@ -887,17 +934,27 @@ impl Hiding {
         let found = in_address(path);
         self.told_all(path, &found);
         let mut now = replaced(path, &found, self.instead);
-        for (at, piece) in query.split_inclusive(['?', '&']).enumerate() {
-            let (part, sign) = match piece.strip_suffix('&') {
-                Some(part) => (part, "&"),
-                None => (piece, ""),
-            };
+        for (part, sign) in pairs_of(query) {
             let decoded = form_urlencoded::parse(part.as_bytes()).next();
-            let equals = part.find('=').filter(|_| at > 0);
+            let equals = part.find('=');
+            if said_alone(part).is_some_and(|said| self.is_told_inside(&said)) {
+                now.push_str(self.instead);
+                now.push_str(sign);
+                continue;
+            }
             match (equals, decoded) {
                 (Some(equals), Some((name, value))) if may_be_secret(&name, &value) => {
                     self.told(&name);
                     self.taken.push(value.clone().into_owned());
+                    // Another query can be in it, whose secrets may be alone in other places.
+                    for pair in value.split(['?', '#', '&']).skip(1) {
+                        if let Some((name, value)) = pair.split_once('=')
+                            && is_secret_name(name)
+                        {
+                            self.told(name);
+                            self.taken.push(value.to_owned());
+                        }
+                    }
                     now.push_str(&self.name(&name, &part[..equals]));
                     now.push('=');
                     now.push_str(self.instead);
@@ -1395,6 +1452,8 @@ mod tests {
             ("Authorization", "Bearer {{token}}", "Bearer {{token}}"),
             ("authorization", "abc", "HIDDEN"),
             ("Cookie", "a=1; b={{b}}; c", "a=HIDDEN; b={{b}};HIDDEN"),
+            ("Cookie", "abc", "HIDDEN"),
+            ("Cookie", "{{c}}; ", "{{c}}; "),
             (
                 "Referer",
                 "https://a/?token=x&b=1",
@@ -1412,6 +1471,12 @@ mod tests {
             ),
             ("https://a/?", "https://a/?"),
             ("https://a?a=1&&b", "https://a?a=1&&b"),
+            // A password can have a `?`, and another query can start after one.
+            (
+                "https://a?password=x?y=z?&b=1?2&c",
+                "https://a?password=HIDDEN&b=1?2&c",
+            ),
+            ("https://a?b=1?token=x&c", "https://a?b=1?token=HIDDEN&c"),
             (
                 "https://a?a=%7B%22token%22%3A%22x%22%7D&b={\"c\":1}",
                 "https://a?a=HIDDEN&b={\"c\":1}",
@@ -1432,10 +1497,47 @@ mod tests {
                 "user:password",
                 "api_key",
                 "access_token",
+                "password",
                 "eyJh…",
                 "x"
             ]
         );
+    }
+
+    #[test]
+    fn a_secret_of_an_address_that_is_not_encoded_is_taken_whole() {
+        for (address, expected, taken) in [
+            (
+                "https://a?filter={\"note\":\"why?\",\"password\":\"x?y\"}&b=1",
+                "https://a?filter=HIDDEN&b=1",
+                "\"x?y\"",
+            ),
+            (
+                "https://a?{\"password\":\"x=y?z\"}&b=1",
+                "https://a?HIDDEN&b=1",
+                "\"x=y?z\"",
+            ),
+            ("https://a?token%3Dabcd&b", "https://a?HIDDEN&b", "abcd"),
+            // Another query is in it, and its token can be alone in another place.
+            (
+                "https://a?key=abcd?token=hunter2",
+                "https://a?key=HIDDEN",
+                "hunter2",
+            ),
+        ] {
+            let mut hiding = Hiding::new("HIDDEN");
+            assert_eq!(hiding.address(address), expected);
+            assert!(hiding.taken().contains(&taken.to_owned()), "{address}");
+        }
+        let mut hiding = Hiding::new("HIDDEN");
+        for (cookie, expected) in [
+            ("a=1; dHlwZWQtc2VjcmV0LW5yMTI=", "a=HIDDEN;HIDDEN"),
+            ("dHlwZWQtc2VjcmV0LW5yMQ==", "HIDDEN"),
+            // Emptied.
+            ("a=; session_id=", "a=; session_id="),
+        ] {
+            assert_eq!(hiding.value("Cookie", cookie), expected);
+        }
     }
 
     #[test]

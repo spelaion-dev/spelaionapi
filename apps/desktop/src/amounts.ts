@@ -34,6 +34,11 @@ export function dayText(at: number, now: number, language: string): string {
   return new Intl.DateTimeFormat(language, { weekday: "long", day: "numeric", month: "long", year }).format(at);
 }
 
+/** The same, in the time that is the same for everybody. */
+export function utcText(at: number, language: string): string {
+  return new Intl.DateTimeFormat(language, { dateStyle: "medium", timeStyle: "long", timeZone: "UTC" }).format(at);
+}
+
 export function timeText(milliseconds: number, language: string): string {
   if (milliseconds < 1000) return written(milliseconds, "ms", language, milliseconds < 10 ? 1 : 0);
   return written(milliseconds / 1000, "s", language, 1);

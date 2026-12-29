@@ -640,6 +640,7 @@ export const RequestTab = memo(function RequestTab({
               send={view.send}
               state={view.state}
               unverified={view.unverified}
+              past={view.past !== undefined}
               view={answerView}
               paths={paths}
               saving={saving}

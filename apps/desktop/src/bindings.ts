@@ -115,6 +115,10 @@ export const commands = {
 	 *  it came. Answers with the file, or `null` when the person closed the dialog.
 	 */
 	saveBody: (send: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("save_body", { send })),
+	/**  What went and came by the network in a send that has ended, whether it has an answer or not. */
+	readConversation: (send: number) => typedError<ConversationItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_conversation", { send })),
+	/**  One of the things that `read_conversation` says that are hidden, by its number. */
+	readHidden: (send: number, id: number) => typedError<HiddenItem, CommandError_Serialize>(__TAURI_INVOKE("read_hidden", { send, id })),
 	/**
 	 *  Asks the person for the folder of a repository, in the system's own dialog. `null` when they
 	 *  closed it. Nothing of it is read.
@@ -333,6 +337,22 @@ export const events = {
 /* Types */
 /**  An address can have a secret: `Debug` does not say it. */
 export type AddressItem = string;
+
+export type AgreedItem = AgreedItem_Serialize | AgreedItem_Deserialize;
+
+export type AgreedItem_Deserialize = {
+	version: string,
+	cipher: string,
+	protocol?: string | null,
+	isVerified: boolean,
+};
+
+export type AgreedItem_Serialize = {
+	version: string,
+	cipher: string,
+	protocol: string | null,
+	isVerified: boolean,
+};
 
 /**  A whole answer without its body, which is read by `read_body`. */
 export type AnswerItem = AnswerItem_Serialize | AnswerItem_Deserialize;
@@ -565,6 +585,31 @@ export type CellItem = {
 };
 
 export type CellKindItem = "text" | "number" | "bool" | "null" | "inside";
+
+export type CertificateItem = CertificateItem_Serialize | CertificateItem_Deserialize;
+
+export type CertificateItem_Deserialize = {
+	/**  `null`: it could not be read. */
+	says?: CertificateSaysItem | null,
+	/**  Its SHA-256. */
+	fingerprint: string,
+};
+
+export type CertificateItem_Serialize = {
+	/**  `null`: it could not be read. */
+	says: CertificateSaysItem | null,
+	/**  Its SHA-256. */
+	fingerprint: string,
+};
+
+export type CertificateSaysItem = {
+	subject: PieceItem[],
+	issuer: PieceItem[],
+	names: PieceItem[][],
+	/**  In milliseconds since 1970. */
+	from: number,
+	until: number,
+};
 
 export type ChangeItem = ChangeItem_Serialize | ChangeItem_Deserialize;
 
@@ -805,6 +850,52 @@ review: number } |
 { kind: "window"; detail: string };
 
 export type ConnectPhaseItem = "route" | "dns" | "tcp" | "tls";
+
+/**  How a connection was opened. */
+export type ConnectionItem = ConnectionItem_Serialize | ConnectionItem_Deserialize;
+
+/**  How a connection was opened. */
+export type ConnectionItem_Deserialize = {
+	wasOpen: boolean,
+	byRoute: boolean,
+	/**  The name that was looked up, and what it gave. */
+	name?: PieceItem[] | null,
+	addresses: PieceItem[][],
+	/**  The address that answered. */
+	connected?: PieceItem[] | null,
+	tls?: AgreedItem_Deserialize | null,
+	/**  The server's own first. */
+	certificates: CertificateItem_Deserialize[],
+};
+
+/**  How a connection was opened. */
+export type ConnectionItem_Serialize = {
+	wasOpen: boolean,
+	byRoute: boolean,
+	/**  The name that was looked up, and what it gave. */
+	name: PieceItem[] | null,
+	addresses: PieceItem[][],
+	/**  The address that answered. */
+	connected: PieceItem[] | null,
+	tls: AgreedItem_Serialize | null,
+	/**  The server's own first. */
+	certificates: CertificateItem_Serialize[],
+};
+
+/**  What went and came in a send, as far as it got. */
+export type ConversationItem = ConversationItem_Serialize | ConversationItem_Deserialize;
+
+/**  What went and came in a send, as far as it got. */
+export type ConversationItem_Deserialize = {
+	/**  The request that was asked for, and each one that followed an answer. */
+	exchanges: ExchangeItem_Deserialize[],
+};
+
+/**  What went and came in a send, as far as it got. */
+export type ConversationItem_Serialize = {
+	/**  The request that was asked for, and each one that followed an answer. */
+	exchanges: ExchangeItem_Serialize[],
+};
 
 /**  A cookie, without its value. */
 export type CookieItem = CookieItem_Serialize | CookieItem_Deserialize;
@@ -1084,6 +1175,24 @@ export type EnvironmentsState_Serialize = {
 	active: string | null,
 };
 
+export type ExchangeItem = ExchangeItem_Serialize | ExchangeItem_Deserialize;
+
+export type ExchangeItem_Deserialize = {
+	to: PieceItem[],
+	opened: ConnectionItem_Deserialize,
+	sent: HeadItem,
+	body?: SentBodyItem_Deserialize | null,
+	came: HeadItem,
+};
+
+export type ExchangeItem_Serialize = {
+	to: PieceItem[],
+	opened: ConnectionItem_Serialize,
+	sent: HeadItem,
+	body: SentBodyItem_Serialize | null,
+	came: HeadItem,
+};
+
 /**  What the file of an open request is now, when it is not what it was. */
 export type FileNowItem = FileNowItem_Serialize | FileNowItem_Deserialize;
 
@@ -1200,6 +1309,13 @@ export type FoundItem = {
 	length: number,
 };
 
+/**  The first line and the headers of one side. */
+export type HeadItem = {
+	lines: PieceItem[][],
+	/**  Whether there was more. */
+	isCut: boolean,
+};
+
 export type HeaderItem = {
 	name: string,
 	value: string,
@@ -1211,6 +1327,9 @@ export type HeaderRowItem = {
 	/**  `false`: it is not sent. */
 	enabled: boolean,
 };
+
+/**  A secret, for the person who asked to see that one: `Debug` does not say it. */
+export type HiddenItem = string;
 
 export type HistoryChangeItem = 
 /**  The send of a tab ended, and is there. */
@@ -1664,6 +1783,13 @@ export type PdfPageItem = {
 };
 
 export type PhaseItem = "route" | "dns" | "tcp" | "tls" | "upload" | "wait" | "download";
+
+/**  A piece of a text that has no secret in sight. */
+export type PieceItem = { kind: "said"; text: string } | 
+/**  Something that may be secret, for `read_hidden`. `name` is empty when nothing says it. */
+{ kind: "hidden"; id: number; name: string } | 
+/**  What a file has, which is not here. */
+{ kind: "file"; bytes: number };
 
 /**  A place of a body. */
 export type PlaceItem = {
@@ -2145,6 +2271,31 @@ timings: TimingsItem;
 hops: HopItem[]; 
 /**  With the hops, in milliseconds. */
 took: number } | { kind: "cancelled" };
+
+/**  The body of a request. */
+export type SentBodyItem = SentBodyItem_Serialize | SentBodyItem_Deserialize;
+
+/**  The body of a request. */
+export type SentBodyItem_Deserialize = {
+	/**  `null`: it is not text. */
+	text?: PieceItem[] | null,
+	/**  Whether `text` is only its start. */
+	isCut: boolean,
+	length: number,
+	/**  Whether all of it went. */
+	isWhole: boolean,
+};
+
+/**  The body of a request. */
+export type SentBodyItem_Serialize = {
+	/**  `null`: it is not text. */
+	text: PieceItem[] | null,
+	/**  Whether `text` is only its start. */
+	isCut: boolean,
+	length: number,
+	/**  Whether all of it went. */
+	isWhole: boolean,
+};
 
 /**
  *  One setting changed. The page never sends them all: the ones it shows may be older than the

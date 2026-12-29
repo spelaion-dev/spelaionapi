@@ -18,7 +18,7 @@ use spelaionapi_core::paths::Stop;
 use spelaionapi_core::send::{
     Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
     OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
-    SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
+    SendError, SendProblem, SendState, Sending, Telling, TlsProblem, Unreached,
 };
 use spelaionapi_core::table::{Arranged, Table};
 use spelaionapi_desktop_macros::command;
@@ -146,6 +146,16 @@ impl Sends {
 
     fn open(&self) -> MutexGuard<'_, Open> {
         self.open.lock().unwrap_or_else(PoisonError::into_inner)
+    }
+
+    /// What was said in a send that has ended. One of the history does not have it: it is not kept.
+    pub fn telling(&self, send: u32) -> CmdResult<Telling> {
+        let telling = match self.open().sends.get(&send) {
+            Some(One::Sent(sending)) => sending.telling(),
+            Some(One::New | One::Working | One::Secrets(..) | One::Question(..) | One::Past(_))
+            | None => None,
+        };
+        telling.ok_or(CommandError::NoAnswer)
     }
 
     /// The answer of a send that has one, whole.

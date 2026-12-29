@@ -15,10 +15,15 @@ use hyper::body::{Body, Frame, SizeHint};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::error::SendProblem;
+use super::overheard::SentBody;
 
 /// hyper asks for a piece only when it has room for it. In one piece a body of any size would
 /// count as sent at once, and its time as the server's.
 const PIECE: usize = 64 * 1024;
+
+/// How much of a body is kept to be told: what is shown of it, and past that what a secret there
+/// can take.
+const TOLD: usize = 96 * 1024;
 
 /// What a body has, in order. Its clones share the opened files, so only one is sent at a time.
 #[derive(Clone, Default)]
@@ -66,6 +71,27 @@ impl Payload {
 
     pub(super) fn len(&self) -> u64 {
         self.stretches.iter().map(Stretch::len).sum()
+    }
+
+    /// What is told of it, apart from what is sent: it keeps no file open.
+    pub(super) fn start(&self) -> SentBody {
+        let mut told = SentBody::default();
+        told.len = self.len();
+        for stretch in &self.stretches {
+            match stretch {
+                Stretch::Bytes(bytes) => {
+                    let room = TOLD - told.start.len();
+                    told.start
+                        .extend_from_slice(&bytes[..room.min(bytes.len())]);
+                    told.is_cut |= bytes.len() > room;
+                }
+                Stretch::File(file) => told.files.push((told.start.len(), file.len)),
+            }
+            if told.is_cut {
+                break;
+            }
+        }
+        told
     }
 
     /// All of it.

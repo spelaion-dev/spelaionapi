@@ -56,6 +56,8 @@ impl Idle {
             return Some(Connection {
                 sender: Sender::Http2(sender.clone(), pulse.clone()),
                 refusal: one.connection.refusal.clone(),
+                reached: one.connection.reached.clone(),
+                tap: one.connection.tap.clone(),
             });
         }
         Some(kept.swap_remove(at).connection)

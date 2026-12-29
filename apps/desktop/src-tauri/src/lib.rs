@@ -8,6 +8,7 @@
 
 mod answers;
 mod code;
+mod conversation;
 mod cookies;
 mod curl;
 mod drawings;
@@ -65,6 +66,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             drawings::read_svg,
             drawings::read_pdf_page,
             answers::save_body,
+            conversation::read_conversation,
+            conversation::read_hidden,
             folders::choose_folder,
             folders::open_folder,
             folders::close_folder,
