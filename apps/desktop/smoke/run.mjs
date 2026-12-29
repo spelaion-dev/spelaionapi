@@ -12,6 +12,7 @@
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
+import { execFileSync } from "node:child_process";
 import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -86,6 +87,33 @@ async function saved(...lines) {
       return;
     }
     if (Date.now() > deadline) throw new Error(`${settingsFile} never held ${lines.join(", ")}:\n${text}`);
+  }
+}
+
+/** Tells whether something of a server ran in the app's page, asked `far` for something or took
+ *  the window somewhere. */
+async function untouched(far) {
+  const title = await driver.evaluate("document.title");
+  const place = await driver.evaluate("location.href");
+  await driver.evaluate("void (window.told = [], window.addEventListener('message', ({ data }) => window.told.push(data)))");
+  return async (what) => {
+    await sleep(1_000);
+    expect(far.asked().length === 0, `${what} asked for ${far.asked().join(", ")}`);
+    expect(await driver.evaluate(`document.title === ${JSON.stringify(title)} && !window.told.includes('run')`), `${what} ran`);
+    expect((await driver.evaluate("location.href")) === place, `${what} took the window somewhere`);
+  };
+}
+
+/** The only window besides the app's, once its page says `text`. The one of `before` may still be
+ *  there, and does not answer. */
+async function drawnInWindow(what, text, before) {
+  for (const deadline = Date.now() + 15_000; ; await sleep(200)) {
+    const [window, ...others] = await driver.otherWindows();
+    if (window && others.length === 0 && window.id !== before) {
+      const says = await window.evaluate("document.body?.innerText").catch(() => null);
+      if (says?.includes(text)) return window;
+    }
+    expect(Date.now() < deadline, `${what} is not drawn in a window of its own`);
   }
 }
 
@@ -2249,31 +2277,19 @@ const steps = [
           await page.shot(`${name}-${theme}`);
         }
       };
-      const title = await driver.evaluate("document.title");
-      const place = await driver.evaluate("location.href");
-      await driver.evaluate("void (window.told = [], window.addEventListener('message', ({ data }) => window.told.push(data)))");
-      const nothing = async (what) => {
-        await sleep(1_000);
-        expect(far.asked().length === 0, `${what} asked for ${far.asked().join(", ")}`);
-        expect(await driver.evaluate(`document.title === ${JSON.stringify(title)} && !window.told.includes('run')`), `${what} ran`);
-        expect((await driver.evaluate("location.href")) === place, `${what} took the window somewhere`);
-      };
+      const nothing = await untouched(far);
 
       await page.sendTo(`${server.address}/hostile-page?far=${encodeURIComponent(far.address)}`);
-      await page.waitFor("the page's text first", `${inAnswer(".body-text")}?.textContent.startsWith('<!doctype html>') && !document.querySelector('iframe')`);
-      await page.choose(views, "drawn");
-      await page.waitFor("the page drawn", `${inAnswer("iframe")}?.hidden === false && ${inAnswer("iframe")}.srcdoc.includes('<h1>Tea &amp; cake</h1>')`);
-      const frame = inAnswer("iframe");
-      expect(await driver.evaluate(`${frame}.getAttribute('sandbox') === '' && ${frame}.contentDocument === null`), "the page is not alone in its frame");
-      await nothing("the page");
-      expect(far.connections() === 0, "the page connected to another server");
-      await seen("a page", frame, "50-page");
-      // What the frame alone stops, had the core let all of it pass. Chromium still connects, and asks for nothing.
-      await driver.evaluate(`new Promise((loaded) => { const frame = ${frame}; frame.addEventListener('load', () => loaded(true), { once: true }); frame.srcdoc = ${JSON.stringify(hostilePage(far.address))}; })`);
-      await nothing("the page as it came");
+      await page.waitFor("the page's text first", `${inAnswer(".body-text")}?.textContent.startsWith('<!doctype html>')`);
+      expect((await driver.otherWindows()).length === 0, "the page was drawn before anyone asked");
+      await page.accessible("a page as its text");
+      await page.shot("50-page-light");
+      await nothing("the page's text");
+      expect(far.connections() === 0, "the page's text connected to another server");
 
       const connections = far.connections();
       await page.sendTo(`${server.address}/hostile-svg?far=${encodeURIComponent(far.address)}`);
+      await page.choose(views, "drawn");
       await page.waitFor("the SVG drawn", `${inAnswer("img")}?.src.startsWith('data:image/png;') && ${inAnswer("img")}.getBoundingClientRect().width === 240`);
       await nothing("the SVG");
       expect(far.connections() === connections, "the SVG connected to another server");
@@ -3179,6 +3195,104 @@ const steps = [
       expect(!existsSync(openTabs) && existsSync(join(personal, "api/open-tabs.old.toml")), "the tabs were not put aside");
       ({ driver, page } = await start());
       await page.waitFor("the welcome screen", "document.querySelector('.welcome')");
+    },
+  ],
+  [
+    "a server's page is drawn in a window that does nothing, and one that takes for ever holds only that",
+    async () => {
+      const { page: pageTexts, notShown } = texts.es.answer;
+      const inAnswer = (selector) => `document.querySelector('.tab-panel:not([hidden]) .answer ${selector}')`;
+      const tabs = "document.querySelectorAll('[role=tab][id^=tab-]').length > 0";
+      // Once its tabs are there, the page still has to say that it closes the window itself.
+      const again = async () => {
+        await driver.quit();
+        ({ driver, page } = await start());
+        await page.waitFor("the tabs", tabs);
+        await sleep(1_500);
+      };
+      const far = await forbidden();
+      // The step before may have just started the app, which does not hear its keys at once.
+      await sleep(1_500);
+      await page.press("F5");
+      await page.waitFor("a tab", tabs);
+      await page.settled();
+      const nothing = await untouched(far);
+      await page.sendTo(`${server.address}/hostile-page?far=${encodeURIComponent(far.address)}`);
+      await page.waitFor("the page's text", `${inAnswer(".body-text")}?.textContent.startsWith('<!doctype html>')`);
+      await page.clickButton(pageTexts.open);
+      const window = await drawnInWindow("the page", "Tea & cake");
+      expect(!(await driver.evaluate("!!document.querySelector('iframe')")), "a page is in the app's own");
+      expect(await window.evaluate("!document.querySelector('script, link, iframe, object, video, a[href]')"), "the page has more than how it looks");
+      // Tauri puts in every window what calls the app's commands. The page cannot run it; the test can.
+      await window.evaluate(`void (window.called = 'no answer', typeof __TAURI_INTERNALS__ === 'undefined' ? window.called = 'nothing to call with' : __TAURI_INTERNALS__.invoke('get_settings').then(() => window.called = 'answered', (error) => window.called = String(error)))`);
+      await sleep(1_000);
+      const called = await window.evaluate("window.called");
+      log(`a command called from the page's window: ${called}`);
+      // WebKitGTK tells nothing to a page with no scripts, not even that.
+      if (called === "no answer") log("NOT TESTED here: that the command was refused, as the page is told nothing");
+      expect(["nothing to call with", "only the app's own page has commands", ...(windows ? [] : ["no answer"])].includes(called), "the page's window has the app's commands");
+      await window.screenshot(join(out, "50-page-window.png"));
+      await nothing("the page");
+      expect(far.connections() === 0, "the page connected to another server");
+      // What the window alone stops, had the core let all of it pass.
+      if (window.write) {
+        await window.write(hostilePage(far.address));
+        expect(await window.evaluate("document.querySelectorAll('script, iframe, form').length === 4"), "the page as it came is not in its window");
+        await nothing("the page as it came");
+        expect((await window.evaluate("document.title")) === "Hostile", "the page as it came ran");
+      } else log("NOT TESTED here: this driver cannot put a page as it came in the window");
+      far.close();
+
+      // One that takes for ever to be drawn holds its window, not the app's. Another page in its
+      // place would end the driver's session with WebKitGTK, so the app starts again there.
+      if (!windows) await again();
+      await page.sendTo(`${server.address}/slow-page`);
+      await page.waitFor("the slow page's text", `${inAnswer(".body-text")}?.textContent.includes('Slow')`);
+      await page.clickButton(pageTexts.open);
+      let longest = 0;
+      for (const end = Date.now() + 6_000; Date.now() < end; await sleep(50)) {
+        const asked = Date.now();
+        await driver.evaluate("new Promise((drawn) => requestAnimationFrame(() => setTimeout(() => drawn(true))))");
+        longest = Math.max(longest, Date.now() - asked);
+      }
+      log(`while a slow page was drawn, the app took ${longest} ms to answer at the most`);
+      expect(longest < 2_000, `a slow page held the app for ${longest} ms`);
+      expect((await driver.otherWindows()).length === 1, "the slow page has no window, so nothing was tried");
+      if (windows) {
+        // It is ended by itself, and said.
+        await page.waitFor("that it takes too long", `${inAnswer(".answer-problem")}?.textContent === ${JSON.stringify(notShown.tooLong)}`, 15_000);
+        expect((await driver.otherWindows()).length === 0, "the window of the slow page is still there");
+        await page.accessible("a page that takes too long");
+        await page.shot("50-page-slow-dark-spanish");
+        // One that is being drawn gives its place to another.
+        await page.clickButton(pageTexts.open);
+        await sleep(1_500);
+        const [before] = await driver.otherWindows();
+        expect(before !== undefined, "the slow page has no window the second time");
+        await page.sendTo(`${server.address}/page`);
+        await page.waitFor("another page's text", `${inAnswer(".body-text")}?.textContent.includes('run')`);
+        await page.clickButton(pageTexts.open);
+        await drawnInWindow("another page", "Hello", before.id);
+      } else {
+        // The app ends what draws the page, and WebKitGTK ends the driver's session with it. The
+        // app goes on, with only its own page.
+        await ends(15_000);
+        const processes = () =>
+          execFileSync("ps", ["-Ao", "pid=,ppid=,args="], { encoding: "utf8" })
+            .split("\n")
+            .map((line) => line.trim().split(/\s+/))
+            .map(([pid, parent, program]) => ({ pid: Number(pid), parent: Number(parent), program: program ?? "" }));
+        const alive = () => processes().filter(({ program }) => program === app);
+        const drawing = () => processes().filter(({ parent, program }) => program.endsWith("/WebKitWebProcess") && alive().some(({ pid }) => pid === parent));
+        for (const deadline = Date.now() + 5_000; drawing().length !== 1; await sleep(200))
+          expect(Date.now() < deadline, `${alive().length} apps are running, and ${drawing().length} processes draw their pages`);
+        expect(alive().length === 1, `${alive().length} apps are running`);
+        log("the page's process has ended, and the app goes on");
+        log("NOT TESTED here: what the app says then, and another page in its place, as the driver's session ends with the page");
+        // Nothing drives it any more, and it holds the open tabs.
+        process.kill(alive()[0].pid);
+      }
+      await again();
     },
   ],
   [

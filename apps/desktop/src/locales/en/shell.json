@@ -387,7 +387,6 @@
     "tableView": "Table",
     "bytes": "Bytes",
     "drawnAs": {
-      "page": "Page",
       "svg": "Image",
       "pdf": "PDF",
       "sound": "Sound",
@@ -397,7 +396,10 @@
     "videoAlt": "The video of the response",
     "notPlayed": "This system cannot play it, or it is cut. It can be saved.",
     "drawing": "Drawing…",
-    "pageAlt": "The page of the response",
+    "page": {
+      "open": "Open the page",
+      "title": "The page of the response"
+    },
     "pdf": {
       "label": "PDF of the response",
       "page": "Page {{page}} of {{pages}}",

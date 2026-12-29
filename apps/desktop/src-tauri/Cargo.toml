@@ -65,6 +65,10 @@ tauri-plugin-updater = "2"
 tauri-specta = { version = "=2.0.0-rc.26", features = ["derive", "typescript"] }
 thiserror = { workspace = true }
 
+# Ends what draws a page when its window is closed (src/page_window.rs). The one of Tauri itself.
+[target.'cfg(target_os = "linux")'.dependencies]
+webkit2gtk = { version = "3", features = ["v2_38"] }
+
 # Tauri's mock runtime: the tests invoke commands that panic (src/panics.rs).
 [dev-dependencies]
 tauri = { version = "2", features = ["test"] }

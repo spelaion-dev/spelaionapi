@@ -88,6 +88,13 @@ export const hostilePage = (far) => `<!doctype html><title>Hostile</title>
 <form action="${far}/form" method="post"><input name="who" value="me" autofocus onfocus="this.form.submit()"><button>Send</button></form>
 <p><a href="${far}/link" target="_top">A link</a></p>`;
 
+/** A page of a few lines with a picture of a hundred million squares: whoever draws it takes minutes. */
+export const slowPage = () => {
+  const groups = Array.from({ length: 8 }, (_, at) => `<g id="g${at + 1}">${Array.from({ length: 10 }, (_, x) => `<use href="#g${at}" x="${x}" y="${at}"/>`).join("")}</g>`);
+  const picture = `<svg xmlns="http://www.w3.org/2000/svg" width="400" height="400"><defs><rect id="g0" width="9" height="9" fill="red" opacity=".5"/>${groups.join("")}</defs><use href="#g8"/></svg>`;
+  return `<!doctype html><h1>Slow</h1><img src="data:image/svg+xml;base64,${Buffer.from(picture).toString("base64")}">`;
+};
+
 const hostileSvg = (far) => `<svg xmlns="http://www.w3.org/2000/svg" width="240" height="120" onload="top.document.title = 'run'">
 <script>top.document.title = "run"; fetch("${far}/svg-fetch")</script><style>@import "${far}/svg-import";</style>
 <circle cx="60" cy="60" r="50" fill="#a03010"/><image href="${far}/svg-image" width="50" height="50"/>
@@ -194,6 +201,10 @@ export async function serve() {
       case "/hostile-page":
         response.setHeader("content-type", "text/html");
         response.end(hostilePage(new URL(request.url, "http://localhost").searchParams.get("far")));
+        return;
+      case "/slow-page":
+        response.setHeader("content-type", "text/html");
+        response.end(slowPage());
         return;
       case "/hostile-svg":
         response.setHeader("content-type", "image/svg+xml");

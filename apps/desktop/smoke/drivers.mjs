@@ -15,6 +15,8 @@
 //   where the driver can.
 // - `askToClose()`: closes the window from outside the page, as the system does. Only where
 //   the driver can.
+// - `otherWindows()`: the ones that the app has besides its own, each with its `id`, `evaluate`
+//   (no promises), `screenshot` and, only where the driver can, `write(html)`, which puts a page in it.
 // - `quit()`: ends the session and the app.
 import { execFileSync, spawn } from "node:child_process";
 import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
@@ -246,14 +248,32 @@ export async function cdp({ app, env, port, log }) {
     });
     if (!found.result.value) throw new Error(`no element ${selector}`);
   };
+  const evaluateOn = async (socket, expression) => {
+    const result = await callOn(socket, "Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
+    if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
+    return result.result.value;
+  };
+  const others = new Map();
   // The page has the focus whatever window the person is in: without it nothing shows its ring.
   await call("Emulation.setFocusEmulationEnabled", { enabled: true });
   return {
     name: "CDP (WebView2)",
-    async evaluate(expression) {
-      const result = await call("Runtime.evaluate", { expression, awaitPromise: true, returnByValue: true });
-      if (result.exceptionDetails) throw new Error(result.exceptionDetails.exception?.description ?? result.exceptionDetails.text);
-      return result.result.value;
+    evaluate: (expression) => evaluateOn(ws, expression),
+    async otherWindows() {
+      const open = (await pages()).filter(({ id }) => id !== page.id);
+      for (const other of open) if (!others.has(other.id)) others.set(other.id, await connect(other));
+      return open.map(({ id }) => ({ id, socket: others.get(id) })).map(({ id, socket }) => ({
+        id,
+        evaluate: (expression) => evaluateOn(socket, expression),
+        async screenshot(file) {
+          const result = await callOn(socket, "Page.captureScreenshot", { format: "png" });
+          writeFileSync(file, Buffer.from(result.data, "base64"));
+        },
+        async write(html) {
+          const { frameTree } = await callOn(socket, "Page.getFrameTree");
+          await callOn(socket, "Page.setDocumentContent", { frameId: frameTree.frame.id, html });
+        },
+      }));
     },
     async typeInto(selector, text) {
       await focus(selector);
@@ -368,17 +388,40 @@ export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log
     const found = await request("POST", `${base}/element`, { using: "css selector", value: selector });
     return Object.values(found)[0];
   };
+  const evaluate = (expression) =>
+    request("POST", `${base}/execute/async`, {
+      script: `const done = arguments[arguments.length - 1];
+               Promise.resolve().then(() => (${expression})).then((v) => done({ ok: v }), (e) => done({ error: String(e && e.stack || e) }));`,
+      args: [],
+    }).then((value) => {
+      if (value && value.error) throw new Error(value.error);
+      return value?.ok;
+    });
+  const screenshot = async (file) => {
+    const png = await request("GET", `${base}/screenshot`);
+    writeFileSync(file, Buffer.from(png, "base64"));
+  };
+  const own = await request("GET", `${base}/window`);
+  /** Does something in the window `handle`, and goes back to the app's own. */
+  const inWindow = async (handle, act) => {
+    await request("POST", `${base}/window`, { handle });
+    try {
+      return await act();
+    } finally {
+      await request("POST", `${base}/window`, { handle: own });
+    }
+  };
   return {
     name: "WebDriver (WebKitGTK)",
-    async evaluate(expression) {
-      return request("POST", `${base}/execute/async`, {
-        script: `const done = arguments[arguments.length - 1];
-                 Promise.resolve().then(() => (${expression})).then((v) => done({ ok: v }), (e) => done({ error: String(e && e.stack || e) }));`,
-        args: [],
-      }).then((value) => {
-        if (value && value.error) throw new Error(value.error);
-        return value?.ok;
-      });
+    evaluate,
+    async otherWindows() {
+      const others = (await request("GET", `${base}/window/handles`)).filter((handle) => handle !== own);
+      return others.map((other) => ({
+        id: other,
+        // It runs no script of its own: a promise would never be told.
+        evaluate: (expression) => inWindow(other, () => request("POST", `${base}/execute/sync`, { script: `return (${expression});`, args: [] })),
+        screenshot: (file) => inWindow(other, () => screenshot(file)),
+      }));
     },
     async typeInto(selector, text) {
       const id = await element(selector);
@@ -391,10 +434,7 @@ export async function webdriver({ app, env, port, tauriDriver, nativeDriver, log
       const text = `${held}${keyOf(key).webdriver}`;
       await request("POST", `${base}/element/${id}/value`, { text });
     },
-    async screenshot(file) {
-      const png = await request("GET", `${base}/screenshot`);
-      writeFileSync(file, Buffer.from(png, "base64"));
-    },
+    screenshot,
     alive: () => server.exitCode === null,
     // tauri-driver outlives the app: the app has ended when it has no window left.
     async ended() {

@@ -10,6 +10,7 @@ const SAID_AFTER_MS = 300;
 /** Whether what is drawn is on its way, and since long; or why there is none. */
 type Drawing = { readonly kind: "making"; readonly long: boolean } | { readonly kind: "drawn" } | { readonly kind: "notPlayed" } | { readonly kind: "failed"; readonly error: CommandError };
 const MAKING: Drawing = { kind: "making", long: false };
+const DRAWN: Drawing = { kind: "drawn" };
 
 type Result<T> = { readonly status: "ok"; readonly data: T } | { readonly status: "error"; readonly error: CommandError };
 
@@ -57,24 +58,37 @@ function Said({ drawing }: { drawing: Drawing }) {
   );
 }
 
-/** A page of HTML. The core took out of it all that is not how it looks, and this frame lets
- *  nothing run, be loaded, be sent or leave: it is another origin with no permission. */
-function Page({ send }: { send: number }) {
+/** Opens a page of HTML, which is hostile, in a window of its own: one that takes for ever to be
+ *  drawn holds that window and not this one. Its button, and what to say of it. */
+export function useOpenPage(send: number): { readonly button: ReactNode; readonly said: ReactNode } {
   const { t } = useTranslation("shell");
-  const frame = useRef<HTMLIFrameElement>(null);
-  const [drawing] = useDrawing(
-    () => commands.readPage(send),
-    (page) => {
-      if (frame.current) frame.current.srcdoc = page;
+  const [opening, setOpening] = useState<Drawing>(DRAWN);
+  const last = useRef(0);
+  useEffect(
+    () => () => {
+      last.current += 1;
+      setOpening(DRAWN);
     },
     [send],
   );
-  return (
-    <>
-      <Said drawing={drawing} />
-      <iframe ref={frame} className="body-page" sandbox="" title={t("answer.pageAlt")} hidden={drawing.kind !== "drawn"} />
-    </>
-  );
+  const open = async () => {
+    if (opening.kind === "making") return;
+    last.current += 1;
+    const mine = last.current;
+    setOpening(MAKING);
+    const saying = setTimeout(() => mine === last.current && setOpening({ kind: "making", long: true }), SAID_AFTER_MS);
+    const result = await commands.openPage(send, t("answer.page.title"));
+    clearTimeout(saying);
+    if (mine === last.current) setOpening(result.status === "ok" ? DRAWN : { kind: "failed", error: result.error });
+  };
+  return {
+    button: (
+      <button type="button" className="button" aria-disabled={opening.kind === "making"} onClick={() => void open()}>
+        {t("answer.page.open")}
+      </button>
+    ),
+    said: <Said drawing={opening} />,
+  };
 }
 
 /** An SVG, as the picture that the core makes of it: the SVG itself is never here. */
@@ -166,12 +180,13 @@ function Pdf({ send }: { send: number }) {
   );
 }
 
+/** What is drawn in the answer's panel: all but a page (`useOpenPage`). */
+export type DrawnHere = Exclude<DrawingItem, "page">;
+
 /** An answer's body as it is drawn. `views` is where another way of seeing it is chosen. */
-export function DrawnBody({ send, drawing, views }: { send: number; drawing: DrawingItem; views: ReactNode }) {
+export function DrawnBody({ send, drawing, views }: { send: number; drawing: DrawnHere; views: ReactNode }) {
   const drawn = () => {
     switch (drawing) {
-      case "page":
-        return <Page key={send} send={send} />;
       case "svg":
         return <Svg key={send} send={send} />;
       case "pdf":

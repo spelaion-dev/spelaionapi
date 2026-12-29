@@ -2419,16 +2419,7 @@ select.rows-field {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: calc(-1 * var(--focus-ring));
 }
-/* A page of a server, in a frame that lets it do nothing. It is on paper in both themes: a page
-   does not know which one the app has. */
-.body-page {
-  flex: 1;
-  width: 100%;
-  min-height: 0;
-  border: 0;
-  background: var(--paper);
-  color-scheme: light;
-}
+/* What a server draws is on paper in both themes: it does not know which one the app has. */
 .body-paper {
   background: var(--paper);
 }

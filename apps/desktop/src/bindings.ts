@@ -99,10 +99,10 @@ export const commands = {
 	 */
 	readPicture: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_picture", { send })),
 	/**
-	 *  An answer's page of HTML with nothing that runs, goes out or leaves. It is only for a frame
-	 *  with every restriction of `sandbox`.
+	 *  Opens an answer's page of HTML in a window of its own, with this title and with nothing that
+	 *  runs, goes out or leaves.
 	 */
-	readPage: (send: number) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("read_page", { send })),
+	openPage: (send: number, title: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("open_page", { send, title })),
 	/**
 	 *  An answer's SVG as a picture, for a screen with `density` pixels in each one of the page. The
 	 *  SVG itself never gets to a window.
