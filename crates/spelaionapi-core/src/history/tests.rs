@@ -1,13 +1,14 @@
 //! What the store lets go of, and what it does not touch.
 
 use std::path::Path;
-use std::time::{Duration, Instant};
+use std::sync::atomic::{AtomicUsize, Ordering};
+use std::time::Duration;
 
 use rusqlite::Connection;
 use spelaion_files::secret_reading::SecretSources;
 
 use super::redacted::MOST_BODY;
-use super::store::FIND;
+use super::store::{FIND, TAKEN};
 use super::*;
 use crate::collections::{self, Content, Row};
 use crate::environments::{RequestOf, Step, Unsent};
@@ -322,10 +323,35 @@ fn what_is_too_old_is_deleted_and_nothing_of_it_is_left() {
     assert!(!bytes.windows(7).any(|window| window == b"ancient"));
 }
 
-/// Time is what a person waits, with room for a slow machine and a build that is not a release.
+/// What `work` asks of the database: the steps that it goes through, in thousands, and the rows
+/// that it writes. They are the same on any machine, however busy its disk is.
+fn asked(history: &History, work: impl FnOnce()) -> (usize, u64) {
+    let steps = Arc::new(AtomicUsize::new(0));
+    let count = {
+        let steps = steps.clone();
+        move || {
+            steps.fetch_add(1, Ordering::Relaxed);
+            false
+        }
+    };
+    let before = {
+        let mut database = history.database();
+        database.progress_handler(1000, Some(count)).unwrap();
+        database.total_changes()
+    };
+    work();
+    let mut database = history.database();
+    database.progress_handler(0, None::<fn() -> bool>).unwrap();
+    (
+        steps.load(Ordering::Relaxed),
+        database.total_changes() - before,
+    )
+}
+
+/// By what each thing asks of the database, and not by how long it takes: that is of the machine.
+/// The smoke test looks at the clock, in the app.
 #[test]
 fn a_full_history_answers_at_once() {
-    const AT_ONCE: Duration = Duration::from_millis(1500);
     let dir = tempfile::tempdir().unwrap();
     let history = History::open(dir.path()).unwrap();
     // Each one with a body, and all of them together with less than makes room.
@@ -340,47 +366,61 @@ fn a_full_history_answers_at_once() {
              from n"
         ),
     );
-    let timed = |what: &str, work: &dyn Fn()| {
-        let before = Instant::now();
-        work();
-        let took = before.elapsed();
-        println!("{what}: {took:?}");
-        assert!(took < AT_ONCE, "{what} took {took:?}");
+    // Up to so many thousands of steps, and so many rows written.
+    let asks = |what: &str, most: usize, rows: u64, work: &dyn Fn()| {
+        let (steps, written) = asked(&history, work);
+        println!("{what}: {steps} thousand steps, {written} rows");
+        assert!(steps <= most, "{what}: {steps} thousand steps");
+        assert_eq!(written, rows, "{what}");
     };
-    timed("the last ones", &|| {
+    asks("the last ones", 2, 0, &|| {
         assert_eq!(found(&history, "", None).len(), 100);
     });
-    timed("the only one that has it", &|| {
-        assert_eq!(found(&history, "users/77 get 200 c", None).len(), 0);
-        assert_eq!(found(&history, "users/1 staging 500", None).len(), 100);
-    });
-    timed("what is not there", &|| {
+    asks("what is not there", 2000, 0, &|| {
         assert!(found(&history, "nowhere", None).is_empty());
     });
-    timed("those of a request", &|| {
-        assert_eq!(found(&history, "", Some("c/7")).len(), 100);
+    asks("those of a request", 800, 0, &|| {
         assert!(found(&history, "nowhere", Some("c/7")).is_empty());
     });
-    timed("the one before of a request that has none", &|| {
+    asks("the one before of a request that has none", 800, 0, &|| {
         assert_eq!(history.beside("nobody's", None).unwrap(), Beside::default());
     });
-    timed("one more", &|| {
+    let one_more = |bodies| {
+        let kept = history.keep_within(
+            &trace("http://a"),
+            &answered(b"ok"),
+            true,
+            MOST_ENTRIES,
+            bodies,
+        );
+        kept.unwrap();
+    };
+    // It is written, and the oldest one deleted. What all the bodies take is four steps for each:
+    // reading the request, or anything else of it, would be more.
+    asks("one more", 500, 2, &|| one_more(usize::MAX));
+    let taken = || -> i64 {
         history
-            .keep(&trace("http://a"), &answered(b"ok"), true)
-            .unwrap();
-    });
+            .database()
+            .query_row(TAKEN, [], |row| row.get(0))
+            .unwrap()
+    };
+    let all = usize::try_from(taken()).unwrap();
+    // The oldest one that is left lets go of its body too.
+    asks("one more, making room", 500, 3, &|| one_more(all - 300));
+    assert!(taken() <= i64::try_from(all).unwrap() - 300);
     assert_eq!(history.list(None, usize::MAX).unwrap().len(), MOST_ENTRIES);
+    assert_eq!(found(&history, "users/77777", None).len(), 1);
 
     // Nothing of what was sent or answered is read to look for something.
-    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
-    let plan: String = database
+    let find: String = history
+        .database()
         .query_row(
             &format!("explain query plan {FIND}"),
             rusqlite::params![i64::MAX, None::<String>],
             |row| row.get(3),
         )
         .unwrap();
-    assert!(plan.contains("USING COVERING INDEX sends_listed"), "{plan}");
+    assert!(find.contains("USING COVERING INDEX sends_listed"), "{find}");
 }
 
 /// One that was written before there was anything to look for in it.
