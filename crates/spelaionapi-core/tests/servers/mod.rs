@@ -26,7 +26,7 @@ use spelaionapi_core::send::{
     Answer, Client, Limits, Outgoing, SendState, Sending, Terms, TlsSettings,
 };
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader};
-use tokio::net::{TcpListener, TcpSocket, TcpStream};
+use tokio::net::{TcpListener, TcpStream};
 use tokio::sync::{mpsc, watch};
 use tokio_rustls::TlsAcceptor;
 
@@ -196,21 +196,22 @@ pub async fn between(server: &Server) -> Between {
     }
 }
 
-/// A port of this machine where nothing listens.
+/// A port of this machine where nothing listens: the one that a connection goes out from. One
+/// that is only bound would do on Windows and Linux, but macOS does not answer who calls it.
 pub fn closed_port() -> ClosedPort {
-    let kept = TcpSocket::new_v4().unwrap();
-    kept.bind(([127, 0, 0, 1], 0).into()).unwrap();
-    let number = kept.local_addr().unwrap().port();
+    let listener = std::net::TcpListener::bind(("127.0.0.1", 0)).unwrap();
+    let from = std::net::TcpStream::connect(listener.local_addr().unwrap()).unwrap();
+    let (to, _) = listener.accept().unwrap();
     ClosedPort {
-        number,
-        _kept: kept,
+        number: from.local_addr().unwrap().port(),
+        _kept: (from, to),
     }
 }
 
 /// It is taken, and nothing listens in it: whoever calls is refused, and no other test is given it.
 pub struct ClosedPort {
     pub number: u16,
-    _kept: TcpSocket,
+    _kept: (std::net::TcpStream, std::net::TcpStream),
 }
 
 /// A body whose pieces come when the test sends them.
