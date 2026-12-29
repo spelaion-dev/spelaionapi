@@ -47,6 +47,7 @@ set_none() {
     macOS)
       sudo networksetup -setwebproxystate "$service" off
       sudo networksetup -setsecurewebproxystate "$service" off
+      sudo networksetup -setsocksfirewallproxystate "$service" off
       sudo networksetup -setautoproxystate "$service" off
       ;;
     Linux) gsettings set org.gnome.system.proxy mode none ;;
@@ -76,6 +77,23 @@ set_own() {
   esac
 }
 
+set_socks() {
+  case "$RUNNER_OS" in
+    Windows)
+      internet_setting ProxyServer REG_SZ 'socks=socks.test:1080'
+      internet_setting ProxyEnable REG_DWORD 1
+      ;;
+    macOS) sudo networksetup -setsocksfirewallproxy "$service" socks.test 1080 ;;
+    Linux)
+      gsettings set org.gnome.system.proxy.http host ''
+      gsettings set org.gnome.system.proxy.https host ''
+      gsettings set org.gnome.system.proxy.socks host socks.test
+      gsettings set org.gnome.system.proxy.socks port 1080
+      gsettings set org.gnome.system.proxy mode manual
+      ;;
+  esac
+}
+
 set_automatic() {
   case "$RUNNER_OS" in
     Windows) internet_setting AutoConfigURL REG_SZ "$1" ;;
@@ -84,6 +102,7 @@ set_automatic() {
       sudo networksetup -setautoproxyurl "$service" "$1"
       ;;
     Linux)
+      gsettings set org.gnome.system.proxy ignore-hosts "['only.test']"
       gsettings set org.gnome.system.proxy autoconfig-url "$1"
       gsettings set org.gnome.system.proxy mode auto
       ;;
@@ -120,6 +139,13 @@ check "One for each kind of server, with exceptions" "
   http://api.test:8080/ http://plain.test:3128
   https://only.test/ direct://
   http://a.corp.test/ direct://"
+set_none
+
+set_socks
+if [ "$RUNNER_OS" = Windows ]; then version=4; else version=5; fi
+check "Only a SOCKS one" "
+  https://api.test/ socks$version://socks.test:1080
+  http://api.test/ socks$version://socks.test:1080"
 set_none
 
 set_automatic "$pac"
