@@ -101,7 +101,7 @@
       ]
     },
     "Auth": {
-      "description": "How a request says who sends it. A `token`, a `password` and an API key's `value` hold a\nvariable: the secret itself is written only in an environment.",
+      "description": "How a request says who sends it. A `token`, a `password`, a `client_secret` and an API key's\n`value` hold a variable: the secret itself is written only in an environment.",
       "oneOf": [
         {
           "description": "With nothing, even if a folder says how.",
@@ -185,6 +185,20 @@
             "name",
             "value",
             "in"
+          ]
+        },
+        {
+          "description": "With an OAuth 2.0 token, which is asked for when the request is sent and never written.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "oauth2"
+            }
+          },
+          "$ref": "#/$defs/Oauth2",
+          "required": [
+            "type"
           ]
         }
       ]
@@ -444,6 +458,96 @@
           },
           "required": [
             "file"
+          ]
+        }
+      ]
+    },
+    "Oauth2": {
+      "description": "How the token is asked for (docs/oauth2.md).",
+      "oneOf": [
+        {
+          "description": "The request is of a program, and no person is asked anything (RFC 6749, 4.4).",
+          "type": "object",
+          "properties": {
+            "client_id": {
+              "type": "string"
+            },
+            "client_secret": {
+              "description": "Holds a variable, such as `{{shop_secret}}`. It goes to `token_url` and nowhere else.",
+              "type": "string",
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
+            },
+            "grant": {
+              "type": "string",
+              "const": "client_credentials"
+            },
+            "scope": {
+              "description": "Separated by spaces. By default, what the server gives to one that says none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "token_url": {
+              "description": "The whole address that gives tokens. It may have a query, and no variable of it is a\nsecret.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "grant",
+            "token_url",
+            "client_id",
+            "client_secret"
+          ]
+        },
+        {
+          "description": "The person says yes in their browser (RFC 6749, 4.1), always with PKCE (RFC 7636).",
+          "type": "object",
+          "properties": {
+            "authorization_url": {
+              "description": "The whole address that their browser opens. It may have a query, and no variable of\nit is a secret.",
+              "type": "string"
+            },
+            "client_id": {
+              "type": "string"
+            },
+            "client_secret": {
+              "description": "Holds a variable, such as `{{shop_secret}}`. Without it the client is a public one.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
+            },
+            "grant": {
+              "type": "string",
+              "const": "authorization_code"
+            },
+            "redirect_url": {
+              "description": "Where the browser comes back to, on this computer: `http://127.0.0.1`, with a port\nor not, and a path. With no port, any that is free. By default,\n`http://127.0.0.1/callback`.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "^http://127\\.0\\.0\\.1(:[1-9][0-9]{0,4})?(/[A-Za-z0-9._~/-]*)?$"
+            },
+            "scope": {
+              "description": "Separated by spaces. By default, what the server gives to one that says none.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "token_url": {
+              "description": "The same, of the one that gives tokens.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "grant",
+            "authorization_url",
+            "token_url",
+            "client_id"
           ]
         }
       ]

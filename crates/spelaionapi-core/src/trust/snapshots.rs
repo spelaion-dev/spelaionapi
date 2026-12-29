@@ -54,7 +54,9 @@ enum Kind {
 impl Kind {
     fn of(key: &str) -> Self {
         match key {
-            "url" | "base_url" => Self::Address,
+            "url" | "base_url" | "token_url" | "authorization_url" | "redirect_url" => {
+                Self::Address
+            }
             "host" | "hosts" => Self::Server,
             _ => Self::Any,
         }
@@ -175,6 +177,14 @@ fn told(table: Table, own: &str, place: &str, whose: For) -> Table {
         let named = match key.as_str() {
             key if names_values => Some(key),
             "value" => of_the_row.as_deref(),
+            // `token_url` and `authorization_url` have the names of secrets, and who is asked for
+            // a token, for what and how is what has to be seen.
+            "grant" | "token_url" | "authorization_url" | "redirect_url" | "client_id"
+            | "scope"
+                if own == "auth" =>
+            {
+                None
+            }
             key if own == "auth" => Some(key),
             _ => None,
         };

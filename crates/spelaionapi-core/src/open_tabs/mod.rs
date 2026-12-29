@@ -324,7 +324,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row};
+    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Oauth2, Part, Row};
 
     struct Person {
         dir: tempfile::TempDir,
@@ -538,20 +538,46 @@ mod tests {
         let bearer = |token: &str| Auth::Bearer {
             token: token.into(),
         };
+        let program = |query: &str, secret: &str| {
+            Auth::Oauth2(Oauth2::ClientCredentials {
+                token_url: format!("https://login.test/t?api_key={query}"),
+                client_id: "shop".into(),
+                client_secret: secret.into(),
+                scope: Some("orders".into()),
+            })
+        };
+        let person_s = |query: &str, secret: Option<&str>| {
+            Auth::Oauth2(Oauth2::AuthorizationCode {
+                authorization_url: format!("https://login.test/a?api_key={query}"),
+                token_url: "https://login.test/t".into(),
+                client_id: "shop".into(),
+                client_secret: secret.map(str::to_owned),
+                scope: None,
+                redirect_url: Some("http://127.0.0.1:8765/callback".into()),
+            })
+        };
         for (auth, kept, named) in [
-            (basic("hunter2"), basic(""), true),
-            (basic("{{password}}"), basic("{{password}}"), false),
-            (bearer("hunter2"), bearer(""), true),
-            (bearer("{{token}}"), bearer("{{token}}"), false),
+            (program("1{{a}}", "hunter2"), program("", ""), 2),
+            (program("hunter2", "{{s}}"), program("", "{{s}}"), 1),
+            (person_s("{{a}}", None), person_s("{{a}}", None), 0),
+            (
+                person_s("hunter2", Some("hunter2")),
+                person_s("", Some("")),
+                2,
+            ),
+            (basic("hunter2"), basic(""), 1),
+            (basic("{{password}}"), basic("{{password}}"), 0),
+            (bearer("hunter2"), bearer(""), 1),
+            (bearer("{{token}}"), bearer("{{token}}"), 0),
             (
                 key("hunter2", ApiKeyPlace::Header),
                 key("", ApiKeyPlace::Header),
-                true,
+                1,
             ),
             (
                 key("hunter2", ApiKeyPlace::Query),
                 key("", ApiKeyPlace::Query),
-                true,
+                1,
             ),
         ] {
             let edited = Edited {
@@ -563,7 +589,7 @@ mod tests {
                 panic!("nothing came back");
             };
             assert!(edited.auth == Some(kept), "{lost:?}");
-            assert_eq!(lost[0].len(), usize::from(named), "{lost:?}");
+            assert_eq!(lost[0].len(), named, "{lost:?}");
             assert_eq!(back[0].missing, lost[0]);
         }
     }

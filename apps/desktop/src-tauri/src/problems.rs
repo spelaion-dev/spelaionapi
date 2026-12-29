@@ -75,6 +75,10 @@ pub enum RequestProblemItem {
     NotInCollection,
     LinkedFolder,
     NameNotText,
+    NoClient,
+    AfterHash,
+    OwnParameter { name: String },
+    NotRedirect,
 }
 
 impl From<&RequestProblem> for RequestProblemItem {
@@ -114,6 +118,10 @@ impl From<&RequestProblem> for RequestProblemItem {
             RequestProblem::NotInCollection => Self::NotInCollection,
             RequestProblem::LinkedFolder => Self::LinkedFolder,
             RequestProblem::NameNotText => Self::NameNotText,
+            RequestProblem::NoClient => Self::NoClient,
+            RequestProblem::AfterHash => Self::AfterHash,
+            RequestProblem::OwnParameter { name } => Self::OwnParameter { name: name.clone() },
+            RequestProblem::NotRedirect => Self::NotRedirect,
         }
     }
 }

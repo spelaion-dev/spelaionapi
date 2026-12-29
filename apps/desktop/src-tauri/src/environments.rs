@@ -785,6 +785,14 @@ pub enum NotInEnvironmentItem {
     SecretInHost {
         name: String,
     },
+    /// In what a token is asked for with in the open.
+    SecretInLogin {
+        name: String,
+    },
+    /// The token of OAuth 2.0, or what it is asked for with.
+    TokenElsewhere {
+        to: String,
+    },
     SecretElsewhere {
         names: Vec<String>,
         to: String,
@@ -853,6 +861,8 @@ impl From<NotSent> for CommandError {
             },
             NotSent::SecretInFileName { name } => NotInEnvironmentItem::SecretInFileName { name },
             NotSent::SecretInHost { name } => NotInEnvironmentItem::SecretInHost { name },
+            NotSent::SecretInLogin { name } => NotInEnvironmentItem::SecretInLogin { name },
+            NotSent::TokenElsewhere { to } => NotInEnvironmentItem::TokenElsewhere { to },
             NotSent::SecretElsewhere { names, to } => {
                 NotInEnvironmentItem::SecretElsewhere { names, to }
             }

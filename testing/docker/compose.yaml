@@ -7,6 +7,8 @@
 #   host ──24405──► web      accepts a connection and never says anything
 #   host ──24411──► other    another host, HTTP/1.1
 #   host ──24412──► other    another host, HTTPS
+#   host ──24431──► oauth    OAuth 2.0: gives codes and tokens (Ory Hydra)
+#   host ──24432──► oauth    who administers it: clients, and the person's yes or no
 #   host ──24421──► bastion1 ──(mid)──► bastion2 ──(inner)──► inside:80, inside:443
 #
 # Each hop only sees the next one: "bastion2" does not resolve from the host, and "inside" does
@@ -72,6 +74,21 @@ services:
     <<: *web
     networks: [inner]
 
+  # An authorization server that is not ours. It has no pages: who tests says yes for the person.
+  oauth:
+    image: oryd/hydra:v26.2.0
+    mem_limit: 256m
+    command: ["serve", "all", "--dev", "--config", "/etc/hydra.yaml"]
+    volumes: ["./oauth/hydra.yaml:/etc/hydra.yaml:ro"]
+    healthcheck:
+      test: ["CMD", "wget", "-q", "-O", "/dev/null", "http://127.0.0.1:4445/health/ready"]
+      interval: 1s
+      retries: 60
+    ports:
+      - "127.0.0.1:24431:4444"
+      - "127.0.0.1:24432:4445"
+    networks: [public]
+
   bastion1:
     <<: *bastion
     environment: { HOSTKEY: bastion1 }
@@ -91,6 +108,7 @@ services:
       web: { condition: service_healthy }
       other: { condition: service_healthy }
       inside: { condition: service_healthy }
+      oauth: { condition: service_healthy }
       bastion1: { condition: service_healthy }
       bastion2: { condition: service_healthy }
     volumes: ["./keys:/keys:ro"]

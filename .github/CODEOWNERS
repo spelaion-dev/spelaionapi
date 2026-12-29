@@ -36,6 +36,10 @@
 /crates/**/*cookie*         @petilolz @frglez
 /crates/**/*tls*            @petilolz @frglez
 /crates/**/idle.rs          @petilolz @frglez
+# The tokens of OAuth 2.0: who is asked for one, with what, where it is sent and what the person's
+# browser opens and comes back with.
+/crates/spelaionapi-core/src/send/oauth/  @petilolz @frglez
+/apps/desktop/src-tauri/src/browser.rs    @petilolz @frglez
 
 # The way to a server through SSH: whose keys are taken, and where a password goes.
 /crates/**/*route*          @petilolz @frglez

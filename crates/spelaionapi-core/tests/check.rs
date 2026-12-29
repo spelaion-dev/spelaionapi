@@ -202,6 +202,16 @@ fn what_is_called_as_a_credential_is_a_warning() {
         ),
         (
             "apis/shop/a.toml",
+            "method = \"GET\"\nurl = \"/\"\n[auth]\ntype = \"oauth2\"\ngrant = \"client_credentials\"\ntoken_url = \"https://l.test/t?api_key=hunter2\"\nclient_id = \"c\"\nclient_secret = \"{{s}}\"",
+            "api_key",
+        ),
+        (
+            "apis/shop/_folder.toml",
+            "base_url = \"{{base}}\"\n[auth]\ntype = \"oauth2\"\ngrant = \"authorization_code\"\nauthorization_url = \"https://l.test/a?api_key=hunter2\"\ntoken_url = \"https://l.test/t\"\nclient_id = \"c\"",
+            "api_key",
+        ),
+        (
+            "apis/shop/a.toml",
             "method = \"POST\"\nurl = \"/\"\n[body]\ntype = \"json\"\ntext = '{\"password\": \"hunter2\"}'",
             "password",
         ),

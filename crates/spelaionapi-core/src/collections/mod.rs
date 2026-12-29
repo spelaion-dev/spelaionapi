@@ -4,6 +4,7 @@
 //!
 //! - `model`: what a file can say.
 //! - `reading`: a file's text, checked, with the line of what is wrong.
+//! - `redirect_url`: where the browser comes back to, with OAuth 2.0.
 //! - `path`: the values of an address's path.
 //! - `guard`: what a request cannot do, whoever wrote it.
 //! - `tree`: every collection of a folder. A file that does not load is there beside the rest.
@@ -20,6 +21,7 @@ mod inherit;
 mod model;
 mod path;
 mod reading;
+mod redirect_url;
 mod rows;
 mod saving;
 mod schemas;
@@ -36,13 +38,16 @@ pub use inherit::{
     FolderOrigin, Inherited, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest,
 };
 pub use model::{
-    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Oauth2, Options, Part,
     REQUEST_SCHEMA_VERSION, Request, Row,
 };
 pub use path::PathProblem;
 pub(crate) use path::{NotReplaced, encoded_in_path, fill_path, replace_in_address};
 pub use reading::{InvalidRequest, RequestProblem};
-pub(crate) use reading::{could_be_a_teams, is_reserved, is_token, split_address, with_lf};
+pub(crate) use reading::{
+    could_be_a_teams, is_reserved, is_token, own_parameter, split_address, with_lf,
+};
+pub(crate) use redirect_url::RedirectUrl;
 pub use saving::SaveError;
 pub(crate) use saving::save;
 pub(crate) use schemas::schema;

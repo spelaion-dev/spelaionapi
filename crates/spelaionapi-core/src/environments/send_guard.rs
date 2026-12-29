@@ -14,7 +14,7 @@ use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
 use super::types::Asks;
 use crate::collections::Beside;
-use crate::send::{Draft, Outgoing, Uses};
+use crate::send::{Draft, NeededToken, Outgoing, Uses};
 
 /// Why a send is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -56,6 +56,12 @@ impl Question {
     /// Who it goes to: `https://api.test`.
     pub fn to(&self) -> String {
         self.ready.outgoing().to()
+    }
+
+    /// Who the token that it goes with is asked for to, before it is sent, when there is none:
+    /// `https://login.test`.
+    pub fn token_from(&self) -> Option<String> {
+        self.ready.outgoing().token().map(NeededToken::to)
     }
 
     /// The person said yes to this one, which is what is sent. Not if the environment is another
@@ -169,12 +175,17 @@ pub(super) fn can_use(beside: Option<&Beside>, environment: &OpenEnvironment) ->
 }
 
 /// A secret goes in a value that is sent, and not where it would be told: the name of a file is
-/// in its problems and in the parts of a body, and the one of a host is asked to other servers.
+/// in its problems and in the parts of a body, the one of a host is asked to other servers, and
+/// the browser keeps what it opens.
 /// Every variable of `uses` has a value or, if it is a secret, may still be asked for.
 pub(super) fn check_places(draft: &Draft, uses: &Uses, values: &Values) -> Result<(), NotSent> {
     let is_secret = |name: &&String| values.text(name).is_none();
     if let Some(name) = uses.in_files.iter().find(is_secret) {
         return Err(NotSent::SecretInFileName { name: name.clone() });
+    }
+    // Who is asked for a token is told to the person, and what the browser opens stays in it.
+    if let Some(name) = uses.in_login.iter().find(is_secret) {
+        return Err(NotSent::SecretInLogin { name: name.clone() });
     }
     match draft.unknown_in_server(uses, |name| values.text(name)) {
         Some(name) => Err(NotSent::SecretInHost { name }),
@@ -182,8 +193,8 @@ pub(super) fn check_places(draft: &Draft, uses: &Uses, values: &Values) -> Resul
     }
 }
 
-/// Whether the secrets of `values`, and the client certificate of the environment, may go where
-/// `outgoing` does.
+/// Whether the secrets of `values`, the client certificate of the environment and the token that
+/// `outgoing` goes with, with what it is asked for with, may go where `outgoing` does.
 pub(super) fn check_hosts(
     environment: &OpenEnvironment,
     values: &Values,
@@ -193,10 +204,10 @@ pub(super) fn check_hosts(
     let secrets = values.secrets();
     let tls = environment.says.tls.as_ref();
     let shows_who = outgoing.is_secure() && tls.is_some_and(|tls| tls.client_certificate.is_some());
-    if secrets.is_empty() && !shows_who {
+    let token = outgoing.token();
+    if secrets.is_empty() && !shows_who && token.is_none() {
         return Ok(());
     }
-    let (host, port) = outgoing.sent_to();
     let Some(hosts) = &environment.says.hosts else {
         return Ok(());
     };
@@ -207,16 +218,30 @@ pub(super) fn check_hosts(
         rules.push(rule);
     }
     let allowed = |host: &url::Host<String>, port| rules.iter().any(|r| r.allows(host, port));
+    let elsewhere = |to: String| {
+        if !secrets.is_empty() {
+            let names = secrets.clone();
+            NotSent::SecretElsewhere { names, to }
+        } else if token.is_some() {
+            NotSent::TokenElsewhere { to }
+        } else {
+            NotSent::CertificateElsewhere { to }
+        }
+    };
+    // Who gives the token is told the client's secret, the code and what renews the token.
+    if let Some(token) = token
+        && !token
+            .server()
+            .is_some_and(|(host, port)| allowed(&host, port))
+    {
+        return Err(elsewhere(token.to()));
+    }
+    let (host, port) = outgoing.sent_to();
     let said = outgoing.said_to();
     let is_said_allowed = said.is_some_and(|(host, port)| allowed(&host, port));
     if allowed(&host, port) && is_said_allowed {
         Ok(())
-    } else if secrets.is_empty() {
-        Err(NotSent::CertificateElsewhere { to: outgoing.to() })
     } else {
-        Err(NotSent::SecretElsewhere {
-            names: secrets,
-            to: outgoing.to(),
-        })
+        Err(elsewhere(outgoing.to()))
     }
 }

@@ -44,6 +44,8 @@ tauri-build = { version = "2", features = [] }
 base64 = { workspace = true }
 # Catches a panic of an async command (src/panics.rs).
 futures-util = "0.3"
+# Opens the page of an OAuth 2.0 server in the person's browser (src/browser.rs).
+open = { version = "5", features = ["shellexecute-on-windows"] }
 serde = { workspace = true }
 # Tauri's generated context names it once the configuration has a plugin's section: the updater's,
 # in an installer.

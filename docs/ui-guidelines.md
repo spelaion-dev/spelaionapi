@@ -181,7 +181,8 @@ a time.
 - **What the page cannot edit** in a file, such as its options, is kept.
 - **Who sends it** (`AuthSection`) is one of its parts, whose name says the type. Changing the type keeps
   what was written for the others. One that says nothing shows what its folder says, and which file
-  does. A secret that is typed is not seen, and a variable is.
+  does. A secret that is typed is not seen, and a variable is. OAuth 2.0 shows only the fields of how
+  its token is asked for, and says when that is.
 - **The environment** (`EnvironmentPicker`) stands between the address and Send: its name, and its
   type as a badge with its text, its color and a shield if it asks before a send. It is the same one
   for every tab. One that is gone or does not load stays there and says so, and nothing is sent.
@@ -237,6 +238,8 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   "200 OK". What changes many times a second stands beside it and is not read aloud. Send waits
   for the end, and Cancel stands in the response's own bar, never where Send was: a double click
   must not cancel.
+- **A token** of OAuth 2.0 that was asked for to send it is told over the response, with whom it was
+  asked: it was another request.
 - **No response.** The state says in which part it failed. Under it, why, whether the server
   received the request, what the system said, and how long each part took.
 - **Its parts**: the body, the headers and the timings. The one chosen stays from one answer to the

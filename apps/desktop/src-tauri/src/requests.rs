@@ -13,11 +13,11 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
+    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Oauth2, Part, Request,
     ResolveError, Row, SaveError, TreeItem,
 };
+use spelaionapi_core::credentials_written;
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
-use spelaionapi_core::literal_credentials;
 use spelaionapi_core::open_tabs::{OpenTab, Place, Written};
 use spelaionapi_core::paths::moved_paths;
 use spelaionapi_core::personal_folder;
@@ -136,7 +136,10 @@ impl Known {
         OpenedItem {
             name: request.name.clone().unwrap_or_else(|| own.to_owned()),
             edited: Edited::of(&request).into(),
-            credentials: literal_credentials(request.headers.iter().chain(&request.query)),
+            credentials: credentials_written(
+                request.headers.iter().chain(&request.query),
+                request.auth.as_ref(),
+            ),
             version: self.read(&id, request, is_shown),
             id,
         }
@@ -307,6 +310,68 @@ pub enum AuthItem {
         value: String,
         place: KeyPlaceItem,
     },
+    /// With a token that is asked for when the request is sent. What is not said is empty.
+    #[serde(rename_all = "camelCase")]
+    Oauth2 {
+        grant: GrantItem,
+        /// Only for `authorizationCode`, as `redirect_url`.
+        authorization_url: String,
+        token_url: String,
+        client_id: String,
+        client_secret: String,
+        scope: String,
+        redirect_url: String,
+    },
+}
+
+/// How its token is asked for.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum GrantItem {
+    ClientCredentials,
+    AuthorizationCode,
+}
+
+impl AuthItem {
+    fn of_oauth2(oauth: Oauth2) -> Self {
+        match oauth {
+            Oauth2::ClientCredentials {
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+            } => Self::Oauth2 {
+                grant: GrantItem::ClientCredentials,
+                authorization_url: String::new(),
+                token_url,
+                client_id,
+                client_secret,
+                scope: scope.unwrap_or_default(),
+                redirect_url: String::new(),
+            },
+            Oauth2::AuthorizationCode {
+                authorization_url,
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+                redirect_url,
+            } => Self::Oauth2 {
+                grant: GrantItem::AuthorizationCode,
+                authorization_url,
+                token_url,
+                client_id,
+                client_secret: client_secret.unwrap_or_default(),
+                scope: scope.unwrap_or_default(),
+                redirect_url: redirect_url.unwrap_or_default(),
+            },
+        }
+    }
+}
+
+/// A field with nothing written says nothing.
+fn said(written: String) -> Option<String> {
+    (!written.trim().is_empty()).then_some(written)
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -653,6 +718,7 @@ impl From<&Auth> for AuthItem {
                     ApiKeyPlace::Query => KeyPlaceItem::Query,
                 },
             },
+            Auth::Oauth2(oauth) => Self::of_oauth2(oauth),
         }
     }
 }
@@ -671,6 +737,36 @@ impl From<AuthItem> for Auth {
                     KeyPlaceItem::Query => ApiKeyPlace::Query,
                 },
             },
+            AuthItem::Oauth2 {
+                grant: GrantItem::ClientCredentials,
+                authorization_url: _,
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+                redirect_url: _,
+            } => Self::Oauth2(Oauth2::ClientCredentials {
+                token_url,
+                client_id,
+                client_secret,
+                scope: said(scope),
+            }),
+            AuthItem::Oauth2 {
+                grant: GrantItem::AuthorizationCode,
+                authorization_url,
+                token_url,
+                client_id,
+                client_secret,
+                scope,
+                redirect_url,
+            } => Self::Oauth2(Oauth2::AuthorizationCode {
+                authorization_url,
+                token_url,
+                client_id,
+                client_secret: said(client_secret),
+                scope: said(scope),
+                redirect_url: said(redirect_url),
+            }),
         }
     }
 }
@@ -984,11 +1080,20 @@ fn save_new(
     })
 }
 
-/// The headers and parameters of a tab whose credential would go to its file as text.
+/// The headers and parameters of a tab whose credential would go to its file as text, with those
+/// of the addresses that its token is asked for at.
 #[command]
 pub async fn credentials_to_save(edited: EditedItem) -> CmdResult<Vec<String>> {
-    let Edited { headers, query, .. } = edited.into();
-    Ok(literal_credentials(headers.iter().chain(&query)))
+    let Edited {
+        headers,
+        query,
+        auth,
+        ..
+    } = edited.into();
+    Ok(credentials_written(
+        headers.iter().chain(&query),
+        auth.as_ref(),
+    ))
 }
 
 /// Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below.

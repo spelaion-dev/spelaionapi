@@ -120,6 +120,10 @@ function isOfAddress(error: CommandError): boolean {
     case "keyInHeader":
     case "bodyFile":
     case "typeOfParts":
+    case "oauthAddress":
+    case "oauthParameter":
+    case "noClient":
+    case "notRedirect":
     case "notTrusted":
     case "credentialElsewhere":
       return false;

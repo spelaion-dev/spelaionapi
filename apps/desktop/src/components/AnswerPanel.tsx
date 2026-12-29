@@ -1,7 +1,7 @@
 import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
-import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
+import type { AnswerItem_Serialize as AnswerItem, AskedTokenItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
 import { type Tone, toneOf } from "../sends";
@@ -91,6 +91,8 @@ export function AnswerPanel({
     switch (state.kind) {
       case "preparing":
         return going(t("answer.preparing"));
+      case "authorizing":
+        return going(t(`answer.authorizing.${state.step}`, { to: state.to }));
       case "connecting":
         return going(t(`answer.phases.${state.phase}`));
       case "asking":
@@ -158,6 +160,8 @@ export function AnswerPanel({
           {note}
         </p>
       )}
+      {state.kind === "done" && <AskedTokens tokens={state.answer.tokens} />}
+      {state.kind === "failed" && <AskedTokens tokens={state.tokens} />}
       {state.kind === "done" && state.answer.notFollowed !== null && (
         <p className="answer-note" role="status">
           {t(`answer.notFollowed.${state.answer.notFollowed}`)}
@@ -191,6 +195,19 @@ function Steps({ steps: { onOlder, onNewer, onAll } }: { steps: AnswerSteps }) {
       {button("show_request_history", "history", t("answer.all"), onAll)}
     </div>
   );
+}
+
+/** The other requests that went before this one, for its token. Why there is none is said apart. */
+function AskedTokens({ tokens }: { tokens: readonly AskedTokenItem[] }) {
+  const { t } = useTranslation("shell");
+  return tokens
+    .filter(({ given, with: by }) => given || by === "refresh")
+    .map(({ to, with: by, given }, at) => (
+      // They never change places.
+      <p key={at} className="answer-note" role="status">
+        {t(given ? `answer.tokens.${by}` : "answer.tokens.notRenewed", { to })}
+      </p>
+    ));
 }
 
 function Saved({ saving }: { saving: Saving }) {

@@ -277,7 +277,14 @@
     "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
     "colonInUser": "The user has a “:”, which is what separates it from the password. Nothing was sent.",
     "noKeyName": "The API key has no name: write it in Authentication. Nothing was sent.",
-    "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent."
+    "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
+    "oauthAddress": {
+      "authorization": "The authorization URL is not a whole address. Write one that starts with http:// or https://.",
+      "token": "The token URL is not a whole address. Write one that starts with http:// or https://."
+    },
+    "oauthParameter": "The authorization URL already has “{{name}}”, which is written when the browser is opened: take it out of it.",
+    "noClient": "OAuth 2.0 has no client ID: write it in Authentication. Nothing was sent.",
+    "notRedirect": "The redirect URL is not of this computer. Write one that starts with http://127.0.0.1, or leave it empty."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",
@@ -299,6 +306,7 @@
     "label": "Response",
     "preparing": "Preparing",
     "phases": {
+      "token": "Getting the token",
       "route": "Going through the network profile",
       "dns": "Looking up the server",
       "tcp": "Connecting",
@@ -308,6 +316,7 @@
       "download": "Downloading the response"
     },
     "failedIn": {
+      "token": "Failed while getting the token",
       "route": "Failed while going through the network profile",
       "dns": "Failed while looking up the server",
       "tcp": "Failed while connecting",
@@ -454,7 +463,18 @@
       "secretElsewhere": "This redirect was not followed: its address would take a secret to another server.",
       "asks": "This redirect was not followed: the environment asks before that request. Send it yourself if you want to."
     },
-    "asking": "Waiting for you"
+    "asking": "Waiting for you",
+    "authorizing": {
+      "another": "Another request is getting the token from {{to}}",
+      "browser": "Waiting for you in the browser",
+      "asking": "Asking {{to}} for a token"
+    },
+    "tokens": {
+      "client": "To send it, a token was asked for at {{to}}.",
+      "code": "To send it, you said yes in the browser and a token was asked for at {{to}}.",
+      "refresh": "To send it, the token was renewed at {{to}}.",
+      "notRenewed": "{{to}} did not renew the token."
+    }
   },
   "send": {
     "arrival": {
@@ -505,6 +525,17 @@
       "notLetIn": "{{step}} did not let “{{user}}” in. Tried: {{tried}}.",
       "noAnswer": "{{step}} did not answer in {{seconds}} s.",
       "other": "{{step}} failed."
+    },
+    "token": {
+      "notSent": "The request was not sent.",
+      "notAsked": "There is no token from {{to}}. {{problem}}",
+      "refused": "{{to}} did not give a token: {{error}}.",
+      "notAnAnswer": "What {{to}} answered, with status {{status}}, is not a token.",
+      "notBearer": "{{to}} gave a token of type “{{name}}”, and this app only knows how to send Bearer tokens.",
+      "notListening": "The browser comes back to {{address}}, and it could not be opened there: another program may be using it.",
+      "notOpened": "Your browser could not be opened.",
+      "denied": "{{by}} said no in the browser: {{error}}.",
+      "nobodyCame": "Nobody came back from the browser in {{minutes}} minutes."
     }
   },
   "discard": {
@@ -830,7 +861,11 @@
     "fileNotBeside": "a team's authorities are beside the environment's file, or below it",
     "notEachPersons": "each person has their own: a team's file has one ${user.name} or ${env:NAME}, and nothing else",
     "halfIdentity": "a client certificate needs its key, and a key its certificate",
-    "unverified": "a team's folder cannot turn off the verification of a server"
+    "unverified": "a team's folder cannot turn off the verification of a server",
+    "noClient": "it is empty: it is what the server knows the client by",
+    "afterHash": "it has a “#”, and nothing after it is ever sent",
+    "ownParameter": "it has “{{name}}”, which is written when the browser is opened",
+    "notRedirect": "it is not an address of this computer, such as http://127.0.0.1:8765/callback"
   },
   "crash": {
     "title": "SpelaionAPI has stopped working",
@@ -1045,6 +1080,7 @@
       "changes": "{{method}} to {{to}} may change what is there.",
       "anotherMethod": "It goes to {{to}} as {{method}}, but it tells the server to take it as another method: it may change what is there."
     },
+    "token": "If there is no token yet, one is asked for first at {{to}}.",
     "goOn": "Continue",
     "again": "That was not the passphrase.",
     "hostTitle": "Is “{{host}}” the server you mean?",
@@ -1074,6 +1110,8 @@
     "trust": "What you trust could not be read: {{detail}}. Nothing was sent.",
     "secretInFileName": "“{{name}}” is a secret, and it cannot be in the name of a file. Nothing was sent.",
     "secretInHost": "“{{name}}” is a secret, and it cannot be in the name of the server. Nothing was sent.",
+    "secretInLogin": "“{{name}}” is a secret, and it is in a part of what a token is asked for with that can be seen, such as an address or what the browser opens. Nothing was sent.",
+    "tokenElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and the OAuth 2.0 token would be asked for there or sent there. Nothing was sent.",
     "secretElsewhere": "{{to}} is not one of the servers that the secrets of this environment can go to, and the request has: {{names}}. Nothing was sent.",
     "notHost": "“{{host}}”, among the servers that the secrets of this environment can go to, is not a server. Nothing was sent.",
     "changed": "The environment changed after it asked. Nothing was sent: send it again to see it as it is now.",
@@ -1102,7 +1140,8 @@
       "none": "None",
       "basic": "Basic",
       "bearer": "Bearer",
-      "apiKey": "API key"
+      "apiKey": "API key",
+      "oauth2": "OAuth 2.0"
     },
     "username": "User",
     "password": "Password",
@@ -1112,6 +1151,22 @@
     "place": "Where it is sent",
     "inHeader": "In a header",
     "inQuery": "In the query",
+    "grant": "How the token is asked for",
+    "grants": {
+      "clientCredentials": "Client credentials",
+      "authorizationCode": "Authorization code"
+    },
+    "authorizationUrl": "Authorization URL",
+    "tokenUrl": "Token URL",
+    "clientId": "Client ID",
+    "clientSecret": "Client secret",
+    "scope": "Scopes, separated by spaces",
+    "redirectUrl": "Redirect URL",
+    "redirectHelp": "The browser comes back to this computer. Left empty, it is http://127.0.0.1/callback, on any port that is free.",
+    "tokenHelp": {
+      "clientCredentials": "The token is asked for when you send, if there is none or it has expired. It is not saved: it is forgotten when the app closes.",
+      "authorizationCode": "When you send, if there is no token, your browser opens for you to say yes. It is not saved: it is forgotten when the app closes."
+    },
     "secretHelp": "A request is saved only with a variable here, such as {{example}}: the secret goes in an environment. What is typed is sent, and is not kept.",
     "noneHelp": "Nothing says who sends it, whatever its folders say.",
     "noFolder": "This request is in no folder: nothing says who sends it.",

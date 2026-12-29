@@ -1750,6 +1750,68 @@ const steps = [
     },
   ],
   [
+    "a token of OAuth 2.0 is asked for once, by a send that the person made, and it is said",
+    async () => {
+      const { request, auth, answer, send } = texts.en;
+      const given = answer.tokens.client.replace("{{to}}", server.address);
+      const note = `document.querySelector('.tab-panel:not([hidden]) .answer-note')?.textContent`;
+      const own = (label) =>
+        page.mark(
+          `the field "${label}" in front`,
+          `(() => { const l = [...document.querySelectorAll('.tab-panel:not([hidden]) .request-auth label')].find((l) => l.textContent.trim() === ${JSON.stringify(label)});
+                   return l && document.getElementById(l.htmlFor); })()`,
+        );
+      const fill = async (label, text) => {
+        const field = await own(label);
+        await page.empty(field);
+        await driver.typeInto(field, text);
+      };
+      await page.press("T", { ctrl: true });
+      await page.replace(".request-address", `${server.address}/private`);
+      await page.choose(request.sections, "auth");
+      await chooseIn(`[aria-label="${auth.kind}"]`, "oauth2");
+      // The one that opens the person's browser is seen here, and never sent.
+      await page.choose(auth.grant, "authorizationCode");
+      await fill(auth.authorizationUrl, "https://login.test/authorize");
+      await fill(auth.redirectUrl, "http://127.0.0.1:8765/callback");
+      await page.accessible("a token that the person says yes to");
+      await page.shot("79-oauth-code-light");
+      await page.choose(auth.grant, "clientCredentials");
+      await page.waitFor("only what it asks with", `document.querySelectorAll('.tab-panel:not([hidden]) .request-auth input').length === 4`);
+      await fill(auth.tokenUrl, `${server.address}/oauth/token`);
+      await fill(auth.clientId, "smoke-nobody");
+      await fill(auth.clientSecret, "hunter secret");
+      await page.waitFor("the secret hidden", `document.querySelector(${JSON.stringify(await own(auth.clientSecret))}).type === 'password'`);
+      await fill(auth.scope, "orders:read");
+      await page.accessible("a token for a client");
+      expect(server.asked("/oauth/token") === 0, "a token was asked for before anything was sent");
+
+      await page.sendByCommand();
+      await page.waitForAnswer(answer.failedIn.token);
+      const problem = `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent`;
+      await page.waitFor("why there is none", `${problem}?.includes('invalid_client') && ${problem}.includes(${JSON.stringify(send.token.notSent)})`);
+      await page.accessible("a token that was not given");
+      expect(server.asked("/oauth/token") === 1 && server.asked("/private") === 0, "without a token, it was sent or asked again");
+
+      await fill(auth.clientId, "smoke-shop");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      await page.waitFor("that a token was asked for", `${note} === ${JSON.stringify(given)}`);
+      await page.accessible("an answer that a token was asked for");
+      await page.shot("80-oauth-light");
+      const { headers } = await echoed();
+      expect(headers[headers.findIndex((name) => name.toLowerCase() === "authorization") + 1] === "Bearer hunter-token", `the server got ${headers.join(", ")}`);
+      await page.sendByCommand();
+      await page.waitFor("the second answer, with the same token", `${note} === undefined && document.querySelector('.tab-panel:not([hidden]) .answer-status')?.textContent === '200 OK'`);
+      expect(server.asked("/oauth/token") === 2 && server.asked("/private") === 2, `it was asked for ${server.asked("/oauth/token")} times, and sent ${server.asked("/private")}`);
+      // The rest are the ones that say who is using them, which nobody else can read meanwhile.
+      const files = readdirSync(join(personal, "api")).filter((name) => /(\.db|-wal|-journal|\.toml)$/.test(name));
+      const kept = files.map((name) => readFileSync(join(personal, "api", name), "latin1")).join("");
+      expect(kept.includes("/private") && !kept.includes("hunter-token") && !kept.includes("hunter secret"), "the token or the client's secret is in a file");
+      await loseTab();
+    },
+  ],
+  [
     "a collection of Postman's arrives with its environment, its secrets in no file, and what is left out is told",
     async () => {
       const { postman, palette, ask, environment } = texts.en;

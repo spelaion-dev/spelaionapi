@@ -1,0 +1,19 @@
+# Ory Hydra, for the tests alone: what it knows is in its memory, and is lost when it stops.
+dsn: memory
+
+urls:
+  self:
+    issuer: http://127.0.0.1:24431/
+  # Nobody serves these two: a test reads the challenge in the address that the browser is sent
+  # to, and says yes or no for the person by the other port.
+  login: http://127.0.0.1:24432/login
+  consent: http://127.0.0.1:24432/consent
+
+oauth2:
+  pkce:
+    enforced: true
+
+# It protects nothing: every token that it gives is of a test.
+secrets:
+  system:
+    - spelaionapi-testing-only

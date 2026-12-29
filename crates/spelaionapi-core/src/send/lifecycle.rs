@@ -8,6 +8,7 @@ use serde::{Deserialize, Serialize};
 use tokio::sync::{oneshot, watch};
 
 use super::error::{Arrival, SendError, SendProblem};
+use super::oauth::{AskedToken, TokenStep};
 use super::receive::{Answer, Cut, Head};
 use super::redirects::{Hop, NotFollowed};
 use super::route_questions::{Asked, RouteAnswer, RouteQuestion, Waiting};
@@ -21,6 +22,12 @@ pub(super) const PROGRESS: Duration = Duration::from_millis(100);
 pub enum SendState {
     /// Taken, with nothing asked of the network yet.
     Preparing,
+    /// Getting the token that the request goes with. Nothing of the request is sent yet.
+    Authorizing {
+        step: TokenStep,
+        /// Who is asked: `https://login.test`.
+        to: String,
+    },
     /// Opening a connection. A send by a connection already open skips it.
     Connecting {
         phase: ConnectPhase,
@@ -51,6 +58,8 @@ pub struct Failure {
     pub timings: Timings,
     /// The answers that were followed before: it is what the last one pointed to that failed.
     pub hops: Vec<Hop>,
+    /// The tokens that were asked for before.
+    pub tokens: Vec<AskedToken>,
 }
 
 /// A part of opening a connection.
@@ -65,6 +74,8 @@ pub enum ConnectPhase {
 /// A part of a send (ADR-003).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 pub enum Phase {
+    /// Getting the token that the request goes with, all that it takes but the person's time.
+    Token,
     /// Going through the proxy and the SSH hops of a network profile.
     Route,
     /// Looking up the host's addresses.
@@ -94,6 +105,9 @@ impl From<ConnectPhase> for Phase {
 /// and a connection already open has only the last three.
 #[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Timings {
+    /// Without what the person took in their browser.
+    #[serde(default)]
+    pub token: Option<Duration>,
     /// Without what the person took to answer.
     #[serde(default)]
     pub route: Option<Duration>,
@@ -108,6 +122,7 @@ pub struct Timings {
 impl Timings {
     fn of(&mut self, phase: Phase) -> &mut Option<Duration> {
         match phase {
+            Phase::Token => &mut self.token,
             Phase::Route => &mut self.route,
             Phase::Dns => &mut self.dns,
             Phase::Tcp => &mut self.tcp,
@@ -121,6 +136,7 @@ impl Timings {
     /// The parts that happened, in order.
     pub fn parts(&self) -> Vec<(Phase, Duration)> {
         let Self {
+            token,
             route,
             dns,
             tcp,
@@ -130,6 +146,7 @@ impl Timings {
             download,
         } = *self;
         [
+            (Phase::Token, token),
             (Phase::Route, route),
             (Phase::Dns, dns),
             (Phase::Tcp, tcp),
@@ -158,6 +175,7 @@ impl SendState {
     pub fn is_final(&self) -> bool {
         match self {
             Self::Preparing
+            | Self::Authorizing { .. }
             | Self::Connecting { .. }
             | Self::Asking(_)
             | Self::Waiting
@@ -171,10 +189,25 @@ impl SendState {
         match (self, next) {
             (Self::Done(_) | Self::Failed(_) | Self::Cancelled, _) | (_, Self::Preparing) => false,
             (_, Self::Failed(_) | Self::Cancelled) => true,
-            (Self::Preparing, Self::Connecting { .. } | Self::Waiting) => true,
+            (
+                Self::Preparing,
+                Self::Authorizing { .. } | Self::Connecting { .. } | Self::Waiting,
+            ) => true,
+            (
+                Self::Authorizing { step, to },
+                Self::Authorizing {
+                    step: next,
+                    to: who,
+                },
+            ) => step != next || to != who,
+            // The way to who gives the token can ask too.
+            (
+                Self::Authorizing { .. },
+                Self::Asking(_) | Self::Connecting { .. } | Self::Waiting,
+            ) => true,
             (Self::Connecting { phase: from }, Self::Connecting { phase: to }) => from != to,
             (Self::Connecting { .. }, Self::Waiting | Self::Asking(_)) => true,
-            (Self::Asking(_), Self::Connecting { .. }) => true,
+            (Self::Asking(_), Self::Authorizing { .. } | Self::Connecting { .. }) => true,
             // A connection already open turned out to be closed, and gave the request back with
             // nothing of it written: another is opened.
             (Self::Waiting, Self::Connecting { .. }) => true,
@@ -182,8 +215,13 @@ impl SendState {
             (Self::Downloading { .. }, Self::Done(_)) => true,
             (Self::Waiting | Self::Downloading { .. }, Self::Waiting)
             | (
-                Self::Preparing | Self::Connecting { .. },
+                Self::Preparing | Self::Authorizing { .. } | Self::Connecting { .. },
                 Self::Downloading { .. } | Self::Done(_),
+            )
+            // The token is there before anything of the request is.
+            | (
+                Self::Connecting { .. } | Self::Waiting | Self::Downloading { .. },
+                Self::Authorizing { .. },
             )
             | (
                 Self::Asking(_),
@@ -205,6 +243,8 @@ struct Clock {
     told: Option<Instant>,
     /// The requests before this one, each with its own times.
     hops: Vec<Hop>,
+    /// The tokens that were asked for, which are of the whole send.
+    tokens: Vec<AskedToken>,
     /// Since when the person is asked something.
     asked: Option<Instant>,
     /// How long they took with the ones before.
@@ -236,8 +276,10 @@ impl Clock {
     /// Starts to count again, for another connection or another request.
     fn restart(&mut self) {
         let hops = std::mem::take(&mut self.hops);
+        let tokens = std::mem::take(&mut self.tokens);
         *self = Self {
             hops,
+            tokens,
             answering: self.answering,
             ..Self::default()
         };
@@ -265,6 +307,12 @@ impl Clock {
     fn start(&mut self, phase: Phase, at: Instant) {
         self.stop(at);
         self.now = Some((phase, at));
+    }
+
+    /// Whether what is under way is getting the token: its connection and its answer are not the
+    /// request's, and neither their times nor their states are told as if they were.
+    fn is_of_the_token(&self) -> bool {
+        matches!(self.now, Some((Phase::Token, _)))
     }
 }
 
@@ -297,17 +345,26 @@ impl Lifecycle {
     pub async fn ask(&self, question: RouteQuestion) -> RouteAnswer {
         let (answer, answered) = oneshot::channel();
         let asked = self.waiting.ask(question, answer);
+        let before = self.states.borrow().clone();
         self.clock().asked = Some(Instant::now());
         self.go(SendState::Asking(Arc::new(asked)));
         let answer = answered.await.unwrap_or(RouteAnswer::No);
         self.clock().answered(Instant::now());
         match answer {
             RouteAnswer::No => self.cancelled(),
-            RouteAnswer::Yes | RouteAnswer::Text { .. } => {
-                self.go(SendState::Connecting {
+            RouteAnswer::Yes | RouteAnswer::Text { .. } => self.go(match before {
+                SendState::Authorizing { .. } => before,
+                SendState::Preparing
+                | SendState::Connecting { .. }
+                | SendState::Asking(_)
+                | SendState::Waiting
+                | SendState::Downloading { .. }
+                | SendState::Done(_)
+                | SendState::Failed(_)
+                | SendState::Cancelled => SendState::Connecting {
                     phase: ConnectPhase::Route,
-                });
-            }
+                },
+            }),
         }
         answer
     }
@@ -365,12 +422,43 @@ impl Lifecycle {
         self.clock().now.map_or(Phase::Dns, |(phase, _)| phase)
     }
 
+    /// The token of the request is being got, from `to`. What the person takes is of no part.
+    pub fn authorizing(&self, step: TokenStep, to: String) {
+        {
+            let mut clock = self.clock();
+            let now = Instant::now();
+            clock.answered(now);
+            if !clock.is_of_the_token() {
+                clock.start(Phase::Token, now);
+            }
+            if step.is_of_the_person() {
+                clock.asked = Some(now);
+            }
+        }
+        self.go(SendState::Authorizing { step, to });
+    }
+
+    /// One was asked for, and its server answered.
+    pub fn asked_token(&self, asked: AskedToken) {
+        self.clock().tokens.push(asked);
+    }
+
+    /// The token is there: what comes now is of the request.
+    pub fn authorized(&self) {
+        self.clock().stop(Instant::now());
+    }
+
     pub fn connecting(&self, phase: ConnectPhase) {
         {
             let mut clock = self.clock();
+            if clock.is_of_the_token() {
+                return;
+            }
             // A request given back unwritten starts again: what it took is not a part of it.
             if matches!(clock.now, Some((Phase::Upload | Phase::Wait, _))) {
+                let token = clock.timings.token;
                 clock.restart();
+                clock.timings.token = token;
             }
             clock.start(phase.into(), Instant::now());
         }
@@ -384,7 +472,10 @@ impl Lifecycle {
 
     /// The last piece of the request was handed over at `at`.
     pub fn sent(&self, at: Instant) {
-        self.clock().start(Phase::Wait, at);
+        let mut clock = self.clock();
+        if !clock.is_of_the_token() {
+            clock.start(Phase::Wait, at);
+        }
     }
 
     pub fn answered(&self, head: Arc<Head>) {
@@ -454,10 +545,10 @@ impl Lifecycle {
         });
     }
 
-    fn stopped(&self) -> (Timings, Vec<Hop>) {
+    fn stopped(&self) -> (Timings, Vec<Hop>, Vec<AskedToken>) {
         let mut clock = self.clock();
         clock.stop(Instant::now());
-        (clock.timings, clock.hops.clone())
+        (clock.timings, clock.hops.clone(), clock.tokens.clone())
     }
 
     /// The answer points somewhere else, and another request goes there: `hop` is made with the
@@ -473,8 +564,9 @@ impl Lifecycle {
     /// The whole answer is here: `answer` is made with the times of every part, and with what
     /// was followed until it.
     pub fn done(&self, answer: impl FnOnce(Timings, Vec<Hop>) -> Answer) {
-        let (timings, hops) = self.stopped();
-        self.go(SendState::Done(Arc::new(answer(timings, hops))));
+        let (timings, hops, tokens) = self.stopped();
+        let answer = answer(timings, hops).with_tokens(tokens);
+        self.go(SendState::Done(Arc::new(answer)));
     }
 
     /// One whose answer is a stream has what had come: nothing is asked for again.
@@ -483,7 +575,7 @@ impl Lifecycle {
         if self.stream_ended(Some(Cut::Failed(error.clone()))) {
             return;
         }
-        let (timings, hops) = self.stopped();
+        let (timings, hops, tokens) = self.stopped();
         // The first server had answered, though this one was not reached.
         if !hops.is_empty() && error.arrival == Arrival::No {
             error.arrival = Arrival::Yes;
@@ -492,6 +584,7 @@ impl Lifecycle {
             error,
             timings,
             hops,
+            tokens,
         })));
     }
 
@@ -569,5 +662,46 @@ mod tests {
             panic!("{:?}", states.borrow());
         };
         assert!(failure.timings.tcp.is_some() && failure.timings.upload.is_none());
+    }
+
+    #[test]
+    fn what_gets_a_token_is_not_told_as_the_request() {
+        let (lifecycle, states) = Lifecycle::new();
+        let to = "http://login.test";
+        let is_at = |expected: TokenStep| {
+            let is_it = matches!(
+                &*states.borrow(),
+                SendState::Authorizing { step, to: who } if *step == expected && who == to
+            );
+            assert!(is_it, "{:?}", states.borrow());
+        };
+        lifecycle.authorizing(TokenStep::Browser, to.into());
+        is_at(TokenStep::Browser);
+        std::thread::sleep(Duration::from_millis(30));
+        assert_eq!(lifecycle.answering(), Duration::ZERO);
+        lifecycle.authorizing(TokenStep::Asking, to.into());
+        assert!(lifecycle.answering() >= Duration::from_millis(30));
+        // Its own connection, and its own answer.
+        for phase in [ConnectPhase::Dns, ConnectPhase::Tls] {
+            lifecycle.connecting(phase);
+            is_at(TokenStep::Asking);
+        }
+        lifecycle.sent(Instant::now());
+        assert_eq!(lifecycle.phase(), Phase::Token);
+        lifecycle.authorized();
+        lifecycle.sending();
+        // One that was open had closed.
+        lifecycle.connecting(ConnectPhase::Tcp);
+        lifecycle.sending();
+        // What comes late of the token changes nothing.
+        lifecycle.authorizing(TokenStep::Asking, to.into());
+        assert!(matches!(*states.borrow(), SendState::Waiting));
+        lifecycle.failed(SendError::new(Phase::Wait, SendProblem::Internal));
+        let SendState::Failed(failure) = states.borrow().clone() else {
+            panic!("{:?}", states.borrow());
+        };
+        let took = failure.timings.token.unwrap();
+        assert!(took < Duration::from_millis(30), "{took:?}");
+        assert!(failure.timings.tcp.is_some() && failure.timings.dns.is_none());
     }
 }

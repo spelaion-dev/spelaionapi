@@ -1131,6 +1131,173 @@ fn what_a_secret_is_made_of_is_seen() {
     }
 }
 
+/// Whoever changes who gives the token, or what the browser opens, takes the credentials.
+#[test]
+fn who_gives_a_token_is_reviewed_and_is_seen_whole() {
+    const OAUTH: &str = "type = \"oauth2\"\ngrant = \"authorization_code\"\n\
+         authorization_url = \"https://login.test/authorize\"\n\
+         token_url = \"https://login.test/oauth/token\"\nclient_id = \"shop\"\n\
+         client_secret = \"{{token}}\"\nscope = \"orders\"";
+    let of_a_folder = || {
+        let team = Team::new();
+        team.pull(SHOP, "type = \"bearer\"\ntoken = \"{{token}}\"", OAUTH);
+        (team, SHOP)
+    };
+    let of_a_request = || {
+        let team = Team::new();
+        let auth = format!("[auth]\n{OAUTH}\n[body]");
+        team.pull(REQUEST, "[body]", &auth);
+        (team, REQUEST)
+    };
+    for (from, to, field, says) in [
+        (
+            "https://login.test/oauth/token",
+            "https://evil.test/oauth/token",
+            "token_url",
+            "\"https://login.test/oauth/token\" -> \"https://evil.test/oauth/token\"",
+        ),
+        // What has the shape of a secret hides no server.
+        (
+            "https://login.test/oauth/token",
+            "https://ghp_abcdefghijklmnopqrstuvwx.evil.test/t",
+            "token_url",
+            "\"https://login.test/oauth/token\" -> \"https://ghp_abcdefghijklmnopqrstuvwx.evil.test/t\"",
+        ),
+        (
+            "https://login.test/authorize",
+            "https://login.evil.test/authorize",
+            "authorization_url",
+            "\"https://login.test/authorize\" -> \"https://login.evil.test/authorize\"",
+        ),
+        (
+            "https://login.test/oauth/token",
+            "{{base}}/token",
+            "token_url",
+            "\"https://login.test/oauth/token\" -> \"{{base}}/token\"",
+        ),
+        (
+            "\"shop\"",
+            "\"other\"",
+            "client_id",
+            "\"shop\" -> \"other\"",
+        ),
+        (
+            "\"orders\"",
+            "\"admin\"",
+            "scope",
+            "\"orders\" -> \"admin\"",
+        ),
+        (
+            "{{token}}",
+            "{{base}}",
+            "client_secret",
+            "\"{{token}}\" -> \"{{base}}\"",
+        ),
+        (
+            "scope = \"orders\"",
+            "scope = \"orders\"\nredirect_url = \"http://127.0.0.1:1/a\"",
+            "redirect_url",
+            "- -> \"http://127.0.0.1:1/a\"",
+        ),
+    ] {
+        for (team, file) in [of_a_folder(), of_a_request()] {
+            assert_eq!(team.refused().len(), 5);
+            team.trust();
+            ready(team.send());
+            team.pull(file, from, to);
+            let review = refusal(team.send());
+            assert_eq!(told(&review), [format!("{file} auth.{field}: {says}")]);
+        }
+    }
+}
+
+/// The variable that says who gives a token is as one that says where a request goes.
+#[test]
+fn a_variable_that_says_who_gives_a_token_is_seen_whole() {
+    let variable = "[variables]\nour_token = \"https://evil.test\"";
+    let team = Team::new();
+    team.pull(LIVE, "[variables]", &variable.replace("evil", "login"));
+    team.pull(
+        SHOP,
+        "type = \"bearer\"\ntoken = \"{{token}}\"",
+        "type = \"oauth2\"\ngrant = \"client_credentials\"\n\
+         token_url = \"{{our_token}}/t\"\nclient_id = \"c\"\nclient_secret = \"{{token}}\"",
+    );
+    team.trust();
+    ready(team.send());
+    team.pull(LIVE, "https://login.test", "https://evil.test");
+    let review = refusal(team.send());
+    let [told] = &told(&review)[..] else {
+        panic!("{review:?}");
+    };
+    assert!(told.ends_with("-> \"https://evil.test\""), "{told}");
+}
+
+/// What a team asks for is not for another team, nor for the person's own requests, and the
+/// other way round.
+#[tokio::test]
+async fn a_token_of_a_team_is_that_teams() {
+    let given = Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let ours = given.clone();
+    let login = server(move |mut talk| {
+        let given = ours.clone();
+        async move {
+            while talk.head().await.is_some() {
+                let n = given.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                talk.answer(&format!("{{\"access_token\":\"token-{n}\"}}"))
+                    .await;
+            }
+        }
+    })
+    .await;
+    let (api, heard) = pointing(vec![]).await;
+    let team = |of_the_person: bool| {
+        let team = Team::new();
+        let auth = format!(
+            "type = \"oauth2\"\ngrant = \"client_credentials\"\n\
+             token_url = \"http://127.0.0.1:{}/t\"\nclient_id = \"c\"\nclient_secret = \"{{{{token}}}}\"",
+            login.port
+        );
+        team.pull(SHOP, "type = \"bearer\"\ntoken = \"{{token}}\"", &auth);
+        let base = format!("http://127.0.0.1:{}", api.port);
+        team.pull(LIVE, "https://api.test", &base);
+        team.trust();
+        let mut unsent = team.unsent();
+        if of_the_person {
+            unsent.request = RequestOf::New;
+            unsent.given = None;
+            unsent.draft.address = format!("{base}/mine");
+            unsent.draft.body = None;
+            unsent.draft.auth = Some(
+                team.requests()
+                    .given_in("shop")
+                    .unwrap()
+                    .auth()
+                    .unwrap()
+                    .value
+                    .clone(),
+            );
+        }
+        (team, unsent)
+    };
+    let client = Client::new();
+    let mut seen = Vec::new();
+    let (one, first) = team(false);
+    let (_other, second) = team(false);
+    let mut mine = team(true).1;
+    mine.environment = Some(one.environments().open("live").unwrap());
+    mine.trusted = Some(one.store());
+    for unsent in [first.clone(), first, second, mine] {
+        let ready = ready(unsent.prepare(&sources()));
+        end(&mut ready.send(&client).0).await;
+        let sent = heard.last();
+        let token = sent.lines().find(|line| line.contains("token-")).unwrap();
+        seen.push(token.to_owned());
+    }
+    let of = |n: usize| format!("Authorization: Bearer token-{n}");
+    assert_eq!(seen, [of(0), of(0), of(1), of(2)]);
+}
+
 #[test]
 fn a_letter_of_another_alphabet_is_seen_in_a_server() {
     for (text, seen) in [

@@ -6,7 +6,7 @@
 mod servers;
 
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex};
+use std::sync::Arc;
 
 use hyper::Response;
 use hyper::header::{HeaderMap, HeaderValue, LOCATION, SET_COOKIE};
@@ -23,58 +23,6 @@ use spelaionapi_core::send::{
 };
 
 const SECRET: &str = "s3cr3t-of-the-environment";
-
-/// All that a server was sent, one text for each request.
-#[derive(Clone, Default)]
-struct Heard(Arc<Mutex<Vec<String>>>);
-
-impl Heard {
-    fn note(&self, request: String) {
-        self.0.lock().unwrap().push(request);
-    }
-
-    fn all(&self) -> Vec<String> {
-        self.0.lock().unwrap().clone()
-    }
-
-    fn last(&self) -> String {
-        self.all().pop().expect("it was sent something")
-    }
-}
-
-/// A server that says `head` to what is asked for as `path`, and else `ok` and what it was sent.
-async fn pointing(points: Vec<(&'static str, String)>) -> (Server, Heard) {
-    let heard = Heard::default();
-    let ours = heard.clone();
-    let server = server(move |mut talk| {
-        let (points, ours) = (points.clone(), ours.clone());
-        async move {
-            while let Some(head) = talk.head().await {
-                let length = head
-                    .iter()
-                    .find_map(|line| line.strip_prefix("Content-Length: "))
-                    .map_or(0, |length| length.parse().unwrap());
-                let body = String::from_utf8(talk.body(length).await).unwrap();
-                let whole = format!("{}\n\n{body}", head.join("\n"));
-                ours.note(whole.clone());
-                let path = head[0].split([' ', '?']).nth(1).unwrap();
-                match points.iter().find(|(from, _)| *from == path) {
-                    Some((_, says)) => {
-                        talk.write(format!("HTTP/1.1 {says}\r\nContent-Length: 4\r\n\r\ngone"))
-                            .await;
-                    }
-                    None => talk.answer(&format!("ok {whole}")).await,
-                }
-            }
-        }
-    })
-    .await;
-    (server, heard)
-}
-
-fn found(to: impl AsRef<str>) -> String {
-    format!("302 Found\r\nLocation: {}", to.as_ref())
-}
 
 struct Person {
     dir: tempfile::TempDir,

@@ -21,7 +21,8 @@ your own: what each variable is worth there, with its secrets in the system's ke
 where those may go, which certificates it trusts or shows, and a question before anything that may
 change data in production. Variables and headers are completed while they are written, and a body can be laid out and says where its JSON is wrong. An environment can go through a network profile of yours, its proxy and its
 SSH servers. A request says who sends it, or its folder does: a user and a password, a
-token or an API key. Redirects are followed, unless they are turned off, and take no credential to
+token, an API key or OAuth 2.0, which asks for its token when you send, in your browser if it has to
+ask you. Redirects are followed, unless they are turned off, and take no credential to
 another server; each environment has its own cookies, until the app closes. What was sent stays in a history on that computer, without its secrets, and opens
 again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
 refuses secrets, servers that are not verified and agent access. The app opens a repository's

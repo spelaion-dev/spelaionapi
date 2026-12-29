@@ -31,7 +31,7 @@ pub mod trust;
 
 pub use personal::{USER_DIR_VARIABLE, personal_folder};
 pub use problem::{FileProblem, ProblemReason};
-pub use secrets::literal_credentials;
+pub use secrets::credentials_written;
 pub use settings::{
     Appearance, EDITOR_FONT_SIZES, EditorSettings, HistorySettings, INTERFACE_SIZES,
     InvalidSetting, KeepFor, Language, RESPONSE_SIZES, ResponsePlace, ResponseSettings,

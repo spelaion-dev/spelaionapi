@@ -5,13 +5,17 @@ use std::fmt;
 use std::path::PathBuf;
 use std::time::Duration;
 
+use spelaion_files::FileOf;
+
 use super::Limits;
 use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, Written};
+use super::oauth::NeededToken;
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Row, Together,
-    encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced, variable_names,
+    Auth, Body, BodyFileProblem, Inherited, NotReplaced, Oauth2, Options, PathProblem, Row,
+    Together, encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced,
+    variable_names,
 };
 use crate::environments::Values;
 use crate::trust::FileNow;
@@ -83,9 +87,33 @@ pub enum DraftProblem {
     /// Nothing of a team is sent before the person reviewed it (`trust`).
     #[error("the team's folder is not trusted, or changed after it was")]
     NotTrusted,
+    #[error("the `{field}` of OAuth 2.0 is not a whole address that can be asked")]
+    OauthAddress { field: OauthAddress },
+    #[error("the `authorization_url` has `{name}`, which is written when the browser is opened")]
+    OauthParameter { name: String },
+    #[error("OAuth 2.0 needs the `client_id` that its server knows the client by")]
+    NoClient,
+    #[error("the `redirect_url` of OAuth 2.0 is not of this computer: http://127.0.0.1")]
+    NotRedirect,
     /// The same, of a file of its body.
     #[error("a file of the body is not as it was trusted")]
     FileNotTrusted(Box<FileNow>),
+}
+
+/// Which address of OAuth 2.0 is wrong, by its name in the file.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum OauthAddress {
+    Authorization,
+    Token,
+}
+
+impl std::fmt::Display for OauthAddress {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Authorization => "authorization_url",
+            Self::Token => "token_url",
+        })
+    }
 }
 
 /// What the values of `auth` say, in the order they are looked at.
@@ -95,6 +123,28 @@ fn texts_of(auth: &Auth) -> Vec<&String> {
         Auth::Basic { username, password } => vec![username, password],
         Auth::Bearer { token } => vec![token],
         Auth::ApiKey { name, value, .. } => vec![name, value],
+        Auth::Oauth2(oauth) => oauth.texts(),
+    }
+}
+
+/// What of `auth` is told to others than the server that gives the token, or says who that is.
+fn told_of(auth: &Auth) -> Vec<&String> {
+    match auth {
+        Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. } => Vec::new(),
+        Auth::Oauth2(Oauth2::ClientCredentials { token_url, .. }) => vec![token_url],
+        // All of it is in what the browser opens, and stays in its history.
+        Auth::Oauth2(Oauth2::AuthorizationCode {
+            authorization_url,
+            token_url,
+            client_id,
+            scope,
+            redirect_url,
+            client_secret: _,
+        }) => [authorization_url, token_url, client_id]
+            .into_iter()
+            .chain(scope)
+            .chain(redirect_url)
+            .collect(),
     }
 }
 
@@ -106,6 +156,8 @@ pub(crate) struct Uses {
     pub address: String,
     /// The ones of the name of a file.
     pub in_files: Vec<String>,
+    /// The ones that say who gives a token, or that the browser is told.
+    pub in_login: Vec<String>,
     /// The ones that only say which server a folder's credential is for. They are not sent.
     pub to_compare: Vec<String>,
     /// Whether there is a `{{` that starts none.
@@ -157,6 +209,10 @@ impl Draft {
         {
             let names = uses.add(file);
             uses.in_files.extend(names);
+        }
+        for text in told_of(&whole.given.auth) {
+            let names = variable_names(text).into_iter().map(str::to_owned);
+            uses.in_login.extend(names);
         }
         for base in &whole.given.own_servers {
             let names = variable_names(base).into_iter().map(str::to_owned);
@@ -256,13 +312,7 @@ impl Draft {
             headers.push((row.name, value));
         }
 
-        // A brace after the path is a character as any other.
-        let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
-        let path = replace_in_address(path, worth).map_err(|problem| match problem {
-            NotReplaced::Left(left) => DraftProblem::from(left),
-            NotReplaced::Path(problem) => problem.into(),
-        })?;
-        let query = replaced(query, |name| Some(encoded_in_path(&worth(name)?)))?;
+        let (path, query) = with_variables(&address, worth)?;
         let address = format!("{path}{query}");
 
         for credential in given.credentials {
@@ -282,6 +332,22 @@ impl Draft {
             Some(auth::Written::Header { name, value }) => headers.push((name, value)),
             Some(auth::Written::Parameter { pair }) => in_query = pair,
         }
+        let token = match &given.auth {
+            Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. } => None,
+            Auth::Oauth2(oauth) => {
+                let beside = given.beside.as_ref();
+                let team = beside.filter(|beside| beside.of == FileOf::Team);
+                Some(NeededToken::of(
+                    oauth,
+                    team.map(|team| team.apis.clone()),
+                    |text| Ok(replaced(text, worth)?),
+                    |address| {
+                        let (path, query) = with_variables(address.trim(), worth)?;
+                        Ok(format!("{path}{}", as_it_reads(&query)))
+                    },
+                )?)
+            }
+        };
 
         let mut in_path = BTreeMap::new();
         for (name, value) in &self.path {
@@ -317,6 +383,10 @@ impl Draft {
             )
             .collect();
         let outgoing = Outgoing::new(&self.method, &address, &headers, written.payload)?;
+        let outgoing = match token {
+            Some(token) => outgoing.with_token(token),
+            None => outgoing,
+        };
         let seconds = |given: Option<u32>| given.map(|n| Duration::from_secs(n.into()));
         let usual = Limits::default();
         let limits = Limits {
@@ -356,6 +426,21 @@ impl Whole {
             Some(_) | None => self.written.clone(),
         }
     }
+}
+
+/// `address` until its query, and the rest, with each variable as `worth` says and in its part.
+fn with_variables(
+    address: &str,
+    worth: impl Fn(&str) -> Option<String> + Copy,
+) -> Result<(String, String), DraftProblem> {
+    // A brace after the path is a character as any other.
+    let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+    let path = replace_in_address(path, worth).map_err(|problem| match problem {
+        NotReplaced::Left(left) => DraftProblem::from(left),
+        NotReplaced::Path(problem) => problem.into(),
+    })?;
+    let query = replaced(query, |name| Some(encoded_in_path(&worth(name)?)))?;
+    Ok((path, query))
 }
 
 /// `address` before its path, as whoever reads an address finds it: `https:/a.test` and

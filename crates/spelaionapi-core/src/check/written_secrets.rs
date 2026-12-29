@@ -8,7 +8,7 @@ use std::path::Path;
 use spelaion_files::is_hidden_char;
 
 use super::{Finding, Severity};
-use crate::collections::{FolderDefaults, Request, Row};
+use crate::collections::{Auth, FolderDefaults, Request, Row};
 use crate::environments::{Environment, Value};
 use crate::problem::{FileProblem, ProblemReason};
 use crate::secrets::{Hiding, USER, by_shape, in_order, replaced};
@@ -103,7 +103,10 @@ fn is_each_persons(user: &str) -> bool {
 }
 
 pub(super) fn in_folder(says: &FolderDefaults) -> Vec<String> {
-    told(|hiding| hiding.rows(&mut without_shape(&says.headers)))
+    told(|hiding| {
+        hiding.rows(&mut without_shape(&says.headers));
+        in_auth(says.auth.as_ref(), hiding);
+    })
 }
 
 pub(super) fn in_request(says: &Request) -> Vec<String> {
@@ -117,7 +120,21 @@ pub(super) fn in_request(says: &Request) -> Vec<String> {
         if let Some(body) = &says.body {
             hiding.body(&mut body.clone());
         }
+        in_auth(says.auth.as_ref(), hiding);
     })
+}
+
+/// In the addresses of who gives a token. Any other secret of `auth` written there does not load.
+fn in_auth(auth: Option<&Auth>, hiding: &mut Hiding) {
+    match auth {
+        Some(Auth::Oauth2(oauth)) => {
+            for address in oauth.addresses() {
+                hiding.address(address);
+            }
+        }
+        Some(Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. })
+        | None => {}
+    }
 }
 
 /// A text with a `${…}` is worth what each person has.

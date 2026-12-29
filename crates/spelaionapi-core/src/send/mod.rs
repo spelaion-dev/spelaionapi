@@ -13,6 +13,7 @@ mod draft;
 mod error;
 mod idle;
 mod lifecycle;
+mod oauth;
 mod outgoing;
 mod payload;
 mod pulse;
@@ -21,6 +22,7 @@ mod redirects;
 mod route;
 mod route_error;
 mod route_questions;
+mod sent_secrets;
 #[cfg(test)]
 mod tests;
 mod tls;
@@ -31,7 +33,7 @@ use std::time::{Duration, SystemTime};
 
 use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
-use hyper::header::{COOKIE, HOST, HeaderValue, SET_COOKIE};
+use hyper::header::{AUTHORIZATION, COOKIE, HOST, HeaderValue, SET_COOKIE};
 use hyper::{Request, Response, Uri};
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
@@ -43,6 +45,7 @@ use cookies::Cookies;
 use error::chain;
 use idle::{Idle, Key};
 use lifecycle::{Lifecycle, Stream};
+use oauth::{Tokens, token_for};
 use payload::{Sent, Upload};
 use receive::{drop_body, follow, head_of, receive};
 use redirects::{Next, after, tls_elsewhere};
@@ -53,11 +56,12 @@ use tls::TlsConfigs;
 pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{boundary, files_of, sent_parts, written_form};
 pub use cookies::CookieShown;
-pub(crate) use cookies::SentCookies;
-pub use draft::{Draft, DraftProblem};
+pub use draft::{Draft, DraftProblem, OauthAddress};
 pub(crate) use draft::{Made, Uses, as_it_reads};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
+pub(crate) use oauth::NeededToken;
+pub use oauth::{AskedToken, AskedWith, Browser, TokenProblem, TokenStep};
 pub use outgoing::{Outgoing, OutgoingProblem};
 pub(crate) use outgoing::{read_header, read_method};
 pub use payload::Payload;
@@ -68,6 +72,7 @@ pub(crate) use route::RouteParts;
 pub use route_error::{RouteError, RouteProblem, RouteStep};
 pub use route_questions::{Asked, RouteAnswer, RouteQuestion};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
+pub(crate) use sent_secrets::SentSecrets;
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
 
 /// How a request is sent: what its environment and its own options decide.
@@ -102,8 +107,8 @@ impl Default for Limits {
     }
 }
 
-/// Sends requests, and keeps connections open between them, and the cookies that the servers
-/// set. Clones share both.
+/// Sends requests, and keeps connections open between them, the cookies that the servers set
+/// and the tokens that they give. Clones share all of it.
 #[derive(Clone, Default)]
 pub struct Client {
     shared: Arc<Shared>,
@@ -115,6 +120,9 @@ struct Shared {
     routes: Arc<Routes>,
     tls: Arc<TlsConfigs>,
     cookies: Cookies,
+    tokens: Tokens,
+    /// `None`: a send that needs one fails.
+    browser: Option<Arc<dyn Browser>>,
 }
 
 /// A send under way. Dropping it cancels it.
@@ -124,13 +132,25 @@ pub struct Sending {
     /// The send ends when this is dropped.
     cancel: Option<oneshot::Sender<()>>,
     unverified: bool,
-    cookies: SentCookies,
+    sent: SentSecrets,
     waiting: Arc<Waiting>,
 }
 
 impl Client {
+    /// It opens no page: a request that needs the person to say yes in their browser fails.
     pub fn new() -> Self {
         Self::default()
+    }
+
+    /// One that opens with `browser` the pages where the person says yes.
+    pub fn with_browser(browser: Arc<dyn Browser>) -> Self {
+        let shared = Shared {
+            browser: Some(browser),
+            ..Shared::default()
+        };
+        Self {
+            shared: Arc::new(shared),
+        }
     }
 
     /// Sends `outgoing`, once. It needs a tokio runtime.
@@ -140,8 +160,8 @@ impl Client {
         let waiting = lifecycle.waiting();
         let unverified = terms.is_unverified(&outgoing);
         let shared = self.shared.clone();
-        let cookies = SentCookies::default();
-        let noted = cookies.clone();
+        let sent = SentSecrets::default();
+        let noted = sent.clone();
         tokio::spawn(async move {
             let lifecycle = Arc::new(lifecycle);
             tokio::select! {
@@ -155,7 +175,7 @@ impl Client {
             states,
             cancel,
             unverified,
-            cookies,
+            sent,
             waiting,
         }
     }
@@ -189,9 +209,9 @@ impl Terms {
 }
 
 impl Sending {
-    /// The cookies that go with it, for the history: it has them as they are sent.
-    pub(crate) fn cookies(&self) -> SentCookies {
-        self.cookies.clone()
+    /// The cookies and the tokens that go with it, for the history: it has them as they are sent.
+    pub(crate) fn sent(&self) -> SentSecrets {
+        self.sent.clone()
     }
 
     /// Whether its server is not verified. Whoever shows the send shows this too.
@@ -284,16 +304,22 @@ impl Passed {
 
 async fn run(
     shared: &Shared,
-    outgoing: Outgoing,
+    mut outgoing: Outgoing,
     terms: Terms,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
 ) {
     let whole = terms
         .limits
         .whole
         .and_then(|after| Deadline::new(Limit::Whole, after, lifecycle));
-    match exchange(shared, outgoing, terms, whole, cookies, lifecycle).await {
+    if let Some(needed) = outgoing.token.clone() {
+        match token_for(shared, &needed, &terms, whole, secrets, lifecycle).await {
+            Ok(token) => outgoing.headers.insert(AUTHORIZATION, token),
+            Err(error) => return lifecycle.failed(error),
+        };
+    }
+    match exchange(shared, outgoing, terms, whole, secrets, lifecycle).await {
         Ok(Ended::Whole {
             head,
             body,
@@ -327,7 +353,7 @@ async fn exchange(
     mut outgoing: Outgoing,
     mut terms: Terms,
     whole: Option<Deadline>,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Ended, SendError> {
     let mut followed = 0;
@@ -337,7 +363,7 @@ async fn exchange(
             response,
             sent,
             connection,
-        } = answer_to(shared, &outgoing, &terms, whole, cookies, lifecycle).await?;
+        } = answer_to(shared, &outgoing, &terms, whole, secrets, lifecycle).await?;
         let headers = response.headers();
         shared.cookies.take(
             &terms.environment,
@@ -357,7 +383,7 @@ async fn exchange(
             headers,
             has_gone,
             followed,
-            cookies,
+            secrets,
         ) {
             Next::End(why) => why,
             Next::Ask(asked) => {
@@ -379,6 +405,11 @@ async fn exchange(
                 continue;
             }
         };
+        if let Some(needed) = &outgoing.token {
+            let token = outgoing.headers.get(AUTHORIZATION);
+            let tokens = &shared.tokens;
+            tokens.answered(&terms.environment, needed, token, status);
+        }
         let head = Arc::new(head_of(&response));
         // The server had started to answer, and the rest of the body could not be read.
         let unread = |error: SendError| match sent.problem() {
@@ -425,7 +456,7 @@ async fn answer_to(
     outgoing: &Outgoing,
     terms: &Terms,
     whole: Option<Deadline>,
-    cookies: &SentCookies,
+    secrets: &SentSecrets,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Answered, SendError> {
     let key = Key {
@@ -441,7 +472,7 @@ async fn answer_to(
         .then(|| shared.cookies.header_for(&key.environment, outgoing, now))
         .flatten();
     if let Some(cookie) = &cookie {
-        cookies.note(cookie);
+        secrets.note_cookies(cookie);
     }
     let mut kept = shared.idle.take(&key);
     loop {
@@ -517,7 +548,8 @@ async fn connect(
         Err(passed) => {
             let phase = lifecycle.phase();
             // Nothing came back by the way: it may be of a network that is not there any more.
-            if phase == Phase::Tcp
+            // Of the way to who gives a token no part is told, and it may be the same.
+            if matches!(phase, Phase::Token | Phase::Tcp)
                 && let Some(route) = &key.route
             {
                 shared.routes.silent(&key.environment, route, started);

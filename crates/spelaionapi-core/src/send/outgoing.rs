@@ -1,6 +1,7 @@
 //! What is sent: a request with nothing left to replace, checked before anything is connected.
 
 use std::fmt;
+use std::sync::Arc;
 
 use hyper::header::{
     ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, HOST, HeaderMap, HeaderName, HeaderValue,
@@ -10,7 +11,9 @@ use hyper::http::uri::{Authority, PathAndQuery};
 use hyper::{Method, Uri};
 use url::{Host, Position, Url, form_urlencoded};
 
+use super::oauth::NeededToken;
 use super::payload::Payload;
+use super::tls::TlsSettings;
 
 /// What a send without a `User-Agent` of its own says.
 const OUR_NAME: &str = concat!("SpelaionAPI/", env!("CARGO_PKG_VERSION"));
@@ -50,6 +53,8 @@ pub struct Outgoing {
     /// Without `Host`.
     pub(super) headers: HeaderMap,
     pub(super) body: Payload,
+    /// The token that it goes with, which is got when it is sent.
+    pub(super) token: Option<Arc<NeededToken>>,
 }
 
 impl fmt::Debug for Outgoing {
@@ -113,7 +118,35 @@ impl Outgoing {
             target,
             headers: sent,
             body,
+            token: None,
         })
+    }
+
+    /// The same, which goes with the token that `needed` says.
+    pub(super) fn with_token(self, needed: NeededToken) -> Self {
+        Self {
+            token: Some(Arc::new(needed)),
+            ..self
+        }
+    }
+
+    /// The token that it goes with.
+    pub(crate) fn token(&self) -> Option<&NeededToken> {
+        self.token.as_deref()
+    }
+
+    /// `verify` says how the server that gives the token is verified, by whether it is reached
+    /// by TLS and is the one of this request.
+    pub(crate) fn with_token_verified<E>(
+        mut self,
+        verify: impl FnOnce(bool, bool) -> Result<TlsSettings, E>,
+    ) -> Result<Self, E> {
+        if let Some(token) = self.token.take() {
+            let mut token = NeededToken::clone(&token);
+            token.verified(&self, verify)?;
+            self.token = Some(Arc::new(token));
+        }
+        Ok(self)
     }
 
     /// Whether it goes by TLS.

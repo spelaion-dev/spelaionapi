@@ -185,7 +185,7 @@ jobs:
       - name: Its ports answer on this machine
         shell: bash
         run: |
-          for port in 24401 24402 24403 24404 24405 24411 24412 24421; do
+          for port in 24401 24402 24403 24404 24405 24411 24412 24421 24431 24432; do
             nc -z -w 5 127.0.0.1 "$port" || { echo "::error::127.0.0.1:$port does not answer"; exit 1; }
           done
           curl -q -sS --fail --cacert testing/docker/keys/ca.pem https://127.0.0.1:24402/echo
@@ -203,7 +203,7 @@ jobs:
         with:
           save-if: ${{ github.event_name == 'push' }}
       - name: The tests that send to them
-        run: cargo test --locked -p spelaionapi-core --test send_docker --test route -- --ignored
+        run: cargo test --locked -p spelaionapi-core --test send_docker --test route --test oauth_docker -- --ignored
       - name: The servers' state and logs
         if: failure()
         run: |

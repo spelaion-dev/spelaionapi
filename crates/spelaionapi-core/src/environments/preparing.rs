@@ -53,6 +53,9 @@ pub enum NotSent {
     SecretInFileName { name: String },
     #[error("the secret of `{name}` cannot be the name of a host")]
     SecretInHost { name: String },
+    /// The address of who gives the token, or something else that the browser is told.
+    #[error("the secret of `{name}` cannot be in what a token is asked for with in the open")]
+    SecretInLogin { name: String },
     #[error("{} cannot go to {to}: it is not in the environment's `hosts`", names.join(", "))]
     SecretElsewhere {
         /// The variables'.
@@ -60,6 +63,9 @@ pub enum NotSent {
         /// `https://api.test`.
         to: String,
     },
+    /// The token, or what it is asked for with.
+    #[error("an OAuth 2.0 token cannot go to {to}, nor be asked for there: it is not in `hosts`")]
+    TokenElsewhere { to: String },
     /// A server that is given one knows who this is.
     #[error("the client certificate cannot go to {to}: it is not in the environment's `hosts`")]
     CertificateElsewhere { to: String },
@@ -120,7 +126,7 @@ impl Ready {
     pub fn send(self, client: &Client) -> (Sending, Trace) {
         let unverified = self.is_unverified();
         let sending = client.send(self.outgoing, self.terms);
-        let trace = self.trace.sent_now(unverified, sending.cookies());
+        let trace = self.trace.sent_now(unverified, sending.sent());
         (sending, trace)
     }
 }
@@ -295,6 +301,14 @@ impl Unsent {
             Some(tls) if follows => tls_after_clear(&environment, tls, vetted.as_deref())?,
             Some(_) | None => TlsSettings::default(),
         };
+        // Who gives the token is another server, unless it is this one: always verified, and never
+        // shown the certificate.
+        let outgoing =
+            outgoing.with_token_verified(|is_secure, is_same| match &environment.says.tls {
+                Some(_) if is_same => Ok(tls.clone()),
+                Some(own) if is_secure => tls_after_clear(&environment, own, vetted.as_deref()),
+                Some(_) | None => Ok(TlsSettings::default()),
+            })?;
         let route = match tunnel {
             Some(tunnel) => Some(tunnel.route(&environment, sources)?),
             None => None,

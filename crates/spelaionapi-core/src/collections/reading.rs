@@ -8,13 +8,15 @@ use std::path::Path;
 use serde::Deserialize;
 use spelaion_files::FileOf;
 use toml_edit::{Document, Item, TableLike};
+use url::form_urlencoded;
 
 use super::guard::{body_file_stays_inside, is_by_variable};
 use super::model::{
-    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Oauth2, Options, Part,
     REQUEST_SCHEMA_VERSION, Request, Row,
 };
 use super::path::{PathPiece, path_pieces};
+use super::redirect_url::RedirectUrl;
 use super::template::{Piece, is_variable_name, pieces};
 use crate::captures::ToTake;
 use crate::problem::{FileProblem, ProblemReason, check_version};
@@ -59,6 +61,16 @@ pub enum RequestProblem {
     UnusedPathValue { name: String },
     #[error("it has no variable: a secret is written only in an environment")]
     LiteralSecret,
+    #[error("it says nothing: it is the name that the server knows the client by")]
+    NoClient,
+    #[error("it has a `#`: what is after it is never sent")]
+    AfterHash,
+    #[error("its query has `{name}`, which is written when the browser is opened")]
+    OwnParameter { name: String },
+    #[error(
+        "the browser comes back to this computer: http://127.0.0.1, with a port or not, and a path of letters and digits"
+    )]
+    NotRedirect,
     #[error("it is at least 1 second")]
     NoTime,
     #[error("the name of a variable has only letters, digits, `_`, `-` and `.`")]
@@ -383,6 +395,14 @@ enum AuthKind {
     Basic,
     Bearer,
     ApiKey,
+    Oauth2,
+}
+
+#[derive(Clone, Copy, Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum GrantKind {
+    ClientCredentials,
+    AuthorizationCode,
 }
 
 #[derive(Deserialize)]
@@ -395,6 +415,13 @@ struct RawAuth {
     name: Option<String>,
     value: Option<String>,
     r#in: Option<ApiKeyPlace>,
+    grant: Option<GrantKind>,
+    authorization_url: Option<String>,
+    token_url: Option<String>,
+    client_id: Option<String>,
+    client_secret: Option<String>,
+    scope: Option<String>,
+    redirect_url: Option<String>,
 }
 
 impl RawAuth {
@@ -407,6 +434,13 @@ impl RawAuth {
         fields.has("name", self.name.is_some());
         fields.has("value", self.value.is_some());
         fields.has("in", self.r#in.is_some());
+        fields.has("grant", self.grant.is_some());
+        fields.has("authorization_url", self.authorization_url.is_some());
+        fields.has("token_url", self.token_url.is_some());
+        fields.has("client_id", self.client_id.is_some());
+        fields.has("client_secret", self.client_secret.is_some());
+        fields.has("scope", self.scope.is_some());
+        fields.has("redirect_url", self.redirect_url.is_some());
         Ok(match self.r#type {
             AuthKind::None => {
                 fields.only(&[])?;
@@ -433,6 +467,36 @@ impl RawAuth {
                     place: need(&at, "in", self.r#in)?,
                 }
             }
+            AuthKind::Oauth2 => Auth::Oauth2(match need(&at, "grant", self.grant)? {
+                GrantKind::ClientCredentials => {
+                    fields.only(&["grant", "token_url", "client_id", "client_secret", "scope"])?;
+                    Oauth2::ClientCredentials {
+                        token_url: need(&at, "token_url", self.token_url)?,
+                        client_id: need(&at, "client_id", self.client_id)?,
+                        client_secret: need(&at, "client_secret", self.client_secret)?,
+                        scope: self.scope,
+                    }
+                }
+                GrantKind::AuthorizationCode => {
+                    fields.only(&[
+                        "grant",
+                        "authorization_url",
+                        "token_url",
+                        "client_id",
+                        "client_secret",
+                        "scope",
+                        "redirect_url",
+                    ])?;
+                    Oauth2::AuthorizationCode {
+                        authorization_url: need(&at, "authorization_url", self.authorization_url)?,
+                        token_url: need(&at, "token_url", self.token_url)?,
+                        client_id: need(&at, "client_id", self.client_id)?,
+                        client_secret: self.client_secret,
+                        scope: self.scope,
+                        redirect_url: self.redirect_url,
+                    }
+                }
+            }),
         })
     }
 }
@@ -697,6 +761,21 @@ pub(crate) fn split_address(url: &str) -> Option<(&str, &str)> {
 }
 
 fn check_whole_address(at: &Place, url: &str) -> Checked<()> {
+    check_server(at, url)?;
+    check_no_query(at, url)
+}
+
+/// An address of a server of OAuth 2.0: whole, and it may have a query (RFC 6749, 3.1 and 3.2).
+fn check_oauth_address(at: &Place, url: &str) -> Checked<()> {
+    check_server(at, url)?;
+    if url.contains('#') {
+        return Err(Wrong::new(at.clone(), RequestProblem::AfterHash));
+    }
+    Ok(())
+}
+
+/// Whether `url` starts with who it is of, and says no user.
+fn check_server(at: &Place, url: &str) -> Checked<()> {
     let wrong = |problem| Err(Wrong::new(at.clone(), problem));
     let Some((authority, _)) = split_address(url) else {
         return wrong(RequestProblem::NotAddress);
@@ -707,7 +786,7 @@ fn check_whole_address(at: &Place, url: &str) -> Checked<()> {
     if authority.contains('@') {
         return wrong(RequestProblem::CredentialsInUrl);
     }
-    check_no_query(at, url)
+    Ok(())
 }
 
 /// Every `{name}` of a url's path. Any other brace that is not a variable's is an error.
@@ -803,7 +882,54 @@ fn check_auth(auth: &Auth) -> Checked<()> {
             }
             secret("value", value)
         }
+        Auth::Oauth2(oauth) => {
+            if let Oauth2::AuthorizationCode {
+                authorization_url,
+                redirect_url,
+                ..
+            } = oauth
+            {
+                let own = at.key("authorization_url");
+                check_oauth_address(&own, authorization_url)?;
+                if let Some(name) = own_parameter(authorization_url) {
+                    return Err(Wrong::new(own, RequestProblem::OwnParameter { name }));
+                }
+                if let Some(url) = redirect_url
+                    && RedirectUrl::read(url).is_none()
+                {
+                    return Err(Wrong::new(
+                        at.key("redirect_url"),
+                        RequestProblem::NotRedirect,
+                    ));
+                }
+            }
+            check_oauth_address(&at.key("token_url"), oauth.token_url())?;
+            if oauth.client_id().trim().is_empty() {
+                return Err(Wrong::new(at.key("client_id"), RequestProblem::NoClient));
+            }
+            oauth
+                .client_secret()
+                .map_or(Ok(()), |value| secret("client_secret", value))
+        }
     }
+}
+
+/// The first parameter of `url`, which the browser opens, that only a send can say: with two of
+/// one, which of them counts is up to whoever reads them.
+pub(crate) fn own_parameter(url: &str) -> Option<String> {
+    const OWN: [&str; 8] = [
+        "response_type",
+        "response_mode",
+        "client_id",
+        "redirect_uri",
+        "scope",
+        "state",
+        "code_challenge",
+        "code_challenge_method",
+    ];
+    let (_, query) = url.split_once('?')?;
+    let mut names = form_urlencoded::parse(query.as_bytes()).map(|(name, _)| name.into_owned());
+    names.find(|name| OWN.contains(&name.as_str()))
 }
 
 fn check_body(body: &Body, whose: Whose<'_>) -> Checked<()> {
