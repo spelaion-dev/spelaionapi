@@ -1338,9 +1338,24 @@ impl Hiding {
     /// The same, of one whose user is looked for only after its `//` and with no spaces: `url`
     /// was asked already, or it is a text for people.
     pub fn address_as_written(&mut self, address: &str) -> String {
+        self.address_with(address, in_address)
+    }
+
+    /// The same, when `worth` gives a text with what its variables are worth: in
+    /// `https://a.test{{path}}ana@b.test`, what is before the `@` can be a server and its path.
+    pub fn address_worth(&mut self, address: &str, worth: impl Fn(&str) -> String) -> String {
+        self.address_with(address, |path| {
+            let is_who_sends = |one: &Found| {
+                one.name != USER || !worth(&path[one.at.clone()]).contains(['/', '\\', '?', '#'])
+            };
+            in_address(path).into_iter().filter(is_who_sends).collect()
+        })
+    }
+
+    fn address_with(&mut self, address: &str, places: impl Fn(&str) -> Vec<Found>) -> String {
         let (whole, after) = address.split_at(address.find('#').unwrap_or(address.len()));
         let (path, query) = whole.split_at(whole.find('?').unwrap_or(whole.len()));
-        let found = in_address(path);
+        let found = places(path);
         self.told_all(path, &found);
         let mut now = replaced(path, &found, self.instead);
         for (at, piece) in query.split_inclusive(['?', '&']).enumerate() {
