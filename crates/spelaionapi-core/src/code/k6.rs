@@ -3,22 +3,21 @@
 //! the script, and is told. What is secret is read by k6 from its environment
 //! (`secret_words`).
 
-use std::collections::{BTreeMap, BTreeSet};
+use std::collections::BTreeMap;
 
 use spelaion_files::secret_reading::SecretSources;
 
-use super::secret_words::{SecretWords, used_as_secrets, used_in_any};
+use super::secret_words::{Kind, SecretWords, known_in_all, used_as_secrets};
 use super::text::{Quotes, quoted};
-use super::wanted::{Sent, Stretch, Value, Wanted, stretches_with};
+use super::wanted::{Sent, Stretch, Value, Wanted, is, stretches_with};
 use crate::collections::{Auth, Folder, RequestEntry, ResolveError};
 use crate::copied::Resolved;
 use crate::environments::{
-    NotSent, OpenEnvironment, RequestOf, SavedRequest, Unsent, WithWords, told_in,
+    NotSent, OpenEnvironment, RequestOf, SavedRequest, Unsent, WithWords, texts_in,
 };
 use crate::folders::{Folders, Placed};
 use crate::problem::FileProblem;
 use crate::proxy::PersonsProxy;
-use crate::secrets::{by_shape, in_order, replaced};
 use crate::send::{Draft, DraftProblem, Parts, boundary};
 use crate::trust::{TrustedFolders, visible};
 
@@ -170,11 +169,11 @@ pub fn copy_as_k6(requests: Vec<OfScript>, runs: Runs, sources: &SecretSources) 
     let environment = requests
         .iter()
         .find_map(|one| one.unsent.as_ref().ok()?.environment.clone());
-    let told = environment.as_ref().map(|one| told_in(one, sources));
+    let texts = environment.as_ref().map(|one| texts_in(one, sources));
     let all = requests.iter().filter_map(|one| one.unsent.as_ref().ok());
     // Of all of them, before any is written.
-    let secret = used_in_any(all.map(parts_of).collect(), &told.unwrap_or_default());
-    let mut words = SecretWords::new();
+    let known = known_in_all(all.map(parts_of).collect(), &texts.unwrap_or_default());
+    let mut words = SecretWords::new(known);
     let mut files = Files::default();
     let mut sends = String::new();
     let mut script = Script {
@@ -190,12 +189,12 @@ pub fn copy_as_k6(requests: Vec<OfScript>, runs: Runs, sources: &SecretSources) 
         let mut own = words.clone();
         let written = unsent
             .map_err(NotWritten::DoesNotLoad)
-            .and_then(|unsent| wanted(unsent, &mut own, &secret, sources));
+            .and_then(|unsent| wanted(unsent, &mut own, sources));
         match written {
             Err(why) => script.left_out.push((name, why)),
             Ok((to, wanted)) => {
                 words = own;
-                sends.push_str(&send(&name, &wanted, &words, &mut files));
+                sends.push_str(&send(&name, &wanted, &mut words, &mut files));
                 script.requests += 1;
                 if !script.servers.contains(&to) {
                     script.servers.push(to);
@@ -208,7 +207,8 @@ pub fn copy_as_k6(requests: Vec<OfScript>, runs: Runs, sources: &SecretSources) 
     }
     script.asked = words.names();
     let environment = environment.as_ref().map(OpenEnvironment::name);
-    script.text = whole(&script, environment, runs, &files, &sends);
+    let environment = environment.map(|name| words.known().out_of(name));
+    script.text = whole(&script, environment.as_deref(), runs, &files, &sends);
     script
 }
 
@@ -244,7 +244,6 @@ fn parts_of(unsent: &Unsent) -> Parts {
 fn wanted(
     unsent: Unsent,
     words: &mut SecretWords,
-    secret: &BTreeSet<String>,
     sources: &SecretSources,
 ) -> Result<(String, Wanted), NotWritten> {
     let WithWords {
@@ -262,7 +261,7 @@ fn wanted(
         body: draft.body.clone(),
     };
     words.take_out(&mut parts);
-    let used = used_as_secrets(&parts, |name| values.told(name), secret)?;
+    let used = used_as_secrets(&parts, |name| values.told(name), &words.known().variables)?;
     let used: BTreeMap<String, String> = used
         .into_iter()
         .map(|name| (name.clone(), words.variable(&name)))
@@ -283,6 +282,10 @@ fn wanted(
         .is_some_and(|rest| rest.starts_with('/'))
     {
         let names = used.into_keys().collect();
+        return Err(NotWritten::Secret { names });
+    }
+    let names = words.known().in_server(&to);
+    if !names.is_empty() {
         return Err(NotWritten::Secret { names });
     }
     let resolved = Resolved {
@@ -315,8 +318,8 @@ impl Files {
     }
 }
 
-fn send(name: &str, wanted: &Wanted, words: &SecretWords, files: &mut Files) -> String {
-    let text = |text: &str| words.in_javascript(text);
+fn send(name: &str, wanted: &Wanted, words: &mut SecretWords, files: &mut Files) -> String {
+    let mut text = |text: &str| words.in_javascript(text, Kind::Text);
     let mut headers = String::new();
     for (name, value) in wanted.joined_headers() {
         let written = text(&name);
@@ -337,8 +340,8 @@ fn send(name: &str, wanted: &Wanted, words: &SecretWords, files: &mut Files) -> 
     }
     let body = match &wanted.body {
         Sent::Nothing => "null".to_owned(),
-        Sent::Text(body) => lines(body, words),
-        Sent::File(path) => files.name(text(path)),
+        Sent::Text(body) => lines(body, words, kind_of(wanted)),
+        Sent::File(path) => files.name(words.in_javascript(path, Kind::Text)),
         Sent::Parts(pieces) => {
             let boundary = boundary();
             headers.push_str(&format!(
@@ -350,8 +353,8 @@ fn send(name: &str, wanted: &Wanted, words: &SecretWords, files: &mut Files) -> 
             let all: Vec<String> = stretches_with(pieces, &boundary)
                 .into_iter()
                 .map(|stretch| match stretch {
-                    Stretch::Text(one) => lines(&one, words),
-                    Stretch::File(path) => files.name(text(&path)),
+                    Stretch::Text(one) => lines(&one, words, Kind::Text),
+                    Stretch::File(path) => files.name(words.in_javascript(&path, Kind::Text)),
                     Stretch::Boundary => quoted(&boundary, Quotes::JavaScript),
                 })
                 .collect();
@@ -367,8 +370,7 @@ fn send(name: &str, wanted: &Wanted, words: &SecretWords, files: &mut Files) -> 
         options.push_str(&format!("    headers: {{\n{headers}    }},\n"));
     }
     // Without it, k6 would tell each request by its address, with its secrets.
-    let shapes = in_order(by_shape(name).collect());
-    let name = visible(&replaced(name, &shapes, "…"), false);
+    let name = visible(&words.known().out_of(name), false);
     options.push_str(&format!(
         "    tags: {{ name: {} }},\n",
         quoted(&name, Quotes::JavaScript)
@@ -376,17 +378,33 @@ fn send(name: &str, wanted: &Wanted, words: &SecretWords, files: &mut Files) -> 
     format!(
         "  http.request({}, {}, {body}, {{\n{options}  }});\n",
         quoted(&wanted.method, Quotes::JavaScript),
-        text(&wanted.address)
+        words.in_javascript(&wanted.address, Kind::Address)
     )
 }
 
-/// `text` in its lines, so that a body can be read.
-fn lines(text: &str, words: &SecretWords) -> String {
-    let all: Vec<&str> = text.split('\n').collect();
-    if let [one] = all[..] {
-        return words.in_javascript(one);
+/// What the body of `wanted` is, by what it is said to be.
+fn kind_of(wanted: &Wanted) -> Kind {
+    let mut headers = wanted.headers.iter();
+    let said = headers.find(|(name, _)| is(name, "content-type"));
+    let said = said
+        .map(|(_, value)| value.to_lowercase())
+        .unwrap_or_default();
+    if said.contains("json") {
+        Kind::Json
+    } else if said.contains("x-www-form-urlencoded") {
+        Kind::Form
+    } else {
+        Kind::Text
     }
-    let one = |line: &&str| format!("    {},\n", words.in_javascript(line));
+}
+
+/// `text` in its lines, so that a body can be read.
+fn lines(text: &str, words: &mut SecretWords, kind: Kind) -> String {
+    if !text.contains('\n') || words.has_one_of_lines(text) {
+        return words.in_javascript(text, kind);
+    }
+    let all: Vec<&str> = text.split('\n').collect();
+    let one = |line: &&str| format!("    {},\n", words.in_javascript(line, kind));
     let all: String = all.iter().map(one).collect();
     format!("[\n{all}  ].join(\"\\n\")")
 }
@@ -899,6 +917,192 @@ export default function () {
         );
         let script = script(personal.path(), "one", Some("e"));
         assert_eq!((script.requests, script.asked), (1, Vec::new()));
+    }
+
+    /// The script of a request that has `secret` where it is known to be one, and of `shown`, in
+    /// each order and with the environment `variables`. What nobody may read in it is not there.
+    fn beside_a_secret(secret: &str, shown: &str, variables: &str, never: &[&str]) -> Script {
+        let environment = format!("schema_version = 1\n[variables]\n{variables}");
+        let whole = |more: &str| {
+            let start = "schema_version = 1\nmethod = \"POST\"\n";
+            let address = if more.starts_with("url") {
+                ""
+            } else {
+                "url = \"https://a.test/x\"\n"
+            };
+            format!("{start}{address}{more}")
+        };
+        let mut last = None;
+        for (one, other) in [("b", "a"), ("a", "b")] {
+            let personal = tempfile::tempdir().unwrap();
+            write(
+                personal.path(),
+                &[
+                    ("environments/e.toml", &environment),
+                    (&format!("apis/one/{one}.toml"), &whole(secret)),
+                    (&format!("apis/one/{other}.toml"), &whole(shown)),
+                ],
+            );
+            let script = script(personal.path(), "one", Some("e"));
+            for never in never {
+                assert!(!script.text.contains(never), "{shown}{}", script.text);
+            }
+            last = Some(script);
+        }
+        last.unwrap()
+    }
+
+    const KEY: &str = "headers = [{ name = \"X-Api-Key\", value = \"hunter2xyz\" }]\n";
+
+    /// A variable of another request is worth the same.
+    #[test]
+    fn a_secret_that_is_written_in_one_request_is_not_told_by_a_variable_of_another() {
+        for (shown, variables) in [
+            ("{{client}}", "client = \"hunter2xyz\""),
+            // As a piece of it.
+            ("{{client}}", "client = \"id hunter2xyz, 3\""),
+            ("a{{client}}b", "client = \"unter2xy\""),
+        ] {
+            let shown = shown.replace("a{{client}}b", "h{{client}}z");
+            let shown = format!(
+                "query = [{{ name = \"client\", value = \"{shown}\" }}]\n\
+                 [body]\ntype = \"text\"\ntext = \"is {shown}\"\n"
+            );
+            let script = beside_a_secret(KEY, &shown, variables, &["hunter", "unter2"]);
+            assert_eq!(script.requests, 2, "{script:?}");
+            assert!(
+                script.text.contains("encodeURIComponent(API_"),
+                "{}",
+                script.text
+            );
+        }
+    }
+
+    /// Nor is it told where it is written again, whatever is said that it is there.
+    #[test]
+    fn a_secret_that_is_written_in_one_request_is_not_in_another() {
+        for (shown, written) in [
+            (
+                "query = [{ name = \"client\", value = \"hunter2xyz\" }, { name = \"page\", value = \"2\" }]\n",
+                "encodeURIComponent(API_X_API_KEY) + \"&page=2\"",
+            ),
+            (
+                "url = \"https://a.test/hunter2xyz/x\"\n",
+                "/\" + encodeURIComponent(API_X_API_KEY) + \"/x\"",
+            ),
+            (
+                "url = \"https://a.test/{a}\"\npath = { a = \"hunter2xyz\" }\n",
+                "a.test/\" + encodeURIComponent(API_X_API_KEY)",
+            ),
+            (
+                "headers = [{ name = \"X-Note\", value = \"of hunter2xyz\" }]\n",
+                "\"of \" + API_X_API_KEY",
+            ),
+            (
+                "[auth]\ntype = \"basic\"\nusername = \"hunter2xyz\"\npassword = \"{{other}}\"\n",
+                "b64encode(API_X_API_KEY + \":\"",
+            ),
+            (
+                "[body]\ntype = \"json\"\ntext = '{\"note\": \"hunter2xyz\"}'\n",
+                "JSON.stringify(API_X_API_KEY)",
+            ),
+            (
+                "[body]\ntype = \"form\"\nfields = [{ name = \"note\", value = \"hunter2xyz\" }]\n",
+                "encodeURIComponent(API_X_API_KEY).replace",
+            ),
+            (
+                "[body]\ntype = \"multipart\"\nparts = [{ name = \"note\", value = \"hunter2xyz\" }]\n",
+                "API_X_API_KEY + \"",
+            ),
+            ("name = \"Of hunter2xyz\"\n", "name: \"Of …\""),
+        ] {
+            let shown = shown.to_owned();
+            let script =
+                beside_a_secret(KEY, &shown, "other = \"pass\"", &["hunter", "aHVudGVyMnh5"]);
+            assert_eq!(script.requests, 2, "{shown}{script:?}");
+            assert!(script.text.contains(written), "{shown}{}", script.text);
+            let others = script.asked.iter().filter(|name| *name != "API_X_API_KEY");
+            assert!(
+                others.count() <= usize::from(shown.contains("{{other}}")),
+                "{:?}",
+                script.asked
+            );
+        }
+        // In base64 it is another text, which is asked for too.
+        let encoded = "headers = [{ name = \"X-Note\", value = \"aHVudGVyMnh5eg==\" }]\n";
+        let script = beside_a_secret(KEY, encoded, "", &["aHVu"]);
+        assert_eq!(script.asked, ["API_X_API_KEY", "API_X_API_KEY_2"]);
+        // One that is in the name of the server cannot be left to anything.
+        let server = "url = \"https://hunter2xyz.test/\"\n";
+        let script = beside_a_secret(KEY, server, "", &["hunter"]);
+        assert_eq!((script.requests, script.left_out.len()), (1, 1));
+        assert!(!format!("{script:?}").contains("hunter"));
+        // A short word of it can be there by chance.
+        let short = KEY.replace("hunter2xyz", "test");
+        let script = beside_a_secret(&short, "", "", &[]);
+        assert_eq!(script.requests, 2);
+        assert!(
+            script.text.contains("\"https://a.test/x\""),
+            "{}",
+            script.text
+        );
+    }
+
+    /// What says that it is one is what it is called in the environment, and nobody uses it.
+    #[test]
+    fn what_the_environment_has_as_a_secret_is_not_in_a_request_that_has_it_written() {
+        let shown = "query = [{ name = \"client\", value = \"hunter2xyz\" }, { name = \"of\", value = \"{{of}}\" }]\n";
+        let variables = "password = \"hunter2xyz\"\nof = \"hunter2xyz\"";
+        let script = beside_a_secret("", shown, variables, &["hunter"]);
+        assert_eq!(script.asked, ["API_OF", "API_PASSWORD"], "{}", script.text);
+    }
+
+    /// `hunter!2"x&` is written in another way in each place.
+    #[test]
+    fn a_secret_is_known_however_it_is_written() {
+        let ways = [
+            "headers = [{ name = \"X-Api-Key\", value = 'hunter!2\"x&' }]\n",
+            "query = [{ name = \"api_key\", value = 'hunter!2\"x&' }]\n",
+            "[body]\ntype = \"json\"\ntext = '{\"password\": \"hunter!2\\\"x&\"}'\n",
+            "[body]\ntype = \"json\"\ntext = '{\"password\": \"hunter\\u00212\\\"x\\u0026\"}'\n",
+            "[body]\ntype = \"form\"\nfields = [{ name = \"password\", value = 'hunter!2\"x&' }]\n",
+            // `ana:hunter!2"x&`, as somebody writes it by hand.
+            "headers = [{ name = \"Authorization\", value = \"Basic YW5hOmh1bnRlciEyIngm\" }]\n",
+            "headers = [{ name = \"X-Api-Key\", value = 'hunter%212%22x%26' }]\n",
+        ];
+        let places = [
+            "url = 'https://a.test/hunter%212%22x%26/x'\n",
+            "url = 'https://a.test/hunter!2%22x&/x'\n",
+            "query = [{ name = \"client\", value = 'hunter!2\"x&' }]\n",
+            "query = [{ name = \"client\", value = \"{{client}}\" }]\n",
+            "headers = [{ name = \"X-Note\", value = 'of hunter!2\"x&' }]\n",
+            "[body]\ntype = \"json\"\ntext = '{\"note\": \"hunter!2\\\"x&\"}'\n",
+            "[body]\ntype = \"json\"\ntext = '{\"note\": \"hunter\\u00212\\\"x\\u0026\"}'\n",
+            "[body]\ntype = \"form\"\nfields = [{ name = \"note\", value = 'hunter!2\"x&' }]\n",
+            "[body]\ntype = \"xml\"\ntext = '<a>hunter!2&quot;x&amp;</a>'\n",
+        ];
+        for way in ways {
+            for place in places {
+                let variables = "client = 'hunter!2\"x&'";
+                let script = beside_a_secret(way, place, variables, &["hunter", "YW5hOmh1"]);
+                assert_eq!(script.requests, 2, "{way}{place}{script:?}");
+            }
+        }
+        // One of several lines, as a private key is.
+        let key = "headers = [{ name = \"X-Api-Key\", value = \"{{key}}\" }]\n";
+        let shown = "[body]\ntype = \"text\"\ntext = \"of\\nfirst line\\nsecond line\\nend\"\n";
+        let variables = "key = \"first line\\nsecond line\"";
+        let key_in_body = key.replace(
+            "headers = [{ name = \"X-Api-Key\", value = \"{{key}}\" }]",
+            "[auth]\ntype = \"basic\"\nusername = \"ana\"\npassword = \"{{key}}\"",
+        );
+        let script = beside_a_secret(&key_in_body, shown, variables, &["first", "second"]);
+        assert_eq!(script.requests, 2, "{script:?}");
+        assert!(
+            script.text.contains("\"of\\n\" + API_KEY + \"\\nend\""),
+            "{}",
+            script.text
+        );
     }
 
     #[test]

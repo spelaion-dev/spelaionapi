@@ -49,7 +49,7 @@ pub use preparing::{
 pub use preview::{BodyPiece, HeaderShown, Piece, Preview};
 pub use reading::{EnvironmentProblem, InvalidEnvironment};
 pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
-pub(crate) use secret_values::{Values, told_in};
+pub(crate) use secret_values::{Texts, Values, texts_in};
 pub(crate) use send_guard::covers;
 pub(crate) use send_guard::is_read;
 pub use send_guard::{Keeping, Question, Why};

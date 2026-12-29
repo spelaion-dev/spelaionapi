@@ -6,7 +6,10 @@
 use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet};
 use std::hash::{BuildHasher, Hasher, RandomState};
+use std::ops::Range;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD_NO_PAD;
 use spelaion_files::Secret;
 
 use super::k6::NotWritten;
@@ -14,9 +17,11 @@ use super::text::{Quotes, quoted};
 use crate::collections::{
     Auth, Body, Content, Row, around_variables, encoded_in_path, variables_in,
 };
+use crate::environments::Texts;
+use crate::known_secrets::KnownSecrets;
 use crate::secrets::{
     Found, Hiding, by_shape, in_address, in_order, is_document, is_scheme, places_in_text,
-    places_in_value,
+    places_in_value, replaced,
 };
 use crate::send::Parts;
 
@@ -30,12 +35,16 @@ pub(super) struct SecretWords {
     /// What every word starts with, and nothing else has.
     start: String,
     asked: Vec<Asked>,
+    /// What is a secret anywhere in the program.
+    known: Known,
 }
 
 #[derive(Clone)]
 struct Asked {
     /// In the program's environment: `API_TOKEN`.
     name: String,
+    /// What it was called where it was found.
+    called: String,
     of: Of,
 }
 
@@ -47,9 +56,114 @@ enum Of {
     Written(Secret),
 }
 
+/// The secrets of all the requests of a program, by what they say: where one has a secret and
+/// nothing says that it is one, another can tell. No `Debug`.
+#[derive(Clone, Default)]
+pub(super) struct Known {
+    /// The variables that some request uses as a secret.
+    pub variables: BTreeSet<String>,
+    all: Vec<KnownOne>,
+    /// The same, by their place in `all`.
+    found: KnownSecrets,
+}
+
+#[derive(Clone)]
+struct KnownOne {
+    called: String,
+    of: Of,
+    says: Secret,
+}
+
+/// How long one is that is not in the name of a server by chance, as `test` is.
+const NOT_BY_CHANCE: usize = 8;
+
+impl Known {
+    fn add(&mut self, called: &str, of: Of, says: &str) {
+        let is_a_word = matches!(says, "true" | "false" | "null") || is_scheme(says);
+        if is_a_word || says.trim().is_empty() || self.of(says).is_some() {
+            return;
+        }
+        self.found.add(&self.all.len().to_string(), says);
+        self.all.push(KnownOne {
+            called: called.to_owned(),
+            of,
+            says: Secret::new(says),
+        });
+    }
+
+    fn of(&self, says: &str) -> Option<&KnownOne> {
+        self.all.iter().find(|one| one.says.expose() == says)
+    }
+
+    /// Where `text` has one, and which.
+    fn places_in(&self, text: &str) -> Vec<(Range<usize>, &KnownOne)> {
+        let found = self.found.places_in(text).into_iter();
+        let one = |Found { name, at, .. }| Some((at, self.all.get(name.parse::<usize>().ok()?)?));
+        found.filter_map(one).collect()
+    }
+
+    /// `text`, which is only to be read, without them nor what may be one by its shape.
+    pub fn out_of(&self, text: &str) -> String {
+        let known = self.found.places_in(text).into_iter();
+        replaced(text, &in_order(known.chain(by_shape(text)).collect()), "…")
+    }
+
+    /// What the ones that are in the name of the server `to` are called. A word of its name can be
+    /// a short one by chance.
+    pub fn in_server(&self, to: &str) -> Vec<String> {
+        let places = self.places_in(to).into_iter();
+        let long = places.filter(|(at, _)| at.len() >= NOT_BY_CHANCE);
+        long.map(|(_, one)| one.called.clone()).collect()
+    }
+}
+
+/// What a text of the program is, and so how a secret is written in it.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Kind {
+    Text,
+    /// It starts with its server, which is told.
+    Address,
+    Form,
+    Json,
+}
+
+impl Kind {
+    /// What `written`, a piece of one, says, whether it is written as inside a string of a JSON,
+    /// and how it is encoded.
+    fn read(self, written: &str) -> (String, bool, Encoded) {
+        let as_it_is = || (written.to_owned(), false, Encoded::No);
+        let decoded = |written: &str, encoded| {
+            let pair = format!("a={}", written.replace('&', "%26"));
+            let says = url::form_urlencoded::parse(pair.as_bytes()).next();
+            match says {
+                // What is not a text is left as it is.
+                Some((_, says)) if !says.contains('\u{fffd}') => {
+                    (says.into_owned(), false, encoded)
+                }
+                Some(_) | None => as_it_is(),
+            }
+        };
+        let in_json = || serde_json::from_str::<String>(&format!("\"{written}\"")).ok();
+        match self {
+            Self::Address => decoded(&written.replace('+', "%2B"), Encoded::InAddress),
+            Self::Form => decoded(written, Encoded::InForm),
+            Self::Json => in_json().map_or_else(as_it_is, |says| (says, true, Encoded::No)),
+            Self::Text => {
+                let is_written_so = |says: &String| {
+                    let again = serde_json::to_string(says).unwrap_or_default();
+                    says != written && again == format!("\"{written}\"")
+                };
+                let says = in_json().filter(is_written_so);
+                says.map_or_else(as_it_is, |says| (says, true, Encoded::No))
+            }
+        }
+    }
+}
+
 /// A secret where it goes.
-struct Placed<'a> {
-    name: &'a str,
+struct Placed {
+    /// In the program's environment.
+    name: String,
     /// It is inside a string of a JSON.
     in_json: bool,
     encoded: Encoded,
@@ -66,17 +180,23 @@ enum Encoded {
 
 enum Stretch<'a> {
     Text(&'a str),
-    Secret(Placed<'a>),
+    Secret(Placed),
 }
 
 impl SecretWords {
-    pub fn new() -> Self {
+    pub fn new(known: Known) -> Self {
         // Its keys are the system's, at random, and each is another.
         let random = || RandomState::new().build_hasher().finish();
         Self {
             start: format!("k6x{:016x}{:016x}x", random(), random()),
             asked: Vec::new(),
+            known,
         }
+    }
+
+    /// What is a secret anywhere in the program.
+    pub fn known(&self) -> &Known {
+        &self.known
     }
 
     /// What the person has to give to the program, by its name there.
@@ -86,12 +206,17 @@ impl SecretWords {
 
     /// The word of the variable `name`.
     pub fn variable(&mut self, name: &str) -> String {
+        let at = self.taken_variable(name);
+        self.word(&at.to_string())
+    }
+
+    /// Where the variable `name` is among what is asked.
+    fn taken_variable(&mut self, name: &str) -> usize {
         let is_it = |asked: &Asked| matches!(&asked.of, Of::Variable(own) if own == name);
-        let at = match self.asked.iter().position(is_it) {
+        match self.asked.iter().position(is_it) {
             Some(at) => at,
             None => self.ask(name, Of::Variable(name.to_owned())),
-        };
-        self.word(&at.to_string())
+        }
     }
 
     fn word(&self, says: &str) -> String {
@@ -129,7 +254,8 @@ impl SecretWords {
 
     fn ask(&mut self, called: &str, of: Of) -> usize {
         let name = self.new_name(called);
-        self.asked.push(Asked { name, of });
+        let called = called.to_owned();
+        self.asked.push(Asked { name, called, of });
         self.asked.len() - 1
     }
 
@@ -372,7 +498,7 @@ impl SecretWords {
     }
 
     /// `text` and the words that it has.
-    fn stretches<'a>(&'a self, text: &'a str) -> Vec<Stretch<'a>> {
+    fn stretches<'a>(&self, text: &'a str) -> Vec<Stretch<'a>> {
         let mut all = Vec::new();
         let mut rest = text;
         while let Some(at) = rest.find(self.start.as_str()) {
@@ -391,7 +517,7 @@ impl SecretWords {
         all
     }
 
-    fn placed<'a>(&'a self, text: &'a str) -> Option<(Placed<'a>, &'a str)> {
+    fn placed<'a>(&self, text: &'a str) -> Option<(Placed, &'a str)> {
         let all = [
             ("!~", "!", Encoded::No),
             ("%21~", "%21", Encoded::InAddress),
@@ -405,15 +531,70 @@ impl SecretWords {
             .asked
             .get(number.unwrap_or(says).parse::<usize>().ok()?)?;
         let placed = Placed {
-            name: &asked.name,
+            name: asked.name.clone(),
             in_json: number.is_some(),
             encoded,
         };
         Some((placed, after))
     }
 
+    /// `text`, which has no words, with the secrets that are known in the places where nothing
+    /// said that they were one.
+    fn known_in<'a>(&mut self, text: &'a str, kind: Kind, is_first: bool) -> Vec<Stretch<'a>> {
+        let server = if kind == Kind::Address && is_first {
+            let after = text.find("://").map_or(0, |at| at + 3);
+            text[after..].find('/').map_or(text.len(), |at| after + at)
+        } else {
+            0
+        };
+        let places = self.known.places_in(&text[server..]).into_iter();
+        let places: Vec<(Range<usize>, KnownOne)> = places
+            .map(|(at, one)| (server + at.start..server + at.end, one.clone()))
+            .collect();
+        let mut all = Vec::new();
+        let mut from = 0;
+        for (at, one) in places {
+            if at.start > from {
+                all.push(Stretch::Text(&text[from..at.start]));
+            }
+            from = at.end;
+            let (says, in_json, encoded) = kind.read(&text[at]);
+            // It can be there in another way, as in base64: then it is asked for as it is there.
+            let asked = match self.known.of(&says).cloned() {
+                Some(KnownOne {
+                    of: Of::Variable(name),
+                    ..
+                }) => self.taken_variable(&name),
+                Some(KnownOne { called, .. }) => self.taken(&called, &says),
+                None => self.taken(&one.called, &says),
+            };
+            all.push(Stretch::Secret(Placed {
+                name: self.asked[asked].name.clone(),
+                in_json,
+                encoded,
+            }));
+        }
+        if from < text.len() || all.is_empty() {
+            all.push(Stretch::Text(&text[from..]));
+        }
+        all
+    }
+
+    /// Whether a secret of `text` has more than one line.
+    pub fn has_one_of_lines(&self, text: &str) -> bool {
+        let places = self.known.places_in(text);
+        places.into_iter().any(|(at, _)| text[at].contains('\n'))
+    }
+
     /// `text` as JavaScript writes it, with each secret read by its name.
-    pub fn in_javascript(&self, text: &str) -> String {
+    pub fn in_javascript(&mut self, text: &str, kind: Kind) -> String {
+        let mut stretches = Vec::new();
+        for (at, stretch) in self.stretches(text).into_iter().enumerate() {
+            match stretch {
+                Stretch::Text(text) => stretches.extend(self.known_in(text, kind, at == 0)),
+                secret @ Stretch::Secret(_) => stretches.push(secret),
+            }
+        }
         let one = |stretch: Stretch<'_>| match stretch {
             Stretch::Text(text) => quoted(text, Quotes::JavaScript),
             Stretch::Secret(Placed {
@@ -421,7 +602,7 @@ impl SecretWords {
                 in_json,
                 encoded,
             }) => {
-                let mut written = name.to_owned();
+                let mut written = name;
                 if in_json {
                     written = format!("JSON.stringify({written}).slice(1, -1)");
                 }
@@ -429,24 +610,33 @@ impl SecretWords {
                     Encoded::No => written,
                     Encoded::InAddress => format!("encodeURIComponent({written})"),
                     Encoded::InForm => {
-                        format!("encodeURIComponent({written}).replace(/%20/g, \"+\")")
+                        // The letters that a form encodes and it does not.
+                        let others = "replace(/[!'()~]/g, escape)";
+                        format!("encodeURIComponent({written}).replace(/%20/g, \"+\").{others}")
                     }
                 }
             }
         };
-        let all: Vec<String> = self.stretches(text).into_iter().map(one).collect();
+        let all: Vec<String> = stretches.into_iter().map(one).collect();
         all.join(" + ")
     }
 }
 
-/// The variables that some of `all` uses as a secret: what one request shows is no secret for
-/// another. `told` has what each one is worth. A request that cannot be sent counts too.
-pub(super) fn used_in_any(all: Vec<Parts>, told: &BTreeMap<String, String>) -> BTreeSet<String> {
-    let mut words = SecretWords::new();
+/// What is a secret in some of `all`, or in the environment, whose variables are worth what `texts`
+/// has: what one request shows is no secret for another. A request that cannot be sent counts too.
+pub(super) fn known_in_all(all: Vec<Parts>, texts: &Texts) -> Known {
+    let mut words = SecretWords::new(Known::default());
     let mut each: Vec<Parts> = all.into_iter().flat_map(one_by_one).collect();
     for parts in &mut each {
         words.take_out(parts);
     }
+    let mut written: Vec<(String, Secret)> = Vec::new();
+    for Asked { called, of, .. } in &words.asked {
+        if let Of::Written(says) = of {
+            written.push((called.clone(), says.clone()));
+        }
+    }
+    let told = &texts.told;
     let mut secret = BTreeSet::new();
     loop {
         let before = secret.len();
@@ -455,16 +645,68 @@ pub(super) fn used_in_any(all: Vec<Parts>, told: &BTreeMap<String, String>) -> B
             let _ = find_used(parts, |name| told.get(name).cloned(), &mut secret);
         }
         // Another variable can say the same.
-        let worth: BTreeSet<&String> = secret.iter().filter_map(|name| told.get(name)).collect();
+        let mut worth: BTreeSet<&str> = secret
+            .iter()
+            .filter_map(|name| Some(told.get(name)?.as_str()))
+            .collect();
+        let others = written.iter().chain(&texts.may_be);
+        worth.extend(others.map(|(_, says)| says.expose()));
         let same = told
             .iter()
-            .filter(|(_, own)| !own.is_empty() && worth.contains(own));
+            .filter(|(_, own)| !own.is_empty() && worth.contains(own.as_str()));
         let same: Vec<String> = same.map(|(name, _)| name.clone()).collect();
         secret.extend(same);
         if secret.len() == before {
-            return secret;
+            break;
         }
     }
+    let mut known = Known::default();
+    for (called, says) in &written {
+        known.add(called, Of::Written(says.clone()), says.expose());
+    }
+    let of_told = secret
+        .iter()
+        .filter_map(|name| Some((name, told.get(name)?.as_str())));
+    let of_others = texts
+        .may_be
+        .iter()
+        .map(|(name, says)| (name, says.expose()));
+    let of_variables: Vec<(&String, &str)> = of_others.chain(of_told).collect();
+    for (name, says) in &of_variables {
+        known.add(name, Of::Variable((*name).clone()), says);
+    }
+    // One is written in a place as that place needs it, and in another as that one does.
+    let of_written = written.iter().map(|(called, says)| (called, says.expose()));
+    for (called, says) in of_written.chain(of_variables) {
+        for also in said_by(says) {
+            known.add(called, Of::Written(Secret::new(&*also)), &also);
+        }
+    }
+    known.variables = secret;
+    known
+}
+
+/// What `secret` says if it was written as in an address, in a JSON, in a body or as the
+/// credentials of a user.
+fn said_by(secret: &str) -> Vec<String> {
+    let mut all = vec![
+        secret.trim().to_owned(),
+        secret.replace("\r\n", "\n"),
+        Kind::Address.read(secret).0,
+        Kind::Json.read(secret).0,
+    ];
+    let decoded = STANDARD_NO_PAD.decode(secret.trim().trim_end_matches('='));
+    let decoded = decoded.ok().and_then(|bytes| String::from_utf8(bytes).ok());
+    let is_text = |text: &String| !text.chars().any(char::is_control);
+    if let Some((user, password)) = decoded
+        .filter(is_text)
+        .as_deref()
+        .and_then(|d| d.split_once(':'))
+    {
+        let secret = if password.is_empty() { user } else { password };
+        all.push(secret.to_owned());
+    }
+    all
 }
 
 /// Each thing that `parts` has, alone: what is wrong with one does not hide the others.
