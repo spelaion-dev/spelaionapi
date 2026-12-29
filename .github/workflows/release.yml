@@ -1,6 +1,7 @@
 # The installers of the app and of its command line, after SpelaionSSH's and SpelaionDB's
 # workflows (docs/releasing.md). release-tag.yml starts it on `main` for a version's tag: it
-# verifies the tag, builds its commit, checks what came out and publishes it.
+# verifies the tag, builds its commit, checks what came out, waits for a person to approve it,
+# signs it and publishes it.
 #
 # - Windows: an NSIS installer, per user (no administrator), in English and Spanish.
 # - macOS: a dmg for each architecture, built and checked on a Mac of its own; macOS 12 or later.
@@ -10,18 +11,21 @@
 # Each one carries the command line, `spelaionapi`, beside the app. It is also published by
 # itself, for a CI that checks a repository (`spelaionapi check`).
 #
-# Signed updates: every build takes `tauri.update.conf.json`, so each system's installer gets a
-# signature and `latest.json` names them for the app. A release signs with the secret
-# RELEASE_UPDATE_KEY of the `release-signing` environment, and its public half must be in that
-# file: without either, the build stops and nothing is published. The signatures must verify
-# against the public key that the build gave the app, or nothing is published either.
+# Signed updates: every build takes `tauri.update.conf.json`, whose public key goes into the app.
+# The private one is the secret RELEASE_UPDATE_KEY of the `release-signing` environment, and only
+# the job "sign" has it. That job runs nothing of the project nor of what it depends on: the
+# builds do, and any build script among hundreds could read what they are given. So they are
+# given no secret at all, and signing-workflows.test.mjs fails if one comes back. The signatures
+# must verify against the public key that is in the repository, or nothing is published.
+#
+# A person: the environment makes the job "sign" wait until one approves it, and the first job
+# stops a release whose environment does not (.github/scripts/signing-environment.mjs).
 #
 # Rehearsal: a pull request that changes any of the files below runs every job but the last,
-# with no secret and a key made on the runner and thrown away with it. So does running this by
-# hand with its fields empty. What it builds stays as the run's artifacts.
+# with no secret and with keys made on the runners and thrown away with them. So does running
+# this by hand with its fields empty. What it builds stays as the run's artifacts.
 #
-# Signing by Windows and by Apple waits for the owners' certificates. The steps are here, and do
-# nothing while their secrets do not exist.
+# Signing by Windows and by Apple waits for the owners' certificates (docs/releasing.md).
 #
 # Versions: actions are pinned to a commit (the comment names the release) and Rust to a
 # version, the same ones as ci.yml: bump them together.
@@ -33,6 +37,7 @@ on:
       - .github/workflows/release.yml
       - .github/workflows/release-tag.yml
       - .github/scripts/release-source.sh
+      - .github/scripts/signing-environment.mjs
       # The release profile.
       - Cargo.toml
       - apps/cli/Cargo.toml
@@ -72,6 +77,8 @@ jobs:
     timeout-minutes: 10
     permissions:
       contents: read
+      # To read the rules of the signing environment.
+      actions: read
     outputs:
       tag: ${{ steps.source.outputs.tag }}
       sha: ${{ steps.source.outputs.sha }}
@@ -92,14 +99,27 @@ jobs:
           RELEASE_TAG: ${{ inputs.release_tag }}
           RELEASE_SHA: ${{ inputs.release_sha }}
         run: bash .github/scripts/release-source.sh
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      # Before anything is built, and before a job names the environment: GitHub would make one
+      # that does not exist, with no rules. With `main`'s script, and not the tag's.
+      - name: Check that the signing environment waits for a person
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+          RELEASE_TAG: ${{ steps.source.outputs.tag }}
+        run: |
+          if [ -n "$RELEASE_TAG" ]; then
+            node .github/scripts/signing-environment.mjs
+          else
+            node .github/scripts/signing-environment.mjs --report
+          fi
       - name: Check out the verified revision
         shell: bash
         env:
           REVISION: ${{ steps.source.outputs.sha }}
         run: git checkout --detach "$REVISION"
-      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
-        with:
-          node-version: 24
       # The tag (in a rehearsal, nothing), the app, its page and the crates agree on the version.
       - id: version
         name: Check the versions
@@ -127,10 +147,10 @@ jobs:
   app:
     name: Installers · ${{ matrix.name }}
     needs: version
+    # No environment and no secret, in a release either: it runs the build scripts of everything
+    # that the app depends on.
     env:
       PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' }}
-    # Only a release: a rehearsal has no environment, and so none of its secrets.
-    environment: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' && 'release-signing' || '' }}
     runs-on: ${{ matrix.os }}
     timeout-minutes: 90
     permissions:
@@ -193,33 +213,6 @@ jobs:
           cache-dependency-path: apps/desktop/package-lock.json
       - working-directory: apps/desktop
         run: npm ci
-      # Windows code signing, once the owners have a certificate. Only for a tag, and only when
-      # the secret exists: the certificate goes into this runner's store and Tauri signs the app,
-      # the command line and the installer with it, by its thumbprint.
-      - name: Windows code signing, when its certificate exists
-        if: runner.os == 'Windows' && env.PRODUCTION == 'true'
-        shell: pwsh
-        env:
-          WINDOWS_CERTIFICATE: ${{ secrets.WINDOWS_CERTIFICATE }}
-          WINDOWS_CERTIFICATE_PASSWORD: ${{ secrets.WINDOWS_CERTIFICATE_PASSWORD }}
-        run: |
-          if (-not $env:WINDOWS_CERTIFICATE) {
-            Write-Output "::warning title=Not signed::The Windows installer is not code-signed: there is no WINDOWS_CERTIFICATE secret. SmartScreen warns whoever runs it (docs/releasing.md)."
-            exit 0
-          }
-          $file = Join-Path $env:RUNNER_TEMP 'certificate.pfx'
-          [IO.File]::WriteAllBytes($file, [Convert]::FromBase64String($env:WINDOWS_CERTIFICATE))
-          $password = ConvertTo-SecureString $env:WINDOWS_CERTIFICATE_PASSWORD -AsPlainText -Force
-          $certificate = Import-PfxCertificate -FilePath $file -CertStoreLocation Cert:\CurrentUser\My -Password $password
-          Remove-Item $file
-          $config = @{ bundle = @{ windows = @{
-            certificateThumbprint = $certificate.Thumbprint
-            digestAlgorithm = 'sha256'
-            timestampUrl = 'http://timestamp.digicert.com'
-          } } } | ConvertTo-Json -Depth 5
-          $configFile = Join-Path $env:RUNNER_TEMP 'signing.conf.json'
-          Set-Content -Path $configFile -Value $config
-          "SIGNING_CONFIG=$configFile" >> $env:GITHUB_ENV
       # Tauri's `externalBin` (only in tauri.update.conf.json) takes it from there, by its target.
       - name: Build the command line
         shell: bash
@@ -231,47 +224,36 @@ jobs:
           if [ "$RUNNER_OS" = Windows ]; then exe=.exe; fi
           mkdir -p apps/desktop/src-tauri/binaries
           cp "target/$TARGET/release/spelaionapi$exe" "apps/desktop/src-tauri/binaries/spelaionapi-$TARGET$exe"
-      # macOS signing and notarization, once the owners have an Apple Developer account: Tauri
-      # reads these variables. An empty one is unset, since Tauri takes one that exists, even
-      # empty, as given. Without them the app is signed ad hoc (`signingIdentity` "-" in
+      # Without a certificate, the macOS app is signed ad hoc (`signingIdentity` "-" in
       # tauri.conf.json), which Apple Silicon needs to run it at all.
+      #
+      # Tauri packs an update only if it can sign it. It gets a key that is made here and that
+      # nothing trusts, and its signatures stay behind: the job "sign" makes those that count. In
+      # a release Tauri warns that this key is not the app's, and it is right. In a rehearsal the
+      # app is given its public half, since there may be no other yet.
       - name: Build the installers
         working-directory: apps/desktop
         shell: bash
         env:
           TARGET: ${{ matrix.target }}
           BUNDLES: ${{ matrix.bundles }}
-          TAURI_SIGNING_PRIVATE_KEY: ${{ env.PRODUCTION == 'true' && secrets.RELEASE_UPDATE_KEY || '' }}
-          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.PRODUCTION == 'true' && secrets.RELEASE_UPDATE_KEY_PASSWORD || '' }}
-          APPLE_CERTIFICATE: ${{ env.PRODUCTION == 'true' && secrets.APPLE_CERTIFICATE || '' }}
-          APPLE_CERTIFICATE_PASSWORD: ${{ env.PRODUCTION == 'true' && secrets.APPLE_CERTIFICATE_PASSWORD || '' }}
-          APPLE_SIGNING_IDENTITY: ${{ env.PRODUCTION == 'true' && secrets.APPLE_SIGNING_IDENTITY || '' }}
-          APPLE_ID: ${{ env.PRODUCTION == 'true' && secrets.APPLE_ID || '' }}
-          APPLE_PASSWORD: ${{ env.PRODUCTION == 'true' && secrets.APPLE_PASSWORD || '' }}
-          APPLE_TEAM_ID: ${{ env.PRODUCTION == 'true' && secrets.APPLE_TEAM_ID || '' }}
         run: |
-          for name in APPLE_CERTIFICATE APPLE_CERTIFICATE_PASSWORD APPLE_SIGNING_IDENTITY APPLE_ID APPLE_PASSWORD APPLE_TEAM_ID; do
-            if [ -z "${!name}" ]; then unset "$name"; fi
-          done
-          if [ "$RUNNER_OS" = macOS ] && [ -z "${APPLE_SIGNING_IDENTITY:-}" ]; then
-            echo "::warning title=Not signed::The macOS app is signed ad hoc and not notarized: Gatekeeper blocks its first start until it is allowed in System Settings (docs/releasing.md)."
-          fi
+          case "$RUNNER_OS" in
+            Windows) echo "::warning title=Not signed::The Windows installer is not code-signed: SmartScreen warns whoever runs it (docs/releasing.md)." ;;
+            macOS) echo "::warning title=Not signed::The macOS app is signed ad hoc and not notarized: Gatekeeper blocks its first start until it is allowed in System Settings (docs/releasing.md)." ;;
+          esac
+          key="$RUNNER_TEMP/throwaway.key"
+          npx tauri signer generate -w "$key" --ci > /dev/null
+          export TAURI_SIGNING_PRIVATE_KEY="$key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
           config="$RUNNER_TEMP/update.conf.json"
           if [ "$PRODUCTION" = true ]; then
-            if [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
-              echo "::error::Set RELEASE_UPDATE_KEY in the release-signing environment (docs/releasing.md)."
-              exit 1
-            fi
             node scripts/release.mjs update-config "$config"
           else
-            # Signs this rehearsal only, and is gone with the runner.
-            npx tauri signer generate -w "$RUNNER_TEMP/rehearsal.key" --ci > /dev/null
-            export TAURI_SIGNING_PRIVATE_KEY="$RUNNER_TEMP/rehearsal.key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""
-            node scripts/release.mjs update-config "$config" "$RUNNER_TEMP/rehearsal.key.pub"
+            node scripts/release.mjs update-config "$config" "$key.pub"
           fi
-          npm run tauri build -- --bundles "$BUNDLES" --target "$TARGET" --config "$config" ${SIGNING_CONFIG:+--config "$SIGNING_CONFIG"} -- --locked
-      # With each one's update signature beside it. The macOS dmg, and its update (the app as a
-      # `.app.tar.gz`), are named after the Mac that they are for.
+          npm run tauri build -- --bundles "$BUNDLES" --target "$TARGET" --config "$config" -- --locked
+      # The macOS dmg, and its update (the app as a `.app.tar.gz`), are named after the Mac that
+      # they are for.
       - name: Collect the installers and the command line
         shell: bash
         env:
@@ -284,15 +266,13 @@ jobs:
           out="target/$TARGET/release"
           bundle="$out/bundle"
           case "$RUNNER_OS" in
-            Windows) cp "$bundle"/nsis/*-setup.exe "$bundle"/nsis/*-setup.exe.sig dist/ ;;
+            Windows) cp "$bundle"/nsis/*-setup.exe dist/ ;;
             macOS)
               dmgs=("$bundle"/dmg/*.dmg)
               test "${#dmgs[@]}" = 1 || { echo "::error::Expected one dmg in $bundle/dmg, found ${#dmgs[@]}."; exit 1; }
               cp "${dmgs[0]}" "dist/SpelaionAPI_${VERSION}_${PLATFORM}.dmg"
-              cp "$bundle/macos/SpelaionAPI.app.tar.gz" "dist/SpelaionAPI_${VERSION}_${PLATFORM}.app.tar.gz"
-              cp "$bundle/macos/SpelaionAPI.app.tar.gz.sig" "dist/SpelaionAPI_${VERSION}_${PLATFORM}.app.tar.gz.sig" ;;
-            Linux)
-              for kind in appimage/*.AppImage deb/*.deb rpm/*.rpm; do cp "$bundle"/$kind "$bundle"/$kind.sig dist/; done ;;
+              cp "$bundle/macos/SpelaionAPI.app.tar.gz" "dist/SpelaionAPI_${VERSION}_${PLATFORM}.app.tar.gz" ;;
+            Linux) cp "$bundle"/appimage/*.AppImage "$bundle"/deb/*.deb "$bundle"/rpm/*.rpm dist/ ;;
           esac
           name="spelaionapi-cli_${VERSION}_${PLATFORM}"
           mkdir "$name"
@@ -312,11 +292,6 @@ jobs:
           path: dist/*
           if-no-files-found: error
           retention-days: 14
-      # A secret that is not the key that the app trusts stops the release here: every installed
-      # copy would refuse its updates.
-      - name: Check the update signatures against the key that the app trusts
-        shell: bash
-        run: node apps/desktop/scripts/release.mjs verify-artifacts dist "$RUNNER_TEMP/update.conf.json"
 
       # ── Install and start each installer ────────────────────────────────────────────────
       # Each check installs it as a person would, runs the command line that came with it, and
@@ -423,11 +398,82 @@ jobs:
           run fedora:latest rpm "/dist/$rpm" "$VERSION"
           run ubuntu:24.04 appimage "/dist/$appimage" "$VERSION"
 
+  # The only job with the key of the updates. In a release it waits for a person, who approves it
+  # in the run's page once every installer was built and started.
+  #
+  # Nothing of the project, nor of what it depends on, runs here: no checkout, no package manager,
+  # and what was built is read and never started. It signs with Tauri's own program, from its
+  # release and known by its SHA-256, and not with the one that package-lock.json names. An
+  # installer does not change when it is signed: the signature is a file beside it.
+  sign:
+    name: Sign the updates
+    needs: [version, app]
+    env:
+      PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' }}
+    # Only a release: a rehearsal has no environment, and so none of its secrets.
+    environment: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' && 'release-signing' || '' }}
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: installers-*
+          path: dist
+          merge-multiple: true
+      # After what was built, which cannot take its place. The same one as update-key-check.yml.
+      - name: Get Tauri's signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 5 --output "$RUNNER_TEMP/signer.tgz" \
+            https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.1/cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          echo "a7ce5f42f83c7c6d943b64497969a36d496ca7a10f5be1c4e231e4c29684a245  $RUNNER_TEMP/signer.tgz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/signer.tgz" -C "$RUNNER_TEMP" cargo-tauri
+      # Each for this version, which the app asks of a signature: an old installer cannot be given
+      # as a newer one.
+      - name: Sign what the app updates itself with
+        shell: bash
+        env:
+          VERSION: ${{ needs.version.outputs.version }}
+          TAURI_SIGNING_PRIVATE_KEY: ${{ env.PRODUCTION == 'true' && secrets.RELEASE_UPDATE_KEY || '' }}
+          TAURI_SIGNING_PRIVATE_KEY_PASSWORD: ${{ env.PRODUCTION == 'true' && secrets.RELEASE_UPDATE_KEY_PASSWORD || '' }}
+        run: |
+          set -euo pipefail
+          mkdir signatures
+          if [ "$PRODUCTION" != true ]; then
+            # Signs this rehearsal only, and is gone with the runner.
+            "$RUNNER_TEMP/cargo-tauri" signer generate -w "$RUNNER_TEMP/rehearsal.key" --ci > /dev/null
+            TAURI_SIGNING_PRIVATE_KEY=$(cat "$RUNNER_TEMP/rehearsal.key")
+            mv "$RUNNER_TEMP/rehearsal.key.pub" signatures/
+          elif [ -z "$TAURI_SIGNING_PRIVATE_KEY" ]; then
+            echo "::error::Set RELEASE_UPDATE_KEY in the release-signing environment (docs/releasing.md)."
+            exit 1
+          fi
+          for kind in '*-setup.exe' '*_apple-silicon.app.tar.gz' '*_intel.app.tar.gz' '*.AppImage' '*.deb' '*.rpm'; do
+            files=(dist/$kind)
+            if [ "${#files[@]}" != 1 ] || [ ! -f "${files[0]}" ]; then
+              echo "::error::Expected one $kind to sign, found: ${files[*]}"
+              exit 1
+            fi
+            "$RUNNER_TEMP/cargo-tauri" signer sign --app-version "$VERSION" "${files[0]}" > /dev/null
+            mv "${files[0]}.sig" signatures/
+          done
+          ls -l signatures
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: update-signatures
+          path: signatures/*
+          if-no-files-found: error
+          retention-days: 14
+
   # latest.json, which the app reads to look for an update, and SHA256SUMS, with which a person
   # checks what they downloaded.
   manifest:
     name: Update manifest and checksums
-    needs: [version, app]
+    needs: [version, app, sign]
+    env:
+      PRODUCTION: ${{ github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != '' }}
     runs-on: ubuntu-latest
     timeout-minutes: 10
     permissions:
@@ -447,8 +493,27 @@ jobs:
           merge-multiple: true
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
+          name: update-signatures
+          path: signatures
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
           name: release-notes
           path: notes
+      # A secret that is not the key that the app trusts stops the release here: every installed
+      # copy would refuse its updates. In a release that key is the one in the repository, whatever
+      # the builds say.
+      - name: Check the update signatures against the key that the app trusts
+        shell: bash
+        run: |
+          set -euo pipefail
+          config="$RUNNER_TEMP/update.conf.json"
+          if [ "$PRODUCTION" = true ]; then
+            node apps/desktop/scripts/release.mjs update-config "$config"
+          else
+            node apps/desktop/scripts/release.mjs update-config "$config" signatures/rehearsal.key.pub
+          fi
+          mv signatures/*.sig dist/
+          node apps/desktop/scripts/release.mjs verify-artifacts dist "$config"
       - name: Write latest.json and SHA256SUMS
         shell: bash
         env:
@@ -473,7 +538,7 @@ jobs:
 
   release:
     name: Publish the release
-    needs: [version, app, manifest]
+    needs: [version, app, sign, manifest]
     if: github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != ''
     runs-on: ubuntu-latest
     timeout-minutes: 15
@@ -485,6 +550,10 @@ jobs:
           pattern: installers-*
           path: dist
           merge-multiple: true
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: update-signatures
+          path: dist
       - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
         with:
           name: update-manifest
