@@ -577,9 +577,13 @@ impl SecretWords {
         // password it would go to another place.
         let by_chance =
             |at: &Range<usize>| path.contains(&at.start) && !can_be_looked_for(&text[at.clone()]);
+        // The `/` after the server stays, whatever has it: with `abc` in its place, it would all go
+        // to `https://a.testabc`.
+        let is_after_server = kind == Kind::Address && server > 0;
+        let from = server + usize::from(is_after_server);
         let places: Vec<(Range<usize>, KnownOne)> = places
-            .map(|(at, one)| (server + at.start..server + at.end, one.clone()))
-            .filter(|(at, _)| !by_chance(at))
+            .map(|(at, one)| ((server + at.start).max(from)..server + at.end, one.clone()))
+            .filter(|(at, _)| !at.is_empty() && !by_chance(at))
             .collect();
         let mut all = Vec::new();
         let mut from = 0;
@@ -689,6 +693,54 @@ fn written_in(each: &mut [Parts]) -> Vec<(String, Secret)> {
     words.asked.into_iter().filter_map(one).collect()
 }
 
+/// The secrets of `text`, which is written for people: only what can be nothing else. After `Auth:`
+/// there can be the name of a header, a path or a variable.
+fn said_in(text: &str) -> Vec<(String, Secret)> {
+    let mut own = String::new();
+    around_variables(text, |text| {
+        own.push_str(text);
+        own.push(' ');
+        String::new()
+    });
+    let mut all = Vec::new();
+    for Found { name, at, .. } in places_in_text(&own) {
+        let place = own[at].trim_matches(['"', '\'']);
+        let has_its_shape =
+            by_shape(place).any(|one| one.name.is_empty() && one.at.len() == place.len());
+        if has_its_shape {
+            all.push((name, Secret::new(place)));
+            continue;
+        }
+        let pieces = pieces(place).into_iter().chain([place.to_owned()]);
+        let secrets = pieces.filter(|piece| is_nothing_else(piece));
+        all.extend(secrets.map(|piece| (name.clone(), Secret::new(piece))));
+    }
+    all
+}
+
+/// Whether `word` is a secret wherever it is written, and no path, name, number or date. The
+/// digits of a name end its words, as in `address_line_1` and `OAuth2Client`; in `hunter2xyz`
+/// they are inside.
+fn is_nothing_else(word: &str) -> bool {
+    if word.contains(['/', '\\']) || word.contains(char::is_whitespace) || !is_only_a_secret(word) {
+        return false;
+    }
+    let letters: Vec<char> = word.chars().collect();
+    // A variable of a shell starts with a `$`.
+    let has_a_sign = letters[1..].iter().any(|c| "!$^~#".contains(*c))
+        && letters.iter().any(char::is_ascii_digit);
+    let mut after_digits = letters
+        .windows(2)
+        .enumerate()
+        .filter(|(_, two)| two[0].is_ascii_digit() && two[1].is_alphabetic());
+    let is_inside = |(at, two): (usize, &[char])| {
+        let mut before = letters[..at].iter().rev();
+        let before = before.find(|c| !c.is_ascii_digit());
+        two[1].is_lowercase() && before.is_some_and(|c| c.is_alphabetic())
+    };
+    has_a_sign || after_digits.clone().count() > 1 || after_digits.any(is_inside)
+}
+
 /// What is a secret in some of `all`, in the environment, whose variables are worth what `texts`
 /// has, or in what is `saved` and nobody sends: what one shows is no secret for another. A request
 /// that cannot be sent counts too.
@@ -699,6 +751,7 @@ pub(super) fn known_in_all(all: Vec<Parts>, saved: &Saved, texts: &Texts) -> Kno
     let mut others = written_in(&mut beside);
     // Nobody sends it: a word would be taken out of where it is by chance.
     others.retain(|(_, says)| can_be_looked_for(says.expose()));
+    others.extend(saved.texts().iter().flat_map(|text| said_in(text)));
     each.append(&mut beside);
     each.retain(has_variables);
 

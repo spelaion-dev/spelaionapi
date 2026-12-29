@@ -1354,6 +1354,100 @@ export default function () {
         assert_eq!(script.asked, [""; 0], "{}", script.text);
     }
 
+    /// What a person writes of a collection beside the name of a secret, and is none.
+    #[test]
+    fn what_is_only_said_beside_the_name_of_a_secret_changes_nothing() {
+        let request = |more: &str| {
+            format!(
+                "schema_version = 1\nmethod = \"POST\"\nurl = \"{{{{base_url}}}}/oauth2/token\"\n{more}"
+            )
+        };
+        let shown = "query = [{ name = \"sort\", value = \"user_id\" }, { name = \"for\", value = \"3600\" }]\n\
+             headers = [{ name = \"X-Api-Key\", value = \"{{key}}\" }, { name = \"X-Until\", value = \"2026-12-31\" }]\n\
+             [body]\ntype = \"json\"\ntext = '{\"user_id\": 1, \"sort\": \"address_line_1\", \"by\": \"sha256_base64_v2\", \"kind\": \"OAuth2ClientCredentials\", \"at\": \"$.data[0].user_id\", \"in\": \"v1/users/2/oauth2\", \"for\": \"86400s\", \"see\": \"https://a.test/oauth2/token\", \"set\": \"$API_KEY_2\"}'\n";
+        let environment = "schema_version = 1\n[variables]\nbase_url = \"https://a.test\"\nkey = \"hunter2xyz\"\n";
+        let with = |file: &str, says: &str| {
+            let personal = tempfile::tempdir().unwrap();
+            let files = [
+                ("environments/e.toml", environment),
+                ("apis/one/a.toml", &request(shown)),
+                (file, says),
+            ];
+            write(personal.path(), &files);
+            script(personal.path(), "one", Some("e"))
+        };
+        let expected = with("apis/two/z.toml", &request(""));
+        assert_eq!(
+            (expected.requests, &*expected.asked),
+            (1, &["API_KEY".to_owned()][..])
+        );
+        for said in [
+            "Token: /oauth2/token",
+            "Token: {{base_url}}/oauth2/token",
+            "Token: {{base_url}}",
+            "Auth: X-Api-Key",
+            "Primary key: user_id",
+            "Primary key: address_line_1",
+            "Token: valid for 3600 seconds",
+            "Token: 3600",
+            "Token: 86400s",
+            "Token: sha256_base64_v2",
+            "Auth: OAuth2ClientCredentials",
+            "Key: $.data[0].user_id",
+            "Key: $API_KEY_2",
+            "Token: v1/users/2/oauth2",
+            "Token: https://a.test/oauth2/token",
+            "Password: valid until 2026-12-31",
+        ] {
+            let described = format!("description = \"{said}\"\n");
+            let of_folder = format!("schema_version = 1\n{described}");
+            let row = format!(
+                "headers = [{{ name = \"X-A\", value = \"1\", description = \"{said}\" }}]\n"
+            );
+            for (file, says) in [
+                ("apis/two/z.toml", request(&described)),
+                ("apis/two/z.toml", request(&row)),
+                ("apis/two/z.toml", request(&format!("name = \"{said}\"\n"))),
+                ("apis/two/_folder.toml", of_folder.clone()),
+                ("environments/other.toml", of_folder),
+                // They do not load.
+                (
+                    "apis/two/z.toml",
+                    request(&format!("nothing = 1\n{described}")),
+                ),
+                ("apis/two/z.toml", request(&format!("{described}["))),
+            ] {
+                let script = with(file, &says);
+                assert_eq!(script.text, expected.text, "{file} {says}");
+                assert_eq!(script.asked, expected.asked, "{file} {says}");
+            }
+        }
+    }
+
+    /// Wherever it comes from: with `abc` in its place it would go to `https://a.testabc`.
+    #[test]
+    fn a_secret_never_takes_the_place_of_the_slash_after_a_server() {
+        for secret in ["/hunter2/xyz", "/hunter2", "test/hunter2", "/"] {
+            let key = KEY.replace("hunter2xyz", secret);
+            for query in ["", "query = [{ name = \"a\", value = \"1\" }]\n"] {
+                let shown = format!("url = \"https://a.test/hunter2/xyz\"\n{query}");
+                let script = beside_a_secret(&key, &shown, "", &[]);
+                assert_eq!(script.servers, ["https://a.test"], "{secret}");
+                let is_whole = |line: &str| line.contains("\"https://a.test/");
+                let sent = script
+                    .text
+                    .lines()
+                    .filter(|line| line.contains("http.request("));
+                assert_eq!(sent.clone().count(), 2, "{secret} {script:?}");
+                assert!(sent.clone().all(is_whole), "{secret} {}", script.text);
+            }
+        }
+        // It is still taken out.
+        let key = KEY.replace("hunter2xyz", "/hunter2/xyz");
+        let shown = "url = \"https://a.test/hunter2/xyz\"\n";
+        beside_a_secret(&key, shown, "", &["hunter"]);
+    }
+
     /// Another password would make it go to another place.
     #[test]
     fn a_secret_does_not_change_where_an_address_goes() {

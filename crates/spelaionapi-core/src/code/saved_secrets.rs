@@ -15,6 +15,8 @@ use crate::send::Parts;
 #[derive(Default)]
 pub struct Saved {
     parts: Vec<Parts>,
+    /// What is written for people: a name, a description. After `Primary key:` there is no secret.
+    texts: Vec<String>,
     /// The variables that are a secret in some environment.
     secret_names: BTreeSet<String>,
 }
@@ -40,6 +42,10 @@ impl Saved {
     /// Each thing where something secret can be.
     pub(super) fn parts(&self) -> Vec<Parts> {
         self.parts.clone()
+    }
+
+    pub(super) fn texts(&self) -> &[String] {
+        &self.texts
     }
 
     pub(super) fn secret_names(&self) -> impl Iterator<Item = &String> {
@@ -112,7 +118,12 @@ impl Saved {
         };
         match text.parse::<toml::Table>() {
             Ok(says) => self.table(&says),
-            Err(_) => self.read([&Some(text)]),
+            Err(_) => {
+                // What is right in it is read as in any other.
+                let lines = text.lines().filter_map(|line| line.parse().ok());
+                lines.for_each(|says| self.table(&says));
+                self.read([&Some(text)]);
+            }
         }
     }
 
@@ -130,9 +141,15 @@ impl Saved {
 
     fn any(&mut self, name: &str, value: &toml::Value) {
         match value {
+            toml::Value::String(text) if matches!(name, "name" | "description") => {
+                self.read([&Some(text.clone())]);
+            }
             toml::Value::String(text) => {
                 self.rows(&[Row::new(name, without_each_persons(text))]);
-                self.read([&Some(text.clone())]);
+                self.body(Body::Text(Content::Text {
+                    text: text.clone(),
+                    variables: true,
+                }));
             }
             toml::Value::Array(all) => all.iter().for_each(|one| self.any(name, one)),
             toml::Value::Table(says) => self.table(says),
@@ -173,12 +190,7 @@ impl Saved {
 
     /// Texts for people.
     fn read<const N: usize>(&mut self, texts: [&Option<String>; N]) {
-        for text in texts.into_iter().flatten() {
-            self.body(Body::Text(Content::Text {
-                text: text.clone(),
-                variables: true,
-            }));
-        }
+        self.texts.extend(texts.into_iter().flatten().cloned());
     }
 
     fn body(&mut self, body: Body) {
