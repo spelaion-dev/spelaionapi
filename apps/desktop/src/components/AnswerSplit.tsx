@@ -1,4 +1,4 @@
-import { type ReactNode, useEffect, useRef, useState } from "react";
+import { type ReactNode, useEffect, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { type AnswerPlace, dragged, placeIn, SIZES, stepped, USUAL_SIZE } from "../answerPlace";
 import { entryOf } from "../regions";
@@ -68,12 +68,24 @@ export function AnswerSplit({
     if (focused === document.body || (focused !== null && element.contains(focused) && focused.closest("[hidden]") !== null)) entryOf(element)?.focus();
   }, [alone]);
 
+  // What has the focus in an answer goes with it when it is sent again: the next answer takes it.
+  // There is none while a send is got ready, so these two hold it until then: never a field of the
+  // request, where the next key would write. What goes from an answer that stays is of `keepFocus`.
+  const got = useRef<HTMLDivElement>(null);
+  const left = got.current?.contains(document.activeElement) === true ? document.activeElement?.closest(".answer") : null;
+  useLayoutEffect(() => {
+    const element = both.current;
+    if (element === null) return;
+    const lost = left?.isConnected === false && document.activeElement === document.body;
+    if (lost || document.activeElement === element) (element.querySelector<HTMLElement>(".answer") ?? element).focus({ preventScroll: true });
+  });
+
   const shared = answer !== null && alone === null;
   // With only one of them in sight, it has it all.
   const [requestShare, answerShare] = shared ? [100 - size, size] : [];
   const direction = place === "beside" ? "row" : "column";
   return (
-    <div ref={both} className="answer-split" data-place={place}>
+    <div ref={both} className="answer-split" data-place={place} tabIndex={-1}>
       <div className="request-parts" hidden={answer !== null && alone === "answer"} style={{ flexGrow: requestShare }}>
         {request}
       </div>
@@ -97,7 +109,7 @@ export function AnswerSplit({
         />
       )}
       {answer !== null && (
-        <div className="answer-part" hidden={alone === "request"} style={{ flexGrow: answerShare }}>
+        <div ref={got} className="answer-part" hidden={alone === "request"} style={{ flexGrow: answerShare }}>
           {answer}
         </div>
       )}

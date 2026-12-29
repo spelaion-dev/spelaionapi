@@ -2095,6 +2095,20 @@ select.rows-field {
   flex-direction: column;
   min-height: 0;
 }
+/* Drawn over what they have in them, which goes to their edges. Only then: over the splitter, an
+   answer would take the pointer from it. */
+:is(.answer-split, .answer):focus-visible {
+  position: relative;
+  outline: none;
+}
+:is(.answer-split, .answer):focus-visible::after {
+  position: absolute;
+  inset: 0;
+  z-index: var(--z-fixed);
+  border: var(--focus-ring) solid var(--accent);
+  content: "";
+  pointer-events: none;
+}
 .answer-bar {
   display: flex;
   flex: none;

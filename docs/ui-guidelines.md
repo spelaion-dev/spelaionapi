@@ -310,6 +310,7 @@ editor, so Ctrl+F6 and Ctrl+Shift+F6 move the focus between the window's regions
 The focus is always visible, never under something, and never lost: when what has it goes or is
 turned off, `src/keptFocus.ts` gives it to the nearest place. A button that turns off because it was
 pressed (Send) uses `aria-disabled`, which keeps the focus, and ignores the second press itself.
+What has it in a response gives it to the response when it is sent again (`AnswerSplit`).
 
 ## Texts
 Every text has a key in English and Spanish, written for each language rather than translated
