@@ -170,6 +170,9 @@ pub enum ExportWhatItem {
     },
     Hosts,
     Tls,
+    Renamed {
+        name: String,
+    },
 }
 
 impl From<&What> for ExportWhatItem {
@@ -205,6 +208,7 @@ impl From<&What> for ExportWhatItem {
             What::Tunnel(name) => Self::Tunnel { name: own(name) },
             What::Hosts => Self::Hosts,
             What::Tls => Self::Tls,
+            What::Renamed(name) => Self::Renamed { name: own(name) },
         }
     }
 }
@@ -337,18 +341,19 @@ pub async fn make_export(
     .await
 }
 
-/// Writes what was made in `folder`: over what is there only with `replaces`.
+/// Writes what was made in `folder`: over what is there only when its name is in `over`, the ones
+/// that the person was told.
 #[command]
 pub async fn write_export(
     turn: u32,
     folder: String,
-    replaces: bool,
+    over: Vec<String>,
     made: State<'_, MadeExport>,
 ) -> CmdResult<()> {
     let made = made.inner().clone();
     blocking(move || {
         let export = made.of(turn).ok_or(NotExportedItem::Gone)?;
-        export.write(Path::new(folder.trim()), replaces)?;
+        export.write(Path::new(folder.trim()), &over)?;
         made.forget(turn);
         Ok(())
     })

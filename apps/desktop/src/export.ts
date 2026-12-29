@@ -39,6 +39,7 @@ function detailOf(t: Say, reason: Reason, what: ExportWhatItem): string | null {
     case "eachPersons":
     case "environmentType":
     case "tunnel":
+    case "renamed":
       return what.name;
     case "broken":
       return reason(t, what.problem.reason);

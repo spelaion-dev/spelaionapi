@@ -140,6 +140,8 @@ pub enum What {
     Hosts,
     /// Its certificates, or how its servers are verified.
     Tls,
+    /// A variable whose name would be more than a name there: it has another one.
+    Renamed(String),
 }
 
 /// Why a collection is not exported.
@@ -204,9 +206,17 @@ struct Clean {
     /// The variables that are worth a secret.
     secrets: BTreeSet<String>,
     left_out: Vec<LeftOut>,
+    /// The variables that the format gave another name to.
+    renamed: BTreeMap<String, String>,
 }
 
 impl Clean {
+    /// What the variable `name` is called in what is written.
+    fn called(&self, name: &str) -> String {
+        let now = self.renamed.get(name).map(String::as_str);
+        now.unwrap_or(name).to_owned()
+    }
+
     fn folder(&self) -> &Folder {
         &self.collection.collections[0]
     }
@@ -404,6 +414,7 @@ impl Folders {
                 .map(|file| String::from_utf8_lossy(&file.bytes));
             let text = texts.collect::<Vec<_>>().join("\n");
             let is_there = |name: &str| {
+                let name = clean.called(name);
                 text.contains(&format!("{{{{{name}}}}}"))
                     || (format != Format::OpenApi && text.contains(&format!("\"{name}\"")))
             };
@@ -413,15 +424,15 @@ impl Folders {
         let no_value = used
             .iter()
             .filter(|name| !is_worth(name) && !secrets.contains(*name))
-            .cloned()
+            .map(|name| clean.called(name))
             .collect();
         let (requests, folders) = whole::count(clean.folder());
         Ok(Export {
             files,
             requests,
             folders,
+            secrets: secrets.iter().map(|name| clean.called(name)).collect(),
             left_out: clean.left_out,
-            secrets: secrets.into_iter().collect(),
             no_value,
         })
     }

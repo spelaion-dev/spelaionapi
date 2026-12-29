@@ -423,3 +423,45 @@ headers = [{{ name = "{TOKEN}", value = "1" }}]
         assert!(!format!("{:?}", (&export.secrets, &export.no_value)).contains("ghp_"));
     }
 }
+
+#[test]
+fn a_secret_of_a_request_is_one_in_an_environment_too() {
+    let person = Person::new(&[
+        (
+            "apis/api/a.toml",
+            "method = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"json\"\ntext = '{\"password\": \"Summer2024!\", \"client_secret\": \"sesame\"}'",
+        ),
+        (
+            "apis/api/b.toml",
+            "method = \"GET\"\nurl = \"https://a.example\"\nheaders = [{ name = \"X-Both\", value = \"ana/Summer2024!/9\" }, { name = \"X-Also\", value = \"{{both}}\" }]",
+        ),
+        (
+            "environments/live.toml",
+            "[variables]\nadmin = \"Summer2024!\"\nboth = \"ana/Summer2024!/9\"\nplace = \"Madrid\"\nword = \"sesame\"",
+        ),
+        (
+            "environments/test.toml",
+            "[variables]\nboth = \"of-the-test-1\"",
+        ),
+    ]);
+    for format in ALL {
+        let export = person.export(&["live", "test"], format);
+        for (name, bytes) in files_of(&export) {
+            let text = String::from_utf8_lossy(&bytes);
+            assert!(!text.contains("Summer2024!"), "{format:?} {name}: {text}");
+            assert!(!text.contains("of-the-test-1"), "{format:?} {name}: {text}");
+            assert!(!text.contains("sesame"), "{format:?} {name}: {text}");
+        }
+        if format != Format::OpenApi {
+            let told = told(&export);
+            let admin = ("live".to_owned(), What::Secret("admin".into()));
+            assert!(told.contains(&admin), "{format:?}: {told:?}");
+            assert!(export.secrets.contains(&"admin".to_owned()), "{format:?}");
+            let texts: String = files_of(&export)
+                .values()
+                .map(|bytes| String::from_utf8_lossy(bytes).into_owned())
+                .collect();
+            assert!(texts.contains("Madrid"), "{format:?}");
+        }
+    }
+}

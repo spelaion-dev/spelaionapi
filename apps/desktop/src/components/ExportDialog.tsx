@@ -112,13 +112,13 @@ export function ExportDialog({ id, name, onDone, onCancel }: { id: string; name:
 function Preview({ name, made, onDone, onBack, onCancel }: { name: string; made: ExportItem; onDone: () => void; onBack: () => void; onCancel: () => void }) {
   const { t } = useTranslation("shell");
   const [folder, setFolder] = useState("");
-  // The folder has files with those names, and the person was told which.
-  const [replaces, setReplaces] = useState(false);
+  // The files that are in the folder already and that the person was told: only over those.
+  const [over, setOver] = useState<readonly string[]>([]);
   const [problem, setProblem] = useState<string | null>(null);
   const groups = groupsOf(t, reasonText, made.leftOut);
   const writeIn = (path: string) => {
     setFolder(path);
-    setReplaces(false);
+    setOver([]);
     setProblem(null);
   };
   const choose = async () => {
@@ -132,7 +132,7 @@ function Preview({ name, made, onDone, onBack, onCancel }: { name: string; made:
       title={t("export.title", { name })}
       description={t("export.previewText")}
       size="md"
-      confirm={replaces ? t("export.replace") : t("export.confirm")}
+      confirm={over.length > 0 ? t("export.replace") : t("export.confirm")}
       ready={folder.trim() !== ""}
       start={
         <button type="button" className="button dialog-start" onClick={onBack}>
@@ -141,13 +141,13 @@ function Preview({ name, made, onDone, onBack, onCancel }: { name: string; made:
       }
       onConfirm={async () => {
         setProblem(null);
-        const result = await commands.writeExport(made.turn, folder, replaces);
+        const result = await commands.writeExport(made.turn, folder, [...over]);
         if (result.status === "ok") {
           onDone();
           return null;
         }
         const { error } = result;
-        setReplaces(error.kind === "notExported" && error.problem.kind === "alreadyThere");
+        setOver(error.kind === "notExported" && error.problem.kind === "alreadyThere" ? error.problem.files : []);
         return errorText(t, error);
       }}
       onCancel={onCancel}

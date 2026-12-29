@@ -23,9 +23,9 @@ pub enum NotWritten {
 }
 
 impl Export {
-    /// Writes its files in `folder`, and says where each one is. Over the ones that are there
-    /// only with `replaces`.
-    pub fn write(&self, folder: &Path, replaces: bool) -> Result<Vec<PathBuf>, NotWritten> {
+    /// Writes its files in `folder`, and says where each one is. Over one that is there only when
+    /// its name is in `over`: the ones that the person was told.
+    pub fn write(&self, folder: &Path, over: &[String]) -> Result<Vec<PathBuf>, NotWritten> {
         if !folder.is_absolute() {
             return Err(NotWritten::NotWhole);
         }
@@ -36,7 +36,7 @@ impl Export {
         }
         let is_there = |name: &String| std::fs::symlink_metadata(folder.join(name)).is_ok();
         let there: Vec<String> = self.files().into_iter().filter(is_there).collect();
-        if !there.is_empty() && !replaces {
+        if there.iter().any(|name| !over.contains(name)) {
             return Err(NotWritten::AlreadyThere { files: there });
         }
         let mut made: Vec<PathBuf> = Vec::new();

@@ -160,6 +160,18 @@ impl Cleaner {
         }
     }
 
+    /// All that was taken out is a secret wherever it is.
+    fn learn_taken(&mut self) {
+        let secret = |one: &NewVariable| match &one.worth {
+            Worth::Secret(secret) => Some((one.name.clone(), secret.expose().to_owned())),
+            Worth::Text(_) | Worth::Asked => None,
+        };
+        let all: Vec<_> = self.taken.variables.iter().filter_map(secret).collect();
+        for (name, secret) in all {
+            self.learn(&name, &secret);
+        }
+    }
+
     fn tell(&mut self, what: What) {
         let one = LeftOut {
             place: self.place.clone(),
@@ -588,7 +600,19 @@ impl Cleaner {
             || !in_parameters(&text).is_empty()
             || !in_address(&text).is_empty()
             || !self.known.places(&text).is_empty()
+            || self.is_taken(&text)
             || has_secret(|hiding| drop(hiding.value(name, &text)))
+    }
+
+    /// Whether `text` is, whole, a secret that a request has written: one that is too short to be
+    /// looked for in any text is one here too.
+    fn is_taken(&self, text: &str) -> bool {
+        let text = text.trim();
+        let is_it = |one: &NewVariable| match &one.worth {
+            Worth::Secret(secret) => secret.expose().trim() == text,
+            Worth::Text(_) | Worth::Asked => false,
+        };
+        text.len() >= 4 && self.taken.variables.iter().any(is_it)
     }
 
     /// Which variables are a secret in one of `environments`, and so in all of them. `secrets`
@@ -729,9 +753,18 @@ pub(super) fn clean(folder: &Folder, environments: Vec<Given>) -> (Clean, Cleane
     let root = folder.path.clone();
     let mut first = Cleaner::new(&names);
     first.secrets_of(&environments, &mut secrets);
-    first.folder(folder, &root, None, &mut BTreeSet::new(), &mut Files::new());
-    secrets.extend(first.taken.credentials.iter().cloned());
-    first.secrets_of(&environments, &mut secrets);
+    // What a request has written is a secret in an environment too, and the other way round: until
+    // neither says more.
+    loop {
+        first.folder(folder, &root, None, &mut BTreeSet::new(), &mut Files::new());
+        first.learn_taken();
+        secrets.extend(first.taken.credentials.iter().cloned());
+        let known = secrets.len();
+        first.secrets_of(&environments, &mut secrets);
+        if secrets.len() == known {
+            break;
+        }
+    }
 
     let mut cleaner = Cleaner::new(&names);
     for one in &first.taken.variables {
@@ -780,6 +813,7 @@ pub(super) fn clean(folder: &Folder, environments: Vec<Given>) -> (Clean, Cleane
         environments: now,
         secrets,
         left_out: std::mem::take(&mut cleaner.left_out),
+        renamed: BTreeMap::new(),
     };
     (clean, cleaner)
 }

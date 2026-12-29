@@ -1233,7 +1233,8 @@
       "environmentType": "Tipos de entorno",
       "tunnel": "Perfiles de red",
       "hosts": "A qué servidores pueden ir los secretos de un entorno",
-      "tls": "Certificados, y cómo se verifican los servidores"
+      "tls": "Certificados, y cómo se verifican los servidores",
+      "renamed": "Variables que allí tienen otro nombre: el suyo se leería como código o como un ajuste"
     },
     "not": {
       "gone": "Lo que se iba a exportar ya no está aquí. Vuelve atrás y continúa otra vez.",

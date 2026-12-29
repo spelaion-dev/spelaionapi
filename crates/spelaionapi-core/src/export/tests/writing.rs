@@ -6,15 +6,15 @@ fn a_file_that_is_there_is_not_written_over_without_being_told_to() {
     let person = Person::new(SHOP);
     let export = person.export(&["live"], Format::Postman);
     let folder = person.at("out");
-    let is_no_folder = export.write(&folder, false);
+    let is_no_folder = export.write(&folder, &[]);
     assert!(matches!(is_no_folder, Err(NotWritten::NoFolder { .. })));
-    let is_not_whole = export.write(Path::new("out"), false);
+    let is_not_whole = export.write(Path::new("out"), &[]);
     assert!(matches!(is_not_whole, Err(NotWritten::NotWhole)));
 
     std::fs::create_dir(&folder).unwrap();
     let own = folder.join("live.postman_environment.json");
     std::fs::write(&own, "mine").unwrap();
-    match export.write(&folder, false) {
+    match export.write(&folder, &[]) {
         Err(NotWritten::AlreadyThere { files }) => {
             assert_eq!(files, ["live.postman_environment.json"]);
         }
@@ -30,7 +30,28 @@ fn a_file_that_is_there_is_not_written_over_without_being_told_to() {
     assert_eq!(names(), ["live.postman_environment.json"]);
     assert_eq!(std::fs::read_to_string(&own).unwrap(), "mine");
 
-    let written = export.write(&folder, true).unwrap();
+    // One that came after the person was told is not one that they said yes to.
+    let told = vec!["live.postman_environment.json".to_owned()];
+    let other = folder.join("shop.postman_collection.json");
+    std::fs::write(&other, "mine too").unwrap();
+    match export.write(&folder, &told) {
+        Err(NotWritten::AlreadyThere { mut files }) => {
+            files.sort();
+            assert_eq!(
+                files,
+                [
+                    "live.postman_environment.json",
+                    "shop.postman_collection.json"
+                ]
+            );
+        }
+        other => panic!("{other:?}"),
+    }
+    assert_eq!(std::fs::read_to_string(&own).unwrap(), "mine");
+    assert_eq!(std::fs::read_to_string(&other).unwrap(), "mine too");
+    std::fs::remove_file(&other).unwrap();
+
+    let written = export.write(&folder, &told).unwrap();
     assert_eq!(written.len(), 2);
     assert!(std::fs::read_to_string(&own).unwrap().contains("\"Live\""));
     assert_eq!(names().len(), 2);
@@ -44,11 +65,11 @@ fn a_file_that_cannot_be_written_leaves_none() {
     // A folder has the name of the second one.
     std::fs::create_dir_all(folder.join("live.postman_environment.json/a")).unwrap();
     assert!(matches!(
-        export.write(&folder, false),
+        export.write(&folder, &[]),
         Err(NotWritten::AlreadyThere { .. })
     ));
     assert!(matches!(
-        export.write(&folder, true),
+        export.write(&folder, &export.files()),
         Err(NotWritten::Io { .. })
     ));
     assert_eq!(std::fs::read_dir(&folder).unwrap().count(), 1);

@@ -1233,7 +1233,8 @@
       "environmentType": "Types of environment",
       "tunnel": "Network profiles",
       "hosts": "Which servers the secrets of an environment can go to",
-      "tls": "Certificates, and how the servers are verified"
+      "tls": "Certificates, and how the servers are verified",
+      "renamed": "Variables with another name there: theirs would be read as code or as a setting"
     },
     "not": {
       "gone": "What was going to be exported is no longer here. Go back and continue again.",
