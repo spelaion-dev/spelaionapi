@@ -185,6 +185,11 @@ fn write_json(
     }
 }
 
+/// The same JSON on one line: no text of a JSON has a line break of its own.
+pub(super) fn on_one_line(json: &str) -> String {
+    json.split('\n').map(str::trim_start).collect()
+}
+
 /// `text` as a string of a JSON, where no two braces are together.
 fn quoted(text: &str) -> String {
     let written = serde_json::Value::from(text).to_string();
@@ -193,6 +198,8 @@ fn quoted(text: &str) -> String {
 
 /// What starts the name of a field that is an attribute in an XML.
 pub(super) const ATTRIBUTE: char = '@';
+/// What starts the name of one that is the text of its element, beside its attributes.
+pub(super) const TEXT: char = '#';
 
 /// `node` as the element `name` of an XML, for people, with `instead` as in a JSON.
 pub(super) fn as_xml(
@@ -245,9 +252,25 @@ fn write_xml(
         to.push_str("/>\n");
         return;
     }
+    if let [(name, value)] = children.as_slice()
+        && let Some(name) = name.strip_prefix(TEXT)
+    {
+        let value = worth(name, value);
+        to.push_str(&format!(">{value}</{element}>\n"));
+        return;
+    }
     to.push_str(">\n");
     for (name, value) in children {
-        write_xml(name, value, inside + 1, instead, to);
+        match name.strip_prefix(TEXT) {
+            Some(name) => {
+                let text = value.plain();
+                let text = instead(name, &text).unwrap_or_else(|| escaped(&text));
+                to.extend(std::iter::repeat_n("  ", inside + 1));
+                to.push_str(&text);
+                to.push('\n');
+            }
+            None => write_xml(name, value, inside + 1, instead, to),
+        }
     }
     to.extend(std::iter::repeat_n("  ", inside));
     to.push_str(&format!("</{element}>\n"));

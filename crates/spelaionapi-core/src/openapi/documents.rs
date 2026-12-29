@@ -7,7 +7,7 @@ use std::collections::{BTreeSet, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
-use url::form_urlencoded;
+use url::{Url, form_urlencoded};
 
 use super::node::{Fields, Node};
 use crate::collections::{is_link, works_everywhere};
@@ -128,10 +128,40 @@ pub(super) enum Lost {
     NotThere(String),
 }
 
+/// One of the files that were read.
+struct File {
+    /// Its path from the folder of the first one, with `/`.
+    name: String,
+    node: Node,
+    /// Where it says that it is (`$self`, since OpenAPI 3.2). It is a name that the others can
+    /// call it by, and nothing is ever asked for there.
+    own: Option<String>,
+}
+
+impl File {
+    fn new(name: String, node: Node) -> Self {
+        let own = node.get("$self").and_then(Node::as_text);
+        let own = own.map(|own| split(own).0).filter(|own| !own.is_empty());
+        let own = own.map(|own| address(None, own));
+        Self { name, node, own }
+    }
+}
+
+/// What `file` is the address of when it is named in what says that it is in `own`.
+fn address(own: Option<&str>, file: &str) -> String {
+    let whole = match own.and_then(|own| Url::parse(own).ok()) {
+        Some(own) => own.join(file),
+        None => Url::parse(file),
+    };
+    whole.map_or_else(|_| file.to_owned(), String::from)
+}
+
+/// A file that is named, and its address there.
+type Named = (String, String);
+
 /// A document with the files of it that were read.
 pub(super) struct Documents {
-    /// Each with its path from the folder of the first one, with `/`.
-    files: Vec<(String, Node)>,
+    files: Vec<File>,
     /// The files that it names and that can be read, if the person says so.
     pub can_ask: Vec<String>,
     /// What it names that was not read: those files, others and addresses.
@@ -152,59 +182,94 @@ impl Documents {
             Some(_) | None => PathBuf::from("."),
         });
         let mut documents = Self {
-            files: vec![(own.unwrap_or_default(), first)],
+            files: vec![File::new(own.unwrap_or_default(), first)],
             can_ask: Vec::new(),
             not_read: Vec::new(),
             failed: Vec::new(),
             passwords: OnceLock::new(),
         };
+        let mut can_ask: Vec<Named> = Vec::new();
+        let mut not_read: Vec<Named> = Vec::new();
         let mut seen = BTreeSet::new();
         let mut left = LARGEST;
         let mut at = 0;
-        while let Some((from, node)) = documents.files.get(at) {
+        while let Some(from) = documents.files.get(at) {
             at += 1;
             let mut named = Vec::new();
-            for reference in references(node) {
+            for reference in references(&from.node) {
                 let (file, _) = split(reference);
                 if file.is_empty() {
                     continue;
                 }
-                match (inside(from, file), &folder) {
-                    (Some(name), Some(_)) => named.push((name, true)),
-                    (Some(_), None) | (None, _) => named.push((file.to_owned(), false)),
+                let address = address(from.own.as_deref(), file);
+                match (inside(&from.name, file), &folder) {
+                    (Some(name), Some(_)) => named.push(((name, address), true)),
+                    (Some(_), None) | (None, _) => {
+                        named.push(((file.to_owned(), address), false));
+                    }
                 }
             }
-            for (name, can_be) in named {
+            for ((name, address), can_be) in named {
                 if documents.is_read(&name) || !seen.insert(name.clone()) {
                     continue;
                 }
                 let folder = folder.as_deref().filter(|_| can_be);
                 let Some(folder) = folder.filter(|folder| stays_in(folder, &name)) else {
-                    documents.not_read.push(name);
+                    not_read.push((name, address));
                     continue;
                 };
                 if !allowed.contains(&name) {
-                    if documents.can_ask.len() < MOST_FILES {
-                        documents.can_ask.push(name.clone());
+                    if can_ask.len() < MOST_FILES {
+                        can_ask.push((name.clone(), address.clone()));
                     }
-                    documents.not_read.push(name);
+                    not_read.push((name, address));
                     continue;
                 }
                 if documents.files.len() >= MOST_FILES {
-                    documents.not_read.push(name);
+                    not_read.push((name, address));
                     continue;
                 }
                 match read_one(folder, &name, &mut left) {
-                    Some(node) => documents.files.push((name, node)),
+                    Some(node) => documents.files.push(File::new(name, node)),
                     None => documents.failed.push(name),
                 }
             }
         }
-        documents
+        // One that is read can say that it is what another one names.
+        let left = |all: Vec<Named>| {
+            let all = all.into_iter();
+            let left = all.filter(|(_, address)| documents.of_address(address).is_none());
+            left.map(|(name, _)| name).collect()
+        };
+        let (can_ask, not_read) = (left(can_ask), left(not_read));
+        Self {
+            can_ask,
+            not_read,
+            ..documents
+        }
     }
 
     fn is_read(&self, name: &str) -> bool {
-        self.files.iter().any(|(own, _)| own == name)
+        self.files.iter().any(|file| file.name == name)
+    }
+
+    fn of_address(&self, address: &str) -> Option<usize> {
+        let is_it = |file: &File| file.own.as_deref() == Some(address);
+        self.files.iter().position(is_it)
+    }
+
+    /// Which one is the file `named` in the file `from`: the one that says that it is there, or
+    /// the one that is there.
+    fn named(&self, from: usize, named: &str) -> Option<usize> {
+        let from = &self.files[from];
+        let says_where = self.files.iter().any(|file| file.own.is_some());
+        let by_address = says_where.then(|| address(from.own.as_deref(), named));
+        by_address
+            .and_then(|address| self.of_address(&address))
+            .or_else(|| {
+                let name = inside(&from.name, named)?;
+                self.files.iter().position(|file| file.name == name)
+            })
     }
 
     pub fn first(&self) -> At<'_> {
@@ -320,7 +385,7 @@ impl Documents {
     fn whole(&self, file: usize) -> At<'_> {
         At {
             file,
-            node: &self.files[file].1,
+            node: &self.files[file].node,
         }
     }
 
@@ -343,9 +408,7 @@ impl Documents {
         let file = if name.is_empty() {
             from.file
         } else {
-            let name = inside(&self.files[from.file].0, name).ok_or(Lost::Elsewhere)?;
-            let is_it = |(own, _): &(String, Node)| *own == name;
-            self.files.iter().position(is_it).ok_or(Lost::Elsewhere)?
+            self.named(from.file, name).ok_or(Lost::Elsewhere)?
         };
         let whole = self.whole(file);
         let not_there = || Lost::NotThere(reference.to_owned());
@@ -388,7 +451,8 @@ fn split(reference: &str) -> (&str, &str) {
     reference.split_once('#').unwrap_or((reference, ""))
 }
 
-fn decoded(text: &str) -> String {
+/// `text` without what a `%` says in it.
+pub(super) fn decoded(text: &str) -> String {
     let one = text.replace('+', "%2B").replace('&', "%26");
     let one = format!("a={one}");
     let read = form_urlencoded::parse(one.as_bytes()).next();

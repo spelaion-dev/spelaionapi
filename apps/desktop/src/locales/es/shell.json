@@ -1560,7 +1560,7 @@
   },
   "postman": {
     "title": "Importar de Postman, Insomnia, Bruno u OpenAPI",
-    "text": "Colecciones y sus entornos. De Postman (v2.1), elige los dos juntos. De Insomnia (v4 o v5), el archivo exportado. De Bruno, el bruno.json o el opencollection.yml de su carpeta, que se lee entera. De un OpenAPI (3.0 o 3.1), su JSON o su YAML. Todavía no se escribe nada.",
+    "text": "Colecciones y sus entornos. De Postman (v2.1), elige los dos juntos. De Insomnia (v4 o v5), el archivo exportado. De Bruno, el bruno.json o el opencollection.yml de su carpeta, que se lee entera. De un OpenAPI (3.0, 3.1 o 3.2), su JSON o su YAML. Todavía no se escribe nada.",
     "files": "Archivos, uno en cada línea",
     "choose": "Elegir archivos…",
     "read": "Leerlos",
@@ -1647,8 +1647,8 @@
       "oldFormat": "es de un formato antiguo. Vuelve a exportarlo: desde Postman como v2.1, o desde Insomnia como v4 o v5.",
       "tooLarge": "es demasiado grande.",
       "tooMany": "su carpeta tiene más archivos, o carpetas dentro de carpetas, que una colección.",
-      "swagger": "es un Swagger 2.0. Solo se leen OpenAPI 3.0 y 3.1.",
-      "openapiVersion": "es un OpenAPI {{version}}. Solo se leen 3.0 y 3.1.",
+      "swagger": "es un Swagger 2.0. Solo se leen OpenAPI 3.0, 3.1 y 3.2.",
+      "openapiVersion": "es un OpenAPI {{version}}. Solo se leen 3.0, 3.1 y 3.2.",
       "saysTooMuch": "describe más de lo que se puede escribir.",
       "gone": "Lo que se leyó ya no está aquí. Vuelve a leer los archivos."
     }

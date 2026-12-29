@@ -15,7 +15,7 @@ use crate::collections::{
     could_be_a_teams, has_made_up, has_mistyped, is_reserved, split_address, variable_names,
     with_lf, works_everywhere,
 };
-use crate::secrets::is_secret_name;
+use crate::secrets::{Said, is_secret_name};
 
 /// What has been read, and what is known for what is left.
 #[derive(Default)]
@@ -681,7 +681,7 @@ fn texts_of_auth(auth: Option<&Auth>) -> Vec<&str> {
 fn described(says: Option<&Value>) -> Option<String> {
     let says = says?;
     let text = text_of(says.get("content").unwrap_or(says));
-    let text = description(with_lf(&text).trim());
+    let text = description(with_lf(&text).trim(), &Said::default());
     (!text.is_empty()).then_some(text)
 }
 

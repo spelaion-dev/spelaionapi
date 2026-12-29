@@ -2,13 +2,16 @@
 //! document gives as an example, or none: nothing is made up. One that is not required is there,
 //! and is not sent.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashSet, VecDeque};
 
-use super::documents::At;
+use indexmap::IndexMap;
+
+use super::bodies::{Kind, as_fields, of_a_form};
+use super::documents::{At, decoded};
 use super::node::{Fields, Node};
 use super::reader::{Reader, Says, TooMuch, has_secret, short};
-use super::samples::{LARGEST, Samples};
-use crate::collections::{Request, is_variable_name};
+use super::samples::{LARGEST, Samples, said_by};
+use crate::collections::{Request, Row, is_variable_name};
 use crate::postman::{What, for_people};
 use crate::secrets::Said;
 
@@ -178,7 +181,7 @@ impl<'a> Reader<'a> {
         [item, says]: [At<'a>; 2],
         place: &[String],
     ) -> Result<Vec<At<'a>>, TooMuch> {
-        let mut found: indexmap::IndexMap<(&str, &str), At<'a>> = indexmap::IndexMap::new();
+        let mut found: IndexMap<(&str, &str), At<'a>> = IndexMap::new();
         for one in item.list("parameters").chain(says.list("parameters")) {
             let Some(one) = self.follow(one, place)? else {
                 continue;
@@ -241,6 +244,10 @@ impl<'a> Reader<'a> {
                     let rows = self.rows_of(one, true, place)?;
                     request.query.extend(rows);
                 }
+                "querystring" => {
+                    let rows = self.whole_query(one, place)?;
+                    request.query.extend(rows);
+                }
                 "header" if NOT_A_PARAMETER.contains(&name.to_lowercase().as_str()) => {}
                 "header" => {
                     let rows = self.rows_of(one, false, place)?;
@@ -257,7 +264,7 @@ impl<'a> Reader<'a> {
         one: At<'a>,
         is_in_query: bool,
         place: &[String],
-    ) -> Result<Vec<crate::collections::Row>, TooMuch> {
+    ) -> Result<Vec<Row>, TooMuch> {
         let name = one.text("name").unwrap_or_default();
         let is_required = one.is_true("required");
         let (value, is_secret, names) = self.value_of(one, place)?;
@@ -288,16 +295,142 @@ impl<'a> Reader<'a> {
                 self.header(says, place)?
             });
         }
-        // What has to be said, and is a secret, is asked for.
-        if let [only] = made.as_mut_slice()
-            && is_required
-            && only.value.as_deref() == Some("")
-            && let Some(variable) = self.instead(&only.name, "…", is_secret)
-        {
-            only.value = Some(variable);
+        if let [only] = made.as_mut_slice() {
+            self.ask_for(only, is_secret);
         }
         self.no_longer(&names);
         Ok(made)
+    }
+
+    /// What has to be said, and is a secret, is asked for.
+    fn ask_for(&mut self, row: &mut Row, is_secret: bool) {
+        if row.enabled
+            && row.value.as_deref() == Some("")
+            && let Some(variable) = self.instead(&row.name, "…", is_secret)
+        {
+            row.value = Some(variable);
+        }
+    }
+
+    /// The rows of the parameter `one`, which is the whole query. Only one that is a form has
+    /// rows: any other has no place here.
+    fn whole_query(&mut self, one: At<'a>, place: &[String]) -> Result<Vec<Row>, TooMuch> {
+        let Some((media, says)) = one.fields("content").next() else {
+            let name = one.text("name").unwrap_or_default();
+            self.leave_part(place, &format!("querystring: {name}"))?;
+            return Ok(Vec::new());
+        };
+        if Kind::of(media) != Kind::Form {
+            self.leave_part(place, &format!("querystring: {media}"))?;
+            return Ok(Vec::new());
+        }
+        let Some(says) = self.follow(says, place)? else {
+            return Ok(Vec::new());
+        };
+        let mut own = Samples::new(self.documents, false, LARGEST);
+        let mut written = self.example(one, Kind::Form, &mut own, place)?;
+        if written.is_none() {
+            written = self.example(says, Kind::Form, &mut own, place)?;
+        }
+        if written.is_none()
+            && let Some(schema) = says.get("schema")
+        {
+            written = own.written(schema, "");
+        }
+        written = self.of_kind(Kind::Form, written, place)?;
+        if let (Some(node), Some(schema)) = (&written, says.get("schema"))
+            && !own.mark(node, schema, "")
+        {
+            own.is_cut = true;
+            written = None;
+        }
+        self.spend(own.taken())?;
+        if own.is_cut {
+            self.leave_out(place, What::BodyCut)?;
+        }
+        let Described { fields, required } = match says.get("schema") {
+            Some(schema) => self.fields_of(schema, place)?,
+            None => Described::default(),
+        };
+        let is_written = written.is_some();
+        let mut names = own.secret;
+        // As in any other parameter, a field with no example is there with no value.
+        let values: Fields = match written {
+            Some(_) => as_fields(written),
+            None => {
+                let mut values = Fields::new();
+                for (name, schema) in &fields {
+                    let (value, _, more) = self.by_schema(None, *schema, name, place)?;
+                    names.extend(more);
+                    let value = value.filter(|value| *value != Node::List(Vec::new()));
+                    values.insert((*name).to_owned(), value.unwrap_or(Node::text("")));
+                }
+                values
+            }
+        };
+        let names = self.also(names);
+        let mut made = Vec::new();
+        for (name, value) in values {
+            let schema = fields.get(name.as_str()).copied();
+            let is_secret = schema.is_some_and(|schema| self.passwords.has(schema));
+            let schema = match schema {
+                Some(schema) => self.follow(schema, place)?,
+                None => None,
+            };
+            let secret: BTreeSet<String> = is_secret.then(|| name.clone()).into_iter().collect();
+            let is_required =
+                one.is_true("required") && (is_written || required.contains(name.as_str()));
+            let about = schema.and_then(|says| says.text("description"));
+            let fields = Fields::from_iter([(name, value)]);
+            for mut row in self.form(fields, &secret, says.get("encoding"), place)? {
+                row.enabled = is_required;
+                row.description = self.about_row(about)?;
+                self.ask_for(&mut row, is_secret);
+                made.push(row);
+            }
+        }
+        self.no_longer(&names);
+        if let Some(first) = made.first_mut()
+            && first.description.is_none()
+        {
+            first.description = self.about_row(one.text("description"))?;
+        }
+        Ok(made)
+    }
+
+    /// The fields that `schema` says, with those of what it is made of.
+    fn fields_of(&mut self, schema: At<'a>, place: &[String]) -> Result<Described<'a>, TooMuch> {
+        let mut found = Described::default();
+        let mut seen = HashSet::new();
+        let mut left = VecDeque::from([schema]);
+        while let Some(schema) = left.pop_front() {
+            let Some(schema) = self.follow(schema, place)? else {
+                continue;
+            };
+            if !seen.insert(std::ptr::from_ref(schema.node)) {
+                continue;
+            }
+            for (name, says) in schema.fields("properties") {
+                self.spend(name.len())?;
+                found.fields.entry(name).or_insert(says);
+            }
+            for name in schema.list("required") {
+                self.spend(0)?;
+                found.required.extend(name.node.as_text());
+            }
+            for part in schema.list("allOf") {
+                self.spend(0)?;
+                left.push_back(part);
+            }
+            for one_of in ["oneOf", "anyOf"] {
+                let mut shapes = schema.list(one_of);
+                left.extend(shapes.next());
+                if shapes.next().is_some() {
+                    self.leave_other(place, one_of)?;
+                }
+            }
+        }
+        Ok(found)
     }
 
     /// The value that the document gives for the parameter `one`, whether it says that it is a
@@ -308,7 +441,10 @@ impl<'a> Reader<'a> {
         place: &[String],
     ) -> Result<(Option<Node>, bool, BTreeSet<String>), TooMuch> {
         let name = one.text("name").unwrap_or_default();
-        let media = one.fields("content").next().map(|(_, media)| media);
+        let media = match one.fields("content").next() {
+            Some((_, media)) => self.follow(media, place)?,
+            None => None,
+        };
         let schema = one.get("schema").or_else(|| media?.get("schema"));
         let mut samples = Samples::new(self.documents, false, LARGEST);
         let mut value = match one.get("example").or_else(|| media?.get("example")) {
@@ -316,38 +452,23 @@ impl<'a> Reader<'a> {
             None => None,
         };
         if value.is_none() {
-            let examples = one.fields("examples").next();
+            let of_media = media.and_then(|media| media.fields("examples").next());
+            let examples = one.fields("examples").next().or(of_media);
             if let Some((_, example)) = examples
                 && let Some(example) = self.follow(example, place)?
             {
-                value = example
-                    .get("value")
-                    .and_then(|value| samples.copy(value.node));
-            }
-        }
-        let mut is_secret = false;
-        if let Some(schema) = schema {
-            is_secret = self.passwords.has(schema);
-            if let Some(own) = &value
-                && !samples.mark(own, schema, name)
-            {
-                samples.is_cut = true;
-                value = None;
-            }
-            if value.is_none() {
-                value = samples.written(schema, name);
-            }
-            if let Some(schema) = self.follow(schema, place)? {
-                if value.is_none() {
-                    value = samples.written(schema, name);
-                }
-                if value.is_none()
-                    && let Some(items) = schema.get("items")
-                    && let Some(items) = self.follow(items, place)?
-                {
-                    value = samples
-                        .written(items, name)
-                        .map(|one| Node::List(vec![one]));
+                value = match said_by(example, false) {
+                    Some((value, is_written)) => match samples.copy(value) {
+                        Some(Node::Text(text)) if is_written && media.is_none() => {
+                            as_a_value(one, &text)
+                        }
+                        value => value,
+                    },
+                    None => None,
+                };
+                if let (None, Some(elsewhere)) = (&value, example.text("externalValue")) {
+                    let elsewhere = short(&for_people(elsewhere));
+                    self.leave_out(place, What::Elsewhere(elsewhere))?;
                 }
             }
         }
@@ -355,25 +476,69 @@ impl<'a> Reader<'a> {
         if samples.is_cut {
             self.leave_out(place, What::BodyCut)?;
         }
+        let (value, mut is_secret, names) = match schema {
+            Some(schema) => self.by_schema(value, schema, name, place)?,
+            None => (value, false, BTreeSet::new()),
+        };
         // What is sent as a JSON is one text.
         let value = match value {
             Some(value @ (Node::List(_) | Node::Fields(_))) if media.is_some() => {
                 is_secret |= self.has_secret(name, &value, false)
-                    || has_secret(name, &value, &samples.secret.iter().collect(), false);
+                    || has_secret(name, &value, &names.iter().collect(), false);
                 Some(Node::Text(value.plain()))
             }
             value => value,
         };
+        Ok((value, is_secret, names))
+    }
+
+    /// `value`, called `name`, or the one that `schema` has as an example, whether it is a secret
+    /// there, and the names of the secrets that are in it.
+    fn by_schema(
+        &mut self,
+        mut value: Option<Node>,
+        schema: At<'a>,
+        name: &str,
+        place: &[String],
+    ) -> Result<(Option<Node>, bool, BTreeSet<String>), TooMuch> {
+        let mut samples = Samples::new(self.documents, false, LARGEST);
+        let is_secret = self.passwords.has(schema);
+        if let Some(own) = &value
+            && !samples.mark(own, schema, name)
+        {
+            samples.is_cut = true;
+            value = None;
+        }
+        if value.is_none() {
+            value = samples.written(schema, name);
+        }
+        if let Some(schema) = self.follow(schema, place)? {
+            if value.is_none() {
+                value = samples.written(schema, name);
+            }
+            if value.is_none()
+                && let Some(items) = schema.get("items")
+                && let Some(items) = self.follow(items, place)?
+            {
+                let one = samples.written(items, name);
+                value = one.map(|one| Node::List(vec![one]));
+            }
+        }
+        self.spend(samples.taken())?;
+        if samples.is_cut {
+            self.leave_out(place, What::BodyCut)?;
+        }
         Ok((value, is_secret, samples.secret))
     }
 
-    /// The fields of a form, each of a value alone.
+    /// The fields of a form, each of a value alone, or as `encoding` says.
     pub fn form(
         &mut self,
         fields: Fields,
         secret: &BTreeSet<String>,
+        encoding: Option<At<'a>>,
         place: &[String],
-    ) -> Result<Vec<crate::collections::Row>, TooMuch> {
+    ) -> Result<Vec<Row>, TooMuch> {
         let style = Style {
             explodes: true,
             between: ",",
@@ -381,21 +546,26 @@ impl<'a> Reader<'a> {
         };
         let mut rows = Vec::new();
         for (name, value) in fields {
-            let all = match value {
-                Node::Fields(_) => vec![Written {
+            let is_said = |own: &At<'_>| {
+                let mut all = ["style", "explode", "allowReserved"].iter();
+                all.any(|field| own.get(field).is_some())
+            };
+            let own = encoding.and_then(|all| all.get(&name)).filter(is_said);
+            let is_secret = secret.contains(&name);
+            let all = match (own, &value) {
+                (Some(own), value) => Style::of(own, true).rows(&name, value, &self.taken_out.said),
+                (None, Node::Fields(_)) => vec![Written {
                     value: value.plain(),
                     is_secret: self.has_secret(&name, &value, false),
                     name,
                 }],
-                Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) | Node::List(_) => {
-                    style.rows(&name, &value, &self.taken_out.said)
-                }
+                (None, value) => style.rows(&name, value, &self.taken_out.said),
             };
             for row in all {
                 let says = Says {
                     name: &row.name,
                     value: &row.value,
-                    is_secret: row.is_secret || secret.contains(&row.name),
+                    is_secret: is_secret || row.is_secret || secret.contains(&row.name),
                     enabled: true,
                     about: None,
                 };
@@ -405,9 +575,42 @@ impl<'a> Reader<'a> {
         Ok(rows)
     }
 
+    /// What the document says of a row, in one line, as the table shows it.
+    fn about_row(&mut self, text: Option<&str>) -> Result<Option<String>, TooMuch> {
+        let text = self.described(text)?;
+        Ok(text.map(|text| text.split_whitespace().collect::<Vec<_>>().join(" ")))
+    }
+
     /// What there is more than one of, and only the first is here.
     pub fn leave_other(&mut self, place: &[String], other: &str) -> Result<(), TooMuch> {
         self.leave_out(place, What::OtherBody(short(&for_people(other))))
+    }
+}
+
+/// What a schema says that an object has.
+#[derive(Default)]
+struct Described<'a> {
+    fields: IndexMap<&'a str, At<'a>>,
+    required: HashSet<&'a str>,
+}
+
+/// The value that is in `text`, the parameter `one` as it is sent.
+fn as_a_value(one: At<'_>, text: &str) -> Option<Node> {
+    match one.text("in").unwrap_or_default() {
+        "query" => {
+            // `a=1&a=2`, or `x=1&y=2` when each field is there by its name.
+            let mut fields = of_a_form(text);
+            let own = one.text("name").unwrap_or_default();
+            match fields.shift_remove(own) {
+                Some(value) if fields.is_empty() => Some(value),
+                Some(_) => None,
+                None => Style::of(one, true)
+                    .explodes
+                    .then_some(Node::Fields(fields)),
+            }
+        }
+        "path" => Some(Node::Text(decoded(text))),
+        _ => Some(Node::text(text)),
     }
 }
 

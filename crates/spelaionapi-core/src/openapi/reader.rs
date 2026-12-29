@@ -194,7 +194,7 @@ impl<'a> Reader<'a> {
     pub fn described(&mut self, text: Option<&str>) -> Result<Option<String>, TooMuch> {
         let text = text.unwrap_or_default().trim();
         self.spend(text.len())?;
-        let text = description(&text.replace("\r\n", "\n"));
+        let text = description(&text.replace("\r\n", "\n"), &self.taken_out.said);
         Ok((!text.is_empty()).then_some(text))
     }
 

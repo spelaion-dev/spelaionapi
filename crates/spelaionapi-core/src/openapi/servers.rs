@@ -15,8 +15,8 @@ const MOST: usize = 50;
 #[derive(Clone)]
 pub(super) struct Server {
     url: String,
-    /// What it is called: what the document says, or its host. For one of the whole document, the
-    /// name of its environment.
+    /// What it is called: its name, what the document says of it, or its host. For one of the
+    /// whole document, the name of its environment.
     name: String,
     /// There is a secret in the address: it is asked for.
     is_secret: bool,
@@ -41,7 +41,7 @@ impl<'a> Reader<'a> {
             }
             // Environments are of all the collections: it says which one it is of.
             server.name = match servers.len() {
-                1 if says.text("description").is_none() => title.to_owned(),
+                1 if called(*says).is_none() => title.to_owned(),
                 _ => format!("{title} ({})", server.name),
             };
             found.push(server);
@@ -140,9 +140,9 @@ impl<'a> Reader<'a> {
             .map_or(shown.as_str(), |(_, after)| after);
         let host = if host.is_empty() { "/" } else { host };
         // It is a description too, where somebody writes who to log in as.
-        let name = self.described(says.text("description"))?;
+        let name = self.described(called(says))?;
         let name = named(name.as_deref().unwrap_or(host));
-        let is_secret = url != shown;
+        let is_secret = url != shown || for_people(&url) != url;
         Ok(Some(Server {
             url,
             name,
@@ -231,6 +231,13 @@ fn user_of(address: &str) -> Option<Range<usize>> {
     }
     let mut kinds = [Kind::Address, Kind::Server].into_iter();
     kinds.find_map(|kind| user_read_in(address, kind))
+}
+
+/// What the document calls a server.
+fn called(says: At<'_>) -> Option<&str> {
+    let own = ["name", "description"].into_iter();
+    let mut own = own.filter_map(|field| says.text(field).map(str::trim));
+    own.find(|own| !own.is_empty())
 }
 
 /// The variable `name` with the address of `server`, unless there is a secret in it.
