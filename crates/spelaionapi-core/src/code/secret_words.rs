@@ -110,6 +110,15 @@ fn is_a_date(text: &str) -> bool {
     found.any(|one| one.range() == (0..text.len()))
 }
 
+/// Whether `text` is in any other place by chance, whatever it is called where it was found: a date,
+/// `true`, the name of a scheme, a number of up to three digits.
+fn is_ordinary(text: &str) -> bool {
+    let text = text.trim();
+    let is_a_word = matches!(text, "true" | "false" | "null") || is_scheme(text);
+    let is_short = text.len() <= 3 && text.chars().all(|c| c.is_ascii_digit());
+    is_a_word || is_short || is_a_date(text)
+}
+
 /// Whether `piece`, which was taken out of `text`, starts inside a date of it: what is after the
 /// first `:` of `2026-05-01T10:00:00Z` is in any other date too.
 fn is_of_a_date(piece: &str, text: &str) -> bool {
@@ -170,8 +179,7 @@ fn can_be_looked_for(secret: &str) -> bool {
 
 impl Known {
     fn add(&mut self, called: &str, of: Of, says: &str) {
-        let is_a_word = matches!(says, "true" | "false" | "null") || is_scheme(says);
-        if is_a_word || says.trim().is_empty() || is_a_date(says) || self.of(says).is_some() {
+        if is_ordinary(says) || self.of(says).is_some() {
             return;
         }
         self.found.add(&self.all.len().to_string(), says);
@@ -953,7 +961,7 @@ pub(super) fn known_in_all(all: Vec<Parts>, saved: &Saved, texts: &Texts) -> Kno
 /// All that `secret` can be read as, and the secrets that it has with something around them: who
 /// logs in, a scheme, an address, other fields.
 fn said_by(secret: &str) -> BTreeSet<String> {
-    if is_a_date(secret) {
+    if is_ordinary(secret) {
         return BTreeSet::new();
     }
     let mut all = BTreeSet::from([secret.to_owned(), secret.replace("\r\n", "\n")]);

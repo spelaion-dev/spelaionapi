@@ -195,13 +195,12 @@ fn is_one(name: &str, said: &Said) -> bool {
 /// still the secret.
 pub(crate) fn says_something_of_a_secret(name: &str) -> bool {
     /// What can be after what a secret is called.
-    const STILL_IT: [&str; 31] = [
+    const STILL_IT: [&str; 29] = [
         "s",
         "actual",
         "again",
         "anterior",
         "b64",
-        "base",
         "base64",
         "confirm",
         "confirmacion",
@@ -222,14 +221,17 @@ pub(crate) fn says_something_of_a_secret(name: &str) -> bool {
         "repetir",
         "str",
         "string",
-        "text",
         "v",
         "value",
         "verification",
         "verify",
     ];
-    /// A code is the secret only after these: `key_code` is a key of a keyboard.
-    const OF_A_CODE: [&str; 5] = ["auth", "authorization", "pin", "otp", "pass"];
+    /// What is still it only after some: `key_code` is a key of a keyboard, and `token_id` is told.
+    /// `session_id` is one by itself.
+    const ONLY_AFTER: [(&str, &[&str]); 2] = [
+        ("code", &["auth", "authorization", "pin", "otp", "pass"]),
+        ("base", &["key"]),
+    ];
     let words = words_of(name);
     let whole = words.concat();
     let parts = PARTS.iter();
@@ -258,9 +260,10 @@ pub(crate) fn says_something_of_a_secret(name: &str) -> bool {
         let after = whole.get(from..at).unwrap_or_default();
         // `password2`, `token_v2`.
         let bare = after.trim_end_matches(|c: char| c.is_ascii_digit());
-        let is_a_code = after == "code" && OF_A_CODE.iter().any(|one| secret.ends_with(one));
+        let mut only = ONLY_AFTER.iter().filter(|(own, _)| *own == after);
+        let is_after = only.any(|(_, all)| all.iter().any(|one| secret.ends_with(one)));
         let is_still_it = bare.is_empty() || STILL_IT.contains(&after) || STILL_IT.contains(&bare);
-        !is_still_it && !is_a_code
+        !is_still_it && !is_after
     })
 }
 

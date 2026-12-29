@@ -1586,44 +1586,111 @@ export default function () {
         ]
     }
 
+    /// `name`, which is written with `_`, and the same as many programs write it: `sessionStart`.
+    fn both_ways(name: &str) -> [String; 2] {
+        let mut words = name.split('_');
+        let mut joined = words.next().unwrap().to_owned();
+        for word in words {
+            joined.extend(word[..1].to_uppercase().chars().chain(word[1..].chars()));
+        }
+        [name.to_owned(), joined]
+    }
+
+    /// What says something of a secret.
+    const SAID_OF_ONE: [&str; 20] = [
+        "session_start",
+        "session_end",
+        "token_expires",
+        "token_type",
+        "token_endpoint",
+        "token_id",
+        "password_hint",
+        "password_text",
+        "password_policy",
+        "password_base",
+        "secret_name",
+        "client_secret_type",
+        "cookie_domain",
+        "auth_method",
+        "api_key_name",
+        "key_value",
+        "key_code",
+        "key_id",
+        "signature_method",
+        "credentials_provider",
+    ];
+
+    /// What ends with what a secret is called, or with what says that it is still it.
+    const IS_ONE: [&str; 26] = [
+        "access_token",
+        "client_secret",
+        "user_password",
+        "api_key",
+        "sort_token",
+        "session_id",
+        "password_2",
+        "token_v2",
+        "tokens",
+        "password_confirm",
+        "password_confirmation",
+        "password_verify",
+        "password_repeat",
+        "password_again",
+        "password_new",
+        "password_old",
+        "password_current",
+        "clave_nueva",
+        "token_value",
+        "token_raw",
+        "secret_string",
+        "private_key_pem",
+        "private_key_base64",
+        "secret_key_base",
+        "authorization_code",
+        "pin_code",
+    ];
+
     /// `token_type` says something of a token, and what it says is in other places by chance.
     #[test]
     fn what_a_field_says_of_a_secret_is_looked_for_nowhere_else() {
-        for worth in [
-            "2026-05-01T10:00:00Z",
-            "2026-05-01",
-            "Bearer",
-            "true",
-            "1024",
-            "status",
-            "administrator",
-            "client_secret_post",
-        ] {
+        for worth in ["1024", "status", "administrator", "client_secret_post"] {
             let [alone, ..] = beside("", worth);
-            for name in [
-                "session_start",
-                "sessionEnd",
-                "token_expires",
-                "token_type",
-                "tokenEndpoint",
-                "password_hint",
-                "password_policy",
-                "secret_name",
-                "client_secret_type",
-                "cookie_domain",
-                "auth_method",
-                "api_key_name",
-                "key_value",
-                "signature_method",
-                "credentials_provider",
-            ] {
+            for name in SAID_OF_ONE.iter().flat_map(|name| both_ways(name)) {
                 // The other places are read in the same way.
                 let places = if name == "session_start" { 4 } else { 1 };
-                for says in in_a_body(name, worth).into_iter().take(places) {
+                for says in in_a_body(&name, worth).into_iter().take(places) {
                     let all = beside(&says, worth);
                     for beside in all {
                         assert_eq!(beside, alone, "{says}");
                     }
+                }
+            }
+        }
+    }
+
+    /// By chance they are anywhere, also when what has them is a secret.
+    #[test]
+    fn an_ordinary_value_is_looked_for_nowhere_else() {
+        let each = ["true", "128", "2026-05-01T10:00:00Z"];
+        let others = ["false", "null", "Bearer", "7", "42", "2026-05-01"];
+        for worth in each.into_iter().chain(others) {
+            let [alone, ..] = beside("", worth);
+            let names = IS_ONE.iter().chain(&SAID_OF_ONE);
+            let names = names.filter(|_| each.contains(&worth));
+            for name in names.flat_map(|name| both_ways(name)) {
+                // Before it in the same collection, where it is known by most.
+                let [says, ..] = in_a_body(&name, worth);
+                let [first, ..] = beside(&says, worth);
+                assert_eq!(first, alone, "{says}");
+            }
+            let mut credential = in_a_body("password", worth).to_vec();
+            credential.push("[auth]\ntype = \"bearer\"\ntoken = \"{{word}}\"\n".to_owned());
+            credential.push(format!(
+                "headers = [{{ name = \"X-Token\", value = \"{worth}\" }}]\n"
+            ));
+            for says in credential {
+                for beside in beside(&says, worth) {
+                    assert_eq!(beside, alone, "{says}");
                 }
             }
         }
@@ -1700,39 +1767,20 @@ export default function () {
         }
     }
 
-    /// What ends with what a secret is called, or with what says that it is still it.
     #[test]
     fn a_field_that_has_the_secret_is_looked_for_anywhere() {
-        for name in [
-            "access_token",
-            "client_secret",
-            "user_password",
-            "sort_token",
-            "tokens",
-            "sessionId",
-            "session_id",
+        let others = [
             "password2",
-            "password_2",
-            "token_v2",
-            "password_confirmation",
             "confirmPassword",
-            "passwordAgain",
-            "password_new",
-            "contraseña_nueva",
-            "token_value",
             "SecretString",
-            "private_key_pem",
-            "secret_key_base",
-            "authorization_code",
-            "pin_code",
-        ] {
-            for says in in_a_body(name, "hunter22") {
-                // A name in an address has only letters.
-                if says.contains("[path]") && !name.is_ascii() {
-                    continue;
-                }
-                let all = beside(&says, "hunter22");
-                for beside in all {
+            "contraseña_nueva",
+        ];
+        let names = IS_ONE.iter().flat_map(|name| both_ways(name));
+        for name in names.chain(others.map(str::to_owned)) {
+            // The other places are read in the same way.
+            let places = if name == "access_token" { 4 } else { 1 };
+            for says in in_a_body(&name, "hunter22").into_iter().take(places) {
+                for beside in beside(&says, "hunter22") {
                     assert!(!beside.contains("hunter22"), "{says}{beside}");
                 }
             }
