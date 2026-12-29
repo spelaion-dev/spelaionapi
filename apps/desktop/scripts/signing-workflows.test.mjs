@@ -1,15 +1,20 @@
 // What the release workflows may do and with which secrets (.github/workflows/release*.yml and
-// update-key-check.yml), and which commits .github/scripts/release-source.sh lets be released.
+// update-key-check.yml), which commits .github/scripts/release-source.sh lets be released, and
+// what .github/scripts/signing-environment.mjs asks of the environment that has the key.
 import assert from "node:assert/strict";
-import { execFileSync, spawnSync } from "node:child_process";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFile, execFileSync, spawnSync } from "node:child_process";
+import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { createServer } from "node:http";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import test from "node:test";
 import { fileURLToPath } from "node:url";
+import { missingRules } from "../../../.github/scripts/signing-environment.mjs";
+import { UPDATE_TARGETS } from "./release.mjs";
 
+/** A workflow as text, without the lines that are a comment. */
 const workflow = (name) =>
-  readFileSync(new URL(`../../../.github/workflows/${name}.yml`, import.meta.url), "utf8").replaceAll("\r\n", "\n");
+  readFileSync(new URL(`../../../.github/workflows/${name}.yml`, import.meta.url), "utf8").replaceAll("\r\n", "\n").replaceAll(/^ *#.*\n/gm, "");
 
 function job(workflow, name) {
   const body = workflow.split(`\n  ${name}:\n`)[1];
@@ -17,11 +22,195 @@ function job(workflow, name) {
   return body.split(/\n  [\w-]+:\n/)[0];
 }
 
+/** Every job of a workflow, by its name, and what comes before them all. */
+function jobs(name) {
+  const [head, body, ...more] = workflow(name).split("\njobs:\n");
+  assert.ok(body !== undefined && more.length === 0, `${name} has no jobs`);
+  const parts = `\n${body}`.split(/\n  ([\w-]+):\n/);
+  return { head, jobs: new Map(parts.slice(1).flatMap((part, at, all) => (at % 2 === 0 ? [[part, all[at + 1]]] : []))) };
+}
+
+/** What a job runs in its steps, line by line. */
+function commands(job) {
+  return [...job.matchAll(/^( +)(?:- )?run: (?:\|\n((?:\1 .*\n|\n)*)|(.+))/gm)].flatMap(([, , block, line]) => (block ?? line).split("\n"));
+}
+
+// The jobs that may have the key of the updates, by their workflow.
+const SIGNING = { release: "sign", "update-key-check": "sign" };
+const WORKFLOWS = readdirSync(new URL("../../../.github/workflows/", import.meta.url)).map((file) => file.replace(/\.ya?ml$/, ""));
+
+test("no job has a secret or an environment but the ones that sign", () => {
+  assert.ok(WORKFLOWS.length >= 5);
+  // Any use of them: also all at once, by a name that is worked out, or given to another workflow.
+  const secrets = /\bsecrets\b(?!\.GITHUB_TOKEN\b)/i;
+  for (const name of WORKFLOWS) {
+    const { head, jobs: all } = jobs(name);
+    assert.doesNotMatch(head, secrets, name);
+    for (const [job, body] of all) {
+      const signs = SIGNING[name] === job;
+      assert.equal(secrets.test(body), signs, `${name}, ${job}: secrets`);
+      assert.equal(/^ +environment:/m.test(body), signs, `${name}, ${job}: environment`);
+    }
+  }
+});
+
+test("a job that has the key runs nothing of the project nor of what it depends on", () => {
+  const signers = Object.entries(SIGNING).map(([name, sign]) => {
+    const job = jobs(name).jobs.get(sign);
+    assert.match(job, /^    permissions: \{\}$/m, name);
+    // With no checkout there is nothing of the project here, and with no other action nothing is installed.
+    for (const [, action] of job.matchAll(/uses: ([^@\s]+)/g)) assert.match(action, /^actions\/(?:download|upload)-artifact$/, name);
+    const lines = commands(job);
+    assert.ok(lines.length > 10, name);
+    for (const line of lines) {
+      assert.doesNotMatch(line, /\b(?:npm|npx|pnpm|yarn|corepack|node|cargo(?!-tauri)|rustup|rustc|python3?|pip|apt|apt-get|git|gh|docker|make|chmod|eval|source|bash|sh)\b/, name);
+    }
+    // Only one step is given the key, and not the ones that download.
+    const steps = job.split("\n      - ");
+    const withKey = steps.filter((step) => /\bsecrets\b/i.test(step));
+    assert.equal(withKey.length, 1, name);
+    assert.doesNotMatch(withKey[0], /\b(?:curl|wget|uses)\b/, name);
+    // What signs is known by its SHA-256 before it is taken out, and comes after what was built.
+    const get = steps.findIndex((step) => step.startsWith("name: Get Tauri's signer\n"));
+    assert.ok(get > 0 && get < steps.indexOf(withKey[0]), name);
+    assert.ok(steps.every((step, at) => at < get || !step.startsWith("uses: actions/download-artifact")), name);
+    const said = steps[get];
+    const [address, sum, out] = [/https:\/\/github\.com\/tauri-apps\/tauri\/releases\/download\/tauri-cli-v[\d.]+\/\S+/, /echo "[0-9a-f]{64}  \S+" \| sha256sum --check --strict\n/, /tar -xzf/].map((part) => said.search(part));
+    assert.ok(address > 0 && address < sum && sum < out, name);
+    assert.match(said, /set -euo pipefail/, name);
+    return said.trimEnd();
+  });
+  assert.equal(signers[0], signers[1]);
+});
+
+test("a build is given no secret, and its own signatures are not the ones that are published", () => {
+  const app = jobs("release").jobs.get("app");
+  assert.match(app, /signer generate -w "\$key" --ci/);
+  assert.match(app, /export TAURI_SIGNING_PRIVATE_KEY="\$key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""/);
+  assert.doesNotMatch(app, /\.sig\b/);
+});
+
+test("every kind of update that the app takes is signed, each one once", () => {
+  const kinds = [...jobs("release").jobs.get("sign").match(/for kind in (.+); do/)[1].matchAll(/'\*([^']+)'/g)].map(([, end]) => end);
+  const files = ["SpelaionAPI_1.2.3_x64-setup.exe", "SpelaionAPI_1.2.3_apple-silicon.app.tar.gz", "SpelaionAPI_1.2.3_intel.app.tar.gz", "SpelaionAPI_1.2.3_amd64.AppImage", "SpelaionAPI_1.2.3_amd64.deb", "SpelaionAPI-1.2.3-1.x86_64.rpm"];
+  assert.equal(kinds.length, UPDATE_TARGETS.length);
+  for (const { keys, match } of UPDATE_TARGETS) {
+    const file = files.find((name) => match.test(name));
+    assert.equal(kinds.filter((end) => file.endsWith(end)).length, 1, keys[0]);
+  }
+});
+
+test("the rules of the signing environment are checked before any job names it", () => {
+  const release = jobs("release").jobs;
+  const version = release.get("version");
+  const strict = /^ +node \.github\/scripts\/signing-environment\.mjs$/m;
+  // A tag is checked in earnest, by `main`'s script: before the tag's own files are there.
+  const asked = version.search(/if \[ -n "\$RELEASE_TAG" \]; then\n +node \.github\/scripts\/signing-environment\.mjs\n +else\n +node \.github\/scripts\/signing-environment\.mjs --report\n +fi\n/);
+  assert.ok(asked > version.indexOf(".github/scripts/release-source.sh") && asked < version.indexOf("git checkout --detach"));
+  assert.match(version, /RELEASE_TAG: \$\{\{ steps\.source\.outputs\.tag \}\}\n        run: \|\n          if \[ -n/);
+  assert.match(version, /^      actions: read$/m);
+  assert.doesNotMatch(version, /continue-on-error|\|\| true/);
+  assert.match(version, strict);
+  assert.match(release.get("sign"), /^    needs: \[version, app\]$/m);
+
+  const check = jobs("update-key-check").jobs;
+  assert.match(check.get("rules"), /^        run: node \.github\/scripts\/signing-environment\.mjs$/m);
+  assert.match(check.get("rules"), /^      actions: read$/m);
+  assert.doesNotMatch(check.get("rules"), /continue-on-error/);
+  assert.match(check.get("sign"), /^    needs: rules$/m);
+  for (const job of [release.get("sign"), check.get("sign")]) assert.doesNotMatch(job, /always\(\)|failure\(\)|cancelled\(\)|continue-on-error/);
+});
+
+const REVIEWERS = { type: "required_reviewers", reviewers: [{ type: "User", reviewer: { login: "someone" } }] };
+const BRANCHES = { type: "branch_policy" };
+const SELECTED = { protected_branches: false, custom_branch_policies: true };
+const MAIN = { name: "main", type: "branch" };
+const ready = { name: "release-signing", protection_rules: [REVIEWERS, BRANCHES], deployment_branch_policy: SELECTED };
+
+test("the signing environment must exist, be only for main and wait for a person", () => {
+  assert.deepEqual(missingRules(ready, [MAIN]), []);
+  assert.match(missingRules(undefined, []).join(), /^there is no environment release-signing$/);
+
+  const reviewer = /^release-signing has no required reviewer/;
+  for (const rules of [[BRANCHES], [BRANCHES, { ...REVIEWERS, reviewers: [] }], [BRANCHES, { type: "wait_timer", wait_timer: 30 }]]) {
+    const missing = missingRules({ ...ready, protection_rules: rules }, [MAIN]);
+    assert.equal(missing.length, 1);
+    assert.match(missing[0], reviewer);
+  }
+  const branch = /^release-signing must have one deployment rule, the branch main/;
+  for (const [policy, branches] of [
+    [null, []],
+    [{ protected_branches: true, custom_branch_policies: false }, []],
+    [SELECTED, []],
+    [SELECTED, [MAIN, { name: "dev", type: "branch" }]],
+    [SELECTED, [{ name: "*", type: "branch" }]],
+    [SELECTED, [{ name: "main", type: "tag" }]],
+  ]) {
+    const missing = missingRules({ ...ready, deployment_branch_policy: policy }, branches);
+    assert.equal(missing.length, 1, JSON.stringify([policy, branches]));
+    assert.match(missing[0], branch);
+  }
+  // As GitHub makes it when a job names one that does not exist.
+  assert.equal(missingRules({ name: "release-signing", protection_rules: [], deployment_branch_policy: null }, []).length, 2);
+});
+
+test("a release stops at an environment that is not ready or cannot be read, and a rehearsal says it", async (t) => {
+  let answers = {};
+  const server = createServer((request, response) => {
+    const { pathname } = new URL(request.url, "http://localhost");
+    const [status, body] = request.headers.authorization === "Bearer the-token" ? (answers[pathname] ?? [404, {}]) : [401, {}];
+    response.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+  });
+  await new Promise((done) => server.listen(0, "127.0.0.1", done));
+  t.after(() => server.close());
+  const script = fileURLToPath(new URL("../../../.github/scripts/signing-environment.mjs", import.meta.url));
+  const run = (args, given) => {
+    answers = given;
+    const env = { ...process.env, GITHUB_API_URL: `http://127.0.0.1:${server.address().port}`, GITHUB_REPOSITORY: "o/r", GH_TOKEN: "the-token" };
+    return new Promise((done) => execFile(process.execPath, [script, ...args], { env }, (error, stdout, stderr) => done({ code: error === null ? 0 : error.code, stdout, stderr })));
+  };
+  const list = "/repos/o/r/environments";
+  const policies = `${list}/release-signing/deployment-branch-policies`;
+  const other = { name: "another", protection_rules: [], deployment_branch_policy: null };
+  const good = { [list]: [200, { environments: [other, ready] }], [policies]: [200, { branch_policies: [MAIN] }] };
+  const none = { [list]: [200, { environments: [other] }] };
+
+  assert.equal((await run([], good)).code, 0);
+  assert.equal((await run(["--report"], good)).code, 0);
+
+  const stopped = await run([], none);
+  assert.equal(stopped.code, 1);
+  assert.match(stopped.stderr, /^::error::there is no environment release-signing\. .*Nothing was built or signed\.$/m);
+  const said = await run(["--report"], none);
+  assert.equal(said.code, 0);
+  assert.match(said.stdout, /^::notice .*A release would stop here: there is no environment release-signing/m);
+
+  const open = await run([], { ...good, [policies]: [200, { branch_policies: [MAIN, { name: "dev", type: "branch" }] }] });
+  assert.equal(open.code, 1);
+  assert.match(open.stderr, /one deployment rule/);
+
+  // What cannot be read is not taken for something that is not there, nor for something that is right.
+  for (const args of [[], ["--report"]]) {
+    for (const [unread, why] of [
+      [{ [list]: [403, {}] }, /GitHub answered 403/],
+      [{ ...good, [policies]: [500, {}] }, /GitHub answered 500/],
+      [{ [list]: [200, {}] }, /could not be read: ./],
+    ]) {
+      const result = await run(args, unread);
+      assert.equal(result.code, 1);
+      assert.match(result.stderr, /::error::The rules of release-signing could not be read/);
+      assert.match(result.stderr, why);
+    }
+  }
+  assert.equal((await run(["v1.2.3"], good)).code, 1);
+});
+
 test("the update key check can only run by hand on main in the signing environment", () => {
   const check = workflow("update-key-check");
-  assert.match(check, /\non:\s*\n  workflow_dispatch:\s*\npermissions:/);
+  assert.match(jobs("update-key-check").head, /\non:\s*\n  workflow_dispatch:\s*\n+permissions: \{\}\s*$/);
   assert.match(check, /\n    if: github\.ref == 'refs\/heads\/main'\n    environment: release-signing/);
   assert.match(check, /secrets\.RELEASE_UPDATE_KEY\b/);
+  assert.match(jobs("update-key-check").jobs.get("check"), /release\.mjs verify-signature probe\/probe\.txt probe\/probe\.txt\.sig/);
 });
 
 test("the tag workflow only dispatches the main workflow with the pushed tag and SHA", () => {
@@ -70,15 +259,16 @@ test("release eligibility runs without signing secrets before source code from t
 
 test("only verified releases on main reach the signing environment and publish", () => {
   const release = workflow("release");
-  const app = job(release, "app");
-  assert.match(app, /^    needs: version$/m);
+  assert.match(job(release, "app"), /^    needs: version$/m);
+  const sign = job(release, "sign");
   const production = "github.event_name == 'workflow_dispatch' && github.ref == 'refs/heads/main' && needs.version.outputs.tag != ''";
-  assert.equal(app.match(/^    environment: (.+)$/m)?.[1],
+  assert.equal(sign.match(/^    environment: (.+)$/m)?.[1],
     "${{ " + production + " && 'release-signing' || '' }}");
-  assert.equal(app.match(/^      PRODUCTION: (.+)$/m)?.[1], "${{ " + production + " }}");
-  assert.match(app, /env\.PRODUCTION == 'true' && secrets\.RELEASE_UPDATE_KEY \|\| ''/);
-  assert.match(app, /env\.PRODUCTION == 'true' && secrets\.RELEASE_UPDATE_KEY_PASSWORD \|\| ''/);
-  assert.doesNotMatch(release.replace(app, ""), /secrets\.RELEASE_UPDATE_KEY(?:_PASSWORD)?\b|environment:.*release-signing/);
+  for (const name of ["app", "sign", "manifest"]) {
+    assert.equal(job(release, name).match(/^      PRODUCTION: (.+)$/m)?.[1], "${{ " + production + " }}", name);
+  }
+  assert.match(sign, /env\.PRODUCTION == 'true' && secrets\.RELEASE_UPDATE_KEY \|\| ''/);
+  assert.match(sign, /env\.PRODUCTION == 'true' && secrets\.RELEASE_UPDATE_KEY_PASSWORD \|\| ''/);
   assert.doesNotMatch(release + workflow("update-key-check"), /secrets\.TAURI_SIGNING_PRIVATE_KEY/);
 
   const publish = job(release, "release");
@@ -179,11 +369,15 @@ test("the release validator binds the requested tag to an exact commit on the di
 
 test("nothing is published before every installer was built, checked and signed by the key the app trusts", () => {
   const release = workflow("release");
-  assert.match(job(release, "app"), /release\.mjs verify-artifacts dist /);
   assert.match(job(release, "app"), /release\.mjs runtime \$app \$cli/);
-  assert.match(job(release, "manifest"), /^    needs: \[version, app\]$/m);
+  const manifest = job(release, "manifest");
+  assert.match(manifest, /^    needs: \[version, app, sign\]$/m);
+  // In a release, against the public key of the repository. The rehearsal's is only for a rehearsal.
+  assert.match(manifest, /if \[ "\$PRODUCTION" = true \]; then\n +node apps\/desktop\/scripts\/release\.mjs update-config "\$config"\n +else\n +node \S+ update-config "\$config" signatures\/rehearsal\.key\.pub\n +fi/);
+  const verified = manifest.indexOf('release.mjs verify-artifacts dist "$config"');
+  assert.ok(verified > 0 && verified < manifest.indexOf("release.mjs manifest "));
   const publish = job(release, "release");
-  assert.match(publish, /^    needs: \[version, app, manifest\]$/m);
+  assert.match(publish, /^    needs: \[version, app, sign, manifest\]$/m);
   const checked = publish.indexOf("sha256sum --check --strict SHA256SUMS");
   assert.ok(checked >= 0 && checked < publish.indexOf("gh release"));
   // A draft left by a run that failed is not taken for a release that was published.

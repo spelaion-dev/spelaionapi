@@ -1,5 +1,9 @@
 # Whether the secret that signs the updates is the key that the app trusts, before a release
-# depends on it: by hand, on `main` (docs/releasing.md, "The update key").
+# depends on it: by hand, on `main` (docs/releasing.md, "The update key"). A person approves it, as
+# they do a release.
+#
+# As in release.yml, the job that has the key runs nothing of the project, and the rules of its
+# environment are checked before any job names it.
 #
 # Versions: actions are pinned to a commit, the same ones as ci.yml: bump them together.
 name: Update key check
@@ -7,16 +11,18 @@ name: Update key check
 on:
   workflow_dispatch:
 
-permissions:
-  contents: read
+# Nothing by default: each job says what it needs.
+permissions: {}
 
 jobs:
-  check:
-    name: The secret signs for the app's public key
+  rules:
+    name: The signing environment waits for a person
     if: github.ref == 'refs/heads/main'
-    environment: release-signing
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 5
+    permissions:
+      contents: read
+      actions: read
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -24,10 +30,30 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-      - working-directory: apps/desktop
-        run: npm ci --ignore-scripts
-      - name: Sign a file with the secret, and verify it with the public key
-        working-directory: apps/desktop
+      - name: Check its rules
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: node .github/scripts/signing-environment.mjs
+
+  sign:
+    name: Sign a file with the secret
+    needs: rules
+    if: github.ref == 'refs/heads/main'
+    environment: release-signing
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions: {}
+    steps:
+      # Tauri's own program, from its release: the same one as release.yml.
+      - name: Get Tauri's signer
+        shell: bash
+        run: |
+          set -euo pipefail
+          curl --fail --silent --show-error --location --retry 5 --output "$RUNNER_TEMP/signer.tgz" \
+            https://github.com/tauri-apps/tauri/releases/download/tauri-cli-v2.13.1/cargo-tauri-x86_64-unknown-linux-gnu.tgz
+          echo "a7ce5f42f83c7c6d943b64497969a36d496ca7a10f5be1c4e231e4c29684a245  $RUNNER_TEMP/signer.tgz" | sha256sum --check --strict
+          tar -xzf "$RUNNER_TEMP/signer.tgz" -C "$RUNNER_TEMP" cargo-tauri
+      - name: Sign
         shell: bash
         env:
           TAURI_SIGNING_PRIVATE_KEY: ${{ secrets.RELEASE_UPDATE_KEY }}
@@ -38,13 +64,41 @@ jobs:
             echo "::error::Set RELEASE_UPDATE_KEY in the release-signing environment (docs/releasing.md)."
             exit 1
           fi
-          probe="$RUNNER_TEMP/update-key-probe.txt"
-          echo "SpelaionAPI update key check, run $GITHUB_RUN_ID" > "$probe"
-          # The CLI reads the key and its password from the environment.
-          if ! ./node_modules/.bin/tauri signer sign --app-version 0.0.0 "$probe" > /dev/null 2> /dev/null; then
+          mkdir probe
+          echo "SpelaionAPI update key check, run $GITHUB_RUN_ID" > probe/probe.txt
+          # The signer reads the key and its password from the environment.
+          if ! "$RUNNER_TEMP/cargo-tauri" signer sign --app-version 0.0.0 probe/probe.txt > /dev/null; then
             echo "::error::The secret did not sign: a wrong password, or not a Tauri update key."
             exit 1
           fi
-          unset TAURI_SIGNING_PRIVATE_KEY TAURI_SIGNING_PRIVATE_KEY_PASSWORD
-          node scripts/release.mjs verify-signature "$probe" "$probe.sig"
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: probe
+          path: probe/*
+          if-no-files-found: error
+          retention-days: 1
+
+  check:
+    name: The secret signs for the app's public key
+    needs: sign
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    permissions:
+      contents: read
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version: 24
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          name: probe
+          path: probe
+      - name: Verify it with the public key
+        shell: bash
+        run: |
+          set -euo pipefail
+          node apps/desktop/scripts/release.mjs verify-signature probe/probe.txt probe/probe.txt.sig
           echo "The secret is the key whose public half is in tauri.update.conf.json." >> "$GITHUB_STEP_SUMMARY"

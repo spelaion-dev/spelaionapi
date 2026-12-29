@@ -1,5 +1,6 @@
 # A version's tag asks for its release. The release itself runs from `main`, with `main`'s
 # workflow and not the tag's, because only `main` reaches the environment with the signing key.
+# The tag alone publishes nothing: there a person approves it, once everything was built.
 name: Request release from main
 
 on:
