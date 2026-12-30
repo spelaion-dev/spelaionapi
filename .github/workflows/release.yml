@@ -61,6 +61,10 @@ on:
 # Nothing by default: each job says what it needs.
 permissions: {}
 
+# It builds everything from nothing. The caches of `main` are left there by runs of the code of
+# every dependency (caches.yml), and nobody signs them: GitHub gives this one no way to read them.
+cache-mode: none
+
 # Two runs for the same tag never race to make its release; a newer push to a pull request
 # replaces its rehearsal.
 concurrency:
@@ -202,16 +206,9 @@ jobs:
         with:
           toolchain: 1.99.1
           targets: ${{ matrix.target }}
-      # Read only: a release build shares little with CI's debug builds, and a cache saved for a
-      # tag is never used again.
-      - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
-        with:
-          save-if: false
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
-          cache-dependency-path: apps/desktop/package-lock.json
       - working-directory: apps/desktop
         run: npm ci
       # Tauri's `externalBin` (only in tauri.update.conf.json) takes it from there, by its target.

@@ -1,0 +1,65 @@
+# The Rust caches that CI starts from, saved where every run of it can read them.
+#
+# GitHub lets a run read the caches of its own branch and those of the default one, `main`; a pull
+# request, also those of the branch that it goes into. Each group of the merge queue has a branch
+# of its own, so what the pushes to `dev` saved was out of its reach, and it built every dependency
+# from nothing. This runs on `main`, builds what `dev` needs and saves it there.
+#
+# What they have: what `dev`'s dependencies compile to, built from nothing whenever they change, and
+# not from the cache before. Nothing of a pull request that is still open, nor of a group of the
+# queue: GitHub keeps what those save to themselves. A release reads none of it (`cache-mode: none`
+# in release.yml), because the code of a dependency runs here too, and could leave more than it
+# should. signing-workflows.test.mjs fails if either changes.
+#
+# A schedule only runs from the default branch: until this file is in `main` nothing happens here,
+# and the pushes to `dev` go on saving the caches (the job "changes" of ci.yml looks for it).
+# What it does is in `dev` (.github/actions/build-caches), so this file has little to change. What
+# does change here, as the systems below, counts from when it gets to `main`.
+#
+# A pull request that changes either file builds all of it, and saves nothing.
+name: Caches
+
+on:
+  schedule:
+    # Away from the hour, when GitHub delays them most. When the dependencies are the same as the
+    # last time, each job ends in about a minute.
+    - cron: "23 */4 * * *"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - .github/workflows/caches.yml
+      - .github/actions/build-caches/**
+
+permissions:
+  contents: read
+
+concurrency:
+  group: caches-${{ github.ref }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+
+jobs:
+  build:
+    name: ${{ matrix.system }} · ${{ matrix.job }}
+    if: github.ref == 'refs/heads/main' || github.event_name == 'pull_request'
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 60
+    strategy:
+      fail-fast: false
+      # `job` is the one of ci.yml that reads it. Not macOS: only the pushes run it, and they keep
+      # their own.
+      matrix:
+        include:
+          - { job: rust, system: Linux, os: ubuntu-latest }
+          - { job: rust, system: Windows, os: windows-latest }
+          - { job: servers, system: Linux, os: ubuntu-latest }
+          - { job: smoke, system: Linux, os: ubuntu-latest }
+          - { job: smoke, system: Windows, os: windows-latest }
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          ref: ${{ github.event_name != 'pull_request' && 'dev' || '' }}
+          persist-credentials: false
+      - uses: ./.github/actions/build-caches
+        with:
+          job: ${{ matrix.job }}
+          rehearsal: ${{ github.event_name == 'pull_request' }}

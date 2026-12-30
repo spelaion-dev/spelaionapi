@@ -1,6 +1,7 @@
 // What the release workflows may do and with which secrets (.github/workflows/release*.yml and
-// update-key-check.yml), which commits .github/scripts/release-source.sh lets be released, and
-// what .github/scripts/signing-environment.mjs asks of the environment that has the key.
+// update-key-check.yml), what may leave a cache where they run (caches.yml), which commits
+// .github/scripts/release-source.sh lets be released, and what
+// .github/scripts/signing-environment.mjs asks of the environment that has the key.
 import assert from "node:assert/strict";
 import { execFile, execFileSync, spawnSync } from "node:child_process";
 import { mkdtempSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -40,7 +41,7 @@ const SIGNING = { release: "sign", "update-key-check": "sign" };
 const WORKFLOWS = readdirSync(new URL("../../../.github/workflows/", import.meta.url)).map((file) => file.replace(/\.ya?ml$/, ""));
 
 test("no job has a secret or an environment but the ones that sign", () => {
-  assert.ok(WORKFLOWS.length >= 5);
+  assert.ok(WORKFLOWS.length >= 6);
   // Any use of them: also all at once, by a name that is worked out, or given to another workflow.
   const secrets = /\bsecrets\b(?!\.GITHUB_TOKEN\b)/i;
   for (const name of WORKFLOWS) {
@@ -88,6 +89,45 @@ test("a build is given no secret, and its own signatures are not the ones that a
   assert.match(app, /signer generate -w "\$key" --ci/);
   assert.match(app, /export TAURI_SIGNING_PRIVATE_KEY="\$key" TAURI_SIGNING_PRIVATE_KEY_PASSWORD=""/);
   assert.doesNotMatch(app, /\.sig\b/);
+});
+
+test("a release reads no cache, and neither does the check of its key", () => {
+  // GitHub enforces it: what runs in them is given no way to read one, whatever its steps ask for.
+  for (const name of Object.keys(SIGNING)) {
+    const { head, jobs: all } = jobs(name);
+    assert.match(head, /^cache-mode: none$/m, name);
+    for (const [job, body] of all) {
+      assert.doesNotMatch(body, /cache-mode:/, `${name}, ${job}`);
+      assert.doesNotMatch(body, /rust-cache@|actions\/cache|^ +cache: /m, `${name}, ${job}`);
+      for (const [, step] of body.matchAll(/uses: \.\/\.github\/actions\/system-packages\n((?: {8}.*\n)+)/g)) assert.match(step, /^          keep: "false"$/m, `${name}, ${job}`);
+    }
+  }
+});
+
+test("only what is in dev leaves a cache in main", () => {
+  // With these, a pull request or a comment of anybody would run in the name of `main`.
+  for (const name of WORKFLOWS) assert.doesNotMatch(jobs(name).head, /\b(?:pull_request_target|workflow_run|issue_comment|pull_request_review\w*|discussion\w*|issues)\b/, name);
+
+  const { head, jobs: all } = jobs("caches");
+  const triggers = head.split("\non:\n")[1].split(/^\w/m)[0];
+  assert.deepEqual([...triggers.matchAll(/^  (\w+):/gm)].map(([, event]) => event), ["schedule", "workflow_dispatch", "pull_request"]);
+  assert.match(triggers, /^  workflow_dispatch:\n  \w/m);
+  assert.match(head, /\npermissions:\n  contents: read\n\n/);
+  assert.deepEqual([...all.keys()], ["build"]);
+  const build = all.get("build");
+  assert.doesNotMatch(build, /permissions:|secrets|environment:|cache-mode:/);
+  assert.match(build, /^    if: github\.ref == 'refs\/heads\/main' \|\| github\.event_name == 'pull_request'$/m);
+  // Its two steps: `dev`, and what it says to build. A pull request builds itself, and saves nothing.
+  assert.equal(build.split("\n      - ").length, 3);
+  assert.match(build, /^          ref: \$\{\{ github\.event_name != 'pull_request' && 'dev' \|\| '' \}\}$/m);
+  assert.match(build, /^          persist-credentials: false$/m);
+  assert.match(build, /^          rehearsal: \$\{\{ github\.event_name == 'pull_request' \}\}$/m);
+  const action = readFileSync(new URL("../../../.github/actions/build-caches/action.yml", import.meta.url), "utf8");
+  // Built from nothing each time: what is in a cache does not go on to the next.
+  assert.match(action, /^        lookup-only: true$/m);
+  const saves = [...action.matchAll(/^        save(?:-if)?: (.+)$/gm)].map(([, when]) => when);
+  assert.equal(saves.length, 5);
+  for (const when of saves) assert.equal(when, "${{ inputs.rehearsal != 'true' }}");
 });
 
 test("every kind of update that the app takes is signed, each one once", () => {
@@ -216,7 +256,7 @@ test("a release stops at an environment that is not ready or cannot be read, and
 
 test("the update key check can only run by hand on main in the signing environment", () => {
   const check = workflow("update-key-check");
-  assert.match(jobs("update-key-check").head, /\non:\s*\n  workflow_dispatch:\s*\n+permissions: \{\}\s*$/);
+  assert.match(jobs("update-key-check").head, /\non:\s*\n  workflow_dispatch:\s*\n+permissions: \{\}\s*\n+cache-mode: none\s*$/);
   assert.match(check, /\n    if: github\.ref == 'refs\/heads\/main'\n    environment: release-signing/);
   assert.match(check, /secrets\.RELEASE_UPDATE_KEY\b/);
   assert.match(jobs("update-key-check").jobs.get("check"), /release\.mjs verify-signature probe\/probe\.txt probe\/probe\.txt\.sig/);
@@ -398,7 +438,7 @@ test("nothing is published before every installer was built, checked and signed 
 test("every action is pinned to a commit, the one ci.yml has", () => {
   const used = (name) => [...workflow(name).matchAll(/uses: ([\w./-]+)@(\S+)/g)].map(([, action, at]) => [action, at]);
   const ci = new Map(used("ci"));
-  for (const [action, at] of ["release", "release-tag", "update-key-check"].flatMap(used)) {
+  for (const [action, at] of ["release", "release-tag", "update-key-check", "caches"].flatMap(used)) {
     assert.match(at, /^[0-9a-f]{40}$/, action);
     if (ci.has(action)) assert.equal(at, ci.get(action), action);
   }
