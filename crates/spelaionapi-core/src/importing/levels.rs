@@ -10,22 +10,34 @@ use serde_json::{Map, Value, json};
 
 use super::order::{self, Key, Sequence};
 use super::scopes::{Named, Pieces, Scopes, Variables};
-use crate::postman::{
-    AGAIN, Import, LeftOut, NotPostman, What, for_people, name_of, put_together_more, text_of,
-};
+use crate::postman::{AGAIN, Import, LeftOut, NotPostman, What, for_people, name_of, text_of};
 use crate::secrets::is_secret_name;
 
 /// Folders in folders, at most. What is deeper is told, and is not read.
 pub(crate) const DEEPEST: usize = 32;
 
 /// What some files of a program have, as they say it.
+#[derive(Default)]
 pub(crate) struct Theirs {
     /// None when there are only environments. All of these have the same ones.
     pub collections: Vec<Folder>,
     /// The variables that they have in each environment, unless that gives them.
     pub base: Variables,
     pub environments: Named<Variables>,
+    /// The names of the variables that others have too, each with a copy of its own.
+    pub shared: BTreeSet<String>,
     pub left_out: Vec<LeftOut>,
+}
+
+/// The same, as Postman says it: what is a secret is not decided yet.
+pub(super) struct AsPostman {
+    pub collections: Vec<Value>,
+    pub environments: Vec<Value>,
+    /// What each variable that others have too is called here, by its name there.
+    pub shared: BTreeMap<String, String>,
+    left_out: Vec<LeftOut>,
+    /// How the report tells each one that is worked out.
+    shown: BTreeMap<String, String>,
 }
 
 /// How a program reads its own files, and what it sends when they say something twice.
@@ -248,11 +260,12 @@ fn secrets_of(folders: &[Folder]) -> BTreeSet<String> {
     found
 }
 
-pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, NotPostman> {
+pub(super) fn as_postman(theirs: Theirs, language: Language) -> Result<AsPostman, NotPostman> {
     let Theirs {
         collections,
         base,
         environments,
+        shared,
         mut left_out,
     } = theirs;
     let mut walk = Walk {
@@ -282,7 +295,11 @@ pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, NotPo
     if walk.scopes.is_too_much() {
         return Err(NotPostman::TooLarge);
     }
-    let shown = walk.scopes.shown;
+    let called = |name: String| {
+        let here = walk.scopes.called(&name)?;
+        Some((name, here))
+    };
+    let shared = shared.into_iter().filter_map(called).collect();
     if let [says] = found.as_mut_slice() {
         says["variable"] = Value::Array(base);
     } else {
@@ -304,19 +321,32 @@ pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, NotPo
         .into_iter()
         .map(|(name, rows)| json!({ "name": name, "values": rows }))
         .collect();
-    let mut import = put_together_more(&found, &environments)?;
     left_out.extend(walk.left_out);
     left_out.extend(walk.scopes.left_out);
-    left_out.append(&mut import.left_out);
-    for one in &mut left_out {
-        if let What::Dynamic { from, .. } = &mut one.what
-            && let Some(shown) = shown.get(from)
-        {
-            from.clone_from(shown);
+    Ok(AsPostman {
+        collections: found,
+        environments,
+        shared,
+        left_out,
+        shown: walk.scopes.shown,
+    })
+}
+
+impl AsPostman {
+    /// `import`, which is made of this, with all that there is to tell.
+    pub fn told(self, mut import: Import) -> Import {
+        let mut left_out = self.left_out;
+        left_out.append(&mut import.left_out);
+        for one in &mut left_out {
+            if let What::Dynamic { from, .. } = &mut one.what
+                && let Some(shown) = self.shown.get(from)
+            {
+                from.clone_from(shown);
+            }
         }
+        import.left_out = left_out;
+        import
     }
-    import.left_out = left_out;
-    Ok(import)
 }
 
 struct Walk {

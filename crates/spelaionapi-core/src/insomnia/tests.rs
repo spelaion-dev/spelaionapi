@@ -795,6 +795,204 @@ environments: { name: Base, data: { host: http://b.example } }
     );
 }
 
+/// An environment of all the collections, with one more in it, in each format.
+fn of_all(base: Json, night: Json) -> [String; 2] {
+    let version_5 = json!({ "type": "environment.insomnia.rest/5.0", "name": "Everywhere",
+        "environments": { "name": "Base", "data": base,
+            "subEnvironments": [{ "name": "Night", "data": night }] } });
+    let version_4 = json!([
+        { "_id": "g", "_type": "workspace", "name": "Everywhere", "scope": "environment" },
+        { "_id": "b", "_type": "environment", "parentId": "g", "name": "Base", "data": base },
+        { "_id": "n", "_type": "environment", "parentId": "b", "name": "Night", "data": night },
+    ]);
+    [version_5.to_string(), export(version_4)]
+}
+
+/// `small`, with another name.
+fn named(name: &str, more: &[Json]) -> String {
+    small(more).replace("\"Small\"", &format!("{name:?}"))
+}
+
+fn with_token(token: &str) -> Json {
+    request(json!({ "authentication": { "type": "bearer", "token": token } }))
+}
+
+#[test]
+fn a_secret_of_an_environment_of_the_format_5_is_one_for_every_collection() {
+    is_one_for_every_collection(|[version_5, _]| version_5);
+}
+
+#[test]
+fn a_secret_of_a_workspace_of_environments_is_one_for_every_collection() {
+    is_one_for_every_collection(|[_, version_4]| version_4);
+}
+
+/// Each collection has its own copy of those, and what one uses as a secret is one in all.
+fn is_one_for_every_collection(format: fn([String; 2]) -> String) {
+    let folder = |data: Json| {
+        json!({ "_id": "f", "_type": "request_group", "parentId": "w", "name": "F",
+            "environment": data })
+    };
+    let in_folder = |url: &str| request(json!({ "parentId": "f", "url": url }));
+    let own = |data: Json| json!({ "_id": "o", "_type": "environment", "parentId": "e", "name": "Own", "data": data });
+    let in_header = vec![request(
+        json!({ "headers": [{ "name": "X-Api-Key", "value": "{{ _.plain }}" }] }),
+    )];
+    let as_server = vec![request(json!({ "url": "http://{{ _.plain }}/x" }))];
+    let uses = [
+        vec![with_token("{{ _.plain }}")],
+        in_header.clone(),
+        // Through another of all, one of its own, and one of a folder.
+        vec![with_token("{{ _.whole }}")],
+        vec![
+            with_token("{{ _.mine }}"),
+            own(json!({ "mine": "{{ _.plain }}" })),
+        ],
+        vec![
+            folder(json!({ "deep": "{{ _.plain }}" })),
+            request(json!({ "parentId": "f",
+                "authentication": { "type": "bearer", "token": "{{ _.deep }}" } })),
+        ],
+    ];
+    let shows = [
+        vec![],
+        vec![request(json!({ "url": "http://a.example/{{ _.plain }}" }))],
+        as_server.clone(),
+        // Here it is a copy, with what the folder says.
+        vec![
+            folder(json!({ "end": "x" })),
+            in_folder("http://a.example/{{ _.plain }}"),
+        ],
+    ];
+    let plain = format!("{SECRET}{{{{ _.end }}}}");
+    let whole = "{{ _.plain }}";
+    let base = json!({ "plain": plain, "whole": whole, "end": "-x" });
+    for all in [
+        of_all(base.clone(), json!({ "who": "night" })),
+        of_all(
+            json!({ "whole": whole, "end": "-x" }),
+            json!({ "plain": plain }),
+        ),
+    ] {
+        let all = format(all);
+        for (uses, shows) in uses
+            .iter()
+            .flat_map(|one| shows.iter().map(move |two| (one, two)))
+        {
+            let (one, other) = (named("One", uses), named("Other", shows));
+            if *uses == in_header && *shows == as_server {
+                // A server is no secret for the name of a place, or nothing could be sent: it is
+                // so in one collection with the two.
+                let both = named("Both", &[in_header.clone(), as_server.clone()].concat());
+                let alone = Arrived::of(&[&both, &all]).worth("Night", "plain");
+                assert_eq!(alone, Some((format!("{SECRET}-x"), false)));
+                let arrived = Arrived::of(&[&one, &other, &all]);
+                assert_eq!(arrived.worth("Night (Other)", "plain"), alone);
+                continue;
+            }
+            for files in [[&one, &other, &all], [&all, &other, &one]] {
+                let arrived = Arrived::of(&files.map(String::as_str));
+                arrived.keeps(SECRET);
+                let worth = arrived.worth("Night (Other)", "plain");
+                assert_eq!(
+                    worth,
+                    Some((format!("{SECRET}-x"), true)),
+                    "{uses:?} {shows:?}"
+                );
+            }
+        }
+    }
+}
+
+/// Only what is a secret for one of them is so for the others, and only when it is the same.
+#[test]
+fn what_no_collection_uses_as_a_secret_stays_in_clear() {
+    let shows = [request(
+        json!({ "url": "{{ _.api.host }}/{{ _.api.version }}/{{ _.plain }}" }),
+    )];
+    let api = json!({ "host": "http://shop.example", "version": "v2", "k": SECRET });
+    for all in of_all(
+        json!({ "plain": "x1", "api": api }),
+        json!({ "who": "night" }),
+    ) {
+        // Nobody does.
+        let all = all.as_str();
+        let (one, other) = (named("One", &shows), named("Other", &shows));
+        let arrived = Arrived::of(&[&one, &other, all]);
+        assert!(arrived.keychain_is_empty());
+        let clear = |text: &str| Some((text.to_owned(), false));
+        for environment in ["Night (One)", "Night (Other)"] {
+            assert_eq!(arrived.worth(environment, "plain"), clear("x1"));
+            assert_eq!(arrived.worth(environment, "api.k"), clear(SECRET));
+        }
+        // One does with a part of an object: the others of its parts are what they were.
+        let mut uses = shows.to_vec();
+        uses.push(with_token("{{ _.api.k }}"));
+        let one = named("One", &uses);
+        let arrived = Arrived::of(&[&one, &other, all]);
+        arrived.keeps(SECRET);
+        for environment in ["Night (One)", "Night (Other)"] {
+            assert_eq!(arrived.worth(environment, "plain"), clear("x1"));
+            assert_eq!(arrived.worth(environment, "api.version"), clear("v2"));
+            assert_eq!(
+                arrived.worth(environment, "api.host"),
+                clear("http://shop.example")
+            );
+        }
+        assert_eq!(
+            arrived.sends("Night (Other)", "Other/One"),
+            "GET http://shop.example/v2/x1\n"
+        );
+        // One of its own with the same name is another one, and says nothing of the one of all.
+        let one = named("One", &[with_token("{{ _.plain }}")]);
+        let own = named("Other", &shows).replace("\"data\":{", "\"data\":{\"plain\":\"own\",");
+        let arrived = Arrived::of(&[&one, &own, all]);
+        let secret = Some(("x1".to_owned(), true));
+        assert_eq!(arrived.worth("Night (One)", "plain"), secret);
+        assert_eq!(arrived.worth("Night (Other)", "plain"), clear("own"));
+        let one = named("One", &shows);
+        let own = named("Other", &[with_token("{{ _.plain }}")])
+            .replace("\"data\":{", "\"data\":{\"plain\":\"own\",");
+        let arrived = Arrived::of(&[&one, &own, all]);
+        assert_eq!(arrived.worth("Night (One)", "plain"), clear("x1"));
+        assert_eq!(
+            arrived.worth("Night (Other)", "plain"),
+            Some(("own".to_owned(), true))
+        );
+    }
+}
+
+/// Each of two collections says what the other needs to know the next one.
+#[test]
+fn a_secret_that_goes_from_a_collection_to_another_is_found() {
+    let files = |n: usize| {
+        let mut all = serde_json::Map::new();
+        let mut own = [serde_json::Map::new(), serde_json::Map::new()];
+        for n in 0..n {
+            all.insert(format!("v{n}"), json!(format!("{{{{ _.a{n} }}}}")));
+            own[n % 2].insert(format!("a{n}"), json!(format!("{{{{ _.v{} }}}}", n + 1)));
+        }
+        all.insert(format!("v{n}"), json!(SECRET));
+        let environment = |own: &serde_json::Map<String, Json>| json!({ "_id": "o", "_type": "environment", "parentId": "e", "name": "Own", "data": own });
+        [
+            named("One", &[with_token("{{ _.v0 }}"), environment(&own[0])]),
+            named("Other", &[environment(&own[1])]),
+            of_all(Json::Object(all), json!({}))
+                .into_iter()
+                .next()
+                .unwrap(),
+        ]
+    };
+    let small = files(8);
+    Arrived::of(&small.each_ref().map(String::as_str)).keeps(SECRET);
+    // Until it is too much: it is never left half done.
+    let large = files(100);
+    let started = std::time::Instant::now();
+    let read = Arrived::try_of(&large.each_ref().map(String::as_str)).err();
+    assert!(started.elapsed().as_secs() < 60);
+    assert_eq!(read, Some(NotPostman::TooLarge));
+}
+
 #[test]
 fn what_is_none_of_its_files_is_said() {
     let try_one = |text: &str| Arrived::try_of(&[text]).err();

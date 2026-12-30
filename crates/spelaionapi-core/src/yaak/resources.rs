@@ -119,7 +119,7 @@ pub(super) fn read(says: &Value) -> Result<Vec<Theirs>, NotPostman> {
             collections: vec![collection],
             base: environments.base,
             environments: environments.chosen,
-            left_out: Vec::new(),
+            ..Theirs::default()
         });
     }
     if let Some(first) = theirs.first_mut() {

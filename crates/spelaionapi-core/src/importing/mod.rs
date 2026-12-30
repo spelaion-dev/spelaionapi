@@ -7,6 +7,7 @@
 //! - `levels`: folders and requests, with what each gives to what is in it.
 //! - `order`: in which order each program shows them.
 //! - `scopes`: the variables that only a folder or a request has.
+//! - `shared`: what is a secret, for some collections that have the same environments.
 //! - `flat`: a variable with others inside.
 //! - `json`: a JSON with comments.
 
@@ -15,6 +16,7 @@ mod json;
 mod levels;
 mod order;
 mod scopes;
+mod shared;
 #[cfg(test)]
 pub(crate) mod tests;
 pub(crate) mod yaml;
@@ -132,19 +134,14 @@ impl Files {
         if !self.collections.is_empty() || !self.environments.is_empty() {
             all.push(put_together(&self.collections, &self.environments)?);
         }
-        let insomnia = insomnia::read(&self.insomnia)?.into_iter();
-        let insomnia = insomnia.map(|theirs| (theirs, insomnia::LANGUAGE));
-        let bruno = self
-            .bruno
-            .into_iter()
-            .map(|theirs| (theirs, bruno::LANGUAGE));
-        let yaak = yaak::read(&self.yaak)?.into_iter();
-        let yaak = yaak.map(|theirs| (theirs, yaak::LANGUAGE));
-        let hoppscotch = hoppscotch::read(&self.hoppscotch)?.into_iter();
-        let hoppscotch = hoppscotch.map(|theirs| (theirs, hoppscotch::LANGUAGE));
-        let theirs = insomnia.chain(bruno).chain(yaak).chain(hoppscotch);
-        for (theirs, language) in theirs {
-            all.push(levels::import(theirs, language)?);
+        let hoppscotch = hoppscotch::read(&self.hoppscotch)?;
+        for (theirs, language) in [
+            (insomnia::read(&self.insomnia)?, insomnia::LANGUAGE),
+            (self.bruno, bruno::LANGUAGE),
+            (yaak::read(&self.yaak)?, yaak::LANGUAGE),
+            (hoppscotch.into_iter().collect(), hoppscotch::LANGUAGE),
+        ] {
+            all.extend(shared::import(theirs, language)?);
         }
         all.extend(self.openapi);
         Ok(ReadFiles {
