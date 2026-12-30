@@ -5,7 +5,9 @@ use serde_json::Value;
 use super::environments::{Environment, whole};
 use super::items::{self, Item};
 use crate::importing::{Body, Common, DEEPEST, Folder, Part, Request, Row, Theirs, Variables, Who};
-use crate::postman::{NotPostman, What, for_people, is_true, list, name_of, text_of};
+use crate::postman::{
+    NotPostman, Sensitive, What, for_people, is_true, list, name_of, sensitive_in, text_of,
+};
 
 fn text(says: &Value, field: &str) -> String {
     says.get(field).map(text_of).unwrap_or_default()
@@ -110,8 +112,20 @@ fn common(says: &Value, headers: &Value) -> Result<Common, NotPostman> {
         headers: list(headers, "headers").iter().map(row).collect(),
         auth: None,
         variables: variables(list(says, "variables"), &mut left_out)?,
+        sensitive: sensitive(says, headers),
         left_out,
     })
+}
+
+/// All that it has in the place of a credential, sent or not: what is in `runtime`, and in what
+/// a request has of its kind.
+fn sensitive(runtime: &Value, own: &Value) -> Vec<Sensitive> {
+    let auth = [at(runtime, "auth"), at(own, "auth")];
+    let mut found: Vec<Sensitive> = auth.into_iter().flat_map(sensitive_in).collect();
+    for field in ["headers", "metadata", "params"] {
+        found.extend(list(own, field).iter().map(|one| row(one).sensitive()));
+    }
+    found
 }
 
 fn variables(all: &[Value], left_out: &mut Vec<What>) -> Result<Variables, NotPostman> {
@@ -185,15 +199,14 @@ pub(super) fn request(says: &Value, name: &str) -> Result<Item, NotPostman> {
         own_name
     };
     let kind = kind(says);
-    if let Some(what) = items::other_kind(&kind) {
-        return Ok(Item::Other(name, what));
+    let (own, runtime) = (at(says, &kind), at(says, "runtime"));
+    let other = items::other_kind(&kind);
+    let other = other.or_else(|| (!own.is_object()).then(|| What::NotRead(for_people(&name))));
+    if let Some(what) = other {
+        let mut sensitive = sensitive(runtime, own);
+        sensitive.push(Sensitive::address(text(own, "url")));
+        return Ok(Item::Other(name, what, sensitive));
     }
-    let own = at(says, &kind);
-    if !own.is_object() {
-        let what = What::NotRead(for_people(&name));
-        return Ok(Item::Other(name, what));
-    }
-    let runtime = at(says, "runtime");
     let mut common = common(runtime, own)?;
     // It was there before.
     let auth = own.get("auth").or(runtime.get("auth"));
@@ -353,7 +366,10 @@ fn fill(to: &mut Folder, own: &[Value], depth: usize) -> Result<(), NotPostman> 
         if kind(one) != "folder" {
             match request(one, "")? {
                 Item::Request(request) => to.requests.push(*request),
-                Item::Other(name, what) => to.others.push((name, what)),
+                Item::Other(name, what, sensitive) => {
+                    to.others.push((name, what));
+                    to.says.sensitive.extend(sensitive);
+                }
             }
             continue;
         }

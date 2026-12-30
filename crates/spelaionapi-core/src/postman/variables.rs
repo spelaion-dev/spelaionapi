@@ -56,15 +56,25 @@ impl Names {
         self.free(&as_variable(&for_people(called)))
     }
 
+    /// The collection that is being read, when what it says of `name` is not what another does.
+    fn own(&self, name: &str) -> Option<&(usize, String)> {
+        let own = self.collection.as_ref();
+        own.filter(|_| self.apart.contains(name))
+    }
+
+    /// What `name` is called here already.
+    fn called(&self, name: &str) -> Option<&String> {
+        let own = self.own(name).map(|(number, _)| *number);
+        self.ours.get(&(own, name.to_owned()))
+    }
+
     /// What the variable `name` of Postman's is called here.
     pub fn of(&mut self, name: &str) -> String {
         let name = name.trim();
-        let own = self.collection.as_ref();
-        let own = own.filter(|_| self.apart.contains(name)).cloned();
-        let key = (own.as_ref().map(|(number, _)| *number), name.to_owned());
-        if let Some(ours) = self.ours.get(&key) {
+        if let Some(ours) = self.called(name) {
             return ours.clone();
         }
+        let own = self.own(name).cloned();
         let dynamic = name.strip_prefix('$');
         // Somebody can paste a secret there too, and a name is in the files.
         let from = for_people(name);
@@ -93,11 +103,12 @@ impl Names {
                 },
             };
             self.changed.push(LeftOut {
-                place: own.map(|(_, name)| name).into_iter().collect(),
+                place: own.iter().map(|(_, name)| name.clone()).collect(),
                 what,
             });
         }
-        self.ours.insert(key, to.clone());
+        let own = own.map(|(number, _)| number);
+        self.ours.insert((own, name.to_owned()), to.clone());
         to
     }
 
@@ -125,6 +136,22 @@ impl Names {
                 self.of(name)
             };
             now.push_str(&format!("{{{{{called}}}}}"));
+            from = at.end;
+        }
+        now.push_str(&text[from..]);
+        now
+    }
+
+    /// The same, of a text that is not sent: only those that are called something already, as all
+    /// that have a value are. Nothing is told of the others.
+    pub fn known(&self, text: &str) -> String {
+        let mut now = String::with_capacity(text.len());
+        let mut from = 0;
+        for (at, name) in named_in(text) {
+            now.push_str(&text[from..at.start]);
+            if let Some(ours) = self.called(name) {
+                now.push_str(&format!("{{{{{ours}}}}}"));
+            }
             from = at.end;
         }
         now.push_str(&text[from..]);

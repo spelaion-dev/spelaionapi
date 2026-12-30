@@ -11,7 +11,7 @@ use serde_json::{Map, Value, json};
 use super::order::{self, Key, Sequence};
 use super::scopes::{Named, Pieces, Scopes, Variables};
 use crate::postman::{
-    AGAIN, Import, LeftOut, NotPostman, Shared, What, for_people, name_of, text_of,
+    AGAIN, Import, LeftOut, NotPostman, Sensitive, Shared, What, for_people, name_of, text_of,
 };
 use crate::secrets::is_secret_name;
 
@@ -38,6 +38,8 @@ pub(super) struct AsPostman {
     pub collections: Vec<Value>,
     pub environments: Vec<Value>,
     pub shared: Shared,
+    /// What they have in the place of a credential, whether it is sent or not.
+    pub sensitive: BTreeSet<Sensitive>,
 }
 
 /// What there is to tell of it, besides what `postman` says.
@@ -86,8 +88,6 @@ pub(crate) struct Folder {
     pub name: String,
     pub description: String,
     pub says: Common,
-    /// For all that is in it, when it is not as in the other files of its program.
-    pub wins: Option<Wins>,
     pub folders: Vec<Folder>,
     pub requests: Vec<Request>,
     /// What is in it and has no place here, by its name.
@@ -103,6 +103,9 @@ pub(crate) struct Common {
     /// `None` when what it is in says it.
     pub auth: Option<Who>,
     pub variables: Variables,
+    /// All that it has in the place of a credential, as it is in the file: also what is off, what
+    /// something else wins over, and what is of a request that has no place here.
+    pub sensitive: Vec<Sensitive>,
     /// What it has that has no place here.
     pub left_out: Vec<What>,
 }
@@ -112,6 +115,8 @@ pub(crate) struct Request {
     pub name: String,
     pub description: String,
     pub says: Common,
+    /// When it is not as in the other requests of its program.
+    pub wins: Option<Wins>,
     pub method: String,
     /// With the parameters that are written in it, which are sent too.
     pub url: String,
@@ -187,6 +192,16 @@ pub(crate) struct Row {
     pub value: String,
     pub enabled: bool,
     pub description: String,
+}
+
+impl Row {
+    /// What it is when its name is the one of a credential.
+    pub fn sensitive(&self) -> Sensitive {
+        Sensitive::Named {
+            name: self.name.trim().to_owned(),
+            value: self.value.clone(),
+        }
+    }
 }
 
 /// Who sends a request.
@@ -303,6 +318,7 @@ pub(super) fn as_postman(
         language,
         place: Vec::new(),
         left_out: Vec::new(),
+        sensitive: BTreeSet::new(),
     };
     let mut found = Vec::new();
     for collection in collections {
@@ -358,6 +374,7 @@ pub(super) fn as_postman(
         collections: found,
         environments,
         shared,
+        sensitive: walk.sensitive,
     };
     Ok((says, report))
 }
@@ -384,6 +401,7 @@ struct Walk {
     language: Language,
     place: Vec<String>,
     left_out: Vec<LeftOut>,
+    sensitive: BTreeSet<Sensitive>,
 }
 
 /// A header that is sent, with its value as it is here.
@@ -472,6 +490,16 @@ impl Walk {
         self.scopes
             .works(place.saturating_mul(variables.all.len() + says.headers.len() + 1));
         self.scopes.enter(variables, &self.place);
+        for one in std::mem::take(&mut says.sensitive) {
+            self.marks(&one);
+        }
+    }
+
+    /// What `one` has of variables is a secret, wherever it is.
+    fn marks(&mut self, one: &Sensitive) {
+        if let Some(value) = self.scopes.known(one.value()) {
+            self.sensitive.insert(one.with(value));
+        }
     }
 
     fn leave(&mut self) {
@@ -492,8 +520,6 @@ impl Walk {
             self.place.pop();
         }
         let own = folder.says.auth.take().map(Rc::new);
-        let wins = self.language.wins;
-        self.language.wins = folder.wins.unwrap_or(wins);
         let (given, headers, auth) = self.level(&folder.says, own, above, false);
         let (of_folders, of_requests) =
             order::numbers(self.language.sequence, &folder.folders, &folder.requests);
@@ -518,7 +544,6 @@ impl Walk {
             request["order"] = order.into();
             items.push(request);
         }
-        self.language.wins = wins;
         self.leave();
         let mut says = json!({
             "name": folder.name,
@@ -612,6 +637,8 @@ impl Walk {
         let is_the_same = auth.is_none()
             && written.is_none()
             && !is_stopped
+            // Its folder says what its other requests send.
+            && language != Wins::OfTheRequest
             && !self.scopes.has_own()
             && !above.instead.as_deref().is_some_and(is_another);
         let auth = if is_the_same {
@@ -620,10 +647,19 @@ impl Walk {
             self.who(auth, written, &mut now, above, is_request, wins)
         };
         if let Some(name) = now.instead.clone()
-            && now.headers.contains_key(&name)
             && (now.instead != above.instead || own.contains_key(&name))
         {
-            self.leave_out(What::SecondCredential(name));
+            // It is where the key is, whatever that is called.
+            let held = now.headers.get(&name).into_iter().flatten();
+            let held = held.map(|held| held.row.value.clone());
+            let own = own.get(&name).into_iter().flatten();
+            let own = own.map(|row| row.value.clone());
+            for value in held.chain(own).collect::<Vec<_>>() {
+                self.marks(&Sensitive::Credential(value));
+            }
+            if now.headers.contains_key(&name) {
+                self.leave_out(What::SecondCredential(name));
+            }
         }
 
         let changed: Vec<String> = now
@@ -700,12 +736,18 @@ impl Walk {
         } else {
             by_auth
         };
+        // There a key is sent with the header `Authorization`, whoever says it, and here only
+        // one of the two is.
+        let is_a_key = matches!(who.as_deref(), Some(Who::Key { name, .. })
+            if !name.trim().eq_ignore_ascii_case("authorization"));
+        let is_with_a_key =
+            self.language.wins == Wins::OfTheRequest && now.by_header.is_some() && is_a_key;
         // What is said here and is not sent.
         let second = if is_by_header {
             auth.filter(|own| !own.is_nobody())
                 .map(|own| own.called().to_owned())
         } else {
-            written.map(|_| "Authorization".to_owned())
+            (written.is_some() || is_with_a_key).then(|| "Authorization".to_owned())
         };
         if let Some(second) = second {
             self.leave_out(What::SecondCredential(second));
@@ -784,7 +826,10 @@ impl Walk {
         }
         self.enter(&request.name, &mut request.says);
         let own = request.says.auth.take().map(Rc::new);
+        let wins = self.language.wins;
+        self.language.wins = request.wins.unwrap_or(wins);
         let (given, mut headers, auth) = self.level(&request.says, own, above, true);
+        self.language.wins = wins;
         let given_type = given.sent("content-type").first();
         let given_type = given_type.map(|held| held.now.clone());
         let url = self.url(&request);

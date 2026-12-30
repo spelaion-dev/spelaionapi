@@ -6,13 +6,13 @@ use std::collections::BTreeSet;
 use serde_json::Value;
 
 use crate::importing::{Body, Flat, Key, Request, Row, Who, Written, without_comments};
-use crate::postman::{NotPostman, What, for_people};
+use crate::postman::{NotPostman, Sensitive, What, for_people};
 
 /// What a file of a request, or an item, is.
 pub(super) enum Item {
     Request(Box<Request>),
-    /// It has no place here: its name, and why.
-    Other(String, What),
+    /// It has no place here: its name, and why. With what it has in the place of a credential.
+    Other(String, What, Vec<Sensitive>),
 }
 
 /// The place of something, by its `seq`.

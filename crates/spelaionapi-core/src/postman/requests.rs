@@ -6,9 +6,11 @@ use serde_json::Value;
 
 use super::address::{self, Address, parameters};
 use super::reading::{is_true, list, name_of, text_of, used_in};
-use super::secret_places::{TakenOut, description, for_people};
+use super::secret_places::{
+    Sensitive, TakenOut, description, for_people, sensitive_in, sensitive_of,
+};
 use super::variables::{Names, server_of};
-use super::work::Work;
+use super::work::{AGAIN, Work};
 use super::{LeftOut, NewFolder, NewRequest, What};
 use crate::collections::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Part, Request, Row, body_file_stays_inside,
@@ -217,6 +219,12 @@ impl Reader {
         request.description = described(says.get("description").or(item.get("description")));
         request.options = self.follows(item, place);
         request.query = self.query(url, &read, place);
+        // Those of a name that is not in the address too.
+        for one in list(url, "variable") {
+            let field = |name: &str| one.get(name).map(text_of).unwrap_or_default();
+            let (name, value) = (field("key"), field("value"));
+            self.marks(&Sensitive::Named { name, value });
+        }
         for (name, value) in read.path {
             let value = self.taken_out.value(&mut self.names, &name, &value);
             request.path.insert(name, value);
@@ -227,6 +235,11 @@ impl Reader {
             if request.auth.is_none() {
                 request.auth = Some(self.basic(&user, &password));
             } else {
+                let fields = [("username", user), ("password", password)];
+                let fields = fields.map(|(name, value)| (name.to_owned(), value));
+                for one in sensitive_of(fields.into()) {
+                    self.taken_out.marks(&one);
+                }
                 let what = What::SecondCredential("Authorization".to_owned());
                 self.leave_out(place, what);
             }
@@ -271,6 +284,8 @@ impl Reader {
         }
         if key.is_empty() || key.contains("{{") || for_people(&key) != key {
             self.leave_out(place, What::Row(for_people(&key)));
+            let value = value.unwrap_or_default();
+            self.taken_out.marks(&Sensitive::Named { name: key, value });
             return None;
         }
         let value = value.map(|value| self.taken_out.value(&mut self.names, &key, &value));
@@ -370,9 +385,19 @@ impl Reader {
         Auth::Basic { username, password }
     }
 
+    /// The variables of `one` are a secret, whether it is sent or not.
+    pub fn marks(&mut self, one: &Sensitive) {
+        self.work.adds(one.value().len() * AGAIN);
+        let value = self.names.known(one.value());
+        self.taken_out.marks(&one.with(value));
+    }
+
     /// Who sends it; `None` when what it is in says it.
     fn auth(&mut self, says: Option<&Value>, place: &[String]) -> Option<Auth> {
         let says = says.filter(|says| says.is_object())?;
+        for one in sensitive_in(says) {
+            self.marks(&one);
+        }
         let kind = says.get("type").map(text_of).unwrap_or_default();
         let own = says.get(&kind).unwrap_or(&Value::Null);
         // Rows, or an object in older files.

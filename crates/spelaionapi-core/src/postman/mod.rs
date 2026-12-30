@@ -34,7 +34,9 @@ pub(crate) use reading::{
     read_more, text_of,
 };
 pub use reading::{NotPostman, NotRead, read_postman, read_postman_files};
-pub(crate) use secret_places::{TakenOut, description, for_people};
+pub(crate) use secret_places::{
+    Sensitive, TakenOut, description, for_people, sensitive_in, sensitive_of,
+};
 pub(crate) use together::Shared;
 pub(crate) use variables::{Names, as_variable, is_one as is_name};
 pub(crate) use work::{A_ROW, AGAIN, Work};

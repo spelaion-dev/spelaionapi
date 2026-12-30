@@ -4,8 +4,10 @@ use serde_json::Value;
 
 use super::environments::Environments;
 use super::{form, templates};
-use crate::importing::{Body, Common, Folder, Part, Request, Row, Who, Written};
-use crate::postman::{NotPostman, What, for_people, is_true, list, text_of};
+use crate::importing::{Body, Common, Folder, Part, Request, Row, Who, Wins, Written};
+use crate::postman::{
+    NotPostman, Sensitive, What, for_people, is_true, list, sensitive_in, sensitive_of, text_of,
+};
 
 fn text(says: &Value, field: &str) -> String {
     says.get(field).map(text_of).unwrap_or_default()
@@ -37,22 +39,29 @@ fn common(says: &Value, auth: Option<Who>) -> Common {
     if scripts.iter().any(|field| is_a_script(&text(says, field))) {
         left_out.push(What::Script);
     }
+    let headers: Vec<Row> = list(says, "headers").iter().map(row).collect();
     Common {
-        headers: list(says, "headers").iter().map(row).collect(),
+        sensitive: sensitive(says, &headers),
+        headers,
         auth,
         left_out,
         ..Common::default()
     }
 }
 
-fn is_graphql(request: &Value) -> bool {
-    request.get("endpoint").is_none() && request.get("query").is_some_and(Value::is_string)
+/// All that it has in the place of a credential, sent or not.
+fn sensitive(says: &Value, headers: &[Row]) -> Vec<Sensitive> {
+    let mut found = sensitive_in(says.get("auth").unwrap_or(&Value::Null));
+    // As the first version of a request says it.
+    let fields = ["httpUser", "httpPassword", "bearerToken"];
+    let fields = fields.map(|field| (field.to_owned(), text(says, field)));
+    found.extend(sensitive_of(fields.into()));
+    found.extend(headers.iter().map(Row::sensitive));
+    found
 }
 
-/// Whether a collection is of GraphQL requests: it has none of the others then.
-pub(super) fn has_graphql(collection: &Value) -> bool {
-    list(collection, "requests").iter().any(is_graphql)
-        || list(collection, "folders").iter().any(has_graphql)
+fn is_graphql(request: &Value) -> bool {
+    request.get("endpoint").is_none() && request.get("query").is_some_and(Value::is_string)
 }
 
 /// Whether there is something in it: its editor writes the start of one by itself.
@@ -143,6 +152,8 @@ fn request(says: &Value, environments: &Environments) -> Result<Request, NotPost
         name: text(says, "name"),
         description: text(says, "description"),
         says: common,
+        // One of GraphQL can be beside any other, in the same folder.
+        wins: is_graphql(says).then_some(Wins::OfTheRequest),
         method,
         url: with_its_scheme(url.trim()),
         query: list(says, "params").iter().map(row).collect(),

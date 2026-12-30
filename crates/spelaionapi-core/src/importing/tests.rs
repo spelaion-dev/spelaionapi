@@ -9,6 +9,7 @@ use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::{FileOf, Secret};
 use url::form_urlencoded::byte_serialize;
 
+use super::scopes::Scopes;
 use super::*;
 use crate::collections::TreeItem;
 use crate::collections::{CollectionsFolder, Folder as Saved, around_variables};
@@ -417,6 +418,36 @@ fn what_grows_without_end_is_refused() {
     let read = Arrived::try_of(&[&deep]);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     assert!(read.is_ok() || read.err() == Some(NotPostman::TooLarge));
+}
+
+/// What is not sent counts too, and each of its variables does: a program can write them in other
+/// ways than with two braces.
+#[test]
+fn what_is_not_sent_has_a_limit_too() {
+    let pieces = |text: &str| -> Vec<Piece> {
+        let names = text.split_terminator(' ');
+        names.map(|name| Piece::Name(name.to_owned())).collect()
+    };
+    let is_too_much = |text: &str| {
+        let one = Variable {
+            name: "a".to_owned(),
+            value: "1".to_owned(),
+            inside: Vec::new(),
+        };
+        let all = Variables {
+            all: vec![one],
+            ..Variables::default()
+        };
+        let mut scopes = Scopes::new(pieces, |_| false, all, Vec::new(), BTreeSet::new());
+        // Nearly all that there is.
+        scopes.works((1 << 30) - 100_000);
+        let known = scopes.known(text);
+        assert_eq!(known.is_none(), scopes.is_too_much());
+        scopes.is_too_much()
+    };
+    assert!(!is_too_much("a"));
+    assert!(!is_too_much(&"a ".repeat(100)));
+    assert!(is_too_much(&"a ".repeat(1_000)));
 }
 
 /// The name that says that something is a secret can be one that a variable cannot have here.

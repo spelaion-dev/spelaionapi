@@ -623,6 +623,222 @@ fn what_the_address_says_is_not_given_again() {
     }
 }
 
+/// The nearest one that has a name says it, whatever is written there.
+#[test]
+fn a_parameter_of_all_is_sent_where_none_is_nearer() {
+    let row = |name: &str, value: &str, enabled: bool| json!({ "enabled": enabled, "name": name, "value": value });
+    let arrived = |of_all: Json, of_folder: Json, own: Json| {
+        let one = request(json!({ "folderId": "F", "urlParameters": own }));
+        let says = json!({ "workspaces": [workspace(json!({ "urlParameters": of_all }))],
+            "folders": [folder("F", json!({ "urlParameters": of_folder }))] });
+        Arrived::of(&[&small(&[one], says)])
+    };
+    let sent = |of_all: Json, of_folder: Json, own: Json| {
+        let sent = arrived(of_all, of_folder, own).sends("Shop", "Shop/F/One");
+        sent.strip_prefix("GET http://a.example/")
+            .unwrap()
+            .to_owned()
+    };
+    for (of_all, of_folder, own, expected) in [
+        (row("a", "all", true), json!([]), json!([]), "?a=all\n"),
+        // One that is off stops the one above.
+        (
+            row("a", "all", true),
+            json!([row("a", "near", false)]),
+            json!([]),
+            "\n",
+        ),
+        (
+            row("a", "all", true),
+            json!([]),
+            json!([row("a", "own", false)]),
+            "\n",
+        ),
+        // A name can be written as a text in a tag.
+        (
+            row("a", "all", true),
+            json!([]),
+            json!([row("${[ 'a' ]}", "own", true)]),
+            "?a=own\n",
+        ),
+        // And one with a variable is the same in both. Here no name has one: it is told.
+        (
+            row("${[ any ]}", "all", true),
+            json!([]),
+            json!([row("${[ any ]}", "own", false)]),
+            "\n",
+        ),
+        (row("", "all", true), json!([]), json!([]), "\n"),
+    ] {
+        let sent = sent(json!([of_all]), of_folder.clone(), own.clone());
+        assert_eq!(sent, expected, "{of_all} {of_folder} {own}");
+    }
+    // With no name it is none, and there is nothing to tell of it.
+    let nameless = arrived(json!([row("", "all", true)]), json!([]), json!([]));
+    assert!(nameless.told().is_empty(), "{:?}", nameless.told());
+}
+
+/// What is in the place of a credential is a secret, whether it is sent or not: its variable is
+/// in the file of the environment all the same.
+#[test]
+fn a_credential_that_is_not_sent_is_in_no_file() {
+    let shared = "${[ shared ]}";
+    let arrived = |of_all: &Json, of_folder: &Json, own: &Json, lists: &Json| {
+        let own = with(json!({ "folderId": "F" }), own.clone());
+        let base = environment("Global", BASE, json!({ "shared": SECRET, "no": "1" }));
+        let says = json!({ "workspaces": [workspace(of_all.clone())],
+            "folders": [folder("F", of_folder.clone())], "environments": [base] });
+        Arrived::of(&[&small(&[request(own)], with(says, lists.clone()))])
+    };
+    let rows = |field: &str, name: &str, value: &str, enabled: bool| json!({ field: [{ "enabled": enabled, "name": name, "value": value }] });
+    let given = |name: &str, enabled: bool| rows("urlParameters", name, shared, enabled);
+    let own = |name: &str| rows("urlParameters", name, "mine", true);
+    let header = |name: &str, value: &str, enabled: bool| rows("headers", name, value, enabled);
+    let auth =
+        |kind: &str, says: Json| json!({ "authenticationType": kind, "authentication": says });
+    let to = |url: &str| json!({ "url": format!("http://a.example{url}") });
+    let bearer = auth("bearer", json!({ "token": "abc" }));
+    let key = auth("apikey", json!({ "key": "X-Client", "value": "abc" }));
+    let none = json!({});
+    let mut all = vec![
+        // The key of all, where the address, a folder or the request says another one.
+        (given("api_key", true), none.clone(), to("/?api_key=theirs")),
+        (none.clone(), given("api_key", true), to("/?api_key=theirs")),
+        (given(":token", true), none.clone(), to("/:token")),
+        (none.clone(), given(":token", true), to("/:token")),
+        (given("api_key", true), none.clone(), own("api_key")),
+        (given("api_key", true), own("api_key"), none.clone()),
+        (
+            given("${[ 'api_key' ]}", true),
+            own("api_key"),
+            none.clone(),
+        ),
+        (given("api_key", false), none.clone(), none.clone()),
+        // A header, where the authentication wins.
+        (
+            none.clone(),
+            none.clone(),
+            with(
+                bearer.clone(),
+                header("Authorization", &format!("Bearer {shared}"), true),
+            ),
+        ),
+        (
+            none.clone(),
+            with(bearer.clone(), header("authorization", shared, true)),
+            none.clone(),
+        ),
+        (
+            none.clone(),
+            none.clone(),
+            with(key.clone(), header("x-client", shared, true)),
+        ),
+        (key.clone(), none.clone(), header("X-Client", shared, true)),
+        (header("X-Client", shared, true), none.clone(), key.clone()),
+        (none.clone(), header("X-Client", shared, true), key.clone()),
+        (key.clone(), none.clone(), header("X-Client", shared, false)),
+        (
+            none.clone(),
+            none.clone(),
+            json!({ "headers": [{ "name": "Authorization", "value": shared },
+                { "name": "Authorization", "value": "mine" }] }),
+        ),
+    ];
+    // An authentication that is off, that is another one now, or that is not here.
+    for says in [
+        auth("bearer", json!({ "token": shared, "disabled": true })),
+        auth(
+            "bearer",
+            json!({ "token": shared, "disabled": "${[ no ]}" }),
+        ),
+        auth(
+            "basic",
+            json!({ "username": shared, "password": "", "disabled": true }),
+        ),
+        auth(
+            "apikey",
+            json!({ "key": "X-Client", "value": shared, "disabled": true }),
+        ),
+        auth("none", json!({ "token": shared })),
+        json!({ "authentication": { "password": shared } }),
+        auth("oauth2", json!({ "clientSecret": shared })),
+        auth("awsv4", json!({ "secretAccessKey": shared })),
+        auth(
+            "oauth2",
+            json!({ "accessTokenUrl": format!("https://b.example/?token={shared}") }),
+        ),
+        auth(
+            "jwt",
+            json!({ "payload": format!("{{\"password\": \"{shared}\"}}") }),
+        ),
+    ] {
+        all.push((says.clone(), none.clone(), none.clone()));
+        all.push((none.clone(), says.clone(), none.clone()));
+        all.push((none.clone(), none.clone(), says));
+    }
+    // Who sends it is in the address too.
+    let url = json!({ "url": format!("http://ana:{shared}@a.example") });
+    all.push((none.clone(), none.clone(), with(bearer, url)));
+    for (of_all, of_folder, own) in &all {
+        println!("{of_all} {of_folder} {own}");
+        arrived(of_all, of_folder, own, &none).keeps(SECRET);
+    }
+    // One that no request has, and those of a request that is not here.
+    arrived(
+        &given("api_key", true),
+        &none,
+        &none,
+        &json!({ "httpRequests": [] }),
+    )
+    .keeps(SECRET);
+    for (list, says) in [
+        ("websocketRequests", header("Authorization", shared, true)),
+        (
+            "websocketRequests",
+            auth("bearer", json!({ "token": shared })),
+        ),
+        ("websocketRequests", given("api_key", true)),
+        (
+            "websocketRequests",
+            json!({ "url": format!("wss://a.example/?token={shared}") }),
+        ),
+        (
+            "grpcRequests",
+            rows("metadata", "authorization", shared, true),
+        ),
+    ] {
+        println!("{list} {says}");
+        let one = with(
+            json!({ "id": "o", "name": "Other", "workspaceId": "wk", "folderId": "F" }),
+            says,
+        );
+        arrived(&none, &none, &none, &json!({ list: [one] })).keeps(SECRET);
+    }
+    // What is in no such place stays as it was.
+    for (of_folder, own) in [
+        (rows("urlParameters", "page", shared, true), own("page")),
+        (header("X-Trace", shared, true), key.clone()),
+        (
+            auth(
+                "oauth2",
+                json!({ "accessTokenUrl": format!("{shared}/token"), "clientId": "a" }),
+            ),
+            none.clone(),
+        ),
+        (
+            auth(
+                "basic",
+                json!({ "username": shared, "password": "b", "disabled": true }),
+            ),
+            none.clone(),
+        ),
+    ] {
+        let arrived = arrived(&none, &of_folder, &own, &none);
+        let worth = arrived.worth("Shop", "shared");
+        assert_eq!(worth, Some((SECRET.into(), false)), "{of_folder} {own}");
+    }
+}
+
 /// Those that are on, of the nearest one that has any, in one header.
 #[test]
 fn several_cookies_are_sent_as_one() {

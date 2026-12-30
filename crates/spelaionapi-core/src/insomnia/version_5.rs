@@ -85,7 +85,10 @@ fn fill(folder: &mut Folder, own: &[Value], depth: usize) -> Result<(), NotPostm
             continue;
         }
         match other_kind(one) {
-            Some(what) => folder.others.push((name, what)),
+            Some(what) => {
+                folder.others.push((name, what));
+                folder.says.sensitive.extend(items::sensitive_of_other(one));
+            }
             None => folder.requests.push(items::request(&as_4(one))),
         }
     }

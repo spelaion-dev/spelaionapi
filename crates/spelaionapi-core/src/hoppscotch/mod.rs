@@ -90,9 +90,7 @@ pub(crate) fn read(files: &[Value]) -> Result<Option<Theirs>, NotPostman> {
     environments.settle();
     let mut collections = Vec::new();
     for says in of(Kind::Collections).flat_map(each) {
-        let mut one = items::folder(says, &environments)?;
-        one.wins = items::has_graphql(says).then_some(Wins::OfTheRequest);
-        collections.push(one);
+        collections.push(items::folder(says, &environments)?);
     }
     let Environments {
         base, mut chosen, ..

@@ -169,10 +169,10 @@ impl All<'_> {
                     folder.folders.push(next);
                 }
                 other => {
-                    let what = items::other_kind(other);
-                    folder
-                        .others
-                        .extend(what.map(|what| (items::name(one), what)));
+                    if let Some(what) = items::other_kind(other) {
+                        folder.others.push((items::name(one), what));
+                        folder.says.sensitive.extend(items::sensitive_of_other(one));
+                    }
                 }
             }
         }

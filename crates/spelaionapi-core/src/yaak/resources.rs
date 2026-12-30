@@ -164,6 +164,10 @@ impl All<'_> {
                 Kind::Other(kind) => {
                     let what = What::RequestKind(kind.to_owned());
                     folder.others.push((name, what));
+                    folder
+                        .says
+                        .sensitive
+                        .extend(items::sensitive_of_other(says));
                 }
                 Kind::Folder if depth > DEEPEST => {
                     self.reach(n);
