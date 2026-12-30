@@ -3,7 +3,7 @@
 use serde_json::Value;
 
 use super::environments::variables;
-use crate::importing::{Body, Common, Folder, Part, Request, Row, Variables, Who, Written};
+use crate::importing::{Body, Common, Folder, Key, Part, Request, Row, Variables, Who, Written};
 use crate::postman::{NotPostman, What, for_people, is_true, list, text_of};
 
 fn text(says: &Value, field: &str) -> String {
@@ -12,6 +12,13 @@ fn text(says: &Value, field: &str) -> String {
 
 pub(super) fn name(says: &Value) -> String {
     text(says, "name")
+}
+
+fn key(says: &Value) -> Option<Key> {
+    Some(Key {
+        number: says.get("metaSortKey")?.as_f64()?,
+        id: text(says, "_id"),
+    })
 }
 
 /// What a folder, or a whole workspace, says of itself.
@@ -26,6 +33,7 @@ pub(super) fn folder(says: &Value) -> Result<Folder, NotPostman> {
         name: name(says),
         description: text(says, "description"),
         says: common,
+        key: key(says),
         ..Folder::default()
     })
 }
@@ -126,6 +134,7 @@ pub(super) fn request(says: &Value) -> Request {
         name: name(says),
         description: text(says, "description"),
         says: common,
+        key: key(says),
         method: text(says, "method"),
         url: text(says, "url"),
         query: list(says, "parameters").iter().map(row).collect(),

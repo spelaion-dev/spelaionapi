@@ -119,6 +119,7 @@ pub(super) fn folder(file: &File, name: &str) -> Result<Folder, NotPostman> {
         },
         description,
         says,
+        key: items::key(&value(meta, "seq")),
         ..Folder::default()
     })
 }
@@ -213,6 +214,7 @@ pub(super) fn request(file: &File, name: &str) -> Result<Item, NotPostman> {
     let settings = file.pairs("settings").iter();
     let settings = settings.map(|pair| (pair.name.clone(), pair.value.clone()));
     items::settings(&mut request, settings, false);
+    request.key = items::key(&value(meta, "seq"));
     Ok(Item::Request(Box::new(request)))
 }
 

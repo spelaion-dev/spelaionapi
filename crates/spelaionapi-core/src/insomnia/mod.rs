@@ -21,7 +21,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::importing::{Folder, Language, Named, Theirs, Variables};
+use crate::importing::{Folder, Language, Named, Sequence, Theirs, Variables};
 use crate::postman::{LARGEST, LeftOut, NotPostman, What, name_of};
 
 pub(crate) const LANGUAGE: Language = Language {
@@ -30,6 +30,7 @@ pub(crate) const LANGUAGE: Language = Language {
     headers_add_up: true,
     header_wins: true,
     path_as_it_is: false,
+    sequence: Sequence::Together,
 };
 
 /// Whether `says` is one of its files.

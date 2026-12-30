@@ -170,6 +170,7 @@ pub(super) fn folder(says: &Value, name: &str) -> Result<Folder, NotPostman> {
             docs
         },
         says: common,
+        key: items::key(&text(info, "seq")),
         ..Folder::default()
     })
 }
@@ -243,6 +244,7 @@ pub(super) fn request(says: &Value, name: &str) -> Result<Item, NotPostman> {
     let all = settings.into_iter().flatten();
     let all = all.map(|(name, value)| (name.clone(), text_of(value)));
     items::settings(&mut request, all, settings.is_some());
+    request.key = items::key(&text(info, "seq"));
     Ok(Item::Request(Box::new(request)))
 }
 

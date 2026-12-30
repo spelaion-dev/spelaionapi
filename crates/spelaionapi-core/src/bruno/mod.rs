@@ -23,7 +23,7 @@ mod walk;
 pub(crate) use from_yaml::{is_one, read_whole};
 pub(crate) use walk::{folder_of, is_a_part, read_folder};
 
-use crate::importing::Language;
+use crate::importing::{Language, Sequence};
 
 pub(crate) const LANGUAGE: Language = Language {
     pieces: templates::pieces,
@@ -32,4 +32,5 @@ pub(crate) const LANGUAGE: Language = Language {
     headers_add_up: false,
     header_wins: false,
     path_as_it_is: true,
+    sequence: Sequence::FoldersFirst,
 };

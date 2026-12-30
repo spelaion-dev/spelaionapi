@@ -145,6 +145,31 @@ impl Arrived {
     }
 
     /// The names of the environments.
+    /// What is in the folder `at`, by the names that people see, in its order and with its numbers.
+    pub fn in_order(&self, at: &str) -> Vec<(String, Option<i64>)> {
+        let all = self.requests().load();
+        let mut parts = at.split('/');
+        let named =
+            |folders: &[Saved], name: &str| folders.iter().position(|one| one.name() == name);
+        let mut there = &all.collections[named(&all.collections, parts.next().unwrap()).unwrap()];
+        for part in parts {
+            there = &there.folders[named(&there.folders, part).unwrap()];
+        }
+        let items = there.in_order().into_iter();
+        items
+            .map(|item| match item {
+                TreeItem::Folder(id) => {
+                    let one = there.folders.iter().find(|one| one.id == id).unwrap();
+                    (format!("{}/", one.name()), one.order())
+                }
+                TreeItem::Request(id) => {
+                    let one = there.requests.iter().find(|one| one.id == id).unwrap();
+                    (one.name().to_owned(), one.order())
+                }
+            })
+            .collect()
+    }
+
     pub fn environments(&self) -> Vec<&str> {
         let all = self.import.environments.iter();
         all.map(|one| one.name.as_str()).collect()
@@ -504,8 +529,8 @@ fn nothing_grows_without_end() {
     assert_eq!(refused, ["dots", "object", "headers", "environments"]);
 }
 
-/// What is imported has no order of its own from these programs. Its collection goes last when the
-/// others have one, and what is in it, where all is new, gets none.
+/// This one says no order. Its collection goes last when the others have one, and what is in it,
+/// where all is new, gets none.
 #[test]
 fn an_import_goes_last_and_what_is_in_it_has_no_number() {
     let file = r#"{"_type": "export", "__export_format": 4, "resources": [

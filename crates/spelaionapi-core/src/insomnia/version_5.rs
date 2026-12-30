@@ -139,6 +139,8 @@ fn as_4(says: &Value) -> Value {
     }
     for (from, to) in [
         ("/meta/description", "description"),
+        ("/meta/id", "_id"),
+        ("/meta/sortKey", "metaSortKey"),
         ("/scripts/preRequest", "preRequestScript"),
         ("/scripts/afterResponse", "afterResponseScript"),
         ("/settings/encodeUrl", "settingEncodeUrl"),

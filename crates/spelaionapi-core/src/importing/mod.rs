@@ -5,11 +5,13 @@
 //!
 //! - `yaml`: a YAML that comes from anybody, with a limit to what it grows to.
 //! - `levels`: folders and requests, with what each gives to what is in it.
+//! - `order`: in which order each program shows them.
 //! - `scopes`: the variables that only a folder or a request has.
 //! - `flat`: a variable with others inside.
 
 mod flat;
 mod levels;
+mod order;
 mod scopes;
 #[cfg(test)]
 pub(crate) mod tests;
@@ -24,6 +26,7 @@ pub(crate) use flat::Flat;
 pub(crate) use levels::{
     Body, Common, DEEPEST, Folder, Language, Part, Request, Row, Theirs, Who, Written,
 };
+pub(crate) use order::{Key, Sequence};
 pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};
 
 use crate::openapi::{Choices, Described};
