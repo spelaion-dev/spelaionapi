@@ -32,7 +32,7 @@ import { activated, changeOf, cycled, type Draft, draftItem, duplicated, edited,
 import { asWritten, savedOf, tunnelsOf, typesOf } from "./environments";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
-import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, tabNumber, type TeamCommand, type TreeCommand } from "./keymap";
+import { bindings, type CommandId, commandFor, isInFolder, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, tabNumber, type TeamCommand, type TreeCommand } from "./keymap";
 import { keepFocus } from "./keptFocus";
 import { moveRegion, rememberFocus } from "./regions";
 import { followSettings, type SettingChange, type Settings, type SettingsCategory } from "./settings";
@@ -40,7 +40,7 @@ import { AGENTS, HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./s
 import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
-import { folderSelected, isTeam, keyOf, revealed, teamOf } from "./tree";
+import { folderSelected, isOrdered, isTeam, keyOf, revealed, spotNext, teamOf } from "./tree";
 import { type Offer, offered, type UpdateState } from "./updates";
 import { useAutoSave } from "./useAutoSave";
 import { useClosedTabs } from "./useClosedTabs";
@@ -94,6 +94,8 @@ type Open =
   | { readonly kind: "deleteEnvironment"; readonly id: string; readonly name: string }
   /** A new folder, or a collection when it is inside none. */
   | { readonly kind: "folder"; readonly inside: string | null }
+  /** Back to the alphabetical order, of a folder; with `null`, of the collections. */
+  | { readonly kind: "sort"; readonly inside: string | null; readonly name: string | null }
   | { readonly kind: "rename" | "move" | "delete"; readonly item: TreeItemItem; readonly name: string };
 
 const NO_CHANGES: readonly ChangedItem[] = [];
@@ -260,6 +262,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   );
 
   const allTabs = tabs.tabs.map((tab) => tab.id);
+  /** Where what is selected in the tree would go, one up or one down. */
+  const spotOf = (id: "move_item_up" | "move_item_down") =>
+    requests.tree === null || selected === null ? null : spotNext(requests.tree, selected, id === "move_item_up" ? -1 : 1);
+  const hasOrder = (inside: string | null) => requests.tree !== null && isOrdered(requests.tree, inside);
   const unavailable = (id: CommandId): string | null => {
     if (id === "edit_environment" && (chosenEnvironment === null || chosenEnvironment.problem !== null)) return t("palette.noEnvironment");
     if (id === "delete_environment" && chosenEnvironment === null) return t("palette.noEnvironment");
@@ -270,7 +276,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (id === "reopen_tab" && !closedTabs.canReopen) return t("palette.notNow");
     if (id === "save_all" && unsaved(tabs, allTabs, changed).length === 0) return t("palette.notNow");
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
-    if (isTreeCommand(id) && id !== "new_folder" && selected !== null && isTeam(selected.id)) return t("palette.notNow");
+    if (isTreeCommand(id) && !isInFolder(id) && selected !== null && isTeam(selected.id)) return t("palette.notNow");
+    if ((id === "move_item_up" || id === "move_item_down") && spotOf(id) === null) return t("palette.notNow");
+    if (id === "sort_folder" && !hasOrder(folderSelected(requests.view))) return t("palette.notNow");
+    if (id === "sort_collections" && !hasOrder(null)) return t("palette.notNow");
     if (isTeamCommand(id) && teamSelected === null) return t("palette.noTeam");
     if (isVariableCommand(id) && inField.current?.can(id) !== true) return t(`palette.not.${id}`);
     if (id === "filter_requests" && (requests.tree?.count ?? 0) === 0) return t("palette.notNow");
@@ -373,6 +382,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     duplicate: (item) => void requests.duplicate(item, nameOf(item)),
     move: (item) => setDialog({ kind: "move", item, name: nameOf(item) }),
     moveTo: (item, inside) => void requests.drop(item, nameOf(item), inside),
+    place: (item, spot) => void requests.place(item, nameOf(item), spot),
+    sort: (inside) => setDialog({ kind: "sort", inside, name: inside === null ? null : nameOf({ kind: "folder", id: inside }) }),
     remove: (item) => setDialog({ kind: "delete", item, name: nameOf(item) }),
     openFolder: () => setDialog({ kind: "openFolder" }),
     review: (team) => void reviewFolder(team),
@@ -486,6 +497,15 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         return actions.duplicate(item);
       case "move_item":
         return actions.move(item);
+      case "move_item_up":
+      case "move_item_down": {
+        const spot = spotOf(id);
+        return spot === null ? undefined : actions.place(item, spot);
+      }
+      case "sort_folder": {
+        const inside = folderSelected(requests.view);
+        return hasOrder(inside) ? actions.sort(inside) : undefined;
+      }
       case "delete_item":
         return actions.remove(item);
       default: {
@@ -587,8 +607,14 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "rename_item":
       case "duplicate_item":
       case "move_item":
+      case "move_item_up":
+      case "move_item_down":
       case "delete_item":
-        if (selected !== null && (id === "new_folder" || !isTeam(selected.id))) runInTree(id, { kind: selected.kind, id: selected.id });
+      case "sort_folder":
+        if (selected !== null && (isInFolder(id) || !isTeam(selected.id))) runInTree(id, { kind: selected.kind, id: selected.id });
+        return;
+      case "sort_collections":
+        if (hasOrder(null)) actions.sort(null);
         return;
       case "open_folder":
         actions.openFolder();
@@ -1156,6 +1182,22 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { tree } = requests;
         if (tree === null) return null;
         return <MoveDialog tree={tree} item={item} name={name} onMove={(inside) => andClose(requests.move(item, inside))} onCancel={() => setDialog(null)} />;
+      }
+      case "sort": {
+        const { inside, name } = dialog;
+        return (
+          <ConfirmDialog
+            title={name === null ? t("tree.sortCollectionsTitle") : t("tree.sortTitle", { name })}
+            text={t("tree.sortText")}
+            confirm={t("tree.sortConfirm")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              void requests.sort(inside);
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
       }
       case "delete": {
         const { item, name } = dialog;

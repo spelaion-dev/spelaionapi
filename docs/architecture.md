@@ -129,6 +129,7 @@ It also keeps what each open request's file said (`requests.rs`): a tab saves on
 When something moves, or a new request is saved in another folder, the tabs are told how they name the files of their bodies from then on.
 A request is sent, and judged, as its tab was given it, also when its file has changed since.
 A review of a team's folder is kept here under a number (`folders.rs`): the page shows it, with what is not drawn in a text written as `\u{202e}`, and says yes to the number, never to what is trusted.
+The page draws the tree in the order that the core gives it (`collections/ordering.rs`, ADR-010): what is moved says what it goes before, never a number.
 What is looked for in the palette is found over the requests as the tree last read them (`finder.rs`).
 The page gives it the open tabs a second after they change at the most, and gets them back when the app starts (`open_tabs.rs`): that sends nothing.
 A send that ends goes to the history, though its tab was closed; one that is opened again (`history.rs`) is read by the page as any other answer.

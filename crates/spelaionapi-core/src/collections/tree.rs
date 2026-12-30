@@ -8,6 +8,7 @@ use std::path::{Component, Path, PathBuf};
 use spelaion_files::atomic::NewFileMode;
 use spelaion_files::{FileOf, is_hidden_char};
 
+use super::editing::TreeItem;
 use super::guard::{Beside, BodyFileProblem, is_folder, is_link, link_to_all, open_body_file};
 use super::inherit::{Inherited, ResolveError};
 use super::model::{Body, Content, FolderDefaults, Request};
@@ -32,7 +33,7 @@ pub struct CollectionsFolder {
     trusted: Option<TrustedFolders>,
 }
 
-/// Every request of a folder, as its files were when they were read. In alphabetical order.
+/// Every request of a folder, as its files were when they were read. In their order (ADR-010).
 #[derive(Debug, Clone, Default)]
 pub struct Collections {
     pub collections: Vec<Folder>,
@@ -93,9 +94,90 @@ impl Folder {
         };
         name.unwrap_or(last_part(&self.id))
     }
+
+    /// The number that says where it goes, when somebody chose it.
+    pub fn order(&self) -> Option<i64> {
+        match &self.defaults {
+            Defaults::Loaded { says, .. } => says.order,
+            Defaults::None | Defaults::Broken(_) => None,
+        }
+    }
+
+    /// Its folders and its requests, in one sequence.
+    pub fn in_order(&self) -> Vec<TreeItem> {
+        let folders = self.folders.iter().map(|folder| {
+            let place = Place::of_folder(folder);
+            (place, TreeItem::Folder(folder.id.clone()))
+        });
+        let requests = self.requests.iter().map(|request| {
+            let place = Place::of_request(request);
+            (place, TreeItem::Request(request.id.clone()))
+        });
+        let mut all: Vec<(Place, TreeItem)> = folders.chain(requests).collect();
+        all.sort_by(|(a, _), (b, _)| a.cmp(b));
+        all.into_iter().map(|(_, item)| item).collect()
+    }
+
+    /// Whether somebody chose the order of what is in it.
+    pub fn has_order(&self) -> bool {
+        let mut requests = self.requests.iter();
+        has_order(&self.folders) || requests.any(|request| request.order().is_some())
+    }
+}
+
+/// Whether somebody chose the order of `folders`.
+fn has_order(folders: &[Folder]) -> bool {
+    folders.iter().any(|folder| folder.order().is_some())
+}
+
+/// Where a folder or a request goes among those beside it (ADR-010): by its number; what has none
+/// after, folders and then requests; and by what people see, whatever its case.
+#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Place {
+    has_no_number: bool,
+    number: i64,
+    is_request_with_none: bool,
+    name: String,
+    /// Two of the same name are always in the same order.
+    id: String,
+    is_request: bool,
+}
+
+impl Place {
+    fn new(number: Option<i64>, is_request: bool, name: &str, id: &str) -> Self {
+        Self {
+            has_no_number: number.is_none(),
+            number: number.unwrap_or_default(),
+            is_request_with_none: is_request && number.is_none(),
+            name: name.to_lowercase(),
+            id: id.to_owned(),
+            is_request,
+        }
+    }
+
+    fn of_folder(folder: &Folder) -> Self {
+        Self::new(folder.order(), false, folder.name(), &folder.id)
+    }
+
+    fn of_request(request: &RequestEntry) -> Self {
+        Self::new(request.order(), true, request.name(), &request.id)
+    }
+}
+
+/// One of the folders and requests that are in the same folder.
+pub(super) struct Sibling {
+    pub item: TreeItem,
+    pub order: Option<i64>,
+    /// One that does not is never written.
+    pub loads: bool,
 }
 
 impl RequestEntry {
+    /// The number that says where it goes, when somebody chose it.
+    pub fn order(&self) -> Option<i64> {
+        self.content.as_ref().ok().and_then(|says| says.order)
+    }
+
     /// What people see: its `name`, or its file's.
     pub fn name(&self) -> &str {
         let name = self.content.as_ref().ok().and_then(|r| r.name.as_deref());
@@ -132,6 +214,11 @@ impl Collections {
 
     pub fn request(&self, id: &str) -> Option<&RequestEntry> {
         self.find(id).map(|(_, request)| request)
+    }
+
+    /// Whether somebody chose the order of the collections.
+    pub fn has_order(&self) -> bool {
+        has_order(&self.collections)
     }
 }
 
@@ -189,6 +276,52 @@ impl CollectionsFolder {
             collections,
             problems: reader.problems,
         }
+    }
+
+    /// What is in the folder `inside`, in its order; with `None`, the collections. Only what is in
+    /// it is read, and nothing below.
+    pub(super) fn siblings(&self, inside: Option<&str>) -> Result<Vec<Sibling>, SaveError> {
+        let folder = self.folder_to_save_in(inside)?;
+        let mut reader = Reader {
+            of: self.of,
+            problems: Vec::new(),
+        };
+        let mut all = Vec::new();
+        for found in reader.entries(&folder) {
+            let id = match inside {
+                Some(inside) => format!("{inside}/{}", found.name),
+                None => found.name.clone(),
+            };
+            match found.kind {
+                Kind::Folder => {
+                    let folder = Folder {
+                        defaults: defaults_in(&found.path, self.of),
+                        folders: Vec::new(),
+                        requests: Vec::new(),
+                        id,
+                        path: found.path,
+                    };
+                    let sibling = Sibling {
+                        item: TreeItem::Folder(folder.id.clone()),
+                        order: folder.order(),
+                        loads: !matches!(folder.defaults, Defaults::Broken(_)),
+                    };
+                    all.push((Place::of_folder(&folder), sibling));
+                }
+                Kind::Request if inside.is_some() => {
+                    let request = reader.entry_of(&id, &found.name, found.path);
+                    let sibling = Sibling {
+                        item: TreeItem::Request(request.id.clone()),
+                        order: request.order(),
+                        loads: request.content.is_ok(),
+                    };
+                    all.push((Place::of_request(&request), sibling));
+                }
+                Kind::Defaults | Kind::Request => {}
+            }
+        }
+        all.sort_by(|(a, _), (b, _)| a.cmp(b));
+        Ok(all.into_iter().map(|(_, sibling)| sibling).collect())
     }
 
     /// Makes the request `id` say `now`, if its file still says `was`, which is what was read;
@@ -286,15 +419,7 @@ impl CollectionsFolder {
             let folder = self
                 .folder_to_save_in(Some(&id[..end]))
                 .map_err(|_| ResolveError::NoFolder { id: id.to_owned() })?;
-            let file = folder.join(DEFAULTS_FILE);
-            // A team's link says that something is there, and is refused with nothing asked of
-            // where it goes.
-            let is_there = (self.of == FileOf::Team && is_link(&file)) || file.is_file();
-            let said = if is_there {
-                defaults(file, self.of)
-            } else {
-                Defaults::None
-            };
+            let said = defaults_in(&folder, self.of);
             given.by(&said)?;
             given.levels.push((id[..end].to_owned(), said.says()));
         }
@@ -467,20 +592,24 @@ impl Reader {
                 Kind::Folder => folder.folders.push(self.folder(id, found.path)),
                 Kind::Defaults => folder.defaults = defaults(found.path, self.of),
                 Kind::Request => {
-                    let id = id.strip_suffix(EXTENSION).unwrap_or(&id).to_owned();
-                    folder.requests.push(RequestEntry {
-                        content: self.request(&id, &found.name, &found.path),
-                        id,
-                        file: found.path,
-                    });
+                    let request = self.entry_of(&id, &found.name, found.path);
+                    folder.requests.push(request);
                 }
             }
         }
         sort_folders(&mut folder.folders);
+        folder.requests.sort_by_cached_key(Place::of_request);
         folder
-            .requests
-            .sort_by_cached_key(|request| order(request.name(), &request.id));
-        folder
+    }
+
+    /// The request of `file`, called `name`; `id` still has its extension.
+    fn entry_of(&self, id: &str, name: &str, file: PathBuf) -> RequestEntry {
+        let id = id.strip_suffix(EXTENSION).unwrap_or(id).to_owned();
+        RequestEntry {
+            content: self.request(&id, name, &file),
+            id,
+            file,
+        }
     }
 
     fn request(&self, id: &str, name: &str, file: &Path) -> Result<Request, FileProblem> {
@@ -544,6 +673,18 @@ impl Reader {
     }
 }
 
+/// What the `_folder.toml` in `folder` says, when there is one.
+fn defaults_in(folder: &Path, of: FileOf) -> Defaults {
+    let file = folder.join(DEFAULTS_FILE);
+    // A team's link says that something is there, and is refused with nothing asked of where it
+    // goes.
+    if (of == FileOf::Team && is_link(&file)) || file.is_file() {
+        defaults(file, of)
+    } else {
+        Defaults::None
+    }
+}
+
 fn defaults(file: PathBuf, of: FileOf) -> Defaults {
     match read(&file, of).and_then(|text| parse_defaults(&file, &text)) {
         Ok(says) => Defaults::Loaded { file, says },
@@ -569,10 +710,5 @@ fn read_if_there(file: &Path) -> Result<Option<String>, FileProblem> {
 }
 
 fn sort_folders(folders: &mut [Folder]) {
-    folders.sort_by_cached_key(|folder| order(folder.name(), &folder.id));
-}
-
-/// By what people see, whatever its case; two of the same name, always in the same order.
-fn order(name: &str, id: &str) -> (String, String) {
-    (name.to_lowercase(), id.to_owned())
+    folders.sort_by_cached_key(Place::of_folder);
 }

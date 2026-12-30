@@ -60,6 +60,14 @@
     "options": {
       "$ref": "#/$defs/Options"
     },
+    "order": {
+      "description": "Where it goes among the folders and the requests beside it, the lowest first. What has none\ngoes after them, by name.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int64"
+    },
     "path": {
       "description": "The value of each `{name}` in `url`.",
       "type": "object",

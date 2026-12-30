@@ -2,7 +2,7 @@ import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fileProblemText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
-import { keyOf, requestCount, type Row, rowsOf, type Tree, type TreeView, wordsOf } from "../tree";
+import { keyOf, requestCount, type Row, rowsOf, spotNext, type Tree, type TreeView, wordsOf } from "../tree";
 import { EmptyState } from "./EmptyState";
 import { Icon, type IconName } from "./Icons";
 import { Menu, type MenuItem } from "./Menu";
@@ -68,7 +68,14 @@ export function RequestsPanel({
     const collection: MenuItem = { id: "newCollection", label: t("palette.commands.new_collection"), onSelect: () => actions.newFolder(null) };
     const postman: MenuItem = { id: "importPostman", label: t("palette.commands.import_postman"), onSelect: onImport };
     const openFolder: MenuItem = { id: "openFolder", label: t("palette.commands.open_folder"), onSelect: actions.openFolder };
-    if (row === null) return [collection, postman, openFolder];
+    const alphabetical = (inside: string | null, ordered: boolean): MenuItem => ({
+      id: "alphabetical",
+      label: t("tree.sort"),
+      separatorBefore: true,
+      disabled: !ordered,
+      onSelect: () => actions.sort(inside),
+    });
+    if (row === null) return [collection, postman, openFolder, alphabetical(null, tree?.ordered === true)];
     const { kind, id, problem } = row.node;
     if (row.node.kind === "folder" && row.node.team !== null) {
       const away = problem !== null;
@@ -77,12 +84,17 @@ export function RequestsPanel({
         { id: "newEnvironment", label: t("environment.new"), disabled: away, onSelect: () => actions.newEnvironment(id) },
         { id: "review", label: t("folders.reviewIt"), separatorBefore: true, disabled: away, onSelect: () => actions.review(id) },
         { id: "stopTrusting", label: t("folders.stopTrusting"), disabled: away, onSelect: () => actions.stopTrusting(id) },
+        alphabetical(id, row.node.ordered),
         { id: "closeFolder", label: t("folders.close"), separatorBefore: true, onSelect: () => actions.closeFolder(id) },
       ];
     }
     const item = { kind, id };
     // What a file that does not load says is not known, so it is not written again.
     const broken = problem !== null;
+    const next = (by: -1 | 1, label: string): MenuItem => {
+      const spot = tree === null || broken ? null : spotNext(tree, item, by);
+      return { id: by < 0 ? "up" : "down", label, disabled: spot === null, onSelect: () => spot && actions.place(item, spot) };
+    };
     const first: readonly MenuItem[] =
       kind === "request"
         ? [{ id: "open", label: t("tree.open"), disabled: broken, onSelect: () => actions.open(id, true) }]
@@ -95,6 +107,9 @@ export function RequestsPanel({
       { id: "rename", label: t("tree.rename"), separatorBefore: true, disabled: broken, onSelect: () => actions.rename(item) },
       { id: "duplicate", label: t("tree.duplicate"), disabled: broken, onSelect: () => actions.duplicate(item) },
       { id: "move", label: t("tree.move"), onSelect: () => actions.move(item) },
+      next(-1, t("tree.up")),
+      next(1, t("tree.down")),
+      ...(row.node.kind === "folder" ? [alphabetical(id, row.node.ordered)] : []),
       { id: "delete", label: t("tree.delete"), separatorBefore: true, danger: true, onSelect: () => actions.remove(item) },
     ];
   };
@@ -149,6 +164,7 @@ export function RequestsPanel({
           </p>
           <RequestTree
             handle={list}
+            tree={tree}
             rows={rows}
             selected={selected}
             filtering={words.length > 0}

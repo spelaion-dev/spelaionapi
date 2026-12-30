@@ -125,6 +125,9 @@ request after its method.
 - **What does not load** stays in its place and says so. What is wrong with a file is said over the
   tree.
 - **Moving** is a dialog with the folders where it can go; dragging is a shortcut to it.
+- **The order** is the team's (ADR-010). What is dragged to the edge of a row goes beside it, with a
+  line where; Alt and the up and down arrows move what is selected one place, and so do its menu and
+  the palette. Going back to alphabetical asks first: what was chosen is not kept.
 
 ### A team's folder
 It is a row of the tree with its repository's name and its own icon, and its collections inside.

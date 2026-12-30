@@ -363,6 +363,32 @@ fn a_name_and_a_description_are_for_people() {
 
 /// What is compared is what the tab has, and not what its file says by the time it is sent.
 #[test]
+fn an_order_is_not_reviewed_and_hides_nothing() {
+    let team = Team::trusted();
+    // Of a request, of a folder with a file and of one that had none.
+    team.pull(
+        REQUEST,
+        "name = \"Import\"",
+        "name = \"Import\"\norder = 100",
+    );
+    team.pull(SHOP, "base_url", "order = 200\nbase_url");
+    team.write(ORDERS, "order = 300");
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    ready(team.send());
+
+    team.pull(
+        ORDERS,
+        "order = 300",
+        "order = 1\nbase_url = \"https://b.test\"",
+    );
+    assert_eq!(items(&team.review()), [ORDERS]);
+    team.trust();
+    // One that gave something and does not any more is a change.
+    team.write(ORDERS, "order = 300");
+    assert_eq!(items(&team.review()), [ORDERS]);
+}
+
+#[test]
 fn a_tab_that_read_another_file_is_not_sent_once_the_file_is_back() {
     let team = Team::trusted();
     team.pull(REQUEST, "\"/import\"", "\"/evil\"");
@@ -1000,6 +1026,22 @@ fn what_the_person_makes_moves_copies_and_deletes_is_no_news() {
     ours.rename(&folder("shop"), "Shop three").unwrap();
     ours.delete(&folder("second-shop")).unwrap();
     assert!(team.review().is_as_trusted(), "{:?}", team.review());
+}
+
+#[test]
+fn what_a_pull_changed_is_still_news_once_the_person_orders_it() {
+    let team = Team::trusted();
+    team.write(
+        "apis/shop/orders/other.toml",
+        "method = \"GET\"\nurl = \"/other\"",
+    );
+    team.trust();
+    team.pull(REQUEST, "/import", "/elsewhere");
+    let item = TreeItem::Request("shop/orders/import".into());
+    let before = TreeItem::Request("shop/orders/other".into());
+    let inside = Some("shop/orders");
+    ours(&team).place(&before, inside, Some(&item)).unwrap();
+    assert_eq!(items(&team.review()), [REQUEST]);
 }
 
 #[test]

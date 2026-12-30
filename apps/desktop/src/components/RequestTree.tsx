@@ -1,7 +1,7 @@
 import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TreeItemItem } from "../bindings";
-import { canGoIn, inSight, isTeam, keyOf, movedTo, parentIndex, type Row, sameItem } from "../tree";
+import { canGoIn, inSight, isTeam, keyOf, movedTo, parentIndex, type Row, sameItem, type Spot, spotBeside, spotNext, type Tree } from "../tree";
 import { Icon } from "./Icons";
 
 /** How far the pointer moves before a press on a row becomes a drag, in CSS pixels. */
@@ -19,6 +19,10 @@ export type TreeActions = {
   /** Asks where. */
   readonly move: (item: TreeItemItem) => void;
   readonly moveTo: (item: TreeItemItem, inside: string | null) => void;
+  /** Puts it in a place of the order that the team chooses. */
+  readonly place: (item: TreeItemItem, spot: Spot) => void;
+  /** Asks, and puts back in alphabetical order what is in a folder; with `null`, the collections. */
+  readonly sort: (inside: string | null) => void;
   readonly remove: (item: TreeItemItem) => void;
   readonly openFolder: () => void;
   /** Shows what is not as it was trusted in a team's folder. */
@@ -28,23 +32,48 @@ export type TreeActions = {
   readonly newEnvironment: (team: string) => void;
 };
 
+/** Where what is dragged goes: in a folder, or beside a row. */
+type Target =
+  | { readonly kind: "in"; readonly inside: string | null }
+  | { readonly kind: "beside"; readonly row: string; readonly after: boolean; readonly spot: Spot };
+
 type Drag = {
   readonly item: TreeItemItem;
   readonly x: number;
   readonly y: number;
   readonly moving: boolean;
   /** Where it would go now, if it can be left there. */
-  readonly target: { readonly inside: string | null } | null;
+  readonly target: Target | null;
 };
+
+/** The part of a folder's row, at each end, that is beside it and not in it. */
+const EDGE = 0.25;
+
+/** Where `item` goes when it is left at `y` of `row`: 0 is its top and 1 its bottom. */
+function targetOn(tree: Tree, item: TreeItemItem, row: Row, y: number): Target | null {
+  const { node } = row;
+  const isFolder = node.kind === "folder";
+  const edge = isFolder ? EDGE : 0.5;
+  // Under an open folder is what is in it.
+  const after = y >= 1 - edge && row.open !== true;
+  if (after || y < edge) {
+    const spot = spotBeside(tree, item, node, after);
+    if (spot !== null) return { kind: "beside", row: keyOf(node), after, spot };
+  }
+  return isFolder && canGoIn(item, node.id) ? { kind: "in", inside: node.id } : null;
+}
+
+const sameTarget = (one: Target | null, other: Target | null) => JSON.stringify(one) === JSON.stringify(other);
 
 const itemOf = ({ node: { kind, id } }: Row): TreeItemItem => ({ kind, id });
 const elementId = (item: TreeItemItem) => `tree-${keyOf(item)}`;
 
 /** The rows of the tree of requests: one tab stop, where the arrows move the selection. A click
  *  opens a folder or a request, Enter and a double click also take the focus to it, F2 gives it
- *  another name and Delete deletes it; dragging it to a folder moves it. Only the rows in sight are
- *  in the page. */
+ *  another name and Delete deletes it; dragging it to a folder moves it, and between two
+ *  rows gives it that place, as Alt and the arrows do. Only the rows in sight are in the page. */
 export function RequestTree({
+  tree,
   rows,
   selected,
   filtering,
@@ -54,6 +83,7 @@ export function RequestTree({
   onMenu,
   handle,
 }: {
+  tree: Tree;
   rows: readonly Row[];
   selected: TreeItemItem | null;
   /** Every folder is open then, and none can be closed. */
@@ -94,18 +124,24 @@ export function RequestTree({
     else if (top + rowH > element.scrollTop + element.clientHeight) element.scrollTop = top + rowH - element.clientHeight;
   }, [index, rowH]);
 
-  // Dragging a row to a folder moves it there; the space under the rows is out of them all.
+  // Dragging a row to a folder moves it there, and to the edge of another beside it; the space under the rows is out of them all.
   useEffect(() => {
     if (drag === null) return;
     const onMovePointer = (event: PointerEvent) => {
       const moving = drag.moving || Math.hypot(event.clientX - drag.x, event.clientY - drag.y) > DRAG_DISTANCE;
-      const under = moving ? document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-drop-folder]") : null;
-      const inside = under?.dataset.dropFolder || null;
-      const target = under && canGoIn(drag.item, inside) ? { inside } : null;
-      if (moving !== drag.moving || target?.inside !== drag.target?.inside) setDrag({ ...drag, moving, target });
+      const under = moving ? document.elementFromPoint(event.clientX, event.clientY)?.closest<HTMLElement>("[data-row], .request-tree") : null;
+      const row = rows[Number(under?.dataset.row ?? -1)];
+      let target: Target | null = null;
+      if (under && row !== undefined) {
+        const box = under.getBoundingClientRect();
+        target = targetOn(tree, drag.item, row, (event.clientY - box.top) / box.height);
+      } else if (under && canGoIn(drag.item, null)) target = { kind: "in", inside: null };
+      if (moving !== drag.moving || !sameTarget(target, drag.target)) setDrag({ ...drag, moving, target });
     };
     const onUp = () => {
-      if (drag.moving && drag.target !== null) actions.moveTo(drag.item, drag.target.inside);
+      const { target } = drag;
+      if (drag.moving && target?.kind === "in") actions.moveTo(drag.item, target.inside);
+      else if (drag.moving && target?.kind === "beside") actions.place(drag.item, target.spot);
       setDrag(null);
     };
     const stop = () => setDrag(null);
@@ -131,6 +167,13 @@ export function RequestTree({
 
   const onKey = (event: KeyboardEvent) => {
     const { key } = event;
+    if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (key === "ArrowUp" || key === "ArrowDown")) {
+      event.preventDefault();
+      const spot = current === undefined || current.node.problem !== null ? null : spotNext(tree, itemOf(current), key === "ArrowUp" ? -1 : 1);
+      // One that is held down would ask again before the first one is done.
+      if (current !== undefined && spot !== null && !event.repeat) actions.place(itemOf(current), spot);
+      return;
+    }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     const page = rowH === 0 ? 1 : Math.max(1, Math.floor(sight.height / rowH) - 1);
     const to = rows[movedTo(key, index, rows.length, page) ?? -1];
@@ -193,8 +236,7 @@ export function RequestTree({
       aria-label={t("tree.label")}
       tabIndex={0}
       aria-activedescendant={current !== undefined && index >= from && index < to ? elementId(itemOf(current)) : undefined}
-      data-drop-folder=""
-      data-drop-target={(drag?.target != null && drag.target.inside === null) || undefined}
+      data-drop-target={(drag?.target?.kind === "in" && drag.target.inside === null) || undefined}
       data-dragging={drag?.moving || undefined}
       onScroll={(event) => {
         const top = event.currentTarget.scrollTop;
@@ -210,14 +252,20 @@ export function RequestTree({
       }}
     >
       {gap(from)}
-      {drawn.map((row) => {
+      {drawn.map((row, n) => {
         const item = itemOf(row);
+        const target = drag?.target;
         return (
           <TreeRow
             key={keyOf(item)}
             row={row}
+            index={from + n}
             selected={sameItem(item, selected)}
-            dropTarget={row.node.kind === "folder" && drag?.target?.inside === row.node.id}
+            drop={
+              target?.kind === "in" && row.node.kind === "folder" && target.inside === row.node.id ? "in"
+              : target?.kind === "beside" && target.row === keyOf(item) ? (target.after ? "after" : "before")
+              : undefined
+            }
             onPress={() => {
               onSelect(item);
               press(row, false);
@@ -240,16 +288,20 @@ export function RequestTree({
 
 function TreeRow({
   row: { node, depth, open, at, of },
+  index,
   selected,
-  dropTarget,
+  drop,
   onPress,
   onOpen,
   onMenu,
   onDragStart,
 }: {
   row: Row;
+  /** Its place among all the rows. */
+  index: number;
   selected: boolean;
-  dropTarget: boolean;
+  /** What is dragged would go in it, or beside it. */
+  drop: "in" | "before" | "after" | undefined;
   onPress: () => void;
   onOpen: () => void;
   onMenu: (x: number, y: number) => void;
@@ -270,8 +322,8 @@ function TreeRow({
       aria-selected={selected}
       aria-expanded={open ?? undefined}
       className="tree-row"
-      data-drop-folder={isFolder ? node.id : undefined}
-      data-drop-target={dropTarget || undefined}
+      data-row={index}
+      data-drop={drop}
       title={isFolder ? (node.team ?? node.name) : node.url === "" ? node.name : t("tree.requestTitle", { name: node.name, method: node.method, url: node.url })}
       onClick={onPress}
       onDoubleClick={onOpen}

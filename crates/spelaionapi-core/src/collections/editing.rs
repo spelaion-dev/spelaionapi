@@ -16,7 +16,7 @@ use super::tree::{
 };
 
 /// A request or a folder of the tree, by its id. A collection is a folder.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub enum TreeItem {
     Request(String),
     Folder(String),
@@ -26,6 +26,14 @@ impl TreeItem {
     pub fn id(&self) -> &str {
         match self {
             Self::Request(id) | Self::Folder(id) => id,
+        }
+    }
+
+    /// The same kind of item, with another id.
+    pub fn called(&self, id: String) -> Self {
+        match self {
+            Self::Request(_) => Self::Request(id),
+            Self::Folder(_) => Self::Folder(id),
         }
     }
 
@@ -65,7 +73,7 @@ pub fn body_file_from(file: &str, from: &str, to: &str) -> String {
 }
 
 /// The folder that `id` is in; `None` for a collection.
-fn parent(id: &str) -> Option<&str> {
+pub(super) fn parent(id: &str) -> Option<&str> {
     id.rsplit_once('/').map(|(parent, _)| parent)
 }
 
@@ -127,13 +135,24 @@ fn follows_its_name(own: &str, shown: &str) -> bool {
 impl CollectionsFolder {
     /// A folder called `name` in the folder `inside`; with `None`, a collection.
     pub fn create_folder(&self, inside: Option<&str>, name: &str) -> Result<String, SaveError> {
+        self.create_folder_that(inside, name, FolderDefaults::default())
+    }
+
+    /// The same, which gives what `says` does to what is below it.
+    pub(crate) fn create_folder_that(
+        &self,
+        inside: Option<&str>,
+        name: &str,
+        says: FolderDefaults,
+    ) -> Result<String, SaveError> {
         let name = given(name)?;
         let own = self.free_name(inside, &as_file_name(name), None)?;
         let id = joined(inside, &own);
         // Always with its file: git keeps no folder that has none.
         let says = FolderDefaults {
             name: written_name(name, &own),
-            ..FolderDefaults::default()
+            order: self.order_of_new(inside, says.order)?,
+            ..says
         };
         self.save_folder(&id, None, &says)?;
         Ok(id)
@@ -153,6 +172,7 @@ impl CollectionsFolder {
         let id = joined(Some(inside), &own);
         let mut request = Request {
             name: written_name(name, &own),
+            order: self.order_of_new(Some(inside), request.order)?,
             ..request.clone()
         };
         if let Some(from) = from {
@@ -213,6 +233,8 @@ impl CollectionsFolder {
         let own = self.free_name(inside, &as_file_name(name), None)?;
         let copy = joined(inside, &own);
         let from = self.path_of(item)?;
+        let numbers = self.numbers_of_copy(item)?;
+        let order = numbers.as_ref().map(|numbers| numbers.own);
         // Before what it is called is written: what was trusted of the one is of its copy.
         let copied = || self.tell(|trusted, folder| trusted.relocated(folder, item, &copy, true));
         let undone = |copy: TreeItem| self.tell(|trusted, folder| trusted.deleted(folder, &copy));
@@ -224,6 +246,7 @@ impl CollectionsFolder {
                 atomic::replace(&to, &text, self.new_file()).map_err(io_error(&to))?;
                 let now = Request {
                     name: written_name(name, &own),
+                    order,
                     ..was.clone()
                 };
                 copied();
@@ -238,6 +261,7 @@ impl CollectionsFolder {
                 let to = self.path_of(&TreeItem::Folder(copy.clone()))?;
                 let now = FolderDefaults {
                     name: written_name(name, &own),
+                    order,
                     ..was.clone().unwrap_or_default()
                 };
                 // Outside what is undone: one that somebody else made meanwhile is not ours.
@@ -254,18 +278,35 @@ impl CollectionsFolder {
                     })?;
             }
         }
+        self.number(numbers.into_iter().flat_map(|numbers| numbers.others))?;
         Ok(copy)
     }
 
     /// Moves it to the folder `inside`; with `None` a folder becomes a collection. What names a
-    /// body file goes on naming the same one.
+    /// body file goes on naming the same one. It goes last when what is there has an order.
     pub fn move_to(&self, item: &TreeItem, inside: Option<&str>) -> Result<String, SaveError> {
         let id = item.id();
         if parent(id) == inside {
             return Ok(id.to_owned());
         }
-        let own = self.free_name(inside, last_part(id), None)?;
-        self.relocate(item, inside, &own)
+        let order = self.order_of_new(inside, None)?;
+        self.move_with(item, inside, order)
+    }
+
+    /// Moves it to another folder, where its number is `order`. One that does not load is moved as
+    /// it is.
+    pub(super) fn move_with(
+        &self,
+        item: &TreeItem,
+        inside: Option<&str>,
+        order: Option<i64>,
+    ) -> Result<String, SaveError> {
+        let own = self.free_name(inside, last_part(item.id()), None)?;
+        let id = self.relocate(item, inside, &own)?;
+        match self.set_order(&item.called(id.clone()), order) {
+            Ok(()) | Err(SaveError::DoesNotLoad(_)) => Ok(id),
+            Err(error) => Err(error),
+        }
     }
 
     /// Deletes it, and all that is in it when it is a folder. A file that it names is not
@@ -286,7 +327,7 @@ impl CollectionsFolder {
     }
 
     /// The request `id`, which has to be there.
-    fn there(&self, id: &str) -> Result<Request, SaveError> {
+    pub(super) fn there(&self, id: &str) -> Result<Request, SaveError> {
         let file = self.path_of(&TreeItem::Request(id.to_owned()))?;
         self.read_request(id)?.ok_or(SaveError::Changed { file })
     }
@@ -352,14 +393,14 @@ impl CollectionsFolder {
         if to == from {
             return Ok(to);
         }
-        let new_item = match item {
+        match item {
             TreeItem::Request(_) if inside.is_none() => return Err(SaveError::NotInCollection),
-            TreeItem::Request(_) => TreeItem::Request(to.clone()),
             TreeItem::Folder(_) if to.starts_with(&format!("{from}/")) => {
                 return Err(SaveError::IntoItself);
             }
-            TreeItem::Folder(_) => TreeItem::Folder(to.clone()),
-        };
+            TreeItem::Request(_) | TreeItem::Folder(_) => {}
+        }
+        let new_item = item.called(to.clone());
         let (old_path, new_path) = (self.path_of(item)?, self.path_of(&new_item)?);
         if std::fs::symlink_metadata(&new_path).is_ok() {
             return Err(SaveError::Exists { file: new_path });

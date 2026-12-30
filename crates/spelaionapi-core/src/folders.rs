@@ -664,6 +664,31 @@ impl Folders {
         Ok(placed.beside(requests.move_to(&item, inside)?))
     }
 
+    /// As `CollectionsFolder::place`, also only inside the same one of the open folders.
+    pub fn place(
+        &self,
+        item: &TreeItem,
+        inside: Option<&str>,
+        before: Option<&TreeItem>,
+    ) -> Result<String, SaveError> {
+        let (requests, placed, item) = self.item(item)?;
+        let to = Placed::read(inside.unwrap_or_default());
+        let before = before.map(|before| (Placed::read(before.id()), before));
+        let is_elsewhere = |other: &Placed| other.folder != placed.folder;
+        if is_elsewhere(&to) || before.as_ref().is_some_and(|(at, _)| is_elsewhere(at)) {
+            return Err(SaveError::AnotherFolder);
+        }
+        let inside = Some(to.id.as_str()).filter(|id| !id.is_empty());
+        let before = before.map(|(at, before)| before.called(at.id));
+        Ok(placed.beside(requests.place(&item, inside, before.as_ref())?))
+    }
+
+    /// As `CollectionsFolder::alphabetical`; with `None`, of the person's collections.
+    pub fn alphabetical(&self, inside: Option<&str>) -> Result<(), SaveError> {
+        let (requests, placed) = self.at(inside.unwrap_or_default())?;
+        requests.alphabetical(Some(placed.id.as_str()).filter(|id| !id.is_empty()))
+    }
+
     pub fn delete(&self, item: &TreeItem) -> Result<(), SaveError> {
         let (requests, _, item) = self.item(item)?;
         requests.delete(&item)

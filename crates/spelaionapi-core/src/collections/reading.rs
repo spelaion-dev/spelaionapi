@@ -308,6 +308,7 @@ struct RawRequest {
     schema_version: u32,
     name: Option<String>,
     description: Option<String>,
+    order: Option<i64>,
     method: String,
     url: String,
     #[serde(default)]
@@ -335,6 +336,7 @@ impl RawRequest {
             schema_version: self.schema_version,
             name: self.name,
             description: self.description,
+            order: self.order,
             method: self.method,
             url: self.url,
             query: self.query,
@@ -354,6 +356,7 @@ struct RawDefaults {
     schema_version: u32,
     name: Option<String>,
     description: Option<String>,
+    order: Option<i64>,
     base_url: Option<String>,
     #[serde(default)]
     headers: Vec<Row>,
@@ -368,6 +371,7 @@ impl RawDefaults {
             schema_version: self.schema_version,
             name: self.name,
             description: self.description,
+            order: self.order,
             base_url: self.base_url,
             headers: self.headers,
             auth: self.auth.map(RawAuth::checked).transpose()?,

@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type NamedFileItem, type RelocatedItem, type TreeItemItem, type WhereItem } from "./bindings";
 import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, type Place, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
 import { errorText } from "./errorText";
-import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
+import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, type Spot, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
 import { filesRead } from "./useInherited";
 import type { TabsState } from "./useTabs";
 
@@ -29,7 +29,7 @@ export function useRequests({ now, change }: TabsState) {
   /** The requests on their way to a tab, and the tabs on their way to a file. */
   const busy = useRef({ opening: new Set<string>(), saving: new Set<number>() });
 
-  const failed = (what: "read" | "open" | "duplicate" | "move" | "delete" | "close", error: CommandError, name = "") =>
+  const failed = (what: "read" | "open" | "duplicate" | "move" | "sort" | "delete" | "close", error: CommandError, name = "") =>
     setProblem(words.current(`tree.failed.${what}`, { name, detail: errorText(words.current, error) }));
 
   const refresh = useCallback(async () => {
@@ -209,6 +209,26 @@ export function useRequests({ now, change }: TabsState) {
     return done({ status: "ok", data: { ...item, id: result.data.id } });
   };
 
+  /** Puts it in a place among those of a folder, and says in the panel why it could not. */
+  const place = async (item: TreeItemItem, name: string, { inside, before }: Spot) => {
+    setProblem(null);
+    const files = namedFiles(now());
+    const result = await commands.placeItem(item, inside, before, files);
+    if (result.status === "ok") {
+      follow(item, result.data, files);
+      setView((view) => revealed(view, { ...item, id: result.data.id }));
+    } else failed("move", result.error, name);
+    await refresh();
+  };
+
+  /** What is in the folder `inside` is in alphabetical order again; with `null`, the collections. */
+  const sort = async (inside: string | null) => {
+    setProblem(null);
+    const result = await commands.sortFolder(inside);
+    if (result.status === "error") failed("sort", result.error);
+    await refresh();
+  };
+
   const duplicate = async (item: TreeItemItem, name: string) => {
     setProblem(null);
     const result = await commands.duplicateItem(item, words.current("tree.copyName", { name }));
@@ -261,5 +281,5 @@ export function useRequests({ now, change }: TabsState) {
     if (detail !== null) setProblem(words.current("tree.failed.move", { name, detail }));
   };
 
-  return { tree, view, setView, problem, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, drop, duplicate, remove, showFolder, closeFolder };
+  return { tree, view, setView, problem, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, drop, place, sort, duplicate, remove, showFolder, closeFolder };
 }

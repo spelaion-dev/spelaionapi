@@ -18,6 +18,7 @@ mod editing;
 mod guard;
 mod inherit;
 mod model;
+mod ordering;
 mod path;
 mod reading;
 mod rows;

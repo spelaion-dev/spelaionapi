@@ -46,6 +46,14 @@
     "options": {
       "$ref": "#/$defs/Options"
     },
+    "order": {
+      "description": "Where it goes among the folders and the requests beside it, the lowest first. What has none\ngoes after them, by name.",
+      "type": [
+        "integer",
+        "null"
+      ],
+      "format": "int64"
+    },
     "schema_version": {
       "description": "Format version of this file.",
       "type": "integer",

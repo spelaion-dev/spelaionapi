@@ -21,7 +21,7 @@ accepts it.
 | [007](0007-variables-in-more-places.md) | `[variables]` in a folder and in the person's own file, below the environment; an environment that `extends` another | Proposed |
 | [008](0008-made-up-values.md) | `{{$guid}}` and the rest: values made up when a request is sent | Proposed |
 | [009](0009-tests-of-an-answer.md) | `tests`: rows that say what has to be true of an answer, without scripts | Proposed |
-| [010](0010-order-and-runs.md) | `order`, a number in each file, for the tree; what running a folder is | Proposed |
+| [010](0010-order-and-runs.md) | `order`, a number in each file, for the tree; what running a folder is | Accepted |
 | [011](0011-trust-with-nobody-in-front.md) | `spelaionapi run` in a CI: each permission is an option of the command, and never a file | Proposed |
 | [012](0012-saved-answers.md) | Answers saved as examples, in `_examples/` | Proposed |
 | [013](0013-more-kinds-of-auth.md) | More types of `[auth]`: Digest, NTLM, AWS, JWT, OAuth 1.0, WSSE, EdgeGrid, Hawk and ASAP | Proposed |
