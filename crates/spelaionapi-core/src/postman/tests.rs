@@ -569,6 +569,26 @@ fn what_postman_makes_up_stays_where_it_can_be() {
 }
 
 #[test]
+fn a_body_with_other_braces_and_what_is_made_up_is_told() {
+    for (body, is_told, filled) in [
+        ("{{#if a}} {{$guid}}", true, true),
+        ("{{#if a}} {{b}}", true, true),
+        ("{{#if a}} b", false, false),
+        ("{{$guid}}", false, true),
+    ] {
+        let (request, import) = one(json!({
+            "url": "http://a.example", "method": "POST", "body": { "mode": "raw", "raw": body },
+        }));
+        let Some(Body::Text(Content::Text { text, variables })) = request.body else {
+            panic!("{:?}", request.body);
+        };
+        assert_eq!((&*text, variables), (body, filled));
+        let told = whats(&import).contains(&&What::Braces);
+        assert_eq!(told, is_told, "{body}");
+    }
+}
+
+#[test]
 fn a_way_that_is_not_here_never_becomes_what_the_folder_says() {
     let (request, import) = one(json!({
         "url": "http://a", "auth": { "type": "digest", "digest": [{ "key": "password", "value": SECRET }] },

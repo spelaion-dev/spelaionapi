@@ -11,8 +11,9 @@ use super::options::{Known, by_letter, by_name, is_not_of_the_request};
 use super::words::{shell_of, split};
 use super::{Shell, words::Words};
 use crate::collections::{
-    Body, Content, Part, Row, around_variables, encoded_in_path, has_mistyped, variables_in,
+    Body, Content, Part, Piece, Row, around_variables, encoded_in_path, pieces, variables_in,
 };
+use crate::made_up;
 
 /// A command as a request, for a tab to show it. It may hold a secret: it has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -593,7 +594,7 @@ impl Asked {
                 || media.ends_with(&format!("+{kind}"))
         };
         let content = Content::Text {
-            variables: !has_mistyped(&text),
+            variables: !has_other_braces(&text),
             text: text.clone(),
         };
         if self.is_json || is_of("json") {
@@ -617,6 +618,16 @@ impl Asked {
 }
 
 const FORM: &str = "application/x-www-form-urlencoded";
+
+/// Whether `text` has braces that are of another program, as `{{ x }}` or the `{{$json.a}}` of
+/// n8n: it goes as it is.
+fn has_other_braces(text: &str) -> bool {
+    pieces(text).into_iter().any(|piece| match piece {
+        Piece::Mistyped => true,
+        Piece::MadeUp(name) => !made_up::is_one(name),
+        Piece::Text(_) | Piece::Variable(_) => false,
+    })
+}
 
 fn part(name: &str, value: Option<String>, file: Option<String>) -> Part {
     Part {
@@ -1041,11 +1052,17 @@ mod tests {
         let pasted = read("curl a -H 'Content-Type: text/xml' -d '<a/>'");
         assert!(matches!(pasted.body, Some(Body::Xml(_))));
 
-        // A `{{` that is no variable of ours is a text.
-        let pasted = read("curl a -H 'Content-Type: text/plain' -d '{{ x }}'");
-        let text = "{{ x }}".to_owned();
-        let variables = false;
-        assert!(pasted.body == Some(Body::Text(Content::Text { text, variables })));
+        // A `{{` that is no variable of ours, nor made up, is a text.
+        for (text, variables) in [
+            ("{{ x }}", false),
+            ("{{$json.a}} {{$guid}}", false),
+            ("{{$index}}", false),
+            ("{{$guid}} {{x}}", true),
+        ] {
+            let pasted = read(&format!("curl a -H 'Content-Type: text/plain' -d '{text}'"));
+            let text = text.to_owned();
+            assert!(pasted.body == Some(Body::Text(Content::Text { text, variables })));
+        }
 
         for (text, body) in [
             (
