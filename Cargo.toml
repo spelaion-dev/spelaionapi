@@ -34,6 +34,8 @@ hyper = { version = "1", features = ["client", "http1", "http2", "server"] }
 hyper-util = { version = "0.1", features = ["tokio"] }
 # It draws the pages of a PDF, in Rust alone and in a process of its own (`drawer`).
 hayro = "0.10"
+# That `é` is the same letter as one or as two, to look for a secret. `url` has it already.
+icu_normalizer = { version = "2", default-features = false, features = ["compiled_data"] }
 # How many pixels a picture has, before a window draws it.
 imagesize = { version = "0.15", default-features = false, features = ["gif", "ico", "jpeg", "png", "webp"] }
 # The fields of an OpenAPI in the order in which it has them.

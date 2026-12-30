@@ -1238,6 +1238,7 @@
     "challengeTitle": "El servidor pide algo más",
     "challengeText": "Es «{{host}}», el salto {{hop}} del perfil de red. Todavía no se ha enviado nada.",
     "itSays": "Dice: «{{said}}»",
+    "notShown": "No se enseña todo lo que dice: puede llevar una contraseña demasiado corta para taparla.",
     "answer": "Respuesta"
   },
   "inEnvironment": {

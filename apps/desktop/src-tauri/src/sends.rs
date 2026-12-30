@@ -20,7 +20,7 @@ use spelaionapi_core::paths::Stop;
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::{
     Answer, Arrival, AwsField, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
-    OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
+    OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep, Said,
     SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
 };
 use spelaionapi_core::table::{Arranged, Table};
@@ -694,8 +694,8 @@ pub enum RouteQuestionItem {
         #[specta(type = Number)]
         hop: usize,
         host: String,
-        instructions: String,
-        prompt: String,
+        instructions: ServerTextItem,
+        prompt: ServerTextItem,
         /// Whether what is typed can be seen.
         echo: bool,
     },
@@ -757,10 +757,30 @@ impl From<RouteQuestion> for RouteQuestionItem {
             } => Self::Challenge {
                 hop,
                 host,
-                instructions,
-                prompt,
+                instructions: instructions.into(),
+                prompt: prompt.into(),
                 echo,
             },
+        }
+    }
+}
+
+/// What a server wrote.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum ServerTextItem {
+    Text {
+        text: String,
+    },
+    /// It may have a password that is too short to be taken out of it.
+    Hidden,
+}
+
+impl From<Said> for ServerTextItem {
+    fn from(said: Said) -> Self {
+        match said {
+            Said::Text(text) => Self::Text { text },
+            Said::Hidden => Self::Hidden,
         }
     }
 }

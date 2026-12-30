@@ -5708,6 +5708,7 @@ dependencies = [
  "hayro",
  "hyper",
  "hyper-util",
+ "icu_normalizer",
  "imagesize",
  "indexmap 2.15.0",
  "ipnet",
