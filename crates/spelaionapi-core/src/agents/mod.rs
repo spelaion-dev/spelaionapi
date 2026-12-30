@@ -209,21 +209,23 @@ pub struct Agents {
 /// How often the server can be called. Each call stays in the audit, so with no limit an agent
 /// could fill the disk.
 struct Pace {
+    /// Of the first one that waits. The others wait for it, in the order that they came.
+    first: Semaphore,
     /// When all the room that was taken is there again.
     free: Mutex<Instant>,
 }
 
 impl Pace {
-    /// Takes the room of one call, and waits until there is.
-    async fn turn(&self, limits: AgentLimits) {
+    /// Waits until there is room for one call, and takes it. Who leaves before takes none.
+    async fn turn(&self, limits: AgentLimits) -> Result<(), Refused> {
+        let _first = self.first.acquire().await.map_err(|_| Refused::Broken)?;
+        let free = || self.free.lock().unwrap_or_else(PoisonError::into_inner);
         let now = Instant::now();
-        let free = {
-            let mut free = self.free.lock().unwrap_or_else(PoisonError::into_inner);
-            *free = now.max(*free) + limits.every;
-            *free
-        };
+        let then = now.max(*free()) + limits.every;
         let at_once = limits.every * limits.calls.max(1);
-        tokio::time::sleep(free.duration_since(now).saturating_sub(at_once)).await;
+        tokio::time::sleep(then.duration_since(now).saturating_sub(at_once)).await;
+        *free() = then;
+        Ok(())
     }
 }
 
@@ -244,18 +246,26 @@ impl Agents {
             audit: Arc::new(Audit::open(personal)?),
             turns: Semaphore::new(MOST_AT_ONCE),
             pace: Pace {
+                first: Semaphore::new(1),
                 free: Mutex::new(Instant::now()),
             },
         })
     }
 
-    /// The saved requests that agents can use now.
-    pub async fn list(&self, asked: Asked, sought: ListRequests) -> Result<Listing, Refusal> {
+    /// The saved requests that agents can use now. If `cancelled` ends while it waits for its turn,
+    /// it is not done.
+    pub async fn list(
+        &self,
+        asked: Asked,
+        sought: ListRequests,
+        cancelled: impl Future<Output = ()>,
+    ) -> Result<Listing, Refusal> {
         let personal = self.personal.clone();
         let work = async {
             let listing = blocking(move || listing(&personal, &sought)).await??;
             Ok((listing, CallEnd::Listed))
         };
+        self.turn(cancelled).await?;
         self.audited(asked, work).await
     }
 
@@ -300,6 +310,8 @@ impl Agents {
             let status = answered.status;
             Ok((answered, CallEnd::Answered { status }))
         };
+        let mut cancelled = std::pin::pin!(cancelled);
+        self.turn(&mut cancelled).await?;
         let work = async {
             tokio::select! {
                 biased;
@@ -328,9 +340,18 @@ impl Agents {
         }
     }
 
-    /// A call that asks for nothing that there is: `why` goes to the audit too.
-    pub async fn refuse(&self, asked: Asked, why: String) -> Refusal {
+    /// A call that asks for nothing that there is: `why` goes to the audit too, unless `cancelled`
+    /// ends while it waits for its turn.
+    pub async fn refuse(
+        &self,
+        asked: Asked,
+        why: String,
+        cancelled: impl Future<Output = ()>,
+    ) -> Refusal {
         let work = async { Err::<((), CallEnd), _>(Refused::Arguments(why)) };
+        if let Err(refusal) = self.turn(cancelled).await {
+            return refusal;
+        }
         match self.audited(asked, work).await {
             Ok(()) => self.refusal(Refused::Broken).await,
             Err(refusal) => refusal,
@@ -354,12 +375,26 @@ impl Agents {
         Refusal { why, said }
     }
 
+    /// Waits until this call can be attended. One that is cancelled meanwhile did nothing, and is
+    /// not in the audit: with no turn, nothing would stop how fast it grows.
+    async fn turn(&self, cancelled: impl Future<Output = ()>) -> Result<(), Refusal> {
+        let turn = tokio::select! {
+            biased;
+            () = cancelled => Err(Refused::Cancelled),
+            turn = self.pace.turn(self.limits) => turn,
+        };
+        match turn {
+            Ok(()) => Ok(()),
+            Err(why) => Err(self.refusal(why).await),
+        }
+    }
+
+    /// `work`, once it was its turn, told as an agent may be told it.
     async fn audited<T>(
         &self,
         asked: Asked,
         work: impl Future<Output = Result<(T, CallEnd), Refused>>,
     ) -> Result<T, Refusal> {
-        self.pace.turn(self.limits).await;
         match self.written_down(asked, work).await {
             Ok(result) => Ok(result),
             Err(why) => Err(self.refusal(why).await),

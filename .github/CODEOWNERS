@@ -61,8 +61,10 @@
 # What is sent, whole: which method it asks for, and to which server.
 /crates/spelaionapi-core/src/send/draft.rs     @petilolz @frglez
 /crates/spelaionapi-core/src/send/outgoing.rs  @petilolz @frglez
-# What is told of an answer, to the history and to agents.
+/crates/spelaionapi-core/src/send/payload.rs   @petilolz @frglez
+# What is told of an answer, to the history and to agents, and of a send that failed.
 /crates/spelaionapi-core/src/history/mod.rs    @petilolz @frglez
+/crates/spelaionapi-core/src/send/error.rs     @petilolz @frglez
 
 # What is written in the files of the programs that run agents, which hold their keys.
 /crates/spelaionapi-core/src/mcp_clients/  @petilolz @frglez

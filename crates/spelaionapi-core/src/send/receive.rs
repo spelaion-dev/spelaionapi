@@ -259,14 +259,18 @@ fn lost(error: &hyper::Error) -> SendError {
 }
 
 fn not_stored(error: &StoreError, codings: &[Coding]) -> SendError {
+    let encoding = || {
+        let names: Vec<&str> = codings.iter().map(|coding| coding.name()).collect();
+        names.join(", ")
+    };
     failed(match error {
-        StoreError::NotDecoded(error) => {
-            let encoding: Vec<&str> = codings.iter().map(|coding| coding.name()).collect();
-            SendProblem::NotDecoded {
-                encoding: encoding.join(", "),
-                detail: chain(error),
-            }
-        }
+        StoreError::NotDecoded(error) => SendProblem::NotDecoded {
+            encoding: encoding(),
+            detail: chain(error),
+        },
+        StoreError::NeedsMemory => SendProblem::NeedsMemory {
+            encoding: encoding(),
+        },
         StoreError::NotKept(error) => SendProblem::NotKept {
             detail: chain(error),
         },

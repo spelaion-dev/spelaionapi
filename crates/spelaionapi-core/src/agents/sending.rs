@@ -9,6 +9,7 @@ use tokio::time::{Instant, timeout_at};
 
 use super::keys::{keys_in, keys_in_header, without_keys, without_keys_in_header};
 use super::{AgentLimits, Refused, blocking, shortened};
+use crate::body::AWS_CHUNKED;
 use crate::environments::Ready;
 use crate::history::{BodyKept, Trace};
 use crate::send::{Answer, Client, Cut, Head, NotFollowed, RouteQuestion, SendProblem, SendState};
@@ -169,7 +170,8 @@ fn told(
     for key in keys_of_the_way(state) {
         trace.also_hides("path", &key);
     }
-    let is_encoded = matches!(state, SendState::Done(answer) if answer.head.is_still_encoded());
+    let is_encoded = matches!(state, SendState::Done(answer)
+        if answer.head.is_still_encoded() || is_in_pieces(answer));
     let told = trace.told(state).map_err(|_| Refused::Broken)?;
     let (state, kept) = told.ok_or(Refused::Broken)?;
     match state {
@@ -231,6 +233,26 @@ fn told(
         | SendState::Waiting
         | SendState::Downloading { .. } => Err(Refused::Broken),
     }
+}
+
+/// Whether its body still has the pieces of `aws-chunked`, each after a line with how long it is. A
+/// secret can be cut between two.
+fn is_in_pieces(answer: &Answer) -> bool {
+    const LONGEST_LINE: usize = 1024;
+    let mut headers = answer.head.headers.iter();
+    if !headers.any(|(name, value)| {
+        name.eq_ignore_ascii_case("content-encoding")
+            && value.to_ascii_lowercase().contains(AWS_CHUNKED)
+    }) {
+        return false;
+    }
+    let Ok(start) = answer.body.bytes(0, LONGEST_LINE) else {
+        return true;
+    };
+    let line = start.split(|byte| *byte == b'\n').next();
+    let length = line.and_then(|line| line.split(|byte| *byte == b';').next());
+    let length = length.unwrap_or_default().trim_ascii();
+    !length.is_empty() && length.iter().all(u8::is_ascii_hexdigit)
 }
 
 fn is_address(header: &str) -> bool {

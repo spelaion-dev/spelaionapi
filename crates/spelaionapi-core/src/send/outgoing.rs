@@ -1,6 +1,7 @@
 //! What is sent: a request with nothing left to replace, checked before anything is connected.
 
 use std::fmt;
+use std::sync::LazyLock;
 
 use hyper::header::{
     ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
@@ -8,6 +9,7 @@ use hyper::header::{
 };
 use hyper::http::uri::{Authority, PathAndQuery};
 use hyper::{Method, Uri};
+use regex::Regex;
 use url::{Host, Position, Url, form_urlencoded};
 
 use super::payload::Payload;
@@ -210,15 +212,64 @@ impl Outgoing {
     }
 }
 
-/// The name of each part of a `multipart/form-data`, and the first line of what it has.
+/// Where the name of a part is, in its headers.
+static NAME_OF_PART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)[;\s]name[ \t]*=").expect("a regular expression"));
+
+/// The line with nothing that ends the headers of a part.
+static END_OF_HEADERS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\r?\n[ \t]*\r?\n").expect("a regular expression"));
+
+/// The name of each part of a `multipart/form-data`, and the start of the first line of what it has.
+/// A person can write one with no quotes, or with `\n` alone, and servers do not agree on what they
+/// take: where they may read two things, both are here.
 fn fields_of_parts(body: &str) -> Vec<(String, String)> {
-    let field = |after: &str| {
-        let (name, rest) = after.split_once('"')?;
-        let (_, value) = rest.split_once("\r\n\r\n")?;
-        let line = value.lines().next().unwrap_or_default();
-        Some((name.to_owned(), line.to_owned()))
+    let any: Vec<_> = END_OF_HEADERS
+        .find_iter(body)
+        .map(|end| end.range())
+        .collect();
+    let strict = body.match_indices("\r\n\r\n");
+    let strict: Vec<_> = strict.map(|(at, end)| at..at + end.len()).collect();
+    let mut fields = Vec::new();
+    for found in NAME_OF_PART.find_iter(body) {
+        let rest = body[found.end()..].trim_start_matches([' ', '\t']);
+        let (rest, is_end): (_, fn(char) -> bool) = match rest.strip_prefix(['"', '\'']) {
+            Some(quoted) => (quoted.trim_start(), |c| {
+                matches!(c, '"' | '\'' | '\r' | '\n')
+            }),
+            None => (rest, |c| c == ';' || c.is_whitespace()),
+        };
+        let name = rest.split(is_end).next().unwrap_or_default();
+        let after = body.len() - rest.len() + name.len();
+        for ends in [&any, &strict] {
+            let Some(end) = ends.get(ends.partition_point(|end| end.start < after)) else {
+                continue;
+            };
+            fields.push((name.to_owned(), start_of_line(&body[end.end..])));
+        }
+    }
+    fields
+}
+
+/// The first line of `text` or, of a long one, its start and `…`, so that it is never taken for a
+/// whole one: `GET`, many spaces and `DELETE` is no `GET`. Nothing after that is looked at, as many
+/// names can have the same line.
+fn start_of_line(text: &str) -> String {
+    /// Longer than any method.
+    const MOST: usize = 64;
+    // One more may be the `\r` that ends a whole one, and another its `\n`.
+    let until = |many: usize| {
+        text.char_indices()
+            .nth(many)
+            .map_or(text.len(), |(at, _)| at)
     };
-    body.split(" name=\"").skip(1).filter_map(field).collect()
+    let near = &text[..until(MOST + 2)];
+    let line = near.lines().next().unwrap_or_default();
+    if line.len() <= until(MOST) {
+        line.to_owned()
+    } else {
+        format!("{}…", &text[..until(MOST)])
+    }
 }
 
 pub(crate) fn read_method(method: &str) -> Result<Method, OutgoingProblem> {
@@ -429,6 +480,138 @@ mod tests {
         assert_eq!(read.server.name(), "a");
         assert!(!read.headers.contains_key(HOST));
         assert!(!to("http://a").headers.contains_key(CONTENT_LENGTH));
+    }
+
+    /// Servers do not agree on how strict they are with what a person wrote.
+    #[test]
+    fn a_field_of_a_multipart_is_found_however_it_is_written() {
+        for (head, value) in [
+            (
+                "Content-Disposition: form-data; name=\"_method\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\"_method\"\n\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=_method\r\n\r\n",
+                "DELETE",
+            ),
+            ("content-disposition: form-data;name=_method\n\n", "DELETE"),
+            (
+                "Content-Disposition: form-data; NAME='_method'\n\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name = \"_method\"\n\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data;\r\n\tname=\"_method\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=_method; x=y\nX-A: b\n \n",
+                "DELETE",
+            ),
+            // Its file has the name of a field.
+            (
+                "Content-Disposition: form-data; name=\"_method\"; filename=\"a name=b\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\"_method\"\r\n\r\n\r\n",
+                "",
+            ),
+            // With nothing that ends the quotes, and after another name with none.
+            (
+                "Content-Disposition: form-data; name=\"_method\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\" name=\"_method\"\r\n\r\n",
+                "DELETE",
+            ),
+            // What ends the headers for one server is a part of them for another.
+            (
+                "Content-Disposition: form-data; name=\"_method\"\n\nGET\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\"_method\"\n\nPUT\r\n\r\n",
+                "PUT",
+            ),
+        ] {
+            let body = format!(
+                "--x\nContent-Disposition: form-data; name=a\n\nb\n--x\n{head}DELETE\n--x--"
+            );
+            let kind = row("Content-Type", "multipart/form-data; boundary=x");
+            let read = Outgoing::new("GET", "http://a", &[kind], body).unwrap();
+            let fields = read.sent_fields();
+            assert!(fields.contains(&row("a", "b")), "{head:?}: {fields:?}");
+            assert!(
+                fields.contains(&row("_method", value)),
+                "{head:?}: {fields:?}"
+            );
+        }
+    }
+
+    fn parts(body: String) -> Vec<(String, String)> {
+        let kind = row("Content-Type", "multipart/form-data; boundary=x");
+        let read = Outgoing::new("GET", "http://a", &[kind], body).unwrap();
+        read.sent_fields()
+    }
+
+    /// A team's folder can bring the body, of any length. All of its names have the same line after
+    /// them: with a copy for each, one of 1 MB took 85 GB.
+    #[test]
+    fn many_names_before_one_line_do_not_fill_the_memory() {
+        let names = 2_000;
+        for (name, line) in [
+            (";name=a", "x"),
+            (";name=\"a\"", "ñ"),
+            // As an XML has them, with a JSON in one line after.
+            ("<a name=\"a\"/>", "{\"a\":1},"),
+        ] {
+            let body = format!(
+                "{}\r\n\r\n{}",
+                name.repeat(names),
+                line.repeat(64 * 1024 / line.len())
+            );
+            let len = body.len();
+            let fields = parts(body);
+            assert!(fields.len() >= names, "{name}: {}", fields.len());
+            let kept: usize = fields
+                .iter()
+                .map(|(name, value)| name.len() + value.len())
+                .sum();
+            assert!(kept < 10 * len, "{name}: {kept} bytes of a body of {len}");
+        }
+    }
+
+    #[test]
+    fn a_long_value_is_cut_and_says_so() {
+        let value_of = |value: &str| {
+            let head = "--x\r\nContent-Disposition: form-data; name=a\r\n\r\n";
+            let fields = parts(format!("{head}{value}\r\n--x--"));
+            fields[0].1.clone()
+        };
+        for whole in ["", "DELETE", " delete ", &"x".repeat(64), &"ñ".repeat(60)] {
+            assert_eq!(value_of(whole), whole);
+        }
+        for long in [
+            "x".repeat(65),
+            "ñ".repeat(1_000),
+            format!("GET{}", " ".repeat(62)),
+        ] {
+            let start: String = long.chars().take(64).collect();
+            assert_eq!(value_of(&long), format!("{start}…"));
+        }
+        // With no line after it, the body ends with it.
+        for body in ["name=a\n\nGET", "name=a\n\nGET\r\n"] {
+            assert_eq!(parts(format!(";{body}"))[0].1, "GET");
+        }
     }
 
     #[test]

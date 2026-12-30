@@ -33,7 +33,7 @@ mod types;
 use schemars::Schema;
 
 pub use active::{active_environment, set_active_environment};
-pub use agent_guard::NotForAgent;
+pub use agent_guard::{NotForAgent, Writing};
 pub use folder::{
     ChangeError, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
 };

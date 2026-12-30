@@ -126,6 +126,7 @@ impl SentSecrets {
             SendProblem::Proxy(_)
             | SendProblem::FileCut { .. }
             | SendProblem::HeadersTooLarge
+            | SendProblem::NeedsMemory { .. }
             | SendProblem::TooLong
             | SendProblem::TimedOut { .. }
             | SendProblem::Internal => None,

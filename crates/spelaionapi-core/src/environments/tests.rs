@@ -659,6 +659,80 @@ fn a_read_that_says_it_is_something_else_is_asked_about() {
         let asked = person.asks(get(address));
         assert_eq!(asked, Some(Why::AnotherMethod), "{address}");
     }
+    // In a body, as the app writes it and as a person does.
+    let written = |kind: &str, text: &str| Draft {
+        body: Some(Body::Text(Content::Text {
+            text: text.into(),
+            variables: true,
+        })),
+        ..with_header("https://a.test", "Content-Type", kind)
+    };
+    let (form, parts) = (
+        "application/x-www-form-urlencoded",
+        "multipart/form-data; boundary=x",
+    );
+    let bodies = |method: &str| {
+        [
+            Draft {
+                body: Some(Body::Form {
+                    fields: vec![Row::new("a", "b"), Row::new("_method", method)],
+                }),
+                ..get("https://a.test")
+            },
+            Draft {
+                body: Some(Body::Multipart {
+                    parts: vec![Part {
+                        name: "_method".into(),
+                        value: Some(method.into()),
+                        file: None,
+                        content_type: None,
+                        enabled: true,
+                        description: None,
+                    }],
+                }),
+                ..get("https://a.test")
+            },
+            written(form, &format!("a=b&_method={method}")),
+            written(
+                parts,
+                &format!(
+                    "--x\r\nContent-Disposition: form-data; name=_method\r\n\r\n{method}\r\n--x--"
+                ),
+            ),
+        ]
+    };
+    for method in ["DELETE", "{{d}}"] {
+        for draft in bodies(method) {
+            let body = draft.body.clone();
+            let asked = person.asks(draft);
+            assert_eq!(asked, Some(Why::AnotherMethod), "{body:?}");
+        }
+    }
+    for draft in bodies("{{g}}") {
+        let body = draft.body.clone();
+        assert_eq!(person.asks(draft), None, "{body:?}");
+    }
+    // One that is long is not read whole, and is never taken for what it starts with.
+    for (spaces, end) in [
+        (1, "DELETE"),
+        (60, "DELETE"),
+        (61, "x"),
+        (70, "DELETE"),
+        (5_000, "x"),
+    ] {
+        for read in ["GET", "HEAD", "OPTIONS"] {
+            for method in [
+                format!("{read}{}{end}", " ".repeat(spaces)),
+                format!("{}{read}{end}", " ".repeat(spaces)),
+                format!("{}{end}", "\t".repeat(spaces)),
+            ] {
+                for draft in bodies(&method) {
+                    let asked = person.asks(draft);
+                    assert_eq!(asked, Some(Why::AnotherMethod), "{method:?}");
+                }
+            }
+        }
+    }
     // From a folder too.
     let row = "{ name = \"X-HTTP-Method-Override\", value = \"{{d}}\" }";
     person.write(

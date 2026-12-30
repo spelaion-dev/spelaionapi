@@ -15,7 +15,7 @@ use spelaionapi_core::agents::{
     ACCESS_FILE, AUDIT_FILE, AgentLimits, Agents, Answered, Asked, Audit, BodyTold, Call, CallEnd,
     ListRequests, Listing, Refusal, Refused, Stopped,
 };
-use spelaionapi_core::environments::{NotForAgent, NotSent};
+use spelaionapi_core::environments::{NotForAgent, NotSent, Writing};
 use spelaionapi_core::folders::Folders;
 use spelaionapi_core::proxy::{ProxyFor, SystemProxy, SystemProxyError};
 use spelaionapi_core::trust::TrustedFolders;
@@ -133,7 +133,7 @@ impl Person {
 
     async fn list(&self) -> Listing {
         let agents = self.agents();
-        let listing = agents.list(asked_to_list(), ListRequests::default());
+        let listing = agents.list(asked_to_list(), ListRequests::default(), never());
         listing.await.unwrap()
     }
 
@@ -674,7 +674,9 @@ async fn a_file_that_does_not_load_gives_nothing_and_a_change_counts_at_once() {
         person.access(&broken);
         let refused = send().await.unwrap_err();
         assert!(matches!(refused, Refused::Access(_)), "{refused:?}");
-        let listed = agents.list(asked_to_list(), ListRequests::default()).await;
+        let listed = agents
+            .list(asked_to_list(), ListRequests::default(), never())
+            .await;
         assert!(matches!(why(listed), Refused::Access(_)));
     }
     let newer = format!("schema_version = 2\n{good}");
@@ -704,7 +706,9 @@ async fn with_no_audit_nothing_is_sent_and_nothing_is_told() {
     break_it("alter table calls rename to others");
     let told = agents.send(asked("shop/orders", "dev"), never()).await;
     assert!(matches!(why(told), Refused::Audit(_)));
-    let listed = agents.list(asked_to_list(), ListRequests::default()).await;
+    let listed = agents
+        .list(asked_to_list(), ListRequests::default(), never())
+        .await;
     assert!(matches!(why(listed), Refused::Audit(_)));
     assert_eq!(server.seen.times("/orders"), 1);
 }
@@ -925,7 +929,7 @@ async fn a_long_list_comes_in_parts_and_a_folder_has_only_its_own() {
     loop {
         let inside = Some("shop/many".to_owned());
         let sought = ListRequests { inside, after };
-        let listing = agents.list(asked_to_list(), sought).await.unwrap();
+        let listing = agents.list(asked_to_list(), sought, never()).await.unwrap();
         assert!(listing.requests.len() <= 100);
         all.extend(listing.requests.into_iter().map(|one| one.id));
         after = listing.next;
@@ -945,7 +949,10 @@ async fn a_call_that_asks_for_nothing_there_is_is_in_the_audit_too() {
         tool: "delete_everything".into(),
         ..asked_to_list()
     };
-    let refused = person.agents().refuse(asked, "no such tool".into()).await;
+    let refused = person
+        .agents()
+        .refuse(asked, "no such tool".into(), never())
+        .await;
     assert!(matches!(*refused.why, Refused::Arguments(_)), "{refused:?}");
     let audit = person.audit();
     assert_eq!(audit[0].asked.tool, "delete_everything");
@@ -968,7 +975,7 @@ fn answer_with(more: &str, body: impl AsRef<[u8]>) -> Vec<u8> {
 async fn what_something_is_called_in_a_path_is_told() {
     const UUID: &str = "123e4567-e89b-12d3-a456-426614174000";
     let body = format!(
-        r#"{{"id":"{UUID}","number":1234567890123456,"of":"Administración","slug":"how-to-build-2026"}}"#
+        r#"{{"id":"{UUID}","number":1234567890123456,"of":"Administración","slug":"how-to-build-2026","product":"B07XJ8C8F5","order":"ORD-2026-A1B2"}}"#
     );
     let server = says(answer_with("", &body)).await;
     let person = Person::new(&server);
@@ -977,6 +984,8 @@ async fn what_something_is_called_in_a_path_is_told() {
         "1234567890123456",
         "Administración",
         "how-to-build-2026",
+        "B07XJ8C8F5",
+        "ORD-2026-A1B2",
         "{it}",
     ] {
         let says = format!("method = \"GET\"\nurl = \"/things/{path}/x\"");
@@ -1009,6 +1018,25 @@ async fn what_something_is_called_in_a_path_is_told() {
         !format!("{answered:?}").contains("session0123"),
         "{answered:?}"
     );
+}
+
+#[tokio::test]
+async fn a_short_key_with_the_kind_of_a_file_and_a_phrase_are_not_told() {
+    for (path, key) in [
+        ("123456abcdef.json", "123456abcdef"),
+        (
+            "Correct-Horse-Battery-Staple-42",
+            "Correct-Horse-Battery-Staple-42",
+        ),
+    ] {
+        let server = says(answer_with("", format!(r#"{{"of":"{key}"}}"#))).await;
+        let person = Person::new(&server);
+        let says = format!("method = \"GET\"\nurl = \"/files/{path}\"");
+        person.write("apis/shop/a.toml", &says);
+        let answered = person.send("shop/a", "dev").await.unwrap();
+        assert_eq!(answered.body.as_deref(), Some(r#"{"of":"***"}"#));
+        assert!(!format!("{answered:?}").contains(key), "{answered:?}");
+    }
 }
 
 #[tokio::test]
@@ -1077,6 +1105,69 @@ async fn a_body_that_is_still_encoded_is_not_told_and_it_says_so() {
         assert_eq!(answered.body_told, told);
         let body = (told == BodyTold::Whole).then(|| "***".to_owned());
         assert_eq!(answered.body, body);
+    }
+}
+
+fn gzip(body: impl AsRef<[u8]>) -> Vec<u8> {
+    use std::io::Write as _;
+
+    let mut packed = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::fast());
+    packed.write_all(body.as_ref()).unwrap();
+    packed.finish().unwrap()
+}
+
+/// Some servers say there what the text is written in, or how it was uploaded.
+#[tokio::test]
+async fn a_text_whose_encoding_is_none_is_told() {
+    let text = format!("a text of {SECRET}");
+    // In its pieces, a secret can be cut between two.
+    let (start, end) = text.split_at(text.len() - 5);
+    let piece = |text: &str| {
+        let signature = "0123456789abcdef".repeat(4);
+        format!("{:x};chunk-signature={signature}\r\n{text}\r\n", text.len())
+    };
+    let pieces = [piece(start), piece(end), piece("")].concat();
+    let plain_pieces = format!("{:X}\r\n{start}\r\n5\r\n{end}\r\n0\r\n\r\n", start.len());
+    for (encoding, body, told) in [
+        ("utf-8", text.clone().into_bytes(), BodyTold::Whole),
+        ("UTF8", text.clone().into_bytes(), BodyTold::Whole),
+        ("aws-chunked", text.clone().into_bytes(), BodyTold::Whole),
+        ("gzip, utf-8", gzip(&text), BodyTold::Whole),
+        ("aws-chunked,gzip", gzip(&text), BodyTold::Whole),
+        (
+            "aws-chunked",
+            pieces.clone().into_bytes(),
+            BodyTold::Encoded,
+        ),
+        ("AWS-Chunked", plain_pieces.into_bytes(), BodyTold::Encoded),
+        ("aws-chunked, gzip", gzip(pieces), BodyTold::Encoded),
+        ("utf-8, rot13", b"uhagre2".to_vec(), BodyTold::Encoded),
+    ] {
+        let header = format!("Content-Encoding: {encoding}\r\n");
+        let server = says(answer_with(&header, body)).await;
+        let person = Person::new(&server);
+        let answered = person.send("shop/orders", "dev").await.unwrap();
+        assert_eq!(answered.body_told, told, "{encoding}");
+        let body = (told == BodyTold::Whole).then_some("a text of ***");
+        assert_eq!(answered.body.as_deref(), body, "{encoding}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_that_asks_for_too_much_memory_says_how_to_get_it() {
+    // Its number, a header with a window of 16 MB, and an empty last block.
+    let frame = [0x28, 0xb5, 0x2f, 0xfd, 0, 14 << 3, 1, 0, 0];
+    for (encoding, body) in [("zstd", frame.to_vec()), ("zstd, gzip", gzip(frame))] {
+        let header = format!("Content-Encoding: {encoding}\r\n");
+        let server = says(answer_with(&header, body)).await;
+        let person = Person::new(&server);
+        let refused = person.send("shop/orders", "dev").await.unwrap_err();
+        let said = refused.to_string();
+        assert!(
+            said.contains("8 MB of memory") && said.contains("`Accept-Encoding: gzip`"),
+            "{said}"
+        );
+        assert!(!said.to_lowercase().contains("window"), "{said}");
     }
 }
 
@@ -1232,11 +1323,11 @@ async fn too_many_calls_wait_for_their_turn_before_they_are_in_the_audit() {
     person.limits.calls = 3;
     person.limits.every = Duration::from_secs(1000);
     let agents = person.agents();
-    let list = || agents.list(asked_to_list(), ListRequests::default());
+    let list = || agents.list(asked_to_list(), ListRequests::default(), never());
     for _ in 0..2 {
         list().await.unwrap();
     }
-    agents.refuse(asked_to_list(), "no".into()).await;
+    agents.refuse(asked_to_list(), "no".into(), never()).await;
     let more = tokio::time::timeout(Duration::from_millis(300), list()).await;
     assert!(more.is_err());
     assert_eq!(person.audit().len(), 3);
@@ -1244,9 +1335,54 @@ async fn too_many_calls_wait_for_their_turn_before_they_are_in_the_audit() {
     person.limits.every = Duration::from_millis(1);
     let agents = person.agents();
     for _ in 0..20 {
-        let listing = agents.list(asked_to_list(), ListRequests::default());
+        let listing = agents.list(asked_to_list(), ListRequests::default(), never());
         listing.await.unwrap();
     }
+}
+
+/// What is cancelled has done nothing, and whoever waits behind does not wait for it.
+#[tokio::test]
+async fn a_call_that_is_cancelled_while_it_waits_leaves_its_turn() {
+    let server = echo().await;
+    let mut person = Person::new(&server);
+    person.limits.calls = 1;
+    let cancelled = || tokio::time::sleep(Duration::from_millis(10));
+    // Nothing has its turn while this lasts.
+    person.limits.every = Duration::from_secs(1000);
+    let agents = person.agents();
+    let listing = agents.list(asked_to_list(), ListRequests::default(), never());
+    listing.await.unwrap();
+    for _ in 0..20 {
+        let sent = agents.send(asked("shop/orders", "dev"), cancelled()).await;
+        assert!(matches!(why(sent), Refused::Cancelled));
+        let listed = agents.list(asked_to_list(), ListRequests::default(), cancelled());
+        assert!(matches!(why(listed.await), Refused::Cancelled));
+        let refused = agents.refuse(asked_to_list(), "no".into(), cancelled());
+        assert!(matches!(*refused.await.why, Refused::Cancelled));
+    }
+    assert_eq!(person.audit().len(), 1);
+
+    // The room that one waits for is the one of its own and of those that were attended, and none
+    // of the others. On a slow computer, some of these have their turn before they are cancelled.
+    person.limits.every = Duration::from_secs(2);
+    let agents = person.agents();
+    let list = || agents.list(asked_to_list(), ListRequests::default(), never());
+    let started = std::time::Instant::now();
+    list().await.unwrap();
+    for _ in 0..60 {
+        let refused = agents.refuse(asked_to_list(), "no".into(), cancelled());
+        refused.await;
+    }
+    list().await.unwrap();
+    let took = started.elapsed();
+    let attended = u32::try_from(person.audit().len()).unwrap() - 1;
+    assert!(attended >= 2, "{attended}");
+    assert!(
+        took >= person.limits.every * (attended - 1),
+        "{attended}, {took:?}"
+    );
+    assert!(took < Duration::from_secs(20), "{attended}, {took:?}");
+    assert_eq!(server.seen.times("/orders"), 0);
 }
 
 /// In the fields of a form, and in where an answer points.
@@ -1269,9 +1405,38 @@ async fn another_method_is_looked_for_in_a_body_and_after_a_redirect() {
     ] {
         person.request("form", &format!("[body]\n{body}"));
         let why = not_for_agent(person.send("shop/form", "dev").await);
-        let method = "DELETE".to_owned();
+        let method = Writing::Delete;
         assert_eq!(why, NotForAgent::Writes { method }, "{body}");
     }
+    // Where the person would be asked, it says which one too.
+    person.environment("dev", &server, "env = \"prod\"");
+    let method = Writing::Delete;
+    let why = not_for_agent(person.send("shop/form", "dev").await);
+    assert_eq!(why, NotForAgent::Writes { method });
+    // What a file has is not read.
+    person.write("apis/shop/method.txt", "DELETE");
+    let part = "{ name = \"_method\", file = \"method.txt\" }";
+    person.request(
+        "form",
+        &format!("[body]\ntype = \"multipart\"\nparts = [{part}]"),
+    );
+    for more in ["", "env = \"prod\""] {
+        person.environment("dev", &server, more);
+        let why = not_for_agent(person.send("shop/form", "dev").await);
+        assert!(
+            why.to_string()
+                .ends_with("not one that is empty or in a file"),
+            "{why}"
+        );
+    }
+    person.request(
+        "form",
+        &format!("[body]\ntype = \"multipart\"\nparts = [{part}, {row}]"),
+    );
+    let method = Writing::Delete;
+    let why = not_for_agent(person.send("shop/form", "dev").await);
+    assert_eq!(why, NotForAgent::Writes { method });
+    person.environment("dev", &server, "");
     assert_eq!(server.seen.connections(), 0);
     let answered = person.send("shop/orders", "dev").await.unwrap();
     assert_eq!((answered.status, answered.followed.len()), (302, 0));
@@ -1280,4 +1445,89 @@ async fn another_method_is_looked_for_in_a_body_and_after_a_redirect() {
         "{answered:?}"
     );
     assert_eq!(server.seen.times("GET "), 1);
+}
+
+/// Where the other method is, a request can have anything: a page inside a form that looks like a
+/// field, or a variable that is a secret.
+#[tokio::test]
+async fn a_secret_where_another_method_would_be_is_not_told() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    let headers = [
+        "X-HTTP-Method-Override",
+        "x-http-method",
+        "X-Method-Override",
+        "X_Method",
+        "X-Original-Method",
+        "X-Forwarded-Method",
+    ];
+    let parameters = [
+        "_method",
+        "X-HTTP-Method-Override",
+        "x-http-method",
+        "x_method_override",
+        "X-Method",
+    ];
+    let mut requests = Vec::new();
+    for name in headers {
+        let row = format!("headers = [{{ name = \"{name}\", value = \"{{{{token}}}}\" }}]");
+        requests.push(format!("url = \"/x\"\n{row}"));
+    }
+    for name in parameters {
+        let row = format!("{{ name = \"{name}\", value = \"{{{{token}}}}\" }}");
+        requests.push(format!("url = \"/x\"\nquery = [{row}]"));
+        for (kind, rows) in [("form", "fields"), ("multipart", "parts")] {
+            let body = format!("[body]\ntype = \"{kind}\"\n{rows} = [{row}]");
+            requests.push(format!("url = \"/x\"\n{body}"));
+        }
+    }
+    // A page that is one field, and the secret in the next one.
+    let page = "<form><input name=\\\"_method\\\" value=\\\"x\\\"></form>";
+    requests.push(format!(
+        "url = \"/x\"\n[body]\ntype = \"multipart\"\nparts = [\
+         {{ name = \"page\", value = \"{page}\" }}, {{ name = \"key\", value = \"{{{{token}}}}\" }}]"
+    ));
+    let has_it = |text: &str| text.to_lowercase().contains(SECRET);
+    let mut told = Vec::new();
+    for more in ["", "env = \"prod\"", "env = \"dev\""] {
+        person.environment("dev", &server, more);
+        for request in &requests {
+            let says = format!("method = \"GET\"\n{request}");
+            person.write("apis/shop/hidden.toml", &says);
+            let agents = person.agents();
+            let sent = agents.send(asked("shop/hidden", "dev"), never()).await;
+            let refusal = sent.unwrap_err();
+            let kept = format!("{:?}", person.audit()[0]);
+            for text in [refusal.to_string(), format!("{refusal:?}"), kept] {
+                if has_it(&text) || !text.contains("nother") {
+                    told.push(format!("{more} {request}: {text}"));
+                }
+            }
+        }
+    }
+    assert!(told.is_empty(), "{}: {}", told.len(), told.join("\n"));
+    let audit = std::fs::read(person.personal().join(AUDIT_FILE)).unwrap();
+    assert!(!has_it(&String::from_utf8_lossy(&audit)));
+    assert_eq!(server.seen.connections(), 0);
+
+    // One that everybody knows is still told, also beside something else.
+    person.environment("dev", &server, "");
+    for method in ["POST", "PUT", "PATCH", "delete"] {
+        let row = |value: &str| format!("{{ name = \"_method\", value = \"{value}\" }}");
+        let says = format!(
+            "method = \"GET\"\nurl = \"/x\"\nquery = [{}, {}, {}]",
+            row("{{token}}"),
+            row(method),
+            row("")
+        );
+        person.write("apis/shop/hidden.toml", &says);
+        let why = not_for_agent(person.send("shop/hidden", "dev").await).to_string();
+        let ends = format!("not {}", method.to_uppercase());
+        assert!(why.ends_with(&ends), "{why}");
+    }
+    // Nor is the request's own told when it is not one.
+    let says = format!("method = \"{}\"\nurl = \"/x\"", SECRET.to_uppercase());
+    person.write("apis/shop/hidden.toml", &says);
+    let why = not_for_agent(person.send("shop/hidden", "dev").await);
+    assert!(!has_it(&format!("{why} {why:?}")), "{why:?}");
 }
