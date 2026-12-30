@@ -70,7 +70,7 @@ impl CollectionsFolder {
 
     /// The number of what is new in the folder `inside`: `given`, or the last one when there is an
     /// order there.
-    pub(super) fn order_of_new(
+    pub(crate) fn order_of_new(
         &self,
         inside: Option<&str>,
         given: Option<i64>,

@@ -10,6 +10,7 @@ use spelaion_files::{FileOf, Secret};
 use url::form_urlencoded::byte_serialize;
 
 use super::*;
+use crate::collections::TreeItem;
 use crate::collections::{CollectionsFolder, Folder as Saved, around_variables};
 use crate::environments::{EnvironmentsFolder, Values};
 use crate::postman::{SecretsGo, What, Worth};
@@ -501,4 +502,44 @@ fn nothing_grows_without_end() {
         }
     }
     assert_eq!(refused, ["dots", "object", "headers", "environments"]);
+}
+
+/// What is imported has no order of its own from these programs. Its collection goes last when the
+/// others have one, and what is in it, where all is new, gets none.
+#[test]
+fn an_import_goes_last_and_what_is_in_it_has_no_number() {
+    let file = r#"{"_type": "export", "__export_format": 4, "resources": [
+        {"_id": "wrk_1", "_type": "workspace", "name": "Shop"},
+        {"_id": "req_1", "_type": "request", "parentId": "wrk_1", "name": "A", "url": "http://a.test"},
+        {"_id": "req_2", "_type": "request", "parentId": "wrk_1", "name": "B", "url": "http://a.test"}
+    ]}"#;
+    let arrived = Arrived::of(&[file]);
+    let requests = arrived.requests();
+    let first = TreeItem::Folder(requests.create_folder(None, "First").unwrap());
+    let shop = TreeItem::Folder("shop".into());
+    requests.place(&shop, None, Some(&first)).unwrap();
+    let environments = EnvironmentsFolder::personal(arrived.dir.path());
+    let secrets = SecretsGo::ToTheKeychain;
+    let written = arrived
+        .import
+        .write(&requests, &environments, secrets, &arrived.keychain);
+    let ids = written
+        .unwrap_or_else(|error| panic!("{error}"))
+        .collections;
+    assert_eq!(ids, ["shop-2"]);
+    let all = requests.load();
+    let orders = all.collections.iter().map(|one| (&*one.id, one.order()));
+    let mut orders: Vec<_> = orders.collect();
+    orders.sort();
+    assert_eq!(
+        orders,
+        [
+            ("first", Some(200)),
+            ("shop", Some(100)),
+            ("shop-2", Some(300))
+        ]
+    );
+    for id in ["shop-2/a", "shop-2/b"] {
+        assert_eq!(requests.read_request(id).unwrap().unwrap().order, None);
+    }
 }

@@ -1129,13 +1129,15 @@ pub async fn create_folder(
 }
 
 /// Does what writes the files of requests that may be open, and goes on knowing these by the ids
-/// that `after` says they have then. One whose file said what its tab was given still does: what
-/// changed in it is ours.
+/// that `after` says they have then. One whose file said what its tab was given still does when what
+/// changed in it is ours: its order, and what `ours` makes of what it said. With anything else,
+/// another program wrote it meanwhile, and saving its tab asks.
 fn in_step<T>(
     files: &Folders,
     known: &mut Known,
     act: impl FnOnce() -> Result<T, SaveError>,
     after: impl Fn(&T, &str) -> String,
+    ours: impl Fn(Option<&T>, &str, &Request, &Request) -> Request,
 ) -> CmdResult<T> {
     let now = |id: &str| files.read_request(id).ok().flatten();
     let before: Vec<(String, Vec<Read>, bool)> = std::mem::take(&mut known.requests)
@@ -1147,26 +1149,52 @@ fn in_step<T>(
         })
         .collect();
     let result = act();
-    for (id, mut reads, in_step) in before {
-        let id = result.as_ref().map_or(id.clone(), |done| after(done, &id));
+    for (was_id, mut reads, in_step) in before {
+        let id = match &result {
+            Ok(done) => after(done, &was_id),
+            Err(_) => was_id.clone(),
+        };
         if in_step && let (Some(says), Some(read)) = (now(&id), reads.last_mut()) {
-            read.says = says;
+            let expected = Request {
+                order: says.order,
+                ..ours(result.as_ref().ok(), &was_id, &read.says, &says)
+            };
+            if says == expected {
+                read.says = says;
+            }
         }
         known.requests.insert(id, reads);
     }
     Ok(result?)
 }
 
-/// Does what gives `item` another id. Says how the tabs name their files `named` from then on, as
-/// the saved requests do.
+/// For [`in_step`]: only orders are written.
+fn as_it_was<T>(_: Option<&T>, _: &str, was: &Request, _: &Request) -> Request {
+    was.clone()
+}
+
+/// Does what gives `item` another id, and with `called` that name. Says how the tabs name their
+/// files `named` from then on, as the saved requests do.
 fn relocated(
     files: &Folders,
     known: &mut Known,
     item: &TreeItem,
+    called: Option<&str>,
     named: Vec<NamedFileItem>,
     act: impl FnOnce() -> Result<String, SaveError>,
 ) -> CmdResult<RelocatedItem> {
-    let id = in_step(files, known, act, |to, id| item.id_after(id, to))?;
+    let ours = |to: Option<&String>, id: &str, was: &Request, now: &Request| {
+        let to = to.map_or(item.id(), String::as_str);
+        let mut says = item.request_after(was, id, to);
+        let is_it = matches!(item, TreeItem::Request(own) if own == id);
+        // One with no name is called as its file.
+        let shown = now.name.as_deref().or(to.rsplit('/').next());
+        if is_it && called.is_some() && called.map(str::trim) == shown {
+            says.name.clone_from(&now.name);
+        }
+        says
+    };
+    let id = in_step(files, known, act, |to, id| item.id_after(id, to), ours)?;
     let files = named
         .into_iter()
         .map(|NamedFileItem { from, file }| item.body_file_after(&file, &from.into(), &id))
@@ -1192,7 +1220,9 @@ pub async fn rename_item(
 ) -> CmdResult<RelocatedItem> {
     on_files(&requests, move |files, known| {
         let item = item.into();
-        let moved = relocated(files, known, &item, named, || files.rename(&item, &name))?;
+        let moved = relocated(files, known, &item, Some(&name), named, || {
+            files.rename(&item, &name)
+        })?;
         paths_follow(|id| Some(item.id_after(id, &moved.id)));
         Ok(moved)
     })
@@ -1209,7 +1239,7 @@ pub async fn move_item(
 ) -> CmdResult<RelocatedItem> {
     on_files(&requests, move |files, known| {
         let item = item.into();
-        let moved = relocated(files, known, &item, named, || {
+        let moved = relocated(files, known, &item, None, named, || {
             files.move_to(&item, inside.as_deref())
         })?;
         paths_follow(|id| Some(item.id_after(id, &moved.id)));
@@ -1231,7 +1261,7 @@ pub async fn place_item(
     on_files(&requests, move |files, known| {
         let item = item.into();
         let before = before.map(TreeItem::from);
-        let moved = relocated(files, known, &item, named, || {
+        let moved = relocated(files, known, &item, None, named, || {
             files.place(&item, inside.as_deref(), before.as_ref())
         })?;
         paths_follow(|id| Some(item.id_after(id, &moved.id)));
@@ -1246,7 +1276,7 @@ pub async fn place_item(
 pub async fn sort_folder(inside: Option<String>, requests: State<'_, Requests>) -> CmdResult<()> {
     on_files(&requests, move |files, known| {
         let act = || files.alphabetical(inside.as_deref());
-        in_step(files, known, act, |(), id| id.to_owned())
+        in_step(files, known, act, |(), id| id.to_owned(), as_it_was)
     })
     .await
 }
@@ -1736,7 +1766,7 @@ mod tests {
             named(request("c/x/r"), "../b.json"),
             named(TreeItemItem::Folder("c/x".into()), "a.json"),
         ];
-        let moved = relocated(files, known, &item, open, || {
+        let moved = relocated(files, known, &item, None, open, || {
             files.move_to(&item, Some("c/y"))
         });
         let moved = moved.ok().unwrap();
@@ -1800,7 +1830,7 @@ mod tests {
         person.write("c/r", "DELETE");
         let folder = TreeItem::Folder("c/d".into());
         let Person { files, known, .. } = &mut person;
-        let to = relocated(files, known, &folder, Vec::new(), || {
+        let to = relocated(files, known, &folder, Some("e"), Vec::new(), || {
             files.rename(&folder, "e")
         });
         assert_eq!(to.ok().map(|to| to.id).as_deref(), Some("c/e"));
@@ -1831,7 +1861,7 @@ mod tests {
             TreeItem::Request("c/a".into()),
             TreeItem::Request("c/b".into()),
         );
-        let placed = relocated(files, known, &last, Vec::new(), || {
+        let placed = relocated(files, known, &last, None, Vec::new(), || {
             files.place(&last, Some("c"), Some(&first))
         });
         assert!(placed.is_ok());
@@ -1844,9 +1874,89 @@ mod tests {
 
         let Person { files, known, .. } = &mut person;
         let act = || files.alphabetical(Some("c"));
-        assert!(in_step(files, known, act, |(), id| id.to_owned()).is_ok());
+        assert!(in_step(files, known, act, |(), id| id.to_owned(), as_it_was).is_ok());
         assert!(person.save(&a, "GET", false).is_ok());
         assert!(person.save(&b, "GET", false).is_ok());
         assert_eq!(order(&person, "c/b"), None);
+    }
+
+    /// Another program may write while a folder is numbered: what it wrote is not of the tab.
+    #[test]
+    fn what_another_program_writes_meanwhile_is_a_change() {
+        let mut person = Person::new();
+        for id in ["c/a", "c/b", "c/d"] {
+            person.write(id, "GET");
+        }
+        let tabs = ["c/a", "c/b", "c/d"].map(|id| person.open(id));
+        let by_another = |file: &std::path::Path| {
+            let text = std::fs::read_to_string(file).unwrap();
+            std::fs::write(file, text.replace("\"GET\"", "\"DELETE\"")).unwrap();
+        };
+        let [first, last] = ["c/a", "c/b"].map(|id| TreeItem::Request(id.into()));
+        let Person { files, known, dir } = &mut person;
+        let placed = relocated(files, known, &last, None, Vec::new(), || {
+            let placed = files.place(&last, Some("c"), Some(&first));
+            // One that was numbered, and the one that was moved.
+            for id in ["a", "b"] {
+                by_another(&dir.path().join(format!("apis/c/{id}.toml")));
+            }
+            placed
+        });
+        assert!(placed.is_ok());
+        let [a, b, d] = tabs;
+        for tab in [a, b] {
+            assert!(is_changed(person.save(&tab, "PUT", false)), "{}", tab.id);
+            assert_eq!(person.method(&tab.id), "DELETE");
+        }
+        assert!(person.save(&d, "PUT", false).is_ok());
+
+        let folder = TreeItem::Folder("c".into());
+        let d = person.open("c/d");
+        let Person { files, known, dir } = &mut person;
+        let renamed = relocated(files, known, &folder, Some("e"), Vec::new(), || {
+            let renamed = files.rename(&folder, "e");
+            let file = dir.path().join("apis/e/d.toml");
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace("Its name", "Another")).unwrap();
+            renamed
+        });
+        assert!(renamed.is_ok());
+        let d = OpenedItem {
+            id: "e/d".into(),
+            ..d
+        };
+        assert!(is_changed(person.save(&d, "GET", false)));
+    }
+
+    /// What we write is ours: another name, and another path of a file of its body.
+    #[test]
+    fn a_new_name_and_a_new_path_do_not_count_as_a_change() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        person.write("c/s/x", "GET");
+        let file = person.dir.path().join("apis/c/r.toml");
+        let text = std::fs::read_to_string(&file).unwrap();
+        std::fs::write(&file, text + "[body]\ntype = \"json\"\nfile = \"a.json\"\n").unwrap();
+        let mut tab = person.open("c/r");
+        for (called, inside) in [
+            (Some(" New one "), None),
+            (None, Some("c/s")),
+            (Some("r"), None),
+        ] {
+            let item = TreeItem::Request(tab.id.clone());
+            let Person { files, known, .. } = &mut person;
+            let to = relocated(files, known, &item, called, Vec::new(), || match called {
+                Some(name) => files.rename(&item, name),
+                None => files.move_to(&item, inside),
+            });
+            let id = to.unwrap_or_else(|_| panic!()).id;
+            assert_ne!(id, tab.id);
+            tab.id = id;
+            let read = person.files.read_request(&tab.id).unwrap();
+            let last = person.known.requests[&tab.id]
+                .last()
+                .map(|read| read.says.clone());
+            assert_eq!(read, last, "{called:?}");
+        }
     }
 }
