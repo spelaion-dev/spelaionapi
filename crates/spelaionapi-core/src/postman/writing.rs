@@ -73,7 +73,9 @@ impl Import {
             environments.save(&id, &was, &now, &kept, &[], keychain)?;
         }
         for collection in &self.collections {
-            let says = collection.says.clone();
+            // Beside the ones that there were, which may have an order. What is in it is all new.
+            let mut says = collection.says.clone();
+            says.order = requests.order_of_new(None, says.order)?;
             let id = requests.create_folder_that(None, &collection.name, says)?;
             written.collections.push(id.clone());
             write_inside(requests, &id, collection)?;
@@ -117,7 +119,7 @@ fn write_inside(
     folder: &NewFolder,
 ) -> Result<(), SaveError> {
     for NewRequest { name, says } in &folder.requests {
-        requests.create_request(id, name, says, None)?;
+        requests.create_request_that(id, name, says, None)?;
     }
     for inside in &folder.folders {
         let says = inside.says.clone();

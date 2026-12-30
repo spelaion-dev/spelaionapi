@@ -48,6 +48,16 @@ impl TreeItem {
         }
     }
 
+    /// What the saved request `id` says once this is `to`, when it said `was`.
+    pub fn request_after(&self, was: &Request, id: &str, to: &str) -> Request {
+        let mut now = was.clone();
+        let from = Self::Request(id.to_owned());
+        for file in body_files(&mut now) {
+            *file = self.body_file_after(file, &from, to);
+        }
+        now
+    }
+
     /// How a body names `file` once this is `to`: as `move_to` and `rename` write it in the
     /// saved ones. It is named from `from`: a request, or the folder that one will be in.
     pub fn body_file_after(&self, file: &str, from: &Self, to: &str) -> String {
@@ -135,10 +145,15 @@ fn follows_its_name(own: &str, shown: &str) -> bool {
 impl CollectionsFolder {
     /// A folder called `name` in the folder `inside`; with `None`, a collection.
     pub fn create_folder(&self, inside: Option<&str>, name: &str) -> Result<String, SaveError> {
-        self.create_folder_that(inside, name, FolderDefaults::default())
+        let says = FolderDefaults {
+            order: self.order_of_new(inside, None)?,
+            ..FolderDefaults::default()
+        };
+        self.create_folder_that(inside, name, says)
     }
 
-    /// The same, which gives what `says` does to what is below it.
+    /// The same, which gives what `says` does to what is below it. Its number is the one that it
+    /// says: what is beside it is not read.
     pub(crate) fn create_folder_that(
         &self,
         inside: Option<&str>,
@@ -151,7 +166,6 @@ impl CollectionsFolder {
         // Always with its file: git keeps no folder that has none.
         let says = FolderDefaults {
             name: written_name(name, &own),
-            order: self.order_of_new(inside, says.order)?,
             ..says
         };
         self.save_folder(&id, None, &says)?;
@@ -167,12 +181,27 @@ impl CollectionsFolder {
         request: &Request,
         from: Option<&str>,
     ) -> Result<String, SaveError> {
+        let request = Request {
+            order: self.order_of_new(Some(inside), request.order)?,
+            ..request.clone()
+        };
+        self.create_request_that(inside, name, &request, from)
+    }
+
+    /// The same, with the number that it says: what is beside it is not read. An import writes
+    /// many in a folder that it has just made.
+    pub(crate) fn create_request_that(
+        &self,
+        inside: &str,
+        name: &str,
+        request: &Request,
+        from: Option<&str>,
+    ) -> Result<String, SaveError> {
         let name = given(name)?;
         let own = self.free_name(Some(inside), &as_file_name(name), None)?;
         let id = joined(Some(inside), &own);
         let mut request = Request {
             name: written_name(name, &own),
-            order: self.order_of_new(Some(inside), request.order)?,
             ..request.clone()
         };
         if let Some(from) = from {
