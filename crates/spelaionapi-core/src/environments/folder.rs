@@ -169,6 +169,13 @@ pub enum ChangeError {
     /// Nor is it deleted: its file says which they are.
     #[error("not deleted, since its secrets were not: {0}")]
     SecretsNotForgotten(KeychainError),
+    /// The file is as it was. Its passwords may not be: one can be missing, or be another server's.
+    #[error("{why}; and its passwords in the keychain could not be put back: {keychain}")]
+    NotPutBack {
+        /// Why it was not done.
+        why: Box<ChangeError>,
+        keychain: KeychainError,
+    },
     /// A network profile that environments go through is not deleted.
     #[error("{name} is not deleted: {} environments go through it", by.len())]
     InUse { name: String, by: Vec<UsedBy> },

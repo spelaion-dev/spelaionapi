@@ -874,6 +874,13 @@ review: number } |
 { kind: "secretsNotKept"; problem: SecretProblemItem_Deserialize } | 
 /**  Nor is it deleted. */
 { kind: "secretsNotForgotten"; problem: SecretProblemItem_Deserialize } | 
+/**
+ *  A network profile that was not changed: its file is as it was, and its passwords in the
+ *  keychain may not be.
+ */
+{ kind: "passwordsNotPutBack"; 
+/**  Why it was not changed. */
+error: CommandError_Deserialize; problem: SecretProblemItem_Deserialize } | 
 /**  The network profile is not deleted: these environments go through it. */
 { kind: "profileInUse"; name: string; by: UsedByItem_Deserialize[] } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
@@ -982,6 +989,13 @@ review: number } |
 { kind: "secretsNotKept"; problem: SecretProblemItem_Serialize } | 
 /**  Nor is it deleted. */
 { kind: "secretsNotForgotten"; problem: SecretProblemItem_Serialize } | 
+/**
+ *  A network profile that was not changed: its file is as it was, and its passwords in the
+ *  keychain may not be.
+ */
+{ kind: "passwordsNotPutBack"; 
+/**  Why it was not changed. */
+error: CommandError_Serialize; problem: SecretProblemItem_Serialize } | 
 /**  The network profile is not deleted: these environments go through it. */
 { kind: "profileInUse"; name: string; by: UsedByItem_Serialize[] } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */

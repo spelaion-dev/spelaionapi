@@ -1508,8 +1508,9 @@
     "deleteTeams": "Es de la carpeta de {{team}}: el equipo también lo perderá cuando subas el cambio.",
     "deleteConfirm": "Eliminar perfil",
     "inUse": "{{name}} no se puede eliminar mientras pasen por él estos entornos: {{environments}}. Elige antes otro perfil en cada uno.",
-    "secretsNotKept": "El perfil no se ha guardado, porque sus contraseñas no se han podido guardar en el llavero: {{problem}}",
+    "secretsNotKept": "El perfil no se ha guardado, porque sus contraseñas del llavero no se han podido cambiar a la vez: {{problem}}",
     "secretsNotForgotten": "El perfil no se ha eliminado, porque sus contraseñas no se han podido eliminar del llavero: {{problem}}",
+    "passwordsNotPutBack": "Tampoco se ha podido dejar el llavero como estaba: {{problem}} Puede que falte alguna contraseña de este perfil o que sea la de otro servidor. Vuelve a escribirlas antes de usarlo.",
     "wrong": {
       "name": "Letras, dígitos, ., _ y -, con / entre carpetas. No empieza ni acaba por un punto.",
       "connectTimeout": "Un número entero de segundos de 1 a 600.",

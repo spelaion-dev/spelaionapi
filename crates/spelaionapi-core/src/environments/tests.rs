@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 
 use spelaion_files::Secret;
@@ -36,6 +37,10 @@ struct Memory {
     ignores_case: bool,
     /// How many more changes it takes before it is locked.
     takes: Mutex<Option<usize>>,
+    /// The entry that it changes no more.
+    refuses: Mutex<Option<String>>,
+    /// As where no Secret Service is running.
+    is_missing: AtomicBool,
 }
 
 impl Memory {
@@ -51,7 +56,21 @@ impl Memory {
         }
     }
 
+    fn is_there(&self) -> Result<(), KeychainError> {
+        match self.available() {
+            true => Ok(()),
+            false => Err(KeychainError::Unavailable),
+        }
+    }
+
     fn change(&self, entry: &str) -> Result<(), KeychainError> {
+        self.is_there()?;
+        if self.refuses.lock().unwrap().as_deref() == Some(entry) {
+            return Err(KeychainError::Failed {
+                entry: entry.to_owned(),
+                message: "refused".into(),
+            });
+        }
         match self.takes.lock().unwrap().as_mut() {
             Some(0) => Err(KeychainError::Failed {
                 entry: entry.to_owned(),
@@ -72,9 +91,10 @@ impl Memory {
 
 impl Keychain for Memory {
     fn available(&self) -> bool {
-        true
+        !self.is_missing.load(Ordering::SeqCst)
     }
     fn get(&self, entry: &str) -> Result<Option<Secret>, KeychainError> {
+        self.is_there()?;
         let entry = self.named(entry);
         Ok(self.entries.lock().unwrap().get(&entry).map(Secret::new))
     }

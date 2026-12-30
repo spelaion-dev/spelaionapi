@@ -100,6 +100,14 @@ pub enum CommandError {
     /// Nor is it deleted.
     #[error("the environment's secrets were not deleted: {problem:?}")]
     SecretsNotForgotten { problem: SecretProblemItem },
+    /// A network profile that was not changed: its file is as it was, and its passwords in the
+    /// keychain may not be.
+    #[error("{error}; and its passwords were not put back: {problem:?}")]
+    PasswordsNotPutBack {
+        /// Why it was not changed.
+        error: Box<CommandError>,
+        problem: SecretProblemItem,
+    },
     /// The network profile is not deleted: these environments go through it.
     #[error("environments go through the network profile {name}")]
     ProfileInUse { name: String, by: Vec<UsedByItem> },

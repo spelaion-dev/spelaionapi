@@ -1508,8 +1508,9 @@
     "deleteTeams": "It is in the folder of {{team}}: the team loses it too once you push the change.",
     "deleteConfirm": "Delete profile",
     "inUse": "{{name}} cannot be deleted while these environments go through it: {{environments}}. Choose another profile in each one first.",
-    "secretsNotKept": "The profile was not saved, because its passwords could not go to the keychain: {{problem}}",
+    "secretsNotKept": "The profile was not saved, because its passwords in the keychain could not change with it: {{problem}}",
     "secretsNotForgotten": "The profile was not deleted, because its passwords could not be deleted from the keychain: {{problem}}",
+    "passwordsNotPutBack": "Nor could the keychain be left as it was: {{problem}} A password of this profile may be missing, or be the one of another server. Type them again before you use it.",
     "wrong": {
       "name": "Letters, digits, ., _ and -, with / between folders. It neither starts nor ends with a dot.",
       "connectTimeout": "A whole number of seconds from 1 to 600.",

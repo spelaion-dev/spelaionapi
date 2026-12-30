@@ -1,6 +1,7 @@
 // What the page asks the core to save of a network profile (src/networkProfiles.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { profileErrorText } from "../src/errorText.ts";
 import { formOf, isKept, moved, newForm, newHop, problemOf, savedOf, withProxy } from "../src/networkProfiles.ts";
 
 const HOP = { host: "eu.test", port: 2222, user: "ana", auth: ["key", "password"], identityFile: "~/.ssh/id", password: "keychain", command: null };
@@ -114,4 +115,14 @@ test("only the first hop is reached through a command, and only with no proxy", 
   const swapped = savedOf({ ...form, hops: moved(form.hops, 0, 1) }).says.hops;
   assert.deepEqual(swapped.map((hop) => hop.command), [null, null]);
   assert.equal(savedOf(withProxy(form, { host: "p" })).says.hops[0].command, null);
+});
+
+test("a keychain that was not put back is said after why the profile was not saved", () => {
+  const t = (key, values) => `${key}(${values?.problem ?? ""})`;
+  const problem = { kind: "noKeychain" };
+  const why = { kind: "secretsNotKept", problem: { kind: "notKept" } };
+  assert.equal(
+    profileErrorText(t, { kind: "passwordsNotPutBack", error: why, problem }),
+    "networkProfiles.secretsNotKept(secret.notKept()) networkProfiles.passwordsNotPutBack(secret.noKeychain())",
+  );
 });

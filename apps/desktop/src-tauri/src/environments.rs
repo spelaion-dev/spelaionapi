@@ -930,6 +930,10 @@ impl From<ChangeError> for CommandError {
             ChangeError::SecretsNotForgotten(error) => Self::SecretsNotForgotten {
                 problem: error.into(),
             },
+            ChangeError::NotPutBack { why, keychain } => Self::PasswordsNotPutBack {
+                error: Box::new((*why).into()),
+                problem: keychain.into(),
+            },
             ChangeError::InUse { name, by } => Self::ProfileInUse {
                 name,
                 by: by.iter().map(Into::into).collect(),
