@@ -21,13 +21,13 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::importing::{Folder, Language, Named, Sequence, Theirs, Variables};
+use crate::importing::{Folder, Headers, Language, Named, Sequence, Theirs, Variables};
 use crate::postman::{LARGEST, LeftOut, NotPostman, What, name_of};
 
 pub(crate) const LANGUAGE: Language = Language {
     pieces: templates::pieces,
     is_asked: |_| false,
-    headers_add_up: true,
+    headers: Headers::All,
     header_wins: true,
     path_as_it_is: false,
     sequence: Sequence::Together,
@@ -108,7 +108,7 @@ fn alone(one: Workspace) -> Theirs {
         environments.push((name, Variables::default()));
     }
     Theirs {
-        collection: None,
+        collections: Vec::new(),
         base: one.base,
         environments,
         left_out,
@@ -139,7 +139,7 @@ fn with(one: Workspace, of_all: &[Workspace]) -> Theirs {
     }
     base.extend(one.base);
     Theirs {
-        collection: Some(one.collection),
+        collections: vec![one.collection],
         base,
         environments,
         left_out: Vec::new(),

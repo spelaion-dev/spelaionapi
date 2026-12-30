@@ -1,0 +1,794 @@
+use serde_json::{Value as Json, json};
+
+use crate::importing::tests::{Arrived, SECRET};
+use crate::postman::{NotPostman, What};
+
+/// `says`, with what every thing of a kind has.
+fn with(mut whole: Json, says: Json) -> Json {
+    for (field, value) in says.as_object().unwrap() {
+        whole[field] = value.clone();
+    }
+    whole
+}
+
+fn collection(name: &str, says: Json) -> Json {
+    with(
+        json!({ "v": 12, "id": name, "name": name, "folders": [], "requests": [],
+            "auth": { "authType": "inherit", "authActive": true }, "headers": [], "variables": [],
+            "description": null, "preRequestScript": "", "testScript": "" }),
+        says,
+    )
+}
+
+fn request(says: Json) -> Json {
+    with(
+        json!({ "v": "17", "name": "One", "method": "GET", "endpoint": "http://a.example",
+            "params": [], "headers": [], "preRequestScript": "export {};\n", "testScript": "",
+            "auth": { "authType": "inherit", "authActive": true },
+            "body": { "contentType": null, "body": null }, "requestVariables": [],
+            "responses": {}, "description": null }),
+        says,
+    )
+}
+
+fn graphql(says: Json) -> Json {
+    with(
+        json!({ "v": 10, "name": "One", "url": "http://a.example/graphql", "headers": [],
+            "query": "{ a }", "variables": "",
+            "auth": { "authType": "inherit", "authActive": true } }),
+        says,
+    )
+}
+
+/// As it is exported: with what somebody typed in its own computer blank.
+fn variables(own: Json) -> Json {
+    let all = own.as_object().unwrap().iter();
+    all.map(|(name, value)| {
+        json!({ "key": name, "initialValue": value, "currentValue": "", "secret": false })
+    })
+    .collect()
+}
+
+fn secret(name: &str) -> Json {
+    json!({ "key": name, "initialValue": "", "currentValue": "", "secret": true })
+}
+
+fn environment(name: &str, own: Json) -> Json {
+    json!({ "v": 2, "id": format!("id-{name}"), "name": name, "variables": variables(own) })
+}
+
+fn global(own: Json) -> String {
+    json!({ "v": 2, "id": "Global", "name": "Global", "variables": variables(own) }).to_string()
+}
+
+/// A collection with a request, and an environment.
+fn small(requests: &[Json], says: Json) -> Arrived {
+    let shop = collection("Shop", with(json!({ "requests": requests }), says));
+    let own = environment("Local", json!({ "any": "1" }));
+    Arrived::of(&[&json!([shop]).to_string(), &own.to_string()])
+}
+
+/// What a request alone sends.
+fn sends(says: Json) -> String {
+    small(&[request(says)], json!({})).sends("Local", "Shop/One")
+}
+
+fn row(name: &str, value: &str, active: bool) -> Json {
+    json!({ "key": name, "value": value, "active": active, "description": "" })
+}
+
+#[test]
+fn a_collection_sends_what_it_sent() {
+    let shop = collection(
+        "Shop",
+        json!({
+            "description": "What the shop answers",
+            "auth": { "authType": "bearer", "authActive": true, "token": "<<token>>" },
+            "headers": [row("X-Tenant", "<<tenant>>", true), row("X-Trace", "of-all", true)],
+            "variables": variables(json!({ "root": "<<base>>/v2", "size": "20" })),
+            "folders": [
+                collection("Orders", json!({
+                    "v": 12,
+                    "headers": [row("x-trace", "of-orders", true), row("X-Off", "1", false)],
+                    "variables": variables(json!({ "size": "50" })),
+                    "folders": [collection("Old", json!({
+                        "auth": { "authType": "none", "authActive": true },
+                        "requests": [request(json!({ "name": "List", "endpoint": "<<root>>/old" }))],
+                    }))],
+                    "requests": [request(json!({
+                        "name": "Search",
+                        "endpoint": "<<root>>/customers/<<id>>/orders?status=open",
+                        "params": [row("size", "<<size>>", true), row("note", "a b+c&d", true),
+                            row("done", "a%20b", true), row("from", "2026", false)],
+                        "headers": [row("X-Trace", "mine", true), row("X-Tenant", "off", false)],
+                        "requestVariables": [row("id", "42", true), row("no", "1", false)],
+                        "responses": { "Fine": { "name": "Fine", "status": "OK", "code": 200 } },
+                        "testScript": "export {};\npw.test('x', () => {});",
+                    }))],
+                })),
+            ],
+            "requests": [
+                request(json!({ "name": "Create", "method": "POST", "endpoint": "<<base>>/orders",
+                    "body": { "contentType": "application/json",
+                        "body": "{\n  // Whose it is\n  \"id\": \"<<$guid>>\",\n}" } })),
+                graphql(json!({ "name": "Graph", "url": "<<base>>/graphql",
+                    "query": "query A { a }", "variables": "{\"b\": 1}" })),
+            ],
+        }),
+    );
+    let mut staging = environment(
+        "Staging",
+        json!({ "base": "https://staging.shop.example", "tenant": "" }),
+    );
+    staging["variables"]
+        .as_array_mut()
+        .unwrap()
+        .push(secret("token"));
+    let production = environment(
+        "Production",
+        json!({ "tenant": "acme-pro", "token": SECRET }),
+    );
+    let shop = Arrived::of(&[
+        &json!([shop]).to_string(),
+        &json!([staging, production]).to_string(),
+        &global(json!({ "base": "https://api.shop.example", "tenant": "acme" })),
+    ]);
+    assert_eq!(shop.environments(), ["Staging", "Production"]);
+    assert_eq!(
+        shop.sends("Production", "Shop/Orders/Search"),
+        format!(
+            "GET https://api.shop.example/v2/customers/42/orders?status=open&size=50&note=a%20b%2Bc%26d&done=a%20b\n\
+             authorization: Bearer {SECRET}\nx-tenant: acme-pro\nx-trace: mine\n"
+        )
+    );
+    // What is worth nothing in an environment is what it is in the one of all.
+    assert_eq!(
+        shop.sends("Staging", "Shop/Orders/Old/List"),
+        "GET https://staging.shop.example/v2/old\nx-tenant: acme\nx-trace: of-orders\n"
+    );
+    assert_eq!(
+        shop.sends("Production", "Shop/Graph"),
+        format!(
+            "POST https://api.shop.example/graphql\nauthorization: Bearer {SECRET}\n\
+             content-type: application/json\nx-tenant: acme-pro\nx-trace: of-all\n\
+             {{\n  \"query\": \"query A {{ a }}\",\n  \"variables\": {{\"b\": 1}}\n}}"
+        )
+    );
+    assert_eq!(shop.worth("Staging", "token"), Some(("?".into(), true)));
+    assert_eq!(shop.import.no_value, ["dynamic.guid"]);
+    shop.keeps(SECRET);
+    for (place, what) in [
+        ("Shop/Orders/Search", What::Script),
+        ("Shop/Orders/Search", What::Examples(1)),
+        ("Shop/Orders/Search", What::VariableOff("no".into())),
+        (
+            "",
+            What::Dynamic {
+                from: "<<$guid>>".into(),
+                to: "dynamic.guid".into(),
+            },
+        ),
+    ] {
+        shop.tells(place, &what);
+    }
+}
+
+/// Each sees every environment, and not what another has of its own.
+#[test]
+fn the_collections_of_a_file_have_the_same_environments() {
+    let of = |name: &str, own: Json| {
+        let one = request(json!({ "endpoint": "<<host>>/<<path>>" }));
+        collection(
+            name,
+            json!({ "variables": variables(own), "requests": [one] }),
+        )
+    };
+    let all = json!([
+        of("A", json!({ "path": "a" })),
+        of("B", json!({ "path": "b" })),
+        of("C", json!({}))
+    ]);
+    let night = environment("Night", json!({ "host": "http://night.example" })).to_string();
+    let day = environment("Day", json!({ "host": "http://day.example" })).to_string();
+    let arrived = Arrived::of(&[&all.to_string(), &night, &day]);
+    assert_eq!(arrived.environments(), ["Night", "Day"]);
+    assert_eq!(
+        arrived.sends("Night", "A/One"),
+        "GET http://night.example/a\n"
+    );
+    assert_eq!(arrived.sends("Day", "B/One"), "GET http://day.example/b\n");
+    // The path of another is not the one of this.
+    assert_eq!(
+        arrived.import.no_value.len(),
+        1,
+        "{:?}",
+        arrived.import.no_value
+    );
+    // With no environment there is one, that has what all of them have.
+    let host = global(json!({ "host": "http://a.example" }));
+    let arrived = Arrived::of(&[&all.to_string(), &host]);
+    assert_eq!(arrived.environments(), ["A"]);
+    assert_eq!(arrived.sends("A", "B/One"), "GET http://a.example/b\n");
+    // Alone, they are environments with no collection.
+    let arrived = Arrived::of(&[&night, &host]);
+    assert!(arrived.import.collections().is_empty());
+    assert_eq!(arrived.environments(), ["Night"]);
+    let arrived = Arrived::of(&[&host]);
+    assert_eq!(arrived.environments(), ["Global"]);
+}
+
+/// What one of them uses as a credential is one in the environments that another sees too.
+#[test]
+fn a_secret_of_a_collection_is_one_for_all_of_them() {
+    let uses = request(
+        json!({ "auth": { "authType": "bearer", "authActive": true, "token": "<<plain>>" } }),
+    );
+    let shows = request(json!({ "endpoint": "http://b.example/<<plain>>" }));
+    let all = json!([
+        collection("A", json!({ "requests": [shows] })),
+        collection("B", json!({ "requests": [uses] })),
+    ]);
+    let own = environment("Local", json!({ "plain": SECRET }));
+    Arrived::of(&[&all.to_string(), &own.to_string()]).keeps(SECRET);
+    // The same with what one of them, or a request, keeps as a secret.
+    let marked = json!([secret("plain")]);
+    for says in [
+        json!({ "variables": marked }),
+        json!({ "folders": [collection("In", json!({ "variables": marked }))] }),
+    ] {
+        let all = json!([collection("A", json!({})), collection("B", says)]);
+        for own in [
+            environment("Local", json!({ "plain": SECRET })).to_string(),
+            global(json!({ "plain": SECRET })),
+        ] {
+            Arrived::of(&[&all.to_string(), &own]).keeps(SECRET);
+        }
+    }
+}
+
+#[test]
+fn a_secret_goes_to_the_keychain_and_to_no_file() {
+    let auth = |kind: &str, says: Json| json!({ "auth": with(json!({ "authType": kind, "authActive": true }), says) });
+    let post = |kind: &str, body: Json| json!({ "method": "POST", "body": { "contentType": kind, "body": body } });
+    let of_header = format!("Bearer {SECRET}");
+    let places = [
+        auth("bearer", json!({ "token": SECRET })),
+        auth("basic", json!({ "username": "ana", "password": SECRET })),
+        auth(
+            "api-key",
+            json!({ "key": "id", "value": SECRET, "addTo": "QUERY_PARAMS" }),
+        ),
+        auth(
+            "api-key",
+            json!({ "key": "X-Id", "value": SECRET, "addTo": "HEADERS" }),
+        ),
+        json!({ "endpoint": format!("http://ana:{SECRET}@a.example/b") }),
+        json!({ "endpoint": format!("http://a.example/b?token={SECRET}") }),
+        json!({ "params": [row("api_key", SECRET, true)] }),
+        json!({ "params": [row("api_key", SECRET, false)] }),
+        json!({ "headers": [row("Authorization", &of_header, true)] }),
+        json!({ "headers": [row("Authorization", &of_header, false)] }),
+        json!({ "headers": [row("X-Api-Key", SECRET, true), row("X-Api-Key", "2", true)] }),
+        json!({ "headers": [row("Cookie", &format!("a=1; s={SECRET}"), true)] }),
+        json!({ "endpoint": "http://a.example/<<token>>", "requestVariables": [row("token", SECRET, true)] }),
+        post(
+            "application/json",
+            json!(json!({ "password": SECRET }).to_string()),
+        ),
+        post(
+            "application/json",
+            json!(format!(
+                "{{ /* {{{{a}}}} */ \"password\": \"{SECRET}\", \"b\": \"{{{{c}}}}\", }}"
+            )),
+        ),
+        post(
+            "application/json",
+            json!(format!("{{ \"a\": <<n>>, \"password\": \"{SECRET}\" }}")),
+        ),
+        post(
+            "application/xml",
+            json!(format!("<a><password>{SECRET}</password></a>")),
+        ),
+        post(
+            "application/x-www-form-urlencoded",
+            json!(format!("password: {SECRET}")),
+        ),
+        post(
+            "application/x-www-form-urlencoded",
+            json!(format!("# password: {SECRET}")),
+        ),
+        post(
+            "application/x-www-form-urlencoded",
+            json!(format!("\"password\": \"{SECRET}\"")),
+        ),
+        post(
+            "multipart/form-data",
+            json!([{ "key": "password", "value": SECRET, "isFile": false, "active": true }]),
+        ),
+    ];
+    for says in places {
+        small(&[request(says)], json!({})).keeps(SECRET);
+    }
+    for says in [
+        auth("bearer", json!({ "token": SECRET })),
+        json!({ "headers": [row("Authorization", &of_header, true)] }),
+        json!({ "variables": json!({ "password": SECRET }).to_string() }),
+    ] {
+        small(&[graphql(says)], json!({})).keeps(SECRET);
+    }
+    // In a collection, in a folder, and in each kind of environment.
+    let one = || request(json!({ "endpoint": "http://a.example/<<token>>" }));
+    let own = json!({ "token": SECRET });
+    for says in [
+        auth("bearer", json!({ "token": SECRET })),
+        json!({ "headers": [row("Authorization", &of_header, true)] }),
+        json!({ "headers": [row("X-Api-Key", SECRET, true)] }),
+        json!({ "variables": variables(own.clone()) }),
+        // An older one has what its own computer had.
+        json!({ "variables": [{ "key": "pin", "initialValue": "", "currentValue": SECRET, "secret": true }] }),
+    ] {
+        small(&[one()], says.clone()).keeps(SECRET);
+        let folder = collection("F", with(json!({ "requests": [one()] }), says));
+        small(&[], json!({ "folders": [folder] })).keeps(SECRET);
+    }
+    let shop = json!([collection("Shop", json!({ "requests": [one()] }))]).to_string();
+    for file in [
+        environment("Local", own.clone()).to_string(),
+        json!([environment("Local", own.clone())]).to_string(),
+        global(own),
+        json!([{ "key": "token", "value": SECRET }]).to_string(),
+        json!({ "name": "Local", "variables": [{ "key": "token", "value": SECRET }] }).to_string(),
+        json!({ "v": 1, "id": "x", "name": "Local",
+            "variables": [{ "key": "pin", "value": SECRET, "secret": true }] })
+        .to_string(),
+    ] {
+        Arrived::of(&[&shop, &file]).keeps(SECRET);
+    }
+}
+
+/// Somebody pastes one where people read: a name of anything, or what is said of it.
+#[test]
+fn a_secret_in_a_name_is_shown_nowhere() {
+    let k = "ghp_0123456789abcdefghij";
+    let own = json!({ k: "c/d", "host": "http://a.example" });
+    let mut auth = json!({ "authType": k, "authActive": true });
+    auth[k] = json!(1);
+    let one = request(json!({ "name": k, "method": "POST",
+        "description": format!("Password: {SECRET}, {k}"),
+        "endpoint": format!("<<host>>/<<{k}>>/<<no{k}>>/<<${k}>>/:{k}?{k}=1"),
+        "params": [{ "key": k, "value": "1", "active": true, "description": k }],
+        "headers": [row(k, "1", true), row(k, "2", true), row(k, "3", false)],
+        "requestVariables": [row(k, "1", true), row(k, "2", false)],
+        "responses": { k: { "name": k } },
+        "auth": auth,
+        "body": { "contentType": "multipart/form-data", "body": [
+            { "key": k, "value": [{ "name": k }], "isFile": true, "active": true }] } }));
+    let odd =
+        request(json!({ "name": k, "method": "POST", "body": { "contentType": k, "body": 1 } }));
+    let folder = collection(
+        k,
+        json!({ "description": format!("Password: {SECRET}"),
+        "variables": variables(own.clone()), "requests": [one, odd, graphql(json!({ "name": k }))] }),
+    );
+    let whole = collection(
+        k,
+        json!({ "description": format!("token: {SECRET}"), "folders": [folder] }),
+    );
+    let arrived = Arrived::of(&[
+        &json!([whole]).to_string(),
+        &environment(k, own.clone()).to_string(),
+        &global(own),
+    ]);
+    arrived.hides(k);
+    arrived.hides(SECRET);
+}
+
+#[test]
+fn who_sends_it_is_who_did() {
+    let get = "GET http://a.example/";
+    for (says, line, header) in [
+        (json!({ "authType": "none" }), get, ""),
+        (json!({ "authType": "inherit" }), get, ""),
+        (
+            json!({ "authType": "bearer", "token": "abc" }),
+            get,
+            "authorization: Bearer abc\n",
+        ),
+        (
+            json!({ "authType": "bearer", "token": "abc", "authActive": false }),
+            get,
+            "",
+        ),
+        (
+            json!({ "authType": "basic", "username": "a", "password": "b" }),
+            get,
+            "authorization: Basic YTpi\n",
+        ),
+        (
+            json!({ "authType": "api-key", "key": "X-K", "value": "v", "addTo": "Headers" }),
+            get,
+            "x-k: v\n",
+        ),
+        (
+            json!({ "authType": "api-key", "key": "k", "value": "v", "addTo": "QUERY_PARAMS" }),
+            "GET http://a.example/?k=v",
+            "",
+        ),
+        (
+            json!({ "authType": "api-key", "key": "k", "value": "v", "addTo": "Query params" }),
+            "GET http://a.example/?k=v",
+            "",
+        ),
+    ] {
+        assert_eq!(
+            sends(json!({ "auth": says })),
+            format!("{line}\n{header}"),
+            "{says}"
+        );
+    }
+    // One that is not here is told, and is sent with none.
+    for (kind, says) in [
+        (
+            "oauth-2",
+            json!({ "grantTypeInfo": { "token": SECRET, "clientSecret": SECRET } }),
+        ),
+        ("aws-signature", json!({ "secretKey": SECRET })),
+        ("digest", json!({ "username": "a", "password": SECRET })),
+        ("jwt", json!({ "secret": SECRET })),
+    ] {
+        let auth = with(json!({ "authType": kind, "authActive": true }), says);
+        let arrived = small(&[request(json!({ "auth": auth }))], json!({}));
+        arrived.tells("Shop/One", &What::Auth(kind.into()));
+        arrived.hides(SECRET);
+        assert_eq!(arrived.sends("Local", "Shop/One"), format!("{get}\n"));
+    }
+    // The nearest one that says something decides, and a header that says it wins over it.
+    let bearer = |token: &str| json!({ "authType": "bearer", "authActive": true, "token": token });
+    let sent = |of_collection: Json, own: Json| {
+        small(&[request(own)], of_collection).sends("Local", "Shop/One")
+    };
+    let off = json!({ "authType": "bearer", "authActive": false, "token": "x" });
+    let header = json!({ "headers": [row("authorization", "Bearer of-the-header", true)] });
+    let all = json!({ "auth": bearer("of-all") });
+    let said = |who: &str| format!("{get}\nauthorization: Bearer {who}\n");
+    assert_eq!(sent(all.clone(), json!({})), said("of-all"));
+    assert_eq!(
+        sent(all.clone(), json!({ "auth": bearer("mine") })),
+        said("mine")
+    );
+    assert_eq!(
+        sent(all.clone(), json!({ "auth": off })),
+        format!("{get}\n")
+    );
+    // It has a mark of its own for the one of its folder: only a request is without it then.
+    let inherit = |is_on: bool| json!({ "auth": { "authType": "inherit", "authActive": is_on } });
+    assert_eq!(sent(all.clone(), inherit(true)), said("of-all"));
+    assert_eq!(sent(all.clone(), inherit(false)), format!("{get}\n"));
+    let folder = with(
+        json!({ "requests": [request(inherit(true))] }),
+        inherit(false),
+    );
+    let folders = with(
+        all.clone(),
+        json!({ "folders": [collection("In", folder)] }),
+    );
+    assert_eq!(
+        small(&[], folders).sends("Local", "Shop/In/One"),
+        said("of-all")
+    );
+    assert_eq!(sent(all, header.clone()), said("of-the-header"));
+    assert_eq!(
+        sent(header, json!({ "auth": bearer("mine") })),
+        said("of-the-header")
+    );
+}
+
+#[test]
+fn a_body_is_sent_as_it_was() {
+    let post = |kind: &str, body: Json| {
+        let sent =
+            sends(json!({ "method": "POST", "body": { "contentType": kind, "body": body } }));
+        sent.strip_prefix("POST http://a.example/\n")
+            .unwrap()
+            .to_owned()
+    };
+    for (kind, body, sent) in [
+        (
+            "application/json",
+            "{\"a\": <<any>>, // one\n}",
+            "content-type: application/json\n{\"a\": 1 \n}",
+        ),
+        (
+            "application/vnd.api+json",
+            "{} // one",
+            "content-type: application/vnd.api+json\n{} ",
+        ),
+        (
+            "application/xml",
+            "<a/>",
+            "content-type: application/xml\n<a/>",
+        ),
+        (
+            "text/html",
+            "<a>//</a>",
+            "content-type: text/html\n<a>//</a>",
+        ),
+        (
+            "application/x-www-form-urlencoded",
+            "a b: c&d\n#x: y\n\"e:\": \" f \"",
+            "content-type: application/x-www-form-urlencoded\na+b=c%26d&e%3A=+f+",
+        ),
+        ("application/json", "", ""),
+    ] {
+        assert_eq!(post(kind, json!(body)), sent, "{kind} {body}");
+    }
+    let parts = post(
+        "multipart/form-data",
+        json!([{ "key": "a", "value": "1", "isFile": false, "active": true },
+            { "key": "b", "value": "{}", "isFile": false, "active": true, "contentType": "application/json" }]),
+    );
+    assert!(
+        parts.contains("name=\"b\"\r\nContent-Type: application/json\r\n\r\n{}"),
+        "{parts}"
+    );
+    // A header that says the type is the one that is sent.
+    let own = sends(
+        json!({ "method": "POST", "headers": [row("Content-Type", "text/csv", true)],
+        "body": { "contentType": "text/plain", "body": "a,b" } }),
+    );
+    assert_eq!(own, "POST http://a.example/\ncontent-type: text/csv\na,b");
+    // A file is not in what is exported.
+    for (kind, body) in [
+        ("application/octet-stream", json!({})),
+        (
+            "multipart/form-data",
+            json!([{ "key": "f", "value": [{}, {}], "isFile": true, "active": true }]),
+        ),
+    ] {
+        let one =
+            request(json!({ "method": "POST", "body": { "contentType": kind, "body": body } }));
+        let arrived = small(&[one], json!({}));
+        arrived.tells("Shop/One", &What::File("choose-a-file".into()));
+    }
+}
+
+/// There two braces are text, also with the name of a variable between them.
+#[test]
+fn two_braces_are_sent_as_they_are() {
+    let one = request(
+        json!({ "method": "POST", "endpoint": "http://a.example/{{name}}",
+        "headers": [row("X-A", "<<hello>>", true)],
+        "body": { "contentType": "text/plain", "body": "{{{name}}} <<name>> <<EOF >> {{#if a}}" } }),
+    );
+    let own = environment(
+        "Local",
+        json!({ "name": "Ana", "hello": "{{name}} <<name>>" }),
+    );
+    let shop = json!([collection("Shop", json!({ "requests": [one] }))]);
+    let arrived = Arrived::of(&[&shop.to_string(), &own.to_string()]);
+    assert_eq!(
+        arrived.sends("Local", "Shop/One"),
+        "POST http://a.example/%7B%7Bname%7D%7D\ncontent-type: text/plain; charset=utf-8\n\
+         x-a: {{name}} Ana\n{{{name}}} Ana <<EOF >> {{#if a}}"
+    );
+}
+
+#[test]
+fn an_address_is_the_one_that_it_was() {
+    for (endpoint, sent) in [
+        ("a.example/x", "https://a.example/x"),
+        (" localhost:3000/x", "http://localhost:3000/x"),
+        ("127.0.0.1:80", "http://127.0.0.1/"),
+        (
+            "http://a.example/x?q=a%20b&c",
+            "http://a.example/x?q=a%20b&c",
+        ),
+    ] {
+        assert_eq!(
+            sends(json!({ "endpoint": endpoint })),
+            format!("GET {sent}\n")
+        );
+    }
+}
+
+/// The first request had its address in two parts and its credentials beside them, and the first
+/// collections had neither a version nor anything but what is in them.
+#[test]
+fn older_exports_are_read() {
+    let old = |says: Json| {
+        with(
+            json!({ "url": "https://a.example", "path": "/x", "headers": [], "params": [],
+                "name": "One", "method": "POST", "preRequestScript": "", "testScript": "",
+                "contentType": "application/json", "body": "", "rawParams": "{\"a\": 1}" }),
+            says,
+        )
+    };
+    let body = "content-type: application/json\n{\"a\": 1}";
+    for (says, header) in [
+        (json!({ "auth": "None" }), String::new()),
+        (
+            json!({ "auth": "Bearer Token", "bearerToken": SECRET }),
+            format!("authorization: Bearer {SECRET}\n"),
+        ),
+        (
+            json!({ "auth": "Basic Auth", "httpUser": "a", "httpPassword": "b" }),
+            "authorization: Basic YTpi\n".to_owned(),
+        ),
+    ] {
+        let whole = json!([{ "name": "Shop", "folders": [], "requests": [old(says)] }]);
+        let own = json!([{ "name": "Local", "variables": [{ "key": "any", "value": "1" }] }]);
+        let arrived = Arrived::of(&[&whole.to_string(), &own.to_string()]);
+        let sent = format!("POST https://a.example/x\n{header}{body}");
+        assert_eq!(arrived.sends("Local", "Shop/One"), sent);
+        arrived.hides(SECRET);
+    }
+    // Every version of a request between that one and the last says the same in the same place.
+    for version in 1..=17 {
+        let one =
+            request(json!({ "v": version.to_string(), "headers": [row("X-A", "<<a>>", true)] }));
+        let whole =
+            json!({ "v": version.min(12), "name": "Shop", "folders": [], "requests": [one] });
+        let own = json!({ "v": 1, "id": "x", "name": "Local",
+            "variables": [{ "key": "a", "value": "1", "secret": false }] });
+        let arrived = Arrived::of(&[&whole.to_string(), &own.to_string()]);
+        let sent = arrived.sends("Local", "Shop/One");
+        assert_eq!(sent, "GET http://a.example/\nx-a: 1\n", "{version}");
+    }
+}
+
+/// What is worth nothing leaves its place to another, and a secret never does.
+#[test]
+fn a_variable_with_nothing_in_it_is_the_one_of_another_place() {
+    let twice = json!({ "v": 2, "id": "x", "name": "Local", "variables": [
+        { "key": "a", "initialValue": "", "currentValue": "", "secret": false },
+        { "key": "a", "initialValue": "first", "currentValue": "", "secret": false },
+        { "key": "a", "initialValue": "second", "currentValue": "", "secret": false },
+        { "key": "b", "initialValue": "of-local", "currentValue": "now", "secret": false },
+        { "key": "c", "initialValue": "", "currentValue": "", "secret": false },
+        secret("pin")] });
+    let shop = collection(
+        "Shop",
+        json!({
+        "variables": variables(json!({ "a": "", "d": "" })),
+        "requests": [request(json!({ "endpoint": "http://a.example/<<a>>/<<b>>/<<c>>/x" }))] }),
+    );
+    let arrived = Arrived::of(&[
+        &shop.to_string(),
+        &twice.to_string(),
+        &global(json!({ "c": "of-all", "pin": "1234" })),
+    ]);
+    assert_eq!(
+        arrived.sends("Local", "Shop/One"),
+        "GET http://a.example/first/now/of-all/x\n"
+    );
+    assert_eq!(arrived.worth("Local", "pin"), Some(("?".into(), true)));
+    assert_eq!(arrived.worth("Local", "d"), Some((String::new(), false)));
+}
+
+/// It is the one of an environment then, and not the one of the collection that it is in.
+#[test]
+fn a_variable_with_nothing_in_a_folder_hides_the_one_above() {
+    let ask = request(json!({ "endpoint": "http://a.example/<<x>>/<<y>>" }));
+    let shop = json!({
+        "variables": variables(json!({ "x": "above", "y": "of-<<x>>" })),
+        "auth": { "authType": "bearer", "authActive": true, "token": "t-<<x>>" },
+        "requests": [ask],
+        "folders": [
+            collection("In", json!({ "variables": variables(json!({ "x": "" })), "requests": [ask],
+                "folders": [collection("Deep", json!({ "requests": [ask] }))] })),
+            collection("Own", json!({ "variables": variables(json!({ "x": "own" })), "requests": [ask] })),
+        ],
+    });
+    let arrived = small(&[], shop.clone());
+    // With no environment that has it, it is worth nothing.
+    assert!(!arrived.sends("Local", "Shop/In/One").contains("above"));
+    let own = environment("Local", json!({ "x": "local" }));
+    let other = environment("Other", json!({ "x": "other" }));
+    let shop = collection("Shop", shop).to_string();
+    let arrived = Arrived::of(&[&shop, &own.to_string(), &other.to_string()]);
+    for (environment, at, x) in [
+        ("Local", "Shop/One", "above"),
+        ("Local", "Shop/In/One", "local"),
+        ("Other", "Shop/In/One", "other"),
+        ("Local", "Shop/In/Deep/One", "local"),
+        ("Local", "Shop/Own/One", "own"),
+    ] {
+        assert_eq!(
+            arrived.sends(environment, at),
+            format!("GET http://a.example/{x}/of-{x}\nauthorization: Bearer t-{x}\n"),
+            "{environment}: {at}"
+        );
+    }
+}
+
+#[test]
+fn what_is_too_much_is_refused_or_told() {
+    // Folders in folders: a JSON has fewer than would be too many for a stack.
+    let mut deep = collection(
+        "f",
+        json!({ "requests": [request(json!({ "name": "Lost" }))] }),
+    );
+    for _ in 0..40 {
+        deep = collection("f", json!({ "folders": [deep] }));
+    }
+    let arrived = Arrived::of(&[&deep.to_string()]);
+    arrived.tells(&vec!["f"; 33].join("/"), &What::NotRead("f".into()));
+    let deeper = format!(
+        "{}{}",
+        "{\"v\":1,\"requests\":[],\"folders\":[".repeat(100_000),
+        "]}".repeat(100_000)
+    );
+    let read = Arrived::try_of(&[&deeper]).err();
+    assert!(matches!(read, Some(NotPostman::NotJson { .. })), "{read:?}");
+    // A small file that asks for more than there is room for.
+    let own: serde_json::Map<String, Json> = (0..3_000)
+        .map(|n| (format!("v{n}"), json!("x".repeat(100))))
+        .collect();
+    let many: Vec<Json> = (0..2_000)
+        .map(|n| environment(&format!("e{n}"), json!({})))
+        .collect();
+    let shop = collection("Shop", json!({ "variables": variables(Json::Object(own)) }));
+    let started = std::time::Instant::now();
+    let read = Arrived::try_of(&[&shop.to_string(), &Json::Array(many).to_string()]).err();
+    assert!(started.elapsed().as_secs() < 60);
+    assert_eq!(read, Some(NotPostman::TooLarge));
+}
+
+#[test]
+fn what_is_none_of_its_files_is_said() {
+    let try_one = |text: &Json| Arrived::try_of(&[&text.to_string()]).err();
+    for text in [
+        json!([]),
+        json!([1]),
+        json!({ "name": "x", "variables": [{ "name": "a" }] }),
+        json!({ "name": "x", "variables": [] }),
+        json!({ "folders": [] }),
+    ] {
+        assert_eq!(try_one(&text), Some(NotPostman::Neither), "{text}");
+    }
+    // The first of Postman's has the two lists too.
+    let old = json!({ "id": "1", "name": "Old", "order": [], "folders": [], "requests": [] });
+    assert_eq!(try_one(&old), Some(NotPostman::OldFormat));
+    // What is there but is not what it should be stops nothing.
+    let odd = json!([
+        { "v": 5, "name": 7, "folders": [1], "headers": "yes", "auth": 3, "variables": [1, {}],
+            "requests": [2, { "name": "Odd", "method": ["GET"], "endpoint": { "a": 1 }, "params": "x",
+                "headers": [1, { "key": "a" }], "body": "text", "auth": { "authType": 1 },
+                "responses": [], "requestVariables": {} }] },
+        8,
+    ]);
+    let arrived = Arrived::of(&[&odd.to_string()]);
+    let names: Vec<String> = arrived
+        .import
+        .collections()
+        .into_iter()
+        .map(|one| one.name)
+        .collect();
+    assert_eq!(names, ["7", "unnamed"]);
+}
+
+#[test]
+fn it_arrives_with_the_files_of_other_programs() {
+    let one = request(json!({ "endpoint": "<<host>>/h" }));
+    let shop = json!([collection("H", json!({ "requests": [one] }))]).to_string();
+    let own = environment("Local", json!({ "host": "http://h.example" })).to_string();
+    let yaak = json!({ "yaakVersion": "2026.9.1", "yaakSchema": 4, "resources": {
+        "workspaces": [{ "id": "w", "name": "Y" }],
+        "environments": [{ "id": "e", "workspaceId": "w", "name": "Local", "parentModel": "environment",
+            "variables": [{ "name": "host", "value": "http://y.example" }] }],
+        "httpRequests": [{ "id": "r", "workspaceId": "w", "name": "One", "method": "GET", "url": "${[ host ]}/y" }] } })
+    .to_string();
+    let postman = json!({ "info": { "name": "P" }, "item": [
+        { "name": "One", "request": { "method": "GET", "url": "http://p.example/p" } }] })
+    .to_string();
+    let arrived = Arrived::of(&[&own, &yaak, &postman, &shop]);
+    assert_eq!(arrived.environments(), ["Local (Y)", "Local (H)"]);
+    assert_eq!(
+        arrived.sends("Local (Y)", "Y/One"),
+        "GET http://y.example/y\n"
+    );
+    assert_eq!(
+        arrived.sends("Local (H)", "H/One"),
+        "GET http://h.example/h\n"
+    );
+}

@@ -66,7 +66,12 @@ pub(super) fn whole(all: Vec<Environment>) -> Result<(Named<Variables>, Vec<Left
         }
         let own = order.iter().filter_map(|name| variables.get(name));
         let all = own.copied().cloned().collect();
-        found.push((one.name.clone(), Variables { all, secrets }));
+        let own = Variables {
+            all,
+            secrets,
+            ..Variables::default()
+        };
+        found.push((one.name.clone(), own));
     }
     Ok((found, left_out))
 }

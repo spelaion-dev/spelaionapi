@@ -5,12 +5,13 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use percent_encoding::percent_decode_str;
 use serde_json::{Map, Value, json};
 
 use super::order::{self, Key, Sequence};
 use super::scopes::{Named, Pieces, Scopes, Variables};
 use crate::postman::{
-    AGAIN, Import, LeftOut, NotPostman, What, for_people, name_of, put_together_more,
+    AGAIN, Import, LeftOut, NotPostman, What, for_people, name_of, put_together_more, text_of,
 };
 use crate::secrets::is_secret_name;
 
@@ -19,9 +20,9 @@ pub(crate) const DEEPEST: usize = 32;
 
 /// What some files of a program have, as they say it.
 pub(crate) struct Theirs {
-    /// None when there are only environments.
-    pub collection: Option<Folder>,
-    /// The variables that the collection has in each environment, unless that gives them.
+    /// None when there are only environments. All of these have the same ones.
+    pub collections: Vec<Folder>,
+    /// The variables that they have in each environment, unless that gives them.
     pub base: Variables,
     pub environments: Named<Variables>,
     pub left_out: Vec<LeftOut>,
@@ -33,13 +34,21 @@ pub(crate) struct Language {
     pub pieces: Pieces,
     /// Whether a variable that nobody gives a value to is a secret that is asked for.
     pub is_asked: fn(&str) -> bool,
-    /// Whether all the headers of a name are sent, also those of its folders. If not, the last.
-    pub headers_add_up: bool,
+    pub headers: Headers,
     /// Whether a header `Authorization` is sent, and not what the authentication says.
     pub header_wins: bool,
     /// Whether the value of a `:name` of a path is sent as it is, and not as one part of it.
     pub path_as_it_is: bool,
     pub sequence: Sequence,
+}
+
+/// Which headers are sent, of those that a request and its folders have with one name.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Headers {
+    All,
+    Last,
+    /// All those of the nearest one that has it, also when they are off there: then none is.
+    OfTheNearest,
 }
 
 #[derive(Default)]
@@ -95,17 +104,49 @@ pub(crate) enum Written {
     WithPlus,
     /// As it is read: a `%` is one too.
     Plain,
+    /// What the address has as it is sent, and what is apart from it as it is read.
+    Apart,
+    /// The same, but a value that is encoded already is not encoded again.
+    ApartOnce,
 }
 
 impl Written {
-    /// `text` as an address has it.
+    /// `text`, of the address, as it is sent.
     fn as_sent(self, text: &str) -> String {
         match self {
-            Self::AsSent => text.to_owned(),
+            Self::AsSent | Self::Apart | Self::ApartOnce => text.to_owned(),
             Self::WithPlus => text.replace('+', "%2B"),
             Self::Plain => text.replace('%', "%25").replace('+', "%2B"),
         }
     }
+
+    /// The name of a parameter that is apart from the address, as it is sent.
+    fn name(self, text: &str) -> String {
+        match self {
+            Self::AsSent | Self::WithPlus | Self::Plain => self.as_sent(text),
+            Self::Apart | Self::ApartOnce => Self::Plain.as_sent(text),
+        }
+    }
+
+    /// The same, of its value.
+    fn value(self, text: &str) -> String {
+        match self {
+            Self::AsSent | Self::WithPlus | Self::Plain | Self::Apart => self.name(text),
+            Self::ApartOnce if is_encoded(text) => Self::WithPlus.as_sent(text),
+            Self::ApartOnce => Self::Plain.as_sent(text),
+        }
+    }
+}
+
+/// Whether `text` has letters that are encoded, and every `%` is of one.
+fn is_encoded(text: &str) -> bool {
+    let is_of_one = |after: &str| {
+        let digits = after.as_bytes().get(..2);
+        digits.is_some_and(|digits| digits.iter().all(u8::is_ascii_hexdigit))
+    };
+    text.contains('%')
+        && text.split('%').skip(1).all(is_of_one)
+        && percent_decode_str(text).decode_utf8().is_ok()
 }
 
 #[derive(Default, Clone)]
@@ -175,6 +216,8 @@ pub(crate) enum Body {
     Graphql {
         query: String,
         variables: String,
+        /// Which of those of the query, when it says it.
+        operation: String,
     },
     Form(Vec<Row>),
     Parts(Vec<Part>),
@@ -191,52 +234,77 @@ pub(crate) struct Part {
     pub media: String,
 }
 
+/// The names that `folders`, and what is in them, keep as a secret.
+fn secrets_of(folders: &[Folder]) -> BTreeSet<String> {
+    let mut found = BTreeSet::new();
+    let mut left: Vec<&Folder> = folders.iter().collect();
+    while let Some(folder) = left.pop() {
+        let requests = folder.requests.iter().map(|request| &request.says);
+        for says in requests.chain([&folder.says]) {
+            found.extend(says.variables.secrets.iter().cloned());
+        }
+        left.extend(&folder.folders);
+    }
+    found
+}
+
 pub(crate) fn import(theirs: Theirs, language: Language) -> Result<Import, NotPostman> {
     let Theirs {
-        collection,
+        collections,
         base,
         environments,
         mut left_out,
     } = theirs;
     let mut walk = Walk {
-        scopes: Scopes::new(language.pieces, language.is_asked, base, environments),
+        scopes: Scopes::new(
+            language.pieces,
+            language.is_asked,
+            base,
+            environments,
+            secrets_of(&collections),
+        ),
         language,
         place: Vec::new(),
         left_out: Vec::new(),
     };
-    let collection = collection.map(|collection| {
+    let mut found = Vec::new();
+    for collection in collections {
+        if walk.scopes.is_too_much() {
+            break;
+        }
         let mut says = walk.folder(collection, &Given::default());
         let info =
             json!({ "name": says["name"].take(), "description": says["description"].take() });
         says["info"] = info;
-        says
-    });
+        found.push(says);
+    }
     let (base, mut environments) = walk.scopes.rows();
     if walk.scopes.is_too_much() {
         return Err(NotPostman::TooLarge);
     }
     let shown = walk.scopes.shown;
-    let mut collections = Vec::new();
-    match collection {
-        Some(mut says) => {
-            says["variable"] = Value::Array(base);
-            collections.push(says);
+    if let [says] = found.as_mut_slice() {
+        says["variable"] = Value::Array(base);
+    } else {
+        // With no collection that has them, or with some, each environment does.
+        if let Some(first) = found.first()
+            && environments.is_empty()
+            && !base.is_empty()
+        {
+            environments.push((text_of(&first["info"]["name"]), Vec::new()));
         }
-        // With no collection that has them, each environment does.
-        None => {
-            for (_, rows) in &mut environments {
-                let is_there = |one: &&Value| rows.iter().any(|row| row["key"] == one["key"]);
-                let others: Vec<Value> =
-                    base.iter().filter(|one| !is_there(one)).cloned().collect();
-                rows.extend(others);
-            }
+        for (_, rows) in &mut environments {
+            let there: BTreeSet<String> = rows.iter().map(|row| text_of(&row["key"])).collect();
+            let is_there =
+                |one: &&Value| one["key"].as_str().is_some_and(|key| there.contains(key));
+            rows.extend(base.iter().filter(|one| !is_there(one)).cloned());
         }
     }
     let environments: Vec<Value> = environments
         .into_iter()
         .map(|(name, rows)| json!({ "name": name, "values": rows }))
         .collect();
-    let mut import = put_together_more(&collections, &environments)?;
+    let mut import = put_together_more(&found, &environments)?;
     left_out.extend(walk.left_out);
     left_out.extend(walk.scopes.left_out);
     left_out.append(&mut import.left_out);
@@ -437,10 +505,10 @@ impl Walk {
             if !on.is_empty() {
                 let mut held = now.headers.remove(name).unwrap_or_default();
                 let mut on = on.as_slice();
-                if !self.language.headers_add_up || ONCE.contains(&name.as_str()) {
+                if self.language.headers != Headers::All || ONCE.contains(&name.as_str()) {
                     held.clear();
                 }
-                if !self.language.headers_add_up {
+                if self.language.headers == Headers::Last {
                     let (before, last) = on.split_at(on.len() - 1);
                     others.extend(before);
                     on = last;
@@ -452,10 +520,26 @@ impl Walk {
                     });
                 }
                 now.headers.insert(name.clone(), held);
+            } else if self.language.headers == Headers::OfTheNearest {
+                now.headers.remove(name);
             }
             off.insert(name, others);
         }
-        let auth = self.who(auth, written, &mut now, above, is_request);
+        // One that is off stops the one of the folders there.
+        let is_stopped = self.language.headers == Headers::OfTheNearest
+            && written.is_none()
+            && now.by_header.is_some()
+            && own.contains_key("authorization");
+        if is_stopped {
+            now.by_header = None;
+        }
+        let is_the_same =
+            auth.is_none() && written.is_none() && !is_stopped && !self.scopes.has_own();
+        let auth = if is_the_same {
+            Said::default()
+        } else {
+            self.who(auth, written, &mut now, above, is_request)
+        };
         if let Some(name) = now.instead.clone()
             && now.headers.contains_key(&name)
             && (now.instead != above.instead || own.contains_key(&name))
@@ -516,10 +600,6 @@ impl Walk {
         above: &Given,
         is_request: bool,
     ) -> Said {
-        let is_the_same = auth.is_none() && written.is_none() && !self.scopes.has_own();
-        if is_the_same {
-            return Said::default();
-        }
         if auth.is_some() {
             now.by_auth.clone_from(&auth);
         }
@@ -679,12 +759,14 @@ impl Walk {
             // As it is sent there: with nothing after its name, nor a `=`.
             let value = match request.written {
                 Written::WithPlus if value.is_empty() => None,
-                Written::WithPlus | Written::AsSent | Written::Plain => {
-                    Some(request.written.as_sent(&value))
-                }
+                Written::WithPlus
+                | Written::AsSent
+                | Written::Plain
+                | Written::Apart
+                | Written::ApartOnce => Some(request.written.value(&value)),
             };
             query.push(json!({
-                "key": request.written.as_sent(&name),
+                "key": request.written.name(&name),
                 "value": value,
                 "disabled": !row.enabled,
                 "description": row.description,
@@ -757,10 +839,15 @@ impl Walk {
                 });
                 (says, media)
             }
-            Body::Graphql { query, variables } => {
+            Body::Graphql {
+                query,
+                variables,
+                operation,
+            } => {
                 let own = json!({
                     "query": self.scopes.text(query),
                     "variables": self.scopes.text(variables),
+                    "operationName": self.scopes.text(operation),
                 });
                 (json!({ "mode": "graphql", "graphql": own }), String::new())
             }

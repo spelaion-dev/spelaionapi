@@ -32,6 +32,31 @@ pub(crate) enum Piece {
         name: &'static str,
         shown: String,
     },
+    /// The same, of a secret that its program keeps in another place, or asks for: here it is
+    /// asked for too.
+    Kept {
+        called: String,
+        shown: String,
+        whole: String,
+    },
+    /// Two braces that start no variable there: with a name between them they would be one here.
+    Braces,
+}
+
+impl Piece {
+    /// What is text for a program where two braces start nothing.
+    pub fn of_text(text: &str) -> Vec<Self> {
+        let mut found = Vec::new();
+        for (n, part) in text.split("{{").enumerate() {
+            if n > 0 {
+                found.push(Self::Braces);
+            }
+            if !part.is_empty() {
+                found.push(Self::Text(part.to_owned()));
+            }
+        }
+        found
+    }
 }
 
 /// How a program writes its texts.
@@ -53,12 +78,15 @@ pub(crate) struct Variables {
     /// The names that their program keeps as a secret, with all that is inside of each. There can
     /// be one that no variable has here, and that another place gives a value to.
     pub secrets: BTreeSet<String>,
+    /// The names that are here what an environment says, whatever the folders above do.
+    pub of_environments: BTreeSet<String>,
 }
 
 impl Variables {
     pub fn extend(&mut self, others: Self) {
         self.all.extend(others.all);
         self.secrets.extend(others.secrets);
+        self.of_environments.extend(others.of_environments);
     }
 
     pub fn letters(&self) -> usize {
@@ -66,8 +94,14 @@ impl Variables {
             let inside = one.inside.iter().map(String::len).sum::<usize>();
             one.name.len() + one.value.len() + inside + 64
         };
-        let secrets = self.secrets.iter().map(|name| name.len() + 64);
-        self.all.iter().map(one).chain(secrets).sum()
+        let names = self.secrets.iter().chain(&self.of_environments);
+        let names = names.map(|name| name.len() + 64);
+        self.all.iter().map(one).chain(names).sum()
+    }
+
+    /// What it takes to have what they are worth in its pieces.
+    fn pieces(&self) -> usize {
+        self.all.iter().map(|one| pieces_of(&one.value)).sum()
     }
 
     /// What it takes to look for all their names in some secrets, once.
@@ -75,6 +109,11 @@ impl Variables {
         let one = |one: &Variable| one.name.len() * (ends_of_parts(&one.name).count() + 1);
         self.all.iter().map(one).sum()
     }
+}
+
+/// What the pieces of `text` take: each one is much larger than the two letters that it can be.
+fn pieces_of(text: &str) -> usize {
+    text.matches("{{").count() * A_PIECE
 }
 
 /// Where each name that `name` is inside of ends: `a` and `a.b`, of `a.b.c`.
@@ -93,7 +132,7 @@ fn is_of(secrets: &BTreeSet<String>, name: &str) -> bool {
 enum Kept {
     #[default]
     InClear,
-    /// An environment says so, and this is of another place: one can have its server so, and
+    /// Another place says so, and not this one: one can have its server so, and
     /// nothing is sent to one that is a secret. `postman` knows which ones are a server.
     SecretElsewhere,
     Secret,
@@ -104,12 +143,16 @@ pub(crate) type Named<T> = Vec<(String, T)>;
 
 const LONGEST_NAME: usize = 120;
 
+/// What a piece of a text counts, besides its letters.
+const A_PIECE: usize = 128;
+
 /// Variables that are together, by their name.
 #[derive(Default)]
 struct Together {
     by_name: BTreeMap<String, Known>,
     order: Vec<String>,
     secrets: BTreeSet<String>,
+    of_environments: BTreeSet<String>,
 }
 
 struct Known {
@@ -133,6 +176,7 @@ impl Together {
     fn new(variables: Variables, pieces: Pieces) -> Self {
         let mut found = Self {
             secrets: variables.secrets,
+            of_environments: variables.of_environments,
             ..Self::default()
         };
         for Variable {
@@ -156,7 +200,10 @@ impl Together {
                 match piece {
                     Piece::Name(name) => known.uses.push(name),
                     Piece::Text(text) => known.is_many |= is_many(&text),
-                    Piece::Worked { .. } | Piece::MadeUp { .. } => {}
+                    Piece::Worked { .. }
+                    | Piece::MadeUp { .. }
+                    | Piece::Kept { .. }
+                    | Piece::Braces => {}
                 }
             }
             known.value = value;
@@ -205,6 +252,8 @@ pub(crate) struct Scopes {
     /// The number that the next one of each name has, by its name in lowercase.
     next: BTreeMap<String, usize>,
     worked: BTreeMap<String, String>,
+    /// The variable that is worth two braces, when there is one.
+    braces: Option<String>,
     /// How the report tells each one that is worked out.
     pub shown: BTreeMap<String, String>,
     /// The variables that have a name of their own, and no value yet: with the level.
@@ -216,15 +265,18 @@ pub(crate) struct Scopes {
 }
 
 impl Scopes {
+    /// With the names that some folder or request keeps as a secret, `of_folders`.
     pub fn new(
         pieces: Pieces,
         is_asked: fn(&str) -> bool,
         base: Variables,
         environments: Named<Variables>,
+        of_folders: BTreeSet<String>,
     ) -> Self {
         // Each one is looked for in its own, in the base's and in those of all.
         let all = environments.iter().map(|(_, own)| own);
-        let all = all.chain([&base]).map(|own| own.work().saturating_mul(3));
+        let one = |own: &Variables| own.work().saturating_mul(3).saturating_add(own.pieces());
+        let all = all.chain([&base]).map(one);
         let mut work = Work::default();
         let is_too_much = work.adds(all.fold(0, usize::saturating_add));
         let new = |own: Variables| {
@@ -240,6 +292,7 @@ impl Scopes {
             .map(|(name, own)| (name, new(own)))
             .collect();
         let secrets = environments.iter().flat_map(|(_, own)| &own.secrets);
+        let secrets = secrets.chain(&of_folders);
         let mut scopes = Self {
             pieces,
             is_asked,
@@ -253,6 +306,7 @@ impl Scopes {
             taken: BTreeSet::new(),
             next: BTreeMap::new(),
             worked: BTreeMap::new(),
+            braces: None,
             shown: BTreeMap::new(),
             left: Vec::new(),
             more: Vec::new(),
@@ -300,7 +354,8 @@ impl Scopes {
         self.last += 1;
         self.works(variables.all.len() * (self.environments.len() + 1));
         // In its own, in those of each level, in the base's and in those of the environments.
-        if self.works(variables.work().saturating_mul(self.levels.len() + 3)) {
+        let names = variables.work().saturating_mul(self.levels.len() + 3);
+        if self.works(names.saturating_add(variables.pieces())) {
             variables = Variables::default();
         }
         let mut own = Together::new(variables, self.pieces);
@@ -336,7 +391,9 @@ impl Scopes {
     /// Whether a variable can be worth something here that it is not above.
     pub fn has_own(&self) -> bool {
         let own = self.levels.last();
-        own.is_some_and(|level| !level.own.order.is_empty())
+        own.is_some_and(|Level { own, .. }| {
+            !own.order.is_empty() || !own.of_environments.is_empty()
+        })
     }
 
     /// `text` with its variables as they are called here.
@@ -352,7 +409,9 @@ impl Scopes {
         (self.pieces)(text).iter().any(|piece| match piece {
             Piece::Text(text) => is_many(text),
             Piece::Name(name) => self.has_many(name, depth),
-            Piece::Worked { .. } | Piece::MadeUp { .. } => false,
+            Piece::Worked { .. } | Piece::MadeUp { .. } | Piece::Kept { .. } | Piece::Braces => {
+                false
+            }
         })
     }
 
@@ -393,7 +452,16 @@ impl Scopes {
 
     /// Which level of the first `depth` gives `name` a value: 0 is none of them.
     fn given_by(&self, name: &str, depth: usize) -> usize {
-        let has_it = |level: &Level| level.own.by_name.contains_key(name);
+        let at = self.told_by(name, depth);
+        let gives = |at: usize| self.levels[at - 1].own.by_name.contains_key(name);
+        if at > 0 && gives(at) { at } else { 0 }
+    }
+
+    /// The same, or the level that says that `name` is what the environments say.
+    fn told_by(&self, name: &str, depth: usize) -> usize {
+        let has_it = |Level { own, .. }: &Level| {
+            own.by_name.contains_key(name) || own.of_environments.contains(name)
+        };
         let at = self.levels[..depth].iter().rposition(has_it);
         at.map_or(0, |at| at + 1)
     }
@@ -415,7 +483,12 @@ impl Scopes {
         let mut left = vec![(name.to_owned(), depth)];
         while let Some((one, from)) = left.pop() {
             let at = self.given_by(&one, from);
-            home = home.max(at);
+            // What is made of one that is another here is another too.
+            home = home.max(if one == name {
+                at
+            } else {
+                self.told_by(&one, from)
+            });
             let mut uses: Vec<String> = Vec::new();
             if at > 0 {
                 let own = self.levels[at - 1].own.by_name.get(&one);
@@ -591,7 +664,7 @@ impl Scopes {
 
     /// `text` as it is written in the first `depth` levels, when it is the value of `itself`.
     fn written(&mut self, text: &str, depth: usize, itself: Itself<'_>) -> String {
-        if self.works(text.len()) {
+        if self.works(text.len() + pieces_of(text)) {
             return String::new();
         }
         self.together((self.pieces)(text), depth, &itself)
@@ -627,6 +700,18 @@ impl Scopes {
                     self.shown.entry(name.to_owned()).or_insert(shown);
                     now.push_str(&format!("{{{{{name}}}}}"));
                 }
+                Piece::Kept {
+                    called,
+                    shown,
+                    whole,
+                } => {
+                    let called = self.kept(&called, shown, whole);
+                    now.push_str(&format!("{{{{{called}}}}}"));
+                }
+                Piece::Braces => {
+                    let called = self.braces();
+                    now.push_str(&format!("{{{{{called}}}}}"));
+                }
             }
         }
         now
@@ -646,6 +731,42 @@ impl Scopes {
         }
         self.shown.insert(name.clone(), shown);
         self.worked.insert(whole, name.clone());
+        name
+    }
+
+    /// A variable for a secret that is not here: the same one each time that it is written.
+    fn kept(&mut self, called: &str, shown: String, whole: String) -> String {
+        if let Some(there) = self.worked.get(&whole) {
+            return there.clone();
+        }
+        let name = self.free(&as_variable(&for_people(called)));
+        self.more.push(row(&name, "", Kept::Secret, Vec::new()));
+        self.left_out.push(LeftOut {
+            place: Vec::new(),
+            what: What::Dynamic {
+                from: shown,
+                to: name.clone(),
+            },
+        });
+        self.worked.insert(whole, name.clone());
+        name
+    }
+
+    /// The variable that is worth two braces: what one is worth is never read again.
+    fn braces(&mut self) -> String {
+        if let Some(there) = &self.braces {
+            return there.clone();
+        }
+        let name = self.free("braces");
+        self.more.push(row(&name, "{{", Kept::InClear, Vec::new()));
+        self.left_out.push(LeftOut {
+            place: Vec::new(),
+            what: What::Renamed {
+                from: "{{".to_owned(),
+                to: name.clone(),
+            },
+        });
+        self.braces = Some(name.clone());
         name
     }
 

@@ -341,7 +341,7 @@ pub(super) fn together(
     let (environments, left_out) = whole(environments)?;
     Ok(Theirs {
         base: std::mem::take(&mut collection.says.variables),
-        collection: Some(collection),
+        collections: vec![collection],
         environments,
         left_out,
     })

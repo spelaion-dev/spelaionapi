@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::importing::{Body, Flat, Key, Request, Row, Who, Written};
+use crate::importing::{Body, Flat, Key, Request, Row, Who, Written, without_comments};
 use crate::postman::{NotPostman, What, for_people};
 
 /// What a file of a request, or an item, is.
@@ -81,6 +81,7 @@ pub(super) fn graphql(query: &str, variables: &str) -> Body {
     Body::Graphql {
         query: query.to_owned(),
         variables: without_comments(variables),
+        operation: String::new(),
     }
 }
 
@@ -98,34 +99,6 @@ pub(super) fn file_body(files: Vec<(String, String, bool)>, left_out: &mut Vec<W
             media
         },
     })
-}
-
-/// A JSON is sent without its comments.
-fn without_comments(text: &str) -> String {
-    let mut now = String::with_capacity(text.len());
-    let mut rest = text;
-    let mut is_in_text = false;
-    while let Some(letter) = rest.chars().next() {
-        let mut len = letter.len_utf8();
-        if is_in_text {
-            match letter {
-                '\\' => len += rest[1..].chars().next().map_or(0, char::len_utf8),
-                '"' => is_in_text = false,
-                _ => {}
-            }
-        } else if letter == '"' {
-            is_in_text = true;
-        } else if rest.starts_with("//") {
-            rest = rest.find('\n').map_or("", |end| &rest[end..]);
-            continue;
-        } else if let Some(inside) = rest.strip_prefix("/*") {
-            rest = inside.split_once("*/").map_or("", |(_, after)| after);
-            continue;
-        }
-        now.push_str(&rest[..len]);
-        rest = &rest[len..];
-    }
-    now
 }
 
 /// Its parameters, which its address has too: what the address says is what is sent, and the
@@ -247,30 +220,5 @@ pub(super) fn of_the_collection(config: &Value, left_out: &mut Vec<What>) {
     let files = ["/protobuf/protoFiles", "/protobuf/importPaths"];
     if files.into_iter().any(|at| has_any(config.pointer(at))) {
         left_out.push(What::Part("protobuf".to_owned()));
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    #[test]
-    fn a_json_is_sent_without_its_comments() {
-        for (written, sent) in [
-            ("{\"a\": 1} // x", "{\"a\": 1} "),
-            (
-                "{ // x\n\"a\": \"http://b\" /* y */ }",
-                "{ \n\"a\": \"http://b\"  }",
-            ),
-            (
-                "{\"a\\\"//\": \"\\\\\" /* no end",
-                "{\"a\\\"//\": \"\\\\\" ",
-            ),
-            ("{\"a\": {{b}}}", "{\"a\": {{b}}}"),
-            ("\"\\", "\"\\"),
-            ("/", "/"),
-        ] {
-            assert_eq!(without_comments(written), sent);
-        }
     }
 }

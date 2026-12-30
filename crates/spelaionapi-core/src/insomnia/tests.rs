@@ -339,6 +339,15 @@ fn a_confidential_variable_is_one_wherever_it_is_said_again() {
     let own = json!({ "plain": SECRET });
     Arrived::of(&[&export(own.clone(), json!({}))]).keeps(SECRET);
     Arrived::of(&[&export(json!({}), own)]).keeps(SECRET);
+    // Also when it is a folder that says so.
+    let of_folder = self::export(json!([
+        { "_id": "w", "_type": "workspace", "name": "Small", "scope": "collection" },
+        { "_id": "e", "_type": "environment", "parentId": "w", "name": "Base",
+            "data": { "plain": SECRET } },
+        { "_id": "f", "_type": "request_group", "parentId": "w", "name": "F",
+            "environment": { "plain": "x1" }, "confidentialKeys": ["plain"] },
+    ]));
+    Arrived::of(&[&of_folder]).keeps(SECRET);
 }
 
 /// What has others inside is confidential with all of them, wherever one is said.
