@@ -208,6 +208,127 @@ fn what_is_pasted_is_a_collection_only_when_it_has_several() {
     }
 }
 
+/// Each request of `import`, with its body when it is a text.
+fn asked(import: &Import) -> Vec<String> {
+    let one = |(_, says): (String, Request)| {
+        let body = match says.body {
+            Some(crate::collections::Body::Json(crate::collections::Content::Text {
+                text,
+                ..
+            })) => text,
+            Some(other) => format!("{other:?}"),
+            None => String::new(),
+        };
+        let headers = says.headers.iter().filter(|row| row.name == "X-A");
+        let headers: Vec<_> = headers.filter_map(|row| row.value.clone()).collect();
+        format!("{} {} {}{body}", says.method, says.url, headers.concat())
+    };
+    requests(import).into_iter().map(one).collect()
+}
+
+fn in_a_file(name: &str, says: &str) -> Result<ReadFiles, String> {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join(name);
+    std::fs::write(&path, says).unwrap();
+    read_files(&[path], &Choices::default()).map_err(|error| error.problem.to_string())
+}
+
+/// `curl.exe` is of any shell, and what was read as another's lost requests.
+#[test]
+fn a_script_with_curl_exe_is_read_as_its_own_shell_does() {
+    let cmd = ["a.bat", "a.CMD", "a.txt"].as_slice();
+    let bash = ["a.sh", "a.bash", "a.txt"].as_slice();
+    let json = r#"-H "Content-Type: application/json" -d"#;
+    let brien = r#""{\"name\": \"O'Brien\"}""#;
+    let cases = [
+        (
+            cmd,
+            "if not exist x (\r\n  curl.exe -L -o \"a.zip\" \"https://a.example/1\"\r\n)\r\ncurl.exe \"https://a.example/2\"\r\n".to_owned(),
+            ["GET /1 ", "GET /2 "],
+        ),
+        (
+            cmd,
+            "echo hola (uno\r\ncurl.exe https://a.example/1\r\ncurl.exe https://a.example/2\r\n"
+                .to_owned(),
+            ["GET /1 ", "GET /2 "],
+        ),
+        (
+            cmd,
+            format!("curl.exe https://a.example/1 {json} {brien}\r\ncurl.exe https://a.example/2 -H \"X-A: it's two\"\r\n"),
+            [r#"POST /1 {"name": "O'Brien"}"#, "GET /2 it's two"],
+        ),
+        (
+            bash,
+            format!("#!/bin/bash\ncurl.exe https://a.example/1 \\\n  {json} \\\n  '{{\"a\": 1}}'\ncurl.exe https://a.example/2\n"),
+            [r#"POST /1 {"a": 1}"#, "GET /2 "],
+        ),
+        // The same with no first line that says it.
+        (
+            bash,
+            format!("curl.exe https://a.example/1 \\\n  {json} \\\n  '{{\"a\": 1}}'\ncurl.exe https://a.example/2\n"),
+            [r#"POST /1 {"a": 1}"#, "GET /2 "],
+        ),
+    ];
+    // All that is wrong, and not only the first.
+    let mut wrong = Vec::new();
+    for (files, says, expected) in cases {
+        let mut check = |from: &str, read: Result<ReadFiles, String>| {
+            let found = read.map(|read| asked(&read.import(&BTreeSet::new())));
+            if found.as_ref().is_ok_and(|found| found == &expected) {
+                return;
+            }
+            wrong.push(format!("{from}: {found:?}\n{says}"));
+        };
+        for name in files {
+            check(name, in_a_file(name, &says));
+        }
+        if files == cmd {
+            check("@echo", in_a_file("a.txt", &format!("@echo off\r\n{says}")));
+        }
+        let pasted = read_commands(&says, None).map_err(|error| error.to_string());
+        check(
+            "pasted",
+            pasted.and_then(|read| read.ok_or_else(|| "not two".into())),
+        );
+    }
+    assert!(wrong.is_empty(), "{}", wrong.join("\n"));
+}
+
+/// What a file ends in says whose it is, whatever its text looks like.
+#[test]
+fn a_script_is_of_the_shell_that_its_name_says() {
+    for (name, says, expected) in [
+        (
+            "a.bat",
+            "echo it's one\r\ncurl https://a.example/1 -H \"X-A: b\"\r\n",
+            "GET /1 b",
+        ),
+        (
+            "a.cmd",
+            "echo it's one\r\ncurl https://a.example/1 -H \"X-A: b\"\r\n",
+            "GET /1 b",
+        ),
+        (
+            "a.PS1",
+            "curl https://a.example/1 -H 'X-A: it''s'\n",
+            "GET /1 it's",
+        ),
+        (
+            "a.sh",
+            "curl.exe https://a.example/1 -H 'X-A: it'\\''s'\n",
+            "GET /1 it's",
+        ),
+        (
+            "a.zsh",
+            "curl.exe https://a.example/1 -H 'X-A: it'\\''s'\n",
+            "GET /1 it's",
+        ),
+    ] {
+        let read = in_a_file(name, says).map(|read| asked(&read.import(&BTreeSet::new())));
+        assert_eq!(read, Ok(vec![expected.to_owned()]), "{name}");
+    }
+}
+
 #[test]
 fn a_literal_segment_that_starts_with_a_colon_is_no_variable() {
     let import = commands::read("c", "curl https://a.example/v1/:batch", None, 1).unwrap();

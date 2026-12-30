@@ -173,6 +173,17 @@ fn ends_in(path: Option<&Path>, all: &[&str]) -> bool {
     own.is_some_and(|own| all.iter().any(|one| own.eq_ignore_ascii_case(one)))
 }
 
+/// Whose commands the file `path` has, when what it ends in says it.
+fn shell_of_a_file(path: Option<&Path>) -> Option<Shell> {
+    let of = [
+        (Shell::Cmd, ["bat", "cmd"].as_slice()),
+        (Shell::PowerShell, &["ps1"]),
+        (Shell::Bash, &["sh", "bash", "zsh"]),
+    ];
+    let mut of = of.into_iter();
+    of.find_map(|(shell, ends)| ends_in(path, ends).then_some(shell))
+}
+
 impl Files {
     /// What `text` says, which is in the file `path`.
     fn add(
@@ -207,7 +218,7 @@ impl Files {
             });
             if !is_of_a_program
                 && !ends_in(path, &["yaml", "yml"])
-                && let Some(import) = commands::read(&title, text, None, 1)?
+                && let Some(import) = commands::read(&title, text, shell_of_a_file(path), 1)?
             {
                 self.requests.push(import);
                 return Ok(());

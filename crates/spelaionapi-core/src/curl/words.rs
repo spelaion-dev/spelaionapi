@@ -22,6 +22,14 @@ pub(super) struct Words {
 /// Whose quotes `text` has.
 pub(super) fn shell_of(text: &str) -> Shell {
     let text = text.trim();
+    if let Some(program) = text.lines().next().and_then(|line| line.strip_prefix("#!")) {
+        let is_power_shell = program.contains("pwsh") || program.contains("powershell");
+        return if is_power_shell {
+            Shell::PowerShell
+        } else {
+            Shell::Bash
+        };
+    }
     let goes_on_with = |sign: char| {
         let mut lines = text.lines().rev().skip(1);
         lines.any(|line| line.trim_end().ends_with(sign))
@@ -30,10 +38,16 @@ pub(super) fn shell_of(text: &str) -> Shell {
     if goes_on_with('^') || has_escaped_quote {
         return Shell::Cmd;
     }
-    // In PowerShell `curl` can be another program: who writes for it says `curl.exe`. In its
-    // double quotes `\"` ends the word, so who writes that writes for `cmd`.
+    if goes_on_with('`') || text.starts_with("& ") {
+        return Shell::PowerShell;
+    }
+    if text.lines().any(starts_as_a_batch) {
+        return Shell::Cmd;
+    }
+    // In PowerShell `curl` can be another program: who writes for it says `curl.exe`. So do some
+    // of the other two, and what PowerShell would not read says it.
     // A file can have a comment, a variable or another command before its first one.
-    let is_exe = text.lines().any(|line| {
+    let is_exe = |line: &&str| {
         let line = line.trim_start();
         let given = line.split_once('=');
         let given = given.filter(|(name, _)| name.starts_with('$'));
@@ -42,12 +56,60 @@ pub(super) fn shell_of(text: &str) -> Shell {
         let first = line.split_whitespace().next().unwrap_or_default();
         let first = first.trim_matches(['"', '\'']).to_lowercase();
         first.ends_with("curl.exe")
-    });
-    let is_for_cmd = text.contains("\\\"") && !text.contains('\'');
-    if goes_on_with('`') || text.starts_with("& ") || (is_exe && !is_for_cmd) {
-        return Shell::PowerShell;
+    };
+    let mut of_exe = text.lines().filter(is_exe).peekable();
+    if of_exe.peek().is_none() || of_exe.any(|line| line.trim_end().ends_with(" \\")) {
+        return Shell::Bash;
     }
-    if is_exe { Shell::Cmd } else { Shell::Bash }
+    let is_for_cmd = text.contains("\\\"") && !text.contains('\'');
+    if is_for_cmd || text.lines().any(is_not_of_power_shell) {
+        return Shell::Cmd;
+    }
+    Shell::PowerShell
+}
+
+/// Whether `line` starts with what only a file of `cmd` has there.
+fn starts_as_a_batch(line: &str) -> bool {
+    let line = line.trim_start();
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let is_first = |word: &&str| first.eq_ignore_ascii_case(word);
+    line.starts_with("::") || ["@echo", "rem", "setlocal"].iter().any(is_first)
+}
+
+/// Whether `line` is one that `cmd` reads and PowerShell does not: one with `\"` in its double
+/// quotes, which there ends the word, or a `(` that is left open after an `echo`, an `if` or a
+/// `for`.
+fn is_not_of_power_shell(line: &str) -> bool {
+    let line = line.trim_start();
+    let first = line.split_whitespace().next().unwrap_or_default();
+    let is_first = |word: &&str| first.eq_ignore_ascii_case(word);
+    // There, the `(` of an `if` is right after it.
+    let can_open = ["echo", "if", "for"].iter().any(is_first)
+        && !line[first.len()..].trim_start().starts_with('(');
+    let mut open = 0_usize;
+    let mut quote = None;
+    let mut letters = line.chars().peekable();
+    while let Some(letter) = letters.next() {
+        match (letter, quote) {
+            ('\\', None | Some('"')) if letters.peek() == Some(&'"') => {
+                letters.next();
+                // A folder ends so too: `"C:\a b\"`.
+                let goes_on = letters
+                    .peek()
+                    .is_some_and(|next| next.is_alphanumeric() || "_$@".contains(*next));
+                if quote.is_some() && goes_on {
+                    return true;
+                }
+                quote = None;
+            }
+            ('"' | '\'', None) => quote = Some(letter),
+            (_, Some(own)) if own == letter => quote = None,
+            ('(', None) => open += 1,
+            (')', None) => open = open.saturating_sub(1),
+            _ => {}
+        }
+    }
+    can_open && open > 0
 }
 
 pub(super) fn split(text: &str, shell: Shell) -> Words {
@@ -966,6 +1028,35 @@ mod tests {
                 Shell::Cmd,
             ),
             ("# not curl.exe\ncurl 'https://a'", Shell::Bash),
+            ("#!/bin/sh\ncurl.exe 'https://a'", Shell::Bash),
+            ("#!/usr/bin/env pwsh\ncurl 'https://a'", Shell::PowerShell),
+            ("curl.exe 'https://a' \\\n  -d b", Shell::Bash),
+            ("@ECHO off\ncurl https://a", Shell::Cmd),
+            ("cd a\n:: it's one\ncurl.exe https://a", Shell::Cmd),
+            ("setlocal\ncurl.exe 'https://a'", Shell::Cmd),
+            ("if not exist x (\n  curl.exe https://a\n)", Shell::Cmd),
+            ("if \"%A%\"==\"b\" (\n  curl.exe https://a\n)", Shell::Cmd),
+            ("for %%f in (a b) do (\n  curl.exe https://a\n)", Shell::Cmd),
+            ("echo hello (one\ncurl.exe https://a", Shell::Cmd),
+            (
+                "curl.exe https://a -d \"{\\\"a\\\": \\\"O'Brien\\\"}\"",
+                Shell::Cmd,
+            ),
+            // The same words, as PowerShell has them.
+            (
+                "if (Test-Path x) {\n  curl.exe https://a\n}",
+                Shell::PowerShell,
+            ),
+            ("echo \"hello (one\"\ncurl.exe https://a", Shell::PowerShell),
+            ("echo (Get-Date\n)\ncurl.exe https://a", Shell::PowerShell),
+            (
+                "cd \"C:\\a b\\\"\ncurl.exe https://a -d '{\\\"a\\\": \\\"b\\\"}'",
+                Shell::PowerShell,
+            ),
+            (
+                "curl.exe https://a -d '{\n  \\\"a\\\": \\\"b\\\"\n}'",
+                Shell::PowerShell,
+            ),
             ("", Shell::Bash),
         ] {
             assert_eq!(shell_of(text), shell, "{text}");
