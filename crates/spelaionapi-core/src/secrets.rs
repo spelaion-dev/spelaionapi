@@ -637,7 +637,7 @@ fn quoted_at(text: &str, at: usize, notation: Notation) -> Option<(usize, Cow<'_
 }
 
 /// Past the quote that closes the string that starts at `start`; `None` when nothing does.
-fn end_of_string(bytes: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn end_of_string(bytes: &[u8], start: usize) -> Option<usize> {
     let quote = bytes.get(start)?;
     let mut at = start + 1;
     while let Some(byte) = bytes.get(at) {

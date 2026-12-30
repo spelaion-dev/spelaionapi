@@ -131,6 +131,7 @@ What was sent is kept in `api/history.db` (`history`), in SQLite: `history/redac
 
 An answer can be kept as an example of its request (`collections/examples.rs`), in `_examples/` of the request's folder and with a limit of size ([ADR-012](adr/0012-saved-answers.md)).
 `examples` proposes what would be written, from the answer and what its send knew: what may be secret is hidden, no header goes but its `Content-Type`, and what the person says goes through the same again.
+What the person shows again goes on without what is secret inside it (`examples/redacted_inside.rs`): a JSON that is a text of another one may have several.
 A secret that the request was sent with cannot be shown again, and before anything is proposed the whole file is looked at once more: with one of them in it, nothing is.
 An example is read as an answer that nobody sent. It is not a request of the tree, nothing of it is ever sent, and it goes with its request when the app moves, copies or deletes it.
 

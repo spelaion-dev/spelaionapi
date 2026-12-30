@@ -296,7 +296,9 @@ impl CollectionsFolder {
             return Ok(());
         };
         let new = self.new_examples_folder(to)?;
-        std::fs::rename(&old, &new).map_err(io_error(&old))?;
+        std::fs::rename(&old, &new)
+            .map_err(io_error(&old))
+            .inspect_err(|_| new.parent().into_iter().for_each(remove_if_empty))?;
         old.parent().into_iter().for_each(remove_if_empty);
         Ok(())
     }

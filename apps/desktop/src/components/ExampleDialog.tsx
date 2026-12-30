@@ -3,7 +3,7 @@ import { useTranslation } from "react-i18next";
 import { sizeText } from "../amounts";
 import { type CommandError_Serialize as CommandError, commands, type ProposedItem_Serialize as ProposedItem } from "../bindings";
 import { errorText } from "../errorText";
-import { type Choice, headersWith, NO_CHOICE, shownWith } from "../exampleChoice";
+import { alsoWith, type Choice, headersWith, NO_CHOICE, shownWith, whyNotSaved } from "../exampleChoice";
 import { BodyRows } from "./BodyView";
 import { FormDialog } from "./RequestDialogs";
 
@@ -59,10 +59,10 @@ export function ExampleDialog({ send, fontSize, onSave, onCancel }: { send: numb
   }, [suggested]);
 
   const hide = () => {
-    if (text === "" || choice.also.includes(text)) return;
-    setChoice((now) => ({ ...now, also: [...now.also, text] }));
+    setChoice((now) => alsoWith(now, text));
     setText("");
   };
+  const whyNot = whyNotSaved({ isLast: proposed !== null && isLast && problem === null, name, text });
   const offered = proposed?.headers.flatMap((header, at) => (header.canGo ? [{ ...header, at }] : [])) ?? [];
   const never = [...new Set(proposed?.headers.flatMap((header) => (header.canGo ? [] : [header.name])))];
 
@@ -72,7 +72,7 @@ export function ExampleDialog({ send, fontSize, onSave, onCancel }: { send: numb
       description={t("examples.save.help")}
       size="lg"
       confirm={t("examples.save.confirm")}
-      ready={proposed !== null && isLast && problem === null && name.trim() !== ""}
+      ready={whyNot === null}
       onConfirm={async () => (proposed === null ? null : onSave(proposed.send, name))}
       onCancel={onCancel}
     >
@@ -127,12 +127,11 @@ export function ExampleDialog({ send, fontSize, onSave, onCancel }: { send: numb
                 </tr>
               </thead>
               <tbody>
-                {proposed.hidden.map((place, at) => {
+                {proposed.hidden.map((place) => {
                   const called = place.name === "" ? t("examples.save.unnamed") : place.name;
                   const act = place.isShown ? "hide" : "show";
                   return (
-                    // They never change places.
-                    <tr key={at}>
+                    <tr key={place.number}>
                       <th scope="row" className="rows-fixed">
                         {called}
                       </th>
@@ -141,7 +140,7 @@ export function ExampleDialog({ send, fontSize, onSave, onCancel }: { send: numb
                         {place.why === "ofTheSend" ? (
                           <p className="field-help">{t("examples.save.ofTheSend")}</p>
                         ) : (
-                          <button type="button" className="button" aria-label={t(`examples.save.${act}Of`, { name: called, line: place.line })} onClick={() => setChoice((now) => shownWith(now, at, !place.isShown))}>
+                          <button type="button" className="button" aria-label={t(`examples.save.${act}Of`, { name: called, line: place.line })} onClick={() => setChoice((now) => shownWith(now, place.number, !place.isShown))}>
                             {t(`examples.save.${act}`)}
                           </button>
                         )}
@@ -149,19 +148,23 @@ export function ExampleDialog({ send, fontSize, onSave, onCancel }: { send: numb
                     </tr>
                   );
                 })}
-                {choice.also.map((hidden) => (
-                  <tr key={`also-${hidden}`}>
-                    <th scope="row" className="rows-fixed">
-                      {hidden}
-                    </th>
-                    <td className="rows-fixed">{t("examples.save.everywhere")}</td>
-                    <td className="rows-fixed">
-                      <button type="button" className="button" aria-label={t("examples.save.showText", { text: hidden })} onClick={() => setChoice((now) => ({ ...now, also: now.also.filter((one) => one !== hidden) }))}>
-                        {t("examples.save.show")}
-                      </button>
-                    </td>
-                  </tr>
-                ))}
+                {choice.also.map((hidden) => {
+                  // Until the core has looked for it, nobody knows.
+                  const places = proposed.also.find((one) => one.text === hidden)?.places;
+                  return (
+                    <tr key={`also-${hidden}`}>
+                      <th scope="row" className="rows-fixed">
+                        {hidden}
+                      </th>
+                      <td className="rows-fixed">{places !== undefined && t(places === 0 ? "examples.save.nowhere" : "examples.save.places", { count: places })}</td>
+                      <td className="rows-fixed">
+                        <button type="button" className="button" aria-label={t("examples.save.showText", { text: hidden })} onClick={() => setChoice((now) => ({ ...now, also: now.also.filter((one) => one !== hidden) }))}>
+                          {t("examples.save.show")}
+                        </button>
+                      </td>
+                    </tr>
+                  );
+                })}
               </tbody>
             </table>
           )}
@@ -174,6 +177,7 @@ export function ExampleDialog({ send, fontSize, onSave, onCancel }: { send: numb
                 className="input file-field-name"
                 spellCheck={false}
                 autoComplete="off"
+                aria-describedby={whyNot !== "text" ? undefined : `${id}-not-hidden`}
                 value={text}
                 onChange={(event) => setText(event.target.value)}
                 onKeyDown={(event) => {
@@ -187,6 +191,11 @@ export function ExampleDialog({ send, fontSize, onSave, onCancel }: { send: numb
                 {t("examples.save.hide")}
               </button>
             </div>
+            {whyNot === "text" && (
+              <p id={`${id}-not-hidden`} className="field-help">
+                {t("examples.save.notHidden")}
+              </p>
+            )}
           </div>
           {proposed.body !== null && (
             <div className="field">

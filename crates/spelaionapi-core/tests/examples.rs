@@ -368,6 +368,111 @@ fn a_request_that_is_put_in_order_keeps_its_examples() {
     assert_eq!(made.names("shop/other"), ["One"]);
 }
 
+/// Another program has a file of the folder `examples`: it goes nowhere, and is not read. On
+/// Windows, because it is open; anywhere else, because nobody can write there.
+struct Held {
+    #[cfg(windows)]
+    _file: std::fs::File,
+    #[cfg(unix)]
+    folder: PathBuf,
+}
+
+impl Held {
+    fn new(examples: &Path, file: &str) -> Self {
+        #[cfg(windows)]
+        {
+            use std::os::windows::fs::OpenOptionsExt;
+            let file = examples.join(file);
+            let options = std::fs::OpenOptions::new()
+                .read(true)
+                .share_mode(0)
+                .open(file);
+            Self {
+                _file: options.unwrap(),
+            }
+        }
+        #[cfg(unix)]
+        {
+            use std::os::unix::fs::PermissionsExt;
+            assert!(examples.join(file).is_file());
+            let folder = examples.parent().unwrap().to_owned();
+            std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o555)).unwrap();
+            Self { folder }
+        }
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Held {
+    fn drop(&mut self) {
+        use std::os::unix::fs::PermissionsExt;
+        std::fs::set_permissions(&self.folder, PermissionsExt::from_mode(0o755)).unwrap();
+    }
+}
+
+/// All that there is in `folder`, with what each file says.
+fn all_in(folder: &Path) -> std::collections::BTreeMap<PathBuf, Option<String>> {
+    let mut all = std::collections::BTreeMap::new();
+    for entry in std::fs::read_dir(folder).unwrap() {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            all.extend(all_in(&path));
+            all.insert(path, None);
+        } else {
+            let says = std::fs::read_to_string(&path).unwrap();
+            all.insert(path, Some(says));
+        }
+    }
+    all
+}
+
+/// A request without its examples would leave them to nobody: when they cannot go, nothing of it
+/// changes, neither its name nor its place in the order.
+#[test]
+fn what_cannot_be_done_with_the_examples_is_undone_whole() {
+    let made = Made::new();
+    let one = "schema_version = 1\nname = \"One\"\nstatus = 200\n";
+    made.write("shop/_examples/list/one.toml", one);
+    // With no room between them: a copy changes the number of the others.
+    for (called, order) in [("list", 1), ("other", 2)] {
+        let text = "method = \"GET\"\nurl = \"https://api.test/orders\"\n";
+        let text = format!("schema_version = 1\norder = {order}\n{text}");
+        made.write(&format!("shop/{called}.toml"), &text);
+    }
+    let folders = made.folders();
+    let list = request("shop/list");
+    let before = all_in(&made.at("shop"));
+
+    type Change = fn(&Folders, &TreeItem) -> Result<String, SaveError>;
+    let changes: [(&str, Change); 4] = [
+        ("rename", |folders, list| folders.rename(list, "All")),
+        ("move", |folders, list| {
+            folders.move_to(list, Some("shop/deep"))
+        }),
+        ("place", |folders, list| {
+            let one = TreeItem::Request("shop/deep/one".into());
+            folders.place(list, Some("shop/deep"), Some(&one))
+        }),
+        ("duplicate", |folders, list| folders.duplicate(list, "Copy")),
+    ];
+    for (called, change) in changes {
+        let held = Held::new(&made.at("shop/_examples/list"), "one.toml");
+        let failed = change(&folders, &list);
+        drop(held);
+        assert!(matches!(failed, Err(SaveError::Io { .. })), "{called}");
+        assert_eq!(all_in(&made.at("shop")), before, "{called}");
+    }
+    // Once nobody has it, each one is done.
+    for (called, change) in changes {
+        let id = change(&folders, &list).unwrap();
+        assert_eq!(made.names(&id), ["One"], "{called}");
+        if id != "shop/list" && called != "duplicate" {
+            let back = folders.move_to(&request(&id), Some("shop")).unwrap();
+            folders.rename(&request(&back), "List").unwrap();
+        }
+    }
+}
+
 /// Somebody deleted a request with another program: its examples are of none, and not of the next
 /// one that has its name.
 #[test]

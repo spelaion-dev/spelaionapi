@@ -2574,12 +2574,26 @@ const steps = [
       await page.shot("85-example-light");
       await page.waitFor("a name for it, chosen whole", `(() => { const field = ${inDialog}.querySelector('[data-autofocus]');
         return field.value === '200 OK' && document.activeElement === field && field.selectionStart === 0 && field.selectionEnd === 6; })()`);
-      // Another text is hidden, and it is what is written.
-      await page.replaceIn("dialog[open] .file-field-name", "/account");
+      // One that is nowhere is said to be so, and taken away.
+      const isReady = `[...${inDialog}.querySelectorAll('button')].some((one) => one.textContent === ${JSON.stringify(examples.save.confirm)} && one.ariaDisabled !== 'true' && !one.disabled)`;
+      const placesOf = (text) => `[...${inDialog}.querySelectorAll('.rows tr')].find((row) => row.querySelector('th')?.textContent === ${JSON.stringify(text)})?.querySelector('td').textContent`;
+      await page.replaceIn("dialog[open] .file-field-name", "nobody-has-this");
       await page.press("Enter");
-      await page.waitFor("the text hidden too", `[...${inDialog}.querySelectorAll('.rows th')].some((cell) => cell.textContent === '/account')`);
+      await page.waitFor("that it is nowhere", `${placesOf("nobody-has-this")} === ${JSON.stringify(examples.save.nowhere)}`);
+      await page.clickButton(examples.save.showText.replace("{{text}}", "nobody-has-this"), { label: true });
+      await page.waitFor("its button ready", isReady);
+      // With a text that is written and not hidden yet, nothing is saved; not from the name either.
+      await page.replaceIn("dialog[open] .file-field-name", "/account");
+      await page.waitFor("why it cannot be saved", `${inDialog}.textContent.includes(${JSON.stringify(examples.save.notHidden)}) && !(${isReady})`);
+      await page.accessible("an example with a text that is not hidden yet");
       await page.replaceIn("dialog[open] [data-autofocus]", "It is there");
-      await page.waitFor("its button ready", `[...${inDialog}.querySelectorAll('button')].some((one) => one.textContent === ${JSON.stringify(examples.save.confirm)} && one.ariaDisabled !== 'true' && !one.disabled)`);
+      await page.press("Enter");
+      await sleep(300);
+      expect(!existsSync(join(apis, "kept/_examples")), "it was saved without hiding what was written");
+      await driver.evaluate(`${inDialog}.querySelector('.file-field-name').focus()`);
+      await page.press("Enter");
+      await page.waitFor("the text hidden too, and in how many places", `${placesOf("/account")} === ${JSON.stringify(examples.save.places.replace("{{count}}", "1"))}`);
+      await page.waitFor("its button ready", isReady);
       await page.clickButton(examples.save.confirm);
       await page.waitForNoDialog();
       const file = "kept/_examples/account/it-is-there.toml";

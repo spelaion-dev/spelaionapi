@@ -3,10 +3,12 @@
 //! and nothing else. Nothing here sends.
 //!
 //! - `redacted`: what of an answer goes in an example, and what is hidden there.
+//! - `redacted_inside`: what may be secret inside something that may be secret.
 //!
 //! The files are `collections::examples`.
 
 mod redacted;
+mod redacted_inside;
 #[cfg(test)]
 mod tests;
 
@@ -19,7 +21,7 @@ use crate::send::{Answer, Head, HttpVersion, SendState, Timings, usual_reason};
 
 pub(crate) use redacted::MARK;
 pub use redacted::{
-    Choice, HiddenPlace, NotProposed, Proposed, ProposedHeader, WhyHidden, propose,
+    Choice, HiddenPlace, HiddenText, NotProposed, Proposed, ProposedHeader, WhyHidden, propose,
 };
 
 /// An example that somebody opened.

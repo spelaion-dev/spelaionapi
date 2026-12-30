@@ -237,7 +237,15 @@ impl CollectionsFolder {
                     ..was.clone()
                 };
                 self.save_request(id, Some(&was), &now)?;
-                new_own
+                return self
+                    .relocate(item, inside, &new_own)
+                    .inspect_err(|problem| {
+                        // Its examples may not go: then it is called as before too. One that went
+                        // is not there any more.
+                        if !matches!(problem, SaveError::MovedOnly { .. }) {
+                            drop(self.save_request(id, Some(&now), &was));
+                        }
+                    });
             }
             TreeItem::Folder(_) => {
                 let was = self.read_folder(id)?;
@@ -261,15 +269,29 @@ impl CollectionsFolder {
         let id = item.id();
         let inside = parent(id);
         let own = self.free_name(inside, &as_file_name(name), None)?;
+        let copy = joined(inside, &own);
+        match item {
+            // Before anything else is written: without them there is no copy, and nothing changes.
+            TreeItem::Request(id) => {
+                self.copy_examples(id, &copy)?;
+                self.copy_as(item, name, &own)
+                    .inspect_err(|_| drop(self.delete_examples(&copy)))?;
+            }
+            // They are in it.
+            TreeItem::Folder(_) => self.copy_as(item, name, &own)?,
+        }
+        Ok(copy)
+    }
+
+    /// The copy of `item`, in its order, without the examples of a request.
+    fn copy_as(&self, item: &TreeItem, name: &str, own: &str) -> Result<(), SaveError> {
         let numbers = self.numbers_of_copy(item)?;
         let order = numbers.as_ref().map(|numbers| numbers.own);
         let others = numbers.into_iter().flat_map(|numbers| numbers.others);
         // First: with one that cannot be written, there is no copy. Nor is there an order without it.
         let numbered = self.number(others.map(|(one, order)| (one, Some(order))))?;
-        match self.copy(item, name, &own, order) {
-            Ok(()) => Ok(joined(inside, &own)),
-            Err(problem) => Err(put_back(numbered, problem)),
-        }
+        self.copy(item, name, own, order)
+            .map_err(|problem| put_back(numbered, problem))
     }
 
     /// Makes the copy of `item`, whose file or folder is `own`, or nothing.
@@ -298,11 +320,7 @@ impl CollectionsFolder {
                     ..was.clone()
                 };
                 copied();
-                self.copy_examples(id, &copy)
-                    .and_then(|()| {
-                        self.save_request(&copy, Some(&was), &now)
-                            .inspect_err(|_| drop(self.delete_examples(&copy)))
-                    })
+                self.save_request(&copy, Some(&was), &now)
                     .inspect_err(|_| {
                         drop(std::fs::remove_file(&to));
                         undone(TreeItem::Request(copy.clone()));

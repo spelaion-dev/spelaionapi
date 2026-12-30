@@ -8,12 +8,13 @@ use std::io;
 use std::ops::Range;
 
 use super::as_an_answer;
+use super::redacted_inside::{Inner, secrets_in};
 use crate::agents::is_in_pieces;
 use crate::body::{Body, Format, Look};
 use crate::collections::{Example, ExampleBody, ExampleContent, MOST_EXAMPLE, Row, with_lf};
 use crate::history::Trace;
-use crate::known_secrets::{KnownSecrets, SHORTEST};
-use crate::secrets::{Hiding, is_secret_name, name_to_tell, places_in_body};
+use crate::known_secrets::{KnownSecrets, places_of};
+use crate::secrets::{Hiding, is_secret_name, name_to_tell};
 use crate::send::{Answer, SendState, usual_reason};
 
 /// What goes in the place of what is hidden.
@@ -55,7 +56,8 @@ impl From<io::Error> for NotProposed {
 pub struct Choice {
     /// The headers that go, by their number. `None`: the ones that go by default.
     pub headers: Option<BTreeSet<usize>>,
-    /// The places that are shown again, by their number.
+    /// The places that are shown again, by their number. What is secret inside one goes on hidden
+    /// until its own number is here too.
     pub shown: BTreeSet<usize>,
     /// The texts that are hidden too, wherever they are.
     pub also: Vec<String>,
@@ -80,10 +82,13 @@ pub enum WhyHidden {
     OfTheSend,
 }
 
-/// A place of the body that is hidden, or was. Its number is its place in the list.
+/// A place of the body that is hidden, or was.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct HiddenPlace {
-    /// What it is called there. Empty: nothing says it.
+    /// What it is shown by. The ones inside a place are told once that one is shown, and have
+    /// theirs from the start.
+    pub number: usize,
+    /// What it is called there, or what all that is secret in it is. Empty: nothing says it.
     pub name: String,
     /// In the text that would be written, from 1.
     pub line: u64,
@@ -91,11 +96,22 @@ pub struct HiddenPlace {
     pub is_shown: bool,
 }
 
+/// A text that the person hid, and in how many places it was: in none, it is not there as they
+/// wrote it, or the server writes it in a way that nobody knows. It has no `Debug`.
+#[derive(Clone, PartialEq, Eq)]
+pub struct HiddenText {
+    pub text: String,
+    /// Of what would be written: its body, and the headers that go.
+    pub places: usize,
+}
+
 /// What would be written, whole: the person sees it, and says yes to it.
 pub struct Proposed {
     example: Example,
     pub headers: Vec<ProposedHeader>,
     pub hidden: Vec<HiddenPlace>,
+    /// Each text of `Choice::also`, but for the ones that are empty.
+    pub also: Vec<HiddenText>,
     /// What its file takes.
     pub bytes: u64,
     /// The environment that it was sent in, when that one is guarded: what came back may have the
@@ -146,7 +162,8 @@ pub fn propose(trace: &Trace, state: &SendState, choice: &Choice) -> Result<Prop
     if answer.events.is_some() {
         return Err(NotProposed::Stream);
     }
-    let known = trace.known_after(state);
+    // A body is written with its lines as on Linux, and it is looked for in that.
+    let known = trace.known_after(state).in_lines();
     if !known.can_be_found() {
         return Err(NotProposed::MayHaveSecret);
     }
@@ -173,7 +190,23 @@ pub fn propose(trace: &Trace, state: &SendState, choice: &Choice) -> Result<Prop
         without(row.value.as_deref().unwrap_or_default())?;
     }
     let mut hidden = Vec::new();
+    let mut also: Vec<HiddenText> = asked(&choice.also)
+        .map(|text| HiddenText {
+            text: text.clone(),
+            places: 0,
+        })
+        .collect();
+    for (number, (_, value)) in answer.head.headers.iter().enumerate() {
+        if headers[number].goes {
+            for one in &mut also {
+                one.places += places_of(value, &one.text).len();
+            }
+        }
+    }
     if let Some((kind, text)) = text_of(answer, &secrets)? {
+        for one in &mut also {
+            one.places += places_of(&text, &one.text).len();
+        }
         let (text, places) = kind.without_secrets(&text, &secrets, choice);
         without(&text)?;
         hidden = places;
@@ -194,6 +227,7 @@ pub fn propose(trace: &Trace, state: &SendState, choice: &Choice) -> Result<Prop
         example,
         headers,
         hidden,
+        also,
         bytes,
         guarded: trace.guarded(),
     })
@@ -213,11 +247,8 @@ fn cookies_of(answer: &Answer) -> KnownSecrets {
     for (_, cookie) in headers.filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")) {
         let pair = cookie.split(';').next().unwrap_or_default();
         let (name, value) = pair.split_once('=').unwrap_or(("", pair));
-        let value = value.trim().trim_matches('"');
-        // A shorter one is anywhere by chance.
-        if value.len() >= SHORTEST {
-            cookies.add(name.trim(), value);
-        }
+        // A body has it as it was before it was written for a cookie, or only a part of it.
+        cookies.add_written(name.trim(), value);
     }
     cookies
 }
@@ -281,13 +312,9 @@ fn asked(also: &[String]) -> impl Iterator<Item = &String> {
 }
 
 fn without_texts(value: &str, also: &[String]) -> String {
-    let mut found: Vec<Range<usize>> = asked(also)
-        .flat_map(|text| value.match_indices(text.as_str()))
-        .map(|(at, text)| at..at + text.len())
-        .collect();
-    found.sort_by_key(|at| at.start);
-    let cuts = found.into_iter().map(|at| Cut {
-        at,
+    let found = asked(also).flat_map(|text| places_of(value, text));
+    let cuts = found.map(|found| Cut {
+        at: found.at,
         is_whole: false,
     });
     written_without(value, &together(cuts.collect())).0
@@ -362,10 +389,14 @@ struct Cut {
 }
 
 /// What may be hidden, and why.
+#[derive(Clone)]
 struct Place {
+    number: usize,
     cut: Cut,
-    name: String,
+    names: Vec<String>,
     why: WhyHidden,
+    /// What goes on hidden once this one is shown.
+    inside: Vec<Place>,
 }
 
 impl Kind {
@@ -378,16 +409,11 @@ impl Kind {
         choice: &Choice,
     ) -> (String, Vec<HiddenPlace>) {
         let places = self.places_in(text, secrets);
-        let is_shown = |number: usize, place: &Place| match place.why {
-            WhyHidden::MayBeSecret => choice.shown.contains(&number),
-            WhyHidden::OfTheSend => false,
-        };
-        let hidden = places.iter().enumerate();
-        let hidden = hidden.filter(|(number, place)| !is_shown(*number, place));
-        let mut cuts: Vec<Cut> = hidden.map(|(_, place)| place.cut.clone()).collect();
+        let (mut cuts, mut told) = (Vec::new(), Vec::new());
+        decide(&places, choice, &mut cuts, &mut told);
         for asked in asked(&choice.also) {
-            for (at, found) in text.match_indices(asked.as_str()) {
-                cuts.extend(self.cuts_of(text, at..at + found.len()));
+            for found in places_of(text, asked) {
+                cuts.extend(self.cuts_of(text, found.at));
             }
         }
         let cuts = together(cuts);
@@ -398,54 +424,62 @@ impl Kind {
             let lost: u64 = lost.map(|(_, lines)| lines).sum();
             lines_in(&text[..at]) + 1 - lost
         };
-        let told = places
-            .iter()
-            .enumerate()
-            .map(|(number, place)| HiddenPlace {
-                name: secrets.known.out_of(&name_to_tell(&place.name)),
-                line: line_of(place.cut.at.start),
-                why: place.why,
-                is_shown: is_shown(number, place),
-            });
+        let told = told.into_iter().map(|(place, is_shown)| HiddenPlace {
+            number: place.number,
+            name: place.name(secrets),
+            line: line_of(place.cut.at.start),
+            why: place.why,
+            is_shown,
+        });
         (now, told.collect())
     }
 
     /// Each place of `text` where something may be secret, once and in order.
     fn places_in(self, text: &str, secrets: &Secrets) -> Vec<Place> {
-        let of_the_send = secrets.known.places_in(text).into_iter();
-        let of_the_send = of_the_send.map(|found| (found, WhyHidden::OfTheSend));
-        let may_be = places_in_body(text).into_iter();
-        let may_be = may_be.chain(secrets.cookies.places_in(text));
-        let may_be = may_be.map(|found| (found, WhyHidden::MayBeSecret));
-        let mut all: Vec<Place> = of_the_send
-            .chain(may_be)
-            .flat_map(|(found, why)| {
-                let cuts = self.cuts_of(text, found.at).into_iter();
-                cuts.map(move |cut| Place {
-                    cut,
-                    name: found.name.clone(),
-                    why,
-                })
-            })
+        let may_be = secrets_in(text, secrets.cookies.places_in(text));
+        let mut all: Vec<Place> = may_be
+            .iter()
+            .flat_map(|inner| self.places_with(text, inner))
             .collect();
+        for found in secrets.known.places_in(text) {
+            let cuts = self.cuts_of(text, found.at).into_iter();
+            all.extend(cuts.map(|cut| Place {
+                number: 0,
+                cut,
+                names: vec![found.name.clone()],
+                why: WhyHidden::OfTheSend,
+                inside: Vec::new(),
+            }));
+        }
         all.sort_by_key(|place| (place.cut.at.start, std::cmp::Reverse(place.cut.at.end)));
         let mut apart: Vec<Place> = Vec::new();
         for place in all {
             match apart.last_mut() {
-                Some(last) if place.cut.at.start < last.cut.at.end => {
-                    last.cut.join(&place.cut);
-                    if last.name.is_empty() {
-                        last.name = place.name;
-                    }
-                    // With one that is never shown inside, no part of it is.
-                    if place.why == WhyHidden::OfTheSend {
-                        last.why = WhyHidden::OfTheSend;
-                    }
-                }
+                Some(last) if place.cut.at.start < last.cut.at.end => last.join(place),
                 Some(_) | None => apart.push(place),
             }
         }
+        number(&mut apart, &mut 0);
         apart
+    }
+
+    /// `inner`, and what is inside it, as they are taken out of `text`.
+    fn places_with(self, text: &str, inner: &Inner) -> Vec<Place> {
+        let inside = inner.inside.iter();
+        let inside: Vec<Place> = inside.flat_map(|one| self.places_with(text, one)).collect();
+        let cuts = self.cuts_of(text, inner.at.clone()).into_iter();
+        let places = cuts.map(|cut| {
+            let is_in =
+                |one: &&Place| one.cut.at.start >= cut.at.start && one.cut.at.end <= cut.at.end;
+            Place {
+                number: 0,
+                names: inner.names.clone(),
+                why: WhyHidden::MayBeSecret,
+                inside: inside.iter().filter(is_in).cloned().collect(),
+                cut,
+            }
+        });
+        places.collect()
     }
 
     /// What is taken out of `text` so that nothing of `at` is left. A JSON goes on being one: what
@@ -470,6 +504,68 @@ impl Kind {
                     is_whole,
                 }]
             }
+        }
+    }
+}
+
+impl Place {
+    /// With `other`, which starts inside it.
+    fn join(&mut self, other: Self) {
+        self.cut.join(&other.cut);
+        if self.names.iter().all(String::is_empty) {
+            self.names = other.names;
+        }
+        self.inside.extend(other.inside);
+        // With one that is never shown inside, no part of it is.
+        if other.why == WhyHidden::OfTheSend {
+            self.why = WhyHidden::OfTheSend;
+        }
+    }
+
+    /// What it is told by.
+    fn name(&self, secrets: &Secrets) -> String {
+        /// A text can have thousands.
+        const MOST: usize = 3;
+        let names = self.names.iter().filter(|name| !name.is_empty());
+        let mut told: Vec<String> = names
+            .clone()
+            .take(MOST)
+            .map(|name| secrets.known.out_of(&name_to_tell(name)))
+            .collect();
+        if names.count() > MOST {
+            told.push("…".to_owned());
+        }
+        told.join(", ")
+    }
+}
+
+/// Each one before the ones inside it: the same text gives the same numbers, whatever is shown.
+fn number(places: &mut [Place], next: &mut usize) {
+    for place in places {
+        place.number = *next;
+        *next += 1;
+        number(&mut place.inside, next);
+    }
+}
+
+/// What is taken out with `choice`, and what the person is told of: each place, and whether it is
+/// shown. One that is shown goes on without what is secret inside it.
+fn decide<'a>(
+    places: &'a [Place],
+    choice: &Choice,
+    cuts: &mut Vec<Cut>,
+    told: &mut Vec<(&'a Place, bool)>,
+) {
+    for place in places {
+        let is_shown = match place.why {
+            WhyHidden::MayBeSecret => choice.shown.contains(&place.number),
+            WhyHidden::OfTheSend => false,
+        };
+        told.push((place, is_shown));
+        if is_shown {
+            decide(&place.inside, choice, cuts, told);
+        } else {
+            cuts.push(place.cut.clone());
         }
     }
 }

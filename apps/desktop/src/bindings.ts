@@ -1477,7 +1477,7 @@ export type ExampleChoiceItem = ExampleChoiceItem_Serialize | ExampleChoiceItem_
 export type ExampleChoiceItem_Deserialize = {
 	/**  The headers that go, by their place. `null`: the ones that go by default. */
 	headers?: number[] | null,
-	/**  The hidden places that are shown again, by theirs. */
+	/**  The hidden places that are shown again, by their numbers. */
 	shown: number[],
 	/**  The texts that are hidden too. */
 	also: string[],
@@ -1487,7 +1487,7 @@ export type ExampleChoiceItem_Deserialize = {
 export type ExampleChoiceItem_Serialize = {
 	/**  The headers that go, by their place. `null`: the ones that go by default. */
 	headers: number[] | null,
-	/**  The hidden places that are shown again, by theirs. */
+	/**  The hidden places that are shown again, by their numbers. */
 	shown: number[],
 	/**  The texts that are hidden too. */
 	also: string[],
@@ -1699,12 +1699,21 @@ export type HeaderShownItem_Serialize = {
 };
 
 export type HiddenPlaceItem = {
+	/**  What it is shown by. What is secret inside it has its own place, once it is shown. */
+	number: number,
 	/**  Empty: nothing says what it is. */
 	name: string,
 	/**  Of the body, from 1. */
 	line: number,
 	why: WhyHiddenItem,
 	isShown: boolean,
+};
+
+/**  A text that the person hid, and in how many places it was. It has no `Debug`. */
+export type HiddenTextItem = {
+	text: string,
+	/**  None: it goes on as it was, if it is there at all. */
+	places: number,
 };
 
 export type HistoryChangeItem = 
@@ -2630,10 +2639,16 @@ export type ProposedHeaderItem = {
 	canGo: boolean,
 };
 
-/**  What would be written, for the person to say yes to. */
+/**
+ *  What would be written, for the person to say yes to. It has no `Debug`: what was hidden may be
+ *  secret.
+ */
 export type ProposedItem = ProposedItem_Serialize | ProposedItem_Deserialize;
 
-/**  What would be written, for the person to say yes to. */
+/**
+ *  What would be written, for the person to say yes to. It has no `Debug`: what was hidden may be
+ *  secret.
+ */
 export type ProposedItem_Deserialize = {
 	/**
 	 *  The number that its body is read by, and that it is saved by. It is kept until
@@ -2646,13 +2661,17 @@ export type ProposedItem_Deserialize = {
 	body?: SizeItem | null,
 	headers: ProposedHeaderItem[],
 	hidden: HiddenPlaceItem[],
+	also: HiddenTextItem[],
 	/**  What its file takes. */
 	bytes: number,
 	/**  The guarded environment that it was sent in. */
 	guarded?: string | null,
 };
 
-/**  What would be written, for the person to say yes to. */
+/**
+ *  What would be written, for the person to say yes to. It has no `Debug`: what was hidden may be
+ *  secret.
+ */
 export type ProposedItem_Serialize = {
 	/**
 	 *  The number that its body is read by, and that it is saved by. It is kept until
@@ -2665,6 +2684,7 @@ export type ProposedItem_Serialize = {
 	body: SizeItem | null,
 	headers: ProposedHeaderItem[],
 	hidden: HiddenPlaceItem[],
+	also: HiddenTextItem[],
 	/**  What its file takes. */
 	bytes: number,
 	/**  The guarded environment that it was sent in. */

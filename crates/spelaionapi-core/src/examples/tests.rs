@@ -213,6 +213,197 @@ fn a_cookie_that_the_answer_gives_is_hidden_in_its_body() {
     assert_eq!(proposed.hidden[0].name, "sid");
 }
 
+/// The value of a cookie has its signs written as in an address, and a body has them as they are.
+#[test]
+fn a_cookie_that_the_answer_gives_is_hidden_however_its_body_writes_it() {
+    for (cookie, body, hidden) in [
+        (
+            "connect.sid=s%3AAbCdEfGh.c2lnbmVk; Path=/; HttpOnly",
+            r#"{"id":"s:AbCdEfGh.c2lnbmVk","n":1}"#,
+            r#"{"id":"•••","n":1}"#,
+        ),
+        // What is signed, alone.
+        (
+            "connect.sid=s%3AAbCdEfGh.c2lnbmVk",
+            r#"{"id":"AbCdEfGh"}"#,
+            r#"{"id":"•••"}"#,
+        ),
+        (
+            "sid=q1w2%2Fr4%3D%3D",
+            r#"{"ticket":"q1w2/r4=="}"#,
+            r#"{"ticket":"•••=="}"#,
+        ),
+        (
+            "sid=q1w2/r4==",
+            r#"{"ticket":"q1w2%2Fr4%3D%3D"}"#,
+            r#"{"ticket":"•••%3D%3D"}"#,
+        ),
+    ] {
+        let state = answered(200, &[JSON, ("set-cookie", cookie)], body.as_bytes());
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let proposed = proposed(&state, &Choice::default());
+        assert_eq!(read(text_in(&proposed)), read(hidden), "{cookie}");
+    }
+}
+
+/// A key that was written on Windows, in an answer that has it as it was sent.
+#[test]
+fn a_secret_of_many_lines_is_hidden_whatever_its_lines_end_with() {
+    let secret = "first-line\r\nsecond-line\r\nlast-line";
+    let mut trace = sent_with("hunter2");
+    trace.also_hides("key", secret);
+    let as_json = serde_json::json!({ "echo": secret }).to_string();
+    for (kind, body) in [
+        (TEXT, format!("it was\r\n{secret}\r\nok")),
+        (TEXT, format!("it was\n{}\nok", secret.replace('\r', ""))),
+        (JSON, as_json),
+        (XML, format!("<a>\r\n<b>{secret}</b>\r\n</a>")),
+    ] {
+        let state = answered(200, &[kind], body.as_bytes());
+        let proposed = propose(&trace, &state, &everything()).unwrap_or_else(|e| panic!("{e}"));
+        let text = text_in(&proposed);
+        assert!(!text.contains("-line"), "{body}: {text}");
+        assert!(text.contains(MARK));
+    }
+}
+
+/// The names and the values of what is secret in the texts below.
+const SECRETS: [(&str, &str); 2] = [("token", "aaa1zz"), ("password", "bbb2yy")];
+
+/// Whoever shows a place says that what its row names is no secret, and nothing of anything else.
+/// Each row is shown, one after another, and gives `None` when the rules of the history already
+/// leave something of it in sight.
+fn shown_one_by_one(kind: (&str, &str), body: &str) -> Option<usize> {
+    let state = answered(200, &[kind], body.as_bytes());
+    let mut choice = Choice::default();
+    let mut times = 0;
+    loop {
+        let now = proposed(&state, &choice);
+        let text = text_in(&now);
+        for (name, value) in SECRETS {
+            if !text.contains(value) {
+                continue;
+            }
+            if times == 0 {
+                return None;
+            }
+            let mut shown = now.hidden.iter().filter(|place| place.is_shown);
+            // In a line of a log it has what is before it too: `[CDATA[token`.
+            let is_named = shown.any(|place| place.name.split(", ").any(|one| one.ends_with(name)));
+            assert!(is_named, "{name} is in sight\n{body}\n{text}");
+        }
+        let numbers: BTreeSet<usize> = now.hidden.iter().map(|place| place.number).collect();
+        assert_eq!(numbers.len(), now.hidden.len(), "{body}");
+        let Some(next) = now.hidden.iter().find(|place| !place.is_shown) else {
+            for (_, value) in SECRETS {
+                assert!(text.contains(value), "nothing shows it\n{body}\n{text}");
+            }
+            return Some(times);
+        };
+        choice.shown.insert(next.number);
+        times += 1;
+    }
+}
+
+#[test]
+fn to_show_a_place_shows_nothing_that_its_row_does_not_name() {
+    let body = r#"{"payload":"{\"token\":\"aaa1zz\",\"password\":\"bbb2yy\"}"}"#;
+    let state = answered(200, &[JSON], body.as_bytes());
+    let rows = |choice: &Choice| -> Vec<(usize, String, bool)> {
+        let hidden = proposed(&state, choice).hidden.into_iter();
+        hidden
+            .map(|place| (place.number, place.name, place.is_shown))
+            .collect()
+    };
+    let row = |number, name: &str, is_shown| (number, name.to_owned(), is_shown);
+    let first = Choice::default();
+    assert_eq!(rows(&first), [row(0, "token, password", false)]);
+    let shown = |numbers: &[usize]| Choice {
+        shown: numbers.iter().copied().collect(),
+        ..Choice::default()
+    };
+    let text = |choice: &Choice| {
+        let text = text_in(&proposed(&state, choice)).to_owned();
+        let read: serde_json::Value = serde_json::from_str(&text).unwrap();
+        read["payload"].as_str().unwrap().to_owned()
+    };
+    assert_eq!(text(&first), MARK);
+    let around = shown(&[0]);
+    assert_eq!(text(&around), r#"{"token":"•••","password":"•••"}"#);
+    let all = [
+        row(0, "token, password", true),
+        row(1, "token", false),
+        row(2, "password", false),
+    ];
+    assert_eq!(rows(&around), all);
+    let one = shown(&[0, 1]);
+    assert_eq!(text(&one), r#"{"token":"aaa1zz","password":"•••"}"#);
+    // What is around it is hidden again, and it is with it.
+    let inside = shown(&[1, 2]);
+    assert_eq!(text(&inside), MARK);
+    assert_eq!(rows(&inside).len(), 1);
+}
+
+/// The same, whatever a text is inside of.
+#[test]
+fn a_secret_beside_another_one_is_never_shown_with_it() {
+    let texts = [
+        r#"{"token":"aaa1zz","password":"bbb2yy","n":1}"#,
+        "https://a.test/x?token=aaa1zz&password=bbb2yy",
+        "GET /x?n=1&token=aaa1zz&password=bbb2yy 200",
+        "token: aaa1zz, password: bbb2yy",
+        "<a><token>aaa1zz</token><password>bbb2yy</password></a>",
+        "<a token='aaa1zz' password='bbb2yy'/>",
+    ];
+    let in_json = |text: &str| serde_json::json!({ "payload": text }).to_string();
+    let in_list = |text: &str| serde_json::json!([1, text]).to_string();
+    let in_address = |text: &str| {
+        let written: String = url::form_urlencoded::byte_serialize(text.as_bytes()).collect();
+        format!("https://b.test/?next={written}&n=1")
+    };
+    let in_marks = |text: &str| format!("<note><![CDATA[{text}]]></note>");
+    let in_xml = |text: &str| {
+        let text = text.replace('&', "&amp;").replace('<', "&lt;");
+        format!("<note>{text}</note>")
+    };
+    let in_log = |text: &str| format!("12:00 it said {text}");
+    let in_credential =
+        |text: &str| serde_json::json!({ "x": format!("Bearer {text}") }).to_string();
+    // The answer of a server that stopped before its end.
+    let is_cut = |text: &str| in_json(text).trim_end_matches(['"', '}']).to_owned();
+    let around: [&dyn Fn(&str) -> String; 8] = [
+        &in_json,
+        &in_list,
+        &in_address,
+        &in_marks,
+        &in_xml,
+        &in_log,
+        &in_credential,
+        &is_cut,
+    ];
+    let mut all: Vec<String> = texts.iter().map(|text| (*text).to_owned()).collect();
+    let mut last = all.clone();
+    let mut looked = 0;
+    for _ in 0..2 {
+        last = last
+            .iter()
+            .flat_map(|text| around.iter().map(move |around| around(text)))
+            .collect();
+        all.extend(last.iter().cloned());
+    }
+    for text in &all {
+        let kind = match text.as_bytes()[0] {
+            b'{' | b'[' => JSON,
+            b'<' => XML,
+            _ => TEXT,
+        };
+        looked += usize::from(shown_one_by_one(kind, text).is_some());
+    }
+    // The rest has one in sight from the start, as in the history: its rules do not look in a
+    // parameter of an address with `%`, nor for the tags of an XML in a line of a log.
+    assert!(looked * 2 > all.len(), "{looked} of {}", all.len());
+}
+
 #[test]
 fn the_code_of_a_redirect_is_hidden_in_what_it_says() {
     let headers = [
@@ -245,6 +436,63 @@ fn what_the_person_hides_is_hidden_everywhere() {
         proposed.example().headers[1],
         Row::new("X-User", "••• Ruiz")
     );
+}
+
+/// How many places each text that the person hid was in.
+fn places(proposed: &Proposed) -> Vec<usize> {
+    proposed.also.iter().map(|one| one.places).collect()
+}
+
+/// A server writes a letter in many ways, and the person reads another one in the app.
+#[test]
+fn what_the_person_hides_is_found_however_the_server_writes_it() {
+    let body = r#"{"name":"Jos\u00e9 Garc\u00eda","of":"Jos\u00e9 Garc\u00eda, S. A.",
+        "link":"https:\/\/a.test\/jose","mail":"/?to=jose%40b.test","says":"\"hi\" twice"}"#;
+    let headers = [JSON, ("x-of", "for jose%40b.test"), ("x-by", "jose@b.test")];
+    let state = answered(200, &headers, body.as_bytes());
+    let texts = [
+        "José García",
+        "https://a.test/jose",
+        "jose@b.test",
+        "\"hi\"",
+        "Nobody",
+    ];
+    let choice = Choice {
+        // The third one does not go: nothing of it is written.
+        headers: Some(BTreeSet::from([0, 1])),
+        ..also(&texts)
+    };
+    let hidden = proposed(&state, &choice);
+    let read: serde_json::Value = serde_json::from_str(text_in(&hidden)).unwrap();
+    assert_eq!(
+        read,
+        serde_json::json!({
+            "name": MARK, "of": "•••, S. A.", "link": MARK, "mail": "/?to=•••", "says": "••• twice",
+        })
+    );
+    assert_eq!(hidden.example().headers[1], Row::new("X-Of", "for •••"));
+    // The last one is nowhere, and the person is told so.
+    assert_eq!(places(&hidden), [2, 1, 2, 1, 0]);
+
+    let body = "<a><b>P\u{e9}rez &amp; Sons</b><c>P&#233;rez &#x26; Sons</c></a>";
+    let state = answered(200, &[XML], body.as_bytes());
+    let hidden = proposed(&state, &also(&["Pérez & Sons", "é"]));
+    assert_eq!(text_in(&hidden), "<a>\n  <b>•••</b>\n  <c>•••</c>\n</a>\n");
+    assert_eq!(places(&hidden), [2, 2]);
+}
+
+/// An accent that is written apart is seen as the same letter.
+#[test]
+fn what_the_person_hides_is_found_with_its_accent_apart() {
+    let body = "{\"apart\":\"Jose\u{301} G.\",\"whole\":\"Jos\u{e9} G.\",\"none\":\"Jose G.\"}";
+    let state = answered(200, &[JSON], body.as_bytes());
+    for asked in ["Jos\u{e9}", "Jose\u{301}"] {
+        let hidden = proposed(&state, &also(&[asked]));
+        let read: serde_json::Value = serde_json::from_str(text_in(&hidden)).unwrap();
+        let left = serde_json::json!({ "apart": "••• G.", "whole": "••• G.", "none": "Jose G." });
+        assert_eq!(read, left, "{asked:?}");
+        assert_eq!(places(&hidden), [2], "{asked:?}");
+    }
 }
 
 /// A secret is a word that anything can be around, and is not there in another way.

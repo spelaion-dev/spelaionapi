@@ -9,7 +9,7 @@ use specta::Type;
 use specta_typescript::Number;
 use spelaionapi_core::collections::ExampleEntry;
 use spelaionapi_core::examples::{
-    Choice, HiddenPlace, NotProposed, Proposed, ProposedHeader, WhyHidden, propose,
+    Choice, HiddenPlace, HiddenText, NotProposed, Proposed, ProposedHeader, WhyHidden, propose,
 };
 use spelaionapi_core::send::SendState;
 use spelaionapi_desktop_macros::command;
@@ -98,7 +98,7 @@ pub struct SeenExampleItem {
 pub struct ExampleChoiceItem {
     /// The headers that go, by their place. `null`: the ones that go by default.
     pub headers: Option<Vec<u32>>,
-    /// The hidden places that are shown again, by theirs.
+    /// The hidden places that are shown again, by their numbers.
     pub shown: Vec<u32>,
     /// The texts that are hidden too.
     pub also: Vec<String>,
@@ -159,6 +159,8 @@ impl From<WhyHidden> for WhyHiddenItem {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct HiddenPlaceItem {
+    /// What it is shown by. What is secret inside it has its own place, once it is shown.
+    pub number: u32,
     /// Empty: nothing says what it is.
     pub name: String,
     /// Of the body, from 1.
@@ -171,6 +173,8 @@ pub struct HiddenPlaceItem {
 impl From<&HiddenPlace> for HiddenPlaceItem {
     fn from(place: &HiddenPlace) -> Self {
         Self {
+            // The core never shows one that has none.
+            number: u32::try_from(place.number).unwrap_or(u32::MAX),
             name: place.name.clone(),
             line: place.line,
             why: place.why.into(),
@@ -179,8 +183,27 @@ impl From<&HiddenPlace> for HiddenPlaceItem {
     }
 }
 
-/// What would be written, for the person to say yes to.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+/// A text that the person hid, and in how many places it was. It has no `Debug`.
+#[derive(Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HiddenTextItem {
+    pub text: String,
+    /// None: it goes on as it was, if it is there at all.
+    pub places: u32,
+}
+
+impl From<&HiddenText> for HiddenTextItem {
+    fn from(hidden: &HiddenText) -> Self {
+        Self {
+            text: hidden.text.clone(),
+            places: u32::try_from(hidden.places).unwrap_or(u32::MAX),
+        }
+    }
+}
+
+/// What would be written, for the person to say yes to. It has no `Debug`: what was hidden may be
+/// secret.
+#[derive(Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct ProposedItem {
     /// The number that its body is read by, and that it is saved by. It is kept until
@@ -192,6 +215,7 @@ pub struct ProposedItem {
     pub body: Option<SizeItem>,
     pub headers: Vec<ProposedHeaderItem>,
     pub hidden: Vec<HiddenPlaceItem>,
+    pub also: Vec<HiddenTextItem>,
     /// What its file takes.
     #[specta(type = Number)]
     pub bytes: u64,
@@ -220,6 +244,7 @@ fn item_of(send: u32, proposed: &Proposed, state: &SendState) -> ProposedItem {
         body,
         headers: proposed.headers.iter().map(Into::into).collect(),
         hidden: proposed.hidden.iter().map(Into::into).collect(),
+        also: proposed.also.iter().map(Into::into).collect(),
         bytes: proposed.bytes,
         guarded: proposed.guarded.clone(),
     }

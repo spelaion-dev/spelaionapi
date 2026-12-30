@@ -5,7 +5,7 @@ import type { ProposedHeaderItem } from "./bindings";
 export type Choice = {
   /** By their place in the answer. `null`: the ones that go by default. */
   readonly headers: readonly number[] | null;
-  /** The hidden places that are shown again, by theirs. */
+  /** The hidden places that are shown again, by their numbers. */
   readonly shown: readonly number[];
   readonly also: readonly string[];
 };
@@ -19,8 +19,21 @@ export function headersWith(choice: Choice, headers: readonly ProposedHeaderItem
   return { ...choice, headers: goes ? [...others, at] : others };
 }
 
-/** With the hidden place `at` shown, or hidden again. */
-export function shownWith(choice: Choice, at: number, isShown: boolean): Choice {
-  const others = choice.shown.filter((place) => place !== at);
-  return { ...choice, shown: isShown ? [...others, at] : others };
+/** With the hidden place `number` shown, or hidden again. */
+export function shownWith(choice: Choice, number: number, isShown: boolean): Choice {
+  const others = choice.shown.filter((place) => place !== number);
+  return { ...choice, shown: isShown ? [...others, number] : others };
+}
+
+/** With `text` hidden too: the same choice when it is already, or when it has nothing. */
+export function alsoWith(choice: Choice, text: string): Choice {
+  return text === "" || choice.also.includes(text) ? choice : { ...choice, also: [...choice.also, text] };
+}
+
+/** What stops the example from being saved as it is seen: a text to hide that was written and is
+ *  not hidden yet is asked about first, and not left in the file. */
+export function whyNotSaved({ isLast, name, text }: { isLast: boolean; name: string; text: string }): "text" | "name" | "waiting" | null {
+  if (text !== "") return "text";
+  if (name.trim() === "") return "name";
+  return isLast ? null : "waiting";
 }
