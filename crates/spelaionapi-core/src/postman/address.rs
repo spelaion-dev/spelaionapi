@@ -7,7 +7,7 @@ use url::form_urlencoded;
 
 use super::reading::{list, text_of};
 use super::variables::Names;
-use crate::collections::{around_variables, is_variable_name, split_address};
+use crate::collections::{around_variables, is_variable_name, split_address, start_of_address};
 
 /// An address in its parts, with its variables as they are called here.
 pub(super) struct Address {
@@ -29,7 +29,8 @@ pub(super) fn read(url: &Value, names: &mut Names) -> Address {
         None if url.is_object() => from_parts(url),
         None => text_of(url),
     };
-    let raw = names.written(raw.trim());
+    let (server, rest) = raw.trim().split_at(start_of_address(raw.trim()).len());
+    let raw = names.all_variables(server) + &names.written(rest);
     let (raw, fragment) = match raw.split_once('#') {
         Some((before, after)) => (before.to_owned(), !after.is_empty()),
         None => (raw, false),

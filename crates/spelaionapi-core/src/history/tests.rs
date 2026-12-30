@@ -21,7 +21,11 @@ fn trace(address: &str) -> Trace {
 }
 
 fn trace_with(address: &str, body: Option<collections::Body>) -> Trace {
-    let unsent = Unsent {
+    prepared(unsent(address, body))
+}
+
+fn unsent(address: &str, body: Option<collections::Body>) -> Unsent {
+    Unsent {
         draft: Draft {
             method: "GET".into(),
             address: address.into(),
@@ -34,11 +38,50 @@ fn trace_with(address: &str, body: Option<collections::Body>) -> Trace {
         request: RequestOf::New,
         proxy: PersonsProxy::directly(),
         trusted: None,
-    };
+    }
+}
+
+fn prepared(unsent: Unsent) -> Trace {
     match unsent.prepare(&SecretSources::system()).unwrap() {
         Step::Ready(ready) => ready.into_trace(),
         other => panic!("{other:?}"),
     }
+}
+
+/// A request that is opened from it says the same again (ADR-008).
+#[test]
+fn what_was_made_up_is_kept_as_it_was_sent() {
+    let text = "{\"id\": \"{{$guid.a}}\", \"on\": \"{{$date}}\"}".to_owned();
+    let body = collections::Body::Json(Content::Text {
+        text,
+        variables: true,
+    });
+    let trace = trace_with("http://a/{{$guid.a}}?n={{$randomInt:7:7}}", Some(body));
+    let kept = &trace.request;
+    let id = kept.address.strip_prefix("http://a/").unwrap();
+    let id = id.strip_suffix("?n=7").unwrap();
+    assert_eq!(id.len(), 36);
+    assert_eq!(trace.address, kept.address);
+    let Some(collections::Body::Json(Content::Text { text, .. })) = &kept.body else {
+        panic!("it had one");
+    };
+    assert!(text.contains(id) && !text.contains("{{"), "{text}");
+
+    // As when it is typed, what may be secret by its name is not kept: any `key` may.
+    let mut hidden = Vec::new();
+    for (name, is_kept) in [
+        ("Idempotency-Key", false),
+        ("X-Request-Id", true),
+        ("X-Api-Key", false),
+    ] {
+        let mut unsent = unsent("http://a", None);
+        unsent.draft.headers = vec![Row::new(name, "{{$guid}}")];
+        let kept = prepared(unsent).request.headers.remove(0).value.unwrap();
+        if (kept.len() == 36) != is_kept {
+            hidden.push((name, kept));
+        }
+    }
+    assert_eq!(hidden, []);
 }
 
 fn timings() -> Timings {

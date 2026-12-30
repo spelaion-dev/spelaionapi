@@ -264,6 +264,15 @@ async fn what_is_shown_is_what_arrives() {
             },
         ),
         post("/x", Body::File { file }),
+        with(
+            post(
+                "/{{$guid}}/{{id}}?at={{$date}}",
+                Body::Json(typed(
+                    "{\"n\": {{$randomInt}}, \"id\": \"{{$guid.a}} {{password}}\"}",
+                )),
+            ),
+            vec![Row::new("X-Id", "{{$guid.a}}")],
+        ),
     ];
     let worth = [("password", SECRET), ("api_key", "k3y")];
     let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
@@ -911,5 +920,40 @@ fn a_network_profile_that_is_wrong_is_told_when_it_is_seen() {
         assert_eq!(told, sent, "{says:?}");
         let is_told = matches!(told, Err(NotSent::Tunnel { .. }));
         assert_eq!(is_told, is_wrong, "{says:?}: {told:?}");
+    }
+}
+
+/// What each one will be is not known: another one would be sent.
+#[test]
+fn what_is_made_up_is_known_when_it_is_sent() {
+    let person = Person::with("[variables]\nbase = \"http://a.test\"\n");
+    let draft = |address: &str| Draft {
+        headers: vec![Row::new("X-Id", "a-{{$guid}}")],
+        ..post(address, Body::Text(typed("{{$randomFullName}}.")))
+    };
+    let mut alone = person.unsent(draft("http://a.test/{{$guid.a}}?n={{$randomInt:1:6}}"));
+    alone.environment = None;
+    for unsent in [
+        person.unsent(draft("{{base}}/{{$guid.a}}?n={{$randomInt:1:6}}")),
+        alone,
+    ] {
+        let shown = unsent.preview(&Client::new(), &untouched()).unwrap();
+        let address = "http://a.test/<when sent>?n=<when sent>";
+        assert_eq!(text_of(&shown.address), address);
+        assert_eq!(header_of(&shown, "X-Id").0, "a-<when sent>");
+        assert_eq!(header_of(&shown, "Content-Length").0, "<when sent>");
+        assert_eq!(body_text(&shown), "<when sent>.");
+    }
+
+    // What a send refuses is refused here, and named.
+    for (address, name) in [
+        ("{{base}}/{{$nothing}}", "$nothing"),
+        ("{{base}}/{{$randomInt:6:1}}", "$randomInt:6:1"),
+        ("http://{{$randomDomainName}}/", "$randomDomainName"),
+    ] {
+        let refused = preview(&person, draft(address)).unwrap_err().to_string();
+        assert!(refused.contains(name), "{refused}");
+        let sent = person.unsent(draft(address)).prepare(&person.sources());
+        assert_eq!(sent.map(|_| ()).unwrap_err().to_string(), refused);
     }
 }

@@ -25,7 +25,7 @@ import { type EditorBridge, editorVariables, variablesChanged } from "../editorV
 import { sameAt, wrongAt, wrongPlace } from "../editorWrong";
 import { worthText } from "../environmentTexts";
 import { errorText } from "../errorText";
-import { useKnownVariables, useVariableActions } from "./Variables";
+import { useKnownVariables, useMadeUp, useVariableActions } from "./Variables";
 
 // SpelaionDB's editor (`1057086c`, `apps/desktop/src/components/SqlEditor.tsx`) without what is
 // SQL's: its colors are tokens, so a change of theme never rebuilds the editor.
@@ -183,10 +183,11 @@ export function CodeEditor({
   const change = useRef(onChange);
   change.current = onChange;
   const variables = useKnownVariables();
+  const madeUp = useMadeUp();
   const actions = useVariableActions();
   const taken = useRef(new Compartment());
-  const bridge = useRef<EditorBridge>({ ...actions, variables, worthText: (worth) => worthText(t, worth) });
-  bridge.current = { ...actions, variables, worthText: (worth) => worthText(t, worth) };
+  const bridge = useRef<EditorBridge>({ ...actions, variables, madeUp, worthText: (worth) => worthText(t, worth) });
+  bridge.current = { ...actions, variables, madeUp, worthText: (worth) => worthText(t, worth) };
   const withVariables = (): Extension => (takesVariables ? editorVariables(bridge) : []);
 
   // CodeMirror's own texts (its search, its folds) are the app's too.
@@ -292,7 +293,7 @@ export function CodeEditor({
 
   useEffect(() => {
     view.current?.dispatch({ effects: variablesChanged.of(null) });
-  }, [variables]);
+  }, [variables, madeUp]);
 
   useEffect(() => {
     const editor = view.current;

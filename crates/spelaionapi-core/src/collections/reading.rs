@@ -15,7 +15,7 @@ use super::model::{
     REQUEST_SCHEMA_VERSION, Request, Row,
 };
 use super::path::{PathPiece, path_pieces};
-use super::template::{Piece, is_variable_name, pieces};
+use super::template::{Piece, has_made_up, is_variable_name, pieces};
 use crate::captures::ToTake;
 use crate::problem::{FileProblem, ProblemReason, check_version};
 
@@ -53,6 +53,10 @@ pub enum RequestProblem {
     CredentialsInUrl,
     #[error("a `{{` or a `}}` is not part of a `{{name}}` in the path, nor of a variable")]
     Braces,
+    #[error(
+        "the server cannot be made up when it is sent: where a request goes is never left to chance"
+    )]
+    MadeUpInServer,
     #[error("`{{{name}}}` has no value in `[path]`")]
     NoPathValue { name: String },
     #[error("`{name}` is not in `url` as `{{{name}}}`")]
@@ -743,12 +747,15 @@ fn path_names<'a>(at: &Place, url: &'a str) -> Checked<BTreeSet<&'a str>> {
         for piece in pieces(value) {
             match piece {
                 Piece::Text(text) => texts.push(text),
-                Piece::Variable(_) => {}
+                Piece::Variable(_) | Piece::MadeUp(_) => {}
                 Piece::Mistyped => return Err(braces()),
             }
         }
         Ok(texts)
     };
+    if has_made_up(authority) {
+        return Err(Wrong::new(at.clone(), RequestProblem::MadeUpInServer));
+    }
     if texts(authority)?
         .iter()
         .any(|text| text.contains(['{', '}']))

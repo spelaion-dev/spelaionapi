@@ -20,6 +20,7 @@ use super::tunnel::{self, Named, TunnelProblem, Usable};
 use super::types::Asks;
 use crate::collections::{Beside, Inherited, Request};
 use crate::history::Trace;
+use crate::made_up::MadeUp;
 use crate::problem::FileProblem;
 use crate::proxy::PersonsProxy;
 use crate::send::{
@@ -246,6 +247,16 @@ impl Unsent {
         Ok(uses.names.into_iter().map(worth).collect())
     }
 
+    /// The same, with what is made up each time that it is sent, by `making`.
+    pub(super) fn made_up(&self, making: &mut MadeUp) -> Self {
+        let mut sent = self.clone();
+        if let Some(given) = &mut sent.given {
+            given.made_up(making);
+        }
+        sent.draft.made_up(making, self.given.is_some());
+        sent
+    }
+
     /// Whether it can be sent there, by whose it is and by what is trusted, and the network
     /// profile that it goes through. Reads no secret.
     pub(super) fn vetted(
@@ -280,11 +291,14 @@ impl Unsent {
         sources: &SecretSources,
     ) -> Result<Step, NotSent> {
         let Way { tunnel, vetted } = self.vetted(sources, For::Sending)?;
+        // Made up once, after what is trusted is looked at, which is what is written. All that comes
+        // next has it: what is asked about, and what the history keeps, is what goes.
+        let sent = self.made_up(&mut MadeUp::now());
         let Some(environment) = self.environment.clone() else {
             let values = Values::default();
-            let given = self.given.clone();
-            let made = self.draft.outgoing_with(given, &values, For::Sending)?;
-            let trace = Trace::of(&self, &values)?;
+            let given = sent.given.clone();
+            let made = sent.draft.outgoing_with(given, &values, For::Sending)?;
+            let trace = Trace::of(&sent, &values)?;
             let terms = Terms {
                 proxy: Some(self.proxy.with(sources)),
                 limits: made.limits,
@@ -298,13 +312,13 @@ impl Unsent {
             })));
         };
         let tunnel = usable(tunnel, &environment, sources)?;
-        let uses = self.draft.uses(self.given.clone())?;
-        if uses.has_mistyped {
-            return Err(DraftProblem::Mistyped.into());
+        let mut uses = sent.draft.uses(sent.given.clone())?;
+        if let Some(problem) = uses.wrong.take() {
+            return Err(problem.into());
         }
         let (values, asked) =
             read_values(&environment, &uses, &typed, sources).map_err(NotSent::of_a_value)?;
-        send_guard::check_places(&self.draft, &uses, &values)?;
+        send_guard::check_places(&sent.draft, &uses, &values)?;
         if !asked.is_empty() {
             return Ok(Step::AskSecrets(Box::new(SecretsAsked {
                 unsent: self,
@@ -317,7 +331,7 @@ impl Unsent {
             limits,
             follows,
             ..
-        } = (self.draft).outgoing_with(self.given.clone(), &values, For::Sending)?;
+        } = (sent.draft).outgoing_with(sent.given.clone(), &values, For::Sending)?;
         check_hosts(&environment, &values, &outgoing, sources)?;
         // In clear there is nobody to verify, nor anybody to show a certificate to.
         let tls = match &environment.says.tls {
@@ -331,7 +345,7 @@ impl Unsent {
             Some(tunnel) => Some(tunnel.route(&environment, sources)?),
             None => None,
         };
-        let trace = Trace::of(&self, &values)?;
+        let trace = Trace::of(&sent, &values)?;
         let asks = environment.kind.as_ref().map(|kind| kind.asks);
         let terms = Terms {
             environment: Some(environment.key()),

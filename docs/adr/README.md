@@ -19,7 +19,7 @@ accepts it.
 | [005](0005-out-of-scope.md) | What SpelaionAPI leaves out, why, and what there is instead | Accepted |
 | [006](0006-other-kinds-of-request.md) | GraphQL as a type of `[body]`; WebSocket and gRPC as a `type` of the request, with `[[messages]]` | Proposed |
 | [007](0007-variables-in-more-places.md) | `[variables]` in a folder and in the person's own file, below the environment; an environment that `extends` another | Proposed |
-| [008](0008-made-up-values.md) | `{{$guid}}` and the rest: values made up when a request is sent | Proposed |
+| [008](0008-made-up-values.md) | `{{$guid}}` and the rest: values made up when a request is sent | Accepted |
 | [009](0009-tests-of-an-answer.md) | `tests`: rows that say what has to be true of an answer, without scripts | Proposed |
 | [010](0010-order-and-runs.md) | `order`, a number in each file, for the tree; what running a folder is | Accepted |
 | [011](0011-trust-with-nobody-in-front.md) | `spelaionapi run` in a CI: each permission is an option of the command, and never a file | Proposed |

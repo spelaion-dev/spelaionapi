@@ -1,6 +1,6 @@
 import { createContext, type FormEvent, type ReactNode, type Ref, useCallback, useContext, useEffect, useId, useImperativeHandle, useLayoutEffect, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem } from "../bindings";
+import { commands, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, type MadeUpItem } from "../bindings";
 import { errorText } from "../errorText";
 import type { VariableCommand } from "../keymap";
 import { platformOf } from "../platform";
@@ -33,10 +33,14 @@ export type VariableActions = {
 const NOTHING: VariableActions = { focused: () => undefined, pointed: () => undefined, written: () => undefined, menu: () => false };
 
 const Known = createContext<Variables | null>(null);
+const NO_MADE_UP: readonly MadeUpItem[] = [];
+const MadeUp = createContext<readonly MadeUpItem[]>(NO_MADE_UP);
 const Actions = createContext<VariableActions>(NOTHING);
 
 /** What each variable is worth now; `null` while it is not known. */
 export const useKnownVariables = () => useContext(Known);
+/** What can be made up when a request is sent, with an example of each; none while it is not known. */
+export const useMadeUp = () => useContext(MadeUp);
 export const useVariableActions = () => useContext(Actions);
 
 /** What the app's commands ask of the field that had the focus last. */
@@ -75,6 +79,12 @@ export function VariablesProvider({
   const { t } = useTranslation("shell");
   const [card, setCard] = useState<Card | null>(null);
   const [menu, setMenu] = useState<{ readonly x: number; readonly y: number; readonly target: FieldTarget } | null>(null);
+  const [madeUp, setMadeUp] = useState(NO_MADE_UP);
+  useEffect(() => {
+    void commands.madeUpValues().then((result) => {
+      if (result.status === "ok") setMadeUp(result.data);
+    });
+  }, []);
   const last = useRef<FieldTarget | null>(null);
   const timer = useRef<ReturnType<typeof setTimeout>>(undefined);
   const after = useCallback((ms: number, act: () => void) => {
@@ -188,7 +198,7 @@ export function VariablesProvider({
   return (
     <Actions.Provider value={actions}>
       <Known.Provider value={variables}>
-        {children}
+        <MadeUp.Provider value={madeUp}>{children}</MadeUp.Provider>
         {menu !== null && <Menu x={menu.x} y={menu.y} label={t("variables.menu")} items={items()} onClose={() => setMenu(null)} />}
         {card !== null && variables !== null && (
           <VariableCard

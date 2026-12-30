@@ -12,6 +12,7 @@ use crate::collections::{
     Beside, Body, BodyFileProblem, Content, Part, Row, Unreplaced, open_body_file, replaced,
     see_body_file, to_be_sent,
 };
+use crate::made_up;
 
 /// What is sent, and what it says it is.
 #[derive(Default)]
@@ -124,6 +125,9 @@ impl From<Unreplaced> for DraftProblem {
     fn from(left: Unreplaced) -> Self {
         match left {
             Unreplaced::Variable(name) => Self::Variable { name },
+            // Where one can be, it was made up before.
+            Unreplaced::MadeUp(name) if made_up::is_one(&name) => Self::MadeUpHere { name },
+            Unreplaced::MadeUp(name) => Self::NotMadeUp { name },
             Unreplaced::Mistyped => Self::Mistyped,
         }
     }

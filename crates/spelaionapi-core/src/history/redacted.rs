@@ -11,7 +11,8 @@ use spelaion_files::FileOf;
 
 use crate::body::Body as AnswerBody;
 use crate::collections::{
-    Auth, Body, Content, Part, Row, around_variables, has_mistyped, replaced, variable_names,
+    Auth, Body, Content, Part, Row, around_variables, has_made_up, has_mistyped, replaced,
+    variable_names,
 };
 use crate::environments::{Unsent, Values};
 use crate::folders::id_in_team;
@@ -218,7 +219,8 @@ impl Trace {
             };
             // The name of a variable can be the secret that it has, and is none.
             let is_variable = |name: &&str| values.get(name).is_some();
-            if !has_mistyped(text) && variable_names(text).iter().all(is_variable) {
+            let has_others = has_mistyped(text) || has_made_up(text);
+            if !has_others && variable_names(text).iter().all(is_variable) {
                 around_variables(text, out)
             } else {
                 out(text)

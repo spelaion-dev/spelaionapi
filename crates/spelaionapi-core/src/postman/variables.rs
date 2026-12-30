@@ -9,6 +9,7 @@ use super::secret_places::{TakenOut, for_people, is_secret, left_to_variables};
 use super::work::Work;
 use super::{LeftOut, What, Worth};
 use crate::collections::{is_variable_name, variable_names};
+use crate::made_up;
 use crate::secrets::is_secret_name;
 
 /// The name of each variable here. Two of them never differ only in their case: a keychain may
@@ -100,13 +101,30 @@ impl Names {
         to
     }
 
-    /// `text` with its variables as they are called here.
+    /// `text` with its variables as they are called here. What is made up when it is sent is
+    /// called the same.
     pub fn written(&mut self, text: &str) -> String {
+        self.with_names(text, true)
+    }
+
+    /// The same, where nothing is made up: in a server, in what says who sends, and in what a
+    /// variable is worth. There it is a variable, that a person gives a value.
+    pub fn all_variables(&mut self, text: &str) -> String {
+        self.with_names(text, false)
+    }
+
+    fn with_names(&mut self, text: &str, can_be_made_up: bool) -> String {
         let mut now = String::with_capacity(text.len());
         let mut from = 0;
         for (at, name) in named_in(text) {
             now.push_str(&text[from..at.start]);
-            now.push_str(&format!("{{{{{}}}}}", self.of(name)));
+            let is_kept = can_be_made_up && name.starts_with('$') && made_up::is_one(name);
+            let called = if is_kept {
+                name.to_owned()
+            } else {
+                self.of(name)
+            };
+            now.push_str(&format!("{{{{{called}}}}}"));
             from = at.end;
         }
         now.push_str(&text[from..]);

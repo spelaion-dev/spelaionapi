@@ -17,7 +17,7 @@ use regex::Regex;
 
 use url::form_urlencoded;
 
-use crate::collections::{Auth, Body, Content, Row, variables_in};
+use crate::collections::{Auth, Body, Content, Piece, Row, pieces, variables_in};
 
 pub(crate) use address::{Kind, server_in, server_read_in, user_read_in};
 
@@ -307,12 +307,13 @@ fn is_for_people(user: &str, after: &str) -> bool {
     is_server && is_sentence && ends_as_email
 }
 
-/// Past the `{{name}}` that starts at `at`.
+/// Past the `{{name}}`, or the `{{$name}}`, that starts at `at`.
 fn variable_at(text: &str, at: usize) -> Option<usize> {
-    let name = text.as_bytes()[at..].strip_prefix(b"{{")?;
-    let is_of_it = |byte: &u8| byte.is_ascii_alphanumeric() || b"_-.".contains(byte);
-    let len = name.iter().position(|byte| !is_of_it(byte))?;
-    (len > 0 && name[len..].starts_with(b"}}")).then_some(at + len + 4)
+    let after = text.get(at..)?.strip_prefix("{{")?;
+    let end = after.find(['{', '}'])?;
+    let whole = &text[at..at + 2 + end + after[end..].starts_with("}}").then_some(2)?];
+    let is_one = matches!(pieces(whole)[..], [Piece::Variable(_) | Piece::MadeUp(_)]);
+    is_one.then_some(at + whole.len())
 }
 
 /// Where `text` starts to say what it is: after its first spaces and variables.

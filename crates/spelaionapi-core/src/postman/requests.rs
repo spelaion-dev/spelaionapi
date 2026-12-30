@@ -380,7 +380,7 @@ impl Reader {
             };
             value.map(text_of)
         };
-        let mut read = |name: &str| self.names.written(&field(name).unwrap_or_default());
+        let mut read = |name: &str| self.names.all_variables(&field(name).unwrap_or_default());
         Some(match kind.as_str() {
             "noauth" => Auth::None,
             "basic" => {

@@ -4,13 +4,16 @@
 import { acceptCompletion, autocompletion, type Completion, type CompletionContext, type CompletionResult, closeCompletion, completionStatus, pickedCompletion } from "@codemirror/autocomplete";
 import { type Extension, Prec, StateEffect } from "@codemirror/state";
 import { Decoration, type DecorationSet, EditorView, keymap, ViewPlugin, type ViewUpdate } from "@codemirror/view";
+import type { MadeUpItem } from "./bindings";
 import { hasValue, type Variables, type Worth } from "./useVariables";
 import type { FieldTarget, Spot } from "./variableTarget";
-import { MOST, startedAt, variableAt, variablesIn } from "./variables";
+import { isMadeUp, MOST, nameOf, offered, pieces, startedAt, variableAt } from "./variables";
 
 /** What the editor asks of the page, read each time: none of it makes the editor again. */
 export type EditorBridge = {
   readonly variables: Variables | null;
+  /** What can be made up when it is sent; none while it is not known. */
+  readonly madeUp: readonly MadeUpItem[];
   readonly worthText: (worth: Worth) => string;
   readonly focused: (target: FieldTarget) => void;
   readonly pointed: (target: FieldTarget, at: { readonly name: string; readonly spot: Spot } | null) => void;
@@ -28,15 +31,17 @@ const WITH_VALUE = Decoration.mark({ class: "code-variable" });
 const WITHOUT = Decoration.mark({ class: "code-variable code-variable-without" });
 
 /** Those in sight, a little more at each side so that none is cut. */
-function coloured(view: EditorView, variables: Variables | null): DecorationSet {
+function coloured(view: EditorView, { variables, madeUp }: EditorBridge): DecorationSet {
   const marks = [];
   let done = 0;
   for (const { from, to } of view.visibleRanges) {
     const start = Math.max(done, from - AROUND);
     const text = view.state.sliceDoc(start, Math.min(view.state.doc.length, to + AROUND));
-    for (const one of variablesIn(text)) {
-      const mark = variables === null || hasValue(variables.worth.get(one.name)) ? WITH_VALUE : WITHOUT;
-      marks.push(mark.range(start + one.from, start + one.to));
+    for (const one of pieces(text)) {
+      if (one.kind === "text" || one.kind === "mistyped") continue;
+      const name = nameOf(text, one);
+      const isKnown = one.kind === "made" ? madeUp.length === 0 || isMadeUp(name, madeUp) : variables === null || hasValue(variables.worth.get(name));
+      marks.push((isKnown ? WITH_VALUE : WITHOUT).range(start + one.from, start + one.to));
       done = start + one.to;
     }
   }
@@ -91,7 +96,7 @@ export function targetOf(view: EditorView): FieldTarget {
 
 function completions(bridge: { readonly current: EditorBridge }) {
   /** Made again only when the variables are others: a list of a thousand is asked for at each letter. */
-  let made: { readonly of: Variables; readonly options: readonly Completion[] } | null = null;
+  let made: { readonly of: Variables | null; readonly madeUp: readonly MadeUpItem[]; readonly variables: readonly Completion[]; readonly values: readonly Completion[] } | null = null;
   const apply = (view: EditorView, option: Completion, from: number) => {
     const { head } = view.state.selection.main;
     const started = startedAt(view.state.sliceDoc(Math.max(0, head - AROUND), head), view.state.sliceDoc(head, head + AROUND));
@@ -100,12 +105,23 @@ function completions(bridge: { readonly current: EditorBridge }) {
     view.dispatch({ changes: { from, to, insert }, selection: { anchor: from + insert.length }, scrollIntoView: true, userEvent: "input.complete", annotations: pickedCompletion.of(option) });
   };
   return (context: CompletionContext): CompletionResult | null => {
-    const { variables, worthText } = bridge.current;
-    if (variables === null) return null;
-    const typed = context.matchBefore(/\{\{[\w.-]*/);
-    if (typed === null) return null;
-    if (made?.of !== variables) made = { of: variables, options: variables.all.map(({ name, worth }) => ({ label: name, detail: worthText(worth), apply })) };
-    return { from: typed.from + 2, options: made.options, validFor: /^[\w.-]*$/ };
+    const { variables, madeUp, worthText } = bridge.current;
+    const before = context.matchBefore(/\{\{(\$[\w.:+-]*|[\w.-]*)/);
+    if (before === null) return null;
+    if (made === null || made.of !== variables || made.madeUp !== madeUp) {
+      made = {
+        of: variables,
+        madeUp,
+        variables: (variables?.all ?? []).map(({ name, worth }) => ({ label: name, detail: worthText(worth), apply })),
+        // After the variables, whatever their names.
+        values: madeUp.map(({ name, example }) => ({ label: name, detail: example, apply, boost: -1 })),
+      };
+    }
+    const typed = before.text.slice(2);
+    const options = offered(typed, made.variables, made.values);
+    if (options.length === 0) return null;
+    // With the first letter what is offered is another list.
+    return { from: before.from + 2, options, validFor: typed === "" ? /^$/ : typed.startsWith("$") ? /^\$[\w.:+-]*$/ : /^[\w.-]+$/ };
   };
 }
 
@@ -119,10 +135,10 @@ export function editorVariables(bridge: { readonly current: EditorBridge }): Ext
   };
   const colours = ViewPlugin.define(
     (view) => ({
-      marks: coloured(view, bridge.current.variables),
+      marks: coloured(view, bridge.current),
       update(update: ViewUpdate) {
         const isAsked = update.transactions.some((one) => one.effects.some((effect) => effect.is(variablesChanged)));
-        if (update.docChanged || update.viewportChanged || isAsked) this.marks = coloured(update.view, bridge.current.variables);
+        if (update.docChanged || update.viewportChanged || isAsked) this.marks = coloured(update.view, bridge.current);
         if (update.docChanged) bridge.current.written();
         // One that arrives after the editor lost the focus would stay open over what took it.
         if (!update.view.hasFocus && completionStatus(update.state) !== null) {

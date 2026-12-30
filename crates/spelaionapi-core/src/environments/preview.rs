@@ -12,13 +12,15 @@ use super::preparing::{NotSent, Unsent, check_hosts};
 use super::secret_values::{Values, values_without_secrets};
 use super::send_guard;
 use crate::collections::{Auth, Body, Row, variable_names};
+use crate::made_up::MadeUp;
 use crate::secrets::{Hiding, is_secret_name};
-use crate::send::{
-    BodyShown, Client, Draft, DraftProblem, For, HeaderFrom, Made, Uses, Whole, up_to_path,
-};
+use crate::send::{BodyShown, Client, Draft, For, HeaderFrom, Made, Uses, Whole, up_to_path};
 
 /// In the place of what may be a secret and is written in the request.
 const HIDDEN: &str = "zzhiddenzz";
+
+/// In the place of what is made up when it is sent, as `{{$guid}}`.
+const MADE_UP: &str = "zzmadeupzz";
 
 /// What a request would be sent as. It has no secret, nor what may be one.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -96,6 +98,11 @@ impl Words {
                 marks.push((mark, Piece::Variable(name.clone())));
             }
         }
+        if text.contains(MADE_UP) {
+            let mark = format!("{{{{{MADE_UP}}}}}");
+            text = text.replace(MADE_UP, &mark);
+            marks.push((mark, Piece::WhenSent));
+        }
         let text = hide(&text);
         let mut pieces = Vec::new();
         let mut rest = text.as_str();
@@ -127,14 +134,20 @@ impl Unsent {
         if let Some(environment) = &self.environment {
             way.check(environment, sources)?;
         }
-        let uses = self.draft.uses(self.given.clone())?;
+        // As a send does, once what is trusted was looked at. What each one will be is not known.
+        self = self.made_up(&mut MadeUp::as_word(MADE_UP));
+        let mut uses = self.draft.uses(self.given.clone())?;
+        if self.environment.is_some()
+            && let Some(problem) = uses.wrong.take()
+        {
+            return Err(problem.into());
+        }
         let mut words = Words {
             names: uses.names.clone(),
             boundary: None,
         };
         let values = || match &self.environment {
             None => Ok(Values::default()),
-            Some(_) if uses.has_mistyped => Err(DraftProblem::Mistyped.into()),
             Some(environment) => {
                 values_without_secrets(environment, &uses, sources, |name| words.of(name))
                     .map_err(NotSent::of_a_value)
@@ -287,20 +300,23 @@ fn boundary_of(draft: &Draft, made: &Made) -> Option<String> {
     Some(boundary.to_owned())
 }
 
-/// What the `Content-Length` of a body says. A secret that was not read has no length.
+/// What the `Content-Length` of a body says. A secret that was not read has no length, nor has what
+/// is not made up yet.
 fn length_of(sent: &Made, known: &Values) -> Option<Piece> {
     let secrets: Vec<String> = known.secrets();
     let words: Vec<String> = secrets.iter().filter_map(|name| known.get(name)).collect();
     let body = sent.outgoing.body();
-    let has_secret = body.shown().iter().any(|piece| match piece {
-        BodyShown::Text(text) => words.iter().any(|word| text.contains(word)),
+    let is_not_known = body.shown().iter().any(|piece| match piece {
+        BodyShown::Text(text) => {
+            text.contains(MADE_UP) || words.iter().any(|word| text.contains(word))
+        }
         BodyShown::File { .. } => false,
     });
     match body.len() {
         _ if !body.has_known_len() => Some(Piece::WhenSent),
         // The request says it itself, if it has to.
         0 => None,
-        _ if has_secret => Some(Piece::WhenSent),
+        _ if is_not_known => Some(Piece::WhenSent),
         len => Some(Piece::Text(len.to_string())),
     }
 }

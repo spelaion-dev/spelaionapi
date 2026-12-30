@@ -746,6 +746,11 @@ fn what_a_folder_cannot_say() {
             RequestProblem::Braces,
         ),
         (
+            "base_url = \"https://{{$guid}}.a/v1\"",
+            "base_url",
+            RequestProblem::MadeUpInServer,
+        ),
+        (
             "base_url = \"https://a/?k=1\"",
             "base_url",
             RequestProblem::QueryInUrl,

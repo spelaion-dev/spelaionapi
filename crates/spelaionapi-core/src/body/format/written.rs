@@ -54,7 +54,9 @@ fn read(
     for piece in pieces(text) {
         match piece {
             Piece::Text(text) => layout.read(text.as_bytes(), to)?,
-            Piece::Variable(name) => layout.variable(format!("{{{{{name}}}}}").as_bytes(), to)?,
+            Piece::Variable(name) | Piece::MadeUp(name) => {
+                layout.variable(format!("{{{{{name}}}}}").as_bytes(), to)?
+            }
             Piece::Mistyped => layout.read(b"{{", to)?,
         }
     }

@@ -9,6 +9,7 @@ use spelaion_files::FileOf;
 use super::guard::{Beside, is_same_host, is_same_server};
 use super::model::{Auth, FolderDefaults, Options, Request, Row};
 use super::tree::{Collections, Defaults};
+use crate::made_up::MadeUp;
 use crate::problem::FileProblem;
 use crate::secrets::{is_secret_name, may_have_secret};
 use crate::trust::Vetted;
@@ -239,6 +240,20 @@ impl Inherited {
     /// says it.
     pub fn follow_redirects(&self) -> Option<&Resolved<bool>> {
         self.follow_redirects.as_ref()
+    }
+
+    /// With what `making` makes up in what the folders give, but for what cannot be: it is told
+    /// when it is sent.
+    pub(crate) fn made_up(&mut self, making: &mut MadeUp) {
+        if let Some(base) = &mut self.base_url {
+            base.value = making.in_address(&base.value);
+        }
+        for header in &mut self.headers {
+            making.in_row(&mut header.value);
+        }
+        if let Some(auth) = &mut self.auth {
+            making.in_auth(&mut auth.value);
+        }
     }
 
     pub(super) fn in_folder(beside: Beside) -> Self {
