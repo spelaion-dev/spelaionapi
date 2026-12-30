@@ -698,6 +698,22 @@ fn texts_of_auth(auth: Option<&Auth>) -> Vec<&str> {
             .chain(session_token)
             .map(String::as_str)
             .collect(),
+        Some(Auth::Jwt {
+            algorithm: _,
+            key,
+            claims,
+            header,
+            expires_in: _,
+            place: _,
+            name,
+            prefix,
+        }) => [key, claims]
+            .into_iter()
+            .chain(header)
+            .chain(name)
+            .chain(prefix)
+            .map(String::as_str)
+            .collect(),
         Some(Auth::None) | None => Vec::new(),
     }
 }

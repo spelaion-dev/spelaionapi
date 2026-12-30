@@ -197,7 +197,11 @@ impl Unsent {
         let length = length_of(&sent, &known, is_made_up);
         let headers = headers(&made, &words, &auth, &told, cookies, length);
         let address = made.outgoing.address();
-        let address = words.pieces(&address, |text| Hiding::new(HIDDEN).address(text));
+        let mut address = words.pieces(&address, |text| Hiding::new(HIDDEN).address(text));
+        if let Some(pair) = made.outgoing.signed_parameter(WHEN_SENT) {
+            // The keys that make it have nothing left that may be a secret.
+            address.extend(words.pieces(&pair, |text| text.to_owned()));
+        }
         Ok(Preview {
             method: made.outgoing.method().to_owned(),
             address,
@@ -296,6 +300,7 @@ fn used_as_secrets(draft: &Draft, whole: &Whole) -> BTreeSet<String> {
                 add("token", Some(secret));
             }
         }
+        Auth::Jwt { key, .. } => add("token", Some(key)),
     }
     found
 }

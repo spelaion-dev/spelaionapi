@@ -1040,6 +1040,18 @@ fn a_file_that_is_wrong_says_where_and_repeats_no_value() {
     for (text, line, field) in [
         ("[variables]\na = 1", 3, "variables.a"),
         ("[variables]\na = { secret = 1 }", 3, "variables.a"),
+        ("[variables]\na = { secret_file = 1 }", 3, "variables.a"),
+        ("[variables]\na = { secret_file = \" \" }", 3, "variables.a"),
+        (
+            "[variables]\na = { secret_file = \"${hunter2}\" }",
+            3,
+            "variables.a",
+        ),
+        (
+            "[variables]\na = { secret = \"keychain\", secret_file = \"hunter2\" }",
+            3,
+            "variables.a",
+        ),
         (
             "[variables]\na = { secret = \"keychain\", hunter2 = 1 }",
             3,

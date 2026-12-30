@@ -85,7 +85,7 @@ pub(crate) fn resolve(
     }
     address = with_path(&address, &path)?;
     let mut user = None;
-    let mut is_signed = false;
+    let mut made_when_sent = None;
     match given.auth {
         Auth::None => {}
         Auth::Basic { username, password } => user = Some((username, password)),
@@ -106,7 +106,31 @@ pub(crate) fn resolve(
                 }
             }
         }
-        Auth::Aws { .. } => is_signed = true,
+        // What is made when it is sent lasts for a while. Neither it nor its keys are ever copied,
+        // whatever was asked for: a command would sign nothing with them.
+        Auth::Aws { .. } => {
+            let name = "Authorization".to_owned();
+            made_when_sent = Some((name, "AWS4-HMAC-SHA256".to_owned()));
+        }
+        Auth::Jwt {
+            place: Some(ApiKeyPlace::Query),
+            name,
+            ..
+        } => {
+            let name = name.unwrap_or_else(|| "access_token".to_owned());
+            let sign = if address.contains('?') { '&' } else { '?' };
+            address = format!("{address}{sign}{}={HIDDEN}", encoded(name.trim()));
+            hiding.hidden.push(name);
+        }
+        Auth::Jwt {
+            place: None | Some(ApiKeyPlace::Header),
+            name,
+            prefix,
+            ..
+        } => {
+            let name = name.unwrap_or_else(|| "Authorization".to_owned());
+            made_when_sent = Some((name, prefix.unwrap_or_else(|| "Bearer".to_owned())));
+        }
     }
     let mut body = draft.body.clone();
     if secrets == Secrets::Hidden {
@@ -125,11 +149,9 @@ pub(crate) fn resolve(
             hiding.body(body);
         }
     }
-    if is_signed {
-        // A signature is made as it is sent, and lasts for some minutes. Neither it nor its keys
-        // are ever copied, whatever was asked for: a command would sign nothing with them.
-        let name = "Authorization".to_owned();
-        headers.push(Row::new(&*name, format!("AWS4-HMAC-SHA256 {HIDDEN}")));
+    if let Some((name, before)) = made_when_sent {
+        let value = format!("{before} {HIDDEN}");
+        headers.push(Row::new(name.trim(), value.trim_start()));
         hiding.hidden.push(name);
     }
     Ok(Resolved {

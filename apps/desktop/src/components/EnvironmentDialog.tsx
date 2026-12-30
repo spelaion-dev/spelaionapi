@@ -19,12 +19,13 @@ function ValueField({ row, place, isMissing, onChange }: { row: number; place: V
   switch (place.place) {
     case "text":
     case "reference":
+    case "keyFile":
       return (
         <input
           type="text"
           className="rows-field"
           aria-label={label}
-          placeholder={place.place === "reference" ? t("environment.referenceExample") : undefined}
+          placeholder={place.place === "text" ? undefined : t(`environment.${place.place}Example`)}
           spellCheck={false}
           autoComplete="off"
           value={place.value}

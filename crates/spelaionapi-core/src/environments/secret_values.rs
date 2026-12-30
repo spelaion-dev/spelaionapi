@@ -18,7 +18,8 @@ use spelaion_files::vars::{self, Variable, VariableError};
 use spelaion_files::{FileOf, Secret};
 
 use super::folder::{ChangeError, OpenEnvironment};
-use super::model::{SecretAt, Value};
+use super::model::{KeyFile, SecretAt, Value};
+use super::tls_files::{TlsFileProblem, key_in};
 use crate::collections::{link_on_the_way, variable_names};
 use crate::known_secrets::KnownSecrets;
 use crate::problem::FileProblem;
@@ -191,6 +192,16 @@ pub enum ValueError {
     },
     #[error("the secret of the variable `{name}` was not read: {error}")]
     Secret { name: String, error: SecretError },
+    #[error("the file of the variable `{name}`, {file}: {problem}")]
+    KeyFile {
+        name: String,
+        /// As the environment's file has it.
+        file: String,
+        problem: TlsFileProblem,
+    },
+    /// It would be sent, and a private key never is.
+    #[error("the variable `{name}` is the file of a key, which can only sign")]
+    KeyElsewhere { name: String },
     /// Where the team's folder is, which the names of its secrets start with.
     #[error("the environment's folder could not be found: {detail}")]
     Folder { detail: String },
@@ -237,7 +248,7 @@ pub(super) fn is_own(value: Option<&Value>) -> bool {
         Some(Value::Secret(SecretAt { secret })) => {
             matches!(secret.parse(), Ok(SecretReference::Keychain))
         }
-        Some(Value::Text(_)) | None => false,
+        Some(Value::Text(_) | Value::KeyFile(_)) | None => false,
     }
 }
 
@@ -260,10 +271,19 @@ pub(super) fn read_values(
             detail: error.to_string(),
         }
     })?;
-    for (name, reference) in secrets {
-        let read = match typed.get(name) {
-            Some(secret) => ReadSecret::Found(secret.clone()),
-            None => {
+    for (name, at) in secrets {
+        let read = match (typed.get(name), at) {
+            (_, At::KeyFile(written)) => {
+                let whole = expanded(name, written, environment.personal(), sources)?;
+                let not_read = |problem| ValueError::KeyFile {
+                    name: name.clone(),
+                    file: written.clone(),
+                    problem,
+                };
+                ReadSecret::Found(key_in(environment, &whole).map_err(not_read)?)
+            }
+            (Some(secret), At::Reference(_)) => ReadSecret::Found(secret.clone()),
+            (None, At::Reference(reference)) => {
                 let own = own_entry(&file, &environment.id, name);
                 let source: SecretSource =
                     secret_source(reference, &file, &own).map_err(|problem| {
@@ -308,7 +328,13 @@ pub(super) fn values_without_secrets(
 }
 
 /// A secret of an environment: the name of its variable, and where it is.
-type SecretNamed<'a> = (&'a String, &'a String);
+type SecretNamed<'a> = (&'a String, At<'a>);
+
+/// Where a secret is, as the environment's file has it.
+enum At<'a> {
+    Reference(&'a String),
+    KeyFile(&'a String),
+}
 
 /// The variables that are no secret, and the ones that are.
 fn read_texts<'a>(
@@ -334,7 +360,14 @@ fn read_texts<'a>(
                 }
                 values.by_name.insert(name.clone(), Worth::Text(text));
             }
-            Some(Value::Secret(at)) => secrets.push((name, &at.secret)),
+            Some(Value::Secret(at)) => secrets.push((name, At::Reference(&at.secret))),
+            // Whoever writes a request says where each variable goes, and may be a team.
+            Some(Value::KeyFile(_)) if !uses.only_sign.contains(name) => {
+                return Err(ValueError::KeyElsewhere { name: name.clone() });
+            }
+            Some(Value::KeyFile(KeyFile { secret_file })) => {
+                secrets.push((name, At::KeyFile(secret_file)));
+            }
         }
     }
     // Nothing is asked for one that is not sent: what it is compared with is then not known.
@@ -363,7 +396,13 @@ pub(super) fn values_with_words(
                 return Err(ValueError::None { name: name.clone() });
             }
             None => continue,
-            Some(Value::Secret(_)) => Worth::Secret(Secret::new(word(name))),
+            // As in a send: a key that is a file only signs.
+            Some(Value::KeyFile(_))
+                if uses.names.contains(name) && !uses.only_sign.contains(name) =>
+            {
+                return Err(ValueError::KeyElsewhere { name: name.clone() });
+            }
+            Some(Value::Secret(_) | Value::KeyFile(_)) => Worth::Secret(Secret::new(word(name))),
             Some(Value::Text(text)) => {
                 let worth = expanded(name, text, environment.personal(), sources)?;
                 if may_be_told(name, text, &worth) {
@@ -485,6 +524,9 @@ pub(super) fn shown(
         Value::Secret(at) => Shown::Secret {
             reference: shown_reference(&at.secret).to_owned(),
         },
+        Value::KeyFile(at) => Shown::Secret {
+            reference: at.secret_file.clone(),
+        },
         Value::Text(text) => match expanded(name, text, environment.personal(), sources) {
             Ok(shown) if may_be_told(name, text, &shown) => Shown::Text(shown),
             Ok(_) => Shown::Hidden,
@@ -494,6 +536,8 @@ pub(super) fn shown(
                 ValueError::None { .. }
                 | ValueError::Reference { .. }
                 | ValueError::Secret { .. }
+                | ValueError::KeyFile { .. }
+                | ValueError::KeyElsewhere { .. }
                 | ValueError::Folder { .. },
             ) => Shown::None,
         },

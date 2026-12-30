@@ -171,6 +171,9 @@ impl Saved {
                     // A command can have one.
                     self.read([&Some(at.secret.clone())]);
                 }
+                Value::KeyFile(_) => {
+                    self.secret_names.insert(name.clone());
+                }
             }
         }
         self.named(&texts);

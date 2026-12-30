@@ -62,6 +62,8 @@ pub enum NotWritten {
     /// Also each time, with the moment in it: an old one is worth nothing.
     #[error("each send signs it for AWS, and k6 does not")]
     SignedForAws,
+    #[error("each send makes its JWT, and the script cannot")]
+    HasJwt,
 }
 
 impl From<NotSent> for NotWritten {
@@ -334,6 +336,7 @@ fn wanted(
     // Before anything is signed with a word that is no key.
     match parts_of(&unsent).auth {
         Auth::Aws { .. } => return Err(NotWritten::SignedForAws),
+        Auth::Jwt { .. } => return Err(NotWritten::HasJwt),
         Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. } => {}
     }
     let WithWords {
@@ -807,6 +810,44 @@ export default function () {
         );
         assert_eq!(of_the_folder.left_out, left_out);
         assert_eq!(of_the_folder.text, "");
+
+        let token = |key: &str, more: &str| {
+            request(&format!(
+                "[auth]\ntype = \"jwt\"\nalgorithm = \"HS256\"\nkey = \"{key}\"\nclaims = '{{}}'\n{more}"
+            ))
+        };
+        // A variable that is the file of a key somewhere is a secret here too.
+        let of_the_other =
+            "schema_version = 1\n[variables]\ntwo = { secret_file = \"C:/two.pem\" }\n";
+        let of_a_token = of_files(
+            &[
+                ("apis/a/signed.toml", &token("{{one}}", "")),
+                ("apis/a/used.toml", &body(["{{one}}", "{{two}}", "-"])),
+                ("apis/a/written.toml", &body([keys[0], keys[1], "-"])),
+                ("environments/e.toml", &environment),
+                ("environments/other.toml", of_the_other),
+            ],
+            Some("e"),
+        );
+        let left_out = [("signed".to_owned(), NotWritten::HasJwt)];
+        assert_eq!(of_a_token.left_out, left_out);
+        assert_eq!(of_a_token.requests, 2);
+        for key in &keys[..2] {
+            assert!(!of_a_token.text.contains(key), "{}", of_a_token.text);
+        }
+        // It only signs: a request that would send it is not in it, and its file is not looked for.
+        let of_a_file = of_files(
+            &[
+                ("apis/a/signed.toml", &token("{{two}}", "")),
+                ("apis/a/used.toml", &body(["{{two}}", "-", "-"])),
+                ("environments/e.toml", of_the_other),
+            ],
+            Some("e"),
+        );
+        assert_eq!(of_a_file.left_out[0], left_out[0]);
+        let refused = of_a_file.left_out[1].1.to_string();
+        assert!(refused.contains("can only sign"), "{refused}");
+        assert_eq!((of_a_file.left_out.len(), &*of_a_file.text), (2, ""));
 
         // One that does not load, as no key is written: what can be nothing else.
         let keys = ["AKIAIOSFODNN7EXAMPLE", "hunter2xyz", "hunter3xyz"];

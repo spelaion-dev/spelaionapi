@@ -527,14 +527,36 @@ export type AuthItem_Deserialize =
 /**  It says nothing, whatever its folders say. */
 { type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem } | { type: "aws"; accessKey: string; secretKey: string; 
 /**  Only some keys have one. */
-sessionToken?: string | null; region: string; service: string };
+sessionToken?: string | null; region: string; service: string } | { type: "jwt"; algorithm: JwtAlgorithmItem; key: string; 
+/**  A JSON object, as text; and so is the header. */
+claims: string; header?: string | null; 
+/**
+ *  In seconds. `null`: its claims say its times, or nothing does. Zero: what is typed is no
+ *  time.
+ */
+expiresIn?: number | null; 
+/**  `null`: in a header. */
+place?: KeyPlaceItem | null; 
+/**  `null`: what is usual where it goes; and so is the prefix. */
+name?: string | null; prefix?: string | null };
 
 /**  How a request says who sends it. It may hold a secret: it has no `Debug`. */
 export type AuthItem_Serialize = 
 /**  It says nothing, whatever its folders say. */
 { type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem } | { type: "aws"; accessKey: string; secretKey: string; 
 /**  Only some keys have one. */
-sessionToken: string | null; region: string; service: string };
+sessionToken: string | null; region: string; service: string } | { type: "jwt"; algorithm: JwtAlgorithmItem; key: string; 
+/**  A JSON object, as text; and so is the header. */
+claims: string; header: string | null; 
+/**
+ *  In seconds. `null`: its claims say its times, or nothing does. Zero: what is typed is no
+ *  time.
+ */
+expiresIn: number | null; 
+/**  `null`: in a header. */
+place: KeyPlaceItem | null; 
+/**  `null`: what is usual where it goes; and so is the prefix. */
+name: string | null; prefix: string | null };
 
 export type AuthMethodItem = "agent" | "key" | "password" | "keyboardInteractive";
 
@@ -1215,6 +1237,8 @@ export type DraftItem_Serialize = {
 export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "notMadeUp"; name: string } | { kind: "madeUpHere"; name: string } | { kind: "tooMuchMadeUp" } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "serverInPath" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
 /**  A field that AWS cannot be told. */
 { kind: "notForAws"; field: AwsFieldItem } | 
+/**  Why a token cannot be made. */
+{ kind: "notJwt"; problem: JwtProblemItem } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  What is typed for how long it may take is no time. */
@@ -1778,6 +1802,11 @@ export type InheritedTimesItem_Serialize = {
 	whole: InheritedTimeItem_Serialize,
 };
 
+/**  The algorithms of a token. */
+export type JwtAlgorithmItem = "HS256" | "HS384" | "HS512" | "RS256" | "RS384" | "RS512" | "PS256" | "PS384" | "PS512" | "ES256" | "ES384" | "ES512";
+
+export type JwtProblemItem = "claims" | "header" | "algorithmInHeader" | "timesTwice" | "noTime" | "noKey" | "notPrivateKey" | "keyWithPassword" | "anotherKey";
+
 export type KeepForItem = "week" | "month" | "year" | "always";
 
 /**  What comes of asking for them to be kept. */
@@ -2028,7 +2057,11 @@ export type NotInEnvironmentItem_Deserialize =
 /**  What the person trusts could not be read. */
 { kind: "trust"; detail: string } | 
 /**  The network profile that it goes through cannot be used. */
-{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Deserialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Deserialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | 
+/**  The file of the key that a variable is. */
+{ kind: "keyFile"; name: string; file: string; problem: TlsFileProblemItem } | 
+/**  A variable that is the file of a key, where it would be sent. */
+{ kind: "keyElsewhere"; name: string } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
@@ -2039,7 +2072,11 @@ export type NotInEnvironmentItem_Serialize =
 /**  What the person trusts could not be read. */
 { kind: "trust"; detail: string } | 
 /**  The network profile that it goes through cannot be used. */
-{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | 
+/**  The file of the key that a variable is. */
+{ kind: "keyFile"; name: string; file: string; problem: TlsFileProblemItem } | 
+/**  A variable that is the file of a key, where it would be sent. */
+{ kind: "keyElsewhere"; name: string } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Something of the environment that k6 does not send with. */
 export type NotInScriptItem = "tunnel" | "tls";
@@ -2056,12 +2093,12 @@ export type NotWrittenItem = NotWrittenItem_Serialize | NotWrittenItem_Deseriali
 /**  Why a request is not in the script. */
 export type NotWrittenItem_Deserialize = { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "notSent"; error: CommandError_Deserialize } | { kind: "secret"; names: string[] } | 
 /**  With its `$`. */
-{ kind: "madeUp"; name: string } | { kind: "signedForAws" };
+{ kind: "madeUp"; name: string } | { kind: "signedForAws" } | { kind: "hasJwt" };
 
 /**  Why a request is not in the script. */
 export type NotWrittenItem_Serialize = { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "notSent"; error: CommandError_Serialize } | { kind: "secret"; names: string[] } | 
 /**  With its `$`. */
-{ kind: "madeUp"; name: string } | { kind: "signedForAws" };
+{ kind: "madeUp"; name: string } | { kind: "signedForAws" } | { kind: "hasJwt" };
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
@@ -3493,7 +3530,9 @@ export type UsedVariableItem_Serialize = {
 /**  What a variable is worth in an environment's file: a text, or where its secret is. */
 export type ValueItem = { kind: "text"; value: string } | 
 /**  `keychain`, `prompt`…: never the secret. */
-{ kind: "secret"; value: string };
+{ kind: "secret"; value: string } | 
+/**  The file of a key, which only signs. */
+{ kind: "keyFile"; value: string };
 
 /**  Which way a request went. */
 export type WayItem = { kind: "directly" } | { kind: "profile"; name: string } | { kind: "proxy"; 

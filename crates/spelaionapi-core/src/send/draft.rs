@@ -10,7 +10,7 @@ use super::Limits;
 use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
-use super::signing::AwsField;
+use super::signing::{AwsField, JwtProblem};
 use crate::collections::{
     Auth, Body, BodyFileProblem, Content, FolderDefaults, Inherited, NotReplaced, Options,
     PathProblem, Request, Row, Together, encoded_in_path, fill_path, replace_in_address, replaced,
@@ -87,6 +87,8 @@ pub enum DraftProblem {
     KeyInHeader { name: String },
     #[error("the `{field}` that AWS is told is empty, or has what it cannot have")]
     NotForAws { field: AwsField },
+    #[error("the token is not signed: {problem}")]
+    NotJwt { problem: JwtProblem },
     #[error("the file {file} is not sent: {problem}")]
     BodyFile {
         /// As the request names it.
@@ -108,7 +110,7 @@ pub enum DraftProblem {
     FileNotTrusted(Box<FileNow>),
 }
 
-/// What the values of `auth` say, in the order they are looked at.
+/// What the values of `auth` say, in the order they are looked at, but for the key of a token.
 fn texts_of(auth: &Auth) -> Vec<&String> {
     match auth {
         Auth::None => Vec::new(),
@@ -126,7 +128,38 @@ fn texts_of(auth: &Auth) -> Vec<&String> {
             .chain(session_token)
             .chain([region, service])
             .collect(),
+        Auth::Jwt {
+            algorithm: _,
+            key: _,
+            claims,
+            header,
+            expires_in: _,
+            place: _,
+            name,
+            prefix,
+        } => [claims]
+            .into_iter()
+            .chain(header)
+            .chain(name)
+            .chain(prefix)
+            .collect(),
     }
+}
+
+/// The key of a token, if it is what says who sends it: it signs, and is never sent.
+fn key_of(auth: &Auth) -> Option<&String> {
+    match auth {
+        Auth::Jwt { key, .. } => Some(key),
+        Auth::None
+        | Auth::Basic { .. }
+        | Auth::Bearer { .. }
+        | Auth::ApiKey { .. }
+        | Auth::Aws { .. } => None,
+    }
+}
+
+fn names_in(text: &str) -> Vec<String> {
+    variable_names(text).into_iter().map(Into::into).collect()
 }
 
 /// The variables of what is sent, each once and in order.
@@ -137,6 +170,8 @@ pub(crate) struct Uses {
     pub address: String,
     /// The ones of the name of a file.
     pub in_files: Vec<String>,
+    /// The ones that are only in the key of a token. They are not sent.
+    pub only_sign: Vec<String>,
     /// The ones that only say which server a folder's credential is for. They are not sent.
     pub to_compare: Vec<String>,
     /// The first thing that is never replaced: a `{{` that starts none, or what cannot be made up.
@@ -145,7 +180,7 @@ pub(crate) struct Uses {
 
 impl Uses {
     fn add(&mut self, text: &str) -> Vec<String> {
-        let names: Vec<String> = variable_names(text).into_iter().map(Into::into).collect();
+        let names = names_in(text);
         for name in &names {
             if !self.names.contains(name) {
                 self.names.push(name.clone());
@@ -280,6 +315,15 @@ impl Draft {
             let names = uses.add(file);
             uses.in_files.extend(names);
         }
+        // The last ones: what is there already is sent too.
+        let is_new = |name: &&String| !uses.names.contains(name);
+        let key = key_of(&whole.given.auth);
+        let of_the_key: Vec<String> = key.iter().flat_map(|key| names_in(key)).collect();
+        let only_sign: Vec<String> = of_the_key.iter().filter(is_new).cloned().collect();
+        uses.only_sign = only_sign;
+        if let Some(key) = key {
+            uses.add(key);
+        }
         for base in &whole.given.own_servers {
             let names = variable_names(base).into_iter().map(str::to_owned);
             uses.to_compare.extend(names);
@@ -380,7 +424,8 @@ impl Draft {
         let address = whole.address();
         let start = whole.start().to_owned();
         let files = self.body.iter().flat_map(|b| content::values_of(b).files);
-        let texts = [&address].into_iter().chain(self.texts(&whole.given));
+        let texts = self.texts(&whole.given).chain(key_of(&whole.given.auth));
+        let texts = [&address].into_iter().chain(texts);
         content::check_variables(texts.chain(files), worth)?;
         let given = whole.given;
 
@@ -413,14 +458,14 @@ impl Draft {
 
         let mut in_query = String::new();
         let mut signs = None;
-        match auth::written(&given.auth, |value| Ok(replaced(value, worth)?))? {
+        match auth::written(&given.auth, made_for, |value| Ok(replaced(value, worth)?))? {
             None => {}
             Some(auth::Written::Header { name, value }) => {
                 headers.push((name, value));
                 from.push(HeaderFrom::Auth(given.auth_file));
             }
             Some(auth::Written::Parameter { pair }) => in_query = pair,
-            Some(auth::Written::Signs(keys)) => signs = Some((Arc::new(keys), given.auth_file)),
+            Some(auth::Written::Signs(all)) => signs = Some((Arc::new(all), given.auth_file)),
         }
 
         let mut in_path = BTreeMap::new();
@@ -459,10 +504,10 @@ impl Draft {
         let from = headers.iter().map(|(name, _)| name.clone()).zip(from);
         let mut from: Vec<_> = from.collect();
         let mut outgoing = Outgoing::new(&self.method, &address, &headers, written.payload)?;
-        if let Some((keys, file)) = signs {
+        if let Some((signs, file)) = signs {
             let by = |name| (name, HeaderFrom::Auth(file.clone()));
-            from.extend(keys.header_names().map(by));
-            outgoing.signs = Some(keys);
+            from.extend(signs.header_names().into_iter().map(by));
+            outgoing.signs = Some(signs);
         }
         // `{{a}}//b.test` goes to `b.test` when `a` is `https:`, and a review takes it for a path.
         if !outgoing.is_for_server_of(&start) {
@@ -545,6 +590,19 @@ impl Parts {
                 let keys = [access_key, secret_key, region, service];
                 keys.into_iter().chain(session_token).for_each(&mut one);
             }
+            Auth::Jwt {
+                algorithm: _,
+                key,
+                claims,
+                header,
+                expires_in: _,
+                place: _,
+                name: _,
+                prefix,
+            } => {
+                let texts = [key, claims].into_iter().chain(header).chain(prefix);
+                texts.for_each(&mut one);
+            }
         }
         match &mut self.body {
             Some(Body::Json(content) | Body::Xml(content) | Body::Text(content)) => match content {
@@ -603,6 +661,20 @@ impl Parts {
                     *key = value(key)?;
                 }
             }
+            Auth::Jwt {
+                algorithm: _,
+                key,
+                claims,
+                header,
+                expires_in: _,
+                place: _,
+                name: _,
+                prefix,
+            } => {
+                for text in [key, claims].into_iter().chain(header).chain(prefix) {
+                    *text = value(text)?;
+                }
+            }
         }
         let mut path = BTreeMap::new();
         for (name, text) in &self.path {
@@ -637,7 +709,7 @@ impl Parts {
         if let Auth::Basic { username, password } = &self.auth {
             user = Some((value(username)?, value(password)?));
         } else {
-            match auth::written(&self.auth, value)? {
+            match auth::written(&self.auth, For::Seeing, value)? {
                 None => {}
                 Some(auth::Written::Header { name, value }) => headers.push(Row::new(name, value)),
                 Some(auth::Written::Parameter { pair }) => in_query = pair,
@@ -772,7 +844,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, CollectionsFolder, Content, Part};
+    use crate::collections::{ApiKeyPlace, CollectionsFolder, Content, JwtAlgorithm, Part};
 
     fn draft(address: &str) -> Draft {
         Draft {
@@ -1194,11 +1266,101 @@ mod tests {
         );
     }
 
+    fn token(place: Option<ApiKeyPlace>, name: Option<&str>, prefix: Option<&str>) -> Auth {
+        Auth::Jwt {
+            algorithm: JwtAlgorithm::Hs256,
+            key: "s3cret".into(),
+            claims: "{}".into(),
+            header: None,
+            expires_in: None,
+            place,
+            name: name.map(Into::into),
+            prefix: prefix.map(Into::into),
+        }
+    }
+
+    #[test]
+    fn a_token_is_alone_in_its_header() {
+        for (name, own) in [
+            (None, "authorization"),
+            (Some("X-Token"), "x-token"),
+            // Of two that say who sends it, a server takes the one that it wants.
+            (Some("X-Token"), "Authorization"),
+        ] {
+            let mut both = with_auth("http://a", token(None, name, None));
+            both.headers = vec![Row::new(own, "y")];
+            assert_eq!(refused(&both), DraftProblem::TwoCredentials, "{own}");
+        }
+        let mut both = with_auth("http://a", token(Some(ApiKeyPlace::Query), None, None));
+        both.headers = vec![Row::new("Authorization", "y")];
+        assert_eq!(refused(&both), DraftProblem::TwoCredentials);
+    }
+
+    #[test]
+    fn a_token_goes_where_it_is_said_and_with_what_is_said_before() {
+        use ApiKeyPlace::{Header, Query};
+        for (auth, headers, parameter) in [
+            (
+                token(None, None, None),
+                vec![("authorization", "Bearer later")],
+                None,
+            ),
+            (
+                token(Some(Header), Some("X-Token"), Some("")),
+                vec![("x-token", "later")],
+                None,
+            ),
+            (
+                token(None, None, Some(" JWT ")),
+                vec![("authorization", "JWT later")],
+                None,
+            ),
+            (
+                token(Some(Query), None, None),
+                vec![],
+                Some("?access_token=later"),
+            ),
+            (
+                token(Some(Query), Some("a&b"), Some("x")),
+                vec![],
+                Some("?a%26b=x+later"),
+            ),
+        ] {
+            let outgoing = with_auth("http://a", auth).outgoing().unwrap();
+            let shown = outgoing.signed_headers("later");
+            let shown: Vec<_> = shown
+                .iter()
+                .map(|(a, b)| (a.as_str(), b.as_str()))
+                .collect();
+            assert_eq!(shown, headers);
+            assert_eq!(outgoing.signed_parameter("later").as_deref(), parameter);
+        }
+        for (auth, problem) in [
+            (
+                token(None, Some("Host"), None),
+                DraftProblem::KeyInHeader {
+                    name: "Host".into(),
+                },
+            ),
+            (token(None, Some(" "), None), DraftProblem::NoKeyName),
+            (
+                token(None, None, Some("a\r\nX-Evil: 1")),
+                DraftProblem::Outgoing(OutgoingProblem::NotHeaderValue {
+                    name: "Authorization".into(),
+                }),
+            ),
+        ] {
+            assert_eq!(refused(&with_auth("http://a", auth)), problem);
+        }
+    }
+
     #[test]
     fn the_authentication_of_a_folder_goes_only_to_its_server() {
         let base = "base_url = \"https://api.test/v1\"";
         for auth in [
             r#"{ type = "aws", access_key = "{{p}}", secret_key = "{{p}}", region = "r", service = "s3" }"#,
+            r#"{ type = "jwt", algorithm = "HS256", key = "{{p}}", claims = "{}" }"#,
+            r#"{ type = "jwt", algorithm = "HS256", key = "{{p}}", claims = "{}", in = "query" }"#,
             r#"{ type = "basic", username = "a", password = "{{p}}" }"#,
             r#"{ type = "bearer", token = "{{p}}" }"#,
             r#"{ type = "api_key", name = "X-Team", value = "{{p}}", in = "header" }"#,

@@ -247,6 +247,81 @@ pub enum Auth {
         /// As AWS calls it to sign: `s3`, or `execute-api` for an API Gateway.
         service: String,
     },
+    /// A JSON Web Token (RFC 7519), signed when it is sent.
+    Jwt {
+        algorithm: JwtAlgorithm,
+        /// Holds a variable, such as `{{reports_key}}`: a text for HS, and a private key in PEM for
+        /// the others. It signs, and is never sent.
+        #[schemars(regex(pattern = VARIABLE))]
+        key: String,
+        /// A JSON object, as text: `{ "iss": "shop", "sub": "{{api_user}}" }`.
+        claims: String,
+        /// What its header has besides `alg` and `typ`, as a JSON object too.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        header: Option<String>,
+        /// In seconds, from 1: it is sent with its `iat` and its `exp`, from that moment. Without
+        /// it, it has the times that its claims say, or none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(range(min = 1))]
+        expires_in: Option<u32>,
+        /// Where it goes: in a header, if it does not say it.
+        #[serde(rename = "in", skip_serializing_if = "Option::is_none")]
+        place: Option<ApiKeyPlace>,
+        /// Of the header or of the parameter: `Authorization` or `access_token`, if it does not say
+        /// it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        name: Option<String>,
+        /// What goes before it, and a space. In a header, `Bearer` if it does not say it.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        prefix: Option<String>,
+    },
+}
+
+/// The algorithms of a token, as RFC 7518 calls them. `none`, which signs nothing, is not one.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum JwtAlgorithm {
+    Hs256,
+    Hs384,
+    Hs512,
+    Rs256,
+    Rs384,
+    Rs512,
+    Ps256,
+    Ps384,
+    Ps512,
+    Es256,
+    Es384,
+    Es512,
+}
+
+impl JwtAlgorithm {
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Hs256 => "HS256",
+            Self::Hs384 => "HS384",
+            Self::Hs512 => "HS512",
+            Self::Rs256 => "RS256",
+            Self::Rs384 => "RS384",
+            Self::Rs512 => "RS512",
+            Self::Ps256 => "PS256",
+            Self::Ps384 => "PS384",
+            Self::Ps512 => "PS512",
+            Self::Es256 => "ES256",
+            Self::Es384 => "ES384",
+            Self::Es512 => "ES512",
+        }
+    }
+}
+
+/// What the header or the parameter of a token is called.
+fn name_of_token(place: Option<ApiKeyPlace>, name: Option<&String>) -> &str {
+    match (name, place) {
+        (Some(name), _) => name.trim(),
+        (None, None | Some(ApiKeyPlace::Header)) => "Authorization",
+        // As RFC 6750 calls it.
+        (None, Some(ApiKeyPlace::Query)) => "access_token",
+    }
 }
 
 /// What a signature for AWS is sent with, besides `Authorization` and the session's token.
@@ -262,6 +337,10 @@ impl Auth {
                 place: ApiKeyPlace::Header,
                 ..
             } => Some(name.trim()),
+            Self::Jwt { place, name, .. } => match place {
+                None | Some(ApiKeyPlace::Header) => Some(name_of_token(*place, name.as_ref())),
+                Some(ApiKeyPlace::Query) => None,
+            },
             Self::None
             | Self::ApiKey {
                 place: ApiKeyPlace::Query,
@@ -276,6 +355,7 @@ impl Auth {
             Self::None => None,
             Self::Basic { .. } | Self::Bearer { .. } | Self::Aws { .. } => self.header(),
             Self::ApiKey { name, .. } => Some(name),
+            Self::Jwt { place, name, .. } => Some(name_of_token(*place, name.as_ref())),
         }
     }
 
@@ -284,7 +364,11 @@ impl Auth {
         let own = self.header();
         let is = |name: &str| name.eq_ignore_ascii_case(header);
         let goes_with_it = match self {
-            Self::None | Self::Basic { .. } | Self::Bearer { .. } | Self::ApiKey { .. } => false,
+            Self::None
+            | Self::Basic { .. }
+            | Self::Bearer { .. }
+            | Self::ApiKey { .. }
+            | Self::Jwt { .. } => false,
             Self::Aws { session_token, .. } => {
                 WITH_THE_SIGNATURE.into_iter().any(is)
                     || (session_token.is_some() && is("x-amz-security-token"))

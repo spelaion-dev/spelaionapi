@@ -24,7 +24,7 @@ const words = (query: string) => query.toLocaleLowerCase().split(/\s+/).filter((
  *  never looked at. One with no name is always there: it is what keeps the rest from being saved. */
 function isFound({ name, place, value }: VariableRow, looked: readonly string[]): boolean {
   if (name.trim() === "") return true;
-  const says = `${name} ${place === "text" || place === "reference" ? value : ""}`.toLocaleLowerCase();
+  const says = `${name} ${place === "text" || place === "reference" || place === "keyFile" ? value : ""}`.toLocaleLowerCase();
   return looked.every((word) => says.includes(word));
 }
 

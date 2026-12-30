@@ -16,7 +16,7 @@ use regex::Regex;
 use url::{Host, Position, Url, form_urlencoded};
 
 use super::payload::Payload;
-use super::signing::AwsKeys;
+use super::signing::Signs;
 
 /// What a send without a `User-Agent` of its own says.
 const OUR_NAME: &str = concat!("SpelaionAPI/", env!("CARGO_PKG_VERSION"));
@@ -57,7 +57,7 @@ pub struct Outgoing {
     pub(super) headers: HeaderMap,
     pub(super) body: Payload,
     /// What signs it, each time that it is sent. It is for its server and for no other.
-    pub(super) signs: Option<Arc<AwsKeys>>,
+    pub(super) signs: Option<Arc<Signs>>,
 }
 
 impl fmt::Debug for Outgoing {
@@ -178,7 +178,30 @@ impl Outgoing {
     /// what is not known until it is sent.
     pub(crate) fn signed_headers(&self, later: &str) -> Vec<(String, String)> {
         let signs = self.signs.as_ref();
-        signs.map_or_else(Vec::new, |keys| keys.shown(self, later))
+        signs.map_or_else(Vec::new, |signs| signs.shown_headers(self, later))
+    }
+
+    /// The same of what it is signed with at the end of its query: `&name=value`.
+    pub(crate) fn signed_parameter(&self, later: &str) -> Option<String> {
+        let pair = self.signs.as_ref()?.shown_parameter(later)?;
+        Some(format!("{}{pair}", self.before_a_parameter()))
+    }
+
+    /// With `pair`, which is encoded, at the end of its query.
+    pub(super) fn with_parameter(&self, pair: &str) -> Result<Self, hyper::http::Error> {
+        let target = format!("{}{}{pair}", self.target, self.before_a_parameter());
+        Ok(Self {
+            target: PathAndQuery::try_from(target)?,
+            ..self.clone()
+        })
+    }
+
+    fn before_a_parameter(&self) -> &'static str {
+        match self.target.query() {
+            None => "?",
+            Some(query) if query.is_empty() || query.ends_with('&') => "",
+            Some(_) => "&",
+        }
     }
 
     /// What its `Host` says.

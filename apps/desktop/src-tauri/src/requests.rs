@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
-    ResolveError, Resolved, Row, SaveError, Times, TreeItem,
+    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, JwtAlgorithm, Part,
+    Request, ResolveError, Resolved, Row, SaveError, Times, TreeItem,
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
@@ -344,6 +344,22 @@ pub enum AuthItem {
         session_token: Option<String>,
         region: String,
         service: String,
+    },
+    #[serde(rename_all = "camelCase")]
+    Jwt {
+        algorithm: JwtAlgorithmItem,
+        key: String,
+        /// A JSON object, as text; and so is the header.
+        claims: String,
+        header: Option<String>,
+        /// In seconds. `null`: its claims say its times, or nothing does. Zero: what is typed is no
+        /// time.
+        expires_in: Option<u32>,
+        /// `null`: in a header.
+        place: Option<KeyPlaceItem>,
+        /// `null`: what is usual where it goes; and so is the prefix.
+        name: Option<String>,
+        prefix: Option<String>,
     },
 }
 
@@ -712,10 +728,7 @@ impl From<&Auth> for AuthItem {
             Auth::ApiKey { name, value, place } => Self::ApiKey {
                 name,
                 value,
-                place: match place {
-                    ApiKeyPlace::Header => KeyPlaceItem::Header,
-                    ApiKeyPlace::Query => KeyPlaceItem::Query,
-                },
+                place: place.into(),
             },
             Auth::Aws {
                 access_key,
@@ -730,6 +743,99 @@ impl From<&Auth> for AuthItem {
                 region,
                 service,
             },
+            Auth::Jwt {
+                algorithm,
+                key,
+                claims,
+                header,
+                expires_in,
+                place,
+                name,
+                prefix,
+            } => Self::Jwt {
+                algorithm: algorithm.into(),
+                key,
+                claims,
+                header,
+                expires_in,
+                place: place.map(Into::into),
+                name,
+                prefix,
+            },
+        }
+    }
+}
+
+/// The algorithms of a token.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "UPPERCASE")]
+pub enum JwtAlgorithmItem {
+    Hs256,
+    Hs384,
+    Hs512,
+    Rs256,
+    Rs384,
+    Rs512,
+    Ps256,
+    Ps384,
+    Ps512,
+    Es256,
+    Es384,
+    Es512,
+}
+
+impl From<JwtAlgorithm> for JwtAlgorithmItem {
+    fn from(algorithm: JwtAlgorithm) -> Self {
+        match algorithm {
+            JwtAlgorithm::Hs256 => Self::Hs256,
+            JwtAlgorithm::Hs384 => Self::Hs384,
+            JwtAlgorithm::Hs512 => Self::Hs512,
+            JwtAlgorithm::Rs256 => Self::Rs256,
+            JwtAlgorithm::Rs384 => Self::Rs384,
+            JwtAlgorithm::Rs512 => Self::Rs512,
+            JwtAlgorithm::Ps256 => Self::Ps256,
+            JwtAlgorithm::Ps384 => Self::Ps384,
+            JwtAlgorithm::Ps512 => Self::Ps512,
+            JwtAlgorithm::Es256 => Self::Es256,
+            JwtAlgorithm::Es384 => Self::Es384,
+            JwtAlgorithm::Es512 => Self::Es512,
+        }
+    }
+}
+
+impl From<JwtAlgorithmItem> for JwtAlgorithm {
+    fn from(algorithm: JwtAlgorithmItem) -> Self {
+        match algorithm {
+            JwtAlgorithmItem::Hs256 => Self::Hs256,
+            JwtAlgorithmItem::Hs384 => Self::Hs384,
+            JwtAlgorithmItem::Hs512 => Self::Hs512,
+            JwtAlgorithmItem::Rs256 => Self::Rs256,
+            JwtAlgorithmItem::Rs384 => Self::Rs384,
+            JwtAlgorithmItem::Rs512 => Self::Rs512,
+            JwtAlgorithmItem::Ps256 => Self::Ps256,
+            JwtAlgorithmItem::Ps384 => Self::Ps384,
+            JwtAlgorithmItem::Ps512 => Self::Ps512,
+            JwtAlgorithmItem::Es256 => Self::Es256,
+            JwtAlgorithmItem::Es384 => Self::Es384,
+            JwtAlgorithmItem::Es512 => Self::Es512,
+        }
+    }
+}
+
+impl From<ApiKeyPlace> for KeyPlaceItem {
+    fn from(place: ApiKeyPlace) -> Self {
+        match place {
+            ApiKeyPlace::Header => Self::Header,
+            ApiKeyPlace::Query => Self::Query,
+        }
+    }
+}
+
+impl From<KeyPlaceItem> for ApiKeyPlace {
+    fn from(place: KeyPlaceItem) -> Self {
+        match place {
+            KeyPlaceItem::Header => Self::Header,
+            KeyPlaceItem::Query => Self::Query,
         }
     }
 }
@@ -743,10 +849,7 @@ impl From<AuthItem> for Auth {
             AuthItem::ApiKey { name, value, place } => Self::ApiKey {
                 name,
                 value,
-                place: match place {
-                    KeyPlaceItem::Header => ApiKeyPlace::Header,
-                    KeyPlaceItem::Query => ApiKeyPlace::Query,
-                },
+                place: place.into(),
             },
             AuthItem::Aws {
                 access_key,
@@ -760,6 +863,25 @@ impl From<AuthItem> for Auth {
                 session_token,
                 region,
                 service,
+            },
+            AuthItem::Jwt {
+                algorithm,
+                key,
+                claims,
+                header,
+                expires_in,
+                place,
+                name,
+                prefix,
+            } => Self::Jwt {
+                algorithm: algorithm.into(),
+                key,
+                claims,
+                header,
+                expires_in,
+                place: place.map(Into::into),
+                name,
+                prefix,
             },
         }
     }

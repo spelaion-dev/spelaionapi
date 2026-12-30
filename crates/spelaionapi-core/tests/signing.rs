@@ -3,6 +3,8 @@
 //! it was made of. And what tries to get around it: to have it signed for another server, and to
 //! find a key, a token or a signature in what is kept, told or copied.
 
+#[path = "signing/jwt.rs"]
+mod jwt;
 mod servers;
 
 use std::path::PathBuf;

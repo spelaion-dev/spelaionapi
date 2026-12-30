@@ -127,6 +127,22 @@ impl Inside {
                     self.add(Part::Auth, text);
                 }
             }
+            Auth::Jwt {
+                algorithm,
+                key,
+                claims,
+                header,
+                expires_in: _,
+                place: _,
+                name,
+                prefix,
+            } => {
+                self.add(Part::Auth, format!("{} {key}", algorithm.name()));
+                let texts = [Some(claims), header, name, prefix].into_iter().flatten();
+                for text in texts {
+                    self.add(Part::Auth, text);
+                }
+            }
         }
     }
 }

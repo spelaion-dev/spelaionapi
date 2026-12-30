@@ -532,6 +532,46 @@ async fn an_agent_is_not_told_what_signs_a_request() {
     person.assert_no_secret_kept();
 }
 
+/// Nor what a token is, nor its signature alone, also when the server says it back.
+#[tokio::test]
+async fn an_agent_is_not_told_a_token() {
+    let server = server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            let all = head.join("\n");
+            let token = all.split("Bearer ").nth(1).unwrap();
+            let token = token.split_whitespace().next().unwrap();
+            let parts: Vec<&str> = token.split('.').collect();
+            assert_eq!(parts.len(), 3);
+            let bytes: Vec<String> = token.bytes().map(|byte| format!("{byte:02x}")).collect();
+            let said = format!(
+                "it was {token}, signed {}, or {} in bytes",
+                parts[2],
+                bytes.join("")
+            );
+            talk.answer(&said).await;
+        }
+    })
+    .await;
+    let person = Person::new(&server);
+    person.write(
+        "apis/shop/_folder.toml",
+        "base_url = \"{{base}}\"\n[auth]\ntype = \"jwt\"\nalgorithm = \"HS256\"\n\
+         key = \"{{token}}\"\nclaims = '{ \"sub\": \"ana\" }'\nexpires_in = 60",
+    );
+    person.write("apis/shop/a.toml", "method = \"GET\"\nurl = \"/a\"");
+    let answered = person.send("shop/a", "dev").await.unwrap();
+    assert_eq!(server.seen.times("/a"), 1);
+    let body = answered.body.clone().unwrap();
+    assert_eq!(body, "it was ***, signed ***, or *** in bytes");
+    let told = format!("{answered:?}");
+    // `{"alg"`, as a token has it and in its bytes.
+    for part in ["eyJhbGci", "65794a68624763"] {
+        assert!(!told.contains(part), "{told}");
+    }
+    assert!(!told.contains(SECRET), "{told}");
+    person.assert_no_secret_kept();
+}
+
 /// What there is and is not allowed is told as what there is not.
 #[tokio::test]
 async fn another_environment_or_collection_is_as_one_that_is_not_there() {

@@ -308,7 +308,7 @@ function VariableCard({
     setBusy(false);
     if (result.status === "error") return setFailure(errorText(t, result.error));
     const now = result.data.variables[name];
-    if (now?.kind === "secret") {
+    if (now !== undefined && now.kind !== "text") {
       onClose();
       return onEditEnvironment(environment.id);
     }

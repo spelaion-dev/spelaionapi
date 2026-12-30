@@ -312,6 +312,17 @@
       "region": "La región de la firma de AWS está vacía, o no es una como eu-west-1. No se ha enviado nada.",
       "service": "El servicio de la firma de AWS está vacío, o no es uno como s3. No se ha enviado nada."
     },
+    "notJwt": {
+      "claims": "Los datos del token no son un objeto JSON, como { \"sub\": \"ana\" }. No se ha enviado nada.",
+      "header": "La cabecera del token no es un objeto JSON. No se ha enviado nada.",
+      "algorithmInHeader": "La cabecera del token dice «alg», y el algoritmo se elige en su propio campo. No se ha enviado nada.",
+      "timesTwice": "Los datos del token dicen «iat» o «exp», y «Dura, en segundos» también: deja solo uno. No se ha enviado nada.",
+      "noTime": "Lo que dura el token no es un número entero de segundos, 1 como mínimo. No se ha enviado nada.",
+      "noKey": "La clave que firma el token está vacía. No se ha enviado nada.",
+      "notPrivateKey": "Lo que firma el token no es una clave privada escrita como PEM, que es lo que necesita este algoritmo. No se ha enviado nada.",
+      "keyWithPassword": "La clave privada del token tiene contraseña, y esta versión no puede pedirla. No se ha enviado nada.",
+      "anotherKey": "La clave privada del token no sirve para el algoritmo elegido, o es demasiado corta. No se ha enviado nada."
+    },
     "noTime": "Uno de los tiempos de Opciones no es un número entero de segundos, 1 como mínimo. No se ha enviado nada."
   },
   "notSaved": {
@@ -916,7 +927,7 @@
     "linkedFolder": "es un enlace: lo que hay ahí no se lee",
     "nameNotText": "el nombre del archivo no es texto",
     "notVariableName": "el nombre de una variable lleva letras, números, «_», «-» y «.»",
-    "notValue": "es un texto, o «{ secret = \"…\" }»",
+    "notValue": "es un texto, «{ secret = \"…\" }» o «{ secret_file = \"…\" }»",
     "notReplaced": "un «${» no empieza ni «${user.nombre}» ni «${env:NOMBRE}»: escribe «$$» para un «$»",
     "notHost": "un servidor se escribe como un host, un host con su puerto, o *.example.com",
     "link": "es un enlace: lo que hay ahí puede estar fuera de la carpeta del equipo",
@@ -1027,6 +1038,7 @@
     "secret": "{{names}} puede ser un secreto, y no se ha podido quitar.",
     "madeUp": "«{{name}}» lo inventa la app en cada envío, y el script no puede inventarlo.",
     "signedForAws": "Va firmada para AWS en cada envío, y k6 no la firma.",
+    "hasJwt": "Su JWT se crea en cada envío, y el script no puede crearlo.",
     "notInIt": {
       "tunnel": "k6 no pasa por el perfil de red del entorno.",
       "tls": "k6 no usa los certificados del entorno, ni lo que dice de comprobar el servidor."
@@ -1109,7 +1121,8 @@
       "text": "En el archivo",
       "keychain": "Secreto, en el llavero",
       "prompt": "Secreto, se pide cada vez",
-      "reference": "Secreto, en otro sitio"
+      "reference": "Secreto, en otro sitio",
+      "keyFile": "Clave, en un archivo"
     },
     "nameOf": "Nombre de la variable {{row}}",
     "placeOf": "Dónde está el valor de la variable {{row}}",
@@ -1120,6 +1133,7 @@
     "askedFirst": "Se pide la primera vez que se usa",
     "asked": "Se pide antes de cada envío",
     "referenceExample": "env:NOMBRE, op://… o cmd:…",
+    "keyFileExample": "La ruta de su archivo, solo para firmar",
     "noName": "Hay una variable sin nombre.",
     "twice": "Hay dos variables que se llaman «{{name}}», o que solo se distinguen por las mayúsculas.",
     "limited": "Sus secretos solo van a algunos servidores",
@@ -1260,6 +1274,8 @@
     "doesNotLoad": "El entorno no carga, así que no se ha enviado nada. {{detail}}",
     "certificateElsewhere": "{{to}} no es uno de los servidores a los que puede ir el certificado de cliente de este entorno. No se ha enviado nada.",
     "tlsFile": "{{file}}: {{problem}}. No se ha enviado nada.",
+    "keyFile": "{{file}}, la clave de «{{name}}»: {{problem}}. No se ha enviado nada.",
+    "keyElsewhere": "«{{name}}» es el archivo de una clave: solo puede firmar, como clave de un JWT en Autenticación, y no se envía nunca. No se ha enviado nada.",
     "tunnel": "El perfil de red «{{name}}»: {{problem}}. No se ha enviado nada."
   },
   "secret": {
@@ -1283,7 +1299,8 @@
       "basic": "Basic",
       "bearer": "Bearer",
       "apiKey": "Clave de API",
-      "aws": "Firma de AWS"
+      "aws": "Firma de AWS",
+      "jwt": "JWT"
     },
     "username": "Usuario",
     "password": "Contraseña",
@@ -1299,6 +1316,17 @@
     "region": "Región",
     "service": "Servicio",
     "awsHelp": "La región y el servicio como los llama AWS: por ejemplo eu-west-1 y s3, o execute-api para una API Gateway. La petición se firma al enviarla, y la clave secreta no se envía nunca.",
+    "algorithm": "Algoritmo",
+    "sharedSecret": "Secreto que lo firma",
+    "privateKey": "Clave privada que lo firma",
+    "claims": "Datos del token (claims), en JSON",
+    "expiresIn": "Dura, en segundos",
+    "expiresHelp": "Desde el momento en que se envía, que le da su «iat» y su «exp». Vacío: lo que digan los datos.",
+    "neverEnds": "Nada dice cuándo caduca este token. Con unos segundos aquí, lleva su «iat» y su «exp» al enviarlo.",
+    "tokenHeader": "Más para su cabecera, en JSON (opcional)",
+    "headerName": "Cabecera",
+    "parameterName": "Parámetro",
+    "prefix": "Delante del token",
     "secretHelp": "Una petición solo se guarda con una variable aquí, como {{example}}: el secreto va en un entorno. Lo que se escribe se envía, y no se conserva.",
     "noneHelp": "Nada dice quién la envía, digan lo que digan sus carpetas.",
     "noFolder": "Esta petición no está en ninguna carpeta: nada dice quién la envía.",
@@ -1354,7 +1382,7 @@
     "noValue": "una de sus variables no tiene valor",
     "notWhole": "en el entorno de un equipo se nombra con su ruta completa",
     "notThere": "el archivo no está",
-    "notAFile": "no es un archivo, o es demasiado grande para ser un certificado",
+    "notAFile": "no es un archivo, o es demasiado grande para ser un certificado o una clave",
     "outside": "está fuera de los entornos del equipo",
     "unreadable": "no se ha podido leer: {{detail}}",
     "noCertificate": "no tiene ningún certificado escrito como PEM",

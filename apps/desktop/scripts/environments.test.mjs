@@ -15,6 +15,7 @@ const SAYS = {
     token: { kind: "secret", value: "keychain" },
     otp: { kind: "secret", value: "prompt" },
     ci: { kind: "secret", value: "env:CI_TOKEN" },
+    signer: { kind: "keyFile", value: "../keys/signer.pem" },
   },
 };
 

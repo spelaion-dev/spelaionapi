@@ -204,7 +204,95 @@
             "region",
             "service"
           ]
+        },
+        {
+          "description": "A JSON Web Token (RFC 7519), signed when it is sent.",
+          "type": "object",
+          "properties": {
+            "algorithm": {
+              "$ref": "#/$defs/JwtAlgorithm"
+            },
+            "claims": {
+              "description": "A JSON object, as text: `{ \"iss\": \"shop\", \"sub\": \"{{api_user}}\" }`.",
+              "type": "string"
+            },
+            "expires_in": {
+              "description": "In seconds, from 1: it is sent with its `iat` and its `exp`, from that moment. Without\nit, it has the times that its claims say, or none.",
+              "type": [
+                "integer",
+                "null"
+              ],
+              "format": "uint32",
+              "minimum": 1
+            },
+            "header": {
+              "description": "What its header has besides `alg` and `typ`, as a JSON object too.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "in": {
+              "description": "Where it goes: in a header, if it does not say it.",
+              "anyOf": [
+                {
+                  "$ref": "#/$defs/ApiKeyPlace"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "key": {
+              "description": "Holds a variable, such as `{{reports_key}}`: a text for HS, and a private key in PEM for\nthe others. It signs, and is never sent.",
+              "type": "string",
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
+            },
+            "name": {
+              "description": "Of the header or of the parameter: `Authorization` or `access_token`, if it does not say\nit.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "prefix": {
+              "description": "What goes before it, and a space. In a header, `Bearer` if it does not say it.",
+              "type": [
+                "string",
+                "null"
+              ]
+            },
+            "type": {
+              "type": "string",
+              "const": "jwt"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "algorithm",
+            "key",
+            "claims"
+          ]
         }
+      ]
+    },
+    "JwtAlgorithm": {
+      "description": "The algorithms of a token, as RFC 7518 calls them. `none`, which signs nothing, is not one.",
+      "type": "string",
+      "enum": [
+        "HS256",
+        "HS384",
+        "HS512",
+        "RS256",
+        "RS384",
+        "RS512",
+        "PS256",
+        "PS384",
+        "PS512",
+        "ES256",
+        "ES384",
+        "ES512"
       ]
     },
     "Options": {

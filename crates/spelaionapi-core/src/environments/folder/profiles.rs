@@ -238,6 +238,8 @@ impl EnvironmentsFolder {
                     | ValueError::Missing { .. }
                     | ValueError::Reference { .. }
                     | ValueError::Secret { .. }
+                    | ValueError::KeyFile { .. }
+                    | ValueError::KeyElsewhere { .. }
                     | ValueError::Folder { .. },
                 ) => continue,
             };

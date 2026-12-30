@@ -5,12 +5,13 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hyper::header::{HeaderValue, InvalidHeaderValue};
+use hyper::header::{HeaderName, HeaderValue, InvalidHeaderValue};
 use url::form_urlencoded;
 
+use super::content::For;
 use super::draft::DraftProblem;
 use super::outgoing::OutgoingProblem;
-use super::signing::AwsKeys;
+use super::signing::{AwsKeys, Goes, Jwt, Says, Signs};
 use crate::collections::{ApiKeyPlace, Auth, Together};
 
 /// Where the authentication goes. It holds the secret: it has no `Debug`.
@@ -24,14 +25,19 @@ pub(super) enum Written {
         pair: String,
     },
     /// Nothing is written yet: it is made of all that is sent.
-    Signs(AwsKeys),
+    Signs(Signs),
 }
 
 /// Whether what goes together says who sends it once, and in a place that says that and nothing
 /// else.
 pub(super) fn check_auth(given: &Together) -> Result<(), DraftProblem> {
     let auth = &given.auth;
-    if let Auth::ApiKey { name, .. } = auth {
+    let written = match auth {
+        Auth::ApiKey { name, .. } => Some(name),
+        Auth::Jwt { name, .. } => name.as_ref(),
+        Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::Aws { .. } => None,
+    };
+    if let Some(name) = written {
         if name.trim().is_empty() {
             return Err(DraftProblem::NoKeyName);
         }
@@ -61,9 +67,11 @@ pub(super) fn check_auth(given: &Together) -> Result<(), DraftProblem> {
     Ok(())
 }
 
-/// `auth` as it is sent. `replace` gives a value with its variables replaced.
+/// `auth` as it is sent. `replace` gives a value with its variables replaced: to be seen, with a
+/// word in the place of what is secret or may be.
 pub(super) fn written(
     auth: &Auth,
+    made_for: For,
     replace: impl Fn(&str) -> Result<String, DraftProblem>,
 ) -> Result<Option<Written>, DraftProblem> {
     // Here, where the name is known to be the authentication's.
@@ -118,7 +126,64 @@ pub(super) fn written(
                 &replace(service)?,
             );
             let not_signed = |field| DraftProblem::NotForAws { field };
-            Ok(Some(Written::Signs(keys.map_err(not_signed)?)))
+            let keys = keys.map_err(not_signed)?;
+            Ok(Some(Written::Signs(Signs::Aws(keys))))
+        }
+        Auth::Jwt {
+            algorithm,
+            key,
+            claims,
+            header: own_header,
+            expires_in,
+            place,
+            name: _,
+            prefix,
+        } => {
+            let name = auth.credential_name().unwrap_or_default().to_owned();
+            let place = place.unwrap_or(ApiKeyPlace::Header);
+            let prefix = match (prefix, place) {
+                (Some(prefix), _) => replace(prefix)?,
+                (None, ApiKeyPlace::Header) => "Bearer".to_owned(),
+                (None, ApiKeyPlace::Query) => String::new(),
+            };
+            let before = match prefix.trim() {
+                "" => String::new(),
+                prefix => format!("{prefix} "),
+            };
+            let goes = match place {
+                ApiKeyPlace::Header => {
+                    // What the token has can be in any header.
+                    if HeaderValue::from_str(&before).is_err() {
+                        let problem = OutgoingProblem::NotHeaderValue { name };
+                        return Err(DraftProblem::Outgoing(problem));
+                    }
+                    let Ok(read) = HeaderName::from_bytes(name.as_bytes()) else {
+                        let problem = OutgoingProblem::NotHeaderName { name };
+                        return Err(DraftProblem::Outgoing(problem));
+                    };
+                    Goes::Header { name: read, before }
+                }
+                ApiKeyPlace::Query => Goes::Parameter { name, before },
+            };
+            let says = Says {
+                algorithm: *algorithm,
+                claims: replace(claims)?,
+                header: own_header.as_deref().map(&replace).transpose()?,
+                expires_in: *expires_in,
+            };
+            let not_signed = |problem| DraftProblem::NotJwt { problem };
+            let token = match made_for {
+                For::Sending => Jwt::new(says, &replace(key)?).map_err(not_signed)?,
+                For::Seeing => {
+                    // A word in the place of a number would be no JSON.
+                    let mut texts = [claims].into_iter().chain(own_header);
+                    if !texts.any(|text| text.contains("{{")) {
+                        says.check().map_err(not_signed)?;
+                    }
+                    Jwt::to_be_seen(says)
+                }
+            };
+            Ok(Some(Written::Signs(Signs::Jwt(Box::new(token), goes))))
         }
     }
 }
@@ -172,6 +237,8 @@ pub(crate) fn secrets_of(
                 of_the_token(token),
             ]
         }
+        // It is never sent. It is taken out of what is kept as any other, whoever has it.
+        Auth::Jwt { key, .. } => vec![("key".to_owned(), replace(key)?)],
     })
 }
 

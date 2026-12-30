@@ -1769,6 +1769,21 @@ const steps = [
         await page.accessible(`what signs a request, in the ${theme} theme`);
         await page.shot(`90-auth-aws-${theme}`);
       }
+      // A token says how long it lasts, or that nothing does.
+      await chooseIn(kind, "jwt");
+      const tokenField = (label) => `document.getElementById([...document.querySelectorAll('.tab-panel:not([hidden]) .request-auth label')].find((one) => one.textContent === ${JSON.stringify(label)})?.htmlFor)`;
+      await page.waitFor("a token that never ends told", `document.querySelector('.tab-panel:not([hidden]) .request-auth')?.textContent.includes(${JSON.stringify(auth.neverEnds)})`);
+      await type(".request-auth .field:nth-of-type(2) input", "{{token}}");
+      await page.press("Escape");
+      await type(".request-auth textarea", '{ "iss": "shop", "sub": "ana" }');
+      await type(".request-auth .settings-number input", "300");
+      await page.waitFor("one that does not", `!document.querySelector('.tab-panel:not([hidden]) .request-auth')?.textContent.includes(${JSON.stringify(auth.neverEnds)})`);
+      await page.waitFor("where it goes and with what", `${tokenField(auth.headerName)}?.placeholder === 'Authorization' && ${tokenField(auth.prefix)}?.value === 'Bearer'`);
+      for (const theme of ["dark", "light"]) {
+        await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        await page.accessible(`a token that is signed, in the ${theme} theme`);
+        await page.shot(`91-auth-jwt-${theme}`);
+      }
       // Another type keeps what was written for it.
       await chooseIn(kind, "bearer");
       await holds(".request-auth .field input", "{{token}}");

@@ -80,6 +80,8 @@ export function CopyK6Dialog({
         return t("k6.madeUp", { name: why.name });
       case "signedForAws":
         return t("k6.signedForAws");
+      case "hasJwt":
+        return t("k6.hasJwt");
     }
   };
   const isWrong = timesText !== "" && times === null;

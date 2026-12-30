@@ -12,9 +12,9 @@ use spelaion_files::vars;
 use toml::Spanned;
 
 use super::hosts_guard::HostRule;
-use super::model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
+use super::model::{ENVIRONMENT_SCHEMA_VERSION, Environment, KeyFile, SecretAt, Tls, Value};
 use super::secret_values::check_reference;
-use super::tls_files::check_tls;
+use super::tls_files::{check_persons_file, check_tls};
 use crate::collections::{is_variable_name, with_lf};
 use crate::problem::{FileProblem, ProblemReason, check_version};
 
@@ -26,7 +26,7 @@ pub enum EnvironmentProblem {
     /// The system's keychain may ignore case, and one would have the secret of the other.
     #[error("another variable has the same name, but for its case")]
     SameButCase,
-    #[error("it is a text, or `{{ secret = \"…\" }}`")]
+    #[error("it is a text, `{{ secret = \"…\" }}` or `{{ secret_file = \"…\" }}`")]
     NotValue,
     #[error("{0}")]
     Reference(ReferenceProblem),
@@ -153,10 +153,18 @@ fn find(text: &str, field: &str) -> Option<Range<usize>> {
 fn read_value(value: toml::Value) -> Option<Value> {
     match value {
         toml::Value::String(text) => Some(Value::Text(text)),
-        toml::Value::Table(mut table) => match (table.remove("secret"), table.is_empty()) {
-            (Some(toml::Value::String(secret)), true) => Some(Value::Secret(SecretAt { secret })),
-            _ => None,
-        },
+        toml::Value::Table(mut table) => {
+            let mut named = |name: &str| match table.remove(name) {
+                Some(toml::Value::String(text)) => Some(text),
+                Some(_) | None => None,
+            };
+            let found = match (named("secret"), named("secret_file")) {
+                (Some(secret), None) => Value::Secret(SecretAt { secret }),
+                (None, Some(secret_file)) => Value::KeyFile(KeyFile { secret_file }),
+                (Some(_), Some(_)) | (None, None) => return None,
+            };
+            table.is_empty().then_some(found)
+        }
         toml::Value::Integer(_)
         | toml::Value::Float(_)
         | toml::Value::Boolean(_)
@@ -214,6 +222,11 @@ fn check(environment: &Environment, of: FileOf) -> Result<(), InvalidEnvironment
             Value::Secret(at) => {
                 if let Err(problem) = check_reference(&at.secret, of) {
                     return wrong(field(), EnvironmentProblem::Reference(problem));
+                }
+            }
+            Value::KeyFile(at) => {
+                if let Err(problem) = check_persons_file(&at.secret_file, of) {
+                    return wrong(field(), problem);
                 }
             }
         }

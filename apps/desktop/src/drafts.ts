@@ -23,7 +23,7 @@ import type {
   TextKindItem,
   TreeItemItem,
 } from "./bindings";
-import { NO_TIMES, type Times, timesItem, writtenTimes } from "./times.ts";
+import { NO_TIMES, secondsOf, type Times, timesItem, writtenTimes } from "./times.ts";
 import { idAfter, keyOf } from "./tree.ts";
 
 /** What is written in a request's tab, as typed. */
@@ -55,11 +55,22 @@ export type DraftAuth = {
   readonly sessionToken: string;
   readonly region: string;
   readonly service: string;
+  readonly algorithm: JwtAlgorithm;
+  readonly signingKey: string;
+  readonly claims: string;
+  readonly tokenHeader: string;
+  /** In seconds, as it is typed. */
+  readonly expiresIn: string;
+  readonly tokenName: string;
+  /** `null`: what is usual where the token goes. */
+  readonly prefix: string | null;
 };
 /** `inherit`: what its folder says. */
 export type AuthKind = "inherit" | AuthItem["type"];
 export type KeyPlace = Extract<AuthItem, { type: "apiKey" }>["place"];
-export const AUTH_KINDS = ["inherit", "none", "basic", "bearer", "apiKey", "aws"] as const satisfies readonly AuthKind[];
+export const AUTH_KINDS = ["inherit", "none", "basic", "bearer", "apiKey", "aws", "jwt"] as const satisfies readonly AuthKind[];
+export type JwtAlgorithm = Extract<AuthItem, { type: "jwt" }>["algorithm"];
+export const JWT_ALGORITHMS = ["HS256", "HS384", "HS512", "RS256", "RS384", "RS512", "PS256", "PS384", "PS512", "ES256", "ES384", "ES512"] as const satisfies readonly JwtAlgorithm[];
 
 /** What is written for each kind of body: changing the kind loses nothing of the others. */
 export type DraftBody = {
@@ -146,7 +157,27 @@ export type Tabs = {
 export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
 const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
-const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header", accessKey: "", secretKey: "", sessionToken: "", region: "", service: "" };
+const NO_AUTH: DraftAuth = {
+  kind: "inherit",
+  username: "",
+  password: "",
+  token: "",
+  keyName: "",
+  keyValue: "",
+  place: "header",
+  accessKey: "",
+  secretKey: "",
+  sessionToken: "",
+  region: "",
+  service: "",
+  algorithm: "HS256",
+  signingKey: "",
+  claims: "",
+  tokenHeader: "",
+  expiresIn: "",
+  tokenName: "",
+  prefix: null,
+};
 const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", times: NO_TIMES, nextRow: 1 };
 
 /** The lowest number that no new request has in its name. */
@@ -246,6 +277,19 @@ function writtenAuth(auth: AuthItem | null): DraftAuth {
       return { ...NO_AUTH, kind: "apiKey", keyName: auth.name, keyValue: auth.value, place: auth.place };
     case "aws":
       return { ...NO_AUTH, kind: "aws", accessKey: auth.accessKey, secretKey: auth.secretKey, sessionToken: auth.sessionToken ?? "", region: auth.region, service: auth.service };
+    case "jwt":
+      return {
+        ...NO_AUTH,
+        kind: "jwt",
+        algorithm: auth.algorithm,
+        signingKey: auth.key,
+        claims: auth.claims,
+        tokenHeader: auth.header ?? "",
+        expiresIn: auth.expiresIn === null ? "" : String(auth.expiresIn),
+        place: auth.place ?? "header",
+        tokenName: auth.name ?? "",
+        prefix: auth.prefix,
+      };
     default: {
       const unknown: never = auth;
       return unknown;
@@ -613,7 +657,8 @@ function bodyItem({ kind, text, variables, fromFile, file, fields, parts }: Draf
   }
 }
 
-function authItem({ kind, username, password, token, keyName, keyValue, place, accessKey, secretKey, sessionToken, region, service }: DraftAuth): AuthItem | null {
+function authItem(auth: DraftAuth): AuthItem | null {
+  const { kind, username, password, token, keyName, keyValue, place, accessKey, secretKey, sessionToken, region, service } = auth;
   switch (kind) {
     case "inherit":
       return null;
@@ -627,6 +672,18 @@ function authItem({ kind, username, password, token, keyName, keyValue, place, a
       return { type: "apiKey", name: keyName, value: keyValue, place };
     case "aws":
       return { type: "aws", accessKey, secretKey, sessionToken: sessionToken === "" ? null : sessionToken, region, service };
+    case "jwt":
+      return {
+        type: "jwt",
+        algorithm: auth.algorithm,
+        key: auth.signingKey,
+        claims: auth.claims,
+        header: auth.tokenHeader.trim() === "" ? null : auth.tokenHeader,
+        expiresIn: secondsOf(auth.expiresIn),
+        place: place === "header" ? null : place,
+        name: auth.tokenName.trim() === "" ? null : auth.tokenName,
+        prefix: auth.prefix,
+      };
     default: {
       const unknown: never = kind;
       return unknown;
@@ -710,8 +767,8 @@ export function isChanged(tab: Draft): boolean {
   if (tab.past !== null && tab.place.kind === "new") return !sameRequest(tab, tab.past.was);
   if (tab.place.kind === "new") {
     const { text, file, fields, parts } = tab.body;
-    const { username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service } = tab.auth;
-    if ([username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service].some((one) => one !== "")) return true;
+    const { username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service, signingKey, claims, tokenHeader, expiresIn, tokenName } = tab.auth;
+    if ([username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service, signingKey, claims, tokenHeader, expiresIn, tokenName].some((one) => one !== "")) return true;
     if (tab.times.connect !== "" || tab.times.whole !== "") return true;
     return tab.redirects !== "inherit" || tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }

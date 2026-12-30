@@ -355,7 +355,9 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row, Times};
+    use crate::collections::{
+        ApiKeyPlace, Auth, CollectionsFolder, Content, JwtAlgorithm, Part, Row, Times,
+    };
 
     struct Person {
         dir: tempfile::TempDir,
@@ -672,7 +674,19 @@ mod tests {
             region: "eu-west-1".into(),
             service: "s3".into(),
         };
+        let jwt = |key: &str| Auth::Jwt {
+            algorithm: JwtAlgorithm::Rs256,
+            key: key.into(),
+            claims: r#"{ "sub": "{{user}}" }"#.into(),
+            header: None,
+            expires_in: Some(60),
+            place: None,
+            name: None,
+            prefix: None,
+        };
         for (auth, kept, named) in [
+            (jwt("hunter2"), jwt(""), true),
+            (jwt("{{key}}"), jwt("{{key}}"), false),
             (basic("hunter2"), basic(""), true),
             (basic("{{password}}"), basic("{{password}}"), false),
             (bearer("hunter2"), bearer(""), true),
