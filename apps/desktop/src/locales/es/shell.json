@@ -1026,6 +1026,7 @@
     "leftOutOne": "{{name}}: {{why}}",
     "secret": "{{names}} puede ser un secreto, y no se ha podido quitar.",
     "madeUp": "«{{name}}» lo inventa la app en cada envío, y el script no puede inventarlo.",
+    "signedForAws": "Va firmada para AWS en cada envío, y k6 no la firma.",
     "notInIt": {
       "tunnel": "k6 no pasa por el perfil de red del entorno.",
       "tls": "k6 no usa los certificados del entorno, ni lo que dice de comprobar el servidor."

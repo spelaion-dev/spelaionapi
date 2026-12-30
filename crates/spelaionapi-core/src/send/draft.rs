@@ -535,6 +535,16 @@ impl Parts {
             }
             Auth::Bearer { token } => one(token),
             Auth::ApiKey { value, .. } => one(value),
+            Auth::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            } => {
+                let keys = [access_key, secret_key, region, service];
+                keys.into_iter().chain(session_token).for_each(&mut one);
+            }
         }
         match &mut self.body {
             Some(Body::Json(content) | Body::Xml(content) | Body::Text(content)) => match content {
@@ -581,6 +591,18 @@ impl Parts {
             }
             Auth::Bearer { token } => *token = value(token)?,
             Auth::ApiKey { value: key, .. } => *key = value(key)?,
+            Auth::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            } => {
+                let keys = [access_key, secret_key, region, service];
+                for key in keys.into_iter().chain(session_token) {
+                    *key = value(key)?;
+                }
+            }
         }
         let mut path = BTreeMap::new();
         for (name, text) in &self.path {
@@ -619,6 +641,8 @@ impl Parts {
                 None => {}
                 Some(auth::Written::Header { name, value }) => headers.push(Row::new(name, value)),
                 Some(auth::Written::Parameter { pair }) => in_query = pair,
+                // Only a send signs. Whoever writes it in a program leaves it out before.
+                Some(auth::Written::Signs(_)) => {}
             }
         }
         let mut path = BTreeMap::new();

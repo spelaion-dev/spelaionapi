@@ -59,6 +59,9 @@ pub enum NotWritten {
     /// `$`.
     #[error("each send makes up `{{{{{name}}}}}`, and the script cannot")]
     MadeUp { name: String },
+    /// Also each time, with the moment in it: an old one is worth nothing.
+    #[error("each send signs it for AWS, and k6 does not")]
+    SignedForAws,
 }
 
 impl From<NotSent> for NotWritten {
@@ -328,6 +331,11 @@ fn wanted(
     words: &mut SecretWords,
     sources: &SecretSources,
 ) -> Result<(String, Wanted, Making), NotWritten> {
+    // Before anything is signed with a word that is no key.
+    match parts_of(&unsent).auth {
+        Auth::Aws { .. } => return Err(NotWritten::SignedForAws),
+        Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. } => {}
+    }
     let WithWords {
         to,
         draft,
@@ -731,6 +739,89 @@ export default function () {
         let only = super::tests::script(personal.path(), "shop/orders", Some("live"));
         assert_eq!(only.requests, 1);
         assert!(only.text.contains("name: \"New\""), "{}", only.text);
+    }
+
+    /// The script would send an old signature each time. Its keys are a secret in the others, also
+    /// with a name that does not say it.
+    #[test]
+    fn what_each_send_signs_is_left_out_and_its_keys_are_in_no_other() {
+        let keys = [
+            "AKIDOFTHETEST",
+            "wJalrXUtnFEMI/bPxRfiCY",
+            "FwoGZXIvYXdzEBYa",
+        ];
+        let signed = |[access, secret, session]: [&str; 3]| {
+            format!(
+                "[auth]\ntype = \"aws\"\naccess_key = \"{access}\"\nsecret_key = \"{secret}\"\n\
+                 session_token = \"{session}\"\nregion = \"eu-west-1\"\nservice = \"s3\"\n"
+            )
+        };
+        let request = |more: &str| {
+            format!("schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.test/x\"\n{more}")
+        };
+        let body = |[one, two, three]: [&str; 3]| {
+            request(&format!(
+                "[body]\ntype = \"text\"\ntext = \"it was {one} {two} {three}\"\n"
+            ))
+        };
+        let of_files = |files: &[(&str, &str)], environment| {
+            let personal = tempfile::tempdir().unwrap();
+            write(personal.path(), files);
+            script(personal.path(), "a", environment)
+        };
+        let left_out = [("signed".to_owned(), NotWritten::SignedForAws)];
+        let environment = format!(
+            "schema_version = 1\nname = \"E\"\n[variables]\none = \"{}\"\ntwo = \"{}\"\n\
+             three = \"{}\"\n",
+            keys[0], keys[1], keys[2]
+        );
+        let names = ["{{one}}", "{{two}}", "{{three}}"];
+        let of_an_environment = of_files(
+            &[
+                ("apis/a/signed.toml", &request(&signed(names))),
+                ("apis/a/used.toml", &body(names)),
+                ("apis/a/written.toml", &body(keys)),
+                ("environments/e.toml", &environment),
+            ],
+            Some("e"),
+        );
+        assert_eq!(of_an_environment.left_out, left_out);
+        assert_eq!(of_an_environment.requests, 2);
+        let asked = ["API_ONE", "API_THREE", "API_TWO"];
+        assert_eq!(of_an_environment.asked, asked);
+        for key in keys {
+            let text = &of_an_environment.text;
+            assert!(!text.contains(key), "{key}: {text}");
+        }
+
+        let of_the_folder = of_files(
+            &[
+                (
+                    "apis/a/_folder.toml",
+                    &format!("schema_version = 1\n{}", signed(names)),
+                ),
+                ("apis/a/signed.toml", &request("")),
+                ("environments/e.toml", &environment),
+            ],
+            Some("e"),
+        );
+        assert_eq!(of_the_folder.left_out, left_out);
+        assert_eq!(of_the_folder.text, "");
+
+        // One that does not load, as no key is written: what can be nothing else.
+        let keys = ["AKIAIOSFODNN7EXAMPLE", "hunter2xyz", "hunter3xyz"];
+        let of_a_wrong_one = of_files(
+            &[
+                ("apis/a/signed.toml", &request(&signed(keys))),
+                ("apis/a/written.toml", &body(keys)),
+            ],
+            None,
+        );
+        assert_eq!(of_a_wrong_one.requests, 1);
+        for key in keys {
+            let text = &of_a_wrong_one.text;
+            assert!(!text.contains(key), "{key}: {text}");
+        }
     }
 
     /// Folders and requests are in one sequence, as people see them.

@@ -78,6 +78,8 @@ export function CopyK6Dialog({
         return t("k6.secret", { names: why.names.join(", ") });
       case "madeUp":
         return t("k6.madeUp", { name: why.name });
+      case "signedForAws":
+        return t("k6.signedForAws");
     }
   };
   const isWrong = timesText !== "" && times === null;

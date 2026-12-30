@@ -341,6 +341,23 @@ fn what_is_too_much_for_a_send_is_not_made_up() {
         told.unwrap_err(),
         NotSent::Draft(DraftProblem::TooMuchMadeUp)
     );
+    // Nor in one that is signed, in what is sent and in what it is signed with.
+    let signed = |region: &str| Auth::Aws {
+        access_key: "AKID".into(),
+        secret_key: "secret".into(),
+        session_token: None,
+        region: region.into(),
+        service: "s3".into(),
+    };
+    let long = "{{$randomString:10000}}".repeat(201);
+    for (mut draft, region) in [(many(201), "eu-west-1"), (many(1), &*long)] {
+        draft.auth = Some(signed(region));
+        let too_much = NotSent::Draft(DraftProblem::TooMuchMadeUp);
+        assert_eq!(person.refused(draft.clone()), too_much);
+        let seen = person.unsent(draft);
+        let seen = seen.preview(&crate::send::Client::new(), &person.sources());
+        assert_eq!(seen.unwrap_err(), too_much);
+    }
     // The same one, written many times, is as much.
     let one = json(&"{{$randomString.a:10000}}".repeat(201));
     assert_eq!(

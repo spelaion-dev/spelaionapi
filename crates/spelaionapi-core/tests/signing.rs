@@ -537,13 +537,16 @@ async fn a_folder_signs_its_requests_and_nothing_of_it_is_in_the_history() {
     let person = Person::new();
     let mut draft = from_folder("/orders?q=1".into());
     draft.method = "POST".into();
-    draft.body = Some(Body::Json(typed("{\"a\": 1}")));
+    // What is made up is made up before.
+    draft.body = Some(Body::Json(typed("{\"a\": \"{{$guid}}\"}")));
     let (state, past) = person.send(draft, &in_folder(&server)).await;
     let SendState::Done(answer) = state else {
         panic!("{state:?}");
     };
     let got = heard.last();
     assert_eq!(got.check("s3"), Ok(()));
+    let body = String::from_utf8_lossy(&got.body);
+    assert!(body.len() > 40 && !body.contains("guid"), "{body}");
     let came = text(&answer);
     let address = &past.request.address;
     assert!(address.contains("/orders?q=1"), "{address}");
