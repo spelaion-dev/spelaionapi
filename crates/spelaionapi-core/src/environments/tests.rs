@@ -748,6 +748,23 @@ fn a_read_that_says_it_is_something_else_is_asked_about() {
         let asked = person.asks(written(parts, &text));
         assert_eq!(asked, Some(Why::AnotherMethod), "{text:?}");
     }
+    // What some take for the end of the headers does not hide the one that others take.
+    let head = "--x\nContent-Disposition: form-data; name=\"_method\"";
+    for (first, second) in [
+        ("\r\r", "\n\n"),
+        ("\n\n", "\r\r"),
+        ("\r \r", "\n\n"),
+        ("\n \n", "\n\n"),
+    ] {
+        let of = |a: &str, b: &str| format!("{head}{first}{a}{second}{b}\n--x--\n");
+        for (a, b) in [("GET", "DELETE"), ("DELETE", "GET")] {
+            let asked = person.asks(written(parts, &of(a, b)));
+            assert_eq!(asked, Some(Why::AnotherMethod), "{:?}", of(a, b));
+        }
+        // Who ends its lines at `\n` has what is after a `\r` in the same one.
+        let asks = (second == "\r\r").then_some(Why::AnotherMethod);
+        assert_eq!(person.asks(written(parts, &of("GET", "GET"))), asks);
+    }
     // A page that a field has is no field.
     let page = "--x\r\nContent-Disposition: form-data; name=page\r\n\r\n<form>\r\n<input name=\"_method\" value=\"x\">\r\n</form>\r\n\
                 --x\r\nContent-Disposition: form-data; name=title\r\n\r\nHello\r\n--x--";

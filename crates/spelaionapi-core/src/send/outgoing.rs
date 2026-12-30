@@ -1,6 +1,8 @@
 //! What is sent: a request with nothing left to replace, checked before anything is connected.
 
+use std::collections::BTreeSet;
 use std::fmt;
+use std::ops::Range;
 use std::sync::LazyLock;
 
 use hyper::header::{
@@ -227,9 +229,18 @@ impl Outgoing {
 static NAME_OF_PART: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"(?i)[;\s]name\*?[ \t]*=").expect("a regular expression"));
 
-/// The line with nothing that ends the headers of a part.
-static END_OF_HEADERS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\r?\n[ \t]*\r?\n|\r[ \t]*\r").expect("a regular expression"));
+/// The line with nothing that ends the headers of a part, as each server takes it: with spaces or
+/// without them, with only `\r`, and with nothing else than `\r\n`. They are looked for apart, as one
+/// that some take can come before the one that others do.
+static ENDS_OF_HEADERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+    [
+        r"\r?\n[ \t]*\r?\n",
+        r"\r?\n\r?\n",
+        r"\r[ \t]*\r",
+        r"\r\n\r\n",
+    ]
+    .map(|end| Regex::new(end).expect("a regular expression"))
+});
 
 /// What a part has to say for a server to take a name from it.
 static DISPOSITION: LazyLock<Regex> =
@@ -239,17 +250,16 @@ static DISPOSITION: LazyLock<Regex> =
 /// A person can write one with no quotes, or with `\n` alone, and servers do not agree on what they
 /// take: where they may read two things, both are here.
 fn fields_of_parts(body: &str) -> Vec<(String, String)> {
-    let any: Vec<_> = END_OF_HEADERS
-        .find_iter(body)
-        .map(|end| end.range())
-        .collect();
-    let strict = body.match_indices("\r\n\r\n");
-    let strict: Vec<_> = strict.map(|(at, end)| at..at + end.len()).collect();
+    let ends = (*ENDS_OF_HEADERS).each_ref().map(|end| {
+        let all = end.find_iter(body).map(|end| end.range());
+        all.collect::<Vec<_>>()
+    });
+    let [.., strict] = &ends;
     let dispositions = DISPOSITION.find_iter(body);
     let dispositions: Vec<_> = dispositions.map(|found| found.start()).collect();
     // The page that a field has may have names too. Only what all the servers that read it take for
     // the end of the headers counts here: in one with no `\r\n\r\n`, that is `\n\n`.
-    let sure: Vec<_> = match &*strict {
+    let sure: Vec<_> = match &**strict {
         [] => body.match_indices("\n\n").map(|(at, _)| at + 2).collect(),
         strict => strict.iter().map(|end| end.end).collect(),
     };
@@ -267,8 +277,9 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
         }
         let rest = body[found.end()..].trim_start_matches([' ', '\t']);
         let (rest, is_end): (_, fn(char) -> bool) = match rest.strip_prefix(['"', '\'']) {
-            // After `UTF-8`, `name*=` has two of the others.
-            Some(quoted) if found.as_str().contains('*') => {
+            // After `UTF-8`, `name*=` has two of the others. Only in these: many names that nothing
+            // closes would each have the rest of the line.
+            Some(quoted) if rest.starts_with('"') && found.as_str().contains('*') => {
                 (quoted.trim_start(), |c| matches!(c, '"' | '\r' | '\n'))
             }
             Some(quoted) => (quoted.trim_start(), |c| {
@@ -278,11 +289,16 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
         };
         let name = rest.split(is_end).next().unwrap_or_default();
         let after = body.len() - rest.len() + name.len();
-        for ends in [&any, &strict] {
-            let Some(end) = ends.get(ends.partition_point(|end| end.start < after)) else {
-                continue;
-            };
-            let line = start_of_line(&body[end.end..]);
+        let next = |ends: &Vec<Range<usize>>| {
+            let next = ends.partition_point(|end| end.start < after);
+            ends.get(next).map(|end| end.end)
+        };
+        // After the one that all of them take there is only what the field has.
+        let last = next(strict).unwrap_or(body.len());
+        let ends = ends.iter().filter_map(next);
+        let ends: BTreeSet<_> = ends.filter(|end| *end <= last).collect();
+        for end in ends {
+            let line = start_of_line(&body[end..]);
             fields.extend(names_read_in(name).map(|name| (name, line.clone())));
         }
     }
@@ -639,6 +655,26 @@ mod tests {
         }
     }
 
+    #[test]
+    fn each_line_that_may_end_the_headers_is_looked_at() {
+        for (after, values) in [
+            ("\r\rGET\n\nDELETE", &["GET", "DELETE"][..]),
+            ("\r\rGET\r\n\r\nDELETE", &["GET", "DELETE"]),
+            ("\n \nGET\n\nDELETE", &["GET", "DELETE"]),
+            ("\r\n\t\r\nGET\r\n\r\nDELETE", &["GET", "DELETE"]),
+            ("\n\nGET\r\n\r\nDELETE", &["GET", "DELETE"]),
+            ("\r\rA\n \nB\n\nC\r\n\r\nD", &["A", "B", "C", "D"]),
+            // After the one that all of them take there is only what the field has.
+            ("\r\n\r\nGET\r\n\r\rDELETE", &["GET"]),
+            ("\r\n\r\nGET\n\nDELETE", &["GET"]),
+        ] {
+            let head = "Content-Disposition: form-data; name=\"_method\"";
+            let fields = parts(format!("{head}{after}"));
+            let read: Vec<_> = fields.iter().map(|(_, value)| value.as_str()).collect();
+            assert_eq!(read, values, "{after:?}");
+        }
+    }
+
     /// A team's folder can bring the body, of any length. All of its names have the same line after
     /// them: with a copy for each, one of 1 MB took 85 GB.
     #[test]
@@ -647,11 +683,15 @@ mod tests {
         for (name, line) in [
             (";name=a", "x"),
             (";name=\"a\"", "ñ"),
+            // Quotes that nothing closes before the next one.
+            (";name*='", "x"),
+            (";name*=\"", "x"),
+            (";name*=\"'", "x"),
             // As an XML has them, with a JSON in one line after.
             ("<a name=\"a\"/>", "{\"a\":1},"),
         ] {
             let body = format!(
-                "Content-Disposition: {}\r\n\r\n{}",
+                "Content-Disposition: {};\r\n\r\n{}",
                 name.repeat(names),
                 line.repeat(64 * 1024 / line.len())
             );
