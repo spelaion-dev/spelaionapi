@@ -660,6 +660,8 @@ fn a_read_that_says_it_is_something_else_is_asked_about() {
         "https://a.test/?_method=DELETE",
         "https://a.test/?a=1&%5Fmethod=put",
         "https://a.test/?_METHOD={{d}}",
+        "https://a.test/?.method=DELETE",
+        "https://a.test/?%20[method%00a=DELETE",
         "https://a.test/?X-HTTP-Method-Override=PATCH",
     ] {
         let asked = person.asks(get(address));
@@ -727,6 +729,11 @@ fn a_read_that_says_it_is_something_else_is_asked_about() {
         r#"name="\_\m\e\t\h\o\d""#,
         "name=\"%5Fmethod\"",
         "name=%5fmethod",
+        "name*0=\"_met\"; name*1=\"hod\"",
+        "name=\".method\"",
+        "name=\"_method\0a\"",
+        "x=\"\"name=\"_method\"",
+        "x=y\r\nContent-ID: _method",
     ] {
         let of = |method: &str| {
             format!("--x\r\nContent-Disposition: form-data; {name}\r\n\r\n{method}\r\n--x--")

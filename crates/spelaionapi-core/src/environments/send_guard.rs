@@ -162,9 +162,11 @@ pub(super) fn other_methods(outgoing: &Outgoing) -> BTreeSet<String> {
         "x-method-override",
         "x-method",
     ];
-    // Some servers read `_` as `-`, and any case.
+    // Some servers read `_` as `-`, and any case. PHP takes what no variable of its can have for a
+    // `_`, and the name ends for it where there is a null byte.
     let named = |name: &str, all: &[&str]| {
-        let name = name.trim().to_ascii_lowercase();
+        let name = name.split('\0').next().unwrap_or_default().trim();
+        let name = name.to_ascii_lowercase().replace(['.', ' ', '['], "_");
         all.contains(&name.as_str()) || all.contains(&name.replace('_', "-").as_str())
     };
     let headers = outgoing.sent_headers();
