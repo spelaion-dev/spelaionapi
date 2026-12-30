@@ -878,16 +878,19 @@ fn ours(secret: &transport::Secret) -> Secret {
     Secret::new(secret.expose())
 }
 
-/// What a server wrote, without what would hide a part of it, and no longer than can be read: the
-/// field and the buttons go after it.
-fn told(text: &str) -> String {
+/// What a server wrote, without what would hide a part of it nor what it was `told` on the way, and
+/// no longer than can be read: the field and the buttons go after it.
+fn shown(text: &str, told: &SentSecrets) -> String {
     let is_shown = |c: &char| *c == '\n' || !is_hidden_char(*c);
-    let mut shown = text.chars().filter(is_shown);
-    let mut told: String = shown.by_ref().take(MOST_TOLD).collect();
-    if shown.next().is_some() {
-        told.push('…');
+    // Once as it wrote it, since a password may have such a letter, and once as it is seen.
+    let text: String = told.out_of_said(text).chars().filter(is_shown).collect();
+    let text = told.out_of_said(&text);
+    let mut letters = text.chars();
+    let mut shown: String = letters.by_ref().take(MOST_TOLD).collect();
+    if letters.next().is_some() {
+        shown.push('…');
     }
-    told
+    shown
 }
 
 #[async_trait]
@@ -949,8 +952,8 @@ impl Interaction for Person {
             } => RouteQuestion::Challenge {
                 hop: hop + 1,
                 host,
-                instructions: told(&instructions),
-                prompt: told(&prompt),
+                instructions: shown(&instructions, &self.told),
+                prompt: shown(&prompt, &self.told),
                 echo,
             },
         };
@@ -1062,10 +1065,37 @@ mod tests {
 
     #[test]
     fn a_text_of_a_server_leaves_room_for_the_answer() {
-        assert_eq!(told("a\u{202e}b\nc"), "ab\nc");
-        assert_eq!(told(&"ñ".repeat(MOST_TOLD)).chars().count(), MOST_TOLD);
-        let long = told(&"ñ".repeat(200_000));
+        let shown = |text: &str| shown(text, &SentSecrets::default());
+        assert_eq!(shown("a\u{202e}b\nc"), "ab\nc");
+        assert_eq!(shown(&"ñ".repeat(MOST_TOLD)).chars().count(), MOST_TOLD);
+        let long = shown(&"ñ".repeat(200_000));
         assert_eq!(long.chars().count(), MOST_TOLD + 1);
         assert!(long.ends_with('…'));
+    }
+
+    #[test]
+    fn a_text_of_a_server_is_shown_without_what_it_was_told() {
+        let told = SentSecrets::default();
+        told.note_hop(&Secret::new("hunter2"));
+        told.note_hop(&Secret::new("a\u{200d}bcd"));
+        // Also when it is cut in the middle, or written with what is not seen.
+        let cut = format!("{}hunter2", "x".repeat(MOST_TOLD - 3));
+        for (said, seen) in [
+            ("hunter2 has expired", "*** has expired"),
+            ("hun\u{200b}ter2 has expired", "*** has expired"),
+            ("a\u{200d}bcd has expired", "*** has expired"),
+            (&cut, &format!("{}***", "x".repeat(MOST_TOLD - 3))),
+            (
+                "The code of your app, 6 digits: ",
+                "The code of your app, 6 digits: ",
+            ),
+            ("New password: ", "New password: "),
+        ] {
+            assert_eq!(shown(said, &told), seen);
+        }
+        // Where one so short was would say it.
+        told.note_hop(&Secret::new("abc"));
+        assert_eq!(shown("abc has expired", &told), "");
+        assert_eq!(shown("New password: ", &told), "New password: ");
     }
 }

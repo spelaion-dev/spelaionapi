@@ -592,6 +592,9 @@ async fn the_time_of_an_answer_does_not_make_the_next_limit_longer() {
     assert!(took < Duration::from_millis(2500), "{took:?}");
 }
 
+/// What an app of the person's says, that an SSH server asks for.
+const CODE: &str = "493817";
+
 /// An SSH server of the test's own, which takes the password that it is told.
 struct Bastion {
     port: u16,
@@ -609,12 +612,16 @@ struct BastionNow {
     is_silent: AtomicBool,
     /// It closes on whoever it has let in, and says why with the password that it was told.
     repeats: AtomicBool,
+    /// Its questions say the last password that it was told, and it asks for a code after one.
+    asks_with_it: AtomicBool,
+    last: Mutex<String>,
     to: u16,
     waiting: Mutex<Vec<ChannelOpenHandle>>,
 }
 
 impl BastionNow {
     fn takes(&self, password: &str) -> Auth {
+        *self.last.lock().unwrap() = password.to_owned();
         if password != *self.password.lock().unwrap() {
             return Auth::reject();
         }
@@ -639,7 +646,16 @@ impl russh::server::Handler for Attends {
         _submethods: &str,
         response: Option<Response<'a>>,
     ) -> Result<Auth, Self::Error> {
+        let asks_with_it = self.0.asks_with_it.load(Ordering::SeqCst);
+        let ask = |what: &'static str| Auth::Partial {
+            name: "".into(),
+            instructions: format!("{} has expired", self.0.last.lock().unwrap()).into(),
+            prompts: vec![(what.into(), false)].into(),
+        };
         let Some(mut said) = response else {
+            if asks_with_it {
+                return Ok(ask("New password: "));
+            }
             return Ok(Auth::Partial {
                 name: "".into(),
                 instructions: "".into(),
@@ -647,7 +663,15 @@ impl russh::server::Handler for Attends {
             });
         };
         let said = said.next().unwrap_or_default();
-        Ok(self.0.takes(std::str::from_utf8(&said).unwrap()))
+        let said = std::str::from_utf8(&said).unwrap();
+        if asks_with_it && said != CODE {
+            *self.0.last.lock().unwrap() = said.to_owned();
+            return Ok(ask("The code of your app: "));
+        }
+        if asks_with_it {
+            return Ok(Auth::Accept);
+        }
+        Ok(self.0.takes(said))
     }
 
     async fn auth_succeeded(&mut self, session: &mut Session) -> Result<(), Self::Error> {
@@ -699,6 +723,8 @@ impl Bastion {
             open: AtomicUsize::new(0),
             is_silent: AtomicBool::new(false),
             repeats: AtomicBool::new(false),
+            asks_with_it: AtomicBool::new(false),
+            last: Mutex::default(),
             to: server.port,
             waiting: Mutex::default(),
         });
@@ -970,6 +996,50 @@ async fn what_a_hop_repeats_as_it_leaves_is_neither_shown_nor_kept() {
         let shown = person.fails_without_saying(typed, &[PASSWORD]).await;
         assert!(shown.contains("no *** here"), "{shown}");
     }
+    // An accent apart from its letter is written as a number.
+    let accented = "cafe\u{301}-of-mine";
+    *bastion.now.password.lock().unwrap() = accented.into();
+    let person = types("password");
+    let shown = person.fails_without_saying(accented, &["-of-mine"]).await;
+    assert!(shown.contains("no *** here"), "{shown}");
+}
+
+/// Nor what it asks in its own words is shown with a password that it was told: one from the keychain,
+/// which nobody typed, and then the one that is typed.
+#[tokio::test(flavor = "multi_thread")]
+async fn a_question_of_a_hop_is_shown_without_the_password_that_it_repeats() {
+    let server = parrot().await;
+    let bastion = Bastion::to(&server).await;
+    let person = bastion.person(true);
+    let ended = person.sends_with(PASSWORD).await;
+    assert!(matches!(ended, SendState::Done(_)), "{ended:?}");
+    *bastion.now.password.lock().unwrap() = "another-one".into();
+    bastion.now.asks_with_it.store(true, Ordering::SeqCst);
+    let person = person.again();
+    person.profile(&format!(
+        "[[hops]]\nhost = \"127.0.0.1\"\nport = {}\nuser = \"me\"\n\
+         auth = [\"password\", \"keyboard-interactive\"]\npassword = {{ secret = \"keychain\" }}",
+        bastion.port
+    ));
+    let sending = person.send("e", "http://inside.test/");
+    for (asks, answer) in [
+        ("New password: ", "typed-by-hand"),
+        ("The code of your app: ", CODE),
+    ] {
+        let question = asked(&sending).await;
+        let RouteQuestion::Challenge {
+            instructions,
+            prompt,
+            ..
+        } = &question.question
+        else {
+            panic!("{:?}", question.question);
+        };
+        assert_eq!(instructions, "*** has expired");
+        assert_eq!(prompt, asks);
+        says(&sending, &question, typed(answer, false)).await;
+    }
+    done(&sending).await;
 }
 
 /// The server that answers is never told it: what it says is its own, also when it is a word of any

@@ -131,17 +131,24 @@ impl SentSecrets {
             | SendProblem::Internal => None,
         };
         if let Some(said) = said {
-            let mut known = KnownSecrets::default();
-            self.add_to(&mut known);
-            self.add_hops_to(&mut known);
-            if known.can_be_found() {
-                *said = known.out_of(said);
-            } else if known.may_be_in(said) {
-                // One is too short to be taken out: where it was would say it.
-                said.clear();
-            }
+            *said = self.out_of_said(said);
         }
         error
+    }
+
+    /// `said`, what whoever is told them on the way wrote, without them. Nothing of it is left if
+    /// it may have one that is too short to be taken out: where it was would say it.
+    pub(super) fn out_of_said(&self, said: &str) -> String {
+        let mut known = KnownSecrets::default();
+        self.add_to(&mut known);
+        self.add_hops_to(&mut known);
+        if known.can_be_found() {
+            known.out_of(said)
+        } else if known.may_be_in(said) {
+            String::new()
+        } else {
+            said.to_owned()
+        }
     }
 }
 
@@ -199,6 +206,10 @@ mod tests {
         // What an SSH server says as it closes is written as a text of Rust's.
         told.note_hop(&Secret::new("pa\"ss\\word"));
         let said = format!("{:?}", "no pa\"ss\\word here");
+        assert_eq!(shown(&told, &said), "the proxy (abc.test): \"no *** here\"");
+        told.note_hop(&Secret::new("cafe\u{301}-12"));
+        let said = format!("{:?}", "no cafe\u{301}-12 here");
+        assert!(said.contains(r"\u{301}"));
         assert_eq!(shown(&told, &said), "the proxy (abc.test): \"no *** here\"");
         // Where one so short was would say it.
         told.note_proxy("me", &Secret::new("abc"));

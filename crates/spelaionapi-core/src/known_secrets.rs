@@ -282,7 +282,7 @@ fn each_undone(text: &str, mut look: impl FnMut(&Written)) {
 /// A way to write a letter as others.
 #[derive(Clone, Copy)]
 enum Undoing {
-    /// Of a JSON or of JavaScript: `\"`, `\u0026`, `\x26`.
+    /// Of a JSON, of JavaScript or of Rust: `\"`, `\u0026`, `\x26`, `\u{26}`.
     Backslash,
     /// Of an address: `%26`.
     Percent,
@@ -375,6 +375,13 @@ fn after_backslash(text: &[u8]) -> Option<(Vec<u8>, usize)> {
         b'f' => plain(12),
         letter @ (b'"' | b'\'' | b'\\' | b'/') => plain(*letter),
         b'x' => numbered(number(text.get(2..4), 16)?, 4),
+        b'u' if text.get(2) == Some(&b'{') => {
+            const MOST_DIGITS: usize = 6;
+            let digits = text.get(3..)?;
+            let ends = digits.iter().take(MOST_DIGITS + 1);
+            let end = ends.copied().position(|byte| byte == b'}')?;
+            numbered(number(Some(&digits[..end]), 16)?, 3 + end + 1)
+        }
         b'u' => {
             let unit = number(text.get(2..6), 16)?;
             if !(0xD800..0xDC00).contains(&unit) {
@@ -427,6 +434,8 @@ mod tests {
             r#"p\u0026ss/ \"ñ'\u003c1"#,
             r"p\u0026ss/ \u0022\u00F1\u0027\u003C1",
             r"p\x26ss\/ \x22ñ\'\x3c1",
+            // As Rust and the new JavaScript do.
+            r"p\u{26}ss/ \u{000022}\u{F1}\u{27}\u{3c}1",
             "p%26ss%2F%20%22%C3%B1'%3C1",
             "p&#38;ss&#x2F; &#34;&#xF1;&apos;&lt;1",
             // An address in a JSON that is a text of another one.
@@ -436,7 +445,20 @@ mod tests {
             assert_eq!(known.out_of(&text), "a *** b ***", "{form}");
             assert_eq!(known.out_of_written(&text).1, ["token"]);
         }
-        for text in ["nothing", "50%", "%zz &zz; \\", "\\ud83d", "\\u+123", "&#;"] {
+        for text in [
+            "nothing",
+            "50%",
+            "%zz &zz; \\",
+            "\\ud83d",
+            "\\u+123",
+            "&#;",
+            "\\u{",
+            "\\u{}",
+            "\\u{+1}",
+            "\\u{d800}",
+            "\\u{0000026}",
+            "\\u{ñ}",
+        ] {
             assert_eq!(known.out_of(text), text);
         }
     }
