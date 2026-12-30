@@ -54,7 +54,8 @@ outside the team.
   access, the audit. Never in React or in a Tauri command.
 - **A request is sent only because someone asked for it, and once.** Nothing is ever sent again
   on its own: not after a cut connection, not by the HTTP library.
-- **Secrets are never written** to files, logs, history, errors or MCP results.
+- **Secrets are never written** to files, logs, history, errors or MCP results. The one exception
+  is the cookies that a person chooses to keep, encrypted (ADR-018).
 - **A credential goes only where it was meant to**: never to another host through a redirect,
   nor to another environment.
 - **Nothing of a team folder is sent until it is trusted and unchanged.** A repository's file

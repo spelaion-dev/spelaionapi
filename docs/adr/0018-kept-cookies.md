@@ -1,6 +1,6 @@
 # ADR-018: Cookies that are kept after closing the app
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @frglez)
 - **Date:** 2026-12-30
 - **Work item:** API-256
 - **Changes:** the rule of `AGENTS.md` that secrets are never written to files, with one exception:
