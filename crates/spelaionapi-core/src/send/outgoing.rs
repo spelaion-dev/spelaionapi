@@ -225,18 +225,27 @@ impl Outgoing {
     }
 }
 
-/// Where the name of a part is, in its headers.
-static NAME_OF_PART: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)[;\s]name\*?[ \t]*=").expect("a regular expression"));
+/// Where the name of a part is, in its headers. `piece` is there in one that comes in several.
+static NAME_OF_PART: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(r"(?i)[^\w\-]name(?<piece>\*\d+)?\*?[ \t]*=").expect("a regular expression")
+});
+
+/// What some servers take for the name of a part that has no other.
+static ID_OF_PART: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"(?i)content-id[ \t]*:").expect("a regular expression"));
 
 /// The line with nothing that ends the headers of a part, as each server takes it: with spaces or
-/// without them, with only `\r`, and with nothing else than `\r\n`. They are looked for apart, as one
-/// that some take can come before the one that others do.
-static ENDS_OF_HEADERS: LazyLock<[Regex; 4]> = LazyLock::new(|| {
+/// without them, and with the same end in both lines or with any. They are looked for apart, as one
+/// that some take can come before the one that others do. The last one is what all of them take.
+static ENDS_OF_HEADERS: LazyLock<[Regex; 8]> = LazyLock::new(|| {
     [
         r"\r?\n[ \t]*\r?\n",
         r"\r?\n\r?\n",
+        r"\n[ \t]*\n",
+        r"\n\n",
         r"\r[ \t]*\r",
+        r"\r\r",
+        r"\r\n[ \t]*\r\n",
         r"\r\n\r\n",
     ]
     .map(|end| Regex::new(end).expect("a regular expression"))
@@ -248,8 +257,12 @@ static DISPOSITION: LazyLock<Regex> =
 
 /// The name of each part of a `multipart/form-data`, and the start of the first line of what it has.
 /// A person can write one with no quotes, or with `\n` alone, and servers do not agree on what they
-/// take: where they may read two things, both are here.
+/// take: where they may read two things, both are here. One whose name is not known is there as
+/// `_method`, the name that matters.
 fn fields_of_parts(body: &str) -> Vec<(String, String)> {
+    /// Longer than any name that matters, however it is written. In one line there can be thousands
+    /// that nothing closes, and each would have the rest of it.
+    const MOST: usize = 128;
     let ends = (*ENDS_OF_HEADERS).each_ref().map(|end| {
         let all = end.find_iter(body).map(|end| end.range());
         all.collect::<Vec<_>>()
@@ -271,10 +284,16 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
             .is_some_and(|last| dispositions[last] >= start)
     };
     let mut fields = Vec::new();
-    for found in NAME_OF_PART.find_iter(body) {
-        if !is_in_headers(found.start()) {
-            continue;
-        }
+    // Where the values start of the parts whose name is not known.
+    let mut unknown = BTreeSet::new();
+    let names = NAME_OF_PART.captures_iter(body).filter_map(|found| {
+        let is_piece = found.name("piece").is_some();
+        let found = found.get_match();
+        is_in_headers(found.start()).then_some((found, is_piece))
+    });
+    // A part may have nothing but this one: it counts wherever it is.
+    let ids = ID_OF_PART.find_iter(body).map(|found| (found, false));
+    for (found, is_piece) in names.chain(ids) {
         let rest = body[found.end()..].trim_start_matches([' ', '\t']);
         let (rest, is_end): (_, fn(char) -> bool) = match rest.strip_prefix(['"', '\'']) {
             // After `UTF-8`, `name*=` has two of the others. Only in these: many names that nothing
@@ -287,7 +306,10 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
             }),
             None => (rest, |c| c == ';' || c.is_whitespace()),
         };
-        let name = rest.split(is_end).next().unwrap_or_default();
+        let near = rest.char_indices().nth(MOST);
+        let near = &rest[..near.map_or(rest.len(), |(at, _)| at)];
+        let name = near.split(is_end).next().unwrap_or_default();
+        let is_whole = name.len() < near.len() || near.len() == rest.len();
         let after = body.len() - rest.len() + name.len();
         let next = |ends: &Vec<Range<usize>>| {
             let next = ends.partition_point(|end| end.start < after);
@@ -297,11 +319,18 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
         let last = next(strict).unwrap_or(body.len());
         let ends = ends.iter().filter_map(next);
         let ends: BTreeSet<_> = ends.filter(|end| *end <= last).collect();
+        // Servers do not put the pieces together alike, and nearly nobody writes one so.
+        if is_piece || !is_whole {
+            unknown.extend(ends);
+            continue;
+        }
         for end in ends {
             let line = start_of_line(&body[end..]);
             fields.extend(names_read_in(name).map(|name| (name, line.clone())));
         }
     }
+    let unknown = unknown.into_iter();
+    fields.extend(unknown.map(|end| ("_method".to_owned(), start_of_line(&body[end..]))));
     fields
 }
 
@@ -588,6 +617,22 @@ mod tests {
                 "Content-Disposition: form-data; name=\"_method\"\r\n\r\n\r\n",
                 "",
             ),
+            // In pieces, in any order.
+            (
+                "Content-Disposition: form-data; name*0=\"_met\"; name*1=\"hod\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name*1=hod; name*0*=UTF-8''%5Fmet\n\n",
+                "DELETE",
+            ),
+            // With nothing before it that there usually is.
+            ("Content-Disposition:name=_method\r\n\r\n", "DELETE"),
+            (
+                "Content-Disposition: form-data; x=\"\"name=\"_method\"\r\n\r\n",
+                "DELETE",
+            ),
+            ("Content-ID: _method\r\n\r\n", "DELETE"),
             // With nothing that ends the quotes, and after another name with none.
             (
                 "Content-Disposition: form-data; name=\"_method\r\n\r\n",
@@ -639,6 +684,12 @@ mod tests {
             "{fields:?}"
         );
         assert!(fields.contains(&row("title", "Hello")), "{fields:?}");
+        let mail = "Content-ID: <a@b.test>\r\n\r\n<input name*0=\"_met\" name=\"_method\">";
+        let fields = parts(part("name=mail", mail));
+        assert!(
+            !fields.iter().any(|(name, _)| name == "_method"),
+            "{fields:?}"
+        );
         // It is one where servers may not agree on where the headers end, or for one that reads
         // what the field has as another part.
         for body in [
@@ -655,6 +706,58 @@ mod tests {
         }
     }
 
+    /// Made on purpose, they would take all the memory.
+    #[test]
+    fn many_names_that_nothing_closes_do_not_each_have_the_rest_of_the_line() {
+        const LONG: usize = 500_000;
+        // Each name of the last one is as long as one that is read can be.
+        let nearly = format!("{};", "content-id:".repeat(11));
+        for name in [
+            "content-id:",
+            "=name=",
+            "=name*0=",
+            "=name*=",
+            "content-id:'",
+            "content-id:%41",
+            "name*=\"'",
+            &nearly,
+        ] {
+            let line = name.repeat(LONG / name.len());
+            let body = format!("--x\r\nContent-Disposition: {line}\r\n\r\nDELETE\r\n--x--");
+            let fields = parts(body);
+            let all: usize = fields
+                .iter()
+                .map(|(name, line)| name.len() + line.len())
+                .sum();
+            assert!(all < 10 * LONG, "{name}: {all}");
+            assert!(fields.iter().any(|(_, line)| line == "DELETE"), "{name}");
+        }
+    }
+
+    #[test]
+    fn a_name_that_is_too_long_to_be_read_is_taken_for_the_one_that_matters() {
+        let named = |name: &str| {
+            let says = format!("Content-Disposition: form-data; name=\"{name}\"");
+            parts(format!("--x\r\n{says}\r\n\r\nDELETE\r\n--x--"))
+        };
+        let most = "a".repeat(128);
+        assert_eq!(named(&most[1..]), [row(&most[1..], "DELETE")]);
+        for long in [format!("{most}a"), format!("_method\0{most}")] {
+            assert_eq!(named(&long), [row("_method", "DELETE")], "{long}");
+        }
+    }
+
+    #[test]
+    fn a_part_that_has_only_an_id_is_a_field() {
+        for body in [
+            "--x\r\nContent-ID: _method\r\n\r\nDELETE\r\n--x--",
+            "--x\r\ncontent-id:\"_method\"\r\n\r\nDELETE\r\n--x--",
+        ] {
+            let fields = parts(body.to_owned());
+            assert_eq!(fields, [row("_method", "DELETE")], "{body:?}");
+        }
+    }
+
     #[test]
     fn each_line_that_may_end_the_headers_is_looked_at() {
         for (after, values) in [
@@ -664,6 +767,13 @@ mod tests {
             ("\r\n\t\r\nGET\r\n\r\nDELETE", &["GET", "DELETE"]),
             ("\n\nGET\r\n\r\nDELETE", &["GET", "DELETE"]),
             ("\r\rA\n \nB\n\nC\r\n\r\nD", &["A", "B", "C", "D"]),
+            // One that takes only two that are the same.
+            ("\n\r\nGET\n\nDELETE", &["GET", "DELETE"]),
+            (
+                "\r \rGET\r\rDELETE\r\n\r\nGET",
+                &["GET\r\rDELETE", "DELETE", "GET"],
+            ),
+            ("\n \r\nA\n \nB\r\n \r\nC", &["A", "B", "C"]),
             // After the one that all of them take there is only what the field has.
             ("\r\n\r\nGET\r\n\r\rDELETE", &["GET"]),
             ("\r\n\r\nGET\n\nDELETE", &["GET"]),
