@@ -73,12 +73,18 @@ pub fn read_curl(text: &str, shell: Option<Shell>) -> Result<Pasted, NotCurl> {
     let text = text.trim();
     let text = text.strip_prefix("$ ").unwrap_or(text).trim_start();
     let shell = shell.unwrap_or_else(|| shell_of(text));
+    read_words(split(text, shell), shell)
+}
+
+/// The same, of a command whose words are read.
+pub(super) fn read_words(read: Words, shell: Shell) -> Result<Pasted, NotCurl> {
     let Words {
         words,
         variables,
         not_run,
         after,
-    } = split(text, shell);
+        left: _,
+    } = read;
     let mut words = VecDeque::from(words);
     let program = words.pop_front().unwrap_or_default().to_lowercase();
     let own = program.rsplit(['/', '\\']).next().unwrap_or_default();
@@ -97,6 +103,30 @@ pub fn read_curl(text: &str, shell: Option<Shell>) -> Result<Pasted, NotCurl> {
         asked.leave_out(&after, Why::Another);
     }
     asked.into_request(shell, variables)
+}
+
+/// A request as it was sent, in the way that a command says it: its body decides what it is by
+/// its type, as when somebody pastes one.
+pub(crate) fn sent(
+    method: &str,
+    address: &str,
+    headers: Vec<(String, String)>,
+    body: Option<String>,
+) -> Result<Pasted, NotCurl> {
+    let mut asked = Asked {
+        method: Some(method.to_owned()),
+        addresses: vec![address.to_owned()],
+        says_no_type: true,
+        ..Asked::default()
+    };
+    for (name, value) in headers {
+        let is_measured = ["content-length", "transfer-encoding"];
+        if !name.starts_with(':') && !is_measured.contains(&name.to_lowercase().as_str()) {
+            asked.own_header(&name, value);
+        }
+    }
+    asked.data.extend(body.map(Data::Text));
+    asked.into_request(Shell::Bash, Vec::new())
 }
 
 /// What the options so far ask for.

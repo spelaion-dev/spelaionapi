@@ -375,8 +375,21 @@ export const commands = {
 	 *  says. It says what they have, and nothing is written.
 	 */
 	readPostman: (files: string[], choices: OpenapiChoicesItem) => typedError<PostmanItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_postman", { files, choices })),
-	/**  Writes what was read, in new collections and environments: all of it, or nothing. */
-	importPostman: (turn: number, secrets: SecretsGoItem) => typedError<ImportedItem, CommandError_Serialize>(__TAURI_INVOKE("import_postman", { turn, secrets })),
+	/**
+	 *  Reads a text that the person pasted, as `read_postman` reads a file: nothing when it has fewer
+	 *  than two cURL commands. With no `shell`, its quotes say whose they are.
+	 */
+	readCurls: (text: string, shell: ShellItem | null) => typedError<PostmanItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("read_curls", { text, shell })),
+	/**
+	 *  Says what arrives of what was read when only the `chosen` ones of what a browser sent do.
+	 *  Nothing is written.
+	 */
+	choosePostman: (turn: number, chosen: number[]) => typedError<PostmanItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("choose_postman", { turn, chosen })),
+	/**
+	 *  Writes what was read, in new collections and environments: all of it, or nothing. Of what a
+	 *  browser sent, only the `chosen` ones.
+	 */
+	importPostman: (turn: number, chosen: number[], secrets: SecretsGoItem) => typedError<ImportedItem, CommandError_Serialize>(__TAURI_INVOKE("import_postman", { turn, chosen, secrets })),
 	/**  Lets go what was read, with its secrets. */
 	forgetPostman: (turn: number) => __TAURI_INVOKE<void>("forget_postman", { turn }),
 	/**
@@ -1561,6 +1574,12 @@ export type FolderProblemItem_Serialize =
 
 export type FoldersByItem = "tag" | "path";
 
+/**  How many secrets that were sent to a server are not kept. */
+export type ForgottenItem = {
+	server: string,
+	secrets: number,
+};
+
 export type FormatItem = "json" | "xml";
 
 export type FoundItem = {
@@ -2045,7 +2064,7 @@ export type NotInEnvironmentItem_Serialize =
 export type NotInScriptItem = "tunnel" | "tls";
 
 /**  Why a file is not one that can be imported. */
-export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "notYaml"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "tooMany" } | { kind: "unreadable"; detail: string } | { kind: "swagger" } | { kind: "openapiVersion"; version: string } | { kind: "saysTooMuch" };
+export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "notYaml"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "tooMany" } | { kind: "tooManyRequests" } | { kind: "unreadable"; detail: string } | { kind: "swagger" } | { kind: "openapiVersion"; version: string } | { kind: "saysTooMuch" };
 
 /**  Why a picture, or what is drawn, is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
@@ -2359,6 +2378,10 @@ export type PostmanItem_Deserialize = {
 	leftOut: PostmanLeftOutItem_Deserialize[],
 	/**  The variables that the requests use and that no environment has. */
 	noValue: string[],
+	/**  What a browser sent. Each one is chosen by its place here. */
+	sent: SentItem[],
+	/**  The secrets of what a browser sent, which are not kept. */
+	forgotten: ForgottenItem[],
 	/**  When one of the files is an OpenAPI: what can be chosen of it. */
 	openapi?: OpenapiItem | null,
 };
@@ -2374,6 +2397,10 @@ export type PostmanItem_Serialize = {
 	leftOut: PostmanLeftOutItem_Serialize[],
 	/**  The variables that the requests use and that no environment has. */
 	noValue: string[],
+	/**  What a browser sent. Each one is chosen by its place here. */
+	sent: SentItem[],
+	/**  The secrets of what a browser sent, which are not kept. */
+	forgotten: ForgottenItem[],
 	/**  When one of the files is an OpenAPI: what can be chosen of it. */
 	openapi: OpenapiItem | null,
 };
@@ -2396,10 +2423,10 @@ export type PostmanLeftOutItem_Serialize = {
 export type PostmanWhatItem = PostmanWhatItem_Serialize | PostmanWhatItem_Deserialize;
 
 /**  What is not here as it was in its program, or in the document that it comes from. */
-export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Deserialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string };
+export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Deserialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string } | { kind: "browserHeader"; name: string } | { kind: "literalBraces"; name: string } | { kind: "otherCommand"; name: string } | { kind: "otherAddress" } | { kind: "notRun"; name: string };
 
 /**  What is not here as it was in its program, or in the document that it comes from. */
-export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string };
+export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string } | { kind: "browserHeader"; name: string } | { kind: "literalBraces"; name: string } | { kind: "otherCommand"; name: string } | { kind: "otherAddress" } | { kind: "notRun"; name: string };
 
 export type PreviewItem = PreviewItem_Serialize | PreviewItem_Deserialize;
 
@@ -3043,6 +3070,18 @@ hops: HopItem[];
 way: WayItem | null; 
 /**  With the hops, in milliseconds. */
 took: number } | { kind: "cancelled" };
+
+/**  A request that a browser sent. */
+export type SentItem = {
+	method: string,
+	name: string,
+	server: string,
+	kind: SentKindItem,
+	/**  Whether it arrives when the person says nothing. */
+	isChosen: boolean,
+};
+
+export type SentKindItem = "data" | "page" | "script" | "style" | "image" | "font" | "media";
 
 /**  What a server wrote. */
 export type ServerTextItem = { kind: "text"; text: string } | 

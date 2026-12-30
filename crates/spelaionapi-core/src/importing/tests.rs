@@ -1,6 +1,8 @@
 //! What the tests of every program need: an import that is written, and what each of its
 //! requests sends then.
 
+pub(crate) mod sent;
+
 use std::path::{Path, PathBuf};
 use std::sync::Mutex;
 
@@ -62,7 +64,7 @@ impl Arrived {
     /// Files and folders of the disk.
     pub fn read(paths: &[&Path]) -> Self {
         match read_files(paths, &Choices::default()) {
-            Ok(read) => Self::new(read.import),
+            Ok(read) => Self::new(read.import(&BTreeSet::new())),
             Err(error) => panic!("{error}"),
         }
     }
@@ -289,7 +291,7 @@ pub(crate) fn import_of(texts: &[&str]) -> Result<Import, NotPostman> {
     for text in texts {
         files.add(text, None, &Choices::default())?;
     }
-    Ok(files.together()?.import)
+    Ok(files.together()?.import(&BTreeSet::new()))
 }
 
 /// Whether nobody wrote it: the app puts it when it is not there.

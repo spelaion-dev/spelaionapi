@@ -1,0 +1,53 @@
+@api_key = jetbrains-key-91
+
+### Search
+< {%
+  request.variables.set("q", "door")
+%}
+GET http://localhost:8080
+    /api
+    /orders
+    ?q={{q}}
+    &limit=10
+X-Api-Key: {{api_key}}
+// A comment among the headers
+Accept: application/json
+
+> {%
+  client.test("It is there", function () {
+    client.assert(response.status === 200);
+  });
+%}
+
+<> 2026-12-28T210000.200.json
+
+### Create
+# @timeout 30
+# @no-cookie-jar
+POST /api/orders
+Host: localhost:8080
+Content-Type: application/json
+
+{
+  "id": "{{$uuid}}",
+  "n": 1
+}
+
+> ./check.js
+>> orders/last.json
+
+###
+GRAPHQL http://localhost:8080/graphql
+
+query { orders { id } }
+
+### Live
+WEBSOCKET ws://localhost:8080/live
+
+### Digest
+GET http://localhost:8080/digest
+Authorization: Digest ana jetbrains-digest-92
+
+###
+import other.http
+run other.http

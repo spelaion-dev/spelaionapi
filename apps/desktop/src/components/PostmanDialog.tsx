@@ -1,22 +1,35 @@
 import { useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, type ImportedItem, type OpenapiChoicesItem, type PostmanItem_Serialize as PostmanItem, type SecretsGoItem } from "../bindings";
+import { commands, type ImportedItem, type OpenapiChoicesItem, type PostmanItem_Serialize as PostmanItem, type SecretsGoItem, type SentItem } from "../bindings";
 import { errorText, reasonText } from "../errorText";
-import { groupsOf, linesOf } from "../postman";
+import { choosing, chosenAtFirst, groupsOf, linesOf, sentByKind, type SentGroup } from "../postman";
 import { FormDialog } from "./RequestDialogs";
 import { Segmented } from "./Segmented";
 
 /** What an OpenAPI is read as until the person says another thing. */
 const FIRST_CHOICES: OpenapiChoicesItem = { folders: "tag", names: "summary", files: [] };
 
-/** Brings collections and environments of other programs, and what an OpenAPI describes: first which
- *  files, and then what they have and what does not arrive, before anything is written. */
-export function PostmanDialog({ onImported, onCancel }: { onImported: (made: ImportedItem) => Promise<void>; onCancel: () => void }) {
+/** What the person said of what was read: how an OpenAPI is, and which requests of a browser's
+ *  arrive. */
+type Wanted = { choices: OpenapiChoicesItem; chosen: ReadonlySet<number> };
+
+/** Brings what other programs have, and what an OpenAPI describes: first which files, and then what
+ *  they have and what does not arrive, before anything is written. */
+export function PostmanDialog({
+  pasted,
+  onImported,
+  onCancel,
+}: {
+  /** What was read already, of a text that the person pasted: no file is asked for. */
+  pasted: PostmanItem | null;
+  onImported: (made: ImportedItem) => Promise<void>;
+  onCancel: () => void;
+}) {
   const { t } = useTranslation("shell");
   const filesId = useId();
   const [files, setFiles] = useState("");
-  const [read, setRead] = useState<PostmanItem | null>(null);
-  const [choices, setChoices] = useState(FIRST_CHOICES);
+  const [read, setRead] = useState(pasted);
+  const [now, setNow] = useState<Wanted>({ choices: FIRST_CHOICES, chosen: new Set() });
   const [reading, setReading] = useState(0);
   const [problem, setProblem] = useState<string | null>(null);
   const paths = linesOf(files);
@@ -32,28 +45,56 @@ export function PostmanDialog({ onImported, onCancel }: { onImported: (made: Imp
   };
   useEffect(() => forget, []);
 
-  const readAs = async (as: OpenapiChoicesItem) => {
+  // What the person said last, and how what the app has now was read.
+  const last = useRef(now);
+  const readWith = useRef<OpenapiChoicesItem | null>(null);
+  const want = (next: Wanted) => {
+    last.current = next;
+    setNow(next);
+  };
+
+  /** Reads the files. With an error, what was read before is still here. */
+  const readAs = async (choices: OpenapiChoicesItem): Promise<PostmanItem | string | null> => {
     const asked = wanted.current;
-    const result = await commands.readPostman([...paths], as);
+    const result = await commands.readPostman([...paths], choices);
     if (asked !== wanted.current) {
       if (result.status === "ok") void commands.forgetPostman(result.data.turn);
       return null;
     }
     if (result.status === "error") return errorText(t, result.error);
     turn.current = result.data.turn;
-    setRead(result.data);
+    readWith.current = choices;
+    return result.data;
+  };
+  const showAs = async ({ choices, chosen }: Wanted): Promise<string | null> => {
+    const asked = wanted.current;
+    let shown = read;
+    if (readWith.current !== choices) {
+      const again = await readAs(choices);
+      if (again === null || typeof again === "string") return again;
+      shown = again;
+    }
+    if (shown !== null && shown.sent.length > 0) {
+      const result = await commands.choosePostman(turn.current ?? shown.turn, [...chosen]);
+      if (asked !== wanted.current) return null;
+      if (result.status === "error") return errorText(t, result.error);
+      shown = result.data;
+    }
+    setRead(shown);
     return null;
   };
-  // One after another: the app keeps only what it read last.
-  const last = useRef<Promise<unknown>>(Promise.resolve());
-  const choose = (as: OpenapiChoicesItem) => {
-    setChoices(as);
+  // One after another: the app keeps only what it read last. One that was changed again before its
+  // turn is not read.
+  const queue = useRef<Promise<unknown>>(Promise.resolve());
+  const change = (from: (last: Wanted) => Wanted) => {
+    const next = from(last.current);
+    want(next);
     setProblem(null);
-    setReading((now) => now + 1);
+    setReading((count) => count + 1);
     const asked = wanted.current;
-    last.current = last.current.then(async () => {
-      if (asked === wanted.current) setProblem(await readAs(as));
-      setReading((now) => now - 1);
+    queue.current = queue.current.then(async () => {
+      if (asked === wanted.current && last.current === next) setProblem(await showAs(next));
+      setReading((count) => count - 1);
     });
   };
 
@@ -61,22 +102,29 @@ export function PostmanDialog({ onImported, onCancel }: { onImported: (made: Imp
     return (
       <Preview
         read={read}
-        choices={choices}
+        now={now}
         reading={reading > 0}
         problem={problem}
-        onChoose={choose}
+        onChange={change}
         onImport={async (secrets) => {
-          const result = await commands.importPostman(read.turn, secrets);
+          const result = await commands.importPostman(read.turn, [...now.chosen], secrets);
           if (result.status === "error") return errorText(t, result.error);
           await onImported(result.data);
           return null;
         }}
-        onBack={() => {
-          forget();
-          setProblem(null);
-          setRead(null);
+        onBack={
+          pasted === null
+            ? () => {
+                forget();
+                setProblem(null);
+                setRead(null);
+              }
+            : null
+        }
+        onCancel={() => {
+          if (pasted !== null) void commands.forgetPostman(pasted.turn);
+          onCancel();
         }}
-        onCancel={onCancel}
       />
     );
   }
@@ -104,8 +152,11 @@ export function PostmanDialog({ onImported, onCancel }: { onImported: (made: Imp
       }
       onConfirm={async () => {
         setProblem(null);
-        setChoices(FIRST_CHOICES);
-        return readAs(FIRST_CHOICES);
+        const first = await readAs(FIRST_CHOICES);
+        if (first === null || typeof first === "string") return first;
+        want({ choices: FIRST_CHOICES, chosen: chosenAtFirst(first.sent) });
+        setRead(first);
+        return null;
       }}
       onCancel={onCancel}
     >
@@ -124,22 +175,23 @@ export function PostmanDialog({ onImported, onCancel }: { onImported: (made: Imp
 
 function Preview({
   read,
-  choices,
+  now: { choices, chosen },
   reading,
   problem,
-  onChoose,
+  onChange,
   onImport,
   onBack,
   onCancel,
 }: {
   read: PostmanItem;
-  choices: OpenapiChoicesItem;
-  /** It is being read again, as the last choice says. */
+  now: Wanted;
+  /** It is being read again, as the last choice says: nothing is written until it is shown. */
   reading: boolean;
   problem: string | null;
-  onChoose: (choices: OpenapiChoicesItem) => void;
+  onChange: (next: (last: Wanted) => Wanted) => void;
   onImport: (secrets: SecretsGoItem) => Promise<string | null>;
-  onBack: () => void;
+  /** To other files, if it came from some. */
+  onBack: (() => void) | null;
   onCancel: () => void;
 }) {
   const { t } = useTranslation("shell");
@@ -157,13 +209,21 @@ function Preview({
       confirm={t("postman.import")}
       ready={!isEmpty && !reading && problem === null}
       start={
-        <button type="button" className="button dialog-start" onClick={onBack}>
-          {t("postman.back")}
-        </button>
+        onBack !== null && (
+          <button type="button" className="button dialog-start" onClick={onBack}>
+            {t("postman.back")}
+          </button>
+        )
       }
       onConfirm={() => onImport(secrets)}
       onCancel={onCancel}
     >
+      {read.sent.length > 0 && <SentChoices sent={read.sent} chosen={chosen} onChoose={(places, arrive) => onChange((last) => ({ ...last, chosen: choosing(last.chosen, places, arrive) }))} />}
+      {problem !== null && (
+        <p className="field-error" role="alert">
+          {problem}
+        </p>
+      )}
       <section className="import-part">
         <h3 className="import-title">{t("postman.comes")}</h3>
         {isEmpty ? (
@@ -187,13 +247,21 @@ function Preview({
           </ul>
         )}
         {hasSecrets && !read.hasSecretsToKeep && <p className="field-help">{t("postman.secretsAsked")}</p>}
-        {problem !== null && (
-          <p className="field-error" role="alert">
-            {problem}
-          </p>
-        )}
       </section>
-      {read.openapi !== null && <OpenapiChoices files={read.openapi.files} choices={choices} reading={reading} onChoose={onChoose} />}
+      {read.forgotten.length > 0 && (
+        <section className="import-part">
+          <h3 className="import-title">{t("postman.forgotten")}</h3>
+          <ul className="import-list">
+            {read.forgotten.map(({ server, secrets }, index) => (
+              <li key={index}>
+                <span>{server}</span>
+                <span className="field-help">{t("postman.forgottenCount", { count: secrets })}</span>
+              </li>
+            ))}
+          </ul>
+        </section>
+      )}
+      {read.openapi !== null && <OpenapiChoices files={read.openapi.files} choices={choices} reading={reading} onChoose={(choices) => onChange((last) => ({ ...last, choices }))} />}
       {read.hasSecretsToKeep && (
         <section className="import-part">
           <h3 className="import-title">{t("postman.secretsGo")}</h3>
@@ -287,5 +355,72 @@ function OpenapiChoices({
         />
       </section>
     </>
+  );
+}
+
+/** Which requests of a browser's arrive, by kind or one by one. */
+function SentChoices({ sent, chosen, onChoose }: { sent: readonly SentItem[]; chosen: ReadonlySet<number>; onChoose: (places: readonly number[], arrive: boolean) => void }) {
+  const { t } = useTranslation("shell");
+  return (
+    <section className="import-part">
+      <h3 className="import-title">{t("postman.sent")}</h3>
+      {sentByKind(sent).map((group) => (
+        <SentOfKind key={group.kind} group={group} sent={sent} chosen={chosen} onChoose={onChoose} />
+      ))}
+    </section>
+  );
+}
+
+function SentOfKind({
+  group: { kind, places },
+  sent,
+  chosen,
+  onChoose,
+}: {
+  group: SentGroup;
+  sent: readonly SentItem[];
+  chosen: ReadonlySet<number>;
+  onChoose: (places: readonly number[], arrive: boolean) => void;
+}) {
+  const { t } = useTranslation("shell");
+  const id = useId();
+  // They can be thousands: they are only drawn to be seen.
+  const [isOpen, setOpen] = useState(false);
+  const count = places.filter((place) => chosen.has(place)).length;
+  const name = t(`postman.sentKinds.${kind}`);
+  return (
+    <div>
+      <div className="check-field">
+        <input
+          id={id}
+          className="checkbox"
+          type="checkbox"
+          checked={count === places.length}
+          ref={(box) => {
+            if (box !== null) box.indeterminate = count > 0 && count < places.length;
+          }}
+          onChange={() => onChoose(places, count < places.length)}
+        />
+        <label htmlFor={id}>{t("postman.sentCount", { what: name, chosen: count, count: places.length })}</label>
+      </div>
+      <details className="import-group import-sent" onToggle={(event) => setOpen(event.currentTarget.open)}>
+        <summary aria-label={t("postman.oneByOneOf", { what: name })}>{t("postman.oneByOne")}</summary>
+        <ul className="import-list">
+          {isOpen &&
+            sent.map((one, place) => one.kind === kind && <SentOne key={place} one={one} isChosen={chosen.has(place)} onChoose={(arrive) => onChoose([place], arrive)} />)}
+        </ul>
+      </details>
+    </div>
+  );
+}
+
+function SentOne({ one, isChosen, onChoose }: { one: SentItem; isChosen: boolean; onChoose: (arrive: boolean) => void }) {
+  const { t } = useTranslation("shell");
+  const id = useId();
+  return (
+    <li className="check-field">
+      <input id={id} className="checkbox" type="checkbox" checked={isChosen} onChange={(event) => onChoose(event.target.checked)} />
+      <label htmlFor={id}>{t("postman.sentOne", { method: one.method, name: one.name, server: one.server })}</label>
+    </li>
   );
 }

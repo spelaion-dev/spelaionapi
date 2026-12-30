@@ -21,7 +21,7 @@ use crate::secrets::{Said, is_secret_name};
 
 /// What has been read, and what is known for what is left.
 #[derive(Default)]
-pub(super) struct Reader {
+pub(crate) struct Reader {
     pub names: Names,
     pub taken_out: TakenOut,
     pub left_out: Vec<LeftOut>,
@@ -164,7 +164,7 @@ impl Reader {
         options
     }
 
-    fn request(&mut self, item: &Value, place: &mut Vec<String>) -> Option<NewRequest> {
+    pub fn request(&mut self, item: &Value, place: &mut Vec<String>) -> Option<NewRequest> {
         let name = name_of(item.get("name"));
         place.push(name.clone());
         self.variables_of(item, place);
@@ -640,32 +640,7 @@ impl Reader {
             texts.extend(texts_of_auth(folder.says.auth.as_ref()));
             let headers = folder.says.headers.iter();
             texts.extend(headers.filter_map(|row| row.value.as_deref()));
-            for NewRequest { says, .. } in &folder.requests {
-                texts.push(&says.url);
-                texts.extend(says.path.values().map(String::as_str));
-                let rows = says.query.iter().chain(&says.headers);
-                texts.extend(rows.filter_map(|row| row.value.as_deref()));
-                texts.extend(texts_of_auth(says.auth.as_ref()));
-                match &says.body {
-                    Some(Body::Json(own) | Body::Xml(own) | Body::Text(own)) => match own {
-                        Content::Text {
-                            text,
-                            variables: true,
-                        } => texts.push(text),
-                        Content::Text { .. } | Content::File { .. } => {}
-                    },
-                    Some(Body::Form { fields }) => {
-                        texts.extend(fields.iter().filter_map(|row| row.value.as_deref()));
-                    }
-                    Some(Body::Multipart { parts }) => {
-                        let values = parts
-                            .iter()
-                            .flat_map(|part| [&part.value, &part.content_type]);
-                        texts.extend(values.filter_map(|value| value.as_deref()));
-                    }
-                    Some(Body::File { .. }) | None => {}
-                }
-            }
+            texts.extend(folder.requests.iter().flat_map(|one| texts_of(&one.says)));
             used_in(texts, &mut self.used);
         }
     }
@@ -680,6 +655,35 @@ fn can_be_a_key(name: &str, place: ApiKeyPlace) -> bool {
         place,
     });
     !name.contains("{{") && for_people(name) == name && could_be_a_teams(&alone).is_ok()
+}
+
+/// What a request has that can have variables.
+pub(crate) fn texts_of(says: &Request) -> Vec<&str> {
+    let mut texts: Vec<&str> = vec![&says.url];
+    texts.extend(says.path.values().map(String::as_str));
+    let rows = says.query.iter().chain(&says.headers);
+    texts.extend(rows.filter_map(|row| row.value.as_deref()));
+    texts.extend(texts_of_auth(says.auth.as_ref()));
+    match &says.body {
+        Some(Body::Json(own) | Body::Xml(own) | Body::Text(own)) => match own {
+            Content::Text {
+                text,
+                variables: true,
+            } => texts.push(text),
+            Content::Text { .. } | Content::File { .. } => {}
+        },
+        Some(Body::Form { fields }) => {
+            texts.extend(fields.iter().filter_map(|row| row.value.as_deref()));
+        }
+        Some(Body::Multipart { parts }) => {
+            let values = parts
+                .iter()
+                .flat_map(|part| [&part.value, &part.content_type]);
+            texts.extend(values.filter_map(|value| value.as_deref()));
+        }
+        Some(Body::File { .. }) | None => {}
+    }
+    texts
 }
 
 fn texts_of_auth(auth: Option<&Auth>) -> Vec<&str> {
@@ -719,7 +723,7 @@ fn start_and_path(address: &str) -> Option<(&str, &str)> {
 /// Gives the collection the `base_url` that most of its requests have, and writes them after it:
 /// here, what a folder says of who sends goes only to its own server. One that goes to another
 /// says it itself, as in Postman.
-pub(super) fn go_after_one_address(collection: &mut NewFolder) {
+pub(crate) fn go_after_one_address(collection: &mut NewFolder) {
     let mut times: BTreeMap<String, usize> = BTreeMap::new();
     let mut folders = vec![&*collection];
     while let Some(folder) = folders.pop() {

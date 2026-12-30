@@ -183,7 +183,9 @@ a time.
   does not arrive, by kind and with its place, before anything is written. It only makes new
   collections and environments. The same dialog brings an OpenAPI, with what can be chosen of it
   there: folders by tag or by path, and the name of each request. The other files that it names are
-  shown, and read only when the person says so.
+  shown, and read only when the person says so. Of a browser's HAR, the person chooses which requests
+  arrive, by kind or one by one, and reads how many secrets of each server are not kept. Several cURL
+  commands pasted at once open it too.
 - **Saving** (Ctrl+S) writes only what changed. The first time it asks for a name and a folder, and
   says that a password written in the tab is saved too: it names the headers and parameters whose
   credential would be in the file as text.

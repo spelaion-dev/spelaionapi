@@ -15,6 +15,8 @@ pub(super) struct Words {
     pub not_run: Vec<String>,
     /// What comes after the command: another one, or where its output goes.
     pub after: String,
+    /// How long what is left of the text is, from where the command ends.
+    pub left: usize,
 }
 
 /// Whose quotes `text` has.
@@ -41,6 +43,17 @@ pub(super) fn shell_of(text: &str) -> Shell {
 
 pub(super) fn split(text: &str, shell: Shell) -> Words {
     let text = text.trim();
+    let mut read = first_of(text, shell);
+    let after = text[text.len() - read.left..].trim_matches([';', '\r', '\n', ' ', '\t']);
+    if !after.starts_with('#') {
+        after.clone_into(&mut read.after);
+    }
+    read
+}
+
+/// The first command of `text`, which has no spaces around it. What is after it is only measured:
+/// a text can have thousands.
+pub(super) fn first_of(text: &str, shell: Shell) -> Words {
     match shell {
         Shell::Bash => bash(text),
         Shell::PowerShell => power_shell(text),
@@ -124,10 +137,7 @@ impl<'a> Reader<'a> {
     /// The command ends here.
     fn ends(mut self) -> Words {
         self.ends_word();
-        let after = self.left().trim_matches([';', '\r', '\n', ' ', '\t']);
-        if !after.starts_with('#') {
-            after.clone_into(&mut self.read.after);
-        }
+        self.read.left = self.left().len();
         self.read
     }
 }
@@ -443,6 +453,10 @@ fn power_shell(text: &str) -> Words {
         }
     }
     let mut read = reader.ends();
+    if is_ours {
+        // It is all in its braces.
+        read.left = 0;
+    }
     for word in &mut read.words {
         *word = given_to_a_program(word, is_ours);
     }

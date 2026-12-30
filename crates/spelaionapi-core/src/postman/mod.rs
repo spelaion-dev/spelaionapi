@@ -34,6 +34,7 @@ pub(crate) use reading::{
     read_more, text_of,
 };
 pub use reading::{NotPostman, NotRead, read_postman, read_postman_files};
+pub(crate) use requests::{Reader, go_after_one_address, texts_of};
 pub(crate) use secret_places::{
     Sensitive, TakenOut, description, for_people, sensitive_in, sensitive_of,
 };
@@ -44,6 +45,7 @@ pub use writing::{SecretsGo, Written};
 
 /// What some files of Postman's have, still in no file of ours. It has their secrets: it has no
 /// `Debug`.
+#[derive(Clone)]
 pub struct Import {
     pub(crate) collections: Vec<NewFolder>,
     pub(crate) environments: Vec<NewEnvironment>,
@@ -68,11 +70,13 @@ pub(crate) struct NewRequest {
     pub says: Request,
 }
 
+#[derive(Clone)]
 pub(crate) struct NewEnvironment {
     pub name: String,
     pub variables: Vec<NewVariable>,
 }
 
+#[derive(Clone)]
 pub(crate) struct NewVariable {
     pub name: String,
     pub worth: Worth,
@@ -249,4 +253,14 @@ pub enum What {
     ServerVariable(String),
     /// The address of a server that does not say which one it is.
     NoHost(String),
+    /// A header that a browser writes by itself, of itself or of its page.
+    BrowserHeader(String),
+    /// What has a `{{`, by its name: that starts a variable here, and there it was a text.
+    LiteralBraces(String),
+    /// A command that is not cURL's, by the name of its program.
+    OtherCommand(String),
+    /// Another address of a command: only the first is here.
+    OtherAddress,
+    /// What a shell would have run or worked out. It is in the request as it is written.
+    NotRun(String),
 }

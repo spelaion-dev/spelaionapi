@@ -33,6 +33,8 @@ pub enum NotPostman {
     TooLarge,
     #[error("it has more files, or folders in folders, than a collection has")]
     TooMany,
+    #[error("it has more requests than somebody can look at")]
+    TooManyRequests,
     #[error("it cannot be read: {detail}")]
     Unreadable { detail: String },
     #[error("it is a Swagger 2.0, and only OpenAPI 3.0, 3.1 and 3.2 are read")]

@@ -1,5 +1,6 @@
 mod of_3_2;
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use spelaion_files::keychain::{Keychain, KeychainError};
@@ -845,17 +846,17 @@ fn several_files_are_read_together() {
         Err(error) => panic!("{error}"),
     };
     let first = read(&Choices::default());
-    let files = first.described.unwrap().files;
+    let files = first.described.clone().unwrap().files;
     assert_eq!(files, ["paths.yaml"]);
     let elsewhere = What::Elsewhere("paths.yaml".to_owned());
-    assert!(whats(&first.import).contains(&&elsewhere));
+    assert!(whats(&first.import(&BTreeSet::new())).contains(&&elsewhere));
     let whole = read(&Choices {
         files,
         ..Choices::default()
     });
     assert_eq!(whole.described, Some(Described::default()));
     let names: Vec<String> = whole
-        .import
+        .import(&BTreeSet::new())
         .collections()
         .into_iter()
         .map(|one| format!("{} {}", one.name, one.requests))

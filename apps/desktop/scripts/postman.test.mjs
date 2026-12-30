@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { groupsOf, linesOf } from "../src/postman.ts";
+import { choosing, chosenAtFirst, groupsOf, linesOf, sentByKind } from "../src/postman.ts";
 
 const say = (key, values = {}) => [key, ...Object.values(values)].join("|");
 
@@ -39,4 +39,20 @@ test("what only the other programs have is told with its name too", () => {
     groups.map(({ items }) => items[0]),
     ["postman.detailed|Shop|postman.changed|host|host_2", "postman.detailed|Shop / Live|WebSocket", "postman.detailed|Shop|3", "postman.detailed|Shop|last", "postman.detailed|Shop|tags", "one.bru"],
   );
+});
+
+const sent = (kind, isChosen) => ({ method: "GET", name: "/", server: "a.test", kind, isChosen });
+
+test("what a browser sent is shown by its kind, and each one is chosen by its place", () => {
+  const all = [sent("page", true), sent("image", false), sent("data", true), sent("image", false), sent("data", true)];
+  assert.deepEqual(sentByKind(all), [
+    { kind: "data", places: [2, 4] },
+    { kind: "page", places: [0] },
+    { kind: "image", places: [1, 3] },
+  ]);
+  const first = chosenAtFirst(all);
+  assert.deepEqual([...first], [0, 2, 4]);
+  assert.deepEqual([...choosing(first, [1, 3], true)].sort(), [0, 1, 2, 3, 4]);
+  assert.deepEqual([...choosing(first, [2, 4], false)], [0]);
+  assert.deepEqual([...first], [0, 2, 4], "the one before is as it was");
 });
