@@ -12,7 +12,7 @@ use std::path::{Path, PathBuf};
 use serde::{Deserialize, Serialize};
 use spelaion_files::atomic::{self, NewFileMode};
 
-use crate::collections::{Body, Edited, Request};
+use crate::collections::{Body, Edited, Request, Times};
 pub use closed::{ClosedTabs, Reopened};
 use redacted::{Kept, seen};
 
@@ -44,6 +44,8 @@ pub struct OpenTab {
     pub pinned: bool,
     /// `None`: what its file says.
     pub written: Option<Written>,
+    /// With `written`; without it, they are its file's too.
+    pub times: Times,
     /// What was not kept another time and the tab still tells of, by its name.
     pub missing: Vec<String>,
 }
@@ -70,6 +72,8 @@ pub struct RestoredTab {
     pub active: bool,
     pub pinned: bool,
     pub written: Option<Written>,
+    /// With `written`; without it, they are its file's too.
+    pub times: Times,
     /// What it had and may be secret, by its name: it was not kept.
     pub missing: Vec<String>,
 }
@@ -107,6 +111,9 @@ struct KeptTab {
     missing: Vec<String>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     written: Option<Kept>,
+    /// With `written`. An earlier version did not keep them.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    times: Option<Times>,
 }
 
 #[derive(Serialize, Deserialize)]
@@ -263,6 +270,7 @@ fn kept(tab: &OpenTab, files: &impl Fn(&str) -> Option<Request>) -> (KeptTab, Ve
         active: tab.active,
         pinned: tab.pinned,
         missing,
+        times: written.is_some().then_some(tab.times),
         written,
     };
     (kept, lost)
@@ -275,6 +283,7 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
         pinned,
         mut missing,
         written,
+        times,
     } = tab;
     let place = match place {
         KeptPlace::New { number, folder } => RestoredPlace::New { number, folder },
@@ -292,6 +301,10 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
             }
         }
     };
+    let times = times.unwrap_or_else(|| match &place {
+        RestoredPlace::Saved { now: Some(now), .. } => Times::of(now),
+        RestoredPlace::Saved { now: None, .. } | RestoredPlace::New { .. } => Times::default(),
+    });
     let file = match &place {
         RestoredPlace::Saved {
             now, is_same: true, ..
@@ -312,6 +325,7 @@ fn restored(tab: KeptTab, files: &impl Fn(&str) -> Option<Request>) -> Option<Re
         active,
         pinned,
         written,
+        times,
         missing,
     })
 }
@@ -324,7 +338,7 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row};
+    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row, Times};
 
     struct Person {
         dir: tempfile::TempDir,
@@ -374,6 +388,7 @@ mod tests {
                     edited,
                     others: Vec::new(),
                 }),
+                times: Times::default(),
                 missing: Vec::new(),
             }
         }
@@ -403,6 +418,7 @@ mod tests {
             active: false,
             pinned: false,
             written: Some(Written { edited, others }),
+            times: Times::default(),
             missing: Vec::new(),
         }
     }
@@ -477,6 +493,54 @@ mod tests {
                 matches!(&back[0].place, RestoredPlace::New { number: 3, folder: Some(f) } if f == "c")
             );
         }
+    }
+
+    #[test]
+    fn the_times_that_are_written_come_back() {
+        let person = Person::new();
+        person.write(&format!("{FILE_SAYS}[options]\ntimeout = 5\n"));
+        let own = [
+            (None, None),
+            (Some(2), None),
+            (None, Some(90)),
+            // What was typed was no time: it is still to be put right.
+            (Some(0), Some(7)),
+        ];
+        for (connect_timeout, timeout) in own {
+            let times = Times {
+                connect_timeout,
+                timeout,
+            };
+            let of_a_file = OpenTab {
+                times,
+                ..person.tab(|_| {})
+            };
+            let new = OpenTab {
+                times,
+                ..new_tab(blank(), Vec::new())
+            };
+            let (back, _) = person.again(&[of_a_file, new]);
+            assert_eq!([back[0].times, back[1].times], [times, times]);
+        }
+    }
+
+    /// An earlier version kept what was written in a tab without its times, which it did not show.
+    #[test]
+    fn a_tab_that_was_kept_without_its_times_has_the_ones_of_its_file() {
+        let person = Person::new();
+        person.write(&format!("{FILE_SAYS}[options]\ntimeout = 5\n"));
+        let tab = person.tab(|edited| edited.method = "PUT".into());
+        let tabs = [tab, new_tab(blank(), Vec::new())];
+        person.tabs.keep(&tabs, &|id| person.read(id)).unwrap();
+        let mut kept: toml::Table = person.kept().parse().unwrap();
+        for tab in kept["tabs"].as_array_mut().unwrap() {
+            assert!(tab.as_table_mut().unwrap().remove("times").is_some());
+        }
+        fs::write(person.dir.path().join(FILE), kept.to_string()).unwrap();
+        let back = person.restore();
+        assert_eq!(back[0].written.as_ref().unwrap().edited.method, "PUT");
+        assert_eq!(back[0].times.timeout, Some(5));
+        assert_eq!(back[1].times, Times::default());
     }
 
     #[test]

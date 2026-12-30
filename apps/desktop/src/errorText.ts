@@ -394,6 +394,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.typeOfParts");
     case "notTrusted":
       return t("draft.notTrusted");
+    case "noTime":
+      return t("draft.noTime");
     case "credentialElsewhere":
       return t("draft.credentialElsewhere", { name: problem.name, file: problem.file });
     default: {

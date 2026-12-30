@@ -220,6 +220,17 @@ impl Inherited {
         self.auth.as_ref()
     }
 
+    /// How long the folders give to open the connection, in seconds, and which one does; `None`
+    /// when none says it.
+    pub fn connect_timeout(&self) -> Option<&Resolved<u32>> {
+        self.connect_timeout.as_ref()
+    }
+
+    /// The same, of the whole send.
+    pub fn timeout(&self) -> Option<&Resolved<u32>> {
+        self.timeout.as_ref()
+    }
+
     /// Whether the folders say that redirects are followed, and which one does; `None` when none
     /// says it.
     pub fn follow_redirects(&self) -> Option<&Resolved<bool>> {

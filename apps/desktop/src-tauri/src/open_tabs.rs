@@ -5,7 +5,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
-use spelaionapi_core::collections::Body;
+use spelaionapi_core::collections::{Body, Times};
 use spelaionapi_core::folders::Folders;
 use spelaionapi_core::open_tabs::{
     ClosedTabs, OpenTab, OpenTabs, Place, RestoredPlace, RestoredTab, Written, only_in_tab,
@@ -102,26 +102,24 @@ pub enum RestoredPlaceItem {
     },
 }
 
-impl From<WrittenItem> for Written {
-    fn from(written: WrittenItem) -> Self {
-        let others = written.others.into_iter().filter_map(Option::<Body>::from);
-        Self {
-            others: others.collect(),
-            edited: written.edited.into(),
-        }
-    }
-}
-
-impl From<Written> for WrittenItem {
-    fn from(written: Written) -> Self {
+impl WrittenItem {
+    fn with(written: Written, times: Times) -> Self {
         Self {
             others: written.others.iter().map(BodyItem::from).collect(),
-            edited: written.edited.into(),
+            edited: EditedItem::with(written.edited, times),
         }
+    }
+
+    fn apart(self) -> (Written, Times) {
+        let (edited, times) = self.edited.apart();
+        let others = self.others.into_iter().filter_map(Option::<Body>::from);
+        let others = others.collect();
+        (Written { edited, others }, times)
     }
 }
 
 pub(crate) fn to_keep(tab: OpenTabItem, known: &Known) -> OpenTab {
+    let (written, times) = tab.written.map(WrittenItem::apart).unzip();
     OpenTab {
         place: match tab.place {
             OpenPlaceItem::New { number, folder } => Place::New { number, folder },
@@ -134,7 +132,8 @@ pub(crate) fn to_keep(tab: OpenTabItem, known: &Known) -> OpenTab {
         },
         active: tab.active,
         pinned: tab.pinned,
-        written: tab.written.map(Written::from),
+        written,
+        times: times.unwrap_or_default(),
         missing: tab.missing,
     }
 }
@@ -159,7 +158,9 @@ fn to_show(tab: RestoredTab, known: &mut Known) -> RestoredItem {
         },
         active: tab.active,
         pinned: tab.pinned,
-        written: tab.written.map(WrittenItem::from),
+        written: tab
+            .written
+            .map(|written| WrittenItem::with(written, tab.times)),
         missing: tab.missing,
     }
 }
@@ -327,13 +328,21 @@ pub async fn reopen_tab(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::requests::TimesItem;
 
-    const SAYS: &str = "schema_version = 1\nmethod = \"GET\"\nurl = \"http://a\"\n";
+    const SAYS: &str =
+        "schema_version = 1\nmethod = \"GET\"\nurl = \"http://a\"\n[options]\ntimeout = 5\n";
 
-    /// What a tab of `opened` with another method is after the app started again.
+    const TIMES: TimesItem = TimesItem {
+        connect: Some(2),
+        whole: None,
+    };
+
+    /// What a tab of `opened` with another method, and other times, is after the app started again.
     fn again(dir: &std::path::Path, opened: &OpenedItem, known: &Known) -> (RestoredItem, Known) {
         let edited = EditedItem {
             method: "PUT".into(),
+            times: TIMES,
             ..opened.edited.clone()
         };
         let tab = OpenTabItem {
@@ -374,11 +383,13 @@ mod tests {
         let (back, after) = again(dir.path(), &opened, &known);
         let written = back.written.unwrap();
         assert_eq!(written.edited.method, "PUT");
+        assert_eq!(written.edited.times, TIMES);
         assert!(matches!(&written.others[..], [BodyItem::File { file }] if file == "a"));
         let RestoredPlaceItem::Saved { opened: same } = back.place else {
             panic!("it is another place");
         };
         assert_eq!(same.edited.method, "GET");
+        assert_eq!(same.edited.times.whole, Some(5));
         assert!(after.shown("c/r", same.version).is_some());
 
         // Somebody changes the file while the app is not running.

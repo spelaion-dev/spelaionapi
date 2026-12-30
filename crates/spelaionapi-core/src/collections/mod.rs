@@ -49,7 +49,7 @@ pub use saving::SaveError;
 pub(crate) use saving::save;
 pub(crate) use schemas::schema;
 pub use schemas::{folder_schema, request_schema};
-pub use tab::Edited;
+pub use tab::{Edited, Times};
 pub(crate) use template::{
     Piece, Unreplaced, around_variables, has_mistyped, is_variable_name, pieces, replaced,
     variable_names, variables_in,

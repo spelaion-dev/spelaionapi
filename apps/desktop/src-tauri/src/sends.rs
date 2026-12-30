@@ -11,7 +11,7 @@ use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::body::{Body, Events};
-use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Request, Row};
+use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Row};
 use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, TypedSecret, Why};
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
@@ -34,7 +34,7 @@ use crate::error::{CmdResult, CommandError};
 use crate::folders::Reviews;
 use crate::history::keep;
 use crate::proxy::{ProxyProblemItem, WayItem};
-use crate::requests::{AuthItem, BodyItem, Requests, ShownItem};
+use crate::requests::{AuthItem, BodyItem, Requests, ShownItem, TimesItem};
 
 /// The client, and the sends that a tab still has.
 #[derive(Default)]
@@ -284,9 +284,10 @@ pub struct DraftItem {
     pub body: BodyItem,
     /// `null`: what its folder says.
     pub follow_redirects: Option<bool>,
+    pub times: TimesItem,
     /// The folder it is in or will be in, whose values it takes.
     pub folder: Option<String>,
-    /// The saved request it is, as the tab was given it: its file had the rest, its other options.
+    /// The saved request it is, as the tab was given it.
     pub saved: Option<ShownItem>,
     /// The environment that it is sent in; `null` for none.
     pub environment: Option<String>,
@@ -310,22 +311,35 @@ pub enum TextKindItem {
 }
 
 impl DraftItem {
-    /// With what the file of `saved` says of what a tab does not show.
-    pub fn with(self, saved: Option<Request>) -> Draft {
-        let headers = self.headers.into_iter().map(|row| Row {
+    /// Refuses what has something typed that is no time: a send with no time to end is not what
+    /// was asked for, nor is one with no limit.
+    fn check_times(&self) -> CmdResult<()> {
+        if [self.times.connect, self.times.whole].contains(&Some(0)) {
+            return Err(CommandError::NotSent {
+                problem: DraftProblemItem::NoTime,
+            });
+        }
+        Ok(())
+    }
+}
+
+impl From<DraftItem> for Draft {
+    fn from(draft: DraftItem) -> Self {
+        let headers = draft.headers.into_iter().map(|row| Row {
             enabled: row.enabled,
             ..Row::new(row.name, row.value)
         });
-        Draft {
-            method: self.method,
-            address: self.address,
-            path: self.path.into_iter().collect(),
+        Self {
+            method: draft.method,
+            address: draft.address,
+            path: draft.path.into_iter().collect(),
             headers: headers.collect(),
-            body: self.body.into(),
-            auth: self.auth.map(Auth::from),
+            body: draft.body.into(),
+            auth: draft.auth.map(Auth::from),
             options: Options {
-                follow_redirects: self.follow_redirects,
-                ..saved.map(|saved| saved.options).unwrap_or_default()
+                connect_timeout: draft.times.connect,
+                timeout: draft.times.whole,
+                follow_redirects: draft.follow_redirects,
             },
         }
     }
@@ -445,6 +459,8 @@ pub enum DraftProblemItem {
         problem: BodyFileProblemItem,
     },
     TypeOfParts,
+    /// What is typed for how long it may take is no time.
+    NoTime,
     /// Something of a team has to be reviewed first.
     NotTrusted,
     /// A folder's credential, that `file` gives for another server.
@@ -1198,7 +1214,11 @@ pub async fn send_request(
         | One::Sent(_)
         | One::Past(_)) => Err(other),
     })?;
-    let step = match unsent(draft, &requests).await {
+    let unsent = match draft.check_times() {
+        Ok(()) => unsent(draft, &requests).await,
+        Err(error) => Err(error),
+    };
+    let step = match unsent {
         // Its secrets are read, and the files of its body are opened.
         Ok(unsent) => next(&reviews, move || unsent.prepare(&SecretSources::system())).await,
         Err(error) => Err(error),
@@ -1298,6 +1318,34 @@ mod tests {
         let sends = Sends::default();
         sends.open().sends.insert(id, one);
         sends
+    }
+
+    #[test]
+    fn a_draft_is_sent_with_the_times_of_its_tab() {
+        let draft = |connect, whole| DraftItem {
+            method: "GET".into(),
+            address: "http://a".into(),
+            path: HashMap::new(),
+            headers: Vec::new(),
+            auth: None,
+            body: BodyItem::None,
+            follow_redirects: None,
+            times: TimesItem { connect, whole },
+            folder: None,
+            saved: None,
+            environment: None,
+        };
+        for (connect, whole) in [(Some(2), None), (None, Some(3)), (None, None)] {
+            let draft = draft(connect, whole);
+            assert_eq!(draft.check_times(), Ok(()));
+            let options = Draft::from(draft).options;
+            assert_eq!((options.connect_timeout, options.timeout), (connect, whole));
+        }
+        let refused = Err(CommandError::NotSent {
+            problem: DraftProblemItem::NoTime,
+        });
+        assert_eq!(draft(Some(0), None).check_times(), refused);
+        assert_eq!(draft(Some(1), Some(0)).check_times(), refused);
     }
 
     #[test]

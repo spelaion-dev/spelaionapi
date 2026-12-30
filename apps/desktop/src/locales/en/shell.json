@@ -279,7 +279,8 @@
     "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
     "colonInUser": "The user has a “:”, which is what separates it from the password. Nothing was sent.",
     "noKeyName": "The API key has no name: write it in Authentication. Nothing was sent.",
-    "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent."
+    "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
+    "noTime": "One of the times in Options is not a whole number of seconds, at least 1. Nothing was sent."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",
@@ -1253,7 +1254,15 @@
     "redirectsHelp": "To another server goes no credential, no header of yours and no body: only the method and what says how the response is read.",
     "nothingInherited": "No folder says it: they are followed.",
     "inheritedFollow": "They are followed, as {{file}} says.",
-    "inheritedStay": "They are not followed, as {{file}} says."
+    "inheritedStay": "They are not followed, as {{file}} says.",
+    "times": {
+      "connect": "Time to connect, in seconds",
+      "whole": "Total time, in seconds"
+    },
+    "noTime": "A whole number of seconds, at least 1.",
+    "timeInherited": "{{seconds}} s, as {{file}} says.",
+    "usualTime": "No folder says it: {{seconds}} s.",
+    "noLimit": "No folder says it: there is no limit."
   },
   "cookies": {
     "open": "Cookies…",

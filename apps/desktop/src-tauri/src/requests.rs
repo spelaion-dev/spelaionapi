@@ -8,19 +8,21 @@
 use std::collections::HashMap;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::Duration;
 
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
-    ResolveError, Row, SaveError, TreeItem,
+    ResolveError, Resolved, Row, SaveError, Times, TreeItem,
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
 use spelaionapi_core::open_tabs::{OpenTab, Place, Written};
 use spelaionapi_core::paths::moved_paths;
 use spelaionapi_core::personal_folder;
+use spelaionapi_core::send::Limits;
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -135,7 +137,7 @@ impl Known {
         let own = id.rsplit('/').next().unwrap_or(&id);
         OpenedItem {
             name: request.name.clone().unwrap_or_else(|| own.to_owned()),
-            edited: Edited::of(&request).into(),
+            edited: EditedItem::of(&request),
             credentials: literal_credentials(request.headers.iter().chain(&request.query)),
             version: self.read(&id, request, is_shown),
             id,
@@ -287,6 +289,18 @@ pub struct EditedItem {
     pub body: BodyItem,
     /// Whether redirects are followed. `null`: what its folder says.
     pub follow_redirects: Option<bool>,
+    pub times: TimesItem,
+}
+
+/// How long a send may take, in seconds, as a tab has it. `null`: what its folder says. Zero: what
+/// is typed is no time, so nothing is saved with it, nor sent.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct TimesItem {
+    /// To open the connection.
+    pub connect: Option<u32>,
+    /// Of the whole send.
+    pub whole: Option<u32>,
 }
 
 /// How a request says who sends it. It may hold a secret: it has no `Debug`.
@@ -332,6 +346,27 @@ pub struct InheritedRedirectsItem {
     pub follow: bool,
     /// The folder's file.
     pub file: String,
+}
+
+/// What each time of a send is when its request does not say it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedTimesItem {
+    pub connect: InheritedTimeItem,
+    pub whole: InheritedTimeItem,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum InheritedTimeItem {
+    /// A folder gives it.
+    Given {
+        seconds: u32,
+        /// The folder's file.
+        file: String,
+    },
+    /// No folder does. `null`: there is no limit.
+    Usual { seconds: Option<u32> },
 }
 
 /// A body, of any of its types. A file is named from the request's folder, or by its whole path.
@@ -675,8 +710,57 @@ impl From<AuthItem> for Auth {
     }
 }
 
-impl From<Edited> for EditedItem {
-    fn from(edited: Edited) -> Self {
+impl From<Times> for TimesItem {
+    fn from(times: Times) -> Self {
+        Self {
+            connect: times.connect_timeout,
+            whole: times.timeout,
+        }
+    }
+}
+
+impl From<TimesItem> for Times {
+    fn from(times: TimesItem) -> Self {
+        Self {
+            connect_timeout: times.connect,
+            timeout: times.whole,
+        }
+    }
+}
+
+impl InheritedTimesItem {
+    /// What the folders of a request give it, or else what is usual.
+    fn of(given: &Inherited) -> Self {
+        let usual = Limits::default();
+        Self {
+            connect: InheritedTimeItem::of(given.connect_timeout(), Some(usual.connect)),
+            whole: InheritedTimeItem::of(given.timeout(), usual.whole),
+        }
+    }
+}
+
+impl InheritedTimeItem {
+    fn of(given: Option<&Resolved<u32>>, usual: Option<Duration>) -> Self {
+        let given = given.and_then(|time| Some((time.value, time.origin.file()?)));
+        match given {
+            Some((seconds, file)) => Self::Given {
+                seconds,
+                file: file.display().to_string(),
+            },
+            None => Self::Usual {
+                seconds: usual.map(|time| u32::try_from(time.as_secs()).unwrap_or(u32::MAX)),
+            },
+        }
+    }
+}
+
+impl EditedItem {
+    /// What a tab shows of `request`.
+    pub fn of(request: &Request) -> Self {
+        Self::with(Edited::of(request), Times::of(request))
+    }
+
+    pub fn with(edited: Edited, times: Times) -> Self {
         Self {
             method: edited.method,
             url: edited.url,
@@ -686,22 +770,28 @@ impl From<Edited> for EditedItem {
             auth: edited.auth.as_ref().map(AuthItem::from),
             body: edited.body.as_ref().map_or(BodyItem::None, BodyItem::from),
             follow_redirects: edited.follow_redirects,
+            times: times.into(),
         }
     }
-}
 
-impl From<EditedItem> for Edited {
-    fn from(edited: EditedItem) -> Self {
-        Self {
-            method: edited.method,
-            url: edited.url,
-            query: edited.query.into_iter().map(Row::from).collect(),
-            path: edited.path.into_iter().collect(),
-            headers: edited.headers.into_iter().map(Row::from).collect(),
-            auth: edited.auth.map(Auth::from),
-            body: edited.body.into(),
-            follow_redirects: edited.follow_redirects,
-        }
+    pub fn apart(self) -> (Edited, Times) {
+        let edited = Edited {
+            method: self.method,
+            url: self.url,
+            query: self.query.into_iter().map(Row::from).collect(),
+            path: self.path.into_iter().collect(),
+            headers: self.headers.into_iter().map(Row::from).collect(),
+            auth: self.auth.map(Auth::from),
+            body: self.body.into(),
+            follow_redirects: self.follow_redirects,
+        };
+        (edited, self.times.into())
+    }
+
+    /// The request it makes of `was`, which is what its file says; `None` for a new one.
+    fn over(self, was: Option<&Request>) -> Request {
+        let (edited, times) = self.apart();
+        times.over(edited.over(was))
     }
 }
 
@@ -837,6 +927,20 @@ pub async fn inherited_redirects(
     Ok(said)
 }
 
+/// How long a send of a request in `folder` may take when the request does not say it, and which
+/// file does. `null`: it is in no folder.
+#[command]
+pub async fn inherited_times(
+    folder: Option<String>,
+    requests: State<'_, Requests>,
+) -> CmdResult<InheritedTimesItem> {
+    let given = match folder {
+        Some(folder) => Requests::to_send(&requests, folder, None).await?.1,
+        None => Inherited::default(),
+    };
+    Ok(InheritedTimesItem::of(&given))
+}
+
 /// Saves what a tab has over the request it shows. When its file does not say what the tab was
 /// given, it is only written with `over`: the person was asked. What the tab does not show is
 /// then the file's.
@@ -867,7 +971,7 @@ fn save(
     // What the tab cannot show, such as its name, is in no file once this one is gone.
     let last = || known.last(&id);
     let under = was.as_ref().or_else(last);
-    let now = Edited::from(edited).over(under);
+    let now = edited.over(under);
     // Of a team, what the tab was shown says whether what it has can be trusted.
     files.save_request(&id, was.as_ref(), known.shown(&id, version), &now)?;
     // As the file has it: a body with other line ends, for one.
@@ -909,6 +1013,7 @@ fn save_alone(
     ShownItem { id, version }: ShownItem,
     edited: EditedItem,
 ) -> CmdResult<AutoSavedItem> {
+    let (edited, times) = edited.apart();
     let tab = OpenTab {
         place: Place::Saved {
             request: id.clone(),
@@ -917,9 +1022,10 @@ fn save_alone(
         active: false,
         pinned: false,
         written: Some(Written {
-            edited: edited.into(),
+            edited,
             others: Vec::new(),
         }),
+        times,
         missing: Vec::new(),
     };
     match auto_save::save(files, &tab)? {
@@ -964,7 +1070,7 @@ fn save_new(
     from: Option<&str>,
     mut named: Vec<String>,
 ) -> CmdResult<SavedNewItem> {
-    let request = Edited::from(edited).over(None);
+    let request = edited.over(None);
     let (folder, new) = match place {
         WhereItem::Folder { id } => (id, false),
         WhereItem::NewCollection { name } => (files.create_folder(None, &name)?, true),
@@ -987,7 +1093,7 @@ fn save_new(
 /// The headers and parameters of a tab whose credential would go to its file as text.
 #[command]
 pub async fn credentials_to_save(edited: EditedItem) -> CmdResult<Vec<String>> {
-    let Edited { headers, query, .. } = edited.into();
+    let (Edited { headers, query, .. }, _) = edited.apart();
     Ok(literal_credentials(headers.iter().chain(&query)))
 }
 
@@ -1266,6 +1372,86 @@ mod tests {
     }
 
     #[test]
+    fn a_tab_saves_its_times_and_never_one_that_is_none() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let mut tab = person.open("c/r");
+        assert_eq!(tab.edited.times, TimesItem::default());
+        for (connect, whole) in [(Some(2), Some(90)), (None, Some(7)), (None, None)] {
+            let times = TimesItem { connect, whole };
+            tab.edited.times = times;
+            tab = person.save(&tab, "GET", false).ok().unwrap();
+            assert_eq!(tab.edited.times, times);
+            assert_eq!(person.open("c/r").edited.times, times, "in its file");
+            // A new one, or one saved on its own, has them too.
+            let new = EditedItem::of(&tab.edited.clone().over(None));
+            assert_eq!(new.times, times);
+        }
+        tab.edited.times.whole = Some(0);
+        let refused = person.save(&tab, "PUT", false);
+        assert!(
+            matches!(refused, Err(CommandError::Request { problem }) if matches!(*problem, SaveProblemItem::Invalid { .. }))
+        );
+        assert_eq!(person.method("c/r"), "GET");
+    }
+
+    #[test]
+    fn a_request_saved_on_its_own_or_as_a_new_one_has_the_times_of_its_tab() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let tab = person.open("c/r");
+        let times = TimesItem {
+            connect: Some(3),
+            whole: None,
+        };
+        let edited = EditedItem {
+            times,
+            ..tab.edited.clone()
+        };
+        let shown = ShownItem {
+            id: tab.id.clone(),
+            version: tab.version,
+        };
+        let Person { files, known, .. } = &mut person;
+        let alone = save_alone(files, known, shown, edited.clone())
+            .ok()
+            .unwrap();
+        assert!(matches!(alone, AutoSavedItem::Saved { opened } if opened.edited.times == times));
+        let place = WhereItem::Folder { id: "c".into() };
+        let new = save_new(files, known, place, "Other", edited, None, Vec::new());
+        assert_eq!(new.ok().unwrap().opened.edited.times, times);
+    }
+
+    #[test]
+    fn what_a_request_gets_of_each_time_says_who_gives_it() {
+        let person = Person::new();
+        person.write("c/d/r", "GET");
+        person.write("e/r", "GET");
+        let write = |folder: &std::path::Path, options: &str| {
+            let path = folder.join("_folder.toml");
+            let text = format!("schema_version = 1\n[options]\n{options}\n");
+            std::fs::write(&path, text).unwrap();
+            path.display().to_string()
+        };
+        let folder = person.dir.path().join("apis").join("c");
+        let outer = write(&folder, "connect_timeout = 5\ntimeout = 60");
+        let inner = write(&folder.join("d"), "timeout = 7");
+        let times = |folder: &str| {
+            let given = person.files.given_in(folder).unwrap();
+            let InheritedTimesItem { connect, whole } = InheritedTimesItem::of(&given);
+            (connect, whole)
+        };
+        let given = |seconds, file: &String| InheritedTimeItem::Given {
+            seconds,
+            file: file.clone(),
+        };
+        assert_eq!(times("c/d"), (given(5, &outer), given(7, &inner)));
+        // With no folder that says it, it is what the core does.
+        let usual = |seconds| InheritedTimeItem::Usual { seconds };
+        assert_eq!(times("e"), (usual(Some(30)), usual(None)));
+    }
+
+    #[test]
     fn a_tab_goes_on_having_what_it_was_given() {
         let mut person = Person::new();
         person.write("c/r", "GET");
@@ -1397,14 +1583,14 @@ mod tests {
         std::fs::create_dir_all(person.dir.path().join("apis/c")).unwrap();
         for body in bodies {
             let text = format!(
-                "schema_version = 1\nname = \"r\"\nmethod = \"POST\"\nurl = \"http://a\"\n[body]\n{body}\n"
+                "schema_version = 1\nname = \"r\"\nmethod = \"POST\"\nurl = \"http://a\"\n[options]\ntimeout = 5\n[body]\n{body}\n"
             );
             std::fs::write(person.dir.path().join("apis/c/d.toml"), text).unwrap();
             let was = person.files.read_request("c/d");
             let was = was.unwrap_or_else(|e| panic!("{body}: {e}")).unwrap();
-            let now = Edited::from(EditedItem::from(Edited::of(&was))).over(Some(&was));
+            let now = EditedItem::of(&was).over(Some(&was));
             assert!(now == was, "{body}");
-            let new = Edited::from(EditedItem::from(Edited::of(&was))).over(None);
+            let new = EditedItem::of(&was).over(None);
             assert!(new.body == was.body, "{body}");
         }
     }
@@ -1453,6 +1639,7 @@ mod tests {
             headers: Vec::new(),
             body: BodyItem::File { file: file.into() },
             follow_redirects: None,
+            times: TimesItem::default(),
         }
     }
 
