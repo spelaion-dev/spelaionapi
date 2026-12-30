@@ -8,12 +8,17 @@ use std::time::{Duration, Instant};
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use p12_keystore::{Certificate, KeyStore, KeyStoreEntry, PrivateKey, PrivateKeyChain};
+use pkcs8::PrivateKeyInfoRef;
+use pkcs8::der::asn1::{AnyRef, ObjectIdentifier, OctetStringRef, UintRef};
+use pkcs8::der::{Decode as _, Encode as _};
+use pkcs8::spki::AlgorithmIdentifierRef;
 use rcgen::{CertificateParams, DnType, IsCa, Issuer, KeyPair};
+use rustls::crypto::aws_lc_rs::sign::RsaSigningKey;
 use rustls::pki_types::pem::PemObject as _;
 
 use super::*;
 use crate::environments::client_files::{ClientFiles, NotOpened};
-use crate::send::{CertificateDer, IdentityProblem};
+use crate::send::{CertificateDer, IdentityProblem, PrivateKeyDer};
 
 const AES: &[u8] = include_bytes!("../../../tests/fixtures/client-certificates/aes-256.pfx");
 const NO_MAC: &[u8] = include_bytes!("../../../tests/fixtures/client-certificates/no-mac.pfx");
@@ -345,6 +350,71 @@ fn a_pfx_with_more_certificates_than_anybody_has_is_not_looked_at() {
     assert_eq!(with(51), TlsFileProblem::TooMuchWork);
 }
 
+/// A file can have many keys: to read each one again for each certificate, or as each kind of key
+/// that there is, takes minutes.
+#[test]
+fn a_large_key_is_read_once_and_one_that_is_too_large_is_not_read() {
+    let large = include_bytes!("../../../tests/fixtures/client-certificates/rsa-8192.p8");
+    let too_large = include_bytes!("../../../tests/fixtures/client-certificates/rsa-16384.p8");
+    let of_kind = |oid, parameters, key: &[u8]| {
+        let oid = ObjectIdentifier::new_unwrap(oid);
+        let kind = AlgorithmIdentifierRef { oid, parameters };
+        let key = PrivateKeyInfoRef::new(kind, OctetStringRef::new(key).unwrap());
+        key.to_der().unwrap()
+    };
+    let mut damaged = large.to_vec();
+    damaged[large.len() - 300] ^= 1;
+    let rsa = PrivateKeyInfoRef::try_from(&large[..]).unwrap();
+    let pss = of_kind("1.2.840.113549.1.1.10", None, rsa.private_key.as_bytes());
+    let (p, q) = ([0xff; 1024], [0xff; 32]);
+    let numbers = [&p[..], &q, &p[1..]].map(|number| UintRef::new(number).unwrap());
+    let numbers = numbers.to_vec().to_der().unwrap();
+    let secret = UintRef::new(&q[1..]).unwrap().to_der().unwrap();
+    let numbers = AnyRef::from_der(&numbers).unwrap();
+    let dsa = of_kind("1.2.840.10040.4.1", Some(numbers), &secret);
+
+    let took = |what: &dyn Fn()| {
+        let before = Instant::now();
+        what();
+        before.elapsed()
+    };
+    let certificate = CertificateDer::from_pem_slice(CLIENT.as_bytes()).unwrap();
+    let certificate = Certificate::from_der(&certificate).unwrap();
+    for (key, expected, most, as_one_of) in [
+        (&large[..], IdentityProblem::AnotherKey, 40, &large[..]),
+        (&damaged, IdentityProblem::BadKey, 40, &damaged),
+        (&pss, IdentityProblem::BadKey, 40, &pss),
+        (&dsa, IdentityProblem::BadKey, 40, &dsa),
+        (too_large, IdentityProblem::BadKey, 20, large),
+    ] {
+        let read = || drop(RsaSigningKey::new(&PrivateKeyDer::Pkcs8(as_one_of.into())));
+        let once = (0..3).map(|_| took(&read)).min().unwrap();
+        let mut store = KeyStore::new();
+        for n in 0..30 {
+            let one = KeyStoreEntry::Certificate(certificate.clone());
+            store.add_entry(&n.to_string(), one);
+        }
+        for n in 0..10 {
+            let key = PrivateKey::from_der(key).unwrap();
+            let key = PrivateKeyChain::new("1", key, []);
+            store.add_entry(&format!("key {n}"), KeyStoreEntry::PrivateKeyChain(key));
+        }
+        let writer = store.writer(SECRET).encryption_iterations(1);
+        let files = ClientFiles::new(writer.mac_iterations(1).write().unwrap(), None);
+        let open = || {
+            let (_, told) = files.open(Some(&Secret::new(SECRET))).unwrap_err();
+            assert_eq!(of_its_own(told), TlsFileProblem::Identity(expected));
+        };
+        // This computer may be doing something else.
+        let took: Vec<_> = (0..3).map(|_| took(&open)).collect();
+        assert!(
+            took.iter().any(|took| *took < once * most),
+            "of {} bytes, {expected}: {took:?}, and to read one is {once:?}",
+            key.len()
+        );
+    }
+}
+
 /// The certificate of `key`, called `name`, from the first to the last of `days` from today.
 /// `by` signs it, or itself. `named` is whether it says how its key and the one of `by` are called.
 fn made(
@@ -356,7 +426,9 @@ fn made(
 ) -> Certificate {
     let mut params = CertificateParams::default();
     params.distinguished_name.push(DnType::CommonName, name);
-    let from_now = |days| time::OffsetDateTime::now_utc() + time::Duration::days(days);
+    // From the start of the day: two that are of the same days last as long as each other.
+    let today = time::OffsetDateTime::now_utc().replace_time(time::Time::MIDNIGHT);
+    let from_now = |days| today + time::Duration::days(days);
     (params.not_before, params.not_after) = (from_now(days.0), from_now(days.1));
     if named {
         params.use_authority_key_identifier_extension = true;
@@ -379,13 +451,25 @@ fn who_signs(name: &str, key: KeyPair) -> Issuer<'static, KeyPair> {
 /// The certificates that are shown with a `.pfx` that has `key`, with `others` first and then `chain`,
 /// whose first one is marked as the key's.
 fn shown_of(key: &KeyPair, others: &[&Certificate], chain: &[&Certificate]) -> Vec<Certificate> {
+    shown_of_keys(&[(key, chain)], others)
+}
+
+/// The same, with several keys.
+fn shown_of_keys(
+    keys: &[(&KeyPair, &[&Certificate])],
+    others: &[&Certificate],
+) -> Vec<Certificate> {
     let mut store = KeyStore::new();
     for (n, one) in others.iter().enumerate() {
         store.add_entry(&n.to_string(), KeyStoreEntry::Certificate((*one).clone()));
     }
-    let own = PrivateKey::from_der(&key.serialize_der()).unwrap();
-    let chain = PrivateKeyChain::new("1", own, chain.iter().map(|one| (*one).clone()));
-    store.add_entry("key", KeyStoreEntry::PrivateKeyChain(chain));
+    for (n, (key, chain)) in keys.iter().enumerate() {
+        let own = PrivateKey::from_der(&key.serialize_der()).unwrap();
+        let called = n.to_string();
+        let chain =
+            PrivateKeyChain::new(called.as_str(), own, chain.iter().map(|one| (*one).clone()));
+        store.add_entry(&format!("key {n}"), KeyStoreEntry::PrivateKeyChain(chain));
+    }
     let written = store.writer(SECRET).encryption_iterations(1).write();
     let opened = ClientFiles::new(written.unwrap(), None).open(Some(&Secret::new(SECRET)));
     let opened = opened.unwrap();
@@ -423,6 +507,92 @@ fn a_renewed_certificate_is_shown_and_not_the_one_before_it() {
             shown_of(&key, &others, &chain),
             std::slice::from_ref(expected)
         );
+    }
+}
+
+/// As Windows and Java write them when several are exported at once.
+#[test]
+fn a_certificate_renewed_with_another_key_is_shown_and_not_the_one_before_it() {
+    let new_key = || KeyPair::generate().unwrap();
+    let (first, second) = (new_key(), new_key());
+    let with = |key, days| made("me", key, days, None, false);
+    let (expired, soon, late, not_yet) = ((-800, -10), (-300, 20), (-5, 400), (30, 900));
+    for (of_first, of_second, is_first) in [
+        (expired, late, false),
+        (soon, late, false),
+        (not_yet, late, false),
+        (late, expired, true),
+        (late, soon, true),
+        // As good as each other: the first one.
+        (late, late, true),
+    ] {
+        let (of_first, of_second) = (with(&first, of_first), with(&second, of_second));
+        let expected = if is_first { &of_first } else { &of_second };
+        let shown = |keys: &[(&KeyPair, &[&Certificate])], others: &[&Certificate]| {
+            assert_eq!(shown_of_keys(keys, others), std::slice::from_ref(expected));
+        };
+        shown(&[(&first, &[&of_first]), (&second, &[&of_second])], &[]);
+        shown(&[(&first, &[]), (&second, &[])], &[&of_second, &of_first]);
+        // A key with no certificate is of nobody.
+        let nobodys = new_key();
+        shown(
+            &[
+                (&nobodys, &[]),
+                (&first, &[&of_first]),
+                (&second, &[&of_second]),
+            ],
+            &[],
+        );
+    }
+    // Of two that can be used, the one that is marked.
+    let (soon, late) = (with(&first, soon), with(&second, late));
+    let keys: [(&KeyPair, &[&Certificate]); 2] = [(&second, &[]), (&first, &[&soon])];
+    assert_eq!(shown_of_keys(&keys, &[&late]), [soon]);
+}
+
+fn copy_of(key: &KeyPair) -> KeyPair {
+    KeyPair::try_from(key.serialize_der()).unwrap()
+}
+
+/// Two authorities signed for the same one, with its same name and key.
+#[test]
+fn of_two_signers_that_are_the_same_one_the_one_whose_own_signer_is_there_is_shown() {
+    let new_key = || KeyPair::generate().unwrap();
+    let (key, signer_key, root_key, other_key) = (new_key(), new_key(), new_key(), new_key());
+    let days = (-5, 300);
+    for named in [true, false] {
+        let root = made("the root", &root_key, days, None, named);
+        let signed_by = |name, key: &KeyPair, days| {
+            let by = who_signs(name, copy_of(key));
+            made("the signer", &signer_key, days, Some(&by), named)
+        };
+        let right = signed_by("the root", &root_key, days);
+        let expired = signed_by("the root", &root_key, (-900, -5));
+        let elsewhere = signed_by("another root", &other_key, (-5, 900));
+        let of_itself = made("the signer", &signer_key, days, None, named);
+        let signs = who_signs("the signer", copy_of(&signer_key));
+        let me = made("me", &key, days, Some(&signs), named);
+        for others in [
+            [&right, &elsewhere, &root],
+            [&elsewhere, &right, &root],
+            [&root, &elsewhere, &right],
+        ] {
+            let expected = [me.clone(), right.clone(), root.clone()];
+            assert_eq!(shown_of(&key, &others, &[&me]), expected);
+        }
+        // One that signs itself needs no other.
+        for others in [[&of_itself, &elsewhere], [&elsewhere, &of_itself]] {
+            let expected = [me.clone(), of_itself.clone()];
+            assert_eq!(shown_of(&key, &others, &[&me]), expected);
+        }
+        // The date goes first.
+        let expected = [me.clone(), elsewhere.clone()];
+        assert_eq!(
+            shown_of(&key, &[&expired, &elsewhere, &root], &[&me]),
+            expected
+        );
+        // With neither of theirs, the one that lasts longer.
+        assert_eq!(shown_of(&key, &[&right, &elsewhere], &[&me]), expected);
     }
 }
 

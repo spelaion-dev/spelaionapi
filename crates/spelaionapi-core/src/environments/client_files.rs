@@ -25,7 +25,7 @@ use x509_parser::extensions::ParsedExtension;
 use x509_parser::prelude::FromDer as _;
 
 use super::tls_files::{TlsFileProblem, certificates_in};
-use crate::send::{CertificateDer, ClientIdentity, IdentityProblem, PrivateKeyDer};
+use crate::send::{CertificateDer, ClientIdentity, ClientKey, IdentityProblem, PrivateKeyDer};
 
 /// A `.pfx` has one certificate, its key and the ones that sign it: a few thousand bytes.
 const MOST_BYTES_OF_A_PFX: usize = 1024 * 1024;
@@ -36,8 +36,9 @@ const MOST_IN_A_PFX: usize = 50;
 /// How many times a password is worked on to make one key of it: some tenths of a second. The
 /// programs that write these files do it from 2048 to 600 000 times. With `scrypt` it is also what
 /// says how much memory it takes, of 128 bytes each: 128 MiB. A `.pfx` has some keys to make, and is
-/// tried without the password too: a send with two written to take as long as they can takes some
-/// eight seconds.
+/// tried without the password too. A send with two of them that ask for all the work that they can,
+/// with 49 of the largest keys that are read, was measured: some eight seconds. The longest chain
+/// of certificates takes two more.
 const MOST_ROUNDS: u64 = 1024 * 1024;
 
 /// What is in the file of a client certificate, and in the one of its key if it is another.
@@ -159,68 +160,92 @@ impl<'a> Content<'a> {
     }
 }
 
-/// The first of `keys` that is of one of the certificates.
 fn identity(
     certificates: &Certificates,
     keys: Vec<Key>,
 ) -> Result<ClientIdentity, IdentityProblem> {
     let mut told = None;
-    for key in keys {
-        let made = match certificates {
-            Certificates::InOrder(chain) => ClientIdentity::new(chain.clone(), key.der),
-            Certificates::InAnyOrder(all) => {
-                chain_of(all, &key).and_then(|chain| ClientIdentity::new(chain, key.der))
-            }
-        };
-        match made {
-            Ok(identity) => return Ok(identity),
-            Err(problem) => told = told.or(Some(problem)),
+    let identity = match certificates {
+        Certificates::InOrder(chain) => keys.into_iter().find_map(|key| {
+            let made =
+                ClientKey::new(key.der).and_then(|key| ClientIdentity::with(chain.clone(), key));
+            made.map_err(|problem| told.get_or_insert(problem)).ok()
+        }),
+        Certificates::InAnyOrder(all) => {
+            let read = |bag| Candidate::read(bag).ok_or(IdentityProblem::BadCertificate);
+            let all: Vec<Candidate<'_>> = all.iter().map(read).collect::<Result<_, _>>()?;
+            let own = own_of(&all, keys, &mut told);
+            own.map(|(own, key)| ClientIdentity::with(chain_from(own, all), key))
+                .transpose()?
         }
-    }
-    Err(told.unwrap_or(IdentityProblem::BadKey))
+    };
+    // The one of the first key.
+    identity.ok_or(told.unwrap_or(IdentityProblem::BadKey))
 }
 
-/// The certificate of `key`, and each one that signs the one before it. A renewed one can be beside
-/// the one before it, with the same key.
-fn chain_of(
-    all: &[CertificateBag],
-    key: &Key,
-) -> Result<Vec<CertificateDer<'static>>, IdentityProblem> {
-    let read = |bag| Candidate::read(bag).ok_or(IdentityProblem::BadCertificate);
-    let mut left: Vec<Candidate<'_>> = all.iter().map(read).collect::<Result<_, _>>()?;
-    let mut told = IdentityProblem::AnotherKey;
-    let own = best(&left, |one| {
-        if let Err(problem) = ClientIdentity::new(vec![one.der()], key.der.clone_key()) {
-            told = problem;
-            return None;
+/// Where the certificate to show is, and its key. One that was renewed can be beside the one before
+/// it, with the same key or with another.
+fn own_of(
+    all: &[Candidate<'_>],
+    keys: Vec<Key>,
+    told: &mut Option<IdentityProblem>,
+) -> Option<(usize, ClientKey)> {
+    let mut found: Option<((bool, bool, i64), usize, ClientKey)> = None;
+    for Key { der, called } in keys {
+        let key = match ClientKey::new(der) {
+            Ok(key) => key,
+            Err(problem) => {
+                told.get_or_insert(problem);
+                continue;
+            }
+        };
+        let own = best(all, |one| {
+            let is_its_own = key.is_of(one.bag.cert.as_der());
+            if is_its_own != Ok(true) {
+                told.get_or_insert(is_its_own.err().unwrap_or(IdentityProblem::AnotherKey));
+                return None;
+            }
+            // The date goes first: OpenSSL marks the first one that is of the key, also an old one.
+            let is_called_so = called.is_some() && one.bag.local_key_id == called;
+            Some((one.is_valid(), is_called_so, one.lasts_until()))
+        });
+        if let Some((how, at)) = own
+            && found.as_ref().is_none_or(|(before, ..)| how > *before)
+        {
+            found = Some((how, at, key));
         }
-        // The date goes first: OpenSSL marks the first one that is of the key, also an old one.
-        let is_called_so = key.called.is_some() && one.bag.local_key_id == key.called;
-        Some((one.is_valid(), is_called_so, one.lasts_until()))
-    });
-    let mut last = left.remove(own.ok_or(told)?);
+    }
+    found.map(|(_, at, key)| (at, key))
+}
+
+/// The certificate of `left` that is in `own`, and each one that signs the one before it.
+fn chain_from(own: usize, mut left: Vec<Candidate<'_>>) -> Vec<CertificateDer<'static>> {
+    let mut last = left.remove(own);
     let mut chain = vec![last.der()];
     while last.bag.cert.issuer() != last.bag.cert.subject()
-        && let Some(signer) = best(&left, |one| {
+        && let Some((_, signer)) = best(&left, |one| {
             let is_sure = one.signed(&last)?;
-            Some((is_sure, one.is_valid(), one.lasts_until()))
+            // Two authorities can have signed for the same one: whoever trusts only the one that is
+            // here needs its certificate.
+            let has_its_signer = left.iter().any(|other| other.may_have_signed(one));
+            Some((is_sure, one.is_valid(), has_its_signer, one.lasts_until()))
         })
     {
         last = left.remove(signer);
         chain.push(last.der());
     }
-    Ok(chain)
+    chain
 }
 
-/// Where the one that `how` says most of is, of the ones that it says something of. The first of
-/// two that are as good.
+/// The one that `how` says most of, of the ones that it says something of, and where it is. The
+/// first of two that are as good.
 fn best<T: Ord>(
     all: &[Candidate<'_>],
     mut how: impl FnMut(&Candidate<'_>) -> Option<T>,
-) -> Option<usize> {
+) -> Option<(T, usize)> {
     let all = all.iter().map(&mut how).enumerate();
     let all = all.filter_map(|(at, how)| Some((how?, Reverse(at))));
-    all.max().map(|(_, Reverse(at))| at)
+    all.max().map(|(how, Reverse(at))| (how, at))
 }
 
 impl<'a> Candidate<'a> {
@@ -246,12 +271,18 @@ impl<'a> Candidate<'a> {
     /// can have the same name. What tells them apart is the signature, and what each one says that
     /// the key is called where it is of a kind that is not known here.
     fn signed(&self, other: &Candidate<'_>) -> Option<bool> {
-        if self.bag.cert.subject() != other.bag.cert.issuer() {
-            return None;
-        }
-        let signed = other.says.verify_signature(Some(self.says.public_key()));
-        if signed.is_ok() {
+        let is_its_name = self.bag.cert.subject() == other.bag.cert.issuer();
+        let signed = || other.says.verify_signature(Some(self.says.public_key()));
+        if is_its_name && signed().is_ok() {
             return Some(true);
+        }
+        self.may_have_signed(other).then_some(false)
+    }
+
+    /// By what both say, and without a look at the signature: that takes a while.
+    fn may_have_signed(&self, other: &Candidate<'_>) -> bool {
+        if self.bag.cert.subject() != other.bag.cert.issuer() {
+            return false;
         }
         let own = self.says.iter_extensions().find_map(|one| {
             if let ParsedExtension::SubjectKeyIdentifier(id) = one.parsed_extension() {
@@ -267,8 +298,7 @@ impl<'a> Candidate<'a> {
                 None
             }
         });
-        let is_another = own.is_some() && theirs.is_some() && own != theirs;
-        (!is_another).then_some(false)
+        own.is_none() || theirs.is_none() || own == theirs
     }
 }
 

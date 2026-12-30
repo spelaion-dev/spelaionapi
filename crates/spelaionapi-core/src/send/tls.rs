@@ -10,8 +10,11 @@ use std::pin::Pin;
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 use std::task::{Context, Poll};
 
+use pkcs8::PrivateKeyInfoRef;
+use pkcs8::der::oid::ObjectIdentifier;
 use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, ServerCertVerifier};
 use rustls::crypto::CryptoProvider;
+use rustls::crypto::aws_lc_rs::sign::RsaSigningKey;
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::sign::{CertifiedKey, SigningKey, SingleCertAndKey};
 use rustls::{
@@ -44,7 +47,12 @@ pub struct ClientIdentity(Arc<Identity>);
 struct Identity {
     /// Its own first, and then the ones of who signed it.
     chain: Vec<CertificateDer<'static>>,
-    key: PrivateKeyDer<'static>,
+    key: ClientKey,
+}
+
+/// A private key that can sign. To read a large one takes a while: it is done once.
+pub(crate) struct ClientKey {
+    der: PrivateKeyDer<'static>,
     signs: Arc<dyn SigningKey>,
 }
 
@@ -59,22 +67,65 @@ pub enum IdentityProblem {
     BadCertificate,
 }
 
+/// The kinds whose keys can be large: RSA, and RSA-PSS and DSA, which rustls does not sign with.
+const LARGE_KINDS: [ObjectIdentifier; 3] = [
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1"),
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10"),
+    ObjectIdentifier::new_unwrap("1.2.840.10040.4.1"),
+];
+
+/// One of RSA of 8192 bits has some 4700, and `aws-lc-rs` takes none that is larger. It says so
+/// after all the work, which grows much faster than the key.
+const MOST_BYTES_OF_A_KEY: usize = 6 * 1024;
+
+impl ClientKey {
+    pub fn new(der: PrivateKeyDer<'static>) -> Result<Self, IdentityProblem> {
+        if der.secret_der().len() > MOST_BYTES_OF_A_KEY {
+            return Err(IdentityProblem::BadKey);
+        }
+        let is_of_a_large_kind = match &der {
+            PrivateKeyDer::Pkcs1(_) => true,
+            PrivateKeyDer::Pkcs8(key) => PrivateKeyInfoRef::try_from(key.secret_pkcs8_der())
+                .is_ok_and(|key| LARGE_KINDS.contains(&key.algorithm.oid)),
+            // Not our enum: the other one that it has is of elliptic curves.
+            _ => false,
+        };
+        let signs = if is_of_a_large_kind {
+            // rustls would read one that is refused again as each of the other kinds.
+            RsaSigningKey::new(&der).map(|key| Arc::new(key) as Arc<dyn SigningKey>)
+        } else {
+            let provider = rustls::crypto::aws_lc_rs::default_provider();
+            provider.key_provider.load_private_key(der.clone_key())
+        };
+        let signs = signs.map_err(|_| IdentityProblem::BadKey)?;
+        Ok(Self { der, signs })
+    }
+
+    /// Whether `certificate` is its own.
+    pub fn is_of(&self, certificate: &[u8]) -> Result<bool, IdentityProblem> {
+        let own = PublicKey::of(certificate).map_err(|_| IdentityProblem::BadCertificate)?;
+        let key = self.signs.public_key();
+        Ok(key.is_none_or(|key| *key == *own.whole))
+    }
+}
+
 impl ClientIdentity {
     pub fn new(
         chain: Vec<CertificateDer<'static>>,
         key: PrivateKeyDer<'static>,
     ) -> Result<Self, IdentityProblem> {
-        let provider = rustls::crypto::aws_lc_rs::default_provider();
-        let signs = provider
-            .key_provider
-            .load_private_key(key.clone_key())
-            .map_err(|_| IdentityProblem::BadKey)?;
+        Self::with(chain, ClientKey::new(key)?)
+    }
+
+    pub(crate) fn with(
+        chain: Vec<CertificateDer<'static>>,
+        key: ClientKey,
+    ) -> Result<Self, IdentityProblem> {
         let own = chain.first().ok_or(IdentityProblem::BadCertificate)?;
-        let own = PublicKey::of(own).map_err(|_| IdentityProblem::BadCertificate)?;
-        if signs.public_key().is_some_and(|key| *key != *own.whole) {
+        if !key.is_of(own)? {
             return Err(IdentityProblem::AnotherKey);
         }
-        Ok(Self(Arc::new(Identity { chain, key, signs })))
+        Ok(Self(Arc::new(Identity { chain, key })))
     }
 
     #[cfg(test)]
@@ -85,7 +136,7 @@ impl ClientIdentity {
 
 impl PartialEq for ClientIdentity {
     fn eq(&self, other: &Self) -> bool {
-        self.0.chain == other.0.chain && self.0.key == other.0.key
+        self.0.chain == other.0.chain && self.0.key.der == other.0.key.der
     }
 }
 
@@ -165,7 +216,7 @@ fn configure(settings: &TlsSettings) -> Result<ClientConfig, TlsError> {
     let mut config = match identity {
         Some(ClientIdentity(identity)) => {
             // They were found to be of each other already.
-            let shown = CertifiedKey::new(identity.chain.clone(), identity.signs.clone());
+            let shown = CertifiedKey::new(identity.chain.clone(), identity.key.signs.clone());
             config.with_client_cert_resolver(Arc::new(SingleCertAndKey::from(shown)))
         }
         None => config.with_no_client_auth(),

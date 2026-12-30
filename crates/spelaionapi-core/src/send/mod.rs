@@ -81,6 +81,7 @@ pub use route_questions::{Asked, RouteAnswer, RouteQuestion, Said};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub(crate) use sent_secrets::SentSecrets;
 pub use signing::AwsField;
+pub(crate) use tls::ClientKey;
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
 pub use way::Way;
 
