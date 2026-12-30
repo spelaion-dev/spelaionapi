@@ -216,14 +216,11 @@ pub(crate) fn may_be_secret(name: &str, value: &str) -> bool {
         return true;
     }
     if name.eq_ignore_ascii_case("cookie") {
-        let worth = |pair: &str| {
-            pair.split_once('=')
-                .map_or_else(String::new, |p| p.1.into())
-        };
+        // One with no `=` is all value.
+        let worth = |pair: &str| pair.find('=').map_or(0, |at| at + 1);
         return !value
             .split(';')
-            .map(worth)
-            .all(|v| is_left_to_variables(&v));
+            .all(|pair| is_left_to_variables(&pair[worth(pair)..]));
     }
     is_secret_name(name) && !is_left_to_variables(value)
 }
@@ -245,6 +242,30 @@ pub(crate) fn by_shape(text: &str) -> impl Iterator<Item = Found> {
         })
     });
     shapes.chain(users)
+}
+
+/// The `?` that `query` starts with, and each of its parameters, with the `&` that is after it. An
+/// address that is inside it has a `?` too, and what is after that one is another parameter; but
+/// what is worth a secret can have one, and is a secret to its end.
+pub(crate) fn parameters(query: &str) -> Vec<&str> {
+    let is_of_a_secret = |part: &str| {
+        let name = part.split_once('=').map(|(name, _)| name);
+        let read = name.and_then(|name| form_urlencoded::parse(name.as_bytes()).next());
+        read.is_some_and(|(name, _)| is_secret_name(&name))
+    };
+    let mut all = Vec::new();
+    for mut piece in query.split_inclusive('&') {
+        while let Some(at) = piece.find('?').filter(|at| at + 1 < piece.len()) {
+            let (part, rest) = piece.split_at(at + 1);
+            if is_of_a_secret(part) {
+                break;
+            }
+            all.push(part);
+            piece = rest;
+        }
+        all.push(piece);
+    }
+    all
 }
 
 /// In an address, without its query: who sends it, and what has the shape of a secret.
@@ -1368,7 +1389,7 @@ impl Hiding {
         let found = places(path);
         self.told_all(path, &found);
         let mut now = replaced(path, &found, self.instead);
-        for (at, piece) in query.split_inclusive(['?', '&']).enumerate() {
+        for (at, piece) in parameters(query).into_iter().enumerate() {
             let (part, sign) = match piece.strip_suffix('&') {
                 Some(part) => (part, "&"),
                 None => (piece, ""),
@@ -1551,6 +1572,9 @@ pub(crate) mod tests {
             ("Authorization", "bearer"),
             ("password", "{{user}}:hunter2"),
             ("Cookie", "session={{session}}; id=7"),
+            // With no name.
+            ("Cookie", "hunter2"),
+            ("cookie", "session={{session}}; hunter2"),
             ("X-Name", JWT),
             ("q", "ghp_0123456789abcdefghij"),
             ("note", "-----BEGIN RSA PRIVATE KEY-----\nabc"),
@@ -2273,6 +2297,29 @@ pub(crate) mod tests {
         ] {
             assert_eq!(Hiding::new("~").address(address), address);
             assert_eq!(without_secrets(address), address);
+        }
+    }
+
+    /// What is after the `?` of an address inside another one is a parameter too, but one of a
+    /// secret is a part of it.
+    #[test]
+    fn a_secret_with_a_question_mark_is_hidden_whole() {
+        for (address, expected) in [
+            (
+                "https://a.test/?token=hunt?er2&b=1",
+                "https://a.test/?token=~&b=1",
+            ),
+            (
+                "https://a.test/?b=1&password=?hunt?er2?",
+                "https://a.test/?b=1&password=~",
+            ),
+            (
+                "https://a.test/?next=https://b.test/?token=hunt?er2&b=1",
+                "https://a.test/?next=https://b.test/?token=~&b=1",
+            ),
+            ("https://a.test/?q=who?&b=1?", "https://a.test/?q=who?&b=1?"),
+        ] {
+            assert_eq!(Hiding::new("~").address(address), expected);
         }
     }
 

@@ -109,8 +109,12 @@ pub(crate) fn resolve(
         address = hiding.address(&address);
         hiding.rows(&mut headers);
         user = user.map(|(name, password)| {
-            // Some services have their key as the user.
-            let name = hiding.name(&name, &name);
+            let name = if password.is_empty() {
+                // Some services have their key as the user.
+                hiding.key("username", &name)
+            } else {
+                hiding.name(&name, &name)
+            };
             (name, hiding.value("password", &password))
         });
         if let Some(body) = &mut body {
