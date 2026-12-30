@@ -151,7 +151,7 @@ impl AwsKeys {
             headers,
             parameter: None,
             // It is a number in hexadecimal: in capitals it is the same one.
-            secrets: vec![signature.to_uppercase(), signature],
+            secrets: vec![signature],
             body: Some(body),
         })
     }

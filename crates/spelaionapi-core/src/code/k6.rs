@@ -1529,6 +1529,11 @@ export default function () {
         let encoded = "headers = [{ name = \"X-Note\", value = \"aHVudGVyMnh5eg==\" }]\n";
         let script = beside_a_secret(KEY, encoded, "", &["aHVu"]);
         assert_eq!(script.asked, ["API_X_API_KEY", "API_X_API_KEY_2"]);
+        // And in hexadecimal.
+        let encoded =
+            "headers = [{ name = \"X-Note\", value = \"68:75:6E:74:65:72:32:78:79:7A\" }]\n";
+        let script = beside_a_secret(KEY, encoded, "", &["68:75"]);
+        assert_eq!(script.asked, ["API_X_API_KEY", "API_X_API_KEY_2"]);
         // One that is in the name of the server cannot be left to anything.
         let server = "url = \"https://hunter2xyz.test/\"\n";
         let script = beside_a_secret(KEY, server, "", &["hunter"]);

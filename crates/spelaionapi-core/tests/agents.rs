@@ -10,6 +10,8 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicUsize, Ordering};
 use std::time::Duration;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use servers::*;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::agents::{
@@ -569,6 +571,67 @@ async fn an_agent_is_not_told_a_token() {
         assert!(!told.contains(part), "{told}");
     }
     assert!(!told.contains(SECRET), "{told}");
+    person.assert_no_secret_kept();
+}
+
+/// Whoever sends, in each way that there is, and however the server says it back.
+#[tokio::test]
+async fn an_agent_is_not_told_a_secret_that_comes_back_in_another_way() {
+    fn in_bytes(text: &str, before: &str, between: &str) -> String {
+        let bytes: Vec<u8> = text.bytes().collect();
+        let line = |bytes: &[u8]| {
+            let bytes = bytes.iter().map(|byte| format!("{before}{byte:02x}"));
+            bytes.collect::<Vec<_>>().join(between)
+        };
+        let lines = bytes.chunks(16).map(line);
+        lines.collect::<Vec<_>>().join(&format!("{between}\n  "))
+    }
+    /// With nothing between its bytes, if it has any.
+    fn digits(text: &str) -> String {
+        let text = text.to_lowercase().replace("\\n", "").replace("0x", "");
+        text.chars().filter(char::is_ascii_hexdigit).collect()
+    }
+
+    let server = server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            let all = head.join("\n");
+            let mut said = vec![all.to_uppercase()];
+            for (before, between) in [("", ""), ("", " "), ("", ":"), ("0x", ", "), ("0x", " ")] {
+                let bytes = in_bytes(&all, before, between);
+                said.extend([bytes.to_uppercase(), bytes]);
+            }
+            talk.answer(&said.join("\n;\n")).await;
+        }
+    })
+    .await;
+    let person = Person::new(&server);
+    person.write("apis/shop/a.toml", "method = \"GET\"\nurl = \"/a\"");
+    for auth in [
+        "type = \"bearer\"\ntoken = \"{{token}}\"",
+        "type = \"basic\"\nusername = \"ana\"\npassword = \"{{token}}\"",
+        "type = \"api_key\"\nname = \"X-Team\"\nvalue = \"{{token}}\"\nin = \"header\"",
+        "type = \"api_key\"\nname = \"team\"\nvalue = \"{{token}}\"\nin = \"query\"",
+        "type = \"aws\"\naccess_key = \"{{token}}\"\nsecret_key = \"{{token}}\"\n\
+         session_token = \"{{token}}\"\nregion = \"eu-west-1\"\nservice = \"s3\"",
+        "type = \"jwt\"\nalgorithm = \"HS256\"\nkey = \"{{token}}\"\nclaims = '{}'",
+    ] {
+        let folder = format!("base_url = \"{{{{base}}}}\"\n[auth]\n{auth}");
+        person.write("apis/shop/_folder.toml", &folder);
+        let answered = person.send("shop/a", "dev").await.unwrap();
+        let body = answered.body.clone().unwrap();
+        // The rest of it is told.
+        assert!(body.contains(&in_bytes("GET /a", "", " ")), "{body}");
+        let told = format!("{answered:?}");
+        let pair = STANDARD.encode(format!("ana:{SECRET}"));
+        // What a token starts with is always the same: `{"`, in base64.
+        for secret in [SECRET, &*pair, "eyJhbGci"] {
+            let capitals = secret.to_uppercase();
+            assert!(!told.contains(secret), "{auth}: {told}");
+            assert!(!told.contains(&capitals), "{auth}: {told}");
+            let bytes = in_bytes(secret, "", "");
+            assert!(!digits(&told).contains(&digits(&bytes)), "{auth}: {told}");
+        }
+    }
     person.assert_no_secret_kept();
 }
 

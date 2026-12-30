@@ -220,21 +220,10 @@ pub(crate) fn secrets_of(
             let access_key = replace(access_key)?;
             let token = session_token.as_deref().map(&replace).transpose()?;
             let token = token.unwrap_or_default();
-            // A server of AWS that refuses a signature answers with all that it was made of, and
-            // with the bytes of it too: `41 4b 49 44`.
-            let bytes = |text: &str| {
-                let bytes: Vec<String> = text.bytes().map(|b| format!("{b:02x}")).collect();
-                bytes.join(" ")
-            };
-            let of_the_token = |secret: String| ("X-Amz-Security-Token".to_owned(), secret);
             vec![
-                of_the_header(bytes(&access_key)),
-                of_the_header(bytes(&access_key).to_uppercase()),
                 of_the_header(access_key),
                 of_the_header(replace(secret_key)?),
-                of_the_token(bytes(&token)),
-                of_the_token(bytes(&token).to_uppercase()),
-                of_the_token(token),
+                ("X-Amz-Security-Token".to_owned(), token),
             ]
         }
         // It is never sent. It is taken out of what is kept as any other, whoever has it.

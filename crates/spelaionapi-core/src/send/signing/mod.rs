@@ -95,12 +95,10 @@ impl Signs {
                         (Vec::new(), Some(pair))
                     }
                 };
-                // Who shows its bytes shows it too.
-                let bytes = hex(token.whole.as_bytes());
                 Ok(Signed {
                     headers,
                     parameter,
-                    secrets: vec![bytes.to_uppercase(), bytes, token.whole, token.signature],
+                    secrets: vec![token.whole, token.signature],
                     body: None,
                 })
             }
