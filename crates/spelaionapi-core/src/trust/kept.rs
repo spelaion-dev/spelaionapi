@@ -22,6 +22,7 @@ const VERSION: u32 = 1;
 /// The team folders that a person trusts, each as it was when they said so.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct TrustedFolders {
+    pub(super) personal: PathBuf,
     file: PathBuf,
 }
 
@@ -94,6 +95,7 @@ impl TrustedFolders {
     /// Of the person whose folder is `personal`.
     pub fn new(personal: &Path) -> Self {
         Self {
+            personal: personal.to_path_buf(),
             file: personal.join(FILE),
         }
     }
