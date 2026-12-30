@@ -1231,7 +1231,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         const { item, name } = dialog;
         const { tree } = requests;
         if (tree === null) return null;
-        return <MoveDialog tree={tree} item={item} name={name} onMove={(inside) => andClose(requests.move(item, inside))} onCancel={() => setDialog(null)} />;
+        return <MoveDialog tree={tree} item={item} name={name} onMove={(inside) => andClose(requests.move(item, name, inside))} onCancel={() => setDialog(null)} />;
       }
       case "sort": {
         const { inside, name } = dialog;

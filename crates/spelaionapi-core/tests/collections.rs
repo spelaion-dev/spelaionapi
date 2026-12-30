@@ -2283,6 +2283,135 @@ fn what_does_not_load_is_not_written_by_an_order() {
     assert!(matches!(gone, Err(SaveError::Changed { .. })), "{gone:?}");
 }
 
+/// The folder `id`, in which nothing can be written while `work` is done.
+fn with_no_writing_in(team: &Team, id: &str, work: impl FnOnce()) {
+    team.write(&format!("{id}/_folder.toml"), "schema_version = 1\n");
+    // What stops it is the file on Windows and the folder elsewhere.
+    let stops = [format!("{id}/_folder.toml"), id.to_owned()].map(|one| team.path(&one));
+    let was = stops
+        .each_ref()
+        .map(|one| fs::metadata(one).unwrap().permissions());
+    for (one, was) in stops.iter().zip(&was) {
+        let mut now = was.clone();
+        now.set_readonly(true);
+        fs::set_permissions(one, now).unwrap();
+    }
+    work();
+    for (one, was) in stops.iter().zip(was) {
+        fs::set_permissions(one, was).unwrap();
+    }
+}
+
+#[test]
+fn what_was_moved_says_so_when_something_beside_it_gets_no_number() {
+    let team = unordered();
+    team.write("e/r.toml", GET);
+    let folder = team.folder();
+    with_no_writing_in(&team, "c/x", || {
+        let (r, b) = (a_request("e/r"), a_request("c/b"));
+        match folder.place(&r, Some("c"), Some(&b)) {
+            Err(SaveError::MovedOnly { id, problem }) => {
+                assert_eq!(id, "c/r");
+                assert!(matches!(*problem, SaveError::Io { .. }), "{problem}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(team.path("c/r.toml").exists() && !team.path("e/r.toml").exists());
+        // Its own is the first: with one that cannot be written, no other is.
+        let was = texts(&team);
+        folder.alphabetical(Some("c")).unwrap();
+        let error = folder.place(&a_folder("c/x"), Some("c"), None);
+        assert!(matches!(error, Err(SaveError::Io { .. })), "{error:?}");
+        assert_eq!(texts(&team), was);
+        assert!(!team.load().collections[0].has_order());
+    });
+}
+
+#[test]
+fn an_order_goes_under_the_version() {
+    let team = unordered();
+    let text = "#:schema x.json\nschema_version = 1 # the first\n\n# where\nmethod = \"GET\"\nurl = \"https://a.example\"\n\n[path]\norder = \"1\"\n";
+    let url = "url = \"https://a.example\"";
+    let text = text.replace(url, "url = \"https://a.example/{order}\"");
+    team.write("c/a.toml", &text);
+    team.write("c/x/_folder.toml", "schema_version = 1\nname = \"X\"\n");
+    // Its keys may be called as the others.
+    let dotted =
+        "method = \"GET\"\nschema_version = 1\nurl = \"https://a.example\"\noptions.timeout = 5\n";
+    team.write("c/d.toml", dotted);
+    let folder = team.folder();
+    let (d, x) = (a_request("c/d"), a_folder("c/x"));
+    folder.place(&d, Some("c"), Some(&x)).unwrap();
+    assert_eq!(
+        team.read("c/a.toml"),
+        text.replace("the first\n", "the first\norder = 300\n")
+    );
+    assert_eq!(
+        team.read("c/x/_folder.toml"),
+        "schema_version = 1\norder = 200\nname = \"X\"\n"
+    );
+    let (gone, added) = diff(dotted, &team.read("c/d.toml"));
+    assert_eq!((gone.len(), added), (0, vec!["order = 100".to_owned()]));
+    folder.alphabetical(Some("c")).unwrap();
+    assert_eq!(team.read("c/a.toml"), text);
+}
+
+#[test]
+fn a_copy_has_its_own_number_and_makes_room_for_it() {
+    let team = Team::empty();
+    let with = |order: i64| format!("order = {order}\n{GET}");
+    team.write("c/a.toml", &with(1));
+    team.write("c/b.toml", &with(2));
+    team.write("c/x/_folder.toml", "schema_version = 1\norder = 3\n");
+    let folder = team.folder();
+    folder.duplicate(&a_request("c/a"), "zz").unwrap();
+    assert_eq!(inside(&team, "c"), ["a", "zz", "b", "x/"]);
+    let order = |id: &str| team.request(id).order;
+    let numbers = ["c/a", "c/zz", "c/b"].map(order);
+    assert_eq!(numbers, [Some(100), Some(200), Some(300)]);
+    folder.duplicate(&a_folder("c/x"), "yy").unwrap();
+    assert!(team.read("c/yy/_folder.toml").contains("order = 500"));
+    // What arrives has the last one, and not none.
+    team.write("e/in.toml", GET);
+    folder.move_to(&a_request("e/in"), Some("c")).unwrap();
+    assert_eq!(team.request("c/in").order, Some(600));
+}
+
+#[test]
+fn what_does_not_load_has_no_place_and_no_number() {
+    let team = unordered();
+    team.write("c/broken.toml", "nothing");
+    team.write("c/y/_folder.toml", "order = 5\nnothing");
+    let folder = team.folder();
+    folder.place(&a_request("c/a"), Some("c"), None).unwrap();
+    let order = |id: &str| team.request(id).order;
+    let numbers = ["c/b", "c/d", "c/a"].map(order);
+    assert_eq!(numbers, [Some(200), Some(300), Some(400)]);
+    team.write("c/late.toml", &format!("order = 1\nnothing\n{GET}"));
+    folder.alphabetical(Some("c")).unwrap();
+    assert!(team.read("c/late.toml").starts_with("order = 1\n"));
+    assert_eq!(team.read("c/broken.toml"), "nothing");
+    assert_eq!(team.read("c/y/_folder.toml"), "order = 5\nnothing");
+}
+
+#[test]
+fn an_order_of_folders_alone_is_an_order() {
+    let team = unordered();
+    team.write("c/x/_folder.toml", "schema_version = 1\norder = 1\n");
+    assert!(team.load().collections[0].has_order());
+    assert!(!team.load().has_order());
+    // It is in no collection: it has no place among them.
+    team.write("loose.toml", &format!("order = 1\n{GET}"));
+    assert!(!team.load().has_order());
+    team.write("b/r.toml", GET);
+    let folder = team.folder();
+    folder
+        .place(&a_folder("c"), None, Some(&a_folder("b")))
+        .unwrap();
+    assert_eq!(names(&team.load().collections), ["c", "b"]);
+    assert!(team.read("loose.toml").starts_with("order = 1\n"));
+}
+
 #[test]
 fn two_people_who_add_a_request_each_touch_no_file_of_the_other() {
     let get = Request::new("GET", "https://a.example");

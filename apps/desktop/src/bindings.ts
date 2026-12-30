@@ -181,14 +181,14 @@ export const commands = {
 	/**  Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below. */
 	createFolder: (inside: string | null, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_folder", { inside, name })),
 	/**  `named` has the files of the open tabs. */
-	renameItem: (item: TreeItemItem, name: string, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("rename_item", { item, name, named })),
+	renameItem: (item: TreeItemItem, name: string, named: NamedFileItem[]) => typedError<RelocatedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("rename_item", { item, name, named })),
 	/**  With `inside` null, a folder becomes a collection. `named` has the files of the open tabs. */
-	moveItem: (item: TreeItemItem, inside: string | null, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("move_item", { item, inside, named })),
+	moveItem: (item: TreeItemItem, inside: string | null, named: NamedFileItem[]) => typedError<RelocatedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("move_item", { item, inside, named })),
 	/**
 	 *  Puts it in the folder `inside` before `before`, or the last one with null. With `inside` null,
 	 *  among the person's collections. `named` has the files of the open tabs.
 	 */
-	placeItem: (item: TreeItemItem, inside: string | null, before: TreeItemItem | null, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("place_item", { item, inside, before, named })),
+	placeItem: (item: TreeItemItem, inside: string | null, before: TreeItemItem | null, named: NamedFileItem[]) => typedError<RelocatedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("place_item", { item, inside, before, named })),
 	/**
 	 *  What is in the folder `inside` is in alphabetical order again; with null, the person's
 	 *  collections.
@@ -2251,10 +2251,30 @@ export type RecentPathItem = {
 export type ReferenceProblemItem = "notAReference" | "vault" | "reservedName" | "runsAProgram";
 
 /**  A request or a folder that has another id. */
-export type RelocatedItem = {
+export type RelocatedItem = RelocatedItem_Serialize | RelocatedItem_Deserialize;
+
+/**  A request or a folder that has another id. */
+export type RelocatedItem_Deserialize = {
 	id: string,
 	/**  How each of the files of the tabs is named now, in the order that they were given. */
 	files: string[],
+	/**
+	 *  Why something that had to be written once it was there was not: a number of the order, or
+	 *  another path of a file.
+	 */
+	problem?: CommandError_Deserialize | null,
+};
+
+/**  A request or a folder that has another id. */
+export type RelocatedItem_Serialize = {
+	id: string,
+	/**  How each of the files of the tabs is named now, in the order that they were given. */
+	files: string[],
+	/**
+	 *  Why something that had to be written once it was there was not: a number of the order, or
+	 *  another path of a file.
+	 */
+	problem: CommandError_Serialize | null,
 };
 
 export type RenamedVariableItem = {

@@ -95,7 +95,16 @@ impl TrustedFolders {
         was: Option<&FolderDefaults>,
         now: &FolderDefaults,
     ) {
-        self.wrote(folder, &folder_item(id), was, now);
+        let item = folder_item(id);
+        // One that gives nothing is compared as if it was not there, and is not kept: it would be
+        // missed if it went. It was not there either for who gives something in it now.
+        if now.gives_nothing() && was.is_none_or(FolderDefaults::gives_nothing) {
+            return;
+        }
+        let kept = root_of(folder).and_then(|root| self.folder(&root));
+        let was_kept = matches!(&kept, Ok(Some(kept)) if kept.items.contains_key(&item));
+        let was = was.filter(|was| was_kept || !was.gives_nothing());
+        self.wrote(folder, &item, was, now);
     }
 
     pub(crate) fn wrote_environment(

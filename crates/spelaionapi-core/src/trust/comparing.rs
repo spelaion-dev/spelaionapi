@@ -286,14 +286,7 @@ impl Comparing {
         // was trusted with something, which is gone.
         let is_kept = |kept: &KeptFolder| kept.items.contains_key(&item);
         let gives = |says: &&FolderDefaults| {
-            let for_people = FolderDefaults {
-                schema_version: says.schema_version,
-                name: says.name.clone(),
-                description: says.description.clone(),
-                order: says.order,
-                ..FolderDefaults::default()
-            };
-            **says != for_people || self.kept.as_ref().is_some_and(is_kept)
+            !says.gives_nothing() || self.kept.as_ref().is_some_and(is_kept)
         };
         let says = says.filter(gives);
         self.says(item, says)

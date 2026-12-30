@@ -14,7 +14,7 @@ import type {
   OpenTabItem_Serialize as OpenTabItem,
   PastedItem_Serialize as PastedItem,
   PastItem_Serialize as PastItem,
-  RelocatedItem,
+  RelocatedItem_Serialize as RelocatedItem,
   ReopenedItem_Serialize as ReopenedItem,
   RestoredItem_Serialize as RestoredItem,
   RowItem_Serialize as RowItem,

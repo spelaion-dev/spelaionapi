@@ -723,6 +723,14 @@ mod tests {
             RestoredPlace::Saved { is_same: true, .. }
         ));
 
+        // A pull may bring its place in the tree, which is not of the tab.
+        person.write(&format!("order = 5\n{FILE_SAYS}"));
+        let back = person.restore();
+        assert!(matches!(
+            back[0].place,
+            RestoredPlace::Saved { is_same: true, .. }
+        ));
+
         // Of a file that says something else nothing is taken.
         person.write(&FILE_SAYS.replace("GET", "POST"));
         let back = person.restore();

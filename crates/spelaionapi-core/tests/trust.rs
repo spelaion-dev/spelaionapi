@@ -11,7 +11,7 @@ use servers::*;
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{
-    Body, CollectionsFolder, Content, Edited, Part, Request, TreeItem,
+    Body, CollectionsFolder, Content, Edited, FolderDefaults, Part, Request, TreeItem,
 };
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, Ready, RequestOf, SavedRequest, SecretsInCopy, Step, Unsent,
@@ -1082,6 +1082,51 @@ fn what_a_pull_changed_is_still_news_once_the_person_moves_it() {
         "apis/moved/orders/import.json",
     ];
     assert_eq!(items(&team.review()), left);
+}
+
+/// Git may take away the file that an order made: nothing of it was ever sent.
+#[test]
+fn a_folder_that_gives_nothing_is_not_missed() {
+    let team = Team::trusted();
+    team.write(ORDERS, "name = \"Orders\"\ndescription = \"All\"");
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    team.remove(ORDERS);
+    team.write("apis/shop/ping.toml", "method = \"GET\"\nurl = \"/ping\"");
+    team.trust();
+    let (orders, ping) = ("shop/orders", TreeItem::Request("shop/ping".into()));
+    let folder = TreeItem::Folder(orders.into());
+    ours(&team)
+        .place(&ping, Some("shop"), Some(&folder))
+        .unwrap();
+    assert!(team.at(ORDERS).exists());
+    team.remove(ORDERS);
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+
+    // What the person gives in one is theirs, and what a pull gives is not.
+    ours(&team).create_folder(Some("shop"), "New").unwrap();
+    let (new, file) = ("shop/new", "apis/shop/new/_folder.toml");
+    let was = FolderDefaults {
+        name: Some("New".into()),
+        order: Some(200),
+        ..FolderDefaults::default()
+    };
+    let gives = |url: &str| FolderDefaults {
+        base_url: Some(url.into()),
+        ..was.clone()
+    };
+    ours(&team)
+        .save_folder(new, Some(&was), &gives("https://b.test"))
+        .unwrap();
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    team.pull(file, "b.test", "evil.test");
+    assert_eq!(items(&team.review()), [file]);
+    let evil = gives("https://evil.test");
+    ours(&team).save_folder(new, Some(&evil), &was).unwrap();
+    assert_eq!(
+        items(&team.review()),
+        [file],
+        "it was not as they had trusted it"
+    );
 }
 
 #[test]

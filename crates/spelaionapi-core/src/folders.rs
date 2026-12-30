@@ -66,6 +66,18 @@ impl Placed {
         let folder = self.folder.clone();
         Self { folder, id }.to_string()
     }
+
+    /// The same for what came of moving something in it.
+    fn of_moved(&self, moved: Result<String, SaveError>) -> Result<String, SaveError> {
+        match moved {
+            Ok(id) => Ok(self.beside(id)),
+            Err(SaveError::MovedOnly { id, problem }) => Err(SaveError::MovedOnly {
+                id: self.beside(id),
+                problem,
+            }),
+            Err(error) => Err(error),
+        }
+    }
 }
 
 impl fmt::Display for Placed {
@@ -646,7 +658,7 @@ impl Folders {
 
     pub fn rename(&self, item: &TreeItem, name: &str) -> Result<String, SaveError> {
         let (requests, placed, item) = self.item(item)?;
-        Ok(placed.beside(requests.rename(&item, name)?))
+        placed.of_moved(requests.rename(&item, name))
     }
 
     pub fn duplicate(&self, item: &TreeItem, name: &str) -> Result<String, SaveError> {
@@ -663,7 +675,7 @@ impl Folders {
             return Err(SaveError::AnotherFolder);
         }
         let inside = Some(to.id.as_str()).filter(|id| !id.is_empty());
-        Ok(placed.beside(requests.move_to(&item, inside)?))
+        placed.of_moved(requests.move_to(&item, inside))
     }
 
     /// As `CollectionsFolder::place`, also only inside the same one of the open folders.
@@ -682,7 +694,7 @@ impl Folders {
         }
         let inside = Some(to.id.as_str()).filter(|id| !id.is_empty());
         let before = before.map(|(at, before)| before.called(at.id));
-        Ok(placed.beside(requests.place(&item, inside, before.as_ref())?))
+        placed.of_moved(requests.place(&item, inside, before.as_ref()))
     }
 
     /// As `CollectionsFolder::alphabetical`; with `None`, of the person's collections.

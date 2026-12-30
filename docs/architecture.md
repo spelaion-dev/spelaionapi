@@ -76,6 +76,7 @@ It reads a cURL command as text, and writes a request as one (`curl`) or as code
 In both, every value is written as the text of that language, so none can add an order to what is pasted; what a language cannot send as the app does is left out and said; and `tests/code_languages.rs` runs what is written and compares what arrives with what the app sends.
 It reads Postman's collections and environments (`postman`) and writes them as new ones, all or nothing: a script is never run, a file that a collection names is taken by its name alone, so that one from somebody else cannot have a private key sent, what looks to be secret goes to the keychain or is asked for (`postman/secret_places.rs`), and so does a variable that a secret is left to, with those that it is made of, two collections read together never get each other's variables, and all that has no place here is told before anything is written.
 What Insomnia (`insomnia`) and Bruno (`bruno`) export, or have in a folder, is read into one shape (`importing`), said as Postman says it, and read there with the same rules: a variable that only a folder has is one of the environments with a name of its own, a YAML has a limit to what it grows to, and in a folder no link is followed, `.env` is not read and there is a limit to how many files are.
+What is in a folder arrives in the order in which each program shows it (`importing/order.rs`), when somebody chose one there.
 What an OpenAPI 3.0 or 3.1 describes, in JSON or YAML, is made a collection and an environment for each server (`openapi`; `importing` tells one file from the other by what it has).
 That document is somebody else's too: how much it may say has a limit, aliases and references that repeat themselves included; an address that it names is never asked for; another file is read only when the person says so, and only a JSON or a YAML inside the document's folder, never through a link; and no value of a secret that it gives is written, each one is asked for.
 
@@ -131,7 +132,7 @@ It also keeps what each open request's file said (`requests.rs`): a tab saves on
 When something moves, or a new request is saved in another folder, the tabs are told how they name the files of their bodies from then on.
 A request is sent, and judged, as its tab was given it, also when its file has changed since.
 A review of a team's folder is kept here under a number (`folders.rs`): the page shows it, with what is not drawn in a text written as `\u{202e}`, and says yes to the number, never to what is trusted.
-The page draws the tree in the order that the core gives it (`collections/ordering.rs`, ADR-010): what is moved says what it goes before, never a number.
+The page draws the tree in the order that the core gives it (`collections/ordering.rs`, ADR-010): what is moved says what it goes before, never a number. A pull that only changes the order is no change for a tab.
 What is looked for in the palette is found over the requests as the tree last read them (`finder.rs`).
 The page gives it the open tabs a second after they change at the most, and gets them back when the app starts (`open_tabs.rs`): that sends nothing.
 A send that ends goes to the history, though its tab was closed; one that is opened again (`history.rs`) is read by the page as any other answer.

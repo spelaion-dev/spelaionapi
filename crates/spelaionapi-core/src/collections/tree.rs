@@ -345,17 +345,28 @@ impl CollectionsFolder {
         shown: Option<&Request>,
         now: &Request,
     ) -> Result<(), SaveError> {
+        let now = self.write_request(id, was, now)?;
+        // Where there was none, only who made it knows that all of it is the person's.
+        if let (Some(was), Some(shown)) = (was, shown) {
+            self.tell(|trusted, folder| trusted.wrote_over(folder, id, [was, shown], &now));
+        }
+        Ok(())
+    }
+
+    /// Only its file. What it says then: the line ends of a body may be others.
+    pub(super) fn write_request(
+        &self,
+        id: &str,
+        was: Option<&Request>,
+        now: &Request,
+    ) -> Result<Request, SaveError> {
         let file = self.request_file(id)?;
         self.could_save(id, now)?;
         let now = with_lf_body(now.clone());
         save(&file, was, &now, self.new_file(), |text| {
             parse_request(&file, text, Whose { of: self.of, id })
         })?;
-        // Where there was none, only who made it knows that all of it is the person's.
-        if let (Some(was), Some(shown)) = (was, shown) {
-            self.tell(|trusted, folder| trusted.wrote_over(folder, id, [was, shown], &now));
-        }
-        Ok(())
+        Ok(now)
     }
 
     /// Whether the request `id` could say `now`.
@@ -447,14 +458,24 @@ impl CollectionsFolder {
         was: Option<&FolderDefaults>,
         now: &FolderDefaults,
     ) -> Result<(), SaveError> {
+        self.write_folder(id, was, now)?;
+        self.tell(|trusted, folder| trusted.wrote_folder(folder, id, was, now));
+        Ok(())
+    }
+
+    /// Only its file.
+    pub(super) fn write_folder(
+        &self,
+        id: &str,
+        was: Option<&FolderDefaults>,
+        now: &FolderDefaults,
+    ) -> Result<(), SaveError> {
         let file = self.folder_to_save_in(Some(id))?.join(DEFAULTS_FILE);
         self.check_file(&file, DEFAULTS_FILE)?;
         check_new_defaults(&file, now).map_err(SaveError::Invalid)?;
         save(&file, was, now, self.new_file(), |text| {
             parse_defaults(&file, text)
-        })?;
-        self.tell(|trusted, folder| trusted.wrote_folder(folder, id, was, now));
-        Ok(())
+        })
     }
 
     /// The path of the folder `id`, which may not be there yet; with `None`, where the

@@ -234,10 +234,11 @@ impl Kept {
 }
 
 /// What the file of a request says, without its secrets: to know it again. One whose secret is
-/// another is still the same.
+/// another, or its place in the tree, is still the same.
 pub(super) fn seen(request: &Request) -> Option<String> {
     let mut hiding = Hiding::new("");
     let mut request = request.clone();
+    request.order = None;
     request.url = hiding.address(&request.url);
     hiding.rows(&mut request.query);
     hiding.rows(&mut request.headers);
