@@ -1071,14 +1071,17 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             environment={environment.name}
             taken={variables?.all.map(({ name }) => name) ?? []}
             onMake={async (name, place) => {
+              const isOpen = () => dialogNow.current === dialog;
               // The dialog says it, or the window if it was closed meanwhile.
               const say = (why: string) => {
-                if (dialogNow.current === dialog) return why;
+                if (isOpen()) return why;
                 setNotDone(why);
                 return null;
               };
               setNotDone(null);
               const opened = await commands.openEnvironment(environment.id);
+              // Cancelled in time: nothing is made.
+              if (!isOpen()) return null;
               if (opened.status === "error") return say(errorText(t, opened.error));
               const says = opened.data;
               // Somebody else may have written it since.
@@ -1088,7 +1091,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: value } }, isKept ? [{ name, secret: selected.text }] : [], []);
               await refreshEnvironments();
               if (result.status === "error") return say(errorText(t, result.error));
-              if (!selected.isThere()) return say(t("variables.notWritten", { name, written: `{{${name}}}` }));
+              // Cancelled too late, the variable stays: to take it away would be to write the file
+              // again. The text does not change: that would take the focus from where the person went.
+              if (!isOpen() || !selected.isThere()) return say(t("variables.notWritten", { name, written: `{{${name}}}` }));
               // The dialog has to be gone before: while it is there the field is inert, and what
               // is written in it is lost. The next frame may come before React has taken it away.
               flushSync(() => setDialog((now) => (now === dialog ? null : now)));

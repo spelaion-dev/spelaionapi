@@ -1077,7 +1077,7 @@
     "without": "Aquí sin valor: {{names}}",
     "see": "Ver «{{name}}»",
     "make": "Convertir en variable…",
-    "notWritten": "Se ha creado «{{name}}», pero el texto ya no está donde estaba. Escribe {{written}} donde la quieras.",
+    "notWritten": "Se ha creado «{{name}}», pero el texto se ha quedado como estaba. Escribe {{written}} donde la quieras.",
     "noEnvironment": "No hay ningún entorno elegido",
     "hasVariables": "Ya tiene una variable dentro",
     "cut": "Cortar",

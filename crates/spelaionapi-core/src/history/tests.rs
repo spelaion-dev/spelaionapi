@@ -1,9 +1,9 @@
 //! What the store lets go of, and what it does not touch.
 
 use std::path::Path;
-use std::sync::Mutex;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::time::Duration;
+use std::sync::{Mutex, mpsc};
+use std::time::{Duration, Instant};
 
 use rusqlite::Connection;
 use spelaion_files::secret_reading::SecretSources;
@@ -411,9 +411,6 @@ fn while_the_old_ones_are_deleted_others_are_kept_and_listed() {
     many_in(dir.path(), 2 * PART);
     let kept = Mutex::new(Vec::new());
     let since = || {
-        // To ask for it again while it is done waits for nothing.
-        let again = history.delete_old(|| panic!("it began again"));
-        assert_eq!(again.unwrap(), OldSends::BeingDeleted);
         let id = history.keep(&trace("http://a"), &SendState::Cancelled, true);
         let id = id.unwrap().unwrap();
         assert_eq!(history.list(None, 1).unwrap()[0].id, id);
@@ -436,11 +433,65 @@ fn to_choose_another_time_changes_what_is_being_deleted() {
     let asked = AtomicUsize::new(0);
     // After the first part, for ever.
     let since = || (asked.fetch_add(1, Ordering::Relaxed) == 0).then_some(10_000);
-    assert_eq!(history.delete_old(since).unwrap(), OldSends::Deleted);
+    let old = history.delete_old(since).unwrap();
+    assert_eq!(old, OldSends::Stopped { any: true });
     let left = || history.list(None, usize::MAX).unwrap().len();
     assert_eq!(left(), 2 * PART);
-    assert_eq!(history.delete_old(|| None).unwrap(), OldSends::None);
+    let old = history.delete_old(|| None).unwrap();
+    assert_eq!(old, OldSends::Stopped { any: false });
     assert_eq!(left(), 2 * PART);
+}
+
+/// A send can end once another time is chosen, and before the deletion of before has seen it.
+#[test]
+fn who_asks_while_the_old_ones_are_deleted_goes_on_with_them_by_its_own_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = &History::open(dir.path()).unwrap();
+    many_in(dir.path(), 3 * PART);
+    let asked = AtomicUsize::new(0);
+    std::thread::scope(|scope| {
+        let (start, others) = mpsc::channel();
+        let others = scope.spawn(move || {
+            others.recv().unwrap();
+            let ask = || history.delete_old(|| Some(10_001)).unwrap();
+            [scope.spawn(ask), scope.spawn(ask)].map(|one| one.join().unwrap())
+        });
+        let since = || {
+            // After the first part.
+            if asked.fetch_add(1, Ordering::Relaxed) == 1 {
+                start.send(()).unwrap();
+                let limit = Instant::now() + Duration::from_secs(30);
+                while history.asked_old.load(Ordering::Relaxed) < 3 {
+                    assert!(Instant::now() < limit, "the others did not ask for it");
+                    std::thread::yield_now();
+                }
+            }
+            Some(10_000)
+        };
+        let first = history.delete_old(since).unwrap();
+        assert_eq!(first, OldSends::Stopped { any: true });
+        let others = others.join().unwrap();
+        // Only the last one.
+        assert!(others.contains(&OldSends::Stopped { any: false }));
+        assert!(others.contains(&OldSends::Deleted));
+    });
+    assert_eq!(asked.into_inner(), 2);
+    assert!(history.list(None, 1).unwrap().is_empty());
+}
+
+#[test]
+fn whether_one_is_too_old_is_known_for_any_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    assert!(!history.has_before(i64::MAX).unwrap());
+    // Four of 1, and one of 10,000.
+    many_in(dir.path(), 5);
+    let has = |at| history.has_before(at).unwrap();
+    assert_eq!([1, 2, 10_000].map(has), [false, true, true]);
+    for id in 1..5 {
+        history.delete(id).unwrap();
+    }
+    assert_eq!([2, 10_000, 10_001].map(has), [false, false, true]);
 }
 
 /// The list is what is left, and the rest goes when it can.
@@ -527,6 +578,9 @@ fn a_full_history_answers_at_once() {
     });
     asks("those of a request", 800, 0, &|| {
         assert!(found(&history, "nowhere", Some("c/7")).is_empty());
+    });
+    asks("whether one is too old, with none", 500, 0, &|| {
+        assert!(!history.has_before(1).unwrap());
     });
     asks("the one before of a request that has none", 800, 0, &|| {
         assert_eq!(history.beside("nobody's", None).unwrap(), Beside::default());
