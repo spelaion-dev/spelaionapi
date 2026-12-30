@@ -3,7 +3,6 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -218,10 +217,11 @@ pub enum OldSends {
 /// What was sent before. Every call waits for the disk.
 pub struct History {
     database: Mutex<Connection>,
-    /// Held while the old ones are deleted.
-    deleting_old: Mutex<()>,
+    /// Held while the old ones are deleted. It has the send after which one that stopped was, and
+    /// who takes it over goes on.
+    deleting_old: Mutex<i64>,
     /// How many times it was asked for: the last one who asked is who does it.
-    pub(super) asked_old: AtomicU64,
+    pub(super) asked_old: Mutex<u64>,
 }
 
 impl History {
@@ -252,8 +252,8 @@ impl History {
         change.commit()?;
         Ok(Self {
             database: Mutex::new(database),
-            deleting_old: Mutex::new(()),
-            asked_old: AtomicU64::new(0),
+            deleting_old: Mutex::new(0),
+            asked_old: Mutex::new(0),
         })
     }
 
@@ -333,15 +333,29 @@ impl History {
     }
 
     /// Deletes what was sent before what `since` says, in milliseconds since 1970. It is asked
-    /// before each part, as the person can choose another time meanwhile: with `None` nothing more
-    /// goes. Who asks while this is being done takes its place once its part ends, as it may be
-    /// for another time.
+    /// at once and before each part, as the person can choose another time meanwhile: with `None`
+    /// nothing more goes. Who asks while this is being done takes its place once its part ends, as
+    /// it may be for another time, and goes on from there.
     pub fn delete_old(&self, since: impl Fn() -> Option<i64>) -> Result<OldSends, HistoryError> {
-        let turn = self.asked_old.fetch_add(1, Ordering::Relaxed) + 1;
+        let asked = || {
+            self.asked_old
+                .lock()
+                .unwrap_or_else(PoisonError::into_inner)
+        };
+        let turn = {
+            // Nobody else asks meanwhile. One whose time is not chosen any more has no turn: it
+            // would stop the one who has the time that is, and delete nothing.
+            let mut asked = asked();
+            if since().is_none() {
+                return Ok(OldSends::Stopped { any: false });
+            }
+            *asked += 1;
+            *asked
+        };
         let deleting = self.deleting_old.lock();
-        let _deleting = deleting.unwrap_or_else(PoisonError::into_inner);
-        self.delete_in_parts(i64::MAX, || {
-            let is_last = self.asked_old.load(Ordering::Relaxed) == turn;
+        let mut place = deleting.unwrap_or_else(PoisonError::into_inner);
+        self.delete_in_parts(&mut place, i64::MAX, || {
+            let is_last = *asked() == turn;
             is_last.then(&since).flatten()
         })
     }
@@ -352,22 +366,32 @@ impl History {
         Ok(database.query_row(ANY_BEFORE, [at], |row| row.get(0))?)
     }
 
-    /// Deletes, up to the one `last`, what was sent before what `since` says. Between two parts
-    /// the file is let go for as long as it was held: another SpelaionAPI that waits for it only
-    /// looks now and then, and would find it held again and again. One that is kept meanwhile
-    /// stays.
+    /// Deletes, up to the one `last`, what was sent before what `since` says. It begins after the
+    /// one at `place`, and at the end goes on with the ones up to it: `since` may say another time
+    /// than when they were gone through. When it stops, `place` is where it was.
+    ///
+    /// Between two parts the file is let go for as long as it was held: another SpelaionAPI that
+    /// waits for it only looks now and then, and would find it held again and again. One that is
+    /// kept meanwhile stays.
     fn delete_in_parts(
         &self,
-        last: i64,
+        place: &mut i64,
+        mut last: i64,
         since: impl Fn() -> Option<i64>,
     ) -> Result<OldSends, HistoryError> {
-        let mut after = 0;
+        // After a failure, from the first one again.
+        let mut after = std::mem::take(place);
+        let mut before = (after > 0).then_some(after);
         let mut any = false;
         while let Some(at) = since() {
             let started = Instant::now();
             let (deleted, next) = self.delete_part(after, last, at)?;
             let held = started.elapsed();
             any |= deleted > 0;
+            let next = next.or_else(|| {
+                last = before.take()?;
+                Some(0)
+            });
             let Some(next) = next else {
                 return Ok(if any {
                     OldSends::Deleted
@@ -378,6 +402,7 @@ impl History {
             after = next;
             std::thread::sleep(held);
         }
+        *place = after;
         Ok(OldSends::Stopped { any })
     }
 
@@ -516,7 +541,7 @@ impl History {
                 .query_row("select coalesce(max(id), 0) from sends", [], |row| {
                     row.get(0)
                 })?;
-        self.delete_in_parts(last, || Some(i64::MAX))?;
+        self.delete_in_parts(&mut 0, last, || Some(i64::MAX))?;
         self.database().execute_batch("vacuum")?;
         Ok(())
     }

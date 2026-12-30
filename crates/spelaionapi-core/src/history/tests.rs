@@ -419,7 +419,8 @@ fn while_the_old_ones_are_deleted_others_are_kept_and_listed() {
     };
     assert_eq!(history.delete_old(since).unwrap(), OldSends::Deleted);
     let kept = kept.into_inner().unwrap();
-    assert_eq!(kept.len(), 2);
+    // When it is asked for, and before each of the two parts.
+    assert_eq!(kept.len(), 3);
     let left = history.list(None, usize::MAX).unwrap();
     assert_eq!(left.len(), 2 * PART / 5 + kept.len());
     assert!(kept.iter().all(|id| left.iter().any(|one| one.id == *id)));
@@ -432,7 +433,7 @@ fn to_choose_another_time_changes_what_is_being_deleted() {
     many_in(dir.path(), 3 * PART);
     let asked = AtomicUsize::new(0);
     // After the first part, for ever.
-    let since = || (asked.fetch_add(1, Ordering::Relaxed) == 0).then_some(10_000);
+    let since = || (asked.fetch_add(1, Ordering::Relaxed) < 2).then_some(10_000);
     let old = history.delete_old(since).unwrap();
     assert_eq!(old, OldSends::Stopped { any: true });
     let left = || history.list(None, usize::MAX).unwrap().len();
@@ -458,10 +459,10 @@ fn who_asks_while_the_old_ones_are_deleted_goes_on_with_them_by_its_own_time() {
         });
         let since = || {
             // After the first part.
-            if asked.fetch_add(1, Ordering::Relaxed) == 1 {
+            if asked.fetch_add(1, Ordering::Relaxed) == 2 {
                 start.send(()).unwrap();
                 let limit = Instant::now() + Duration::from_secs(30);
-                while history.asked_old.load(Ordering::Relaxed) < 3 {
+                while *history.asked_old.lock().unwrap() < 3 {
                     assert!(Instant::now() < limit, "the others did not ask for it");
                     std::thread::yield_now();
                 }
@@ -475,8 +476,60 @@ fn who_asks_while_the_old_ones_are_deleted_goes_on_with_them_by_its_own_time() {
         assert!(others.contains(&OldSends::Stopped { any: false }));
         assert!(others.contains(&OldSends::Deleted));
     });
-    assert_eq!(asked.into_inner(), 2);
+    assert_eq!(asked.into_inner(), 3);
     assert!(history.list(None, 1).unwrap().is_empty());
+}
+
+/// Two sends that end just when another time is chosen can cross: the one that looked at the time
+/// before asks for it after the other.
+#[test]
+fn who_asks_by_a_time_that_is_not_chosen_any_more_takes_it_over_from_nobody() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = &History::open(dir.path()).unwrap();
+    many_in(dir.path(), 3 * PART);
+    let asked = AtomicUsize::new(0);
+    let (tell, told) = mpsc::channel();
+    std::thread::scope(|scope| {
+        let since = || {
+            // Between two parts.
+            if asked.fetch_add(1, Ordering::Relaxed) == 2 {
+                let tell = tell.clone();
+                scope.spawn(move || {
+                    let late = history.delete_old(|| None).unwrap();
+                    assert_eq!(late, OldSends::Stopped { any: false });
+                    tell.send(()).unwrap();
+                });
+                // It has asked by then, whether it waits for this one or not.
+                let _ = told.recv_timeout(Duration::from_secs(5));
+            }
+            Some(10_001)
+        };
+        assert_eq!(history.delete_old(since).unwrap(), OldSends::Deleted);
+    });
+    assert!(history.list(None, 1).unwrap().is_empty());
+}
+
+/// Sends that end one after another take it over from each other, each after a part.
+#[test]
+fn who_takes_the_deletion_over_goes_on_from_where_it_was() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    // One that is old, after recent ones whose bodies are four parts.
+    many_in(dir.path(), 9);
+    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
+    let body = "x".repeat(PART_BODIES / 2);
+    let recent = "update sends set at_ms = 10_000, body = ?1 where id < 9";
+    assert_eq!(database.execute(recent, [body]).unwrap(), 8);
+    for _ in 0..5 {
+        let asked = AtomicUsize::new(0);
+        let since = || (asked.fetch_add(1, Ordering::Relaxed) < 2).then_some(10_000);
+        history.delete_old(since).unwrap();
+    }
+    let left = history.list(None, usize::MAX).unwrap();
+    assert_eq!(
+        left.iter().map(|one| one.id).collect::<Vec<_>>(),
+        [8, 7, 6, 5, 4, 3, 2, 1]
+    );
 }
 
 #[test]
@@ -518,6 +571,32 @@ fn a_deletion_that_fails_half_way_leaves_the_rest_and_can_be_asked_for_again() {
     assert_eq!(old.unwrap(), OldSends::Deleted);
     history.clear().unwrap();
     assert!(history.list(None, 1).unwrap().is_empty());
+}
+
+/// One that cannot be deleted does not keep the ones before it, when they are too old too.
+#[test]
+fn after_a_failure_the_deletion_begins_from_the_first_one_again() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    many_in(dir.path(), 3 * PART);
+    let database = Connection::open(dir.path().join("api/history.db")).unwrap();
+    // In the part after the one where it stops, and not in the first one of all that are left.
+    let refuse = format!(
+        "create trigger refuse before delete on sends when old.id = {}
+         begin select raise(abort, 'no'); end",
+        PART * 11 / 5
+    );
+    database.execute_batch(&refuse).unwrap();
+    let asked = AtomicUsize::new(0);
+    // It stops after a part. One of each five is not old yet.
+    let since = || (asked.fetch_add(1, Ordering::Relaxed) < 2).then_some(10_000);
+    let old = history.delete_old(since).unwrap();
+    assert_eq!(old, OldSends::Stopped { any: true });
+    let first = || history.list(None, usize::MAX).unwrap().last().unwrap().id;
+    assert!(history.delete_old(|| Some(10_001)).is_err());
+    assert_eq!(first(), 5);
+    assert!(history.delete_old(|| Some(10_001)).is_err());
+    assert_eq!(first(), i64::try_from(2 * PART + 1).unwrap());
 }
 
 /// What `work` asks of the database: the steps that it goes through, in thousands, and the rows

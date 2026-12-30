@@ -1286,19 +1286,32 @@ const steps = [
         await page.fill(dialog.name, name);
       };
       // Makes it, does `meanwhile` while the app has not answered to `command`, and lets it go on.
+      // It ends once the page has the answer, however long that takes, and has done what it does
+      // with it at once: `asked` has what it asked the app for by then.
       const whileHeld = async (command, meanwhile) => {
         await driver.evaluate(`void (() => {
           const real = window.realFetch = window.fetch;
-          window.isHeld = false;
+          window.isHeld = window.isAnswered = false;
+          window.asked = [];
           window.fetch = async (...asked) => {
-            if (String(asked[0]).includes('${command}')) { window.isHeld = true; await new Promise((go) => { window.letGo = go; }); }
-            return real.apply(window, asked);
+            window.asked.push(String(asked[0]));
+            if (window.isHeld || !String(asked[0]).includes('${command}')) return real.apply(window, asked);
+            window.isHeld = true;
+            await new Promise((go) => { window.letGo = go; });
+            const answer = await real.apply(window, asked);
+            for (const how of ['json', 'text', 'arrayBuffer']) {
+              const read = answer[how].bind(answer);
+              answer[how] = async () => { const said = await read(); setTimeout(() => { window.isAnswered = true; }); return said; };
+            }
+            return answer;
           };
         })()`);
         await page.press("Enter");
         await page.waitFor(`${command} to be asked for`, "window.isHeld === true");
         await meanwhile();
-        await driver.evaluate("void (window.fetch = window.realFetch, window.letGo())");
+        await driver.evaluate("void window.letGo()");
+        await page.waitFor(`the answer to ${command}`, "window.isAnswered === true");
+        await driver.evaluate("new Promise((next) => requestAnimationFrame(() => setTimeout(() => { window.fetch = window.realFetch; next(true); })))");
       };
       const cancel = async () => {
         await page.clickButton(dialog.cancel);
@@ -1321,9 +1334,9 @@ const steps = [
       // Before it is saved, nothing is made, and there is nothing to say.
       await makeVariable("yyy");
       await whileHeld("open_environment", cancel);
-      await sleep(500);
+      const isSaved = await driver.evaluate("window.asked.some((one) => one.includes('save_environment'))");
+      expect(!isSaved && !readFileSync(file, "utf8").includes("yyy"), "a variable was made after it was cancelled");
       await holds(third, "red $5 team");
-      expect(!readFileSync(file, "utf8").includes("yyy"), "a variable was made after it was cancelled");
       expect(!(await driver.evaluate("document.querySelector('.notice') !== null")), "something is said of what was cancelled before it was made");
       // The text changes under the dialog: it is not written over, and the dialog says so.
       await makeVariable("xxx");
