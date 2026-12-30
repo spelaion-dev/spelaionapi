@@ -626,6 +626,19 @@ impl SecretWords {
                 *value = self.credential(name, value);
                 *name = self.name(name);
             }
+            Auth::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region: _,
+                service: _,
+            } => {
+                *access_key = self.credential("access_key", access_key);
+                *secret_key = self.credential("secret_key", secret_key);
+                if let Some(token) = session_token {
+                    *token = self.credential("session_token", token);
+                }
+            }
         }
     }
 

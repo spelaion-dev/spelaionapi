@@ -1975,6 +1975,7 @@ const steps = [
       writeFileSync(join(folder, "_folder.toml"), 'schema_version = 1\nname = "Loaded"\nbase_url = "{{base}}"\n[auth]\ntype = "bearer"\ntoken = "{{token}}"\n');
       writeFileSync(join(folder, "one.toml"), 'schema_version = 1\nname = "One"\nmethod = "GET"\nurl = "/loaded"\nheaders = [{ name = "X-Api-Key", value = "hunter2" }]\n');
       writeFileSync(join(folder, "two.toml"), 'schema_version = 1\nname = "Two"\nmethod = "GET"\nurl = "/{{nothing}}"\n');
+      writeFileSync(join(folder, "three.toml"), 'schema_version = 1\nname = "Three"\nmethod = "GET"\nurl = "/loaded"\n[auth]\ntype = "aws"\naccess_key = "{{token}}"\nsecret_key = "{{token}}"\nregion = "eu-west-1"\nservice = "s3"\n');
       writeFileSync(file, `schema_version = 1\nname = "Loaded shop"\nenv = "prod"\n[variables]\nbase = "${server.address}"\ntoken = { secret = "prompt" }\n`);
       await page.comeBack();
       await page.press("T", { ctrl: true });
@@ -1991,7 +1992,8 @@ const steps = [
       const where = "document.querySelector('dialog[open] .k6-where').textContent";
       await page.waitFor("the script", `${shown}.includes('iterations: 1,')`);
       await page.waitFor("that it goes to production", `${where}.includes('Loaded shop') && ${where}.includes(${JSON.stringify(environment.types.prod)}) && ${where}.includes('Requests in all: 1, to ${server.address}')`);
-      await page.waitFor("what is not in it", `document.querySelector('dialog[open] li')?.textContent.startsWith('Two: ')`);
+      const leftOut = "[...document.querySelectorAll('dialog[open] li')].map((one) => one.textContent)";
+      await page.waitFor("what is not in it", `${leftOut}.some((one) => one.startsWith('Two: ')) && ${leftOut}.includes(${JSON.stringify(k6.leftOutOne.replace("{{name}}", "Three").replace("{{why}}", k6.signedForAws))})`);
       await page.fill(k6.times, "none");
       await page.waitFor("nothing to copy", `${shown} === '' && document.querySelector('dialog[open] .button-primary').disabled`);
       await page.fill(k6.times, "20");
