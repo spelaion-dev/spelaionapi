@@ -735,6 +735,34 @@ fn a_path_with_thousands_of_names_that_are_the_same_here_is_read_soon() {
     assert!(took.as_secs() < 20, "{took:?}");
 }
 
+/// Two million braces, which are no name's, also when there is one at the end that closes.
+#[test]
+fn a_path_with_braces_that_never_close_is_read_soon() {
+    let path = "{".repeat(2_000_000);
+    for last in ["", "/}"] {
+        let says = serde_json::json!({
+            "openapi": "3.1.0",
+            "info": { "title": "Shop", "version": "1" },
+            "paths": { format!("/{path}{last}"): { "get": {} } },
+        });
+        let says = parsed(&says.to_string()).unwrap_or_else(|error| panic!("{error}"));
+        let started = std::time::Instant::now();
+        let read = read(says, None, &Choices::default());
+        let took = started.elapsed();
+        println!("read in {took:?}");
+        let (import, _) = read.unwrap_or_else(|error| panic!("{error}"));
+        let all = all_in(&import.collections[0]);
+        let [(_, _, request)] = all.as_slice() else {
+            panic!("{:?}", import.left_out);
+        };
+        assert!(request.path.is_empty());
+        let written = last.replace('}', "%7D");
+        assert!(request.url.ends_with(&format!("%7B%7B{written}")));
+        // Looking for the end of each one takes minutes.
+        assert!(took.as_secs() < 20, "{took:?}");
+    }
+}
+
 /// As the ones of large services: a thousand operations, with schemas that have each other.
 #[test]
 fn a_large_description_arrives_whole() {

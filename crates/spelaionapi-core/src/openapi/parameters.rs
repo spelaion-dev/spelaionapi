@@ -43,9 +43,11 @@ impl Path {
             read.url.push_str(&rest[..at]);
             let after = &rest[at + 1..];
             let is_open = rest[at..].starts_with('{');
+            // Only up to what cannot be in a name: there can be thousands of braces that never close.
             let name = after
-                .split_once('}')
-                .filter(|(name, _)| is_open && !name.is_empty() && !name.contains(['{', '/']));
+                .find(['{', '}', '/'])
+                .filter(|end| is_open && *end > 0 && after[*end..].starts_with('}'))
+                .map(|end| (&after[..end], &after[end + 1..]));
             // A brace that is no name's is sent as one.
             let Some((name, after)) = name else {
                 read.url.push_str(if is_open { "%7B" } else { "%7D" });
@@ -436,6 +438,7 @@ mod tests {
             // Whatever it says, it is no variable of the person's.
             ("/x/{{token}}", "/x/%7B{token}%7D", &["token"]),
             ("/x/{}/{a/b}/}", "/x/%7B%7D/%7Ba/b%7D/%7D", &[]),
+            ("/{a{b}/{c", "/%7Ba{b}/%7Bc", &["b"]),
         ] {
             let read = Path::read(path);
             assert_eq!(read.url, url, "{path}");
