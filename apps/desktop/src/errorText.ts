@@ -732,6 +732,8 @@ export function errorText(t: Say, error: CommandError): string {
       return historyProblemText(t, error.problem);
     case "audit":
       return historyProblemText(t, error.problem);
+    case "cookie":
+      return t(`cookies.problem.${error.problem.kind}`);
     case "clientFile":
       return clientFileProblemText(t, error.problem);
     case "notCurl":

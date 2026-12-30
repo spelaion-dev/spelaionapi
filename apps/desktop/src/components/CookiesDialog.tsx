@@ -1,8 +1,10 @@
 import { useCallback, useEffect, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { whenText } from "../amounts";
-import { type CommandError_Serialize as CommandError, commands, type CookieItem } from "../bindings";
+import { type CommandError_Serialize as CommandError, commands, type CookieItem, type CookieWrittenItem } from "../bindings";
+import { cookieForm, cookiesWith, NEW_COOKIE } from "../cookieForm";
 import { errorText } from "../errorText";
+import { CookieDialog } from "./CookieDialog";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
 
@@ -20,6 +22,9 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
     else setError(result.error);
   }, [environment]);
   useEffect(() => void read(), [read]);
+  const [filter, setFilter] = useState("");
+  /** The one that is being written: `id` is the one that it changes. */
+  const [writing, setWriting] = useState<{ readonly id: number | null; readonly first: CookieWrittenItem } | null>(null);
 
   const show = async (id: number) => {
     const result = await commands.readCookie(environment, id);
@@ -29,12 +34,30 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
     if (data === null) await read();
     else setValues((now) => new Map(now).set(id, data));
   };
+  const edit = async (cookie: CookieItem) => {
+    const result = await commands.readCookie(environment, cookie.id);
+    if (result.status === "error") return setError(result.error);
+    if (result.data === null) await read();
+    else setWriting({ id: cookie.id, first: cookieForm(cookie, result.data) });
+  };
+  const save = async (cookie: CookieWrittenItem) => {
+    const result = await commands.writeCookie(environment, writing?.id ?? null, cookie);
+    if (result.status === "error") return errorText(t, result.error);
+    setError(null);
+    await read();
+    setWriting(null);
+    return null;
+  };
   const change = async (deleting: ReturnType<typeof commands.clearCookies>) => {
     const result = await deleting;
     setError(result.status === "error" ? result.error : null);
     await read();
   };
   const isEmpty = cookies !== null && cookies.length === 0;
+  const listed = cookiesWith(cookies ?? [], filter);
+  if (writing !== null) {
+    return <CookieDialog first={writing.first} isNew={writing.id === null} onSave={save} onCancel={() => setWriting(null)} />;
+  }
   return (
     <Dialog title={name === null ? t("cookies.titleOfNone") : t("cookies.title", { name })} description={t(name === null ? "cookies.helpOfNone" : "cookies.help")} size="lg" onCancel={onClose}>
       {error !== null && (
@@ -44,6 +67,14 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
       )}
       {isEmpty && <p className="dialog-text">{t("cookies.empty")}</p>}
       {cookies !== null && !isEmpty && (
+        <div className="field">
+          <input type="text" className="input" aria-label={t("cookies.filter")} placeholder={t("cookies.filter")} spellCheck={false} autoComplete="off" value={filter} onChange={(event) => setFilter(event.target.value)} />
+          <p className="field-help" role="status">
+            {filter.trim() !== "" && (listed.length === 0 ? t("cookies.noneFound") : t("cookies.found", { count: listed.length, total: cookies.length }))}
+          </p>
+        </div>
+      )}
+      {listed.length > 0 && (
         <table className="rows rows-framed">
           <caption className="visually-hidden">{t("cookies.caption")}</caption>
           <thead>
@@ -59,12 +90,15 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
                 {t("cookies.until")}
               </th>
               <th scope="col" className="rows-tool">
+                <span className="visually-hidden">{t("cookies.edit")}</span>
+              </th>
+              <th scope="col" className="rows-tool">
                 <span className="visually-hidden">{t("rows.remove")}</span>
               </th>
             </tr>
           </thead>
           <tbody>
-            {cookies.map((cookie) => (
+            {listed.map((cookie) => (
               <tr key={cookie.id}>
                 <th scope="row" className="rows-fixed">
                   {cookie.name}
@@ -85,6 +119,11 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
                 </td>
                 <td className="rows-fixed">{cookie.expires == null ? t("cookies.untilClosed") : whenText(cookie.expires, i18n.language)}</td>
                 <td className="rows-tool">
+                  <button type="button" className="icon-button" aria-label={t("cookies.editOf", { name: cookie.name })} title={t("cookies.edit")} onClick={() => void edit(cookie)}>
+                    <Icon name="edit" />
+                  </button>
+                </td>
+                <td className="rows-tool">
                   <button
                     type="button"
                     className="icon-button"
@@ -95,7 +134,7 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
                       const row = event.currentTarget.closest("tr");
                       const next = row?.nextElementSibling ?? row?.previousElementSibling;
                       const all = event.currentTarget.closest("dialog");
-                      (next?.querySelector<HTMLElement>(".rows-tool > button") ?? all?.querySelector<HTMLElement>("[data-autofocus]"))?.focus();
+                      (next?.querySelector<HTMLElement>(".rows-tool:last-child > button") ?? all?.querySelector<HTMLElement>("[data-autofocus]"))?.focus();
                       void change(commands.deleteCookie(environment, cookie.id));
                     }}
                   >
@@ -108,7 +147,11 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
         </table>
       )}
       <div className="dialog-actions">
-        {cookies !== null && !isEmpty && (
+        <button type="button" className="button dialog-start" onClick={() => setWriting({ id: null, first: NEW_COOKIE })}>
+          {t("cookies.add")}
+        </button>
+        {/* Not while some are out of sight: it deletes those too. */}
+        {cookies !== null && !isEmpty && filter.trim() === "" && (
           <button
             type="button"
             className="button"
