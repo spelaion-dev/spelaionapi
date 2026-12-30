@@ -2,7 +2,7 @@
 
 mod document_guard;
 
-pub(crate) use document_guard::{may_have_mutation, operations};
+pub(crate) use document_guard::{may_have_mutation, operations, starts_mutation};
 
 use std::sync::LazyLock;
 

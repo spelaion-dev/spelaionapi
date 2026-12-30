@@ -15,7 +15,7 @@ use super::*;
 use crate::collections::{Body, CollectionsFolder, Content, GraphQl, GraphQlDocument, Part, Row};
 use crate::problem::ProblemReason;
 use crate::proxy::PersonsProxy;
-use crate::send::{Draft, DraftProblem};
+use crate::send::{Draft, DraftProblem, Outgoing};
 use crate::trust::TrustedFolders;
 
 mod duplicating;
@@ -797,7 +797,9 @@ fn a_read_that_says_it_is_something_else_is_asked_about() {
         };
         let asked = person.asks(written(parts, &of("DELETE")));
         assert_eq!(asked, Some(Why::AnotherMethod), "{name}");
-        assert_eq!(person.asks(written(parts, &of("GET"))), None, "{name}");
+        // Of a body with a null byte it is not known what it has.
+        let asked = name.contains('\0').then_some(Why::Mutation);
+        assert_eq!(person.asks(written(parts, &of("GET"))), asked, "{name}");
     }
     let part = "--x\r\nContent-Disposition: form-data; name=_method\r\n\r\nDELETE\r\n--x--";
     let before = "--x\r\ncontent-disposition: form-data; name=\"a\"\r\n\r\nb\r\n";
@@ -970,6 +972,33 @@ fn a_graphql_mutation_is_asked_about_by_any_method_and_wherever_it_is() {
     // Where nothing is asked about, neither is this.
     person.environment("e", "env = \"dev\"");
     assert_eq!(person.asks(asked("POST", query("mutation { a }"))), None);
+}
+
+/// An answer can point to another request, on the same server.
+#[test]
+fn a_yes_to_a_mutation_is_for_no_other() {
+    let asks = Asks {
+        before_changes: true,
+        before_every_send: false,
+    };
+    let sent = |method: &str, query: &str| {
+        let address = format!("https://a.test/?query={query}");
+        Outgoing::new(method, &address, &[], String::new()).unwrap()
+    };
+    let (one, other) = ("mutation{a}", "mutation{b}");
+    for (from, to, is_covered) in [
+        (sent("GET", one), sent("GET", one), true),
+        (sent("GET", one), sent("GET", "{a}"), true),
+        (sent("POST", one), sent("POST", one), true),
+        (sent("GET", one), sent("GET", other), false),
+        (sent("POST", one), sent("POST", other), false),
+        (sent("POST", "{a}"), sent("POST", one), false),
+        (sent("POST", one), sent("GET", other), false),
+        (sent("POST", "{a}"), sent("GET", one), false),
+        (sent("DELETE", ""), sent("GET", one), false),
+    ] {
+        assert_eq!(covers(asks, &from, &to), is_covered, "{from:?} {to:?}");
+    }
 }
 
 #[test]

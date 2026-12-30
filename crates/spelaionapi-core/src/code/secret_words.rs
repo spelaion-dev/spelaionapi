@@ -23,7 +23,7 @@ use crate::environments::Texts;
 use crate::known_secrets::{KnownSecrets, readings};
 use crate::secrets::{
     Found, Hiding, Said, USER, by_shape, in_address, in_order, is_document, is_scheme, parameters,
-    places_in_text, places_in_text_with, places_in_value, replaced,
+    places_in_query_with, places_in_text, places_in_text_with, places_in_value, replaced,
 };
 use crate::send::Parts;
 
@@ -675,7 +675,7 @@ impl SecretWords {
                 match document {
                     GraphQlDocument::Query { query } => {
                         said.add_of_graphql(query);
-                        let mut found = places_in_text_with(query, &said);
+                        let mut found = places_in_query_with(query, &said);
                         for Found { at, .. } in &mut found {
                             // Of a text of several lines, without all of its quotes.
                             let whole = &query[at.clone()];

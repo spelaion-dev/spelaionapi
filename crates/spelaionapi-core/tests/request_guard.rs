@@ -89,6 +89,10 @@ fn a_teams_request_with_a_file_outside_does_not_load() {
         (format!("type = \"xml\"\nfile = \"{file}\""), "body.file"),
         (format!("type = \"text\"\nfile = \"{file}\""), "body.file"),
         (
+            format!("type = \"graphql\"\nfile = \"{file}\""),
+            "body.file",
+        ),
+        (
             format!(
                 "type = \"multipart\"\nparts = [{{ name = \"a\", value = \"\" }}, {{ name = \"b\", file = \"{file}\", enabled = false }}]"
             ),

@@ -355,7 +355,9 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row, Times};
+    use crate::collections::{
+        ApiKeyPlace, Auth, CollectionsFolder, Content, GraphQl, GraphQlDocument, Part, Row, Times,
+    };
 
     struct Person {
         dir: tempfile::TempDir,
@@ -476,6 +478,16 @@ mod tests {
             value: None,
             ..Row::new("off", "")
         };
+        let query = |query: &str| {
+            Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query {
+                    query: query.into(),
+                },
+                query_variables: Some("{\"first\": ".into()),
+                operation: None,
+                variables: true,
+            })
+        };
         let bodies = vec![
             Body::Json(text("{\"a\":\n\t'''\"\"\"\\ \u{1} ñ}")),
             Body::Xml(Content::File {
@@ -490,6 +502,9 @@ mod tests {
             Body::File {
                 file: "c.bin".into(),
             },
+            query("{ users { id key: name } }"),
+            query("{ viewer { apiTokens(first: 10) { nodes { id token: name } } } }"),
+            query("{ users {\n  id key: na"),
         ];
         for body in bodies.iter().cloned().map(Some).chain([None]) {
             // Half written: no request can be this.
