@@ -646,7 +646,13 @@ fn is_refused_soon(path: &str, more: &str) {
 /// The same, with what else the document says.
 #[track_caller]
 fn is_refused_soon_with(path: &str, more: &str, other: &str) {
-    let all: Vec<String> = (0..5_000).map(|n| format!("  /a{n}: {path}")).collect();
+    are_refused_soon(5_000, path, more, other);
+}
+
+/// The same, with `n` paths.
+#[track_caller]
+fn are_refused_soon(n: usize, path: &str, more: &str, other: &str) {
+    let all: Vec<String> = (0..n).map(|n| format!("  /a{n}: {path}")).collect();
     let more = format!("components: {{ {more} }}\n{other}");
     let says = parsed(&api(&all.join("\n"), &more));
     let says = says.unwrap_or_else(|error| panic!("{error}"));
@@ -680,6 +686,20 @@ fn an_example_that_is_said_everywhere_is_refused_soon() {
             long()
         ),
     );
+}
+
+/// Ways that are the same one, or that ask for nothing, are never told.
+#[test]
+fn ways_that_say_nothing_new_are_looked_at_too() {
+    for way in ["{ a: [] }", "{}"] {
+        let many = vec![way; 5_000].join(", ");
+        is_refused_soon(
+            "{ $ref: '#/components/pathItems/a' }",
+            &format!(
+                "securitySchemes: {{ a: {{ type: http, scheme: bearer }} }}, pathItems: {{ a: {{ get: {{ security: [{many}] }} }} }}"
+            ),
+        );
+    }
 }
 
 #[test]

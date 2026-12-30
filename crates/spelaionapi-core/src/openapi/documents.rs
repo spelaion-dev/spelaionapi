@@ -123,7 +123,7 @@ fn as_fields(node: &Node) -> Option<&Fields> {
 }
 
 /// Why a reference leads nowhere.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Hash)]
 pub(super) enum Lost {
     /// It is in a file that was not read, or in an address: it was told once already.
     Elsewhere,
