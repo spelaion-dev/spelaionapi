@@ -20,15 +20,26 @@ use crate::send::Client;
 const HOP: &str = "[[hops]]\nhost = \"bastion.test\"\nuser = \"ada\"\n";
 
 /// Links `link` to a file of another machine that is not there; on Unix, where a path names no
-/// machine, to one of this one. Whether it could: on Windows not everybody may, and GitHub's
-/// runners can.
+/// machine, to one of this one. Whether it could, as `link_file`.
 fn link_elsewhere(link: &Path) -> bool {
+    link_file(
+        link,
+        Path::new(match cfg!(windows) {
+            true => r"\\nothing.invalid\s\x",
+            false => "/nothing.invalid/s/x",
+        }),
+    )
+}
+
+/// Links `link` to the file `to`, in the place of what is there. Whether it could: on Windows not
+/// everybody may, and GitHub's runners can.
+fn link_file(link: &Path, to: &Path) -> bool {
     let _ = std::fs::remove_file(link);
     std::fs::create_dir_all(link.parent().unwrap()).unwrap();
     #[cfg(unix)]
-    let made = std::os::unix::fs::symlink("/nothing.invalid/s/x", link);
+    let made = std::os::unix::fs::symlink(to, link);
     #[cfg(windows)]
-    let made = std::os::windows::fs::symlink_file(r"\\nothing.invalid\s\x", link);
+    let made = std::os::windows::fs::symlink_file(to, link);
     if let Err(error) = &made {
         assert!(std::env::var_os("CI").is_none(), "{error}");
     }
@@ -77,92 +88,231 @@ fn an_authority_that_is_a_link_to_another_machine_is_not_asked_for() {
     assert_eq!(problem, TlsFileProblem::Outside);
 }
 
-/// Each person names their own certificate, which can be in the folder that has the team's: a pull
-/// can put a link there too, in the place of what git ignores.
-#[test]
-fn a_persons_certificate_in_a_teams_folder_is_read_as_the_teams_own_files() {
-    let person = Person::new();
-    let says = "[tls]\nclient_certificate = \"${user.me}\"\nclient_key = \"${user.me}\"";
-    let folder = in_a_team(&person, "one", says);
-    let at = |path: &str| person.dir.path().join(path);
-    let sent = |path: &Path| {
+const KINDS: [&str; 2] = ["me.pem", "me.pfx"];
+
+/// A team's environment that shows the certificate that each person says.
+struct Shown {
+    person: Person,
+    folder: EnvironmentsFolder,
+}
+
+impl Shown {
+    /// With one of each kind in every one of `places`.
+    fn new(team: &str, places: &[&str]) -> Self {
+        let person = Person::new();
+        let says = "[tls]\nclient_certificate = \"${user.me}\"\nclient_key = \"${user.me}\"";
+        let folder = in_a_team(&person, team, says);
+        let shown = Self { person, folder };
+        let key = rcgen::KeyPair::generate().unwrap();
+        let certificate = rcgen::CertificateParams::default().self_signed(&key);
+        let block = |what: &str, bytes: &[u8]| {
+            let bytes = STANDARD.encode(bytes);
+            format!("-----BEGIN {what}-----\n{bytes}\n-----END {what}-----\n")
+        };
+        let pem = block("PRIVATE KEY", &key.serialize_der())
+            + &block("CERTIFICATE", certificate.unwrap().der());
+        let pfx = include_bytes!("../../../tests/fixtures/client-certificates/no-password.pfx");
+        for place in places {
+            std::fs::create_dir_all(shown.at(place)).unwrap();
+            std::fs::write(shown.at(place).join("me.pem"), &pem).unwrap();
+            std::fs::write(shown.at(place).join("me.pfx"), pfx).unwrap();
+        }
+        shown
+    }
+
+    fn at(&self, path: &str) -> PathBuf {
+        self.person.dir.path().join(path)
+    }
+
+    /// What sending with the certificate `path` tells.
+    fn sent(&self, path: &Path) -> Result<(), TlsFileProblem> {
         let vars = format!("[vars]\nme = '{}'", path.display());
-        person.write("personal/user.toml", &vars);
-        match seen_and_sent(&folder, &person) {
+        self.person.write("personal/user.toml", &vars);
+        match seen_and_sent(&self.folder, &self.person) {
             [Ok(()), Ok(())] => Ok(()),
             [Ok(()), Err(NotSent::TlsFile { problem, .. })] => Err(problem),
             told => panic!("{told:?}"),
         }
-    };
-    let key = rcgen::KeyPair::generate().unwrap();
-    let certificate = rcgen::CertificateParams::default().self_signed(&key);
-    let block = |what: &str, bytes: &[u8]| {
-        let bytes = STANDARD.encode(bytes);
-        format!("-----BEGIN {what}-----\n{bytes}\n-----END {what}-----\n")
-    };
-    let pem = block("PRIVATE KEY", &key.serialize_der())
-        + &block("CERTIFICATE", certificate.unwrap().der());
-    let pfx = include_bytes!("../../../tests/fixtures/client-certificates/no-password.pfx");
-    for place in ["one/mine", "one/kept", "away"] {
-        std::fs::create_dir_all(at(place)).unwrap();
-        std::fs::write(at(place).join("me.pem"), &pem).unwrap();
-        std::fs::write(at(place).join("me.pfx"), pfx).unwrap();
     }
+
+    /// The same, with each kind of the ones in `place`.
+    fn sent_from(&self, place: &str) -> Result<(), TlsFileProblem> {
+        let [pem, pfx] = KINDS.map(|name| self.sent(&self.at(place).join(name)));
+        assert_eq!(pem, pfx, "{place}");
+        pem
+    }
+
+    /// Puts at `path`, in the team's folder, a link to another file; and on Windows, one to
+    /// another machine and one to a pipe. None is followed by any of `ways`.
+    fn nothing_is_opened(&self, path: &Path, ways: &[&Path]) {
+        let is_refused = |what: &str| {
+            for way in ways {
+                let told = self.sent(way);
+                assert_eq!(told, Err(TlsFileProblem::Outside), "{way:?} {what}");
+            }
+        };
+        if !link_file(path, &self.at("away").join(path.file_name().unwrap())) {
+            return;
+        }
+        is_refused("to another file");
+        #[cfg(windows)]
+        {
+            // Had it been asked for, it would not be there.
+            assert!(link_elsewhere(path));
+            is_refused("to another machine");
+            let pipe = Pipe::behind(path);
+            is_refused("to a pipe");
+            assert!(!pipe.was_opened(), "{path:?}");
+        }
+    }
+}
+
+/// It tells whether anybody opened it, also only to know what it is.
+#[cfg(windows)]
+struct Pipe {
+    server: tokio::net::windows::named_pipe::NamedPipeServer,
+    runtime: tokio::runtime::Runtime,
+}
+
+#[cfg(windows)]
+impl Pipe {
+    fn behind(link: &Path) -> Self {
+        let own = link.display().to_string();
+        let pipe = format!(r"\\.\pipe\{}", own.replace(['\\', '/', ':', '?'], "-"));
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = {
+            let _here = runtime.enter();
+            tokio::net::windows::named_pipe::ServerOptions::new().create(&pipe)
+        };
+        assert!(link_file(link, Path::new(&pipe)));
+        Self {
+            server: server.unwrap(),
+            runtime,
+        }
+    }
+
+    fn was_opened(&self) -> bool {
+        let soon = std::time::Duration::from_millis(50);
+        let opened = async { tokio::time::timeout(soon, self.server.connect()).await };
+        self.runtime.block_on(opened).is_ok()
+    }
+}
+
+/// Each person names their own certificate, which can be in the folder that has the team's: a pull
+/// can put a link there too, in the place of what git ignores.
+#[test]
+fn a_persons_certificate_in_a_teams_folder_is_not_taken_out_of_it() {
+    let shown = Shown::new("one", &["one/mine", "one/kept", "away"]);
+    let at = |path: &str| shown.at(path);
     link_folder(&at("persons"), &at("away"));
     link_folder(&at("away/team"), &at("one"));
     link_folder(&at("one/within"), &at("one/kept"));
-    let names = ["me.pem", "me.pfx"];
-    for name in names {
-        // A link that the person made in a place of their own is followed.
-        for place in [
-            "one/mine",
-            "one/within",
-            "away",
-            "persons",
-            "persons/team/mine",
-        ] {
-            assert_eq!(sent(&at(place).join(name)), Ok(()), "{place}/{name}");
-        }
-        let not_there = at("one/mine").join(format!("no-{name}"));
-        assert_eq!(sent(&not_there), Err(TlsFileProblem::NotThere), "{name}");
+    // A link that the person made in a place of their own is followed.
+    for place in [
+        "one/mine",
+        "one/within",
+        "away",
+        "persons",
+        "persons/team/mine",
+    ] {
+        assert_eq!(shown.sent_from(place), Ok(()), "{place}");
     }
+    let not_there = shown.sent(&at("one/mine/nothing.pem"));
+    assert_eq!(not_there, Err(TlsFileProblem::NotThere));
+    // What is opened is where the links end: one could be put there after they were looked at.
+    let open = shown.folder.open("e").unwrap();
+    let read = persons_file(&open, at("one/within/me.pem").to_str().unwrap());
+    assert_eq!(read, Ok(at("one/kept/me.pem").canonicalize().unwrap()));
 
     std::fs::remove_dir_all(at("one/mine")).unwrap();
     link_folder(&at("one/mine"), &at("away"));
-    for name in names {
-        // By a link of the person's to the team's folder, too.
-        for place in ["one/mine", "persons/team/mine"] {
-            let told = sent(&at(place).join(name));
-            assert_eq!(told, Err(TlsFileProblem::Outside), "{place}/{name}");
-        }
+    // By a link of the person's to the team's folder, too.
+    for place in ["one/mine", "persons/team/mine"] {
+        assert_eq!(
+            shown.sent_from(place),
+            Err(TlsFileProblem::Outside),
+            "{place}"
+        );
+    }
+    for name in KINDS {
+        let kept = at("one/kept").join(name);
+        shown.nothing_is_opened(&kept, &[&kept, &at("persons/team/kept").join(name)]);
+    }
+}
 
-        // Had another machine been asked for it, it would not be there.
-        let link = at("one/kept").join(name);
-        if cfg!(windows) && link_elsewhere(&link) {
-            assert_eq!(sent(&link), Err(TlsFileProblem::Outside), "{name}");
+/// The team's folder can be further down in the repository, and a pull brings links to all of it.
+#[test]
+fn a_persons_certificate_in_another_folder_of_the_repository_is_not_taken_out_of_it() {
+    let places = ["repo/certs", "repo/kept", "repo/services/api", "away"];
+    let shown = Shown::new("repo/services/api", &places);
+    let at = |path: &str| shown.at(path);
+    std::fs::create_dir_all(at("repo/.git")).unwrap();
+    link_folder(&at("repo/within"), &at("repo/kept"));
+    link_folder(&at("repo/services/api/up"), &at("repo/kept"));
+    link_folder(&at("persons"), &at("repo"));
+    for place in [
+        "repo/certs",
+        "repo/within",
+        "repo/services/api",
+        "repo/services/api/up",
+        "persons/certs",
+    ] {
+        assert_eq!(shown.sent_from(place), Ok(()), "{place}");
+    }
 
-            // Nor is what is there opened, not even to know what it is: a pipe tells.
-            #[cfg(windows)]
-            {
-                let own = person.dir.path().file_name().unwrap().display();
-                let pipe = format!(r"\\.\pipe\spelaion{own}{name}");
-                let runtime = tokio::runtime::Runtime::new().unwrap();
-                let _here = runtime.enter();
-                let pipes = tokio::net::windows::named_pipe::ServerOptions::new();
-                let server = pipes.create(&pipe).unwrap();
-                std::fs::remove_file(&link).unwrap();
-                std::os::windows::fs::symlink_file(&pipe, &link).unwrap();
-                for place in ["one/kept", "persons/team/kept"] {
-                    let told = sent(&at(place).join(name));
-                    assert_eq!(told, Err(TlsFileProblem::Outside), "{place}/{name}");
-                }
-                let opened =
-                    tokio::time::timeout(std::time::Duration::from_millis(50), server.connect());
-                let opened = runtime.block_on(opened);
-                assert!(opened.is_err(), "{name}: somebody opened it");
-            }
+    std::fs::remove_dir_all(at("repo/certs")).unwrap();
+    link_folder(&at("repo/certs"), &at("away"));
+    for place in ["repo/certs", "persons/certs"] {
+        assert_eq!(
+            shown.sent_from(place),
+            Err(TlsFileProblem::Outside),
+            "{place}"
+        );
+    }
+    for name in KINDS {
+        let kept = at("repo/kept").join(name);
+        shown.nothing_is_opened(&kept, &[&kept, &at("persons/kept").join(name)]);
+    }
+}
+
+/// A link of the person's own can go to a folder of the team's, or to a file, and not by the folder
+/// that has all of it.
+#[test]
+fn a_link_of_the_persons_to_a_part_of_a_teams_folder_does_not_hide_what_is_there() {
+    let shown = Shown::new("one", &["one/kept", "away"]);
+    let at = |path: &str| shown.at(path);
+    link_folder(&at("mine"), &at("one/kept"));
+    assert_eq!(shown.sent_from("mine"), Ok(()));
+    link_folder(&at("one/kept/deeper"), &at("away"));
+    assert_eq!(shown.sent_from("mine/deeper"), Err(TlsFileProblem::Outside));
+    for name in KINDS {
+        let (kept, own) = (at("one/kept").join(name), at(&format!("own-{name}")));
+        if link_file(&own, &kept) {
+            assert_eq!(shown.sent(&own), Ok(()), "{name}");
+            shown.nothing_is_opened(&kept, &[&own, &at("mine").join(name)]);
         }
     }
+}
+
+/// It would be told that a link takes it out, with none.
+#[test]
+fn a_way_that_goes_into_a_teams_folder_and_out_of_it_is_not_in_it() {
+    let shown = Shown::new("one", &["away"]);
+    assert_eq!(shown.sent_from("one/../away"), Ok(()));
+    // On Windows a `..` goes up before any link is followed, and this way does not go by it.
+    link_folder(&shown.at("one/out"), &shown.at("away"));
+    let told = shown.sent_from("one/out/../../away");
+    assert_eq!(told.is_ok(), cfg!(windows), "{told:?}");
+}
+
+#[test]
+fn links_of_the_persons_that_go_round_are_not_followed_for_ever() {
+    let shown = Shown::new("one", &[]);
+    link_folder(&shown.at("round"), &shown.at("again"));
+    link_folder(&shown.at("again"), &shown.at("round"));
+    let detail = "it goes through too many links".into();
+    let told = shown.sent_from("round");
+    assert_eq!(told, Err(TlsFileProblem::Unreadable { detail }));
 }
 
 /// A send compares them with what is trusted before anybody says yes: it would have connected there

@@ -257,12 +257,7 @@ fn following(
         let Some(to) = goes(&link, to)? else {
             return Ok(None);
         };
-        // With nothing after it, `join` would leave a `/` at its end, and no file has one.
-        let next = match rest.as_os_str().is_empty() {
-            true => to,
-            false => to.join(rest),
-        };
-        path = std::path::absolute(next)?;
+        path = std::path::absolute(joined(to, &rest))?;
     }
     Err(io::Error::other("it goes through too many links"))
 }
@@ -296,6 +291,20 @@ pub(crate) fn real_path_by_own_links(path: &Path) -> io::Result<Option<PathBuf>>
     };
     let path = following(path, |_| true, goes)?;
     path.map(|path| path.canonicalize()).transpose()
+}
+
+/// Where `path` goes by its first link. `None`: it has none.
+pub(crate) fn with_its_first_link_followed(path: &Path) -> io::Result<Option<PathBuf>> {
+    let first = first_link(path)?;
+    Ok(first.map(|FirstLink { to, rest, .. }| joined(to, &rest)))
+}
+
+/// With nothing after it, `join` would leave a `/` at its end, and no file has one.
+fn joined(to: PathBuf, rest: &Path) -> PathBuf {
+    match rest.as_os_str().is_empty() {
+        true => to,
+        false => to.join(rest),
+    }
 }
 
 /// Where `link` goes, which says that it goes to `to`. In a share of Windows a junction says a path
