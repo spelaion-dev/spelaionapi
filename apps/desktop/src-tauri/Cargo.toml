@@ -12,9 +12,9 @@ publish.workspace = true
 # The _lib suffix avoids a name clash between lib and bin on Windows.
 name = "spelaionapi_desktop_lib"
 crate-type = ["staticlib", "cdylib", "rlib"]
-# On Windows the test executable of a Tauri crate does not start (it lacks the app manifest).
-# The app is checked by the smoke test; its logic lives in the core. Its own tests run on Linux,
-# named: `cargo test -p spelaionapi-desktop --lib`.
+# `cargo test --workspace` leaves its own tests out: they are run by name, on Windows and Linux,
+# with `cargo test -p spelaionapi-desktop --lib`. The app itself is checked by the smoke test, and
+# its logic lives in the core.
 test = false
 doctest = false
 
