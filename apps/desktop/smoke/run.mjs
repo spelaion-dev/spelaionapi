@@ -2098,7 +2098,8 @@ const steps = [
   [
     "how long a send may take is written in a request, or is what its folder says",
     async () => {
-      const { request, options, send, draft, answer, problems } = texts.en;
+      const { request, options, send, draft, answer, problems, conversation } = texts.en;
+      const told = "(document.querySelector('.tab-panel:not([hidden]) .said')?.innerText ?? '')";
       const folder = join(apis, "pace/_folder.toml");
       const start = '# Ours.\nschema_version = 1\nname = "Slow"\nmethod = "GET"\nurl = "/slow"\n\n[options]   # of a tape\n';
       mkdirSync(join(apis, "pace"), { recursive: true });
@@ -2143,6 +2144,9 @@ const steps = [
       await page.waitForAnswer(answer.failedIn.wait);
       await page.waitFor("how long it waited", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes(${JSON.stringify(send.timedOut.whole.replace("{{seconds}}", "1"))})`);
       expect(server.asked("/slow") === 1, "it was sent again");
+      await page.choose(answer.sections, "conversation");
+      await page.waitFor("what went until then", `${told}.includes('GET /slow HTTP/1.1') && ${told}.includes(${JSON.stringify(conversation.nothingCame)})`);
+      await page.choose(answer.sections, "why");
 
       // Saved, the rest of the file is as the person wrote it; without one, it is what is usual.
       await page.replace(`${connect} input`, "");
@@ -2163,6 +2167,8 @@ const steps = [
       await page.sendTo(`https://${silent.address}/`);
       await page.waitForAnswer(answer.failedIn.tls);
       await page.waitFor("how long it tried", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes(${JSON.stringify(send.timedOut.connect.replace("{{seconds}}", "1"))})`);
+      await page.choose(answer.sections, "conversation");
+      await page.waitFor("that nothing went", `${told}.includes(${JSON.stringify(conversation.nothingSent)})`);
       silent.close();
       await loseTab();
       await page.waitFor("no tab", `!document.querySelector('.tab')`);

@@ -958,9 +958,11 @@ mod tests {
             let bytes = c.encode_utf8(&mut bytes).bytes();
             bytes.map(|byte| format!("%{byte:02x}")).collect()
         };
-        let ways: [Write; 7] = [
+        let ways: [Write; 9] = [
             |c| c.to_string(),
             percent,
+            |c| format!("\\u{{{:x}}}", u32::from(c)),
+            |c| format!("%255Cu%257B{:06X}%257D", u32::from(c)),
             |c| format!("\\u{:04x}", u32::from(c)),
             |c| format!("\\\\u{:04X}", u32::from(c)),
             |c| format!("&#{};", u32::from(c)),
@@ -970,7 +972,7 @@ mod tests {
         let secret = "abacabadé\"&%\\\r\nabacabadé\"&%\\last";
         for (at, way) in ways.into_iter().enumerate() {
             // The last one writes only some letters.
-            let secret = if at < 6 { secret } else { "abacabadabacabae" };
+            let secret = if at < 8 { secret } else { "abacabadabacabae" };
             let mut known = KnownSecrets::default();
             known.add("x", secret);
             let said: String = secret.chars().map(way).collect();
@@ -1043,9 +1045,9 @@ mod tests {
 
         /// Of a few pieces, so that one starts, ends or is inside another very often.
         fn text(&mut self, most: usize) -> String {
-            const PIECES: [&str; 20] = [
+            const PIECES: [&str; 21] = [
                 "a", "b", "ab", "ba", "1", "=", ";", " ", ":", "/", "+", "\"", "\\", "%", "&",
-                "%61", "\\u0061", "&#98;", "&amp;", "ñ",
+                "%61", "\\u0061", "\\u{62}", "&#98;", "&amp;", "ñ",
             ];
             let many = 1 + self.below(most);
             (0..many)

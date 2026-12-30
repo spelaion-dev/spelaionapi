@@ -1044,6 +1044,17 @@ async fn a_question_of_a_hop_is_shown_without_the_password_that_it_repeats() {
         says(&sending, &question, typed(answer, false)).await;
     }
     done(&sending).await;
+    // What was said on the way is not of what went to the server, nor of what came from it.
+    let told = servers::all_of(&sending.telling().unwrap().conversation());
+    for on_the_way in [
+        PASSWORD,
+        "typed-by-hand",
+        CODE,
+        "has expired",
+        "New password",
+    ] {
+        assert!(!told.contains(on_the_way), "{on_the_way} is in {told}");
+    }
 }
 
 /// The server that answers is never told it: what it says is its own, also when it is a word of any

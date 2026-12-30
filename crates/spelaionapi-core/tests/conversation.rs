@@ -5,6 +5,7 @@ mod servers;
 
 use std::path::Path;
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, URL_SAFE_NO_PAD};
@@ -20,7 +21,9 @@ use spelaionapi_core::collections::{
 use spelaionapi_core::conversation::{Conversation, Exchange, Head, Piece, Text};
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, Step, Unsent};
 use spelaionapi_core::proxy::PersonsProxy;
-use spelaionapi_core::send::{Client, Draft, Outgoing, Payload, SendState, Terms, TlsSettings};
+use spelaionapi_core::send::{
+    Client, Draft, Limit, Outgoing, Payload, SendProblem, SendState, Terms, TlsSettings,
+};
 
 /// From the environment. With all that is written another way in an address, a JSON and an HTML.
 const KEPT: &str = "kept&s3cr+t/\"<'=é";
@@ -215,6 +218,11 @@ impl Person {
 
     /// Sends `draft` as the app does, and waits for what was said.
     async fn send(&self, draft: Draft) -> Arc<Conversation> {
+        self.ends(draft).await.1
+    }
+
+    /// The same, and how it ended.
+    async fn ends(&self, draft: Draft) -> (SendState, Arc<Conversation>) {
         let sources = SecretSources {
             environment: Arc::new(|name| match name {
                 "KEPT" => Some(KEPT.to_owned()),
@@ -230,8 +238,8 @@ impl Person {
             panic!("it asks");
         };
         let (mut sending, _) = ready.send(&self.client);
-        end(&mut sending).await;
-        sending.telling().unwrap().conversation()
+        let state = end(&mut sending).await;
+        (state, sending.telling().unwrap().conversation())
     }
 }
 
@@ -609,6 +617,64 @@ async fn a_send_that_fails_says_how_far_it_got() {
     )
     .await;
     assert_eq!(lines(&exchange.came), ["SSH-2.0-OpenSSH_9.9"]);
+}
+
+/// What the request says that it may take ends it, and all that went and came by then is told.
+#[tokio::test]
+async fn a_send_that_takes_more_than_its_request_says_tells_how_far_it_got() {
+    let person = Person::new();
+    let ends = async |address: String, connect_timeout, timeout| {
+        let draft = Draft {
+            method: "GET".into(),
+            address,
+            options: Options {
+                connect_timeout,
+                timeout,
+                ..Options::default()
+            },
+            ..Draft::default()
+        };
+        let start = std::time::Instant::now();
+        let (state, conversation) = person.ends(draft).await;
+        let SendState::Failed(failure) = state else {
+            panic!("{state:?}");
+        };
+        let SendProblem::TimedOut { limit, after } = failure.error.problem else {
+            panic!("{failure:?}");
+        };
+        assert_eq!(after, Duration::from_secs(1));
+        assert!(start.elapsed() >= after, "{:?}", start.elapsed());
+        (limit, conversation.exchanges.clone())
+    };
+
+    // It takes the connection, and says nothing in it.
+    let silent = server(|mut talk| async move { talk.left().await }).await;
+    let address = format!("https://127.0.0.1:{}/", silent.port);
+    let (limit, exchanges) = ends(address, Some(1), None).await;
+    assert_eq!((limit, exchanges.len()), (Limit::Connect, 1));
+    assert!(exchanges[0].opened.connected.is_some() && exchanges[0].opened.tls.is_none());
+    assert!(exchanges[0].sent.lines.is_empty() && exchanges[0].body.is_none());
+
+    // Each of its answers takes less than that, and both take more: it is one time for all.
+    let slow = server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            tokio::time::sleep(Duration::from_millis(700)).await;
+            if head[0].starts_with("GET /first") {
+                talk.write("HTTP/1.1 302 Found\r\nLocation: /then\r\nContent-Length: 0\r\n\r\n")
+                    .await;
+            } else {
+                talk.answer("too late").await;
+            }
+        }
+    })
+    .await;
+    let address = format!("http://127.0.0.1:{}/first", slow.port);
+    let (limit, exchanges) = ends(address, None, Some(1)).await;
+    assert_eq!((limit, exchanges.len()), (Limit::Whole, 2));
+    assert_eq!(lines(&exchanges[0].came)[0], "HTTP/1.1 302 Found");
+    assert_eq!(lines(&exchanges[1].sent)[0], "GET /then HTTP/1.1");
+    assert!(exchanges[1].came.lines.is_empty());
+    assert_eq!(slow.seen.times("GET /then"), 1);
 }
 
 #[tokio::test]
@@ -1771,6 +1837,7 @@ async fn what_is_hidden_before_it_is_sent_is_hidden_after_too() {
 #[tokio::test]
 async fn who_sends_an_address_inside_of_a_request_is_hidden_after_too() {
     const INSIDE: &str = "https://ana:my hunter2@a.test/x";
+    const ESCAPED: &str = r#"{"next": "https:\/\/ana:my hunter2@a.test\/x"}"#;
     let with = |server: &Server, body: Body| Draft {
         body: Some(body),
         ..to(server, "/")
@@ -1810,6 +1877,17 @@ async fn who_sends_an_address_inside_of_a_request_is_hidden_after_too() {
                 with(
                     server,
                     Body::Json(text(format!("{{\"next\": \"{INSIDE}\"}}"))),
+                ),
+            ),
+            (
+                "a JSON with its slashes escaped",
+                with(server, Body::Json(text(ESCAPED))),
+            ),
+            (
+                "a line of a log",
+                with(
+                    server,
+                    Body::Text(text(format!("10:30 sent {ESCAPED} ok").replace("my ", ""))),
                 ),
             ),
             (
