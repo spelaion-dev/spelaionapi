@@ -1,0 +1,117 @@
+# Builds what a job of ci.yml builds, runs none of it, and leaves it in the cache that the job
+# reads (caches.yml says why, and when). Only the dependencies are kept: of the tests of a package,
+# one is enough. The versions, the packages and the commands are the ones of that job:
+# `ci-caches.test.mjs` fails when they are not.
+name: Build the caches of CI
+description: Builds what a job of ci.yml needs, and saves it for the next runs
+inputs:
+  job:
+    description: "The job of ci.yml that reads it: rust, servers or smoke"
+    required: true
+  rehearsal:
+    description: "Whether it builds even when there is nothing new, and saves nothing"
+    default: "false"
+runs:
+  using: composite
+  steps:
+    # Part of the key. They are taken here, because this file is the one of `dev`: what caches.yml
+    # says only changes when it gets to `main`.
+    - name: Take the variables of ci.yml
+      shell: bash
+      run: sed -n '/^env:$/,/^$/s/^  \([A-Z0-9_]*\): /\1=/p' .github/workflows/ci.yml >> "$GITHUB_ENV"
+    # `aws-lc-sys` notes one of its files by its short name (AWS-LC~2.0), and is built again, with
+    # all that uses TLS, when that file is gone. The number is the order in which the folders were
+    # made, and restoring a cache makes them in another. Without short names, it notes the long one.
+    - name: Have Windows make no short names
+      if: runner.os == 'Windows'
+      shell: bash
+      run: fsutil.exe 8dot3name set 1
+
+    # Ubuntu has new versions of these without a change here: they are looked at every time.
+    - name: Install the system libraries (rust)
+      if: inputs.job == 'rust' && runner.os == 'Linux'
+      uses: ./.github/actions/system-packages
+      with:
+        save: ${{ inputs.rehearsal != 'true' }}
+        packages: >-
+          pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev
+          libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev
+    - name: Install the languages that a request is copied as (rust)
+      if: inputs.job == 'rust' && runner.os == 'Linux'
+      uses: ./.github/actions/system-packages
+      with:
+        save: ${{ inputs.rehearsal != 'true' }}
+        packages: httpie libcurl4-openssl-dev r-base-core r-cran-httr2
+    - name: Install the system libraries (servers)
+      if: inputs.job == 'servers'
+      uses: ./.github/actions/system-packages
+      with:
+        save: ${{ inputs.rehearsal != 'true' }}
+        packages: pkg-config libdbus-1-dev
+    - name: Install the system libraries (smoke)
+      if: inputs.job == 'smoke' && runner.os == 'Linux'
+      uses: ./.github/actions/system-packages
+      with:
+        save: ${{ inputs.rehearsal != 'true' }}
+        packages: >-
+          pkg-config libwebkit2gtk-4.1-dev libgtk-3-dev libsoup-3.0-dev libxdo-dev libssl-dev
+          libdbus-1-dev libayatana-appindicator3-dev librsvg2-dev
+          webkitgtk-webdriver|webkit2gtk-driver xvfb
+
+    - uses: dtolnay/rust-toolchain@683b588c487a69d01f6c6ddf40f036ff682cc2c8 # master, 2026-10-16
+      with:
+        toolchain: 1.99.1
+        components: ${{ inputs.job == 'rust' && 'clippy' || '' }}
+    # It only looks whether these dependencies are there already. When they are not, what follows
+    # builds them from nothing, and they are saved at the end of the job. A rehearsal looks for the
+    # ones that `dev` saved, to show that the rest of the key is the same.
+    - id: cache
+      uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
+      with:
+        prefix-key: ${{ inputs.rehearsal == 'true' && 'v0-rust' || 'main-rust' }}
+        # In the place of the job's name, which is part of the key.
+        shared-key: ${{ inputs.job }}
+        lookup-only: true
+        save-if: ${{ inputs.rehearsal != 'true' }}
+    - id: plan
+      shell: bash
+      env:
+        BUILD: ${{ inputs.rehearsal == 'true' || steps.cache.outputs.cache-hit != 'true' }}
+      run: |
+        echo "build=$BUILD" >> "$GITHUB_OUTPUT"
+        if [ "$BUILD" = true ]; then echo "They are built now."; else echo "Nothing new: they are there already."; fi
+
+    - name: Build what "rust" needs
+      if: steps.plan.outputs.build == 'true' && inputs.job == 'rust'
+      shell: bash
+      run: |
+        cargo clippy --workspace --all-targets --locked -- -D warnings
+        cargo test --workspace --locked --no-run
+    - name: Build what only its Linux needs
+      if: steps.plan.outputs.build == 'true' && inputs.job == 'rust' && runner.os == 'Linux'
+      shell: bash
+      run: |
+        cargo test --locked -p spelaionapi-core --test code_languages --no-run
+        cargo test --locked -p spelaionapi-desktop --lib --no-run
+        cargo build -q --locked -p spelaionapi-desktop --features bindings --bin export-bindings
+
+    - name: Build what "servers" needs
+      if: steps.plan.outputs.build == 'true' && inputs.job == 'servers'
+      shell: bash
+      run: cargo test --locked -p spelaionapi-core --test route --no-run
+
+    - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+      if: steps.plan.outputs.build == 'true' && inputs.job == 'smoke'
+      with:
+        node-version: 24
+    - name: Build what "smoke" needs
+      if: steps.plan.outputs.build == 'true' && inputs.job == 'smoke'
+      shell: bash
+      working-directory: apps/desktop
+      run: |
+        npm ci
+        npm run smoke:build
+    - name: Build what only its Linux needs
+      if: steps.plan.outputs.build == 'true' && inputs.job == 'smoke' && runner.os == 'Linux'
+      shell: bash
+      run: cargo install tauri-driver --version 2.2.0 --locked
