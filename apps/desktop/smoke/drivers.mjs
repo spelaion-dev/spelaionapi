@@ -19,10 +19,12 @@
 //   (no promises), `screenshot` and, only where the driver can, `write(html)`, which puts a page in it.
 // - `quit()`: ends the session and the app.
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, readdirSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { connect } from "node:net";
 import { join } from "node:path";
 import { setTimeout as sleep } from "node:timers/promises";
+import { openedPort, portFile } from "./offscreen.mjs";
+import { askToClose } from "./system-close.mjs";
 
 /** The keys `pressKey` presses besides letters: the CDP virtual key code and the WebDriver code
  *  of each. */
@@ -97,10 +99,10 @@ async function until(what, ms, probe) {
 
 /** What the system shows when WebView2's debugging port never answers: its processes, the
  *  ports listening, and the port its profile says it opened. */
-function diagnose(port, env, log) {
+function diagnose(env, log) {
   const run = (command, args) => {
     try {
-      return execFileSync(command, args, { encoding: "utf8", timeout: 20_000 });
+      return execFileSync(command, args, { encoding: "utf8", timeout: 20_000, windowsHide: true });
     } catch (error) {
       return String(error);
     }
@@ -117,13 +119,8 @@ function diagnose(port, env, log) {
   }
   log(`listening:\n${run("netstat", ["-ano", "-p", "tcp"]).split("\n").filter((l) => l.includes("LISTENING")).join("\n")}`);
   const profile = env.WEBVIEW2_USER_DATA_FOLDER;
-  if (profile) {
-    for (const file of [join(profile, "DevToolsActivePort"), join(profile, "EBWebView", "DevToolsActivePort")]) {
-      if (existsSync(file)) log(`${file}: ${readFileSync(file, "utf8")}`);
-    }
-    log(`profile ${profile}: ${existsSync(profile) ? readdirSync(profile).join(", ") : "absent"}`);
-  }
-  log(`asked for port ${port}`);
+  log(`profile ${profile}: ${existsSync(profile) ? readdirSync(profile).join(", ") : "absent"}`);
+  log(`the port in it: ${openedPort(profile) ?? "none"}`);
   // The whole screen, where the page cannot be reached to take its own.
   if (process.platform === "win32" && env.SMOKE_SCREEN_FILE) {
     const script = `Add-Type -AssemblyName System.Windows.Forms,System.Drawing;
@@ -135,53 +132,33 @@ function diagnose(port, env, log) {
   }
 }
 
-/** WebView2 over CDP: the app is started with a remote debugging port of its own. */
-export async function cdp({ app, env, port, log }) {
-  // Every window's page, as the debugging port lists them.
-  const pages = async () => {
-    for (const host of ["127.0.0.1", "[::1]"]) {
-      try {
-        const listed = await (await fetch(`http://${host}:${port}/json`)).json();
-        return listed.filter((p) => p.type === "page" && !p.url.startsWith("devtools:"));
-      } catch {
-        // Not this address.
-      }
+/** WebView2 over CDP: the app is started with a debugging port of its own, which it writes in its
+ *  profile (`offscreen.mjs`), so that another copy of the app is never the one driven. */
+export async function cdp({ app, env, log }) {
+  const profile = env.WEBVIEW2_USER_DATA_FOLDER;
+  /** What the debugging port answers to `path`, or `null` while there is none. */
+  const asked = async (path) => {
+    const port = openedPort(profile);
+    if (port === null) return null;
+    try {
+      return await (await fetch(`http://127.0.0.1:${port}/${path}`, { signal: AbortSignal.timeout(20_000) })).json();
+    } catch {
+      return null;
     }
-    return [];
   };
-  /** What answers on the port before the app starts, or `null`. */
-  async function listening() {
-    for (const host of ["127.0.0.1", "[::1]"]) {
-      try {
-        const listed = await (await fetch(`http://${host}:${port}/json/version`, { signal: AbortSignal.timeout(2_000) })).json();
-        return listed.Browser ?? "a debugging port";
-      } catch {
-        // Nothing there.
-      }
-    }
-    return null;
+  // Every window's page, as the debugging port lists them.
+  const pages = async () => ((await asked("json")) ?? []).filter((p) => p.type === "page" && !p.url.startsWith("devtools:"));
+  // The WebView2 of the app before a restart ends after the app does, and one that starts with the same
+  // profile meanwhile would be given it, with the port that is about to go.
+  for (const deadline = Date.now() + 10_000; (await asked("json/version")) !== null; await sleep(100)) {
+    if (Date.now() > deadline) throw new Error(`the WebView2 of the app before is still running, with the profile ${profile}`);
   }
-  // Something already answers on the port: another copy of the app (another session's smoke,
-  // built with the same port) would be the one driven, its windows clicked and closed. Seen with
-  // several worktrees running the smoke at once; each needs a port of its own (SMOKE_CDP_PORT,
-  // at the build and at the run). A restart's earlier app may hold it a moment after it ended
-  // (WebView2's processes end after the app's), so it is given 10 s to let go.
-  let answering = await listening();
-  for (const deadline = Date.now() + 10_000; answering !== null && Date.now() < deadline; ) {
-    await new Promise((done) => setTimeout(done, 500));
-    answering = await listening();
-  }
-  if (answering !== null) {
-    throw new Error(
-      `port ${port} already answers (${answering}): another app's WebView2 would be driven. ` +
-        "Build and run with a free SMOKE_CDP_PORT.",
-    );
-  }
+  rmSync(portFile(profile), { force: true });
   const child = spawn(app, [], {
-    env: {
-      ...env,
-      WEBVIEW2_ADDITIONAL_BROWSER_ARGUMENTS: `--remote-debugging-port=${port} --remote-debugging-address=127.0.0.1`,
-    },
+    // The debug build is a console program: it would open one, where there was none, and so would each
+    // program that it starts. They get one that is not shown.
+    windowsHide: true,
+    env,
     stdio: ["ignore", "pipe", "pipe"],
   });
   child.stdout.on("data", (d) => log(`app: ${d}`));
@@ -196,7 +173,7 @@ export async function cdp({ app, env, port, log }) {
   try {
     page = await until("the app's page over CDP", 120_000, async () => (await pages())[0]);
   } catch (error) {
-    diagnose(port, env, log);
+    diagnose(env, log);
     throw error;
   }
   let id = 0;
@@ -313,13 +290,10 @@ export async function cdp({ app, env, port, log }) {
       if (size === null) await call("Emulation.clearDeviceMetricsOverride");
       else await call("Emulation.setDeviceMetricsOverride", { ...size, deviceScaleFactor: 0, mobile: false });
     },
-    askToClose() {
-      // Without /F it only asks: every window of the process is sent WM_CLOSE.
-      execFileSync("taskkill", ["/PID", String(child.pid)]);
-    },
+    askToClose: () => askToClose(child.pid),
     alive: () => child.exitCode === null,
     /** The most memory that the app itself has had, in bytes; not its page's. */
-    mostMemory: () => Number(execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${child.pid}).PeakWorkingSet64`]).toString()),
+    mostMemory: () => Number(execFileSync("powershell", ["-NoProfile", "-Command", `(Get-Process -Id ${child.pid}).PeakWorkingSet64`], { windowsHide: true }).toString()),
     // A child killed by a signal keeps `exitCode` null and has a `signalCode` instead.
     ended: async () => child.exitCode !== null || child.signalCode !== null,
     async quit() {
