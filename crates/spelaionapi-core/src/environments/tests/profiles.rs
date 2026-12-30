@@ -1153,18 +1153,24 @@ fn link_folder(link: &Path, to: &Path) {
 #[test]
 fn a_teams_profile_is_never_behind_a_link() {
     let text = "[[hops]]\nhost = \"theirs\"\nuser = \"ana\"\npassword = { secret = \"keychain\" }";
-    for linked in ["", "tunnels", "tunnels/eu"] {
+    // With `..`, the folder that has the team's.
+    for linked in ["..", "", "tunnels", "tunnels/eu"] {
         let made = Made::new(FileOf::Team);
         // Read before the link was there.
         made.write("eu/office", text);
         let revision = made.folder().open_profile("eu/office").unwrap().revision;
+        let entry = {
+            let root = FolderRoot::of(&made.person.dir.path().join("repo")).unwrap();
+            format!("repo:{}//tunnel/eu/office/1/password", root.as_str())
+        };
         let at = |folder: PathBuf| match linked {
+            ".." => folder.parent().unwrap().to_path_buf(),
             "" => folder,
             linked => folder.join(linked),
         };
         let link = at(made.root());
         std::fs::remove_dir_all(&link).unwrap();
-        let outside = made.person.dir.path().join("outside");
+        let outside = made.person.dir.path().join("outside/.spelaion");
         let there = outside.join("tunnels/eu");
         std::fs::create_dir_all(&there).unwrap();
         std::fs::write(
@@ -1173,13 +1179,6 @@ fn a_teams_profile_is_never_behind_a_link() {
         )
         .unwrap();
         link_folder(&link, &at(outside));
-        let entry = {
-            let root = spelaion_files::keychain_names::FolderRoot::of(
-                &made.person.dir.path().join("repo"),
-            )
-            .unwrap();
-            format!("repo:{}//tunnel/eu/office/1/password", root.as_str())
-        };
         made.keep(&entry, SECRET);
 
         let says = through(vec![hop("mine")]);
@@ -1213,6 +1212,145 @@ fn a_teams_profile_is_never_behind_a_link() {
         // The junction goes first: a folder is not deleted through it.
         #[cfg(windows)]
         std::fs::remove_dir(&link).unwrap();
+    }
+}
+
+/// A pipe that nobody writes in, and `link` to it: whoever reads through it waits for ever. A pull
+/// can bring one to `/dev/zero` too.
+struct Endless {
+    #[cfg(windows)]
+    pipe: tokio::net::windows::named_pipe::NamedPipeServer,
+    #[cfg(windows)]
+    runtime: tokio::runtime::Runtime,
+}
+
+impl Endless {
+    /// Whether anybody opened it, also with nothing read. Only Windows tells.
+    fn was_opened(&self) -> bool {
+        #[cfg(windows)]
+        {
+            let soon = std::time::Duration::from_millis(50);
+            let opened = async { tokio::time::timeout(soon, self.pipe.connect()).await };
+            self.runtime.block_on(opened).is_ok()
+        }
+        #[cfg(unix)]
+        false
+    }
+}
+
+/// `None`: this person of Windows can make no link.
+fn link_to_what_never_ends(made: &Made, link: &Path) -> Option<Endless> {
+    #[cfg(unix)]
+    {
+        let pipe = made.person.dir.path().join("pipe");
+        let done = std::process::Command::new("mkfifo").arg(&pipe).status();
+        assert!(done.unwrap().success());
+        std::os::unix::fs::symlink(&pipe, link).unwrap();
+        Some(Endless {})
+    }
+    #[cfg(windows)]
+    {
+        let own = made.person.dir.path().file_name().unwrap();
+        let pipe = format!(r"\\.\pipe\spelaion{}", own.display());
+        let runtime = tokio::runtime::Runtime::new().unwrap();
+        let server = {
+            let _here = runtime.enter();
+            tokio::net::windows::named_pipe::ServerOptions::new().create(&pipe)
+        };
+        if let Err(error) = std::os::windows::fs::symlink_file(&pipe, link) {
+            assert!(std::env::var_os("CI").is_none(), "{error}");
+            return None;
+        }
+        Some(Endless {
+            pipe: server.unwrap(),
+            runtime,
+        })
+    }
+}
+
+/// The others are asked for with it there: what is not opened is what counts, and not only what
+/// is told.
+#[test]
+fn a_teams_profile_that_is_a_link_is_not_opened_for_the_others() {
+    let made = Made::new(FileOf::Team);
+    made.write("office", "[[hops]]\nhost = \"a\"\nuser = \"ana\"");
+    made.person
+        .write("repo/.spelaion/environments/e.toml", "tunnel = \"office\"");
+    let Some(pipe) = link_to_what_never_ends(&made, &made.file("endless")) else {
+        return;
+    };
+    let (tell, told) = std::sync::mpsc::channel();
+    let work = std::thread::spawn(move || {
+        let done = || tell.send(()).unwrap();
+        let listed = made.folder().profiles();
+        done();
+        let [endless, office] = listed.profiles.as_slice() else {
+            panic!("{listed:?}");
+        };
+        assert!(office.content.is_ok(), "{office:?}");
+        let problem = endless.content.as_ref().unwrap_err().to_string();
+        assert!(problem.contains("link"), "{problem}");
+        assert!(listed.problems.is_empty(), "{listed:?}");
+
+        let opened = made.folder().open_profile("office");
+        done();
+        let mut says = ProfileSays::from(&opened.unwrap().says);
+        says.hops[0].host = "b".into();
+        made.create("new", &says, &none()).unwrap();
+        done();
+        let told = why(made.create("Endless", &says, &none()));
+        done();
+        assert!(
+            matches!(told, SaveError::Exists { .. } | SaveError::Link { .. }),
+            "{told}"
+        );
+        made.edit("office", |now| *now = says, &none()).unwrap();
+        done();
+        let sources = made.person.sources();
+        assert_eq!(made.folder().going_through(&sources).unwrap().len(), 1);
+        done();
+        made.delete("office").unwrap();
+        done();
+    });
+    for what in [
+        "list",
+        "open",
+        "create",
+        "create another",
+        "save",
+        "who goes through",
+        "delete",
+    ] {
+        let end = told.recv_timeout(std::time::Duration::from_secs(20));
+        assert_ne!(
+            end,
+            Err(std::sync::mpsc::RecvTimeoutError::Timeout),
+            "{what}: it reads through the link"
+        );
+        if end.is_err() {
+            break;
+        }
+    }
+    // It ended: what it found wrong is told as its own.
+    if let Err(wrong) = work.join() {
+        std::panic::resume_unwind(wrong);
+    }
+    assert!(!pipe.was_opened());
+}
+
+#[test]
+fn what_cannot_be_read_of_a_folder_s_profiles_is_told() {
+    for of in [FileOf::Person, FileOf::Team] {
+        let made = Made::new(of);
+        assert!(made.folder().profiles().problems.is_empty());
+        let tunnels = made.root().join("tunnels");
+        std::fs::write(&tunnels, "no folder").unwrap();
+        let listed = made.folder().profiles();
+        assert!(listed.profiles.is_empty(), "{listed:?}");
+        let [problem] = listed.problems.as_slice() else {
+            panic!("{listed:?}");
+        };
+        assert_eq!(problem.file, tunnels);
     }
 }
 
