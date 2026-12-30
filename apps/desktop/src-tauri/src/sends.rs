@@ -782,6 +782,10 @@ pub enum SendProblemItem {
         encoding: String,
         detail: String,
     },
+    /// To be decoded it takes more memory than it can.
+    NeedsMemory {
+        encoding: String,
+    },
     NotKept {
         detail: String,
     },
@@ -858,6 +862,7 @@ impl From<&SendProblem> for SendProblemItem {
             SendProblem::NotHttp { detail } => Self::NotHttp { detail },
             SendProblem::HeadersTooLarge => Self::HeadersTooLarge,
             SendProblem::NotDecoded { encoding, detail } => Self::NotDecoded { encoding, detail },
+            SendProblem::NeedsMemory { encoding } => Self::NeedsMemory { encoding },
             SendProblem::NotKept { detail } => Self::NotKept { detail },
             SendProblem::TooLong => Self::TooLong,
             SendProblem::TimedOut { limit, after } => Self::TimedOut {

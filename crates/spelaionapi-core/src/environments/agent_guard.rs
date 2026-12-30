@@ -3,6 +3,7 @@
 //! environment, also after a redirect, and it ends in a while. Kept apart so that a change here
 //! needs a person (`.github/CODEOWNERS`).
 
+use std::collections::BTreeSet;
 use std::time::Duration;
 
 use spelaion_files::secret_reading::SecretSources;
@@ -29,7 +30,7 @@ pub enum NotForAgent {
         to: String,
     },
     #[error("an agent only sends what reads: GET, HEAD and OPTIONS, not {method}")]
-    Writes { method: String },
+    Writes { method: Writing },
     #[error("the person has to type the secret of {}", names.join(", "))]
     AsksSecrets {
         /// The variables'.
@@ -37,6 +38,49 @@ pub enum NotForAgent {
     },
     #[error("its environment asks the person before every send")]
     AsksFirst,
+}
+
+/// The method that something writes with, as an agent is told of it. What a request has in its place
+/// can be anything, a secret too: here is no room for it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum Writing {
+    #[error("POST")]
+    Post,
+    #[error("PUT")]
+    Put,
+    #[error("PATCH")]
+    Patch,
+    #[error("DELETE")]
+    Delete,
+    #[error("another one")]
+    Another,
+    /// A field for it has nothing, or a file, which is not read.
+    #[error("one that is empty or in a file")]
+    NotKnown,
+}
+
+impl Writing {
+    fn of(method: &str) -> Self {
+        match method {
+            "POST" => Self::Post,
+            "PUT" => Self::Put,
+            "PATCH" => Self::Patch,
+            "DELETE" => Self::Delete,
+            "" => Self::NotKnown,
+            _ => Self::Another,
+        }
+    }
+
+    /// The one that says most, of the ones that a request asks for.
+    fn of_all(methods: &BTreeSet<String>) -> Self {
+        let all = methods.iter().map(|one| Self::of(one));
+        let most = all.min_by_key(|one| match one {
+            Self::Post | Self::Put | Self::Patch | Self::Delete => 0,
+            Self::Another => 1,
+            Self::NotKnown => 2,
+        });
+        most.unwrap_or(Self::NotKnown)
+    }
 }
 
 impl Unsent {
@@ -49,7 +93,7 @@ impl Unsent {
     ) -> Result<Ready, NotForAgent> {
         // Before any secret is read.
         if !is_read(&self.draft.method) {
-            let method = self.draft.method;
+            let method = Writing::of(&self.draft.method);
             return Err(NotForAgent::Writes { method });
         }
         let environment = self.environment.clone();
@@ -70,12 +114,19 @@ impl Unsent {
             Step::Ask(question) => {
                 return Err(match question.why() {
                     Why::EverySend => NotForAgent::AsksFirst,
-                    Why::Changes | Why::AnotherMethod => writes(question.method()),
+                    Why::Changes => NotForAgent::Writes {
+                        method: Writing::of(question.method()),
+                    },
+                    Why::AnotherMethod => NotForAgent::Writes {
+                        method: Writing::of_all(&question.other_methods()),
+                    },
                 });
             }
         };
-        if let Some(method) = other_methods(ready.outgoing()).first() {
-            return Err(writes(method));
+        let others = other_methods(ready.outgoing());
+        if !others.is_empty() {
+            let method = Writing::of_all(&others);
+            return Err(NotForAgent::Writes { method });
         }
         let user = persons_variables(&environment, hosts.iter())?;
         let expand = |text: &str| vars::expand(text, &user, sources.environment.as_ref());
@@ -94,11 +145,5 @@ impl Unsent {
             }
         }
         Ok(ready)
-    }
-}
-
-fn writes(method: &str) -> NotForAgent {
-    NotForAgent::Writes {
-        method: method.to_owned(),
     }
 }

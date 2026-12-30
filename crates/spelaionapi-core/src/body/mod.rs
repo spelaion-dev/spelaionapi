@@ -18,7 +18,7 @@ use std::io;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-pub(crate) use decode::{Coding, StoreError, store, store_events};
+pub(crate) use decode::{AWS_CHUNKED, Coding, MOST_WINDOW, StoreError, store, store_events};
 pub(crate) use drawing::clean;
 pub use drawing::{Drawing, Media};
 pub(crate) use events::Kind;

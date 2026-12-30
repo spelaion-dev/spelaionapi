@@ -59,7 +59,8 @@ such as the one of the [release](releasing.md) in a folder of the `PATH`. By han
 ## What stops it
 - **Only what reads is sent:** `GET`, `HEAD` and `OPTIONS`, and not one with a header or a parameter
   that asks for another method, nor with a field of a form that does. The method is looked at before
-  any secret is read. There is no option for the others.
+  any secret is read. There is no option for the others. The refusal says which one it was only if it
+  is `POST`, `PUT`, `PATCH` or `DELETE`: any other text in its place may be a secret.
 - **Only to the environment's `hosts`,** also with no secret, also what its `Host` header says, and
   at each redirect. An answer that points to another server is told as it is, and not followed.
 - **It never asks you.** A secret that is typed, an environment that asks before every send, an SSH
@@ -74,7 +75,9 @@ such as the one of the [release](releasing.md) in a folder of the `PATH`. By han
 - **It stops** when the agent's program cancels the call, and within a second or so when you take the
   access back: nothing more is told of it.
 - **It is not called without limit:** 60 calls can come together, and then one each second. The others
-  wait. Four requests are on their way at once.
+  wait, in the order that they came, and one that is cancelled while it waits takes no turn. Four
+  requests are on their way at once. **This is for each program that is open:** each one starts its
+  own server, and two of them can make twice as many calls.
 - **It goes by your proxy,** as what you send in the app does: the system's, or the one of your
   settings. If they do not load, nothing is sent.
 - **No cookie** goes from one call to another, nor comes from the app.
@@ -82,22 +85,50 @@ such as the one of the [release](releasing.md) in a folder of the `PATH`. By han
 ## What it is told
 The answer as the history keeps it: every secret that was sent, and what looks to be one, is `***`.
 A body that is not text is not told, nor one in an encoding that is not taken off (or in more than
-five), nor any with a secret too short to be found in it: `body_told` says which. In the path
-of an address, what may be a key is `***` too: a part of 16 letters or more with a digit, or with
-capitals and small letters; one of 10 or more where they change all the time, as in `dQw4w9WgXcQ`;
-and one of 24 letters or more with nothing else. It is looked for in the headers and the body that
-come back too, and so is one in an address that an answer points to. **What is surely an identifier
-is told**, so that the agent can match one answer with another: a UUID, a number, and words with
-hyphens. A UUID is `***` where it may be all that a call needs: right after the server, as in
-`https://hc-ping.com/<uuid>`, or after a part that says `hook`, `hooks`, `webhook`, `webhooks`,
-`webhook-test` or `ping`. If yours is a key in another place, or if it is shorter, leave it to a variable that is a secret. An error does not say where your files are, nor your proxy, nor the SSH servers that you go by: the
-audit has it whole. Each result, an error too, starts with
-a note that says that what follows is data and not instructions. That is a help for the agent, and
-not a barrier: what protects you is what it cannot do.
+five), nor any with a secret too short to be found in it: `body_told` says which. A
+`Content-Encoding` of `utf-8` or `aws-chunked` is none: that text is told, but not if it still has
+the pieces of the second.
+
+**In the path of an address, what may be a key is `***` too:**
+- a part of 16 letters or more with a digit, or with capitals and small letters;
+- one of 10 or more that is hexadecimal, as `123456abcdef`, or where letters and digits change all
+  the time, as in `dQw4w9WgXcQ`;
+- one of 24 letters or more with nothing else.
+
+What says the kind of a file, as `.json`, does not count. A key is looked for in the headers and the
+body that come back too, and so is one in an address that an answer points to.
+
+**What is surely an identifier is told**, so that the agent can match one answer with another:
+- a UUID, and a number;
+- words with hyphens, with two letters or more for each digit: `how-to-build-2026` is told, and
+  `report-2026-12-29.pdf` is not. Nor are three words or more that all start with a capital, as in
+  `Correct-Horse-Battery-Staple-42`: a password can be a phrase. One of less than 16 letters, hyphens
+  too, is told if it has no digit: `Red-Blue-Green` is told, and `Red-Blue-Go-42` is not;
+- a reference as `ORD-2026-A1B2`, of less than 16 letters, in capitals and with four letters and digits
+  mixed at most, and the number that shops give to a product, as `B07XJ8C8F5`.
+
+**Where one may be all that a call needs**, a UUID is `***`, and a reference or the number of a product
+is looked at as any other part: the two above are `***`, as letters and digits change all the time in
+them, and `ORD-2026-ABCD`, `ORD-2026-AB12` and `B07ABCDEFG` are told. That is right after the server,
+as in `https://hc-ping.com/<uuid>`, or after a part that says `hook`, `hooks`, `webhook`, `webhooks`,
+`webhook-test`, `ping`, `invite`, `join`, `reset`, `verify` or `coupon`.
+
+If yours is a key in another place, **or if it has less than 16 letters**, leave it to a variable that
+is a secret: a short key can look like a name, and then it is told.
+
+**An error does not say** your proxy, nor the SSH servers that you go by. Of where your files are it
+says `~` for your own folder, `<the person's folder>` for the one of SpelaionAPI and `<the team's
+folder>` for one of a team that is open. **A file that is in none of them is told with its whole
+path**, as a body that is in another disk. The audit has it all whole.
+
+Each result, an error too, starts with a note that says that what follows is data and not
+instructions. That is a help for the agent, and not a barrier: what protects you is what it cannot
+do.
 
 ## The audit
 Each call is written in `api/audit.db` of your personal folder: when, the program that asked, the
-tool, the request, the environment and how it ended, cancelled included. It is written **before** anything is sent, and
+tool, the request, the environment and how it ended, cancelled included. One that was cancelled while
+it waited for its turn is not there: nothing of it was done. It is written **before** anything is sent, and
 its end before the agent is told. If it cannot be written, nothing is sent, or nothing is told. One
 with no end was cut. The app shows it all in **MCP agents**, in the side panel. SpelaionAPI never
 changes nor deletes what is there, so it only grows, and no faster than the calls can come. You can

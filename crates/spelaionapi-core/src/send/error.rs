@@ -9,6 +9,7 @@ use serde::{Deserialize, Serialize};
 use super::connect::{MOST_HEADER_BYTES, MOST_HEADERS};
 use super::lifecycle::Phase;
 use super::route_error::RouteError;
+use crate::body::MOST_WINDOW;
 use crate::proxy::ProxyProblem;
 
 /// A send that failed. It is never tried again: whoever asked for it decides, knowing `arrival`.
@@ -82,6 +83,12 @@ pub enum SendProblem {
     HeadersTooLarge,
     #[error("the answer says it is in {encoding}, and it could not be decoded: {detail}")]
     NotDecoded { encoding: String, detail: String },
+    #[error(
+        "the answer is in {encoding}, and needs more than {} MB of memory to be decoded. With the \
+         header `Accept-Encoding: gzip`, the server may send it in another encoding",
+        MOST_WINDOW / 1024 / 1024
+    )]
+    NeedsMemory { encoding: String },
     #[error("there was nowhere to keep the answer: {detail}")]
     NotKept { detail: String },
     /// Only for a send that has a limit: an agent's.
@@ -170,6 +177,7 @@ impl SendProblem {
             | Self::NotHttp { .. }
             | Self::HeadersTooLarge
             | Self::NotDecoded { .. }
+            | Self::NeedsMemory { .. }
             | Self::NotKept { .. }
             | Self::TooLong
             | Self::TimedOut { .. }
@@ -217,6 +225,7 @@ impl SendProblem {
                 change(encoding);
                 change(detail);
             }
+            Self::NeedsMemory { encoding } => change(encoding),
             Self::HeadersTooLarge | Self::TooLong | Self::TimedOut { .. } | Self::Internal => {}
         }
     }

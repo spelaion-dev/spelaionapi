@@ -131,7 +131,8 @@ looks at the send (`agents/sending.rs`): what the way would ask stops it, and so
 long or bringing too much, the agent's program cancelling it, or the person taking the access back;
 what is told is what the history would keep, without what may be a key in an address
 (`agents/keys.rs`). An error is told without the paths of the person's files (`agents/places.rs`) nor
-their proxy, which the audit has. Every call waits for its turn when there are too many, is in
+their proxy, which the audit has. Every call waits for its turn when there are too many, and one that
+is cancelled meanwhile does nothing and leaves it. Then it is in
 `api/audit.db` (`agents/audit.rs`) before it is looked at, and its end before its result is given:
 with no audit nothing is sent, or nothing is told.
 The app only reads it (`apps/desktop/src-tauri/src/agents.rs`).

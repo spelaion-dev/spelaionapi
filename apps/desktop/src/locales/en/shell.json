@@ -504,6 +504,7 @@
     "notHttp": "What answered does not speak HTTP.",
     "headersTooLarge": "The response has more headers than this app accepts.",
     "notDecoded": "The response says that it is compressed as “{{encoding}}”, and it could not be read.",
+    "needsMemory": "The response is compressed as “{{encoding}}” in a way that needs too much memory to be read. With the header “Accept-Encoding: gzip” in the request, the server may send it in another way.",
     "notKept": "The response could not be kept on this computer.",
     "tooLong": "The response is too long.",
     "timedOut": {

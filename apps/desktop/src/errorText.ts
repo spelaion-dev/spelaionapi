@@ -658,6 +658,8 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t("send.headersTooLarge"), detail: null };
     case "notDecoded":
       return { text: t("send.notDecoded", { encoding: problem.encoding }), detail: problem.detail };
+    case "needsMemory":
+      return { text: t("send.needsMemory", { encoding: problem.encoding }), detail: null };
     case "notKept":
       return { text: t("send.notKept"), detail: problem.detail };
     case "tooLong":

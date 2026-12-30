@@ -69,13 +69,18 @@ enum Place {
 }
 
 /// The parts of a path that say so.
-const CALLED: [&str; 6] = [
+const CALLED: [&str; 11] = [
     "hook",
     "hooks",
     "webhook",
     "webhooks",
     "webhook-test",
     "ping",
+    "invite",
+    "join",
+    "reset",
+    "verify",
+    "coupon",
 ];
 
 fn is_a_key(text: &str, place: Place) -> bool {
@@ -96,7 +101,8 @@ fn is_a_key(text: &str, place: Place) -> bool {
             || has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase)
             || text.len() >= NO_WORD && text.chars().all(|c| c.is_ascii_alphabetic())
     } else {
-        text.chars().count() >= SHORTEST && is_jumbled(text)
+        let is_known = place == Place::Other && (is_product(text) || is_reference(text));
+        text.chars().count() >= SHORTEST && (is_hexadecimal(text) || is_jumbled(text)) && !is_known
     }
 }
 
@@ -110,9 +116,50 @@ fn is_uuid(text: &str) -> bool {
             .all(|part| part.chars().all(|c| c.is_ascii_hexdigit()))
 }
 
-/// `how-to-build-2026`: words with something between them, and few digits.
+/// `B07XJ8C8F5`: the number that many shops give to a product. A key made at random starts so once
+/// in more than a thousand.
+fn is_product(text: &str) -> bool {
+    text.len() == 10
+        && text.starts_with("B0")
+        && text
+            .chars()
+            .all(|c| c.is_ascii_uppercase() || c.is_ascii_digit())
+}
+
+/// `ORD-2026-A1B2`: capitals, and then capitals or numbers. Only one part has both, and it is
+/// short: `A1B2-C3D4-E5F6` is what a licence looks like.
+fn is_reference(text: &str) -> bool {
+    const LONGEST_MIXED: usize = 4;
+    let is_of = |part: &str, is_one: fn(u8) -> bool| !part.is_empty() && part.bytes().all(is_one);
+    let is_capitals = |part: &str| is_of(part, |c| c.is_ascii_uppercase());
+    let is_number = |part: &str| is_of(part, |c| c.is_ascii_digit());
+    let is_either = |part: &str| is_of(part, |c| c.is_ascii_uppercase() || c.is_ascii_digit());
+    let parts: Vec<&str> = text.split(['-', '_']).collect();
+    let mixed = parts
+        .iter()
+        .copied()
+        .filter(|part| !is_capitals(part) && !is_number(part));
+    let is_mixed_right = match *mixed.collect::<Vec<_>>() {
+        [] => true,
+        [one] => one.len() <= LONGEST_MIXED && is_either(one),
+        _ => false,
+    };
+    parts.len() > 2 && is_capitals(parts[0]) && is_mixed_right
+}
+
+/// `123456abcdef`: what is made of bytes has letters and digits, that may change few times.
+fn is_hexadecimal(text: &str) -> bool {
+    text.chars().all(|c| c.is_ascii_hexdigit())
+        && text.chars().any(|c| c.is_ascii_digit())
+        && text.chars().any(|c| c.is_ascii_alphabetic())
+}
+
+/// `how-to-build-2026`: words with something between them, and few digits. Not
+/// `Correct-Horse-Battery-Staple-42`: three words or more that all start with a capital are how a
+/// manager of passwords writes a phrase.
 fn is_of_words(text: &str) -> bool {
     const LONGEST_WORD: usize = 15;
+    const PHRASE: usize = 3;
     let is_word = |part: &str| {
         part.chars().count() <= LONGEST_WORD
             && part.chars().all(char::is_alphabetic)
@@ -120,10 +167,17 @@ fn is_of_words(text: &str) -> bool {
             && part.chars().skip(1).all(|c| !c.is_uppercase())
     };
     let is_number = |part: &str| part.len() <= 8 && part.chars().all(|c| c.is_ascii_digit());
-    let mut parts = text.split(['-', '_', '.', ' ']);
+    let parts = || text.split(['-', '_', '.', ' ']);
     let count = |is_one: fn(&char) -> bool| text.chars().filter(is_one).count();
-    parts.all(|part| is_word(part) || is_number(part))
+    let starts_with = |is_one: fn(char) -> bool| {
+        let words = parts().filter(move |part| part.starts_with(is_one));
+        words.count()
+    };
+    let is_phrase = starts_with(char::is_uppercase) >= PHRASE
+        && starts_with(char::is_uppercase) == starts_with(char::is_alphabetic);
+    parts().all(|part| is_word(part) || is_number(part))
         && count(|c| c.is_alphabetic()) >= 2 * count(char::is_ascii_digit)
+        && !is_phrase
 }
 
 /// Letters and digits that change from one kind to another all the time, as in `dQw4w9WgXcQ`.
@@ -199,6 +253,25 @@ mod tests {
             "123e4567-e89b-12d3-a456-426614174000-x9",
             "123e4567e89b12d3a456426614174000",
             "0123456789abcdef.json",
+            // As short as these, a hexadecimal one has few changes as often as many.
+            "123456abcdef",
+            "123456abcdef.json",
+            "123456ABCDEF",
+            // How a manager of passwords writes a phrase.
+            "Correct-Horse-Battery-Staple-42",
+            "Correct-Horse-Battery-Staple",
+            "Correct_Horse_Battery_Staple_42",
+            "Red-Blue-Go-42",
+            "report-2026-12-29.pdf",
+            // Nearly a reference, or the number of a product.
+            "A1B2-C3D4-E5F6",
+            "ORD-2026-A1B2C3",
+            "ORD-A1B2-C3D4",
+            "ord-2026-a1b2",
+            "ORDER-2026-000123",
+            "X7K9Q2M4P8",
+            "B07XJ8C8F5Q",
+            "b07xj8c8f5",
         ] {
             assert!(is_a_key(key, Place::Other), "{key}");
         }
@@ -212,6 +285,13 @@ mod tests {
             "Administración-general",
             "internationalization",
             "Orders2026",
+            "B07XJ8C8F5",
+            "B07XJ8C8F5.json",
+            "ORD-2026-A1B2",
+            "ORD-2026-A1B2.pdf",
+            "INV_X9Y8_2026",
+            "Battle-of-the-Atlantic",
+            "Annual-Report-2026",
             "T00000000",
             "getMe",
             "",
@@ -235,6 +315,40 @@ mod tests {
 
     #[test]
     fn an_identifier_that_is_all_that_a_call_needs_is_a_key() {
+        for id in ["B07XJ8C8F5", "ORD-2026-A1B2"] {
+            for start in ["https://a.test/", "{{base}}/", "https://a.test/hooks/"] {
+                assert_eq!(without_keys(&format!("{start}{id}")), format!("{start}***"));
+            }
+            for says in ["invite", "reset", "join", "verify", "coupon"] {
+                let start = format!("https://a.test/{says}/");
+                assert_eq!(without_keys(&format!("{start}{id}")), format!("{start}***"));
+            }
+            let address = format!("https://a.test/products/{id}");
+            assert_eq!(without_keys(&address), address);
+            assert!(keys_in(&address).is_empty(), "{address}");
+        }
+        for address in [
+            "https://a.test/reset/ABCD-1234-X9Y8",
+            "https://a.test/invite/ABC-123-X9Y8",
+        ] {
+            assert!(without_keys(address).ends_with("/***"), "{address}");
+        }
+        // They are told there too: nothing says that they are more than a name.
+        for id in [
+            "ORD-2026-ABCD",
+            "ORD-2026-AB12",
+            "B07ABCDEFG",
+            "Red-Blue-Green",
+        ] {
+            for start in [
+                "https://a.test/",
+                "https://a.test/hook/",
+                "https://a.test/a/",
+            ] {
+                let address = format!("{start}{id}");
+                assert_eq!(without_keys(&address), address);
+            }
+        }
         let id = "123e4567-e89b-12d3-a456-426614174000";
         for start in [
             "https://hc-ping.com/",
@@ -246,6 +360,11 @@ mod tests {
             "https://a.test/hooks/catch/12/",
             "https://a.test/web%68ook-test/",
             "https://a.test/ping/",
+            "https://a.test/invite/",
+            "https://a.test/team/12/join/",
+            "https://a.test/v1/reset/",
+            "https://a.test/Verify/",
+            "https://a.test/coupon/",
         ] {
             for end in ["", "/fail", ".json", "?x=1"] {
                 let address = format!("{start}{id}{end}");
@@ -258,6 +377,7 @@ mod tests {
             "{{base}}/orders/12/",
             "/hooked/",
             "/shipping/",
+            "https://a.test/joined/",
             "https://ping.test/a/",
         ] {
             let address = format!("{start}{id}");

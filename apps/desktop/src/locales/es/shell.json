@@ -504,6 +504,7 @@
     "notHttp": "Lo que ha respondido no habla HTTP.",
     "headersTooLarge": "La respuesta tiene más cabeceras de las que acepta esta aplicación.",
     "notDecoded": "La respuesta dice que está comprimida como «{{encoding}}», y no se ha podido leer.",
+    "needsMemory": "La respuesta está comprimida como «{{encoding}}» de una forma que pide demasiada memoria para leerla. Con la cabecera «Accept-Encoding: gzip» en la petición, el servidor puede mandarla de otra forma.",
     "notKept": "No se ha podido guardar la respuesta en este equipo.",
     "tooLong": "La respuesta es demasiado larga.",
     "timedOut": {

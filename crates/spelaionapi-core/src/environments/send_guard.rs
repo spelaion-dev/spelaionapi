@@ -58,6 +58,11 @@ impl Question {
         self.ready.outgoing().to()
     }
 
+    /// The methods that it asks for, besides its own.
+    pub(super) fn other_methods(&self) -> BTreeSet<String> {
+        other_methods(self.ready.outgoing())
+    }
+
     /// The person said yes to this one, which is what is sent. Not if the environment is another
     /// one by now: they answered about the one that they saw.
     pub fn yes(self) -> Result<Ready, NotSent> {

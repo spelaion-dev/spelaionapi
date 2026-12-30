@@ -118,11 +118,11 @@ impl McpServer {
                         inside: folder,
                         after,
                     };
-                    Ok(written(self.agents.list(asked, sought).await?))
+                    Ok(written(self.agents.list(asked, sought, cancelled).await?))
                 }
                 None => {
                     let why = "list_requests takes `folder` and `after`, both texts and optional";
-                    Err(self.agents.refuse(asked, why.into()).await)
+                    Err(self.agents.refuse(asked, why.into(), cancelled).await)
                 }
             },
             SEND => match read(arguments) {
@@ -137,12 +137,12 @@ impl McpServer {
                 None => {
                     let why = "send_request takes `request` and `environment`, both texts, and \
                                nothing else: a request is sent as it is saved";
-                    Err(self.agents.refuse(asked, why.into()).await)
+                    Err(self.agents.refuse(asked, why.into(), cancelled).await)
                 }
             },
             _ => {
                 let why = "there is no such tool";
-                Err(self.agents.refuse(asked, why.into()).await)
+                Err(self.agents.refuse(asked, why.into(), cancelled).await)
             }
         }
     }

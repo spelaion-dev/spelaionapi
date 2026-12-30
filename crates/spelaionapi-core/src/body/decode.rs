@@ -5,7 +5,7 @@ use std::io::{self, BufRead, BufReader, Read};
 use brotli_decompressor::Decompressor;
 use bytes::Bytes;
 use flate2::read::MultiGzDecoder;
-use ruzstd::decoding::errors::{FrameDecoderError, ReadFrameHeaderError};
+use ruzstd::decoding::errors::{FrameDecoderError, FrameHeaderError, ReadFrameHeaderError};
 use ruzstd::decoding::{BlockDecodingStrategy, FrameDecoder};
 use tokio::sync::mpsc::Receiver;
 use tokio::sync::oneshot::Sender;
@@ -15,6 +15,13 @@ use super::{Body, Events, Writer};
 
 /// How much is decoded at a time.
 const PIECE: usize = 64 * 1024;
+
+/// What a storage says of what was uploaded in pieces. It comes with no pieces.
+pub(crate) const AWS_CHUNKED: &str = "aws-chunked";
+
+/// What a frame of zstd can make the decoder keep. It is the most that one may ask for on the web
+/// (RFC 9659), and an answer can have a frame inside another.
+pub(crate) const MOST_WINDOW: u64 = 8 * 1024 * 1024;
 
 /// A `Content-Encoding` that is taken off.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -33,15 +40,16 @@ impl Coding {
         }
     }
 
-    /// The ones of a `Content-Encoding`, in the order they were put on. `None` if there is one
-    /// that is not known, or too many: the body is then kept as it came. Each one takes memory
-    /// before anything is decoded, and a header has room for a hundred thousand.
+    /// The ones of a `Content-Encoding`, in the order they were put on. Without what some servers
+    /// write there and is none: what a text is written in, and how a file was uploaded. `None` if
+    /// there is one that is not known, or too many: the body is then kept as it came. Each one takes
+    /// memory before anything is decoded, and a header has room for a hundred thousand.
     pub fn all_of(header: &str) -> Option<Vec<Self>> {
         const MOST: usize = 5;
         let all: Option<Vec<Self>> = header
             .split(',')
             .map(|name| name.trim().to_ascii_lowercase())
-            .filter(|name| !name.is_empty() && name != "identity")
+            .filter(|name| !["", "identity", "utf-8", "utf8", AWS_CHUNKED].contains(&&**name))
             .map(|name| match &*name {
                 "br" => Some(Self::Brotli),
                 "gzip" | "x-gzip" => Some(Self::Gzip),
@@ -58,6 +66,8 @@ impl Coding {
 pub(crate) enum StoreError {
     /// It is not what its `Content-Encoding` says.
     NotDecoded(io::Error),
+    /// It takes more memory than it can: [`MOST_WINDOW`].
+    NeedsMemory,
     /// There was nowhere to keep it.
     NotKept(io::Error),
     /// Once it is decoded it has more bytes than it can.
@@ -154,6 +164,9 @@ fn read_all(
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::Interrupted => {}
+            Err(error) if error.kind() == io::ErrorKind::OutOfMemory => {
+                return Some(Err(StoreError::NeedsMemory));
+            }
             Err(error) => return Some(Err(StoreError::NotDecoded(error))),
         }
     }
@@ -198,13 +211,9 @@ struct Zstd<R: Read> {
 }
 
 impl<R: Read> Zstd<R> {
-    /// What a frame can make the decoder keep. It is the most that one may ask for on the web
-    /// (RFC 9659), and an answer can have a frame inside another.
-    const MOST_WINDOW: u64 = 8 * 1024 * 1024;
-
     fn new(source: R) -> Self {
         let mut decoder = FrameDecoder::new();
-        decoder.set_max_window_size(Self::MOST_WINDOW);
+        decoder.set_max_window_size(MOST_WINDOW);
         Self {
             source: BufReader::new(source),
             decoder,
@@ -227,6 +236,12 @@ impl<R: Read> Zstd<R> {
                         return Err(io::ErrorKind::UnexpectedEof.into());
                     }
                 }
+                Err(
+                    error @ (FrameDecoderError::WindowSizeTooBig { .. }
+                    | FrameDecoderError::FrameHeaderError(FrameHeaderError::WindowTooBig {
+                        ..
+                    })),
+                ) => return Err(io::Error::new(io::ErrorKind::OutOfMemory, error)),
                 Err(error) => return Err(io::Error::other(error)),
             }
         }
@@ -274,15 +289,27 @@ mod tests {
     #[test]
     fn a_frame_that_asks_for_too_much_memory_is_not_decoded() {
         // Its number, a header with a window of 2^(10 + n), and an empty last block.
-        let frame = |n: u8| [0x28, 0xb5, 0x2f, 0xfd, 0, n << 3, 1, 0, 0];
-        let read = |frame: &[u8]| Zstd::new(frame).read_to_end(&mut Vec::new());
-        assert_eq!(read(&frame(13)).unwrap(), 0);
-        for n in [14, 17] {
-            let error = read(&frame(n)).unwrap_err();
-            assert!(
-                error.to_string().to_lowercase().contains("window"),
-                "{error}"
-            );
+        let frame = |n: u8| vec![0x28, 0xb5, 0x2f, 0xfd, 0, n << 3, 1, 0, 0];
+        // The same with no window, which is then as long as it says that all of it is.
+        let whole = [
+            &[0x28, 0xb5, 0x2f, 0xfd, 0xe0][..],
+            &u64::MAX.to_le_bytes(),
+            &[1, 0, 0],
+        ];
+        let zstd = &[Coding::Zstd][..];
+        assert_eq!(stored(&frame(13), zstd, 5).unwrap(), b"");
+        for (body, codings) in [
+            (frame(14), zstd),
+            (frame(17), zstd),
+            (frame(31), zstd),
+            (whole.concat(), zstd),
+            // After another one, and inside something else.
+            ([frame(13), frame(14)].concat(), zstd),
+            (gzip(&frame(14)), &[Coding::Zstd, Coding::Gzip]),
+            (super::tests::zstd(&frame(14)), &[Coding::Zstd; 2]),
+        ] {
+            let error = stored(&body, codings, 5).unwrap_err();
+            assert!(matches!(error, StoreError::NeedsMemory), "{error:?}");
         }
     }
 
@@ -315,6 +342,9 @@ mod tests {
         for (header, expected) in [
             ("", Some(vec![])),
             ("identity", Some(vec![])),
+            ("UTF-8", Some(vec![])),
+            ("aws-chunked, gzip", Some(vec![Gzip])),
+            ("utf-16", None),
             ("GZIP", Some(vec![Gzip])),
             ("x-gzip, br,,zstd", Some(vec![Gzip, Brotli, Zstd])),
             ("deflate", None),
