@@ -10,6 +10,7 @@ use super::connect::{MOST_HEADER_BYTES, MOST_HEADERS};
 use super::lifecycle::Phase;
 use super::route_error::RouteError;
 use crate::body::MOST_WINDOW;
+use crate::collections::OnlyHttp;
 use crate::proxy::ProxyProblem;
 
 /// A send that failed. It is never tried again: whoever asked for it decides, knowing `arrival`.
@@ -81,6 +82,9 @@ pub enum SendProblem {
     Lost { detail: String },
     #[error("what answered does not speak HTTP: {detail}")]
     NotHttp { detail: String },
+    /// Only this version was to be spoken, and nothing was asked of the server by another.
+    #[error("{host} does not speak {version}, and the request says that it goes by no other")]
+    OtherHttp { host: String, version: OnlyHttp },
     /// An answer that this client could have read, and does not.
     #[error("the answer has too many headers: more than {MOST_HEADERS}, or than {} KB of them", MOST_HEADER_BYTES / 1024)]
     HeadersTooLarge,
@@ -182,6 +186,7 @@ impl SendProblem {
             | Self::BodyChanged
             | Self::Lost { .. }
             | Self::NotHttp { .. }
+            | Self::OtherHttp { .. }
             | Self::HeadersTooLarge
             | Self::NotDecoded { .. }
             | Self::NeedsMemory { .. }
@@ -234,6 +239,7 @@ impl SendProblem {
                 change(detail);
             }
             Self::NeedsMemory { encoding } => change(encoding),
+            Self::OtherHttp { host, version: _ } => change(host),
             Self::BodyChanged
             | Self::HeadersTooLarge
             | Self::TooLong

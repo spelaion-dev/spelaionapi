@@ -12,7 +12,7 @@ use regex::Regex;
 
 use super::*;
 use crate::code::{CodeLanguage, OfFolder, OfScript, Runs, Saved, copy_as_code, copy_as_k6};
-use crate::collections::{ApiKeyPlace, Auth};
+use crate::collections::{ApiKeyPlace, Auth, Options};
 use crate::curl::{Secrets, Shell, copy_as_curl};
 use crate::random_texts::random_texts;
 use crate::send::{Client, HeaderFrom, SendState};
@@ -1036,6 +1036,14 @@ async fn a_session_that_is_kept_goes_with_the_next_send_and_is_seen_before() {
     assert!(matches!(sending.ended().await, SendState::Done(_)));
     let has_cookie = |arrived: &Arrived| arrived.headers.iter().any(|(name, _)| name == "Cookie");
     assert!(!has_cookie(&arrived.join().unwrap()));
+    let kept = || {
+        let files = std::fs::read_dir(&folder).unwrap().flatten();
+        let mut all: Vec<_> = files.map(|file| file.path()).collect();
+        all.sort();
+        all.into_iter()
+            .map(|file| (std::fs::read(&file).unwrap(), file))
+            .collect::<Vec<_>>()
+    };
     // It is written while the answer comes, first beside where it goes.
     let is_written = || {
         let files = std::fs::read_dir(&folder).unwrap().flatten();
@@ -1051,15 +1059,18 @@ async fn a_session_that_is_kept_goes_with_the_next_send_and_is_seen_before() {
     assert!(is_written());
 
     // Closed once what was writing them ends: another that is open would not read them.
-    drop(client);
-    let lock = std::fs::File::open(person.personal().join("api/cookies.lock")).unwrap();
-    for _ in 0..100 {
-        if lock.try_lock().is_ok() {
-            break;
+    let closed = async || {
+        let lock = std::fs::File::open(person.personal().join("api/cookies.lock")).unwrap();
+        for _ in 0..100 {
+            if lock.try_lock().is_ok() {
+                return;
+            }
+            tokio::time::sleep(std::time::Duration::from_millis(50)).await;
         }
-        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
-    }
-    drop(lock);
+        panic!("it is still open");
+    };
+    drop(client);
+    closed().await;
 
     let shown = person.unsent(get(&address)).preview(&app(), &untouched());
     let cookie = header_of(&shown.unwrap(), "Cookie").0;
@@ -1074,6 +1085,31 @@ async fn a_session_that_is_kept_goes_with_the_next_send_and_is_seen_before() {
         .find(|(name, _)| name == "Cookie")
         .unwrap();
     assert_eq!(sent, "sid=c00kie; lang=es");
+
+    // One that sends none shows none, and what it is told goes nowhere: what is kept stays.
+    let without = || Draft {
+        options: Options {
+            send_cookies: Some(false),
+            accept_cookies: Some(false),
+            ..Options::default()
+        },
+        ..get(&address)
+    };
+    closed().await;
+    let before = kept();
+    let client = app();
+    let shown = person.unsent(without()).preview(&client, &untouched());
+    let shown = shown.unwrap();
+    assert!(shown.headers.iter().all(|header| header.name != "Cookie"));
+    let arrived = attend(&listener);
+    let (mut sending, _) = person.sent(without()).send(&client);
+    assert!(matches!(sending.ended().await, SendState::Done(_)));
+    assert!(!has_cookie(&arrived.join().unwrap()));
+    // Neither was it read: it would be known by who has it open.
+    closed().await;
+    assert!(before == kept());
+    drop(client);
+    assert_eq!(app().cookies(key).len(), 2);
 }
 
 /// Whether `text` has `secret`, as it is or in what it has in base64.

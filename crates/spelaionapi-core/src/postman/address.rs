@@ -133,8 +133,8 @@ fn from_parts(url: &Value) -> String {
     raw
 }
 
-/// A name or a value of a query, which is encoded again when it is sent.
-pub(super) fn decoded(text: &str) -> String {
+/// What `text` says, which is encoded again when it is sent.
+fn decoded(text: &str) -> String {
     let one = text.replace('&', "%26").replace('=', "%3D");
     // Whole when it is no text: a byte that is lost cannot be sent.
     let read = form_urlencoded::parse(one.as_bytes()).next();
@@ -147,14 +147,4 @@ pub(super) fn decoded(text: &str) -> String {
 /// The same before a host, where a `+` is itself.
 fn of_a_user(text: &str) -> String {
     decoded(&text.replace('+', "%2B"))
-}
-
-/// The parameters of `query`, as it is written: each with its value, if it has one.
-pub(super) fn parameters(query: &str) -> Vec<(String, Option<String>)> {
-    let one = |part: &str| match part.split_once('=') {
-        Some((name, value)) => (decoded(name), Some(decoded(value))),
-        None => (decoded(part), None),
-    };
-    let parts = query.split('&').filter(|part| !part.is_empty());
-    parts.map(one).collect()
 }

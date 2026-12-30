@@ -133,9 +133,6 @@ pub(super) fn request(says: &Value) -> Request {
     }
     // What is not as it is when nobody touches it.
     for (field, usual, shown) in [
-        ("settingSendCookies", true, "sendCookies"),
-        ("settingStoreCookies", true, "storeCookies"),
-        ("settingEncodeUrl", true, "encodeUrl"),
         ("settingRebuildPath", true, "rebuildPath"),
         (
             "settingDisableRenderRequestBody",
@@ -148,6 +145,8 @@ pub(super) fn request(says: &Value) -> Request {
             common.left_out.push(What::Setting(shown.to_owned()));
         }
     }
+    let is_off = |field: &str| says.get(field).and_then(Value::as_bool) == Some(false);
+    let encodes_nothing = is_off("settingEncodeUrl");
     let path = list(says, "pathParameters").iter();
     Request {
         name: name(says),
@@ -158,7 +157,11 @@ pub(super) fn request(says: &Value) -> Request {
         method: text(says, "method"),
         url: text(says, "url"),
         query: list(says, "parameters").iter().map(row).collect(),
-        written: Written::WithPlus,
+        written: match encodes_nothing {
+            true => Written::WithNoSign,
+            false => Written::WithPlus,
+        },
+        encodes_nothing,
         path: path.map(|one| (name(one), text(one, "value"))).collect(),
         body: body(says.get("body").unwrap_or(&Value::Null)),
         follow_redirects: match text(says, "settingFollowRedirects").as_str() {
@@ -166,6 +169,9 @@ pub(super) fn request(says: &Value) -> Request {
             "off" => Some(false),
             _ => None,
         },
+        max_redirects: None,
+        send_cookies: is_off("settingSendCookies").then_some(false),
+        accept_cookies: is_off("settingStoreCookies").then_some(false),
         timeout: None,
     }
 }

@@ -19,7 +19,7 @@ use tauri_specta::Event;
 
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
-use crate::requests::{AuthItem, BodyItem, RowItem};
+use crate::requests::{AuthItem, BodyItem, HowSentItem, RowItem};
 use crate::sends::{SendStateItem, Sends};
 use crate::settings;
 
@@ -285,8 +285,7 @@ pub struct PastItem {
     pub headers: Vec<RowItem>,
     pub auth: Option<AuthItem>,
     pub body: BodyItem,
-    /// `null`: what its folder says.
-    pub follow_redirects: Option<bool>,
+    pub how: HowSentItem,
     /// What may be secret and was not kept, by its name.
     pub missing: Vec<String>,
     /// The request's body was too big to be kept.
@@ -308,7 +307,7 @@ fn item(id: PastId, past: Past) -> PastItem {
         headers: request.headers.iter().map(RowItem::from).collect(),
         auth: request.auth.as_ref().map(AuthItem::from),
         body: request.body.as_ref().map_or(BodyItem::None, BodyItem::from),
-        follow_redirects: request.follow_redirects,
+        how: request.how.into(),
         missing: request.missing,
         without_body: request.without_body,
         kept: past.body.into(),

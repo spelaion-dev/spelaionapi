@@ -22,12 +22,13 @@ use super::outgoing::{Outgoing, read_address, usual_headers};
 use super::payload::Payload;
 use super::sent_secrets::SentSecrets;
 use super::tls::TlsSettings;
+use crate::collections::MOST_REDIRECTS;
 use crate::environments::{Asks, HostRules, covers};
 use crate::known_secrets::KnownSecrets;
 use crate::secrets::may_have_secret;
 
-/// How many are followed in a send.
-pub(super) const MOST: usize = 10;
+/// How many are followed in a send that does not say it.
+pub const USUAL_REDIRECTS: u32 = 10;
 
 /// What a send does with an answer that points somewhere else.
 #[derive(Debug, Clone, Default)]
@@ -47,6 +48,16 @@ pub struct Following {
     pub(crate) asks: Asks,
     /// The only servers that it goes to, whatever it has. `None`: any.
     pub(crate) only: Option<HostRules>,
+    /// How many are followed. `None`: the usual ones.
+    pub(crate) most: Option<u32>,
+}
+
+impl Following {
+    /// Never without an end: a server that always redirects would be asked for ever.
+    fn most(&self) -> usize {
+        let most = self.most.unwrap_or(USUAL_REDIRECTS).min(MOST_REDIRECTS);
+        usize::try_from(most).unwrap_or(usize::MAX)
+    }
 }
 
 impl fmt::Debug for Following {
@@ -128,7 +139,7 @@ pub(super) fn after(
     if !matches!(status, 301 | 302 | 303 | 307 | 308) || !headers.contains_key(LOCATION) {
         return Next::End(None);
     }
-    if before >= MOST {
+    if before >= following.most() {
         return Next::End(Some(NotFollowed::TooMany));
     }
     match follow(following, from, status, headers, has_gone, secrets) {
@@ -138,7 +149,12 @@ pub(super) fn after(
 }
 
 fn follow(
-    Following { known, asks, only }: &Following,
+    Following {
+        known,
+        asks,
+        only,
+        most: _,
+    }: &Following,
     from: &Outgoing,
     status: u16,
     headers: &HeaderMap,
@@ -301,6 +317,7 @@ mod tests {
             known,
             asks: Asks::default(),
             only: None,
+            most: None,
         })
     }
 
@@ -506,8 +523,13 @@ mod tests {
     #[test]
     fn it_ends() {
         let from = asked("POST", FROM, &[], "body");
-        let after = |has_gone, before| match after(
-            &following("hunter2"),
+        let after = |most, has_gone, before| match after(
+            &Redirects::Follow(Following {
+                known: KnownSecrets::default(),
+                asks: Asks::default(),
+                only: None,
+                most,
+            }),
             &from,
             307,
             &located(&["/b"]),
@@ -518,9 +540,22 @@ mod tests {
             Next::Ask(_) => None,
             Next::End(why) => why,
         };
-        assert_eq!(after(true, MOST - 1), None);
-        assert_eq!(after(true, MOST), Some(NotFollowed::TooMany));
-        assert_eq!(after(false, 0), Some(NotFollowed::BodyUnfinished));
+        for (most, follows) in [
+            (None, 10),
+            (Some(1), 1),
+            (Some(50), 50),
+            // Whatever a draft says: a server that always points somewhere else is left.
+            (Some(51), 50),
+            (Some(u32::MAX), 50),
+            (Some(0), 0),
+        ] {
+            let too_many = Some(NotFollowed::TooMany);
+            if follows > 0 {
+                assert_eq!(after(most, true, follows - 1), None, "{most:?}");
+            }
+            assert_eq!(after(most, true, follows), too_many, "{most:?}");
+        }
+        assert_eq!(after(None, false, 0), Some(NotFollowed::BodyUnfinished));
     }
 
     #[test]
@@ -548,6 +583,7 @@ mod tests {
                 known,
                 asks: Asks::default(),
                 only: None,
+                most: None,
             });
             let from = asked("GET", FROM, &[("User-Agent", "me/907")], "");
             next_with(&redirects, &from, 302, &[to])
@@ -597,6 +633,7 @@ mod tests {
                     before_every_send,
                 },
                 only: None,
+                most: None,
             });
             let patch = "https://api.test/a?_method=PATCH";
             for (method, address, headers, status, to, goes) in [
@@ -625,6 +662,7 @@ mod tests {
                     before_every_send,
                 },
                 only: None,
+                most: None,
             })
         };
         let there = "https://other.test/";

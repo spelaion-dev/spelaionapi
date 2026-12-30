@@ -11,7 +11,7 @@ use super::documents::{At, decoded};
 use super::node::{Fields, Node};
 use super::reader::{Reader, Says, TooMuch, has_secret, short};
 use super::samples::{LARGEST, Samples, kind, said_by};
-use crate::collections::{Request, Row, is_variable_name};
+use crate::collections::{Parameter, Request, Row, is_variable_name};
 use crate::postman::{What, for_people};
 use crate::secrets::Said;
 
@@ -218,7 +218,7 @@ impl<'a> Reader<'a> {
                 about: None,
             };
             let row = self.row(says, place)?;
-            request.query.extend(row);
+            request.query.extend(row.map(Parameter::from));
         }
         for one in self.parameters_of(of, place)? {
             let name = one.text("name").unwrap_or_default();
@@ -242,11 +242,11 @@ impl<'a> Reader<'a> {
                 }
                 "query" => {
                     let rows = self.rows_of(one, true, place)?;
-                    request.query.extend(rows);
+                    request.query.extend(rows.into_iter().map(Parameter::from));
                 }
                 "querystring" => {
                     let rows = self.whole_query(one, place)?;
-                    request.query.extend(rows);
+                    request.query.extend(rows.into_iter().map(Parameter::from));
                 }
                 "header" if NOT_A_PARAMETER.contains(&name.to_lowercase().as_str()) => {}
                 "header" => {

@@ -215,6 +215,7 @@ pub enum PostmanWhatItem {
     Setting {
         name: String,
     },
+    QueryVariables,
     VerificationOff,
     Certificate,
     Proxy,
@@ -299,6 +300,7 @@ impl From<&What> for PostmanWhatItem {
             What::Braces => Self::Braces,
             What::Fragment => Self::Fragment,
             What::Setting(name) => Self::Setting { name: own(name) },
+            What::QueryVariables => Self::QueryVariables,
             What::VerificationOff => Self::VerificationOff,
             What::Certificate => Self::Certificate,
             What::Proxy => Self::Proxy,

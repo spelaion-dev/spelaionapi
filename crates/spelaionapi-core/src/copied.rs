@@ -7,13 +7,11 @@ use std::collections::BTreeMap;
 use url::{Url, form_urlencoded};
 
 use crate::collections::{
-    ApiKeyPlace, Auth, Beside, Body, Inherited, Row, around_variables, fill_path, is_same_server,
-    variables_in,
+    ApiKeyPlace, Auth, Beside, Body, Inherited, Row, around_variables, as_it_reads, fill_path,
+    is_same_server, variables_in,
 };
 use crate::secrets::Hiding;
-use crate::send::{
-    Draft, DraftProblem, OutgoingProblem, as_it_reads, read_header, read_method, sent_parts,
-};
+use crate::send::{Draft, DraftProblem, OutgoingProblem, read_header, read_method, sent_parts};
 
 /// Whether a copy has what may be secret in it.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]

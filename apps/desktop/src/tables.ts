@@ -1,6 +1,6 @@
 // What is done to the rows of a request's table all at once: writing them as text, moving one, and
 // giving a field several files.
-import { type Parameter, parameterSaying, type Row, valueOf, withQuery } from "./address.ts";
+import { BLANK_PARAMETER, type Parameter, parameterSaying, type Row, valueOf, withQuery } from "./address.ts";
 import { BLANK_PART, type PartRow, withPart, type Written } from "./drafts.ts";
 import { isEmpty, NOT_A_PART, plainly, type RowsKind, rowsIn, type SaidRow, textOf } from "./rowsText.ts";
 
@@ -31,7 +31,7 @@ const TABLES: { readonly [Kind in RowsKind]: Table<RowOf[Kind]> } = {
     withRows: (now, rows, nextRow) => withQuery(now, rows, nextRow),
     said: (row) => ({ ...saidRow(row), value: valueOf(row) }),
     saying: (row, { name, value, enabled, description }) => ({ ...parameterSaying(row, name, value), enabled, description }),
-    blank: { ...BLANK_ROW, written: "" },
+    blank: BLANK_PARAMETER,
   },
   header: { ...PLAIN, rows: (now) => now.headers, withRows: (_, headers, nextRow) => ({ headers, nextRow }) },
   field: { ...PLAIN, rows: (now) => now.body.fields, withRows: (now, fields, nextRow) => ({ body: { ...now.body, fields }, nextRow }) },

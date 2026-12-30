@@ -355,7 +355,10 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row, Times};
+    use crate::collections::{
+        ApiKeyPlace, Auth, CollectionsFolder, Content, HowSent, OnlyHttp, Parameter, Part, Row,
+        Times,
+    };
 
     struct Person {
         dir: tempfile::TempDir,
@@ -456,7 +459,7 @@ mod tests {
             headers: Vec::new(),
             auth: None,
             body: None,
-            follow_redirects: None,
+            how: HowSent::default(),
         }
     }
 
@@ -495,11 +498,25 @@ mod tests {
             // Half written: no request can be this.
             let edited = Edited {
                 url: "htt".into(),
-                query: vec![off.clone(), Row::new("a", "1"), Row::new("a", "")],
+                query: vec![
+                    Parameter {
+                        enabled: false,
+                        value: None,
+                        ..Parameter::new("off", "")
+                    },
+                    Parameter::typed("a=1%2C2"),
+                    Parameter::new("a", ""),
+                ],
                 path: [("id".to_owned(), String::new())].into(),
                 headers: vec![Row::new("", "x")],
                 body,
-                follow_redirects: Some(false),
+                how: HowSent {
+                    follow_redirects: Some(false),
+                    max_redirects: Some(3),
+                    http_version: Some(OnlyHttp::Http1_1),
+                    send_cookies: Some(false),
+                    accept_cookies: Some(true),
+                },
                 ..blank()
             };
             let tab = new_tab(edited, bodies.clone());
@@ -565,7 +582,10 @@ mod tests {
         let person = Person::new();
         let edited = Edited {
             url: "https://ana:hunter2@a.test/{token}".into(),
-            query: vec![Row::new("api_key", "hunter2"), Row::new("page", "1")],
+            query: vec![
+                Parameter::typed("api%5Fkey=hunter2"),
+                Parameter::new("page", "1"),
+            ],
             path: [("token".to_owned(), "hunter2".to_owned())].into(),
             headers: vec![
                 Row::new("Authorization", "Bearer hunter2"),
@@ -616,7 +636,7 @@ mod tests {
             let fields = vec![Row::new("note", value)];
             let edited = Edited {
                 url: "https://a.test".into(),
-                query: fields.clone(),
+                query: vec![Parameter::new("note", value)],
                 path: [("note".to_owned(), value.to_owned())].into(),
                 headers: fields.clone(),
                 body: Some(Body::Form { fields }),
@@ -828,7 +848,7 @@ mod tests {
         };
         let edited = Edited {
             url: format!("https://a.test/{{{TOKEN}}}"),
-            query: vec![Row::new(TOKEN, "")],
+            query: vec![Parameter::new(TOKEN, "")],
             path: [(TOKEN.to_owned(), "1".to_owned())].into(),
             headers: vec![Row::new(TOKEN, "1")],
             body: Some(Body::Json(text(&format!("{{\"{TOKEN}\": 1}}")))),

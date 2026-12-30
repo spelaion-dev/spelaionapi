@@ -493,6 +493,153 @@ async fn it_stops_after_too_many() {
     assert_eq!((answer.hops.len(), heard.all().len()), (10, 11));
 }
 
+/// By a server that always points somewhere else.
+#[tokio::test]
+async fn how_many_are_followed_is_what_the_request_or_its_folder_says_and_never_more_than_50() {
+    let (server, heard) = pointing(vec![("/a", found("/a"))]).await;
+    let person = Person::new();
+    let three = "[options]\nmax_redirects = 3";
+    let none = "[options]\nfollow_redirects = false\nmax_redirects = 3";
+    for (own, folder, hops) in [
+        (None, None, 10),
+        (Some(1), None, 1),
+        (None, Some(three), 3),
+        (Some(12), Some(three), 12),
+        (Some(50), None, 50),
+        // No file says it, and what gives a draft is not one.
+        (Some(1_000), None, 50),
+        // Where none is, how many says nothing.
+        (None, Some(none), 0),
+        (Some(5), Some(none), 0),
+    ] {
+        let before = heard.all().len();
+        let draft = Draft {
+            options: Options {
+                max_redirects: own,
+                ..Options::default()
+            },
+            ..get_of(&at(&server, "/a"))
+        };
+        let answer = done(person.send(draft, None, folder).await.0);
+        assert_eq!(answer.hops.len(), hops, "{own:?}, {folder:?}");
+        let why = (hops > 0).then_some(NotFollowed::TooMany);
+        assert_eq!(answer.not_followed, why);
+        // Each one once.
+        assert_eq!(heard.all().len() - before, hops + 1);
+    }
+}
+
+/// With the values of its variables, which nobody that wrote the request knows.
+#[tokio::test]
+async fn nothing_of_a_parameter_is_another_one_nor_another_request() {
+    let (server, heard) = pointing(vec![]).await;
+    let person = Person::new();
+    person.write(
+        "environments/v.toml",
+        "schema_version = 1\n[variables]\nx = \"1&admin=true#a%2C+ b\\r\\nX-Own: 1\"\nkey = \"a=b\"\n",
+    );
+    for (written, arrives) in [
+        (
+            "q={{x}}",
+            "q=1%26admin%3Dtrue%23a%252C%2B%20b%0D%0AX-Own%3A%201",
+        ),
+        // With the mark that `%2C` has.
+        (
+            "q=%2C{{x}}",
+            "q=%2C1%26admin%3Dtrue%23a%252C%2B%20b%0D%0AX-Own%3A%201",
+        ),
+        ("{{key}}=%2C", "a%3Db=%2C"),
+        ("q=a+b%2C&q=a%20b", "q=a+b%2C&q=a%20b"),
+        ("q=%0d%0aX-Own:1", "q=%0d%0aX-Own:1"),
+    ] {
+        let state = person
+            .send(
+                get_of(&at(&server, &format!("/x?{written}"))),
+                Some("v"),
+                None,
+            )
+            .await;
+        done(state.0);
+        let sent = heard.last();
+        let line = sent.lines().next().unwrap();
+        assert_eq!(line, format!("GET /x?{arrives} HTTP/1.1"), "{written}");
+        assert!(
+            !sent.lines().any(|line| line.starts_with("X-Own")),
+            "{sent}"
+        );
+    }
+}
+
+#[tokio::test]
+async fn the_cookies_of_an_environment_can_stay_out_of_a_send() {
+    let set = |name: &str| format!("Set-Cookie: {name}=1; Path=/");
+    let (server, heard) = pointing(vec![
+        ("/first", format!("200 OK\r\n{}", set("first"))),
+        ("/more", format!("200 OK\r\n{}", set("more"))),
+        ("/again", format!("{}\r\n{}", found("/x"), set("again"))),
+    ])
+    .await;
+    let person = Person::new();
+    let cookies = |person: &Person| {
+        let all = person.client.cookies(person.key("e"));
+        let mut names: Vec<_> = all.into_iter().map(|one| one.name).collect();
+        names.sort();
+        names.join(" ")
+    };
+    let send = async |path: &str, go: Option<bool>, taken: Option<bool>, folder: Option<&str>| {
+        let draft = Draft {
+            options: Options {
+                send_cookies: go,
+                accept_cookies: taken,
+                ..Options::default()
+            },
+            ..get_of(&at(&server, path))
+        };
+        done(person.send(draft, Some("e"), folder).await.0)
+    };
+    let sent = || {
+        let last = heard.last();
+        let line = last.lines().find_map(|line| line.strip_prefix("Cookie: "));
+        line.unwrap_or("none").to_owned()
+    };
+    send("/first", None, None, None).await;
+    assert_eq!(cookies(&person), "first");
+
+    // None goes, and the new one is taken: signing in again.
+    send("/more", Some(false), None, None).await;
+    assert_eq!(
+        (sent().as_str(), &*cookies(&person)),
+        ("none", "first more")
+    );
+    // They go, and none is taken, in the one that it points to either.
+    let answer = send("/again", None, Some(false), None).await;
+    assert_eq!(answer.hops.len(), 1);
+    assert_eq!(sent(), "first=1; more=1");
+    assert_eq!(cookies(&person), "first more");
+    // Neither, as its folder says.
+    let neither = "[options]\nsend_cookies = false\naccept_cookies = false";
+    send("/again", None, None, Some(neither)).await;
+    assert_eq!(
+        (sent().as_str(), &*cookies(&person)),
+        ("none", "first more")
+    );
+    // The request says it of one, and its folder of the other.
+    send("/again", Some(true), None, Some(neither)).await;
+    assert_eq!(sent(), "first=1; more=1");
+    assert_eq!(cookies(&person), "first more");
+    // What the person writes goes always.
+    let own = Draft {
+        headers: vec![Row::new("Cookie", "own=1")],
+        options: Options {
+            send_cookies: Some(false),
+            ..Options::default()
+        },
+        ..get_of(&at(&server, "/x"))
+    };
+    person.send(own, Some("e"), None).await;
+    assert_eq!(sent(), "own=1");
+}
+
 #[tokio::test]
 async fn one_that_fails_says_what_was_followed_and_that_the_first_arrived() {
     let closed = closed_port();

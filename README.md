@@ -25,7 +25,7 @@ several are seen side by side to find the variable that one lacks. Variables and
 SSH servers, made in the app or in SpelaionDB or SpelaionSSH. Any other request goes by the proxy of the system, by one of your own or by none, and each
 response says which way it went. A request says who sends it, or its folder does: a user and a password, a
 token, an API key or the signature that AWS asks for. How long it may take is said in the same way. Redirects are followed, unless they are turned off, and take no credential to
-another server; each environment has its own cookies, until the app closes or, if you choose it, kept
+another server; how many, which version of HTTP is spoken and whether cookies go can be said too; each environment has its own cookies, until the app closes or, if you choose it, kept
 encrypted on your computer. What was sent stays in a history on that computer, without its secrets, and opens
 again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
 refuses secrets, servers that are not verified and agent access. The app opens a repository's

@@ -2236,7 +2236,7 @@ const steps = [
       await page.choose(answer.sections, "body");
 
       await page.choose(request.sections, "options");
-      await chooseIn(".request-auth select", "stay");
+      await chooseIn(".request-auth select", "no");
       await page.accessible("the options of a request");
       await page.shot("45-options-light");
       await page.sendByCommand();
@@ -2311,7 +2311,7 @@ const steps = [
       await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/slow'`);
       await page.choose(request.sections, "options");
 
-      const [connect, whole] = [2, 3].map((at) => `.request-auth .field:nth-child(${at})`);
+      const [connect, whole] = [3, 4].map((at) => `.request-auth .field:nth-child(${at})`);
       const says = (field, text) => page.waitFor(`${field} to say ${text}`, `document.querySelector(${JSON.stringify(`${field} p`)})?.textContent === ${JSON.stringify(text)}`);
       await page.waitFor("the time that the request says", `document.querySelector('${connect} input').value === '9' && document.querySelector('${connect} p') === null`);
       await says(whole, options.timeInherited.replace("{{seconds}}", "20").replace("{{file}}", folder));
@@ -2377,7 +2377,7 @@ const steps = [
       // Longer than the field, with nowhere to break it.
       const id = "a".repeat(64);
       const folder = join(apis, id, "_folder.toml");
-      const gives = (timeout, more) => writeFileSync(folder, `schema_version = 1\nname = "Given"\nbase_url = "${server.address}"\n[options]\ntimeout = ${timeout}\n${more}`);
+      const gives = (timeout, more) => writeFileSync(folder, `schema_version = 1\nname = "Given"\nbase_url = "${server.address}"\n[options]\nmax_redirects = 3\nhttp_version = "1.1"\nsend_cookies = false\ntimeout = ${timeout}\n${more}`);
       const bearer = '[auth]\ntype = "bearer"\ntoken = "{{token}}"\n';
       mkdirSync(join(apis, id), { recursive: true });
       gives(20, `follow_redirects = true\n${bearer}`);
@@ -2392,10 +2392,14 @@ const steps = [
       const notes = "[...document.querySelectorAll('.tab-panel:not([hidden]) .request-auth p')].map((one) => one.textContent)";
       const says = (what, list) => page.waitFor(what, `JSON.stringify(${notes}) === ${JSON.stringify(JSON.stringify(list))}`);
       const inOptions = (follow, whole) => [
-        options[follow ? "inheritedFollow" : "inheritedStay"].replace("{{file}}", folder),
+        options.followRedirects[follow ? "givenYes" : "givenNo"].replace("{{file}}", folder),
         options.redirectsHelp,
+        options.maxRedirects.given.replace("{{most}}", "3").replace("{{file}}", folder),
         options.usualTime.replace("{{seconds}}", "30"),
         options.timeInherited.replace("{{seconds}}", String(whole)).replace("{{file}}", folder),
+        options.httpVersion.given.replace("{{version}}", options.httpVersion.http1).replace("{{file}}", folder),
+        options.sendCookies.givenNo.replace("{{file}}", folder),
+        options.acceptCookies.usual,
       ];
       await page.choose(request.sections, "options");
       await says("what the folder gives", inOptions(true, 20));
@@ -2408,7 +2412,7 @@ const steps = [
       await page.comeBack();
       await says("what the folder gives now", inOptions(false, 5));
       const seen = await driver.evaluate("(window.smokeSees.disconnect(), window.smokeSeen)");
-      expect(seen.length > 0 && seen.every((one) => one.length === 4 && one.every((text) => text !== "")), `it was left with nothing: ${JSON.stringify(seen)}`);
+      expect(seen.length > 0 && seen.every((one) => one.length === 8 && one.every((text) => text !== "")), `it was left with nothing: ${JSON.stringify(seen)}`);
 
       // The app reads the files again after what is done in it too. And what is told is what is sent.
       gives(1, "follow_redirects = false\n");
@@ -2428,7 +2432,7 @@ const steps = [
 
       // One that does not load is told once, and nothing is said of what it gave.
       await page.choose(request.sections, "options");
-      await says("what the folder gives, without redirects", [options.nothingInherited, ...inOptions(false, 1).slice(1)]);
+      await says("what the folder gives, without redirects", [options.followRedirects.usual, ...inOptions(false, 1).slice(1)]);
       gives(0, "");
       await page.comeBack();
       const wrong = "document.querySelectorAll('.tab-panel:not([hidden]) .request-auth .field-error')";
@@ -2441,6 +2445,86 @@ const steps = [
       await page.press("W", { ctrl: true });
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
       rmSync(join(apis, id), { recursive: true });
+      await page.comeBack();
+    },
+  ],
+  [
+    "a request says its version of HTTP and its cookies, and a parameter goes as it was written",
+    async () => {
+      const { request, options, send, draft, problems, answer } = texts.en;
+      const cookieOf = (sent) => sent.headers.find((_, at) => sent.headers[at - 1]?.toLowerCase() === "cookie" && at % 2 === 1);
+      mkdirSync(join(apis, "exact"), { recursive: true });
+      writeFileSync(join(apis, "exact/_folder.toml"), `schema_version = 1\nname = "Exact"\nbase_url = "${server.address}"\n`);
+      const start = '# Ours.\nschema_version = 1\nname = "Signed"\nmethod = "GET"\nurl = "/echo"\n';
+      writeFileSync(join(apis, "exact/signed.toml"), `${start}query = [\n  { name = "q", value = "a b" }, # a text\n]\n`);
+      await page.comeBack();
+      await page.waitFor("the folder", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Exact')`);
+      await driver.evaluate(`(() => { const row = (name) => [...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === name);
+        if (row('Signed')) row('Signed').click(); else { row('Exact').click(); setTimeout(() => row('Signed')?.click(), 300); } })()`);
+      await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/echo?q=a%20b'`);
+
+      // What is typed encoded is saved with its mark and sent so, and the other row is not touched.
+      await page.replace(".request-address", "/echo?q=a%20b&scope=read%2Cwrite");
+      await page.press("S", { ctrl: true });
+      const now = await waitForFile("exact/signed.toml", "encoded");
+      expect(now === `${start}query = [\n  { name = "q", value = "a b" }, # a text\n  { name = "scope", value = "read%2Cwrite", encoded = true },\n]\n`, `it was saved as:\n${now}`);
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { url } = await echoed();
+      expect(url === "/echo?q=a%20b&scope=read%2Cwrite", `the server was asked for ${url}`);
+
+      // A cookie that the server sets, first not taken and then not sent.
+      const sentTo = async (address, arrives = address) => {
+        await page.sendTo(address);
+        await page.waitFor(`the answer of ${arrives}`, `document.querySelector('.tab-panel:not([hidden]) .answer')?.textContent.includes(${JSON.stringify(`"${arrives}"`)})`);
+        return cookieOf(await echoed());
+      };
+      await page.choose(request.sections, "options");
+      const [most, http, go, taken] = [2, 5, 6, 7].map((at) => `.request-auth .field:nth-child(${at})`);
+      await chooseIn(`${taken} select`, "no");
+      const none = await sentTo("/login", "/home?code=1");
+      expect(!none?.includes("sid="), `a cookie that is not taken was sent: ${none}`);
+      await sentTo("/echo?then=1");
+      await chooseIn(`${taken} select`, "yes");
+      const minted = await sentTo("/login", "/home?code=1");
+      expect(minted?.includes("sid=minted"), `the cookie that is taken was sent as ${minted}`);
+      await chooseIn(`${go} select`, "no");
+      const kept = await sentTo("/echo");
+      expect(kept === undefined, `a cookie that does not go was sent: ${kept}`);
+
+      // A server that does not speak what is chosen is asked for nothing.
+      const before = server.asked("/echo");
+      await chooseIn(`${http} select`, "http2");
+      await page.sendByCommand();
+      await page.waitForAnswer(answer.failedIn.tcp);
+      const { hostname } = new URL(server.address);
+      await page.waitFor("why it was not asked", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes(${JSON.stringify(send.otherHttp.http2.replace("{{host}}", hostname))})`);
+      expect(server.asked("/echo") === before, "it was asked in another version");
+
+      // How many redirects is a number, or nothing is sent nor saved.
+      const file = written("exact/signed.toml");
+      await page.replace(`${most} input`, "51");
+      const wrong = options.maxRedirects.wrong.replace("{{min}}", "1").replace("{{max}}", "50");
+      await page.waitFor("why it is none", `document.querySelector('${most} p')?.textContent === ${JSON.stringify(wrong)}`);
+      for (const theme of ["dark", "light"]) {
+        await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        await page.accessible(`all the options of a request, in the ${theme} theme`);
+        await page.shot(`85-options-${theme}`);
+      }
+      await page.sendByCommand();
+      await page.waitFor("why it is not sent", `document.querySelector('.tab-panel:not([hidden])').textContent.includes(${JSON.stringify(draft.notRedirects)})`);
+      await page.press("S", { ctrl: true });
+      const why = request.notSaved.replace("{{detail}}", problems.setting.replace("{{field}}", "options.max_redirects").replace("{{problem}}", problems.notRedirects));
+      await page.waitFor("why it is not saved", `document.querySelector('.tab-panel:not([hidden]) .request-notice-error')?.textContent === ${JSON.stringify(why)}`);
+      expect(written("exact/signed.toml") === file && server.asked("/echo") === before, "it was saved, or sent");
+      await page.replace(`${most} input`, "4");
+      await page.press("S", { ctrl: true });
+      const last = await waitForFile("exact/signed.toml", "max_redirects = 4\n");
+      expect(["http_version = \"2\"", "send_cookies = false", "accept_cookies = true"].every((one) => last.includes(`${one}\n`)), `it was saved as:\n${last}`);
+
+      await page.press("W", { ctrl: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "exact"), { recursive: true });
       await page.comeBack();
     },
   ],

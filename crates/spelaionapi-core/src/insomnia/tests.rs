@@ -131,7 +131,6 @@ fn a_collection_of_the_format_5_sends_what_it_sent() {
     shop.keeps("of-staging-the-secret");
     for (place, what) in [
         ("Shop/Orders/Search", What::Script),
-        ("Shop/Orders/Search", What::Setting("sendCookies".into())),
         ("Shop/Live", What::RequestKind("WebSocket".into())),
         ("Shop/Stock", What::RequestKind("gRPC".into())),
         ("Shop", What::Part("cookie jar".into())),
@@ -220,6 +219,47 @@ fn a_collection_of_the_format_4_arrives_from_its_list() {
         arrived.tells("List", &What::Checks(1));
         assert_eq!(arrived.told().len(), 3, "{:?}", arrived.told());
     }
+}
+
+#[test]
+fn what_a_request_says_of_cookies_and_of_its_address_arrives() {
+    let file = |says: Json| {
+        let arrived = Arrived::of(&[&small(&[request(says)])]);
+        let all = arrived.files().into_iter().map(|(_, text)| text);
+        (all.collect::<String>(), arrived.told())
+    };
+    let (all, told) = file(json!({ "settingSendCookies": false }));
+    assert!(all.contains("send_cookies = false"), "{all}");
+    assert!(
+        !all.contains("accept_cookies") && told.is_empty(),
+        "{told:?}"
+    );
+    let (all, told) = file(json!({ "settingStoreCookies": false }));
+    assert!(all.contains("accept_cookies = false"), "{all}");
+    assert!(!all.contains("send_cookies") && told.is_empty(), "{told:?}");
+    let (all, _) = file(json!({ "settingSendCookies": true, "settingStoreCookies": true }));
+    assert!(!all.contains("cookies"), "{all}");
+
+    let one = |encodes: bool, value: &str| {
+        json!({ "settingEncodeUrl": encodes,
+            "parameters": [{ "name": "a", "value": value }, { "name": "b", "value": "" }] })
+    };
+    assert_eq!(
+        sends(one(false, "1+2%2C3")),
+        "GET http://a.example/?a=1+2%2C3&b\n"
+    );
+    let (_, told) = file(one(false, "{{ x }}"));
+    assert_eq!(
+        told.iter()
+            .filter(|one| one.contains("QueryVariables"))
+            .count(),
+        1
+    );
+    let (_, told) = file(one(true, "{{ x }}"));
+    assert!(
+        !told.iter().any(|one| one.contains("QueryVariables")),
+        "{told:?}"
+    );
 }
 
 #[test]

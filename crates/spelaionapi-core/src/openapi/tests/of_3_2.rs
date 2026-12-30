@@ -63,7 +63,7 @@ fn a_library_arrives_with_its_folders_in_folders_and_its_other_methods() {
     );
     let search = of("Search");
     assert_eq!(
-        rows(&search.query),
+        parameters(&search.query),
         [
             ("words", "river", true),
             ("pin", "{{pin}}", true),
@@ -185,7 +185,7 @@ fn a_whole_query_is_read_as_it_is_written() {
         );
         let (request, import) = one_3_2(&says, "");
         written(&import);
-        let rows = rows(&request.query).into_iter();
+        let rows = parameters(&request.query).into_iter();
         let rows = rows.map(|(name, value, is)| format!("{name}={value}:{is}"));
         rows.collect::<Vec<_>>().join(" ")
     };
@@ -225,7 +225,7 @@ fn an_example_is_its_data_or_what_is_written() {
     let parameter = |says: &str| {
         let says = format!("parameters: [{{ in: query, name: a, required: true, {says} }}]");
         let request = one_3_2(&says, "").0;
-        let rows = rows(&request.query).into_iter();
+        let rows = parameters(&request.query).into_iter();
         let rows = rows.map(|(name, value, _)| format!("{name}={value}"));
         rows.collect::<Vec<_>>().join(" ")
     };
@@ -245,7 +245,7 @@ fn a_parameter_is_what_is_written_without_its_name() {
     let read = |says: &str| {
         let says = format!("parameters: [{{ in: query, name: filter, required: true, {says} }}]");
         let (request, import) = one_3_2(&says, "");
-        let rows = rows(&request.query).into_iter();
+        let rows = parameters(&request.query).into_iter();
         let rows = rows.map(|(name, value, _)| format!("{name}={value}"));
         let rows = rows.collect::<Vec<_>>().join(" ");
         let is_told = whats(&import).contains(&&What::Part("serializedValue".to_owned()));
@@ -676,7 +676,7 @@ fn the_example_of_a_schema_is_read_in_what_3_2_adds() {
     assert_eq!(text_of(&one_3_2(says, "").0), "{\"a\": 1}\n");
     let says = "parameters: [{ in: querystring, name: q, required: true, content: { application/x-www-form-urlencoded: { schema: { example: 'a=1&b=2' } } } }]";
     let query = one_3_2(says, "").0.query;
-    assert_eq!(rows(&query), [("a", "1", true), ("b", "2", true)]);
+    assert_eq!(parameters(&query), [("a", "1", true), ("b", "2", true)]);
 }
 
 /// It has a name of its own since 3.2, which is the one of its environment.

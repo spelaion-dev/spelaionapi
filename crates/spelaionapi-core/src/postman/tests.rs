@@ -9,13 +9,16 @@ use spelaion_files::secret_reading::SecretSources;
 
 use super::secret_places::description;
 use super::*;
-use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Folder, Request};
+use crate::collections::{
+    Auth, Body, Collections, CollectionsFolder, Content, Folder, OnlyHttp, Options, Parameter,
+    Request,
+};
 use crate::environments::{Environment, EnvironmentsFolder, Ready, RequestOf, Step, Unsent, Value};
 use crate::importing::tests::Arrived;
 use crate::proxy::PersonsProxy;
 use crate::random_texts::random_texts;
 use crate::secrets::Said;
-use crate::send::{Client, Draft, SendState};
+use crate::send::{Client, Draft, SendState, address_with};
 
 const SECRET: &str = "hunter2-the-secret";
 
@@ -830,6 +833,157 @@ fn an_address_is_read_as_postman_does() {
         "variable": [{ "key": "c", "value": "1" }],
     } }));
     assert_eq!(request.url, "/b/{c}");
+}
+
+/// What is written there is what is sent, and the mark is only where it would be another thing.
+#[test]
+fn a_parameter_that_was_encoded_goes_as_it_was() {
+    let marked = |name: &str, value: &str| Parameter {
+        encoded: true,
+        ..Parameter::new(name, value)
+    };
+    for (key, value, row) in [
+        ("a", "b c", Parameter::new("a", "b c")),
+        ("a", "b%20c", Parameter::new("a", "b c")),
+        ("scope", "a%2Cb", marked("scope", "a%2Cb")),
+        ("a", "1+2", marked("a", "1+2")),
+        ("filter[x]", "y", Parameter::new("filter[x]", "y")),
+        ("filter%5Bx%5D", "y", marked("filter%5Bx%5D", "y")),
+        // No sign of it makes another parameter.
+        ("a", "b&admin=true", Parameter::new("a", "b&admin=true")),
+        ("a&admin", "b", Parameter::new("a&admin", "b")),
+    ] {
+        let (request, import) = one(json!({ "url": {
+            "raw": "http://a.example/", "protocol": "http", "host": ["a", "example"],
+            "query": [{ "key": key, "value": value }],
+        } }));
+        let [read] = &request.query[..] else {
+            panic!("{:?}", request.query);
+        };
+        assert_eq!(read, &row, "{key}={value}");
+        assert!(import.left_out.is_empty(), "{:?}", import.left_out);
+        let sent = address_with("http://a.example/", &request.query);
+        let (_, query) = sent.split_once('?').unwrap();
+        let arrives: Vec<_> = url::form_urlencoded::parse(query.as_bytes()).collect();
+        assert_eq!(arrives.len(), 1, "{sent}");
+    }
+}
+
+#[test]
+fn the_options_of_a_request_arrive() {
+    let options = |behavior: Json| {
+        let item = json!({ "name": "One", "protocolProfileBehavior": behavior,
+            "request": "http://a.example/?a={{x}}" });
+        let import = read(&[collection(json!({ "item": [item] }))]);
+        let options = import.collections[0].requests[0].says.options.clone();
+        let mut told = import.left_out.into_iter().map(|one| one.what);
+        let told: Vec<_> = told
+            .by_ref()
+            .filter(|what| matches!(what, What::Setting(_) | What::QueryVariables))
+            .collect();
+        (options, told)
+    };
+    let with = |change: fn(&mut Options)| {
+        let mut options = Options::default();
+        change(&mut options);
+        options
+    };
+    let setting = |name: &str| vec![What::Setting(name.into())];
+    for (behavior, expected, told) in [
+        (
+            json!({ "maxRedirects": 3 }),
+            with(|own| own.max_redirects = Some(3)),
+            vec![],
+        ),
+        (
+            json!({ "maxRedirects": 0 }),
+            with(|own| own.follow_redirects = Some(false)),
+            vec![],
+        ),
+        (
+            json!({ "maxRedirects": 51 }),
+            Options::default(),
+            setting("maxRedirects"),
+        ),
+        (
+            json!({ "protocolVersion": "http1" }),
+            with(|own| own.http_version = Some(OnlyHttp::Http1_1)),
+            vec![],
+        ),
+        (
+            json!({ "protocolVersion": "http2" }),
+            with(|own| own.http_version = Some(OnlyHttp::Http2)),
+            vec![],
+        ),
+        (
+            json!({ "protocolVersion": "auto" }),
+            Options::default(),
+            vec![],
+        ),
+        (
+            json!({ "protocolVersion": "http3" }),
+            Options::default(),
+            setting("protocolVersion"),
+        ),
+        (
+            json!({ "disableCookies": true }),
+            with(|own| {
+                own.send_cookies = Some(false);
+                own.accept_cookies = Some(false);
+            }),
+            vec![],
+        ),
+        (
+            json!({ "disableCookies": false }),
+            Options::default(),
+            vec![],
+        ),
+        // No file of that program says these.
+        (
+            json!({ "sendCookies": false }),
+            Options::default(),
+            setting("sendCookies"),
+        ),
+        (
+            json!({ "disableUrlEncoding": true }),
+            Options::default(),
+            vec![What::QueryVariables],
+        ),
+        (
+            json!({ "disableUrlEncoding": false }),
+            Options::default(),
+            vec![],
+        ),
+    ] {
+        assert_eq!(options(behavior.clone()), (expected, told), "{behavior}");
+    }
+}
+
+/// The nearest that says it decides, as in that program.
+#[test]
+fn that_nothing_was_encoded_is_of_what_is_inside_too() {
+    let request = |name: &str, says: Option<bool>| {
+        let mut item = json!({ "name": name, "request": "http://a.example/?a={{x}}" });
+        if let Some(says) = says {
+            item["protocolProfileBehavior"] = json!({ "disableUrlEncoding": says });
+        }
+        item
+    };
+    let import = read(&[collection(json!({
+        "protocolProfileBehavior": { "disableUrlEncoding": true },
+        "item": [
+            request("out", None),
+            request("own", Some(false)),
+            { "name": "In", "protocolProfileBehavior": { "disableUrlEncoding": false },
+                "item": [request("in", None), request("mine", Some(true))] },
+        ],
+    }))]);
+    let told = import.left_out.iter();
+    let told: Vec<_> = told
+        .filter(|one| one.what == What::QueryVariables)
+        .map(|one| one.place.last().unwrap().as_str())
+        .collect();
+    assert_eq!(told, ["out", "mine"]);
 }
 
 #[test]

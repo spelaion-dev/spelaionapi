@@ -200,6 +200,12 @@ fn what_is_called_as_a_credential_is_a_warning() {
             "method = \"GET\"\nurl = \"/\"\nquery = [{ name = \"api_key\", value = \"hunter2\", enabled = false }]",
             "api_key",
         ),
+        // Whatever way it is written in.
+        (
+            "apis/shop/a.toml",
+            "method = \"GET\"\nurl = \"/\"\nquery = [{ name = \"api%5Fkey\", value = \"hunter2%2C\", encoded = true }]",
+            "api_key",
+        ),
         (
             "apis/shop/a.toml",
             "method = \"POST\"\nurl = \"/\"\n[body]\ntype = \"json\"\ntext = '{\"password\": \"hunter2\"}'",
@@ -241,6 +247,49 @@ fn what_is_called_as_a_credential_is_a_warning() {
         "method = \"GET\"\nurl = \"/\"\nheaders = [{ name = \"X-Token\", value = \"{{token}}\" }]",
     );
     assert_eq!(made.check().findings, []);
+}
+
+/// What a variable is worth is encoded whatever its row says, so whoever wrote the mark for it is
+/// told.
+#[test]
+fn a_mark_that_does_nothing_is_a_warning() {
+    let with = |query: &str| {
+        let made = Repository::good();
+        made.file(
+            "apis/shop/a.toml",
+            &format!("method = \"GET\"\nurl = \"/\"\nquery = [{query}]"),
+        );
+        made.check().findings
+    };
+    for (row, name) in [
+        (
+            r#"{ name = "sig", value = "{{signature}}", encoded = true }"#,
+            "sig",
+        ),
+        (
+            r#"{ name = "at", value = "{{a}}{{$guid}}", encoded = true, enabled = false }"#,
+            "at",
+        ),
+    ] {
+        let found = with(row);
+        let [one] = &found[..] else {
+            panic!("{found:#?}");
+        };
+        assert_eq!(one.severity, Severity::Warning);
+        assert!(
+            one.message.contains(name) && one.message.contains("encoded"),
+            "{one}"
+        );
+    }
+    for row in [
+        r#"{ name = "sig", value = "{{signature}}" }"#,
+        r#"{ name = "at", value = "a%2C{{signature}}", encoded = true }"#,
+        r#"{ name = "filter%5Ba%5D", value = "{{signature}}", encoded = true }"#,
+        r#"{ name = "sig", encoded = true }"#,
+        r#"{ name = "sig", value = "", encoded = true }"#,
+    ] {
+        assert_eq!(with(row), [], "{row}");
+    }
 }
 
 #[test]

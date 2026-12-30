@@ -215,18 +215,17 @@ impl<'a> Reader<'a> {
             is_auth || who.more.iter().any(is_it)
         };
         let mut second = Vec::new();
-        for (at, rows) in [
-            (ApiKeyPlace::Query, &mut request.query),
-            (ApiKeyPlace::Header, &mut request.headers),
-        ] {
-            rows.retain(|row| {
-                let is_second = is_the_key(at, &row.name);
-                if is_second {
-                    second.push(row.name.clone());
-                }
-                !is_second
-            });
-        }
+        let mut stays = |at, name: &str| {
+            let is_second = is_the_key(at, name);
+            if is_second {
+                second.push(name.to_owned());
+            }
+            !is_second
+        };
+        let query = &mut request.query;
+        query.retain(|row| stays(ApiKeyPlace::Query, &row.called()));
+        let headers = &mut request.headers;
+        headers.retain(|row| stays(ApiKeyPlace::Header, &row.name));
         for name in second {
             self.leave_out(place, What::SecondCredential(short(&name)))?;
         }
@@ -235,7 +234,7 @@ impl<'a> Reader<'a> {
             self.spend(row.name.len() + value.len())?;
             match at {
                 ApiKeyPlace::Header => request.headers.push(row.clone()),
-                ApiKeyPlace::Query => request.query.push(row.clone()),
+                ApiKeyPlace::Query => request.query.push(row.clone().into()),
             }
         }
         Ok(())

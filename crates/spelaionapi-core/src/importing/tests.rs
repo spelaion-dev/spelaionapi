@@ -7,16 +7,15 @@ use std::sync::Mutex;
 use serde_json::json;
 use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::{FileOf, Secret};
-use url::form_urlencoded::byte_serialize;
 
 use super::scopes::Scopes;
 use super::*;
 use crate::collections::TreeItem;
-use crate::collections::{CollectionsFolder, Folder as Saved, around_variables};
+use crate::collections::{CollectionsFolder, Folder as Saved};
 use crate::environments::{EnvironmentsFolder, Values};
 use crate::made_up::MadeUp;
 use crate::postman::{SecretsGo, What, Worth};
-use crate::send::Draft;
+use crate::send::{Draft, address_with};
 
 pub(crate) const SECRET: &str = "hunter2-the-secret";
 
@@ -198,23 +197,9 @@ impl Arrived {
         let entry = last.requests.iter().find(|one| one.name() == *request);
         let entry = entry.unwrap_or_else(|| panic!("{at}: {:#?}", self.told()));
         let says = entry.content.as_ref().unwrap();
-        let encoded = |text: &str| {
-            around_variables(text, |text| {
-                let one = byte_serialize(text.as_bytes()).collect::<String>();
-                one.replace('+', "%20")
-            })
-        };
-        let on = says.query.iter().filter(|row| row.enabled);
-        let query: Vec<String> = on
-            .map(|row| match &row.value {
-                Some(value) => format!("{}={}", encoded(&row.name), encoded(value)),
-                None => encoded(&row.name),
-            })
-            .collect();
-        let sign = if query.is_empty() { "" } else { "?" };
         let mut draft = Draft {
             method: says.method.clone(),
-            address: format!("{}{sign}{}", says.url, query.join("&")),
+            address: address_with(&says.url, &says.query),
             path: says.path.clone(),
             headers: says.headers.clone(),
             body: says.body.clone(),

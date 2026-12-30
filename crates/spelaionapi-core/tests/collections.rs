@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Collections, CollectionsFolder, Content,
-    Defaults, Edited, Folder, FolderDefaults, InvalidRequest, Origin, Part, Request,
-    RequestProblem, ResolveError, Row, SaveError, Times, TreeItem,
+    Defaults, Edited, Folder, FolderDefaults, HowSent, InvalidRequest, OnlyHttp, Origin, Parameter,
+    Part, Request, RequestProblem, ResolveError, Row, SaveError, Times, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
 
@@ -173,8 +173,8 @@ fn the_example_of_the_decision_loads_whole() {
     assert_eq!(search.url, "/customers/{customer}/orders");
     assert_eq!(search.path["customer"], "42");
     assert_eq!(search.options.timeout, Some(30));
-    assert_eq!(search.query[0], Row::new("status", "open"));
-    assert_eq!(search.query[1], Row::new("status", "paid"));
+    assert_eq!(search.query[0], Parameter::new("status", "open"));
+    assert_eq!(search.query[1], Parameter::new("status", "paid"));
     assert!(!search.query[2].enabled);
     assert_eq!(search.query[3].value, None);
 
@@ -486,6 +486,32 @@ fn what_a_request_cannot_say_has_its_place_and_its_line() {
             5,
         ),
         (
+            format!("{get}{url}[options]\nmax_redirects = 0"),
+            "options.max_redirects",
+            P::NotRedirects,
+            5,
+        ),
+        (
+            format!("{get}{url}[options]\ntimeout = 1\nmax_redirects = 51"),
+            "options.max_redirects",
+            P::NotRedirects,
+            6,
+        ),
+        (
+            format!(
+                "{get}{url}query = [\n  {{ name = \"a\", value = \"b c\" }},\n  {{ name = \"a\", value = \"b&admin=true\", encoded = true }},\n]"
+            ),
+            "query[2].value",
+            P::NotEncoded,
+            6,
+        ),
+        (
+            format!("{get}{url}query = [{{ name = \"a=b\", encoded = true, enabled = false }}]"),
+            "query[1].name",
+            P::NotEncoded,
+            4,
+        ),
+        (
             format!("{get}{url}[capture]\n\"a b\" = {{ on = \"status\" }}"),
             "capture.a b",
             P::NotVariableName,
@@ -639,6 +665,21 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
                 .into()
         }
     );
+    for text in ["\"3\"", "\"2.0\"", "\"\""] {
+        let other = problem_of(&format!("{GET}[options]\nhttp_version = {text}\n")).unwrap();
+        let expected = ["1.1", "2"].map(String::from).into();
+        assert_eq!(*other.reason, ProblemReason::UnknownValue { expected });
+        assert_eq!(other.line, Some(5));
+    }
+    // Only a parameter has it, and it is of the row alone.
+    for text in [
+        "headers = [{ name = \"a\", value = \"b\", encoded = true }]",
+        "[body]\ntype = \"form\"\nfields = [{ name = \"a\", value = \"b\", encoded = true }]",
+        "[options]\nencoded = true",
+    ] {
+        let other = problem_of(&format!("{GET}{text}\n")).unwrap();
+        assert_eq!(*other.reason, unknown("encoded"), "{text}");
+    }
     let other = problem_of(&format!("{GET}[capture]\na = {{ on = \"time_ms\" }}\n")).unwrap();
     assert_eq!(
         *other.reason,
@@ -659,6 +700,9 @@ fn what_a_request_can_say_loads() {
         "url = \"{{scheme}}://{{host}}/a@b\"",
         "url = \"/{a}/{{b}}/{c.d}\"\npath = { a = \"\", \"c.d\" = \"{{x}}\" }",
         "url = \"/\"\nquery = [{ name = \"a\" }, { name = \"a b\", value = \"{{ no\" }]",
+        "url = \"/\"\nquery = [{ name = \"a%5Bb%5D\", encoded = true }, { name = \"b\", value = \"%2C+{{x}}{{$date:+2d}}\", encoded = true }, { name = \"a b\", value = \"&\", encoded = false }]",
+        "url = \"/\"\n[options]\nmax_redirects = 50\nhttp_version = \"1.1\"\nsend_cookies = false\naccept_cookies = true",
+        "url = \"/\"\n[options]\nmax_redirects = 1\nhttp_version = \"2\"",
         "url = \"/\"\nheaders = [{ name = \"a\", enabled = false }]",
         "url = \"/\"\nauth = { type = \"basic\", username = \"\", password = \"x{{p}}\" }",
         "url = \"/\"\nbody = { type = \"text\", text = \"{{ $\", variables = false }",
@@ -781,6 +825,11 @@ fn what_a_folder_cannot_say() {
             "options = { connect_timeout = 0 }",
             "options.connect_timeout",
             RequestProblem::NoTime,
+        ),
+        (
+            "options = { max_redirects = 100 }",
+            "options.max_redirects",
+            RequestProblem::NotRedirects,
         ),
     ] {
         let found = folder_problem_of(&format!("schema_version = 1\n{text}\n")).unwrap();
@@ -1052,7 +1101,7 @@ fn a_changed_row_is_one_line_of_the_diff() {
     team.change("shop/orders/search", |request| {
         request.query[1].value = Some("sent".into());
         request.query[2].enabled = true;
-        request.query.insert(1, Row::new("limit", "5"));
+        request.query.insert(1, Parameter::new("limit", "5"));
         request.options.follow_redirects = Some(false);
     })
     .unwrap();
@@ -1171,6 +1220,81 @@ fn each_time_that_a_folder_gives_says_which_one_gives_it() {
     );
     assert_eq!(times("c/d"), [Some((5, outer)), Some((7, inner))]);
     assert_eq!(times("e"), [None, None]);
+}
+
+#[test]
+fn each_option_that_a_folder_gives_is_inherited_on_its_own() {
+    let team = Team::empty();
+    let options = |options: &str| format!("schema_version = 1\n[options]\n{options}\n");
+    team.write(
+        "c/_folder.toml",
+        &options("max_redirects = 3\nhttp_version = \"2\"\nsend_cookies = false"),
+    );
+    team.write(
+        "c/d/_folder.toml",
+        &options("http_version = \"1.1\"\naccept_cookies = false"),
+    );
+    team.write(
+        "c/d/r.toml",
+        &format!("{GET}[options]\nsend_cookies = true\n"),
+    );
+    team.write("e/r.toml", GET);
+    let (outer, inner) = (team.path("c/_folder.toml"), team.path("c/d/_folder.toml"));
+
+    let given = team.folder().given_in("c/d").unwrap();
+    let most = given.max_redirects().unwrap();
+    assert_eq!((most.value, most.origin.file()), (3, Some(outer.clone())));
+    let http = given.http_version().unwrap();
+    assert_eq!(http.value, OnlyHttp::Http1_1);
+    assert_eq!(http.origin.file(), Some(inner.clone()));
+    let go = given.send_cookies().unwrap();
+    assert_eq!((go.value, go.origin.file()), (false, Some(outer.clone())));
+    let taken = given.accept_cookies().unwrap();
+    assert_eq!((taken.value, taken.origin.file()), (false, Some(inner)));
+
+    let all = team.load();
+    let own = all.resolve("c/d/r").unwrap().options;
+    assert!(own.send_cookies.value);
+    assert_eq!(
+        own.send_cookies.origin.file(),
+        Some(team.path("c/d/r.toml"))
+    );
+    assert_eq!(own.max_redirects.origin.file(), Some(outer));
+    // With nobody that says it.
+    let usual = all.resolve("e/r").unwrap().options;
+    assert_eq!(usual.max_redirects.value, None);
+    assert_eq!(usual.http_version.value, None);
+    assert!(usual.send_cookies.value && usual.accept_cookies.value);
+    for origin in [usual.max_redirects.origin, usual.http_version.origin] {
+        assert_eq!(origin, Origin::Default);
+    }
+}
+
+/// What a file says and what a tab gives back is the same, with its comments.
+#[test]
+fn a_tab_that_changes_a_parameter_leaves_the_mark_of_the_others() {
+    let team = Team::empty();
+    let before = format!(
+        "{GET}query = [\n  {{ name = \"a\", value = \"b\", encoded = true }}, # for nothing\n  {{ name = \"scope\", value = \"a%2Cb\", encoded = true }}, # signed\n  {{ name = \"c\", value = \"d%2C\" }},\n]\n"
+    );
+    team.write("c/r.toml", &before);
+    let was = team.request("c/r");
+    let save = |edited: Edited| {
+        let was = team.request("c/r");
+        let now = edited.over(Some(&was));
+        team.folder().save_request("c/r", Some(&was), &now).unwrap();
+        team.read("c/r.toml")
+    };
+    assert_eq!(save(Edited::of(&was)), before);
+    let mut edited = Edited::of(&was);
+    edited.query[2] = Parameter::typed("c=d%2C");
+    let after = save(edited);
+    let (removed, added) = diff(&before, &after);
+    assert_eq!(removed, [r#"  { name = "c", value = "d%2C" },"#]);
+    assert_eq!(
+        added,
+        [r#"  { name = "c", value = "d%2C", encoded = true },"#]
+    );
 }
 
 #[test]
@@ -1295,7 +1419,7 @@ fn a_row_on_the_line_of_the_others_goes_there() {
     team.write("c/r.toml", &format!("{GET}query = [{{ name = \"a\" }}]\n"));
     team.change("c/r", |request| {
         request.query[0].value = Some("1".into());
-        request.query.push(Row::new("b", "2"));
+        request.query.push(Parameter::new("b", "2"));
     })
     .unwrap();
     assert_eq!(
@@ -1316,8 +1440,10 @@ fn what_need_not_be_written_stays_when_it_is() {
     team.change("c/r", |request| request.method = "PUT".into())
         .unwrap();
     assert_eq!(team.read("c/r.toml"), text.replace("GET", "PUT"));
-    team.change("c/r", |request| request.query.push(Row::new("a", "b")))
-        .unwrap();
+    team.change("c/r", |request| {
+        request.query.push(Parameter::new("a", "b"))
+    })
+    .unwrap();
     let expected = "query = [\n  { name = \"a\", value = \"b\" },\n  # none yet\n]\n";
     assert!(
         team.read("c/r.toml").contains(expected),
@@ -1492,7 +1618,7 @@ fn every_text_reads_back() {
     for text in texts {
         let mut now = Request::new("POST", "https://a.example");
         now.description = Some(text.into());
-        now.query = vec![Row::new(format!("a{text}"), text)];
+        now.query = vec![Parameter::new(format!("a{text}"), text)];
         now.headers = vec![Row::new("A", text)];
         for body in [
             Body::Json(Content::Text {
@@ -1944,7 +2070,7 @@ fn in_a_tab(request: &Request) -> Edited {
         headers: headers.collect(),
         auth: request.auth.clone(),
         body,
-        follow_redirects: request.options.follow_redirects,
+        how: HowSent::of(&request.options),
     }
 }
 

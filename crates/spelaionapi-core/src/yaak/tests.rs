@@ -566,8 +566,8 @@ fn what_the_address_says_is_not_given_again() {
     for (name, url, sent) in [
         ("api_key", "/v1?api_key=theirs", "/v1?api_key=theirs"),
         ("api_key", "/v1?a=1&api_key#top", "/v1?a=1&api_key"),
-        ("api_key", "/v1?api%5Fkey=x", "/v1?api_key=x"),
-        ("api key", "/v1?api+key=x", "/v1?api%20key=x"),
+        ("api_key", "/v1?api%5Fkey=x", "/v1?api%5Fkey=x"),
+        ("api key", "/v1?api+key=x", "/v1?api+key=x"),
         ("api key", "/v1?api%20key=x", "/v1?api%20key=x"),
         ("api_key", "/v1?${[ 'api_key' ]}=x", "/v1?api_key=x"),
         ("${[ 'api_key' ]}", "/v1?api_key=x", "/v1?api_key=x"),
@@ -918,7 +918,7 @@ fn a_body_is_sent_as_it_was() {
     let get = sends(json!({ "bodyType": "graphql", "url": "http://a.example/g",
         "urlParameters": [{ "enabled": true, "name": "query", "value": "old" }],
         "body": { "query": "{ a }", "variables": " " } }));
-    assert_eq!(get, "GET http://a.example/g?query=%7B%20a%20%7D\n");
+    assert_eq!(get, "GET http://a.example/g?query={%20a%20}\n");
 }
 
 /// There two braces are text, also with the name of a variable between them.
@@ -958,13 +958,13 @@ fn an_address_is_the_one_that_it_was() {
         (
             "http://a.example/:id/:id:cancel?q=%20a",
             json!([row(":id", "4/2"), row(":other", "x"), row("e", "")]),
-            "http://a.example/4%2F2/4%2F2:cancel?q=%20a&%3Aother=x&e=",
+            "http://a.example/4%2F2/4%2F2:cancel?q=%20a&:other=x&e=",
         ),
         // A name that only starts so is another one.
         (
             "http://a.example/:idea",
             json!([row(":idea", "x"), row(":id", "y")]),
-            "http://a.example/x?%3Aid=y",
+            "http://a.example/x?:id=y",
         ),
     ] {
         let sent = format!("GET {sent}\n");

@@ -11,10 +11,11 @@ use toml_edit::{Document, Item, TableLike};
 
 use super::guard::{body_file_stays_inside, is_by_variable};
 use super::model::{
-    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
-    REQUEST_SCHEMA_VERSION, Request, Row,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, MOST_REDIRECTS,
+    Options, Parameter, Part, REQUEST_SCHEMA_VERSION, Request, Row,
 };
 use super::path::{PathPiece, path_pieces};
+use super::query::goes_as_it_is;
 use super::template::{Piece, has_made_up, is_variable_name, pieces};
 use crate::captures::ToTake;
 use crate::problem::{FileProblem, ProblemReason, check_version};
@@ -65,6 +66,12 @@ pub enum RequestProblem {
     LiteralSecret,
     #[error("it is at least 1 second")]
     NoTime,
+    #[error("it is from 1 to 50: to follow none, write `follow_redirects = false`")]
+    NotRedirects,
+    #[error(
+        "with `encoded = true` it is written as it goes in an address, and it has what cannot be there: a space, a line break, `\"`, `'`, `<`, `>`, `#`, `&`, a letter outside ASCII, a `%` that encodes nothing, or an `=` in its name"
+    )]
+    NotEncoded,
     #[error("the name of a variable has only letters, digits, `_`, `-` and `.`")]
     NotVariableName,
     #[error("what is taken of an answer is said without variables")]
@@ -316,7 +323,7 @@ struct RawRequest {
     method: String,
     url: String,
     #[serde(default)]
-    query: Vec<Row>,
+    query: Vec<Parameter>,
     #[serde(default)]
     headers: Vec<Row>,
     #[serde(default)]
@@ -640,6 +647,7 @@ fn check_request(request: &Request, whose: Whose<'_>) -> Checked<()> {
     let query = Place::of("query");
     for (n, row) in request.query.iter().enumerate() {
         check_name(&query.row(n), &row.name)?;
+        check_encoded(&query.row(n), row)?;
     }
     check_headers(&request.headers)?;
     if let Some(auth) = &request.auth {
@@ -814,6 +822,21 @@ fn check_name(row: &Place, name: &str) -> Checked<()> {
     Err(Wrong::new(row.key("name"), problem))
 }
 
+/// What has the mark goes as it is written: nothing is encoded for the person, and it is never
+/// more than one parameter.
+fn check_encoded(at: &Place, row: &Parameter) -> Checked<()> {
+    if !row.encoded {
+        return Ok(());
+    }
+    let value = row.value.as_deref().unwrap_or_default();
+    for (field, half, is_name) in [("name", row.name.as_str(), true), ("value", value, false)] {
+        if !goes_as_it_is(half, is_name) {
+            return Err(Wrong::new(at.key(field), RequestProblem::NotEncoded));
+        }
+    }
+    Ok(())
+}
+
 fn check_headers(headers: &[Row]) -> Checked<()> {
     let at = Place::of("headers");
     for (n, row) in headers.iter().enumerate() {
@@ -936,6 +959,11 @@ fn check_options(options: &Options) -> Checked<()> {
         if time == Some(0) {
             return Err(Wrong::new(at.key(field), RequestProblem::NoTime));
         }
+    }
+    let is_right = |most: u32| (1..=MOST_REDIRECTS).contains(&most);
+    if !options.max_redirects.is_none_or(is_right) {
+        let at = at.key("max_redirects");
+        return Err(Wrong::new(at, RequestProblem::NotRedirects));
     }
     Ok(())
 }

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use spelaion_files::FileOf;
 
 use super::guard::{Beside, is_same_host, is_same_server};
-use super::model::{Auth, FolderDefaults, Options, Request, Row};
+use super::model::{Auth, FolderDefaults, OnlyHttp, Options, Request, Row};
 use super::tree::{Collections, Defaults};
 use crate::made_up::MadeUp;
 use crate::problem::FileProblem;
@@ -76,6 +76,12 @@ pub struct ResolvedOptions {
     /// In seconds.
     pub timeout: Resolved<Option<u32>>,
     pub follow_redirects: Resolved<bool>,
+    /// How many are followed. `None`: as many as the app follows.
+    pub max_redirects: Resolved<Option<u32>>,
+    /// The only version that is spoken. `None`: the one that is agreed with the server.
+    pub http_version: Resolved<Option<OnlyHttp>>,
+    pub send_cookies: Resolved<bool>,
+    pub accept_cookies: Resolved<bool>,
 }
 
 /// Why a request cannot be sent, before any variable is looked at.
@@ -125,6 +131,10 @@ pub struct Inherited {
     connect_timeout: Option<Resolved<u32>>,
     timeout: Option<Resolved<u32>>,
     follow_redirects: Option<Resolved<bool>>,
+    max_redirects: Option<Resolved<u32>>,
+    http_version: Option<Resolved<OnlyHttp>>,
+    send_cookies: Option<Resolved<bool>>,
+    accept_cookies: Option<Resolved<bool>>,
     /// Where it is given: `None` in no folder.
     beside: Option<Beside>,
     /// What each of those folders says, as it was read: what trust is decided on.
@@ -167,6 +177,14 @@ pub(crate) struct Together {
     pub timeout: Option<u32>,
     /// Whether an answer that points somewhere else is followed.
     pub follows: bool,
+    /// How many are, when it says it.
+    pub max_redirects: Option<u32>,
+    /// The only version that is spoken.
+    pub http_version: Option<OnlyHttp>,
+    /// Whether the environment's cookies go.
+    pub sends_cookies: bool,
+    /// Whether the ones that an answer sets are taken.
+    pub accepts_cookies: bool,
 }
 
 /// What may be secret, given by a folder: a header, or the authentication.
@@ -245,6 +263,26 @@ impl Inherited {
     /// says it.
     pub fn follow_redirects(&self) -> Option<&Resolved<bool>> {
         self.follow_redirects.as_ref()
+    }
+
+    /// How many the folders say that are followed, the same way.
+    pub fn max_redirects(&self) -> Option<&Resolved<u32>> {
+        self.max_redirects.as_ref()
+    }
+
+    /// The only version of HTTP that the folders say that is spoken.
+    pub fn http_version(&self) -> Option<&Resolved<OnlyHttp>> {
+        self.http_version.as_ref()
+    }
+
+    /// Whether the folders say that the environment's cookies go.
+    pub fn send_cookies(&self) -> Option<&Resolved<bool>> {
+        self.send_cookies.as_ref()
+    }
+
+    /// Whether the folders say that the cookies that an answer sets are taken.
+    pub fn accept_cookies(&self) -> Option<&Resolved<bool>> {
+        self.accept_cookies.as_ref()
     }
 
     /// With what `making` makes up in what the folders give, but for what cannot be: it is told
@@ -353,6 +391,10 @@ impl Inherited {
             connect_timeout: self.connect_timeout.map(|given| given.value),
             timeout: self.timeout.map(|given| given.value),
             follows: self.follow_redirects.is_none_or(|given| given.value),
+            max_redirects: self.max_redirects.map(|given| given.value),
+            http_version: self.http_version.map(|given| given.value),
+            sends_cookies: self.send_cookies.is_none_or(|given| given.value),
+            accepts_cookies: self.accept_cookies.is_none_or(|given| given.value),
         }
     }
 
@@ -395,10 +437,18 @@ impl Inherited {
             connect_timeout,
             timeout,
             follow_redirects,
+            max_redirects,
+            http_version,
+            send_cookies,
+            accept_cookies,
         } = options;
         give(&mut self.connect_timeout, connect_timeout.as_ref(), from);
         give(&mut self.timeout, timeout.as_ref(), from);
         give(&mut self.follow_redirects, follow_redirects.as_ref(), from);
+        give(&mut self.max_redirects, max_redirects.as_ref(), from);
+        give(&mut self.http_version, http_version.as_ref(), from);
+        give(&mut self.send_cookies, send_cookies.as_ref(), from);
+        give(&mut self.accept_cookies, accept_cookies.as_ref(), from);
     }
 
     fn into_request(
@@ -447,13 +497,21 @@ impl Inherited {
             options: ResolvedOptions {
                 connect_timeout: optional(self.connect_timeout),
                 timeout: optional(self.timeout),
-                follow_redirects: self.follow_redirects.unwrap_or(Resolved {
-                    value: true,
-                    origin: Origin::Default,
-                }),
+                follow_redirects: or_yes(self.follow_redirects),
+                max_redirects: optional(self.max_redirects),
+                http_version: optional(self.http_version),
+                send_cookies: or_yes(self.send_cookies),
+                accept_cookies: or_yes(self.accept_cookies),
             },
         })
     }
+}
+
+fn or_yes(given: Option<Resolved<bool>>) -> Resolved<bool> {
+    given.unwrap_or(Resolved {
+        value: true,
+        origin: Origin::Default,
+    })
 }
 
 fn optional<T>(given: Option<Resolved<T>>) -> Resolved<Option<T>> {

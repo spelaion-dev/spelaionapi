@@ -5,6 +5,7 @@
 //! - `model`: what a file can say.
 //! - `reading`: a file's text, checked, with the line of what is wrong.
 //! - `path`: the values of an address's path.
+//! - `query`: how a parameter goes, and what it says.
 //! - `guard`: what a request cannot do, whoever wrote it.
 //! - `tree`: every collection of a folder. A file that does not load is there beside the rest.
 //! - `inherit`: a request with what its folders give it, each value with the file it is from.
@@ -20,6 +21,7 @@ mod inherit;
 mod model;
 mod ordering;
 mod path;
+mod query;
 mod reading;
 mod rows;
 mod saving;
@@ -40,11 +42,12 @@ pub use inherit::{
     FolderOrigin, Inherited, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest,
 };
 pub use model::{
-    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
-    REQUEST_SCHEMA_VERSION, Request, Row,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, MOST_REDIRECTS,
+    OnlyHttp, Options, Parameter, Part, REQUEST_SCHEMA_VERSION, Request, Row,
 };
 pub use path::PathProblem;
 pub(crate) use path::{NotReplaced, encoded_in_path, fill_path, replace_in_address};
+pub(crate) use query::as_it_reads;
 pub use reading::{InvalidRequest, RequestProblem};
 pub(crate) use reading::{
     could_be_a_teams, is_reserved, is_token, split_address, start_of_address, with_lf,
@@ -53,7 +56,7 @@ pub use saving::SaveError;
 pub(crate) use saving::{save, save_copy};
 pub(crate) use schemas::schema;
 pub use schemas::{folder_schema, request_schema};
-pub use tab::{Edited, Times};
+pub use tab::{Edited, HowSent, Times};
 pub(crate) use template::{
     Piece, Unreplaced, around_variables, has_made_up, has_mistyped, is_variable_name, pieces,
     replaced, variable_names, variables_in, with_made_up,

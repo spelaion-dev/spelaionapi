@@ -14,15 +14,15 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
-    ResolveError, Resolved, Row, SaveError, Times, TreeItem,
+    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, HowSent, Inherited, OnlyHttp,
+    Parameter, Part, Request, ResolveError, Resolved, Row, SaveError, Times, TreeItem,
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
 use spelaionapi_core::open_tabs::{OpenTab, Place, Written};
 use spelaionapi_core::paths::moved_paths;
 use spelaionapi_core::personal_folder;
-use spelaionapi_core::send::Limits;
+use spelaionapi_core::send::{Limits, USUAL_REDIRECTS};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 use tauri_plugin_dialog::DialogExt;
@@ -145,7 +145,7 @@ impl Known {
         OpenedItem {
             name: request.name.clone().unwrap_or_else(|| own.to_owned()),
             edited: EditedItem::of(&request),
-            credentials: literal_credentials(request.headers.iter().chain(&request.query)),
+            credentials: literal_credentials(&request.headers, &request.query),
             version: self.read(&id, request, is_shown),
             id,
         }
@@ -289,6 +289,19 @@ pub struct RowItem {
     pub description: Option<String>,
 }
 
+/// A parameter of a request, as its file has it.
+#[derive(Clone, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct ParameterItem {
+    pub name: String,
+    /// `null` when it has none, not even an empty one.
+    pub value: Option<String>,
+    /// Whether both are written as they are sent, `a%2Cb`.
+    pub encoded: bool,
+    pub enabled: bool,
+    pub description: Option<String>,
+}
+
 /// What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`.
 #[derive(Clone, Serialize, Deserialize, Type)]
 #[serde(rename_all = "camelCase")]
@@ -296,15 +309,34 @@ pub struct EditedItem {
     pub method: String,
     /// Without its query.
     pub url: String,
-    pub query: Vec<RowItem>,
+    pub query: Vec<ParameterItem>,
     pub path: HashMap<String, String>,
     pub headers: Vec<RowItem>,
     /// `null`: its folder's.
     pub auth: Option<AuthItem>,
     pub body: BodyItem,
-    /// Whether redirects are followed. `null`: what its folder says.
-    pub follow_redirects: Option<bool>,
+    pub how: HowSentItem,
     pub times: TimesItem,
+}
+
+/// How a tab is sent, but for how long it may take. `null`: what its folder says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct HowSentItem {
+    pub follow_redirects: Option<bool>,
+    /// Zero: what is typed is no number of them, so nothing is saved with it, nor sent.
+    pub max_redirects: Option<u32>,
+    pub http_version: Option<OnlyHttpItem>,
+    pub send_cookies: Option<bool>,
+    pub accept_cookies: Option<bool>,
+}
+
+/// A version of HTTP, when only that one is spoken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum OnlyHttpItem {
+    Http1,
+    Http2,
 }
 
 /// How long a send may take, in seconds, as a tab has it. `null`: what its folder says. Zero: what
@@ -363,11 +395,37 @@ pub struct InheritedAuthItem {
     pub file: String,
 }
 
-/// Whether the redirects of a request that says nothing are followed, and who says it.
-#[derive(Clone, Serialize, Type)]
+/// How a request is sent when it does not say it itself. `null`: no folder says it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
-pub struct InheritedRedirectsItem {
-    pub follow: bool,
+pub struct InheritedHowItem {
+    pub follow_redirects: Option<InheritedYesItem>,
+    pub max_redirects: InheritedMostItem,
+    pub http_version: Option<InheritedHttpItem>,
+    pub send_cookies: Option<InheritedYesItem>,
+    pub accept_cookies: Option<InheritedYesItem>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedYesItem {
+    pub yes: bool,
+    /// The folder's file.
+    pub file: String,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedMostItem {
+    pub most: u32,
+    /// The folder's file. `null`: no folder says it, and it is what is usual.
+    pub file: Option<String>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct InheritedHttpItem {
+    pub version: OnlyHttpItem,
     /// The folder's file.
     pub file: String,
 }
@@ -607,6 +665,72 @@ impl From<RowItem> for Row {
     }
 }
 
+impl From<&Parameter> for ParameterItem {
+    fn from(row: &Parameter) -> Self {
+        Self {
+            name: row.name.clone(),
+            value: row.value.clone(),
+            encoded: row.encoded,
+            enabled: row.enabled,
+            description: row.description.clone(),
+        }
+    }
+}
+
+impl From<ParameterItem> for Parameter {
+    fn from(row: ParameterItem) -> Self {
+        Self {
+            name: row.name,
+            value: row.value,
+            encoded: row.encoded,
+            enabled: row.enabled,
+            description: row.description,
+        }
+    }
+}
+
+impl From<OnlyHttp> for OnlyHttpItem {
+    fn from(version: OnlyHttp) -> Self {
+        match version {
+            OnlyHttp::Http1_1 => Self::Http1,
+            OnlyHttp::Http2 => Self::Http2,
+        }
+    }
+}
+
+impl From<OnlyHttpItem> for OnlyHttp {
+    fn from(version: OnlyHttpItem) -> Self {
+        match version {
+            OnlyHttpItem::Http1 => Self::Http1_1,
+            OnlyHttpItem::Http2 => Self::Http2,
+        }
+    }
+}
+
+impl From<HowSent> for HowSentItem {
+    fn from(how: HowSent) -> Self {
+        Self {
+            follow_redirects: how.follow_redirects,
+            max_redirects: how.max_redirects,
+            http_version: how.http_version.map(OnlyHttpItem::from),
+            send_cookies: how.send_cookies,
+            accept_cookies: how.accept_cookies,
+        }
+    }
+}
+
+impl From<HowSentItem> for HowSent {
+    fn from(how: HowSentItem) -> Self {
+        Self {
+            follow_redirects: how.follow_redirects,
+            max_redirects: how.max_redirects,
+            http_version: how.http_version.map(OnlyHttp::from),
+            send_cookies: how.send_cookies,
+            accept_cookies: how.accept_cookies,
+        }
+    }
+}
+
 impl From<&Body> for BodyItem {
     fn from(body: &Body) -> Self {
         let of = |kind, content: &Content| match content {
@@ -794,6 +918,31 @@ impl InheritedTimesItem {
     }
 }
 
+impl InheritedHowItem {
+    /// What the folders of a request give it.
+    fn of(given: &Inherited) -> Self {
+        fn said<T: Copy>(given: Option<&Resolved<T>>) -> Option<(T, String)> {
+            let given = given?;
+            Some((given.value, given.origin.file()?.display().to_string()))
+        }
+        let yes = |given| said(given).map(|(yes, file)| InheritedYesItem { yes, file });
+        let most = said(given.max_redirects());
+        Self {
+            follow_redirects: yes(given.follow_redirects()),
+            max_redirects: InheritedMostItem {
+                most: most.as_ref().map_or(USUAL_REDIRECTS, |(most, _)| *most),
+                file: most.map(|(_, file)| file),
+            },
+            http_version: said(given.http_version()).map(|(version, file)| InheritedHttpItem {
+                version: version.into(),
+                file,
+            }),
+            send_cookies: yes(given.send_cookies()),
+            accept_cookies: yes(given.accept_cookies()),
+        }
+    }
+}
+
 impl InheritedTimeItem {
     fn of(given: Option<&Resolved<u32>>, usual: Option<Duration>) -> Self {
         let given = given.and_then(|time| Some((time.value, time.origin.file()?)));
@@ -819,12 +968,12 @@ impl EditedItem {
         Self {
             method: edited.method,
             url: edited.url,
-            query: edited.query.iter().map(RowItem::from).collect(),
+            query: edited.query.iter().map(ParameterItem::from).collect(),
             path: edited.path.into_iter().collect(),
             headers: edited.headers.iter().map(RowItem::from).collect(),
             auth: edited.auth.as_ref().map(AuthItem::from),
             body: edited.body.as_ref().map_or(BodyItem::None, BodyItem::from),
-            follow_redirects: edited.follow_redirects,
+            how: edited.how.into(),
             times: times.into(),
         }
     }
@@ -833,12 +982,12 @@ impl EditedItem {
         let edited = Edited {
             method: self.method,
             url: self.url,
-            query: self.query.into_iter().map(Row::from).collect(),
+            query: self.query.into_iter().map(Parameter::from).collect(),
             path: self.path.into_iter().collect(),
             headers: self.headers.into_iter().map(Row::from).collect(),
             auth: self.auth.map(Auth::from),
             body: self.body.into(),
-            follow_redirects: self.follow_redirects,
+            how: self.how.into(),
         };
         (edited, self.times.into())
     }
@@ -975,21 +1124,18 @@ pub async fn inherited_auth(
     Ok(said)
 }
 
-/// Whether the folder `folder` says that redirects are followed, and which file does; `null` when
-/// none says it.
+/// How a request in `folder` is sent when it does not say it itself, and which file does. `null`:
+/// it is in no folder.
 #[command]
-pub async fn inherited_redirects(
-    folder: String,
+pub async fn inherited_how(
+    folder: Option<String>,
     requests: State<'_, Requests>,
-) -> CmdResult<Option<InheritedRedirectsItem>> {
-    let (_, given) = Requests::to_send(&requests, folder, None).await?;
-    let said = given.follow_redirects().and_then(|follow| {
-        Some(InheritedRedirectsItem {
-            follow: follow.value,
-            file: follow.origin.file()?.display().to_string(),
-        })
-    });
-    Ok(said)
+) -> CmdResult<InheritedHowItem> {
+    let given = match folder {
+        Some(folder) => Requests::to_send(&requests, folder, None).await?.1,
+        None => Inherited::default(),
+    };
+    Ok(InheritedHowItem::of(&given))
 }
 
 /// How long a send of a request in `folder` may take when the request does not say it, and which
@@ -1160,7 +1306,7 @@ fn save_new(
 #[command]
 pub async fn credentials_to_save(edited: EditedItem) -> CmdResult<Vec<String>> {
     let (Edited { headers, query, .. }, _) = edited.apart();
-    Ok(literal_credentials(headers.iter().chain(&query)))
+    Ok(literal_credentials(&headers, &query))
 }
 
 /// Makes a folder; with `inside` null, a collection. Answers with its id, as the ones below.
@@ -1602,6 +1748,76 @@ mod tests {
     }
 
     #[test]
+    fn what_a_request_gets_of_how_it_is_sent_says_who_gives_it() {
+        let person = Person::new();
+        person.write("c/d/r", "GET");
+        let write = |folder: &std::path::Path, options: &str| {
+            let path = folder.join("_folder.toml");
+            let text = format!("schema_version = 1\n[options]\n{options}\n");
+            std::fs::write(&path, text).unwrap();
+            path.display().to_string()
+        };
+        let folder = person.dir.path().join("apis").join("c");
+        let outer = write(&folder, "max_redirects = 3\nhttp_version = \"2\"");
+        let inner = write(
+            &folder.join("d"),
+            "http_version = \"1.1\"\nsend_cookies = false",
+        );
+        let how = |folder: &str| InheritedHowItem::of(&person.files.given_in(folder).unwrap());
+        let given = InheritedHowItem {
+            follow_redirects: None,
+            max_redirects: InheritedMostItem {
+                most: 3,
+                file: Some(outer),
+            },
+            http_version: Some(InheritedHttpItem {
+                version: OnlyHttpItem::Http1,
+                file: inner.clone(),
+            }),
+            send_cookies: Some(InheritedYesItem {
+                yes: false,
+                file: inner,
+            }),
+            accept_cookies: None,
+        };
+        assert_eq!(how("c/d"), given);
+        // In no folder it is what the core does.
+        let usual = InheritedMostItem {
+            most: 10,
+            file: None,
+        };
+        let none = InheritedHowItem::of(&Inherited::default());
+        assert_eq!((none.max_redirects, none.http_version), (usual, None));
+    }
+
+    #[test]
+    fn a_tab_saves_how_it_is_sent_and_never_a_number_of_redirects_that_is_none() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let mut tab = person.open("c/r");
+        assert_eq!(tab.edited.how, HowSentItem::default());
+        let how = HowSentItem {
+            follow_redirects: Some(true),
+            max_redirects: Some(3),
+            http_version: Some(OnlyHttpItem::Http2),
+            send_cookies: Some(false),
+            accept_cookies: Some(true),
+        };
+        tab.edited.how = how;
+        let mut tab = person.save(&tab, "GET", false).ok().unwrap();
+        assert_eq!(tab.edited.how, how);
+        assert_eq!(person.open("c/r").edited.how, how, "in its file");
+        for most in [0, 51] {
+            tab.edited.how.max_redirects = Some(most);
+            let refused = person.save(&tab, "PUT", false);
+            assert!(
+                matches!(refused, Err(CommandError::Request { problem }) if matches!(*problem, SaveProblemItem::Invalid { .. }))
+            );
+        }
+        assert_eq!(person.method("c/r"), "GET");
+    }
+
+    #[test]
     fn a_tab_goes_on_having_what_it_was_given() {
         let mut person = Person::new();
         person.write("c/r", "GET");
@@ -1788,7 +2004,7 @@ mod tests {
             auth: None,
             headers: Vec::new(),
             body: BodyItem::File { file: file.into() },
-            follow_redirects: None,
+            how: HowSentItem::default(),
             times: TimesItem::default(),
         }
     }

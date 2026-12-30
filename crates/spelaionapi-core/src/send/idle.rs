@@ -12,6 +12,7 @@ use super::outgoing::{Outgoing, Server};
 use super::route::Route;
 use super::sent_secrets::SentSecrets;
 use super::tls::TlsSettings;
+use crate::collections::OnlyHttp;
 
 /// How long one waits for another send. Longer, and what is between here and the server may
 /// have forgotten it without saying so.
@@ -52,17 +53,27 @@ pub(super) struct Key {
     pub forwards: bool,
     pub server: Server,
     pub tls: TlsSettings,
+    /// The only version that is spoken by it.
+    pub http: Option<OnlyHttp>,
 }
 
 impl Key {
     /// Of what `outgoing` goes by when its way is `route`.
     pub fn of(outgoing: &Outgoing, terms: &Terms, route: Option<Route>) -> Self {
+        // What a proxy forwards on its own is HTTP/1.1: another version goes through it.
+        let forwards = match terms.http {
+            Some(OnlyHttp::Http2) => false,
+            Some(OnlyHttp::Http1_1) | None => {
+                route.as_ref().is_some_and(|route| route.forwards(outgoing))
+            }
+        };
         Self {
             environment: terms.environment.clone(),
-            forwards: route.as_ref().is_some_and(|route| route.forwards(outgoing)),
+            forwards,
             route,
             server: outgoing.server.clone(),
             tls: terms.tls.clone(),
+            http: terms.http,
         }
     }
 }

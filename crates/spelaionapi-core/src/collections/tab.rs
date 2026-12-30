@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{Auth, Body, Content, Part, Request, Row};
+use super::model::{Auth, Body, Content, OnlyHttp, Options, Parameter, Part, Request, Row};
 
 /// What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -13,7 +13,7 @@ pub struct Edited {
     pub method: String,
     /// Without its query.
     pub url: String,
-    pub query: Vec<Row>,
+    pub query: Vec<Parameter>,
     /// The value of each `{name}` in `url`.
     pub path: BTreeMap<String, String>,
     pub headers: Vec<Row>,
@@ -21,8 +21,64 @@ pub struct Edited {
     pub auth: Option<Auth>,
     /// One with nothing in it is none.
     pub body: Option<Body>,
-    /// Whether an answer that points somewhere else is followed. `None`: what its folder says.
+    pub how: HowSent,
+}
+
+/// How a tab is sent, but for how long it may take. `None`: what its folder says.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct HowSent {
+    /// Whether an answer that points somewhere else is followed.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub max_redirects: Option<u32>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub http_version: Option<OnlyHttp>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub send_cookies: Option<bool>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub accept_cookies: Option<bool>,
+}
+
+impl HowSent {
+    pub fn of(options: &Options) -> Self {
+        let Options {
+            connect_timeout: _,
+            timeout: _,
+            follow_redirects,
+            max_redirects,
+            http_version,
+            send_cookies,
+            accept_cookies,
+        } = *options;
+        Self {
+            follow_redirects,
+            max_redirects,
+            http_version,
+            send_cookies,
+            accept_cookies,
+        }
+    }
+
+    /// They and `times`, as a request says them.
+    pub fn with(self, times: Times) -> Options {
+        let Self {
+            follow_redirects,
+            max_redirects,
+            http_version,
+            send_cookies,
+            accept_cookies,
+        } = self;
+        Options {
+            connect_timeout: times.connect_timeout,
+            timeout: times.timeout,
+            follow_redirects,
+            max_redirects,
+            http_version,
+            send_cookies,
+            accept_cookies,
+        }
+    }
 }
 
 impl Edited {
@@ -36,7 +92,7 @@ impl Edited {
             headers: request.headers.clone(),
             auth: request.auth.clone(),
             body: request.body.clone(),
-            follow_redirects: request.options.follow_redirects,
+            how: HowSent::of(&request.options),
         }
     }
 
@@ -50,7 +106,7 @@ impl Edited {
             mut headers,
             auth,
             mut body,
-            follow_redirects,
+            how,
         } = self;
         let mut request = was.cloned().unwrap_or_else(|| Request::new("", ""));
         // A header that is turned off needs no value, and a tab does not tell none from an empty
@@ -76,7 +132,7 @@ impl Edited {
                 }
             }
         }
-        request.options.follow_redirects = follow_redirects;
+        request.options = how.with(Times::of(&request));
         request.body = body.filter(|body| !is_blank(body) || request.body.as_ref() == Some(body));
         Request {
             method,

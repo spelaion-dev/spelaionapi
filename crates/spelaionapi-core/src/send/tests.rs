@@ -376,6 +376,21 @@ async fn a_slow_keychain_is_within_the_limits_of_a_send() {
     let nobody = tokio::time::timeout(short, listener.accept()).await;
     assert!(nobody.is_err());
 
+    // One that neither sends them nor takes them has nothing to wait for.
+    let mut without = client.send(
+        outgoing(),
+        Terms {
+            environment: own.clone(),
+            cookies: CookieUse {
+                go: false,
+                are_taken: false,
+            },
+            ..Terms::default()
+        },
+    );
+    listener.accept().await.unwrap();
+    without.cancel();
+
     // It answers at last: the next send has them.
     keychain.hold(false);
     let mut sending = client.send(

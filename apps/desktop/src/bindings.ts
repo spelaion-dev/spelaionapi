@@ -150,10 +150,10 @@ export const commands = {
 	 */
 	inheritedAuth: (folder: string) => typedError<InheritedAuthItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_auth", { folder })),
 	/**
-	 *  Whether the folder `folder` says that redirects are followed, and which file does; `null` when
-	 *  none says it.
+	 *  How a request in `folder` is sent when it does not say it itself, and which file does. `null`:
+	 *  it is in no folder.
 	 */
-	inheritedRedirects: (folder: string) => typedError<InheritedRedirectsItem | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_redirects", { folder })),
+	inheritedHow: (folder: string | null) => typedError<InheritedHowItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("inherited_how", { folder })),
 	/**
 	 *  How long a send of a request in `folder` may take when the request does not say it, and which
 	 *  file does. `null`: it is in no folder.
@@ -1178,8 +1178,7 @@ export type DraftItem_Deserialize = {
 	/**  `null`: its folder's. */
 	auth?: AuthItem_Deserialize | null,
 	body: BodyItem_Deserialize,
-	/**  `null`: what its folder says. */
-	followRedirects?: boolean | null,
+	how: HowSentItem_Deserialize,
 	times: TimesItem_Deserialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder?: string | null,
@@ -1200,8 +1199,7 @@ export type DraftItem_Serialize = {
 	/**  `null`: its folder's. */
 	auth: AuthItem_Serialize | null,
 	body: BodyItem_Serialize,
-	/**  `null`: what its folder says. */
-	followRedirects: boolean | null,
+	how: HowSentItem_Serialize,
 	times: TimesItem_Serialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder: string | null,
@@ -1219,6 +1217,8 @@ export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | 
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  What is typed for how long it may take is no time. */
 { kind: "noTime" } | 
+/**  What is typed for how many redirects are followed is no number of them. */
+{ kind: "notRedirects" } | 
 /**  Something of a team has to be reviewed first. */
 { kind: "notTrusted" } | 
 /**  A folder's credential, that `file` gives for another server. */
@@ -1234,14 +1234,13 @@ export type EditedItem_Deserialize = {
 	method: string,
 	/**  Without its query. */
 	url: string,
-	query: RowItem_Deserialize[],
+	query: ParameterItem_Deserialize[],
 	path: { [key in string]: string },
 	headers: RowItem_Deserialize[],
 	/**  `null`: its folder's. */
 	auth?: AuthItem_Deserialize | null,
 	body: BodyItem_Deserialize,
-	/**  Whether redirects are followed. `null`: what its folder says. */
-	followRedirects?: boolean | null,
+	how: HowSentItem_Deserialize,
 	times: TimesItem_Deserialize,
 };
 
@@ -1250,14 +1249,13 @@ export type EditedItem_Serialize = {
 	method: string,
 	/**  Without its query. */
 	url: string,
-	query: RowItem_Serialize[],
+	query: ParameterItem_Serialize[],
 	path: { [key in string]: string },
 	headers: RowItem_Serialize[],
 	/**  `null`: its folder's. */
 	auth: AuthItem_Serialize | null,
 	body: BodyItem_Serialize,
-	/**  Whether redirects are followed. `null`: what its folder says. */
-	followRedirects: boolean | null,
+	how: HowSentItem_Serialize,
 	times: TimesItem_Serialize,
 };
 
@@ -1713,6 +1711,29 @@ export type HopItem = {
 	took: number,
 };
 
+/**  How a tab is sent, but for how long it may take. `null`: what its folder says. */
+export type HowSentItem = HowSentItem_Serialize | HowSentItem_Deserialize;
+
+/**  How a tab is sent, but for how long it may take. `null`: what its folder says. */
+export type HowSentItem_Deserialize = {
+	followRedirects?: boolean | null,
+	/**  Zero: what is typed is no number of them, so nothing is saved with it, nor sent. */
+	maxRedirects?: number | null,
+	httpVersion?: OnlyHttpItem | null,
+	sendCookies?: boolean | null,
+	acceptCookies?: boolean | null,
+};
+
+/**  How a tab is sent, but for how long it may take. `null`: what its folder says. */
+export type HowSentItem_Serialize = {
+	followRedirects: boolean | null,
+	/**  Zero: what is typed is no number of them, so nothing is saved with it, nor sent. */
+	maxRedirects: number | null,
+	httpVersion: OnlyHttpItem | null,
+	sendCookies: boolean | null,
+	acceptCookies: boolean | null,
+};
+
 export type HttpVersionItem = "1.0" | "1.1" | "2";
 
 /**  What an import made, by its ids. */
@@ -1738,11 +1759,45 @@ export type InheritedAuthItem_Serialize = {
 	file: string,
 };
 
-/**  Whether the redirects of a request that says nothing are followed, and who says it. */
-export type InheritedRedirectsItem = {
-	follow: boolean,
+/**  How a request is sent when it does not say it itself. `null`: no folder says it. */
+export type InheritedHowItem = InheritedHowItem_Serialize | InheritedHowItem_Deserialize;
+
+/**  How a request is sent when it does not say it itself. `null`: no folder says it. */
+export type InheritedHowItem_Deserialize = {
+	followRedirects?: InheritedYesItem | null,
+	maxRedirects: InheritedMostItem_Deserialize,
+	httpVersion?: InheritedHttpItem | null,
+	sendCookies?: InheritedYesItem | null,
+	acceptCookies?: InheritedYesItem | null,
+};
+
+/**  How a request is sent when it does not say it itself. `null`: no folder says it. */
+export type InheritedHowItem_Serialize = {
+	followRedirects: InheritedYesItem | null,
+	maxRedirects: InheritedMostItem_Serialize,
+	httpVersion: InheritedHttpItem | null,
+	sendCookies: InheritedYesItem | null,
+	acceptCookies: InheritedYesItem | null,
+};
+
+export type InheritedHttpItem = {
+	version: OnlyHttpItem,
 	/**  The folder's file. */
 	file: string,
+};
+
+export type InheritedMostItem = InheritedMostItem_Serialize | InheritedMostItem_Deserialize;
+
+export type InheritedMostItem_Deserialize = {
+	most: number,
+	/**  The folder's file. `null`: no folder says it, and it is what is usual. */
+	file?: string | null,
+};
+
+export type InheritedMostItem_Serialize = {
+	most: number,
+	/**  The folder's file. `null`: no folder says it, and it is what is usual. */
+	file: string | null,
 };
 
 export type InheritedTimeItem = InheritedTimeItem_Serialize | InheritedTimeItem_Deserialize;
@@ -1776,6 +1831,12 @@ export type InheritedTimesItem_Deserialize = {
 export type InheritedTimesItem_Serialize = {
 	connect: InheritedTimeItem_Serialize,
 	whole: InheritedTimeItem_Serialize,
+};
+
+export type InheritedYesItem = {
+	yes: boolean,
+	/**  The folder's file. */
+	file: string,
 };
 
 export type KeepForItem = "week" | "month" | "year" | "always";
@@ -2063,6 +2124,9 @@ export type NotWrittenItem_Serialize = { kind: "doesNotLoad"; problem: FileProbl
 /**  With its `$`. */
 { kind: "madeUp"; name: string } | { kind: "signedForAws" };
 
+/**  A version of HTTP, when only that one is spoken. */
+export type OnlyHttpItem = "http1" | "http2";
+
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
 export type OpenPlaceItem_Deserialize = { kind: "new"; number: number; folder?: string | null } | { kind: "saved"; shown: ShownItem };
@@ -2176,6 +2240,31 @@ export type OtherWaysItem_Serialize = {
 /**  How a send ended, in a line. */
 export type OutcomeItem = { kind: "answered"; status: number } | { kind: "failed" } | { kind: "cancelled" };
 
+/**  A parameter of a request, as its file has it. */
+export type ParameterItem = ParameterItem_Serialize | ParameterItem_Deserialize;
+
+/**  A parameter of a request, as its file has it. */
+export type ParameterItem_Deserialize = {
+	name: string,
+	/**  `null` when it has none, not even an empty one. */
+	value?: string | null,
+	/**  Whether both are written as they are sent, `a%2Cb`. */
+	encoded: boolean,
+	enabled: boolean,
+	description?: string | null,
+};
+
+/**  A parameter of a request, as its file has it. */
+export type ParameterItem_Serialize = {
+	name: string,
+	/**  `null` when it has none, not even an empty one. */
+	value: string | null,
+	/**  Whether both are written as they are sent, `a%2Cb`. */
+	encoded: boolean,
+	enabled: boolean,
+	description: string | null,
+};
+
 /**  How long a part of a send took. */
 export type PartItem = {
 	phase: PhaseItem,
@@ -2202,8 +2291,7 @@ export type PastItem_Deserialize = {
 	headers: RowItem_Deserialize[],
 	auth?: AuthItem_Deserialize | null,
 	body: BodyItem_Deserialize,
-	/**  `null`: what its folder says. */
-	followRedirects?: boolean | null,
+	how: HowSentItem_Deserialize,
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */
@@ -2226,8 +2314,7 @@ export type PastItem_Serialize = {
 	headers: RowItem_Serialize[],
 	auth: AuthItem_Serialize | null,
 	body: BodyItem_Serialize,
-	/**  `null`: what its folder says. */
-	followRedirects: boolean | null,
+	how: HowSentItem_Serialize,
 	/**  What may be secret and was not kept, by its name. */
 	missing: string[],
 	/**  The request's body was too big to be kept. */
@@ -2396,10 +2483,10 @@ export type PostmanLeftOutItem_Serialize = {
 export type PostmanWhatItem = PostmanWhatItem_Serialize | PostmanWhatItem_Deserialize;
 
 /**  What is not here as it was in its program, or in the document that it comes from. */
-export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Deserialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string };
+export type PostmanWhatItem_Deserialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "queryVariables" } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Deserialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string };
 
 /**  What is not here as it was in its program, or in the document that it comes from. */
-export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string };
+export type PostmanWhatItem_Serialize = { kind: "script" } | { kind: "examples"; count: number } | { kind: "auth"; name: string } | { kind: "secondCredential"; name: string } | { kind: "bodyNotSent" } | { kind: "bodyOff" } | { kind: "bodyKind"; name: string } | { kind: "file"; name: string } | { kind: "row"; name: string } | { kind: "variableOff"; name: string } | { kind: "folderVariable"; name: string } | { kind: "folderVariableMoved"; from: string; to: string } | { kind: "renamed"; from: string; to: string } | { kind: "dynamic"; from: string; to: string } | { kind: "pathVariable"; name: string } | { kind: "nested"; name: string } | { kind: "userOfServer"; name: string } | { kind: "secretOfServer"; name: string } | { kind: "tooLong"; name: string } | { kind: "braces" } | { kind: "fragment" } | { kind: "setting"; name: string } | { kind: "queryVariables" } | { kind: "verificationOff" } | { kind: "certificate" } | { kind: "proxy" } | { kind: "refused"; problem: FileProblemItem_Serialize } | { kind: "requestKind"; name: string } | { kind: "checks"; count: number } | { kind: "takenFromAnswer"; name: string } | { kind: "part"; name: string } | { kind: "notRead"; name: string } | { kind: "elsewhere"; name: string } | { kind: "notThere"; name: string } | { kind: "otherBody"; name: string } | { kind: "bodyCut" } | { kind: "otherTag"; name: string } | { kind: "otherAuth"; name: string } | { kind: "tokenAsked"; name: string } | { kind: "serverVariable"; name: string } | { kind: "noHost"; name: string };
 
 export type PreviewItem = PreviewItem_Serialize | PreviewItem_Deserialize;
 
@@ -2683,7 +2770,7 @@ export type RequestItem_Serialize = {
 };
 
 /**  What a request's file or a folder's says that it cannot. */
-export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "madeUpInServer" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
+export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "madeUpInServer" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notRedirects" } | { kind: "notEncoded" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
 
 export type ResponsePlaceItem = "below" | "beside";
 
@@ -2980,7 +3067,9 @@ hop?: number | null; host: string; problem: RouteProblemItem } |
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | 
 /**  A file of the body was written once the request was signed. */
-{ kind: "bodyChanged" } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
+{ kind: "bodyChanged" } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | 
+/**  It speaks another one, and only `version` was to be spoken. */
+{ kind: "otherHttp"; host: string; version: OnlyHttpItem } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
 /**  To be decoded it takes more memory than it can. */
 { kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | 
 /**  It was asked for the key of the cookies that are kept. */
@@ -3001,7 +3090,9 @@ hop: number | null; host: string; problem: RouteProblemItem } |
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | 
 /**  A file of the body was written once the request was signed. */
-{ kind: "bodyChanged" } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
+{ kind: "bodyChanged" } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | 
+/**  It speaks another one, and only `version` was to be spoken. */
+{ kind: "otherHttp"; host: string; version: OnlyHttpItem } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
 /**  To be decoded it takes more memory than it can. */
 { kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | 
 /**  It was asked for the key of the cookies that are kept. */

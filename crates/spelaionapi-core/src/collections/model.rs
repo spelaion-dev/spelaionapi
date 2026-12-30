@@ -33,7 +33,7 @@ pub struct Request {
     pub url: String,
     /// The query, in order. A row with no `value` is sent as `name`, with no `=`.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
-    pub query: Vec<Row>,
+    pub query: Vec<Parameter>,
     /// Headers, in order. They replace the folders' rows of the same name.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub headers: Vec<Row>,
@@ -140,7 +140,26 @@ impl Default for FolderDefaults {
     }
 }
 
-/// A row of a query, of headers or of a form. Order and repeated names are kept.
+/// A row of the query. Order and repeated names are kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct Parameter {
+    pub name: String,
+    /// Written as it is, and encoded when it is sent, unless `encoded` says that it is.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub value: Option<String>,
+    /// `true`: its name and its value are written as they are sent, `a%2Cb`. What a variable is
+    /// worth is encoded all the same.
+    #[serde(default, skip_serializing_if = "is_no")]
+    pub encoded: bool,
+    /// `false`: it is kept here and not sent.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub enabled: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub description: Option<String>,
+}
+
+/// A row of headers or of a form. Order and repeated names are kept.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Row {
@@ -421,6 +440,41 @@ pub struct Options {
     /// By default, `true`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub follow_redirects: Option<bool>,
+    /// How many are followed, from 1 to 50. By default, 10.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    #[schemars(range(min = 1, max = MOST_REDIRECTS))]
+    pub max_redirects: Option<u32>,
+    /// The only version that is spoken. By default, the one that is agreed with the server.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub http_version: Option<OnlyHttp>,
+    /// `false`: the environment's cookies do not go. By default, `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub send_cookies: Option<bool>,
+    /// `false`: the cookies that the answer sets are not taken. By default, `true`.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub accept_cookies: Option<bool>,
+}
+
+/// How many redirects a file can say that are followed. More would keep a computer asking a server
+/// that always redirects.
+pub const MOST_REDIRECTS: u32 = 50;
+
+/// A version of HTTP, when only that one is spoken.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
+pub enum OnlyHttp {
+    #[serde(rename = "1.1")]
+    Http1_1,
+    #[serde(rename = "2")]
+    Http2,
+}
+
+impl std::fmt::Display for OnlyHttp {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.write_str(match self {
+            Self::Http1_1 => "HTTP/1.1",
+            Self::Http2 => "HTTP/2",
+        })
+    }
 }
 
 impl Options {

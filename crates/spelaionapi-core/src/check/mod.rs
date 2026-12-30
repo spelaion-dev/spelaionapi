@@ -225,6 +225,7 @@ impl Check {
                 Ok(request) => {
                     self.may_have_credentials(&entry.file, written_secrets::in_request(request));
                     self.made_up(&entry.file, Draft::of(request));
+                    self.marks_for_nothing(&entry.file, request);
                     self.body_files(of, &folder.id, &entry.file, request);
                 }
                 Err(problem) => self.does_not_load(problem),
@@ -261,6 +262,19 @@ impl Check {
             uses.wrong
         {
             self.say(Severity::Error, file, problem.to_string());
+        }
+    }
+
+    fn marks_for_nothing(&mut self, file: &Path, request: &Request) {
+        for row in &request.query {
+            if row.has_the_mark_for_nothing() {
+                let name = &row.name;
+                let message = format!(
+                    "the parameter {name} has `encoded = true` and is only a variable, whose value is \
+                     encoded when it is sent: the variable has to have it decoded"
+                );
+                self.say(Severity::Warning, file, message);
+            }
         }
     }
 

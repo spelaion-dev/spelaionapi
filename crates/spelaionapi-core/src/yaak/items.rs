@@ -316,6 +316,10 @@ pub(super) fn request(says: &Value, given: &Given, room: &mut Room) -> Result<Re
         path,
         body,
         follow_redirects: settled.follow_redirects,
+        max_redirects: None,
+        send_cookies: None,
+        accept_cookies: None,
+        encodes_nothing: false,
         timeout: settled.timeout,
         key: None,
     })

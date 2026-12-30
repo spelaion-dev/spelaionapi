@@ -11,7 +11,7 @@ use spelaion_files::FileOf;
 
 use crate::body::Body as AnswerBody;
 use crate::collections::{
-    Auth, Body, Content, Part, Row, around_variables, has_made_up, has_mistyped, replaced,
+    Auth, Body, Content, HowSent, Part, Row, around_variables, has_made_up, has_mistyped, replaced,
     variable_names,
 };
 use crate::environments::{Unsent, Values};
@@ -41,9 +41,9 @@ pub struct KeptRequest {
     /// `None`: its folder's.
     pub auth: Option<Auth>,
     pub body: Option<Body>,
-    /// Whether it said that redirects are followed. `None`: what its folder says.
-    #[serde(default)]
-    pub follow_redirects: Option<bool>,
+    /// What it said itself.
+    #[serde(flatten)]
+    pub how: HowSent,
     /// What it had and is not here, by its name.
     pub missing: Vec<String>,
     /// Whether it had a body that is not here: it was too big, or gave its place to newer ones.
@@ -77,7 +77,7 @@ impl KeptRequest {
             headers,
             auth,
             body,
-            follow_redirects: _,
+            how: _,
             missing: _,
             without_body: _,
         } = self;
@@ -196,7 +196,7 @@ impl Trace {
             headers: draft.headers.clone(),
             auth: draft.auth.clone(),
             body: draft.body.clone(),
-            follow_redirects: draft.options.follow_redirects,
+            how: HowSent::of(&draft.options),
             missing: Vec::new(),
             without_body: false,
         };

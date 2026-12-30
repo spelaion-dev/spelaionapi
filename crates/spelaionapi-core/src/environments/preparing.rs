@@ -369,7 +369,9 @@ impl Unsent {
             let terms = Terms {
                 proxy: Some(self.proxy.with(sources)),
                 limits: made.limits,
-                redirects: redirects(made.follows, &trace, Asks::default()),
+                redirects: redirects(made.follows, made.most_redirects, &trace, Asks::default()),
+                http: made.http,
+                cookies: made.cookies,
                 ..Terms::default()
             };
             return Ok(Step::Ready(Box::new(Ready {
@@ -397,7 +399,10 @@ impl Unsent {
             outgoing,
             limits,
             follows,
-            ..
+            most_redirects,
+            http,
+            cookies,
+            from: _,
         } = (sent.draft).outgoing_with(sent.given.clone(), &values, For::Sending)?;
         check_hosts(&environment, &values, &outgoing, sources)?;
         // In clear there is nobody to verify, nor anybody to show a certificate to.
@@ -421,7 +426,9 @@ impl Unsent {
             route,
             tls,
             limits,
-            redirects: redirects(follows, &trace, asks.unwrap_or_default()),
+            redirects: redirects(follows, most_redirects, &trace, asks.unwrap_or_default()),
+            http,
+            cookies,
         };
         let ready = Ready {
             outgoing,
@@ -474,13 +481,14 @@ pub(crate) struct WithWords {
     pub made_up: BTreeSet<String>,
 }
 
-fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {
+fn redirects(follows: bool, most: Option<u32>, trace: &Trace, asks: Asks) -> Redirects {
     if follows {
         let known = trace.known().clone();
         Redirects::Follow(Following {
             known,
             asks,
             only: None,
+            most,
         })
     } else {
         Redirects::Stay

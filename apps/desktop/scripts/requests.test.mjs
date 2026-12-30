@@ -40,6 +40,7 @@ import {
   withoutPart,
   withPart,
 } from "../src/drafts.ts";
+import { isNoNumberOfRedirects } from "../src/how.ts";
 import { isNoTime } from "../src/times.ts";
 import { suggestedName } from "../src/tabNames.ts";
 import { buildTree, canGoIn, choosing, chosenIn, chosenKeys, folderSelected, inSight, isOrdered, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, requestsIn, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, withAllTo, withOther, wordsOf } from "../src/tree.ts";
@@ -324,15 +325,18 @@ test("what is renamed or moved goes on being selected, and open", () => {
 });
 
 const row = (name, value, change = {}) => ({ name, value, enabled: true, description: null, ...change });
+const parameter = (name, value, change = {}) => row(name, value, { encoded: false, ...change });
+/** Nothing said: all is as its folder says. */
+const NO_HOW = { followRedirects: null, maxRedirects: null, httpVersion: null, sendCookies: null, acceptCookies: null };
 const file = {
   method: "GET",
   url: "{{base}}/orders/{id}",
-  query: [row("q", "a b&c", { description: "What to look for" }), row("flag", null), row("page", "1", { enabled: false }), row("empty", "")],
+  query: [parameter("q", "a b&c", { description: "What to look for" }), parameter("flag", null), parameter("page", "1", { enabled: false }), parameter("empty", "")],
   path: { id: "7" },
   headers: [row("X-On", "1", { description: "Why" }), row("X-Off", null, { enabled: false })],
   auth: null,
   body: { type: "text", kind: "json", text: "{}", variables: false },
-  followRedirects: null,
+  how: NO_HOW,
   times: { connect: null, whole: null },
 };
 const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, credentials: [], edited: { ...file, ...change } });
@@ -439,16 +443,50 @@ test("a new request with a credential of any type is not closed without asking",
   }
 });
 
-test("whether redirects are followed is what the file says until it is edited", () => {
-  for (const [followRedirects, redirects] of [[null, "inherit"], [true, "follow"], [false, "stay"]]) {
-    const tabs = open({ followRedirects });
-    assert.equal(tabs.tabs[0].redirects, redirects);
-    assert.equal(editedItem(tabs.tabs[0]).followRedirects, followRedirects);
-    assert.equal(draftItem(tabs.tabs[0]).followRedirects, followRedirects);
-    assert.ok(!isChanged(tabs.tabs[0]));
-    assert.ok(isChanged(type(tabs, () => ({ redirects: redirects === "stay" ? "inherit" : "stay" })).tabs[0]));
+test("how it is sent is what the file says until it is edited", () => {
+  const choices = [[null, "inherit"], [true, "yes"], [false, "no"]];
+  const all = {
+    followRedirects: choices,
+    maxRedirects: [[null, ""], [1, "1"], [50, "50"]],
+    httpVersion: [[null, "inherit"], ["http1", "http1"], ["http2", "http2"]],
+    sendCookies: choices,
+    acceptCookies: choices,
+  };
+  for (const [which, values] of Object.entries(all)) {
+    for (const [says, written] of values) {
+      const how = { ...NO_HOW, [which]: says };
+      const tabs = open({ how });
+      const [tab] = tabs.tabs;
+      assert.equal(tab.how[which], written);
+      assert.deepEqual([editedItem(tab).how, draftItem(tab).how], [how, how]);
+      assert.ok(!isChanged(tab));
+      const write = (tabs, value) => type(tabs, (now) => ({ how: { ...now.how, [which]: value } }));
+      for (const [other, value] of values) assert.equal(isChanged(write(tabs, value).tabs[0]), other !== says, `${which}: ${written} to ${value}`);
+      assert.equal(isChanged(write(opened(NO_TABS), written).tabs[0]), says !== null, "a new request");
+    }
   }
-  assert.ok(isChanged(type(opened(NO_TABS), () => ({ redirects: "stay" })).tabs[0]));
+});
+
+test("a number of redirects that is none is never taken for another, nor for none", () => {
+  for (const text of ["0", "51", "-1", "1.5", "5a", "abc", "1e1"]) {
+    assert.ok(isNoNumberOfRedirects(text), text);
+    const [tab] = type(open(), (now) => ({ how: { ...now.how, maxRedirects: text } })).tabs;
+    // The core saves nothing with a zero, and sends nothing with it.
+    assert.deepEqual([editedItem(tab).how.maxRedirects, draftItem(tab).how.maxRedirects, isChanged(tab)], [0, 0, true], text);
+    assert.equal(tab.how.maxRedirects, text, "it stays as it is typed, to be put right");
+  }
+  for (const text of ["", " ", "1", " 7 ", "50"]) assert.ok(!isNoNumberOfRedirects(text), text);
+});
+
+test("a parameter whose file has it as it is sent is not a change, and one that is now another is", () => {
+  const query = [parameter("scope", "a%2Cb", { encoded: true })];
+  const tabs = open({ query });
+  assert.equal(tabs.tabs[0].address, "{{base}}/orders/{id}?scope=a%2Cb");
+  assert.ok(!isChanged(tabs.tabs[0]));
+  const [now] = type(tabs, (now) => withAddress(now, "{{base}}/orders/{id}?scope=a%252Cb")).tabs;
+  // It says the same letters, and it is a text.
+  assert.deepEqual(editedItem(now).query, [parameter("scope", "a%2Cb")]);
+  assert.ok(isChanged(now));
 });
 
 test("the times of a send are what the file says until they are edited", () => {
@@ -503,7 +541,7 @@ const past = (change = {}) => ({
   headers: [row("X-A", "1")],
   auth: AUTHS[2],
   body: { type: "text", kind: "json", text: "{}", variables: false },
-  followRedirects: false,
+  how: { ...NO_HOW, followRedirects: false, httpVersion: "http2" },
   missing: ["X-Token"],
   withoutBody: false,
   kept: "whole",
@@ -520,7 +558,7 @@ test("a send of the history opens in a tab of its own, which has nothing to save
   const { method, address, path, auth, body, headers } = draftItem(tab);
   assert.deepEqual({ method, address, path, auth, body }, { method: "POST", address: "https://a.test/{id}?q=1", path: { id: "7" }, auth: AUTHS[2], body: past().body });
   assert.equal(headers[0].name, "X-A");
-  assert.equal(draftItem(tab).followRedirects, false);
+  assert.deepEqual(draftItem(tab).how, past().how);
   // The history does not say its times: they are its folder's.
   assert.deepEqual(draftItem(tab).times, { connect: null, whole: null });
   assert.ok(!isChanged(tab));
@@ -576,7 +614,7 @@ test("an edit changes its own part alone, and undoing it leaves nothing to save"
   assert.ok(isChanged(value.tabs[0]));
   assert.deepEqual(editedItem(value.tabs[0]), changedQuery([{ ...file.query[0], value: "z" }, ...file.query.slice(1)]));
   const address = type(open(), (now) => withAddress(now, now.address.replace("flag", "flags")));
-  assert.deepEqual(editedItem(address.tabs[0]), changedQuery([file.query[0], row("flags", null), ...file.query.slice(2)]));
+  assert.deepEqual(editedItem(address.tabs[0]), changedQuery([file.query[0], parameter("flags", null), ...file.query.slice(2)]));
   assert.equal(isChanged(type(value, (now) => withParameter(now, 1, { value: "a b&c" })).tabs[0]), false);
   const blank = type(open(), (now) => withHeader(now, now.nextRow, { name: "" }));
   assert.equal(isChanged(blank.tabs[0]), false, "a row with nothing in it");
