@@ -1279,32 +1279,60 @@ const steps = [
       await type(rowField(rows.header.nameOf, 3), "X-Team");
       const third = rowField(rows.header.valueOf, 3);
       await type(third, "red $5 team");
-      // The dialog is closed while it is being saved, and the text changes: it is not written over,
-      // and the window says so.
-      await driver.evaluate(`(() => { const field = ${front(third)}; field.focus(); field.setSelectionRange(0, 6); })()`);
-      await runCommand(palette.commands.make_variable);
-      await page.waitForDialog(variables.makeTitle);
-      await page.fill(dialog.name, "zzz");
-      await driver.evaluate(`void (() => {
-        const real = window.realFetch = window.fetch;
-        window.fetch = async (...asked) => {
-          if (String(asked[0]).includes('save_environment')) { window.isHeld = true; await new Promise((go) => { window.letGo = go; }); }
-          return real.apply(window, asked);
-        };
-      })()`);
-      await page.press("Enter");
-      await page.waitFor("that it is being saved", "window.isHeld === true");
-      await page.clickButton(dialog.cancel);
-      await page.waitForNoDialog();
-      await page.replace(third, "blue team");
-      await holds(third, "blue team");
-      await driver.evaluate("void (window.fetch = window.realFetch, window.letGo())");
-      const lost = variables.notWritten.replace("{{name}}", "zzz").replace("{{written}}", "{{zzz}}");
-      const isLostSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.includes(${JSON.stringify(lost)}))`;
+      const makeVariable = async (name) => {
+        await driver.evaluate(`(() => { const field = ${front(third)}; field.focus(); field.setSelectionRange(0, 6); })()`);
+        await runCommand(palette.commands.make_variable);
+        await page.waitForDialog(variables.makeTitle);
+        await page.fill(dialog.name, name);
+      };
+      // Makes it, does `meanwhile` while the app has not answered to `command`, and lets it go on.
+      const whileHeld = async (command, meanwhile) => {
+        await driver.evaluate(`void (() => {
+          const real = window.realFetch = window.fetch;
+          window.isHeld = false;
+          window.fetch = async (...asked) => {
+            if (String(asked[0]).includes('${command}')) { window.isHeld = true; await new Promise((go) => { window.letGo = go; }); }
+            return real.apply(window, asked);
+          };
+        })()`);
+        await page.press("Enter");
+        await page.waitFor(`${command} to be asked for`, "window.isHeld === true");
+        await meanwhile();
+        await driver.evaluate("void (window.fetch = window.realFetch, window.letGo())");
+      };
+      const cancel = async () => {
+        await page.clickButton(dialog.cancel);
+        await page.waitForNoDialog();
+      };
+      const lost = (name) => variables.notWritten.replace("{{name}}", name).replace("{{written}}", `{{${name}}}`);
+      const isLostSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.includes(${JSON.stringify(lost("zzz"))}))`;
+      // Cancelled while it is being saved, the variable is there and the window says so. The text
+      // stays, and so does the focus where the person went.
+      await makeVariable("zzz");
+      await whileHeld("save_environment", async () => {
+        await cancel();
+        await driver.evaluate(`${front(rowField(rows.header.nameOf, 3))}.focus()`);
+      });
       await page.waitFor("that the variable was not written", isLostSaid);
-      await holds(third, "blue team");
+      await holds(third, "red $5 team");
+      expect(await driver.evaluate(`document.activeElement === ${front(rowField(rows.header.nameOf, 3))}`), "the text took the focus from another field");
       // A `$` alone would start a variable of the computer.
       expect(readFileSync(file, "utf8").includes('zzz = "red $$5"'), "the variable was not made");
+      // Before it is saved, nothing is made, and there is nothing to say.
+      await makeVariable("yyy");
+      await whileHeld("open_environment", cancel);
+      await sleep(500);
+      await holds(third, "red $5 team");
+      expect(!readFileSync(file, "utf8").includes("yyy"), "a variable was made after it was cancelled");
+      expect(!(await driver.evaluate("document.querySelector('.notice') !== null")), "something is said of what was cancelled before it was made");
+      // The text changes under the dialog: it is not written over, and the dialog says so.
+      await makeVariable("xxx");
+      await whileHeld("save_environment", async () => {
+        await driver.evaluate(`(() => { const field = ${front(third)}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'blue team'); field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
+      });
+      await page.waitFor("that the variable was not written", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes(${JSON.stringify(lost("xxx"))})`);
+      await cancel();
+      await holds(third, "blue team");
       await page.replace(third, "red $5 team");
       await driver.evaluate(`(() => { const field = ${front(third)}; field.focus(); field.setSelectionRange(0, 6); })()`);
       await runCommand(palette.commands.make_variable);
@@ -1331,7 +1359,6 @@ const steps = [
       await page.waitForNoDialog();
       await driver.evaluate("void (window.requestAnimationFrame = window.realFrame)");
       await holds(third, "{{color}} team");
-      await page.waitFor("the notice of the other one gone", `!${isLostSaid}`);
 
       // The authentication: which variable has the secret is seen, and what it is, never.
       await page.choose(request.sections, "auth");
@@ -1952,11 +1979,12 @@ const steps = [
       const isSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.startsWith(${JSON.stringify(texts.en.errors.historyNotDeleted.split("{{")[0])}))`;
       const refuse = (which) => inHistory((database) => database.exec(`create trigger refuse before delete on sends when ${which} begin select raise(abort, 'no'); end`));
       const allow = () => inHistory((database) => database.exec("drop trigger refuse"));
+      const ago60 = now - 60 * 24 * 60 * 60 * 1000;
       inHistory((database) =>
         database.exec(`insert into sends (at_ms, unverified, method, address, outcome, total_us, request, ending, body_kept)
-          values (1, 0, 'GET', 'https://a.test/old', 'cancelled', 0, '{}', '"Cancelled"', '"whole"')`),
+          values (${ago60}, 0, 'GET', 'https://a.test/old', 'cancelled', 0, '{}', '"Cancelled"', '"whole"')`),
       );
-      refuse("old.at_ms = 1");
+      refuse(`old.at_ms = ${ago60}`);
       await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".request-address"))}).focus()`);
       await page.sendByCommand();
       await page.waitFor("that what is too old is still there", isSaid);
@@ -1968,8 +1996,17 @@ const steps = [
       };
       await chosen(settings.historyAlways, 'keep_for = "always"', false);
       await chosen(settings.historyMonth, 'keep_for = "month"', true);
-      await chosen(settings.historyAlways, 'keep_for = "always"', false);
+      // It is not too old for a year, though nothing was sent since.
+      await chosen(settings.historyYear, 'keep_for = "year"', false);
+      await chosen(settings.historyMonth, 'keep_for = "month"', true);
       allow();
+      // Nor is it there once the person deletes it.
+      await look("a.test/old", history.found.replace("{{amount}}", "1"));
+      await driver.evaluate(`${rows}[0].focus()`);
+      await page.press("Delete");
+      await page.waitFor("no notice of what is not there", `!${isSaid}`);
+      expect(counted(`at_ms = ${ago60}`) === 0, "the old one is still there");
+      await chosen(settings.historyAlways, 'keep_for = "always"', false);
 
       // What is deleted before a failure is not in the list any more, and it is said.
       const [first, middle] = inHistory((database) => [0, 5000].map((after) => database.prepare("select id, address from sends where address like '%/users/%' order by id limit 1 offset ?").get(after)));

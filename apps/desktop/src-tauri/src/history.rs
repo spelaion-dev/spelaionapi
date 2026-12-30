@@ -64,7 +64,9 @@ impl Histories {
     /// Deletes what is too old, in parts: meanwhile the rest can be read and kept.
     async fn delete_old(&self, app: &AppHandle) {
         let chosen = keep_for();
-        if chosen.time().is_none() && self.old_not_deleted().is_none() {
+        if chosen.time().is_none() {
+            // Of what is kept always, nothing is too old.
+            *self.old_not_deleted() = None;
             return;
         }
         let since = move || since(chosen, keep_for(), SystemTime::now());
@@ -72,9 +74,15 @@ impl Histories {
         let (any, problem) = match deleted {
             Ok(OldSends::Deleted) => (true, None),
             Ok(OldSends::None) => (false, None),
-            // Who is doing it says how it ends.
-            Ok(OldSends::BeingDeleted) => return,
-            Err(error) => (false, Some(error.into())),
+            // There may be some still, so what was said of them stays.
+            Ok(OldSends::Stopped { any }) => {
+                if any {
+                    tell(app, HistoryChangeItem::OldDeleted);
+                }
+                return;
+            }
+            // Some may have gone before it failed.
+            Err(error) => (true, Some(error.into())),
         };
         let before = std::mem::replace(&mut *self.old_not_deleted(), problem.clone());
         if any || before != problem {
@@ -393,17 +401,24 @@ pub async fn list_history(
 ) -> CmdResult<HistoryPageItem> {
     let SoughtItem { text, request } = sought;
     let sought = Sought { text, request };
-    let mut sends = histories
-        .on(move |history| history.find(&sought, before.map(|PastId(id)| id), PAGE + 1))
+    let chosen = keep_for();
+    let too_old = since(chosen, chosen, SystemTime::now());
+    let problem = histories.old_not_deleted().clone();
+    let (mut sends, old_not_deleted) = histories
+        .on(move |history| {
+            let sends = history.find(&sought, before.map(|PastId(id)| id), PAGE + 1)?;
+            // Only while there is one: another time can be chosen, and the person can delete them.
+            // If that cannot be known, it is said.
+            let is_there = |at| history.has_before(at).unwrap_or(true);
+            Ok((sends, problem.filter(|_| too_old.is_some_and(is_there))))
+        })
         .await?;
     let more = sends.len() > PAGE;
-    let old_not_deleted = histories.old_not_deleted().clone();
     sends.truncate(PAGE);
     Ok(HistoryPageItem {
         sends: sends.into_iter().map(ListedItem::from).collect(),
         more,
-        // Of what is kept always, nothing is too old.
-        old_not_deleted: old_not_deleted.filter(|_| keep_for().time().is_some()),
+        old_not_deleted,
     })
 }
 

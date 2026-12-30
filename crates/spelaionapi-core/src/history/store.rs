@@ -3,7 +3,8 @@
 use std::fs::File;
 use std::io;
 use std::path::Path;
-use std::sync::{Mutex, MutexGuard, PoisonError, TryLockError};
+use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use rusqlite::{Connection, OptionalExtension as _, Row, params};
@@ -105,6 +106,10 @@ const DELETE_PART: &str = "delete from sends where id in (
          where id > ?1 and id <= ?2 and at_ms < ?3 order by id limit ?4)
      returning id";
 
+/// Quick while there is one, as the oldest go first. With none it reads the index, and nothing else.
+const ANY_BEFORE: &str = "select exists (
+         select 1 from sends indexed by sends_listed where at_ms < ?1)";
+
 /// How a send ended, in a line.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub enum Outcome {
@@ -203,9 +208,11 @@ fn make_room(database: &Connection, most: usize) -> Result<(), HistoryError> {
 pub enum OldSends {
     /// There was none.
     None,
+    /// There is none any more.
     Deleted,
-    /// It was being done already: whoever does it knows how it ends.
-    BeingDeleted,
+    /// It stopped before the end, so there may be some still: another time was chosen, or somebody
+    /// else asked for it and goes on. `any`: some went.
+    Stopped { any: bool },
 }
 
 /// What was sent before. Every call waits for the disk.
@@ -213,6 +220,8 @@ pub struct History {
     database: Mutex<Connection>,
     /// Held while the old ones are deleted.
     deleting_old: Mutex<()>,
+    /// How many times it was asked for: the last one who asked is who does it.
+    pub(super) asked_old: AtomicU64,
 }
 
 impl History {
@@ -244,6 +253,7 @@ impl History {
         Ok(Self {
             database: Mutex::new(database),
             deleting_old: Mutex::new(()),
+            asked_old: AtomicU64::new(0),
         })
     }
 
@@ -324,18 +334,22 @@ impl History {
 
     /// Deletes what was sent before what `since` says, in milliseconds since 1970. It is asked
     /// before each part, as the person can choose another time meanwhile: with `None` nothing more
-    /// goes. While this is being done, to ask for it again does nothing.
+    /// goes. Who asks while this is being done takes its place once its part ends, as it may be
+    /// for another time.
     pub fn delete_old(&self, since: impl Fn() -> Option<i64>) -> Result<OldSends, HistoryError> {
-        let _deleting = match self.deleting_old.try_lock() {
-            Ok(guard) => guard,
-            Err(TryLockError::Poisoned(error)) => error.into_inner(),
-            Err(TryLockError::WouldBlock) => return Ok(OldSends::BeingDeleted),
-        };
-        Ok(if self.delete_in_parts(i64::MAX, since)? {
-            OldSends::Deleted
-        } else {
-            OldSends::None
+        let turn = self.asked_old.fetch_add(1, Ordering::Relaxed) + 1;
+        let deleting = self.deleting_old.lock();
+        let _deleting = deleting.unwrap_or_else(PoisonError::into_inner);
+        self.delete_in_parts(i64::MAX, || {
+            let is_last = self.asked_old.load(Ordering::Relaxed) == turn;
+            is_last.then(&since).flatten()
         })
+    }
+
+    /// Whether there is one that was sent before `at`, in milliseconds since 1970.
+    pub fn has_before(&self, at: i64) -> Result<bool, HistoryError> {
+        let database = self.database();
+        Ok(database.query_row(ANY_BEFORE, [at], |row| row.get(0))?)
     }
 
     /// Deletes, up to the one `last`, what was sent before what `since` says. Between two parts
@@ -346,7 +360,7 @@ impl History {
         &self,
         last: i64,
         since: impl Fn() -> Option<i64>,
-    ) -> Result<bool, HistoryError> {
+    ) -> Result<OldSends, HistoryError> {
         let mut after = 0;
         let mut any = false;
         while let Some(at) = since() {
@@ -354,11 +368,17 @@ impl History {
             let (deleted, next) = self.delete_part(after, last, at)?;
             let held = started.elapsed();
             any |= deleted > 0;
-            let Some(next) = next else { break };
+            let Some(next) = next else {
+                return Ok(if any {
+                    OldSends::Deleted
+                } else {
+                    OldSends::None
+                });
+            };
             after = next;
             std::thread::sleep(held);
         }
-        Ok(any)
+        Ok(OldSends::Stopped { any })
     }
 
     /// How many went, and the one after which there may be more.
