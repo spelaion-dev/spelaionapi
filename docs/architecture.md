@@ -138,7 +138,8 @@ A send that ends goes to the history, though its tab was closed; one that is ope
 ### What an agent can do
 All of it is in the core (`agents`), and [`mcp.md`](mcp.md) says it for whoever uses it. What agents
 may use is in `api/agents.toml` of the personal folder (`agents/access.rs`), a collection in an
-environment each time, and is read at every call. A request is looked for among the ones that there
+environment each time, and is read at every call. The folder of a team that it names is looked for
+without following a link that a pull can have put there. A request is looked for among the ones that there
 are, never by a path that the agent wrote. It is prepared as a person's is, with the same trust and
 the same guards, and then `environments/agent_guard.rs` allows less: what would be a question is a
 no, only what reads is sent, and it goes only to the environment's `hosts`, whether it has a secret

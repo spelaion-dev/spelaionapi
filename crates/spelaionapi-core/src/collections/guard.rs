@@ -232,15 +232,35 @@ const MOST_LINKS: usize = 40;
 /// through all of them at once. `None`: one goes, or `path` does, to another machine than the one
 /// that `from` is in.
 pub(crate) fn without_leaving(path: &Path, from: Option<&Path>) -> io::Result<Option<PathBuf>> {
+    let seen = |path: &Path| is_on_the_same_machine(path, from);
+    following(path, seen, |_, to| Ok(Some(to)))
+}
+
+/// Where `path` goes through all of its links. `None`: it goes, by one or by itself, where it is
+/// not to be `seen`, or one of them is not to be followed: `goes` has each one and where it says
+/// that it goes, and gives where it does.
+fn following(
+    path: &Path,
+    seen: impl Fn(&Path) -> bool,
+    goes: impl Fn(&Path, PathBuf) -> io::Result<Option<PathBuf>>,
+) -> io::Result<Option<PathBuf>> {
     // On Windows a `..` goes up before any link is followed, and this is what does it. Neither
     // looks at the disk.
     let mut path = std::path::absolute(path)?;
     for _ in 0..=MOST_LINKS {
-        if !is_on_the_same_machine(&path, from) {
+        if !seen(&path) {
             return Ok(None);
         }
-        let Some(next) = with_its_first_link_followed(&path)? else {
+        let Some(FirstLink { link, to, rest }) = first_link(&path)? else {
             return Ok(Some(path));
+        };
+        let Some(to) = goes(&link, to)? else {
+            return Ok(None);
+        };
+        // With nothing after it, `join` would leave a `/` at its end, and no file has one.
+        let next = match rest.as_os_str().is_empty() {
+            true => to,
+            false => to.join(rest),
         };
         path = std::path::absolute(next)?;
     }
@@ -254,21 +274,88 @@ pub(crate) fn real_path(path: &Path, from: &Path) -> io::Result<Option<PathBuf>>
     path.map(|path| path.canonicalize()).transpose()
 }
 
-fn with_its_first_link_followed(path: &Path) -> io::Result<Option<PathBuf>> {
+/// Where `path`, that the person wrote, really is. `None`: a link on the way to it is in a
+/// repository, where a pull can put one. Where that one goes is not asked.
+///
+/// One that is in none is the person's own, or the system's: in some, `/home` is one. It can go to
+/// another machine, as what the person writes can.
+pub(crate) fn real_path_by_own_links(path: &Path) -> io::Result<Option<PathBuf>> {
+    let is_in_a_repository = |link: &Path| {
+        link.ancestors().skip(1).any(|folder| {
+            // A folder, or a file in a copy of a repository. One that cannot be seen may be there.
+            let git = std::fs::symlink_metadata(folder.join(".git"));
+            !git.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+        })
+    };
+    let goes = |link: &Path, to: PathBuf| {
+        if is_a_mounted_disk(link) || !is_in_a_repository(link) {
+            as_seen_from_here(link, to)
+        } else {
+            Ok(None)
+        }
+    };
+    let path = following(path, |_| true, goes)?;
+    path.map(|path| path.canonicalize()).transpose()
+}
+
+/// Where `link` goes, which says that it goes to `to`. In a share of Windows a junction says a path
+/// of its own machine, `D:\shop`, and here that is another folder, or none. It is looked for in the
+/// share, and not taken from the system, which would go through all the links that are after this
+/// one. `None`: it is not in the share, or it is not known where.
+fn as_seen_from_here(link: &Path, to: PathBuf) -> io::Result<Option<PathBuf>> {
+    let folder = link.parent().unwrap_or(link).canonicalize()?;
+    let is_share = |prefix: Prefix<'_>| match prefix {
+        Prefix::UNC(..) | Prefix::VerbatimUNC(..) => true,
+        Prefix::Disk(_) | Prefix::VerbatimDisk(_) | Prefix::Verbatim(_) | Prefix::DeviceNS(_) => {
+            false
+        }
+    };
+    let share = match folder.components().next() {
+        Some(Component::Prefix(prefix)) if is_share(prefix.kind()) => {
+            folder.components().take(2).collect::<PathBuf>()
+        }
+        Some(_) | None => return Ok(Some(to)),
+    };
+    if std::fs::read_link(link)?.is_relative() {
+        return Ok(Some(to));
+    }
+    let really = link.canonicalize()?;
+    let is_it = |path: &Path| path.canonicalize().is_ok_and(|path| path == really);
+    if is_it(&to) {
+        return Ok(Some(to));
+    }
+    let names: Vec<Component<'_>> = to
+        .components()
+        .filter(|part| matches!(part, Component::Normal(_)))
+        .collect();
+    // The share can be any of the folders that it says, and starts after its disk.
+    let mut all =
+        (0..names.len()).map(|from| share.join(names[from..].iter().collect::<PathBuf>()));
+    Ok(all.find(|path| is_it(path)))
+}
+
+/// A link that is on the way to a path.
+struct FirstLink {
+    link: PathBuf,
+    /// Where it says that it goes.
+    to: PathBuf,
+    /// What is after it.
+    rest: PathBuf,
+}
+
+/// The first one of `path`.
+fn first_link(path: &Path) -> io::Result<Option<FirstLink>> {
     let mut parts = path.components();
     let mut so_far = PathBuf::new();
     while let Some(part) = parts.next() {
         let folder = so_far.clone();
         so_far.push(part);
         if matches!(part, Component::Normal(_)) && is_link(&so_far) {
-            let to = folder.join(std::fs::read_link(&so_far)?);
-            let rest = parts.as_path();
-            // With nothing after it, `join` would leave a `/` at its end, and no file has one.
-            let to = match rest.as_os_str().is_empty() {
-                true => to,
-                false => to.join(rest),
-            };
-            return Ok(Some(to));
+            return Ok(Some(FirstLink {
+                to: folder.join(std::fs::read_link(&so_far)?),
+                link: so_far,
+                rest: parts.as_path().to_path_buf(),
+            }));
         }
     }
     Ok(None)
@@ -672,6 +759,108 @@ mod tests {
         }
     }
 
+    /// The person's own links are followed, and the ones that a pull can bring are not: in a
+    /// repository, at any depth, and in a copy of one, whose `.git` is a file.
+    #[test]
+    fn only_a_link_that_is_in_no_repository_is_the_persons_own() {
+        let made = Made::new();
+        let really = made.at("home").canonicalize().unwrap();
+        for folder in ["own", "repository/a/b", "copy/a"] {
+            fs::create_dir_all(made.at(folder)).unwrap();
+            link_folder(&made.at(folder).join("link"), &made.at("home"));
+        }
+        fs::create_dir(made.at("repository/.git")).unwrap();
+        fs::write(made.at("copy/.git"), "gitdir: elsewhere").unwrap();
+        let real = |path: &str| real_path_by_own_links(&made.at(path)).unwrap();
+        assert_eq!(real("own/link"), Some(really));
+        assert_eq!(real("repository/a/b/link"), None);
+        assert_eq!(real("copy/a/link"), None);
+        // One of the person's own that goes to one of a repository.
+        link_folder(&made.at("own/to"), &made.at("repository/a"));
+        assert!(real("own/to").is_some());
+        assert_eq!(real("own/to/b/link"), None);
+    }
+
+    /// The path of the `.git` that would be beside the link is longer than any can be on Linux, and
+    /// the link's is not: whether it is there cannot be known.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_link_beside_a_git_that_cannot_be_seen_is_not_the_persons_own() {
+        let made = Made::new();
+        let mut folder = made.at("home").canonicalize().unwrap();
+        // What a path has without its end, with a `/` and a name of one letter after the folder.
+        let len = 4095 - 2;
+        while folder.as_os_str().len() < len {
+            let left = len - folder.as_os_str().len() - 1;
+            // None is left with room for a `/` and no name.
+            let next = if left > 200 { 199.min(left - 2) } else { left };
+            folder.push("x".repeat(next));
+        }
+        fs::create_dir_all(&folder).unwrap();
+        let link = folder.join("l");
+        link_folder(&link, &made.at("team"));
+        assert!(is_link(&link));
+        let git = fs::symlink_metadata(folder.join(".git")).unwrap_err();
+        assert_ne!(git.kind(), io::ErrorKind::NotFound);
+        assert_eq!(real_path_by_own_links(&link).unwrap(), None);
+    }
+
+    /// This machine as another one: `\\localhost`. What asks of one can wait for long, and this
+    /// does not.
+    #[cfg(windows)]
+    #[test]
+    fn the_persons_own_link_can_go_to_another_machine() {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let made = Made::new();
+            let home = made.at("home").display().to_string().replace('/', "\\");
+            let (disk, rest) = home.split_at(2);
+            let shared = PathBuf::from(format!(r"\\localhost\{}${rest}", &disk[..1]));
+            let real = |path: &Path| real_path_by_own_links(path).unwrap();
+            fs::create_dir_all(made.at("repository/.git")).unwrap();
+            let links = ["own", "repository/link"].map(|link| made.at(link));
+            let linked = links
+                .iter()
+                .try_for_each(|link| std::os::windows::fs::symlink_dir(&shared, link));
+            // Only an administrator can use it, and only who may make links can make one: GitHub's
+            // runners are both.
+            if !shared.is_dir() || linked.is_err() {
+                assert!(std::env::var_os("CI").is_none(), "{linked:?}");
+                println!("NOT TESTED: a link to another machine cannot be made here");
+                return done.send(()).unwrap();
+            }
+            let really = shared.canonicalize().unwrap();
+            assert_eq!(real(&shared), Some(really.clone()));
+            assert_eq!(real(&links[0]), Some(really));
+            assert_eq!(real(&links[1]), None);
+            // What is not the person's to say goes to none.
+            assert_eq!(without_leaving(&links[0], None).unwrap(), None);
+
+            // A junction that is there says a path of that machine, which is of this one too here:
+            // it is still the folder of the share, by its path and by a link to it.
+            fs::create_dir_all(made.at("home/shop")).unwrap();
+            fs::create_dir_all(made.at("home/server")).unwrap();
+            link_folder(&made.at("home/server/shop"), &made.at("home/shop"));
+            let shop = shared.join("shop").canonicalize().unwrap();
+            for from in [&shared, &links[0]] {
+                assert_eq!(real(&from.join("server/shop")), Some(shop.clone()));
+            }
+            // One that goes to a link of a repository is not followed, by what is in the way and
+            // not because it is not found.
+            fs::create_dir_all(made.at("home/pulled/.git")).unwrap();
+            link_folder(&made.at("home/pulled/shop"), &made.at("home/shop"));
+            link_folder(&made.at("home/server/pulled"), &made.at("home/pulled/shop"));
+            let pulled = shared.join("server/pulled");
+            assert_eq!(pulled.canonicalize().unwrap(), shop);
+            assert_eq!(real(&pulled), None);
+            fs::remove_dir(made.at("home/pulled/.git")).unwrap();
+            assert_eq!(real(&pulled), Some(shop));
+            done.send(()).unwrap();
+        });
+        let limit = std::time::Duration::from_secs(60);
+        wait.recv_timeout(limit).expect("it failed, or took long");
+    }
+
     /// The link is the file itself, and nothing goes after it.
     #[test]
     fn a_link_to_a_file_of_the_collection_is_that_file() {
@@ -769,6 +958,11 @@ mod tests {
         // A folder can really be in one that is mounted, whole. A part of one is a link.
         link_folder(&made.at("disk"), Path::new(&volume));
         assert_eq!(link_on_the_way(&made.at("disk/a")), None);
+        // Also in a repository: no pull brings one.
+        fs::create_dir(made.at(".git")).unwrap();
+        let real = |path: &str| real_path_by_own_links(&made.at(path)).unwrap();
+        assert!(real("disk").is_some());
+        assert_eq!(real("team/apis/shop/mounted"), None);
         let part = made.at("team/apis/shop/mounted");
         assert_eq!(link_on_the_way(&part.join("a")), Some(part));
     }
