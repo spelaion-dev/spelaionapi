@@ -100,7 +100,7 @@ spec:
 fn a_collection_of_the_format_5_sends_what_it_sent() {
     let shop = Arrived::of(&[SHOP]);
     assert_eq!(shop.environments(), ["Staging", "Production"]);
-    assert_eq!(shop.import.no_value, ["dynamic.uuid"]);
+    assert_eq!(shop.import.no_value, Vec::<String>::new());
     assert_eq!(
         shop.sends("Production", "Shop/Orders/Search"),
         "GET https://api.shop.example/v2/customers/4%202/orders?status=open&size=20&note=a%20b%2Bc%26d%20e&flag\n\
@@ -117,9 +117,13 @@ fn a_collection_of_the_format_5_sends_what_it_sent() {
         shop.sends("Staging", "Shop/Status"),
         "GET http://status.shop.example/ping\n"
     );
-    // What nothing works out is said, and is not sent as if it was there.
+    // Another id in each send, as there.
     let create = shop.sends("Staging", "Shop/Orders/Create");
-    assert!(create.contains("dynamic.uuid"), "{create}");
+    assert!(
+        !create.contains("{{") && !create.contains("uuid"),
+        "{create}"
+    );
+    assert_ne!(create, shop.sends("Staging", "Shop/Orders/Create"));
 
     shop.keeps(SECRET);
     shop.keeps("of-staging-the-secret");
@@ -143,13 +147,6 @@ fn a_collection_of_the_format_5_sends_what_it_sent() {
             What::FolderVariableMoved {
                 from: "page.size".into(),
                 to: "page.size".into(),
-            },
-        ),
-        (
-            "",
-            What::Dynamic {
-                from: "{% uuid … %}".into(),
-                to: "dynamic.uuid".into(),
             },
         ),
     ] {
@@ -872,4 +869,34 @@ collection:
 "]);
     let all = [("First", 100), ("Folder/", 200), ("Last", 300)];
     assert_eq!(arrived.in_order("Five"), placed(&all));
+}
+
+/// A server, who sends and what a variable is worth are never made up (ADR-008).
+#[test]
+fn a_tag_is_made_up_only_where_something_can_be() {
+    let now = "{% now 'unix', '' %}";
+    let told = sends(
+        json!({ "url": format!("http://a.example/{{% uuid 'v4' %}}?at={now}"),
+        "headers": [{ "name": "X-At", "value": "{% now 'iso-8601', '' %}" }] }),
+    );
+    let is_made_up = regex::Regex::new(
+        r"^GET http://a\.example/[0-9a-f-]{36}\?at=\d{10}\nx-at: \d{4}-[0-9T:.-]+Z\n$",
+    );
+    assert!(is_made_up.unwrap().is_match(&told), "{told}");
+
+    let environment = json!({ "_id": "t", "_type": "environment", "parentId": "e",
+        "name": "Test", "data": { "id": "{% uuid 'v4' %}" } });
+    let arrived = Arrived::of(&[&small(&[
+        environment,
+        request(json!({ "url": "http://{% uuid 'v4' %}.example/{{ id }}",
+            "headers": [{ "name": "X-One", "value": "{% uuid 'v1' %}" }] })),
+    ])]);
+    let mut no_value = arrived.import.no_value.clone();
+    no_value.retain(|name| name.starts_with("dynamic."));
+    no_value.sort();
+    assert_eq!(no_value, ["dynamic.guid", "dynamic.uuid"]);
+    for to in no_value {
+        let from = "{% uuid … %}".into();
+        arrived.tells("", &What::Dynamic { from, to });
+    }
 }

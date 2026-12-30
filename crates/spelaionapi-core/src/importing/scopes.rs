@@ -27,6 +27,11 @@ pub(crate) enum Piece {
         shown: String,
         whole: String,
     },
+    /// The same, of what is made up here too when it is sent (ADR-008): its name, with its `$`.
+    MadeUp {
+        name: &'static str,
+        shown: String,
+    },
 }
 
 /// How a program writes its texts.
@@ -151,7 +156,7 @@ impl Together {
                 match piece {
                     Piece::Name(name) => known.uses.push(name),
                     Piece::Text(text) => known.is_many |= is_many(&text),
-                    Piece::Worked { .. } => {}
+                    Piece::Worked { .. } | Piece::MadeUp { .. } => {}
                 }
             }
             known.value = value;
@@ -347,7 +352,7 @@ impl Scopes {
         (self.pieces)(text).iter().any(|piece| match piece {
             Piece::Text(text) => is_many(text),
             Piece::Name(name) => self.has_many(name, depth),
-            Piece::Worked { .. } => false,
+            Piece::Worked { .. } | Piece::MadeUp { .. } => false,
         })
     }
 
@@ -616,6 +621,11 @@ impl Scopes {
                 } => {
                     let called = self.worked_out(&called, shown, whole);
                     now.push_str(&format!("{{{{{called}}}}}"));
+                }
+                Piece::MadeUp { name, shown } => {
+                    // Where nothing is made up it is a variable, and is told so.
+                    self.shown.entry(name.to_owned()).or_insert(shown);
+                    now.push_str(&format!("{{{{{name}}}}}"));
                 }
             }
         }

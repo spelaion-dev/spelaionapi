@@ -272,6 +272,7 @@
     "variable": "“{{name}}” is a variable with no value here: give it one in the environment that is chosen beside Send. Nothing was sent.",
     "notMadeUp": "“{{name}}” cannot be made up: nothing is called so, or what follows its name is wrong. Nothing was sent.",
     "madeUpHere": "“{{name}}” cannot be made up there: neither the server of an address nor the name of a file is left to chance. Nothing was sent.",
+    "tooMuchMadeUp": "The request makes up more than 2 MB of values. Make some of them shorter, or write fewer. Nothing was sent.",
     "mistyped": "There are two opening braces that do not make a variable. Nothing was sent.",
     "noBaseUrl": "The address starts with “/”, and no folder of this request has a “base_url” to put before it.",
     "serverInPath": "With what its variables are worth, the server of this address would be in its path: write the whole server, with its “https://”, before the path. Nothing was sent.",

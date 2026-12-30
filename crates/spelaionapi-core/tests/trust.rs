@@ -381,6 +381,31 @@ fn what_is_made_up_is_reviewed_as_it_is_written() {
     refusal(team.send());
 }
 
+/// Nothing is made up of what is not trusted: this would be too much for a send, which is not
+/// what stops it.
+#[test]
+fn nothing_is_made_up_before_it_is_trusted() {
+    let team = Team::trusted();
+    let many = "{{$randomString:10000}}".repeat(201);
+    let row = format!("url = \"/import\"\nheaders = [{{ name = \"X-Id\", value = \"{many}\" }}]");
+    team.pull(REQUEST, "url = \"/import\"", &row);
+    let seen = || {
+        team.unsent()
+            .preview(&Client::new(), &sources())
+            .map(|_| ())
+    };
+    refusal(team.send());
+    assert!(
+        matches!(seen(), Err(NotSent::NotTrusted(_))),
+        "{:?}",
+        seen()
+    );
+    team.trust();
+    let too_much = NotSent::Draft(DraftProblem::TooMuchMadeUp);
+    assert_eq!(team.send().map(|_| ()).unwrap_err(), too_much);
+    assert_eq!(seen(), Err(too_much));
+}
+
 /// What is compared is what the tab has, and not what its file says by the time it is sent.
 #[test]
 fn an_order_is_not_reviewed_and_hides_nothing() {
@@ -851,18 +876,19 @@ async fn a_file_written_over_once_it_was_compared_is_sent_as_it_was() {
 #[cfg(windows)]
 #[test]
 fn a_file_is_sent_though_a_folder_has_the_name_that_its_copy_would_take() {
-    const SEED: u64 = 0x5e1a;
+    // Another one in each run: two at the same time would look for the same folder.
+    let seed = std::hash::BuildHasher::hash_one(&std::hash::RandomState::new(), ());
     let team = Team::trusted();
-    fastrand::seed(SEED);
+    fastrand::seed(seed);
     let mut random = fastrand::Rng::new();
     let name: String = std::iter::repeat_with(|| random.alphanumeric())
         .take(6)
         .collect();
     let taken = std::env::temp_dir().join(format!(".tmp{name}"));
     std::fs::create_dir(&taken).unwrap();
-    fastrand::seed(SEED);
+    fastrand::seed(seed);
     let denied = tempfile::tempfile().map(drop);
-    fastrand::seed(SEED);
+    fastrand::seed(seed);
     let sent = team.send();
     std::fs::remove_dir(&taken).unwrap();
     // Without this it would say nothing: the names come in another way now.

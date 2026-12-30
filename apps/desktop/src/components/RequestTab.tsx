@@ -117,6 +117,7 @@ function isOfAddress(error: CommandError): boolean {
     case "variableInName":
     case "notMadeUp":
     case "madeUpHere":
+    case "tooMuchMadeUp":
     case "mistyped":
     case "twoCredentials":
     case "colonInUser":

@@ -258,13 +258,16 @@ impl Unsent {
     }
 
     /// The same, with what is made up each time that it is sent, by `making`.
-    pub(super) fn made_up(&self, making: &mut MadeUp) -> Self {
+    pub(super) fn made_up(&self, making: &mut MadeUp) -> Result<Self, DraftProblem> {
         let mut sent = self.clone();
         if let Some(given) = &mut sent.given {
             given.made_up(making);
         }
         sent.draft.made_up(making, self.given.is_some());
-        sent
+        if making.is_too_much() {
+            return Err(DraftProblem::TooMuchMadeUp);
+        }
+        Ok(sent)
     }
 
     /// It as a program for somebody else to run is written from it: with all that a send looks at,
@@ -288,7 +291,7 @@ impl Unsent {
         }
         // As a send does, once what is trusted was looked at. What each one will be is not known.
         let mut making = MadeUp::as_word("made-up");
-        let sent = self.made_up(&mut making);
+        let sent = self.made_up(&mut making)?;
         let mut uses = sent.draft.uses(sent.given.clone())?;
         if let Some(problem) = uses.wrong.take() {
             return Err(problem.into());
@@ -356,7 +359,7 @@ impl Unsent {
         let Way { tunnel, vetted } = self.vetted(sources, For::Sending)?;
         // Made up once, after what is trusted is looked at, which is what is written. All that comes
         // next has it: what is asked about, and what the history keeps, is what goes.
-        let sent = self.made_up(&mut MadeUp::now());
+        let sent = self.made_up(&mut MadeUp::now())?;
         let Some(environment) = self.environment.clone() else {
             let values = Values::default();
             let given = sent.given.clone();

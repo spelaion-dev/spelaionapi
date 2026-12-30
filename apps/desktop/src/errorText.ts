@@ -401,6 +401,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.notMadeUp", { name: problem.name });
     case "madeUpHere":
       return t("draft.madeUpHere", { name: problem.name });
+    case "tooMuchMadeUp":
+      return t("draft.tooMuchMadeUp");
     case "mistyped":
       return t("draft.mistyped");
     case "noBaseUrl":

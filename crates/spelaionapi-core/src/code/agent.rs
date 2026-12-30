@@ -1,7 +1,7 @@
 //! A text that asks an agent for the request.
 
 use super::wanted::{Sent, Value, Wanted};
-use crate::collections::variables_in;
+use crate::collections::{has_made_up, variable_names};
 use crate::copied::HIDDEN;
 use crate::trust::visible;
 
@@ -60,7 +60,14 @@ pub(super) fn write(wanted: &Wanted) -> String {
             "\n`{HIDDEN}` is in the place of a secret: ask me for it, and do not send it as it is.\n"
         ));
     }
-    if variables_in(&said).0 > 0 {
+    if has_made_up(&said) {
+        text.push_str(
+            "\nWhat is written as `{{$name}}` is a value for you to make up, of what its name says: \
+             another one each time, unless it has a label after a dot. `{{$guid.order}}` is the \
+             same one in all the request.\n",
+        );
+    }
+    if !variable_names(&said).is_empty() {
         text.push_str("\nWhat is written as `{{name}}` is a variable: ask me what it is worth.\n");
     }
     text + &said

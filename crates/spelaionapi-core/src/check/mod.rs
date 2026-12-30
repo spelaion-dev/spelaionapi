@@ -27,7 +27,9 @@ use crate::collections::{
     is_link, is_reserved, variable_names, works_everywhere,
 };
 use crate::environments::{Environment, EnvironmentsFolder};
+use crate::made_up::MadeUp;
 use crate::problem::FileProblem;
+use crate::send::{Draft, DraftProblem};
 use written_secrets::Ours;
 
 const TEAM_FOLDER: &str = ".spelaion";
@@ -214,6 +216,7 @@ impl Check {
             Defaults::None => {}
             Defaults::Loaded { file, says } => {
                 self.may_have_credentials(file, written_secrets::in_folder(says));
+                self.made_up(file, Draft::of_folder(says));
             }
             Defaults::Broken(problem) => self.does_not_load(problem),
         }
@@ -221,6 +224,7 @@ impl Check {
             match &entry.content {
                 Ok(request) => {
                     self.may_have_credentials(&entry.file, written_secrets::in_request(request));
+                    self.made_up(&entry.file, Draft::of(request));
                     self.body_files(of, &folder.id, &entry.file, request);
                 }
                 Err(problem) => self.does_not_load(problem),
@@ -245,6 +249,19 @@ impl Check {
             requests += self.folder_and_below(of, all, one);
         }
         requests
+    }
+
+    /// What `draft`, which is in `file`, makes up when it is sent and cannot be: nobody could
+    /// send it.
+    fn made_up(&mut self, file: &Path, mut draft: Draft) {
+        draft.made_up(&mut MadeUp::now(), true);
+        // What else is wrong with it was said already, or is known when it is sent.
+        let Ok(uses) = draft.uses(None) else { return };
+        if let Some(problem @ (DraftProblem::NotMadeUp { .. } | DraftProblem::MadeUpHere { .. })) =
+            uses.wrong
+        {
+            self.say(Severity::Error, file, problem.to_string());
+        }
     }
 
     fn may_have_credentials(&mut self, file: &Path, names: Vec<String>) {

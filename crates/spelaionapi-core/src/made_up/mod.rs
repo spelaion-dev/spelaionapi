@@ -20,6 +20,9 @@ use moment::Moment;
 /// The longest that `$randomString` is.
 const LONGEST: u64 = 10_000;
 
+/// In bytes, all that one send makes up: some letters written many times could fill the memory.
+const MOST: usize = 2_000_000;
+
 /// The ones that are not in `invented`, as they are offered to who writes one.
 const OWN: [&str; 7] = [
     "$guid",
@@ -42,6 +45,8 @@ pub(crate) struct MadeUp {
     instead: Option<String>,
     /// All that was made up, as it is written, in no order that says anything.
     asked: BTreeSet<String>,
+    /// How much can still be made up. `None`: it was too much.
+    left: Option<usize>,
 }
 
 impl MadeUp {
@@ -58,6 +63,11 @@ impl MadeUp {
         }
     }
 
+    /// The same, with the variable `name`.
+    pub fn as_variable(name: &str) -> Self {
+        Self::as_word(&format!("{{{{{name}}}}}"))
+    }
+
     fn at(now: Moment) -> Self {
         Self {
             now,
@@ -65,15 +75,35 @@ impl MadeUp {
             labelled: BTreeMap::new(),
             instead: None,
             asked: BTreeSet::new(),
+            left: Some(MOST),
         }
+    }
+
+    /// Whether it stopped, for having made up all that a send can have.
+    pub fn is_too_much(&self) -> bool {
+        self.left.is_none()
     }
 
     /// What `written` is worth, with its `$` and without its braces. `None`: there is none that is
     /// called so, or its options are wrong.
     pub fn one(&mut self, written: &str) -> Option<String> {
+        let left = self.left?;
         let worth = self.worth(written)?;
         self.asked.insert(written.to_owned());
-        Some(self.instead.clone().unwrap_or(worth))
+        if let Some(instead) = &self.instead {
+            return Some(instead.clone());
+        }
+        self.left = left.checked_sub(worth.len());
+        self.left.map(|_| worth)
+    }
+
+    /// The same, as a value of an address: it neither adds a part to the path nor a parameter.
+    pub fn one_of_address(&mut self, written: &str) -> Option<String> {
+        let one = self.one(written)?;
+        Some(match self.instead {
+            Some(_) => one,
+            None => encoded_in_path(&one),
+        })
     }
 
     /// What was made up, as it is written, with its `$`.
@@ -100,14 +130,30 @@ impl MadeUp {
         }
     }
 
-    /// `written`, an address, with what is made up but in its server. It is a value there, and
-    /// neither adds a part to the path nor a parameter.
+    /// The same, in one line, as a header has it.
+    fn in_line(&mut self, value: &mut String) {
+        if value.contains("{{$") {
+            let one_line = |made: String| made.replace('\n', " ");
+            *value = with_made_up(value, |written| self.one(written).map(one_line));
+        }
+    }
+
+    /// `written`, an address, with what is made up but in its server.
     pub fn in_address(&mut self, written: &str) -> String {
-        in_address(written, |one| Some(encoded_in_path(&self.one(one)?)))
+        in_address(written, |one| self.one_of_address(one))
     }
 
     /// One that is turned off is not sent, and stays as it is written.
-    pub fn in_row(&mut self, row: &mut Row) {
+    pub fn in_header(&mut self, header: &mut Row) {
+        if header.enabled
+            && let Some(value) = &mut header.value
+        {
+            self.in_line(value);
+        }
+    }
+
+    /// One that is turned off is not sent, and stays as it is written.
+    fn in_field(&mut self, row: &mut Row) {
         if row.enabled
             && let Some(value) = &mut row.value
         {
@@ -119,11 +165,11 @@ impl MadeUp {
         match auth {
             Auth::None => {}
             Auth::Basic { username, password } => {
-                self.in_value(username);
-                self.in_value(password);
+                self.in_line(username);
+                self.in_line(password);
             }
-            Auth::Bearer { token } => self.in_value(token),
-            Auth::ApiKey { value, .. } => self.in_value(value),
+            Auth::Bearer { token } => self.in_line(token),
+            Auth::ApiKey { value, .. } => self.in_line(value),
         }
     }
 
@@ -150,11 +196,14 @@ impl MadeUp {
                     self.in_value(text);
                 }
             }
-            Body::Form { fields } => fields.iter_mut().for_each(|row| self.in_row(row)),
+            Body::Form { fields } => fields.iter_mut().for_each(|row| self.in_field(row)),
             Body::Multipart { parts } => {
                 for part in parts.iter_mut().filter(|part| part.enabled) {
-                    for value in [&mut part.value, &mut part.content_type] {
-                        value.iter_mut().for_each(|value| self.in_value(value));
+                    if let Some(value) = &mut part.value {
+                        self.in_value(value);
+                    }
+                    if let Some(says) = &mut part.content_type {
+                        self.in_line(says);
                     }
                 }
             }

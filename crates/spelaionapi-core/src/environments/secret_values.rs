@@ -89,6 +89,13 @@ impl Values {
         self
     }
 
+    /// With the text `text` for `name` too.
+    pub fn and(mut self, name: &str, text: &str) -> Self {
+        let text = Worth::Text(text.to_owned());
+        self.by_name.insert(name.to_owned(), text);
+        self
+    }
+
     /// The names of the texts that may be a secret too.
     pub fn may_be_secret(&self) -> impl Iterator<Item = &String> {
         self.may_be.iter().map(|(name, _)| name)

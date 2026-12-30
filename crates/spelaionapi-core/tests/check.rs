@@ -376,6 +376,68 @@ fn a_folder_in_another_case_is_an_error_and_its_secrets_too() {
     assert!(made.check().fails(false));
 }
 
+/// Nobody could send it.
+#[test]
+fn what_cannot_be_made_up_is_an_error() {
+    let request = |more: &str| format!("method = \"POST\"\nurl = \"/a\"\n{more}");
+    let of_nothing = "`{{$nothing}}` cannot be made up";
+    for (file, text, says) in [
+        (
+            "apis/shop/a.toml",
+            request("headers = [{ name = \"X-A\", value = \"{{$guid}} {{$nothing}}\" }]"),
+            Some(of_nothing),
+        ),
+        (
+            "apis/shop/a.toml",
+            request("query = [{ name = \"a\", value = \"{{$nothing}}\" }]"),
+            Some(of_nothing),
+        ),
+        (
+            "apis/shop/a.toml",
+            request("[body]\ntype = \"json\"\ntext = '[\"{{$date:+2y}}\"]'"),
+            Some("`{{$date:+2y}}` cannot be made up"),
+        ),
+        (
+            "apis/shop/a.toml",
+            request("[body]\ntype = \"file\"\nfile = \"{{$randomFileName}}\""),
+            Some("nor in the name of a file"),
+        ),
+        (
+            "apis/shop/in/_folder.toml",
+            "headers = [{ name = \"X-A\", value = \"{{$nothing}}\" }]".to_owned(),
+            Some(of_nothing),
+        ),
+        (
+            "apis/shop/a.toml",
+            request("headers = [{ name = \"X-A\", value = \"{{$guid.a}} {{mine}}\" }]"),
+            None,
+        ),
+        // It is not sent.
+        (
+            "apis/shop/a.toml",
+            request("headers = [{ name = \"X-A\", value = \"{{$nothing}}\", enabled = false }]"),
+            None,
+        ),
+    ] {
+        let made = Repository::good();
+        made.file(file, &text);
+        let findings = made.check().findings;
+        let errors = findings
+            .iter()
+            .filter(|one| one.severity == Severity::Error);
+        let told: Vec<String> = errors.map(ToString::to_string).collect();
+        match says {
+            None => assert_eq!(told, Vec::<String>::new(), "{text}"),
+            Some(says) => {
+                let is_told = told
+                    .iter()
+                    .any(|one| one.contains(says) && one.contains("shop"));
+                assert!(is_told, "{text}: {told:?}");
+            }
+        }
+    }
+}
+
 /// Whoever can read the log of a public CI would have it.
 #[test]
 fn what_a_finding_says_has_no_secret_and_no_line_of_its_own() {
@@ -383,6 +445,10 @@ fn what_a_finding_says_has_no_secret_and_no_line_of_its_own() {
         format!("method = \"POST\"\nurl = \"/\"\n[body]\ntype = \"file\"\nfile = \"{TOKEN}\"");
     for (file, text) in [
         ("apis/shop/a.toml", body),
+        (
+            "apis/shop/a.toml",
+            format!("method = \"GET\"\nurl = \"/{{{{${TOKEN}}}}}\""),
+        ),
         ("environments/e.toml", format!("tunnel = \"{TOKEN}\"")),
         (
             "environments/e.toml",

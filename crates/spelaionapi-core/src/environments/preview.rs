@@ -19,7 +19,8 @@ use crate::send::{BodyShown, Client, Draft, For, HeaderFrom, Made, Uses, Whole, 
 /// In the place of what may be a secret and is written in the request.
 const HIDDEN: &str = "zzhiddenzz";
 
-/// In the place of what is made up when it is sent, as `{{$guid}}`.
+/// In the place of what is made up when it is sent, as `{{$guid}}`: a variable that is worth its
+/// own name, so that what may be a secret is looked for around it as around any other.
 const MADE_UP: &str = "zzmadeupzz";
 
 /// What a request would be sent as. It has no secret, nor what may be one.
@@ -104,22 +105,29 @@ impl Words {
             marks.push((mark, Piece::WhenSent));
         }
         let text = hide(&text);
+        // Where each mark is next: a long text can have thousands of one, and none of another.
+        let next = |mark: &str, from: usize| text[from..].find(mark).map(|at| from + at);
+        let mut places: Vec<Option<usize>> = marks.iter().map(|(mark, _)| next(mark, 0)).collect();
         let mut pieces = Vec::new();
-        let mut rest = text.as_str();
-        while !rest.is_empty() {
-            let next = marks.iter().filter_map(|(mark, piece)| {
-                let at = rest.find(mark.as_str())?;
-                Some((at, mark.len(), piece))
-            });
-            let Some((at, len, piece)) = next.min_by_key(|(at, ..)| *at) else {
-                pieces.push(Piece::Text(rest.to_owned()));
-                break;
-            };
-            if at > 0 {
-                pieces.push(Piece::Text(rest[..at].to_owned()));
+        let mut from = 0;
+        while let Some((at, which)) = (places.iter().enumerate())
+            .filter_map(|(which, at)| Some(((*at)?, which)))
+            .min()
+        {
+            let (mark, piece) = &marks[which];
+            if at > from {
+                pieces.push(Piece::Text(text[from..at].to_owned()));
             }
             pieces.push(piece.clone());
-            rest = &rest[at + len..];
+            from = at + mark.len();
+            for ((mark, _), place) in marks.iter().zip(&mut places) {
+                if place.is_some_and(|at| at < from) {
+                    *place = next(mark, from);
+                }
+            }
+        }
+        if from < text.len() {
+            pieces.push(Piece::Text(text[from..].to_owned()));
         }
         pieces
     }
@@ -134,9 +142,10 @@ impl Unsent {
         if let Some(environment) = &self.environment {
             way.check(environment, sources)?;
         }
-        // As a send does, once what is trusted was looked at. What each one will be is not known.
-        self = self.made_up(&mut MadeUp::as_word(MADE_UP));
-        let mut uses = self.draft.uses(self.given.clone())?;
+        // As a send does, once what is trusted was looked at: what stops it can be in what is made
+        // up. This one is not sent, and what the next one will have is not known.
+        let made_up = self.made_up(&mut MadeUp::now())?;
+        let mut uses = made_up.draft.uses(made_up.given.clone())?;
         if self.environment.is_some()
             && let Some(problem) = uses.wrong.take()
         {
@@ -157,9 +166,9 @@ impl Unsent {
         // As it is sent, but for its secrets: what stops a send is found out here.
         let known = values()?;
         if self.environment.is_some() {
-            send_guard::check_places(&self.draft, &uses, &known)?;
+            send_guard::check_places(&made_up.draft, &uses, &known)?;
         }
-        let sent = (self.draft).outgoing_with(self.given.clone(), &known, For::Seeing)?;
+        let sent = (made_up.draft).outgoing_with(made_up.given.clone(), &known, For::Seeing)?;
         if let Some(environment) = &self.environment {
             check_hosts(environment, &known, &sent.outgoing, sources)?;
         }
@@ -168,15 +177,17 @@ impl Unsent {
         client.open_cookies(&environment);
         let cookies = client.cookies_for(&environment, &sent.outgoing);
 
-        // And with nothing that may be a secret either.
-        let whole = self.draft.whole(self.given.clone(), |_| false)?;
-        let told = told(&self.draft, &whole, &uses, values()?, &words);
-        let (draft, whole) = without_secrets(&self.draft, whole, &told);
+        // And with nothing that may be a secret either, nor what was made up.
+        let shown = self.made_up(&mut MadeUp::as_variable(MADE_UP))?;
+        let whole = shown.draft.whole(shown.given.clone(), |_| false)?;
+        let told = told(&made_up.draft, &whole, &uses, values()?, &words).and(MADE_UP, MADE_UP);
+        let (draft, whole) = without_secrets(&shown.draft, whole, &told);
         let auth = whole.given.auth.clone();
         let made = draft.made(whole, &told, For::Seeing)?;
 
         words.boundary = boundary_of(&draft, &made);
-        let length = length_of(&sent, &known);
+        let is_made_up = made_up.draft.body != self.draft.body;
+        let length = length_of(&sent, &known, is_made_up);
         let headers = headers(&made, &words, &auth, &told, cookies, length);
         let address = made.outgoing.address();
         let address = words.pieces(&address, |text| Hiding::new(HIDDEN).address(text));
@@ -304,16 +315,15 @@ fn boundary_of(draft: &Draft, made: &Made) -> Option<String> {
 
 /// What the `Content-Length` of a body says. A secret that was not read has no length, nor has what
 /// is not made up yet.
-fn length_of(sent: &Made, known: &Values) -> Option<Piece> {
+fn length_of(sent: &Made, known: &Values, is_made_up: bool) -> Option<Piece> {
     let secrets: Vec<String> = known.secrets();
     let words: Vec<String> = secrets.iter().filter_map(|name| known.get(name)).collect();
     let body = sent.outgoing.body();
-    let is_not_known = body.shown().iter().any(|piece| match piece {
-        BodyShown::Text(text) => {
-            text.contains(MADE_UP) || words.iter().any(|word| text.contains(word))
-        }
+    let has_secret = |piece: &BodyShown| match piece {
+        BodyShown::Text(text) => words.iter().any(|word| text.contains(word)),
         BodyShown::File { .. } => false,
-    });
+    };
+    let is_not_known = is_made_up || body.shown().iter().any(has_secret);
     match body.len() {
         _ if !body.has_known_len() => Some(Piece::WhenSent),
         // The request says it itself, if it has to.
