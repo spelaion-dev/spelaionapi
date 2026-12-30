@@ -1397,7 +1397,7 @@
     "tooMuchWork": "opening it would take too much work, more than any program gives it",
     "badPfx": "it is a .pfx that is damaged, or written in a way that cannot be read here",
     "anotherKey": "the key is not the certificate's",
-    "badKey": "its key is damaged, or of a kind that cannot be used",
+    "badKey": "its key is damaged, too large (of more than 8192 bits) or of a kind that cannot be used",
     "badCertificate": "its certificate cannot be used"
   },
   "options": {

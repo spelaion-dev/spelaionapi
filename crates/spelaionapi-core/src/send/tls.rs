@@ -2,6 +2,8 @@
 //! decides (ADR-003), unless the terms of a send say that its server is not verified: that is
 //! asked for send by send, and never for all of them.
 
+#[cfg(test)]
+use std::cell::RefCell;
 use std::collections::HashMap;
 use std::fmt;
 use std::hash::{Hash, Hasher};
@@ -61,15 +63,18 @@ pub(crate) struct ClientKey {
 pub enum IdentityProblem {
     #[error("the key is not the certificate's")]
     AnotherKey,
-    #[error("the key is of a kind that cannot be used, or is damaged")]
+    #[error("the key is damaged, of more than 8192 bits or of a kind that cannot be used")]
     BadKey,
     #[error("the certificate cannot be used")]
     BadCertificate,
 }
 
-/// The kinds whose keys can be large: RSA, and RSA-PSS and DSA, which rustls does not sign with.
-const LARGE_KINDS: [ObjectIdentifier; 3] = [
+/// The kinds whose keys can be large: RSA by the three names that `aws-lc-rs` takes for it (its own,
+/// the one of RSA-OAEP and the one of X.500), and RSA-PSS and DSA, which rustls does not sign with.
+const LARGE_KINDS: [ObjectIdentifier; 5] = [
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.1"),
+    ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.7"),
+    ObjectIdentifier::new_unwrap("2.5.8.1.1"),
     ObjectIdentifier::new_unwrap("1.2.840.113549.1.1.10"),
     ObjectIdentifier::new_unwrap("1.2.840.10040.4.1"),
 ];
@@ -78,26 +83,59 @@ const LARGE_KINDS: [ObjectIdentifier; 3] = [
 /// after all the work, which grows much faster than the key.
 const MOST_BYTES_OF_A_KEY: usize = 6 * 1024;
 
-impl ClientKey {
-    pub fn new(der: PrivateKeyDer<'static>) -> Result<Self, IdentityProblem> {
+/// How a private key is read.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub(crate) enum ReadAs {
+    /// As RSA alone: rustls would read a large one that is refused again as each of the other kinds.
+    Rsa,
+    /// As each kind that rustls signs with, until it is one.
+    AnyKind,
+}
+
+#[cfg(test)]
+thread_local! {
+    /// How each key that this thread read was read: a test counts them, and needs no clock.
+    pub(crate) static READ: RefCell<Vec<ReadAs>> = const { RefCell::new(Vec::new()) };
+}
+
+impl ReadAs {
+    /// `None` for one that is not to be read.
+    fn of(der: &PrivateKeyDer<'_>) -> Option<Self> {
         if der.secret_der().len() > MOST_BYTES_OF_A_KEY {
-            return Err(IdentityProblem::BadKey);
+            return None;
         }
-        let is_of_a_large_kind = match &der {
+        let is_of_a_large_kind = match der {
             PrivateKeyDer::Pkcs1(_) => true,
             PrivateKeyDer::Pkcs8(key) => PrivateKeyInfoRef::try_from(key.secret_pkcs8_der())
                 .is_ok_and(|key| LARGE_KINDS.contains(&key.algorithm.oid)),
             // Not our enum: the other one that it has is of elliptic curves.
             _ => false,
         };
-        let signs = if is_of_a_large_kind {
-            // rustls would read one that is refused again as each of the other kinds.
-            RsaSigningKey::new(&der).map(|key| Arc::new(key) as Arc<dyn SigningKey>)
+        Some(if is_of_a_large_kind {
+            Self::Rsa
         } else {
-            let provider = rustls::crypto::aws_lc_rs::default_provider();
-            provider.key_provider.load_private_key(der.clone_key())
-        };
-        let signs = signs.map_err(|_| IdentityProblem::BadKey)?;
+            Self::AnyKind
+        })
+    }
+
+    /// The only place where a private key is read.
+    pub(crate) fn read(self, der: &PrivateKeyDer<'_>) -> Result<Arc<dyn SigningKey>, TlsError> {
+        #[cfg(test)]
+        READ.with_borrow_mut(|read| read.push(self));
+        match self {
+            Self::Rsa => Ok(Arc::new(RsaSigningKey::new(der)?)),
+            Self::AnyKind => {
+                let provider = rustls::crypto::aws_lc_rs::default_provider();
+                provider.key_provider.load_private_key(der.clone_key())
+            }
+        }
+    }
+}
+
+impl ClientKey {
+    pub fn new(der: PrivateKeyDer<'static>) -> Result<Self, IdentityProblem> {
+        let how = ReadAs::of(&der).ok_or(IdentityProblem::BadKey)?;
+        let signs = how.read(&der).map_err(|_| IdentityProblem::BadKey)?;
         Ok(Self { der, signs })
     }
 

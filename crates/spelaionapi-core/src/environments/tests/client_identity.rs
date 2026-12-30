@@ -18,7 +18,7 @@ use rustls::pki_types::pem::PemObject as _;
 
 use super::*;
 use crate::environments::client_files::{ClientFiles, NotOpened};
-use crate::send::{CertificateDer, IdentityProblem, PrivateKeyDer};
+use crate::send::{CertificateDer, IdentityProblem, PrivateKeyDer, READ, ReadAs};
 
 const AES: &[u8] = include_bytes!("../../../tests/fixtures/client-certificates/aes-256.pfx");
 const NO_MAC: &[u8] = include_bytes!("../../../tests/fixtures/client-certificates/no-mac.pfx");
@@ -350,68 +350,140 @@ fn a_pfx_with_more_certificates_than_anybody_has_is_not_looked_at() {
     assert_eq!(with(51), TlsFileProblem::TooMuchWork);
 }
 
+const LARGE: &[u8] = include_bytes!("../../../tests/fixtures/client-certificates/rsa-8192.p8");
+const TOO_LARGE: &[u8] = include_bytes!("../../../tests/fixtures/client-certificates/rsa-16384.p8");
+
+/// The names that an RSA key can have: its own, the one of RSA-OAEP and the one of X.500.
+const RSA_NAMES: [&str; 3] = ["1.2.840.113549.1.1.1", "1.2.840.113549.1.1.7", "2.5.8.1.1"];
+
+/// A private key that says that it is of the kind `oid`, whatever it is.
+fn key_of_kind(oid: &str, parameters: Option<AnyRef<'_>>, key: &[u8]) -> Vec<u8> {
+    let oid = ObjectIdentifier::new_unwrap(oid);
+    let kind = AlgorithmIdentifierRef { oid, parameters };
+    let key = PrivateKeyInfoRef::new(kind, OctetStringRef::new(key).unwrap());
+    key.to_der().unwrap()
+}
+
+/// The numbers of the key of 8192 bits, and the same with one that is wrong.
+fn large_numbers() -> (Vec<u8>, Vec<u8>) {
+    let key = PrivateKeyInfoRef::try_from(LARGE).unwrap();
+    let whole = key.private_key.as_bytes().to_vec();
+    let mut damaged = whole.clone();
+    let at = damaged.len() - 300;
+    damaged[at] ^= 1;
+    (whole, damaged)
+}
+
+/// A `.pfx` with `certificates` and then `keys`, which cost nothing to open.
+fn pfx_of(certificates: &[Certificate], keys: &[Vec<u8>]) -> Vec<u8> {
+    let mut store = KeyStore::new();
+    for (n, one) in certificates.iter().enumerate() {
+        store.add_entry(&n.to_string(), KeyStoreEntry::Certificate(one.clone()));
+    }
+    for (n, key) in keys.iter().enumerate() {
+        let key = PrivateKeyChain::new(n.to_string(), PrivateKey::from_der(key).unwrap(), []);
+        store.add_entry(&format!("key {n}"), KeyStoreEntry::PrivateKeyChain(key));
+    }
+    let writer = store.writer(SECRET).encryption_iterations(1);
+    writer.mac_iterations(1).write().unwrap()
+}
+
 /// A file can have many keys: to read each one again for each certificate, or as each kind of key
 /// that there is, takes minutes.
 #[test]
 fn a_large_key_is_read_once_and_one_that_is_too_large_is_not_read() {
-    let large = include_bytes!("../../../tests/fixtures/client-certificates/rsa-8192.p8");
-    let too_large = include_bytes!("../../../tests/fixtures/client-certificates/rsa-16384.p8");
-    let of_kind = |oid, parameters, key: &[u8]| {
-        let oid = ObjectIdentifier::new_unwrap(oid);
-        let kind = AlgorithmIdentifierRef { oid, parameters };
-        let key = PrivateKeyInfoRef::new(kind, OctetStringRef::new(key).unwrap());
-        key.to_der().unwrap()
-    };
-    let mut damaged = large.to_vec();
-    damaged[large.len() - 300] ^= 1;
-    let rsa = PrivateKeyInfoRef::try_from(&large[..]).unwrap();
-    let pss = of_kind("1.2.840.113549.1.1.10", None, rsa.private_key.as_bytes());
+    let (whole, damaged) = large_numbers();
     let (p, q) = ([0xff; 1024], [0xff; 32]);
     let numbers = [&p[..], &q, &p[1..]].map(|number| UintRef::new(number).unwrap());
     let numbers = numbers.to_vec().to_der().unwrap();
     let secret = UintRef::new(&q[1..]).unwrap().to_der().unwrap();
     let numbers = AnyRef::from_der(&numbers).unwrap();
-    let dsa = of_kind("1.2.840.10040.4.1", Some(numbers), &secret);
+    let pss = key_of_kind("1.2.840.113549.1.1.10", None, &whole);
+    let dsa = key_of_kind("1.2.840.10040.4.1", Some(numbers), &secret);
+    let of_a_curve = KeyPair::generate().unwrap().serialize_der();
 
-    let took = |what: &dyn Fn()| {
-        let before = Instant::now();
-        what();
-        before.elapsed()
-    };
+    use IdentityProblem::{AnotherKey, BadKey};
+    let once = |how| vec![how; 10];
+    let mut cases = vec![
+        ("RSA-PSS", pss, BadKey, once(ReadAs::Rsa)),
+        ("DSA", dsa, BadKey, once(ReadAs::Rsa)),
+        ("a curve", of_a_curve, AnotherKey, once(ReadAs::AnyKind)),
+        ("too large", TOO_LARGE.to_vec(), BadKey, vec![]),
+    ];
+    for name in RSA_NAMES {
+        for (numbers, expected) in [(&whole, AnotherKey), (&damaged, BadKey)] {
+            let key = key_of_kind(name, Some(AnyRef::NULL), numbers);
+            cases.push((name, key, expected, once(ReadAs::Rsa)));
+        }
+    }
     let certificate = CertificateDer::from_pem_slice(CLIENT.as_bytes()).unwrap();
     let certificate = Certificate::from_der(&certificate).unwrap();
-    for (key, expected, most, as_one_of) in [
-        (&large[..], IdentityProblem::AnotherKey, 40, &large[..]),
-        (&damaged, IdentityProblem::BadKey, 40, &damaged),
-        (&pss, IdentityProblem::BadKey, 40, &pss),
-        (&dsa, IdentityProblem::BadKey, 40, &dsa),
-        (too_large, IdentityProblem::BadKey, 20, large),
+    for (name, key, expected, read) in cases {
+        let file = pfx_of(&vec![certificate.clone(); 30], &vec![key; 10]);
+        READ.take();
+        let told = ClientFiles::new(file, None).open(Some(&Secret::new(SECRET)));
+        let told = of_its_own(told.unwrap_err().1);
+        assert_eq!(told, TlsFileProblem::Identity(expected), "{name}");
+        assert_eq!(READ.take(), read, "{name}");
+    }
+}
+
+/// To read one as RSA alone is to stop at the first refusal, and no key that rustls would read is
+/// lost for it.
+#[test]
+fn a_key_that_is_read_as_rsa_alone_is_one_that_no_other_kind_would_read() {
+    let (whole, damaged) = large_numbers();
+    let names = RSA_NAMES.map(|name| (name, Some(AnyRef::NULL)));
+    let pss = ("1.2.840.113549.1.1.10", None);
+    for (name, parameters) in names.into_iter().chain([pss]) {
+        let is_rsa = parameters.is_some();
+        for (numbers, is_read) in [(&whole, is_rsa), (&damaged, false)] {
+            let key = PrivateKeyDer::Pkcs8(key_of_kind(name, parameters, numbers).into());
+            let [alone, any] = [ReadAs::Rsa, ReadAs::AnyKind].map(|how| how.read(&key).err());
+            assert_eq!([alone.is_none(), any.is_none()], [is_read; 2], "{name}");
+            assert_eq!(alone, RsaSigningKey::new(&key).err(), "{name}");
+            assert!(alone.is_none() || alone != any, "{name}");
+        }
+    }
+}
+
+/// As a program writes them that exports all that it has: also what this one does not know.
+#[test]
+fn a_key_that_cannot_be_read_does_not_hide_the_others() {
+    let (whole, damaged) = large_numbers();
+    let key = KeyPair::generate().unwrap();
+    let me = made("me", &key, (-5, 300), None, false);
+    let own = key.serialize_der();
+    let pem = format!(
+        "-----BEGIN CERTIFICATE-----\n{}\n-----END CERTIFICATE-----\n",
+        STANDARD.encode(me.as_der())
+    );
+    for (name, bad) in [
+        (
+            "damaged",
+            key_of_kind(RSA_NAMES[0], Some(AnyRef::NULL), &damaged),
+        ),
+        (
+            "RSA-PSS",
+            key_of_kind("1.2.840.113549.1.1.10", None, &whole),
+        ),
+        ("not known", key_of_kind("1.3.101.113", None, &own)),
+        ("too large", TOO_LARGE.to_vec()),
     ] {
-        let read = || drop(RsaSigningKey::new(&PrivateKeyDer::Pkcs8(as_one_of.into())));
-        let once = (0..3).map(|_| took(&read)).min().unwrap();
-        let mut store = KeyStore::new();
-        for n in 0..30 {
-            let one = KeyStoreEntry::Certificate(certificate.clone());
-            store.add_entry(&n.to_string(), one);
+        for keys in [
+            vec![bad.clone(), own.clone()],
+            vec![own.clone(), bad.clone()],
+            vec![bad.clone(), bad.clone(), own.clone(), bad.clone()],
+        ] {
+            let both = ClientFiles::new(pfx_of(std::slice::from_ref(&me), &keys), None);
+            let apart = ClientFiles::new(pem.clone().into(), Some(pfx_of(&[], &keys)));
+            for files in [both, apart] {
+                let opened = files.open(Some(&Secret::new(SECRET)));
+                let opened = opened.unwrap_or_else(|told| panic!("{name}: {told:?}"));
+                assert_eq!(opened.chain().len(), 1, "{name}");
+                assert_eq!(&opened.chain()[0][..], me.as_der(), "{name}");
+            }
         }
-        for n in 0..10 {
-            let key = PrivateKey::from_der(key).unwrap();
-            let key = PrivateKeyChain::new("1", key, []);
-            store.add_entry(&format!("key {n}"), KeyStoreEntry::PrivateKeyChain(key));
-        }
-        let writer = store.writer(SECRET).encryption_iterations(1);
-        let files = ClientFiles::new(writer.mac_iterations(1).write().unwrap(), None);
-        let open = || {
-            let (_, told) = files.open(Some(&Secret::new(SECRET))).unwrap_err();
-            assert_eq!(of_its_own(told), TlsFileProblem::Identity(expected));
-        };
-        // This computer may be doing something else.
-        let took: Vec<_> = (0..3).map(|_| took(&open)).collect();
-        assert!(
-            took.iter().any(|took| *took < once * most),
-            "of {} bytes, {expected}: {took:?}, and to read one is {once:?}",
-            key.len()
-        );
     }
 }
 

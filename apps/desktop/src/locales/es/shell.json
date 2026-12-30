@@ -1397,7 +1397,7 @@
     "tooMuchWork": "abrirlo costaría demasiado trabajo, más del que le da ningún programa",
     "badPfx": "es un .pfx dañado, o escrito de una forma que aquí no se puede leer",
     "anotherKey": "la clave no es la del certificado",
-    "badKey": "su clave está dañada, o es de un tipo que no se puede usar",
+    "badKey": "su clave está dañada, es demasiado grande (de más de 8192 bits) o es de un tipo que no se puede usar",
     "badCertificate": "su certificado no se puede usar"
   },
   "options": {
