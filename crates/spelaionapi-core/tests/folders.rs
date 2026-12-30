@@ -1,11 +1,12 @@
 //! The teams' folders that are open beside the person's own: each thing is looked for only in the
 //! one that its id says.
 
+mod keychain;
+
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use spelaion_files::profiles::parse_profile;
-use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{Body, BodyFileProblem, Request, SaveError, TreeItem};
 use spelaionapi_core::environments::{
     Cell, ChangeError, OpenError, ProfileSays, Profiles, SecretsInCopy, Shown, UsedBy,
@@ -271,7 +272,7 @@ fn nothing_goes_through_a_link_that_is_above_a_teams_folder() {
             .create_environment(Some(&team.id()), "New")
             .unwrap_err(),
     );
-    let keychain = SecretSources::system().keychain;
+    let keychain = keychain::sources().keychain;
     let (typed, keychain) = (BTreeMap::new(), keychain.as_ref());
     let saved = folders.save_environment(&live, &says, &says, &typed, &[], keychain);
     is_link(&saved.unwrap_err());
@@ -342,7 +343,7 @@ fn what_is_done_with_a_teams_files_stays_in_them() {
 
     let id = folders.create_environment(Some(&one.id()), "Test").unwrap();
     assert_eq!(id, one.id_of("test"));
-    let keychain = SecretSources::system().keychain;
+    let keychain = keychain::sources().keychain;
     folders.delete_environment(&id, keychain.as_ref()).unwrap();
     assert!(!person.at("one/.spelaion/environments/test.toml").exists());
 }
@@ -354,7 +355,7 @@ fn environments_are_copied_in_their_folder_and_seen_beside_the_others() {
     let person = Person::new();
     let (one, two) = (person.open("one"), person.open("two"));
     let folders = person.folders();
-    let sources = SecretSources::system();
+    let sources = keychain::sources();
     let (live, theirs) = ("live".to_owned(), one.id_of("live"));
     for (id, copy, file) in [
         (&live, "test".to_owned(), "personal"),
@@ -642,7 +643,7 @@ fn naming_a_profile_from_the_app_does_not_trust_what_it_says() {
     let was = folders.read_environment(&id).unwrap();
     let mut now = was.clone();
     now.tunnel = Some("office".to_owned());
-    let keychain = SecretSources::system().keychain;
+    let keychain = keychain::sources().keychain;
     let nothing = BTreeMap::new();
     folders
         .save_environment(&id, &was, &now, &nothing, &[], keychain.as_ref())
@@ -708,7 +709,7 @@ fn a_profile_that_an_environment_goes_through_is_not_deleted() {
     environment("two/.spelaion", "each", "tunnel = \"${user.way}\"");
 
     let folders = person.folders();
-    let sources = SecretSources::system();
+    let sources = keychain::sources();
     let users = folders.profile_users(&sources).unwrap();
     let told = |id: &str| -> Vec<String> {
         let of = |by: &UsedBy| format!("{} {:?}", by.environment, by.team.as_deref());
@@ -748,7 +749,7 @@ fn a_profile_that_an_environment_goes_through_is_not_deleted() {
 fn a_profile_is_made_where_it_is_said_and_only_there() {
     let person = Person::new();
     let (one, two) = (person.open("one"), person.open("two"));
-    let (folders, sources) = (person.folders(), SecretSources::system());
+    let (folders, sources) = (person.folders(), keychain::sources());
     let hop = |host: &str| {
         let text = format!("schema_version = 1\n[[hops]]\nhost = \"{host}\"\nuser = \"ana\"");
         ProfileSays::from(&parse_profile(Path::new("p.toml"), &text).unwrap())

@@ -1,6 +1,7 @@
 //! The trust of team folders, from their files to what is sent; and what tries to have something
 //! sent that the person has not reviewed.
 
+mod keychain;
 mod real_folder;
 mod servers;
 
@@ -174,7 +175,7 @@ fn draft_of(says: &Request) -> Draft {
 fn sources() -> SecretSources {
     SecretSources {
         environment: Arc::new(|name| Some(format!("worth-of-{name}"))),
-        ..SecretSources::system()
+        ..keychain::sources()
     }
 }
 
@@ -810,7 +811,7 @@ fn no_secret_is_read_or_asked_for_before_a_body_that_changed_is_refused() {
     team.pull(BODY, "[1]", "[2]");
     let sources = SecretSources {
         environment: Arc::new(|name| panic!("{name} was read")),
-        ..SecretSources::system()
+        ..keychain::sources()
     };
     let refused = refusal(team.unsent().prepare(&sources));
     assert_eq!(items(&refused), [BODY]);
@@ -1173,7 +1174,7 @@ fn a_folder_that_lost_what_it_gave_is_still_news_once_it_is_renamed() {
 
 #[test]
 fn an_environment_that_the_person_saves_is_trusted_too() {
-    let keychain = SecretSources::system().keychain;
+    let keychain = keychain::sources().keychain;
     let save = |team: &Team| {
         let was = team.environments().open("live").unwrap().says;
         let mut now = was.clone();
@@ -1236,7 +1237,7 @@ fn save_office(team: &Team, host: &str) {
     let opened = environments.open_profile("eu/office").unwrap();
     let mut says = ProfileSays::from(&opened.says);
     says.hops[0].host = host.into();
-    let keychain = SecretSources::system().keychain;
+    let keychain = keychain::sources().keychain;
     let none = std::collections::BTreeMap::new();
     environments
         .save_profile(
@@ -1252,7 +1253,7 @@ fn save_office(team: &Team, host: &str) {
 fn new_profile(team: &Team, name: &str) {
     let text = "schema_version = 1\n[[hops]]\nhost = \"mine.test\"\nuser = \"ana\"";
     let says = parse_profile(std::path::Path::new("p.toml"), text).unwrap();
-    let keychain = SecretSources::system().keychain;
+    let keychain = keychain::sources().keychain;
     let none = std::collections::BTreeMap::new();
     let says = ProfileSays::from(&says);
     let environments = team.environments();
