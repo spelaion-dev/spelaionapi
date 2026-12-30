@@ -259,6 +259,7 @@ export const commands = {
 	 *  worth there. Reads no secret.
 	 */
 	variablesOf: (environment: string | null) => typedError<UsedVariableItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("variables_of", { environment })),
+	madeUpValues: () => typedError<MadeUpItem[], CommandError_Serialize>(__TAURI_INVOKE("made_up_values")),
 	/**
 	 *  What a tab's request would be sent as, with what its folders give and the cookies that would
 	 *  go with it. Sends nothing and reads no secret.
@@ -1104,7 +1105,7 @@ export type DraftItem_Serialize = {
 };
 
 /**  Why a draft is not sent. */
-export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "serverInPath" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
+export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "notMadeUp"; name: string } | { kind: "madeUpHere"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "serverInPath" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  What is typed for how long it may take is no time. */
@@ -1650,6 +1651,13 @@ export type ListedItem_Serialize = {
 
 /**  What a body can be shown as. */
 export type LookItem = "text" | "json" | "xml" | "csv" | "picture";
+
+/**  What can be made up when a request is sent, and what it could be. */
+export type MadeUpItem = {
+	/**  With its `$`, and without its braces. */
+	name: string,
+	example: string,
+};
 
 /**  A program that runs an agent. */
 export type McpClientItem = "claudeCode" | "claudeDesktop" | "codex" | "cursor" | "windsurf" | "antigravity";
@@ -2212,7 +2220,7 @@ export type RequestItem_Serialize = {
 };
 
 /**  What a request's file or a folder's says that it cannot. */
-export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
+export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "madeUpInServer" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
 
 export type ResponsePlaceItem = "below" | "beside";
 

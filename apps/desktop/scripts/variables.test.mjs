@@ -2,7 +2,7 @@
 // started, and what completes it.
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { isVariableName, matching, pieces, startedAt, suggestedVariable, variableAt, variablesIn } from "../src/variables.ts";
+import { isMadeUp, isVariableName, matching, offered, pieces, startedAt, suggestedVariable, variableAt, variablesIn } from "../src/variables.ts";
 
 const names = (text) => variablesIn(text).map(({ name }) => name);
 const kinds = (text) => pieces(text).map(({ kind, from, to }) => [kind, text.slice(from, to)]);
@@ -11,6 +11,23 @@ test("a variable is a name between double braces, as the core reads it", () => {
   assert.deepEqual(names("{{host}}/v1/{{user.id}}?{{a-b_2}}"), ["host", "user.id", "a-b_2"]);
   assert.deepEqual(names("{host} {{}} {{ host }} {{ho st}}"), []);
   assert.deepEqual(kinds("a{{b}}{{c d}}"), [["text", "a"], ["variable", "{{b}}"], ["mistyped", "{{"], ["text", "c d}}"]]);
+});
+
+test("what is made up has a dollar, and is no variable", () => {
+  assert.deepEqual(kinds("{{$guid.a}}{{$date:+2d}}"), [["made", "{{$guid.a}}"], ["made", "{{$date:+2d}}"]]);
+  assert.deepEqual(kinds("{{$}}{{a:b}}").map(([kind]) => kind), ["mistyped", "text", "mistyped", "text"]);
+  assert.deepEqual(names("{{$guid}}{{a}}"), ["a"]);
+  const all = [{ name: "$guid" }, { name: "$date:+2d" }];
+  for (const one of ["$guid", "$guid.order", "$date", "$date:-1w"]) assert.ok(isMadeUp(one, all), one);
+  for (const one of ["$gui", "$guide", "guid"]) assert.ok(!isMadeUp(one, all), one);
+});
+
+test("what can be made up goes after the variables, and alone after a dollar", () => {
+  assert.deepEqual(offered("", ["a"], ["$b"]), ["a", "$b"]);
+  assert.deepEqual(offered("b", ["a"], ["$b"]), ["a"]);
+  assert.deepEqual(offered("$", ["a"], ["$b"]), ["$b"]);
+  assert.deepEqual(startedAt("{{$da", "te:+2d}}!"), { from: 2, to: 13, typed: "$da" });
+  assert.deepEqual(startedAt("{{", "$guid}}"), { from: 2, to: 9, typed: "" });
 });
 
 test("the pieces are the whole text, whatever it has", () => {

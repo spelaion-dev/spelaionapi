@@ -50,7 +50,7 @@ same change. Percentages, `fr`, the viewport's units, `0` and `auto` are layout 
   method is plain monospace text: color is kept for the status code and the environment's type.
 - **The editor's colors.** `--code-name`, `--code-string` and `--code-literal` color a body's
   JSON or XML on `--editor-bg`, at 4.5:1 there and on a selection. `--code-variable` colors a
-  `{{name}}`, in the editor and in every field that takes one; without a value it is `--danger-fg`
+  `{{name}}`, in the editor and in every field that takes one, and a `{{$name}}`; without a value it is `--danger-fg`
   with a wavy line under it, and who hears the page is told.
 - **Shape.** `--radius-sm` for badges, `--radius-md` for controls and list items,
   `--radius-panel` for the workspace's panels, `--radius-lg` for menus and dialogs. Only a menu,

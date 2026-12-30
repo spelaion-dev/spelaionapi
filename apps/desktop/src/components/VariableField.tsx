@@ -4,8 +4,8 @@ import { useTranslation } from "react-i18next";
 import { worthText } from "../environmentTexts";
 import { hasValue } from "../useVariables";
 import type { FieldTarget } from "../variableTarget";
-import { MOST, matching, nameOf, pieces, startedAt, variableAt, variablesIn } from "../variables";
-import { useKnownVariables, useVariableActions } from "./Variables";
+import { isMadeUp, MOST, matching, nameOf, offered, pieces, startedAt, type Piece, variableAt, variablesIn } from "../variables";
+import { useKnownVariables, useMadeUp, useVariableActions } from "./Variables";
 
 /** What a list offers, and what it writes from `from` to `to`. */
 type Offer = {
@@ -49,6 +49,7 @@ export function VariableField({ className, value, type = "text", called = "", ta
   const shown = useRef<HTMLSpanElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const variables = useKnownVariables();
+  const madeUp = useMadeUp();
   const actions = useVariableActions();
   /** The list that is open: where the cursor was, and what is selected. */
   const [open, setOpen] = useState<{ readonly caret: number; readonly selected: number } | null>(null);
@@ -56,13 +57,20 @@ export function VariableField({ className, value, type = "text", called = "", ta
   const offers = takesVariables || suggestions.length > 0;
   const isColoured = takesVariables && type === "text" && value.includes("{{");
   const found = useMemo(() => (isColoured ? variablesIn(value) : []), [isColoured, value]);
-  const without = variables === null ? [] : [...new Set(found.map(({ name }) => name))].filter((name) => !hasValue(variables.worth.get(name)));
+  /** Whether a piece is a variable with no value, or what nothing makes up. */
+  const isWithout = (piece: Piece) => {
+    const name = nameOf(value, piece);
+    if (piece.kind === "made") return madeUp.length > 0 && !isMadeUp(name, madeUp);
+    return piece.kind === "variable" && variables !== null && !hasValue(variables.worth.get(name));
+  };
+  const drawn = isColoured ? pieces(value) : [];
+  const without = [...new Set(drawn.filter(isWithout).map((piece) => nameOf(value, piece)))];
 
   const offerAt = (text: string, caret: number): Offer | null => {
     const started = takesVariables ? startedAt(text.slice(0, caret), text.slice(caret)) : null;
     if (started !== null) {
-      const all = matching(variables?.all ?? [], started.typed, ({ name }) => name);
-      const options = all.slice(0, MOST).map(({ name, worth }) => ({ label: name, detail: worthText(t, worth), text: `${name}}}` }));
+      const all = matching(offered(started.typed, variables?.all ?? [], madeUp), started.typed, ({ name }) => name);
+      const options = all.slice(0, MOST).map((one) => ({ label: one.name, detail: "example" in one ? one.example : worthText(t, one.worth), text: `${one.name}}}` }));
       return options.length === 0 ? null : { from: started.from, to: started.to, options, total: all.length };
     }
     if (caret !== text.length) return null;
@@ -276,12 +284,11 @@ export function VariableField({ className, value, type = "text", called = "", ta
         <span className={`${className} variable-field-over`} aria-hidden="true">
           <span className="variable-field-clip">
             <span ref={shown} className="variable-field-text">
-              {pieces(value).map((piece) => {
+              {drawn.map((piece) => {
                 const text = value.slice(piece.from, piece.to);
-                if (piece.kind !== "variable") return <span key={piece.from}>{text}</span>;
-                const isWithout = variables !== null && !hasValue(variables.worth.get(nameOf(value, piece)));
+                if (piece.kind === "text" || piece.kind === "mistyped") return <span key={piece.from}>{text}</span>;
                 return (
-                  <span key={piece.from} data-variable={placeOf.get(piece.from)} className={isWithout ? "code-variable code-variable-without" : "code-variable"}>
+                  <span key={piece.from} data-variable={placeOf.get(piece.from)} className={isWithout(piece) ? "code-variable code-variable-without" : "code-variable"}>
                     {text}
                   </span>
                 );

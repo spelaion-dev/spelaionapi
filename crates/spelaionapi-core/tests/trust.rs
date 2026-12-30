@@ -361,6 +361,26 @@ fn a_name_and_a_description_are_for_people() {
     ready(team.send());
 }
 
+/// What is read and trusted is what is written: that each send has another value is no change,
+/// and what is written is (ADR-008).
+#[test]
+fn what_is_made_up_is_reviewed_as_it_is_written() {
+    let team = Team::trusted();
+    let row = "url = \"/import\"\nheaders = [{ name = \"X-Id\", value = \"{{$guid}}\" }]";
+    team.pull(REQUEST, "url = \"/import\"", row);
+    let review = refusal(team.send());
+    assert!(
+        told(&review).iter().any(|one| one.contains("{{$guid}}")),
+        "{:?}",
+        told(&review)
+    );
+    team.trust();
+    ready(team.send());
+    ready(team.send());
+    team.pull(REQUEST, "$guid", "$randomPassword");
+    refusal(team.send());
+}
+
 /// What is compared is what the tab has, and not what its file says by the time it is sent.
 #[test]
 fn a_tab_that_read_another_file_is_not_sent_once_the_file_is_back() {

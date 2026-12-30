@@ -115,6 +115,8 @@ function isOfAddress(error: CommandError): boolean {
     // These can be anywhere in the request.
     case "variable":
     case "variableInName":
+    case "notMadeUp":
+    case "madeUpHere":
     case "mistyped":
     case "twoCredentials":
     case "colonInUser":

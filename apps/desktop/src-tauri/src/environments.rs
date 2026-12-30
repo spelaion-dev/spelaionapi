@@ -24,6 +24,7 @@ use spelaionapi_core::environments::{
     set_active_environment,
 };
 use spelaionapi_core::folders::{Placed, TeamFolder};
+use spelaionapi_core::made_up::{self, Example};
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Draft, IdentityProblem};
@@ -476,6 +477,21 @@ pub async fn variables_of(environment: Option<String>) -> CmdResult<Vec<UsedVari
         None => Ok(Vec::new()),
     })
     .await
+}
+
+/// What can be made up when a request is sent, and what it could be.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct MadeUpItem {
+    /// With its `$`, and without its braces.
+    pub name: String,
+    pub example: String,
+}
+
+#[command]
+pub async fn made_up_values() -> CmdResult<Vec<MadeUpItem>> {
+    let item = |Example { name, example }| MadeUpItem { name, example };
+    Ok(made_up::examples().into_iter().map(item).collect())
 }
 
 /// What can be told of a variable is the core's to say, of those that a request uses: this one

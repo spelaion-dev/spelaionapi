@@ -18,6 +18,7 @@ use crate::send::{Draft, DraftProblem};
 use crate::trust::TrustedFolders;
 
 mod links;
+mod made_up;
 mod preview;
 
 /// The secret of every test: it is in no error and in no `Debug`.

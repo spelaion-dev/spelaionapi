@@ -87,6 +87,7 @@ pub enum RequestProblemItem {
     QueryInUrl,
     CredentialsInUrl,
     Braces,
+    MadeUpInServer,
     NoPathValue { name: String },
     UnusedPathValue { name: String },
     LiteralSecret,
@@ -124,6 +125,7 @@ impl From<&RequestProblem> for RequestProblemItem {
             RequestProblem::QueryInUrl => Self::QueryInUrl,
             RequestProblem::CredentialsInUrl => Self::CredentialsInUrl,
             RequestProblem::Braces => Self::Braces,
+            RequestProblem::MadeUpInServer => Self::MadeUpInServer,
             RequestProblem::NoPathValue { name } => Self::NoPathValue { name: name.clone() },
             RequestProblem::UnusedPathValue { name } => {
                 Self::UnusedPathValue { name: name.clone() }

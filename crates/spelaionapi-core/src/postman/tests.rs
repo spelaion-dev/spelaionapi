@@ -509,22 +509,63 @@ fn thousands_of_secrets_with_one_name_are_read_in_the_time_of_reading_them() {
 #[test]
 fn a_name_that_cannot_be_one_here_changes_everywhere() {
     let (request, import) = one(json!({
-        "url": "{{base url}}/{{$guid}}/{{Token}}/{{token}}", "method": "POST",
-        "body": { "mode": "raw", "raw": "{{ base url }} {{$guid}}" },
+        "url": "{{base url}}/{{$nothing}}/{{Token}}/{{token}}", "method": "POST",
+        "body": { "mode": "raw", "raw": "{{ base url }} {{$nothing}}" },
     }));
-    assert_eq!(request.url, "/{{dynamic.guid}}/{{Token}}/{{token_2}}");
+    assert_eq!(request.url, "/{{dynamic.nothing}}/{{Token}}/{{token_2}}");
     let base = import.collections[0].says.base_url.as_deref();
     assert_eq!(base, Some("{{base_url}}"));
     let Some(Body::Text(Content::Text { text, .. })) = request.body else {
         panic!("{:?}", request.body);
     };
-    assert_eq!(text, "{{base_url}} {{dynamic.guid}}");
-    let (from, to) = ("$guid".to_owned(), "dynamic.guid".to_owned());
+    assert_eq!(text, "{{base_url}} {{dynamic.nothing}}");
+    let (from, to) = ("$nothing".to_owned(), "dynamic.nothing".to_owned());
     assert!(whats(&import).contains(&&What::Dynamic { from, to }));
     assert_eq!(
         import.no_value,
-        ["Token", "base_url", "dynamic.guid", "token_2"]
+        ["Token", "base_url", "dynamic.nothing", "token_2"]
     );
+}
+
+#[test]
+fn what_postman_makes_up_stays_where_it_can_be() {
+    let row = |value: &str| json!([{ "key": "a", "value": value }]);
+    let (request, import) = one(json!({
+        "url": { "raw": "http://a.example/{{$guid}}/:id?at={{ $timestamp }}",
+            "variable": [{ "key": "id", "value": "{{$randomInt}}" }] },
+        "method": "POST",
+        "header": [{ "key": "X-Id", "value": "{{$randomUUID}}" }],
+        "body": { "mode": "urlencoded", "urlencoded": row("{{$randomEmail}}") },
+    }));
+    assert_eq!(request.url, "/{{$guid}}/{id}");
+    assert_eq!(request.path["id"], "{{$randomInt}}");
+    assert_eq!(request.query[0].value.as_deref(), Some("{{$timestamp}}"));
+    assert_eq!(request.headers[0].value.as_deref(), Some("{{$randomUUID}}"));
+    let Some(Body::Form { fields }) = request.body else {
+        panic!("{:?}", request.body);
+    };
+    assert_eq!(fields[0].value.as_deref(), Some("{{$randomEmail}}"));
+    assert_eq!(import.no_value, Vec::<String>::new());
+    assert_eq!(whats(&import), Vec::<&What>::new());
+
+    // A server, what says who sends and the value of a variable are never made up.
+    let (request, import) = one(json!({
+        "url": "http://{{$randomDomainName}}/a",
+        "auth": { "type": "bearer", "bearer": [{ "key": "token", "value": "{{$guid}}" }] },
+    }));
+    let token = "{{dynamic.guid}}".to_owned();
+    assert_eq!(request.auth, Some(Auth::Bearer { token }));
+    let base = import.collections[0].says.base_url.as_deref();
+    assert_eq!(base, Some("http://{{dynamic.randomDomainName}}"));
+    assert_eq!(
+        import.no_value,
+        ["dynamic.guid", "dynamic.randomDomainName"]
+    );
+    let import = read(&[collection(json!({
+        "variable": row("{{$guid}}"),
+        "item": [{ "name": "a", "request": { "url": "http://a.example/{{a}}" } }],
+    }))]);
+    assert_eq!(import.no_value, ["a"]);
 }
 
 #[test]

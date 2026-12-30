@@ -1,6 +1,6 @@
 # ADR-008: Values made up when a request is sent
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @frglez)
 - **Date:** 2026-12-29
 - **Work item:** API-91
 - **Changes:** ADR-002, "Variables", in what a `{{` can start. The rest of ADR-002 holds

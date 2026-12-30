@@ -11,10 +11,11 @@ use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
     Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Request, Row,
-    Together, encoded_in_path, fill_path, has_mistyped, replace_in_address, replaced,
-    start_of_address, variable_names,
+    Together, encoded_in_path, fill_path, replace_in_address, replaced, start_of_address,
+    variable_names, with_made_up,
 };
 use crate::environments::Values;
+use crate::made_up::{self, MadeUp};
 use crate::trust::FileNow;
 
 /// What a tab has. It may hold a secret that the person typed: `Debug` shows only its method.
@@ -53,6 +54,15 @@ pub enum DraftProblem {
     /// `{{name}}` is never sent as text, and nothing gives it a value.
     #[error("the variable `{name}` has no value")]
     Variable { name: String },
+    /// With its `$`. It is never sent as text either.
+    #[error(
+        "`{{{{{name}}}}}` cannot be made up: there is none that is called so, or its options are wrong"
+    )]
+    NotMadeUp { name: String },
+    #[error(
+        "`{{{{{name}}}}}` is not made up in the server of an address, nor in the name of a file"
+    )]
+    MadeUpHere { name: String },
     #[error("a `{{{{` starts no variable")]
     Mistyped,
     #[error("the name `{name}` cannot have a variable")]
@@ -112,8 +122,8 @@ pub(crate) struct Uses {
     pub in_files: Vec<String>,
     /// The ones that only say which server a folder's credential is for. They are not sent.
     pub to_compare: Vec<String>,
-    /// Whether there is a `{{` that starts none.
-    pub has_mistyped: bool,
+    /// The first thing that is never replaced: a `{{` that starts none, or what cannot be made up.
+    pub wrong: Option<DraftProblem>,
 }
 
 impl Uses {
@@ -124,7 +134,11 @@ impl Uses {
                 self.names.push(name.clone());
             }
         }
-        self.has_mistyped |= has_mistyped(text);
+        if self.wrong.is_none() {
+            // Each variable is asked for apart.
+            let left = replaced(text, |_| Some(String::new())).err();
+            self.wrong = left.map(DraftProblem::from);
+        }
         names
     }
 }
@@ -184,6 +198,29 @@ fn encoded_in_query(text: &str, is_name: bool) -> String {
 }
 
 impl Draft {
+    /// With what `making` makes up, but for what cannot be: it is told when it is sent.
+    pub(crate) fn made_up(&mut self, making: &mut MadeUp, in_a_folder: bool) {
+        let written = self.address.trim();
+        self.address = if in_a_folder && written.starts_with('/') {
+            // Its server is the folder's to say.
+            with_made_up(written, |one| Some(encoded_in_path(&making.one(one)?)))
+        } else {
+            making.in_address(written)
+        };
+        for value in self.path.values_mut() {
+            making.in_value(value);
+        }
+        for header in &mut self.headers {
+            making.in_row(header);
+        }
+        if let Some(auth) = &mut self.auth {
+            making.in_auth(auth);
+        }
+        if let Some(body) = &mut self.body {
+            making.in_body(body);
+        }
+    }
+
     /// In no folder and in no environment. Opens the files of its body, which can take a while.
     pub fn outgoing(&self) -> Result<Outgoing, DraftProblem> {
         self.outgoing_with(None, &Values::default(), For::Sending)
@@ -340,7 +377,11 @@ impl Draft {
 
         for credential in given.credentials {
             // As the address: a `base_url` may be one variable.
-            let replace = |value: &str| replaced(value, worth).ok();
+            // What its folder makes up in the path of its `base_url` says nothing of the server.
+            let replace = |value: &str| {
+                let any = made_up::in_address(value, |_| Some(String::new()));
+                replaced(&any, worth).ok()
+            };
             if !credential.is_for(&address, replace) {
                 return Err(DraftProblem::CredentialElsewhere {
                     name: credential.name,

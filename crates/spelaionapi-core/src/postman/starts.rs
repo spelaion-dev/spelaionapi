@@ -139,7 +139,10 @@ impl Starts<'_> {
         // `{id}` has a value of its own, in the request. And a secret would make one of all of it:
         // the server that is asked never is.
         let is_secret_one = |name: &&str| self.known.get(name).is_some_and(|is| is.secret);
-        if written.contains('{') || names.iter().any(is_secret_one) {
+        // Nor is one what is made up each time that it is sent.
+        let is_made_up = |name: &&str| name.starts_with('$');
+        if written.contains('{') || names.iter().any(is_secret_one) || names.iter().any(is_made_up)
+        {
             return None;
         }
         let from = names.join(" + ");

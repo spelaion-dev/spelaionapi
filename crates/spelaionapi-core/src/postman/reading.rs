@@ -356,7 +356,7 @@ fn all_of(
         if !written.is_too_much() && there.insert(name.clone()) {
             written.writes(row.value.len());
             found.push(Given {
-                value: reader.names.written(&row.value),
+                value: reader.names.all_variables(&row.value),
                 is_secret,
                 is_secret_elsewhere: row.is_secret_elsewhere,
                 with: row.with.iter().map(|name| reader.names.of(name)).collect(),

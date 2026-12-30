@@ -61,6 +61,8 @@
 /docs/mcp.md                @petilolz @frglez
 # What is sent, whole: which method it asks for, and to which server.
 /crates/spelaionapi-core/src/send/draft.rs     @petilolz @frglez
+# Where nothing is made up when it is sent: a server, above all.
+/crates/spelaionapi-core/src/made_up/mod.rs    @petilolz @frglez
 /crates/spelaionapi-core/src/send/outgoing.rs  @petilolz @frglez
 /crates/spelaionapi-core/src/send/payload.rs   @petilolz @frglez
 # What is told of an answer, to the history and to agents, and of a send that failed.

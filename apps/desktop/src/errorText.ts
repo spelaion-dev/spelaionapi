@@ -78,6 +78,8 @@ function requestProblemText(t: Say, problem: RequestProblemItem): string {
       return t("problems.credentialsInUrl");
     case "braces":
       return t("problems.braces");
+    case "madeUpInServer":
+      return t("problems.madeUpInServer");
     case "noPathValue":
       return t("problems.noPathValue", { name: problem.name });
     case "unusedPathValue":
@@ -378,6 +380,10 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.variable", { name: problem.name });
     case "variableInName":
       return t("draft.variableInName", { name: problem.name });
+    case "notMadeUp":
+      return t("draft.notMadeUp", { name: problem.name });
+    case "madeUpHere":
+      return t("draft.madeUpHere", { name: problem.name });
     case "mistyped":
       return t("draft.mistyped");
     case "noBaseUrl":
