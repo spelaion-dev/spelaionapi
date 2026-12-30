@@ -405,6 +405,85 @@ fn a_secret_is_found_wherever_else_it_was_sent() {
     }
 }
 
+/// What tells where a server is, in an answer or in a cookie, is no secret: with a variable for
+/// its name, nothing could be sent to it.
+#[test]
+fn a_server_is_never_taken_for_a_secret() {
+    let server = "tienda2026.shop.example";
+    let address = format!("https://{server}");
+    let settings = json!({ "auth": { "audience": address, "token": "tok-of-settings-9" } });
+    let openid = json!({ "token_endpoint": format!("{address}/oauth/token"), "issuer": address });
+    let answer = |says: &Json| {
+        json!({
+            "request": { "method": "GET", "url": format!("{address}/config.json") },
+            "response": { "content": { "mimeType": "application/json", "text": says.to_string() } },
+        })
+    };
+    let cookies = format!("shop={server}; callback-url={address}; sid=n0t4re4lsess1on");
+    // Even when it is where a secret goes.
+    let as_one = json!({ "name": "X-Api-Key", "value": server });
+    let own = json!({ "request": {
+        "method": "GET",
+        "url": format!("https://ana:n0t4re4lsess1on@{server}/v2/tok-of-settings-9/orders"),
+        "headers": [{ "name": "Cookie", "value": cookies }, as_one],
+    } });
+    let other = json!({ "request": { "method": "GET", "url": "https://other.example/" } });
+    let entries = [answer(&settings), answer(&openid), own, other];
+    let says = json!({ "log": { "entries": entries } });
+    let Ok(read) = Recorded::read("shop", &says) else {
+        panic!("it is read");
+    };
+    let import = read.import(&(0..read.len()).collect());
+    let found = requests(&import);
+    let urls: Vec<&str> = found.iter().map(|(_, says)| says.url.as_str()).collect();
+    let base = import.collections[0].says.base_url.as_ref();
+    assert_eq!(base, Some(&address), "{urls:?}");
+    assert_eq!(urls.iter().filter(|url| url.starts_with('/')).count(), 3);
+    for (path, says) in Disk::of(&import).files() {
+        for secret in ["n0t4re4lsess1on", "tok-of-settings-9"] {
+            assert!(!says.contains(secret), "{path}: {says}");
+        }
+    }
+}
+
+/// Words that somebody joined, with a number after them, are the names of most fields.
+#[test]
+fn a_name_of_several_words_and_a_number_is_no_secret() {
+    let field = "ctl00$MainContentPlaceHolder1$TextBoxAddressLine2";
+    let names = ["shippingAddressLine1", "GetCustomerInvoicesV2", field];
+    let query = json!({ "operationName": names[1], "variables": { names[0]: "Main street" } });
+    let bodies = [
+        json!({ "mimeType": "application/json", "text": query.to_string() }),
+        json!({ "mimeType": "application/x-www-form-urlencoded", "params": names.map(|name| json!({ "name": name, "value": name })) }),
+    ];
+    for body in bodies {
+        let (_, import) = one(json!({
+            "method": "POST",
+            "url": "https://a.example/api/GetCustomerInvoicesV2?shippingAddressLine1=x",
+            "headers": [],
+            "postData": body,
+        }));
+        let (_, says) = &requests(&import)[0];
+        assert_eq!(says.url, "/api/GetCustomerInvoicesV2");
+        assert_eq!(says.query[0].name, names[0]);
+        match &says.body {
+            Some(Body::Json(Content::Text { text, .. })) => {
+                assert_eq!(serde_json::from_str::<Json>(text).unwrap(), query);
+            }
+            Some(Body::Form { fields }) => {
+                let own: Vec<_> = fields.iter().map(|row| (&*row.name, &row.value)).collect();
+                let all = names.map(|name| (name, Some(name.to_owned())));
+                let all: Vec<_> = all.iter().map(|(name, value)| (*name, value)).collect();
+                assert_eq!(own, all);
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(whats(&import).is_empty(), "{:?}", whats(&import));
+        let environments = import.environments();
+        assert!(environments.iter().all(|one| one.secrets.is_empty()));
+    }
+}
+
 #[test]
 #[ignore = "it measures, and a debug build is slow"]
 fn the_traffic_of_a_long_visit_is_read_in_no_time() {

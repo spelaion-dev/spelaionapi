@@ -3,7 +3,7 @@
 
 use super::Shell;
 use super::reading::{NotCurl, Pasted, read_words};
-use super::words::{first_of, shell_of};
+use super::words::{after_our_start, first_of, shell_of};
 
 /// What is in a text, in its order. It may hold a secret: it has no `Debug`.
 pub(crate) enum InAText {
@@ -21,7 +21,7 @@ pub(crate) fn commands_in(text: &str, shell: Option<Shell>, most: usize) -> (Vec
     let mut found = Vec::new();
     let mut left = text.trim();
     loop {
-        left = left.trim_start_matches([';', '&', '|', '(', ')', '\r', '\n', ' ', '\t']);
+        left = from_the_next(left, shell);
         if left.is_empty() {
             return (found, false);
         }
@@ -56,6 +56,16 @@ pub(crate) fn commands_in(text: &str, shell: Option<Shell>, most: usize) -> (Vec
     }
 }
 
+/// `text` without what is before its first command. What we copy for PowerShell starts with a `&`
+/// of its own.
+fn from_the_next(text: &str, shell: Shell) -> &str {
+    let next = text.trim_start_matches([';', '&', '|', '(', ')', '\r', '\n', ' ', '\t']);
+    let before = &text[..text.len() - next.len()];
+    let ours = before.rfind('&').map(|at| &text[at..]);
+    let is_ours = |text: &&str| shell == Shell::PowerShell && after_our_start(text).is_some();
+    ours.filter(is_ours).unwrap_or(next)
+}
+
 /// `C:\bin\jq.exe` is `jq.exe`, and `TOKEN=…` is `TOKEN`: a value may be a secret.
 fn program_of(word: &str) -> String {
     let name = word.split('=').next().unwrap_or_default();
@@ -85,6 +95,8 @@ fn after_the_first(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::reading::read_curl;
+    use super::super::words::write;
     use super::*;
 
     fn read(text: &str) -> Vec<String> {
@@ -106,6 +118,51 @@ mod tests {
         assert_eq!(read(cmd), both);
         let power_shell = "curl.exe 'https://a.example/1' `\r\n  -H 'A: b'\r\ncurl.exe 'https://a.example/2' -d 'x'";
         assert_eq!(read(power_shell), both);
+    }
+
+    /// Windows PowerShell needs a `\` before each quote of a body, and the program never sees it:
+    /// neither in the last command nor in the ones before it.
+    #[test]
+    fn each_command_of_power_shell_has_its_body_as_the_program_gets_it() {
+        let body = r#"{"a": 1, "b": "c d"}"#;
+        let by_hand = format!(
+            "curl.exe https://a.example/1 -d '{}'",
+            body.replace('"', "\\\"")
+        );
+        let words = ["curl.exe", "https://a.example/1", "-d", body];
+        let words: Vec<String> = words.iter().map(|&word| word.to_owned()).collect();
+        let ours = write(&[words], Shell::PowerShell);
+        assert!(ours.starts_with("& {"), "{ours}");
+        for one in [&by_hand, &ours] {
+            for (text, bodies, others) in [
+                (format!("{one}\n{one}\r\n\r\n{one}"), 3, 0),
+                (format!("{one}; {one}"), 2, 0),
+                (format!("{one}\n{by_hand}\n{ours}\n{one}\n"), 4, 0),
+                (format!("{one} | ConvertFrom-Json"), 1, 1),
+                (format!("{one} | ConvertFrom-Json\n{one}"), 2, 1),
+                (format!("{one}\nGet-Date"), 1, 1),
+            ] {
+                let (found, _) = commands_in(&text, None, 100);
+                assert_eq!(found.len(), bodies + others, "{text}");
+                let found = found.into_iter().filter_map(|one| match one {
+                    InAText::Command(pasted) => Some(pasted),
+                    InAText::NoAddress | InAText::Other(_) => None,
+                });
+                let found: Vec<_> = found.collect();
+                assert_eq!(found.len(), bodies, "{text}");
+                for pasted in found {
+                    assert_eq!(pasted.address, "https://a.example/1", "{text}");
+                    let says = format!("{:?}", pasted.body);
+                    assert!(says.contains(&format!("{body:?}")), "{text}\n{says}");
+                }
+            }
+            // One alone, with something after it, goes to a tab.
+            let piped = format!("{one} | ConvertFrom-Json");
+            let pasted = read_curl(&piped, None).unwrap();
+            let says = format!("{:?}", pasted.body);
+            assert!(says.contains(&format!("{body:?}")), "{piped}\n{says}");
+            assert_eq!(pasted.left_out.len(), 1, "{piped}");
+        }
     }
 
     #[test]

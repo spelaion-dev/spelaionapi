@@ -221,7 +221,28 @@ fn said(place: &str) -> String {
 /// Whether a value that nothing calls a secret is long and strange enough to be looked for in
 /// other places: `consent=accepted` is not.
 fn tells_something(value: &str) -> bool {
-    value.len() >= 16 || (value.len() >= LONG && value.contains(|c: char| c.is_ascii_digit()))
+    let is_long =
+        value.len() >= 16 || (value.len() >= LONG && value.contains(|c: char| c.is_ascii_digit()));
+    is_long && !is_a_place(value)
+}
+
+/// Whether it is only where something is, with nothing made up in it: an address, a path or a
+/// server. `"auth": {"audience": "https://api.shop.example"}` has no secret.
+fn is_a_place(value: &str) -> bool {
+    let is_piece = |piece: &str| {
+        let is_one = |b: u8| b.is_ascii_lowercase() || b.is_ascii_digit() || b == b'-';
+        !piece.is_empty() && piece.bytes().all(is_one)
+    };
+    let is_server = |text: &str| {
+        text.rsplit_once('.').is_some_and(|(start, last)| {
+            start.split('.').all(is_piece) && last.bytes().all(|b| b.is_ascii_lowercase())
+        })
+    };
+    let starts = ["http://", "https://", "/"];
+    let is_one = starts.iter().any(|start| value.starts_with(start))
+        // A cookie can be of a server and of all that are under it.
+        || is_server(value.strip_prefix('.').unwrap_or(value));
+    is_one && !value.contains(['?', '#', '@', '=', '+']) && random_in(value).is_empty()
 }
 
 /// The secrets of a HAR, to be taken out of anything of it. No `Debug`.
@@ -254,7 +275,16 @@ impl Everywhere {
 
     /// Takes them out of `says`.
     pub fn take_out_of(&self, says: &mut Request) {
+        // Its server is where it goes, and never a secret: with a variable there, no secret could
+        // be sent to it. A user before it can have one.
+        let path = split_address(&says.url).map_or(0, |(_, path)| says.url.len() - path.len());
+        let mut after = says.url.split_off(path);
+        let host = says.url.rfind('@').map_or(0, |at| at + 1);
+        let host = says.url.split_off(host);
         self.text(&mut says.url);
+        self.text(&mut after);
+        says.url.push_str(&host);
+        says.url.push_str(&after);
         says.path.values_mut().for_each(|value| self.value(value));
         let rows = says.query.iter_mut().chain(&mut says.headers);
         rows.filter_map(|row| row.value.as_mut())
@@ -409,13 +439,18 @@ fn has_random(text: &str) -> bool {
     // them, a date is too short to be one.
     let own: String = text.chars().filter(char::is_ascii_alphanumeric).collect();
     let has_digits = own.bytes().any(|byte| byte.is_ascii_digit());
-    let is_whole =
-        !text.contains('.') && has_digits && own.len() >= LEAST && changes_a_lot(&own, 9);
+    let is_whole = !text.contains('.')
+        && has_digits
+        && own.len() >= LEAST
+        && changes_a_lot(&own, 9)
+        && without_words(&own).len() >= LEAST_WITHOUT_WORDS;
     is_whole || text.split(is_apart).any(is_random)
 }
 
 /// What is made up has no fewer letters: with fewer, it could be anything.
 const LEAST: usize = 20;
+/// The same, without what could be a word in it.
+const LEAST_WITHOUT_WORDS: usize = 12;
 
 /// How many times a digit, a capital or any other thing comes after another of them.
 fn changes(word: &str) -> usize {
@@ -435,11 +470,27 @@ fn is_random(run: &str) -> bool {
         return false;
     }
     run.split(['-', '_']).any(|word| {
+        let word = &without_words(word);
         let digits = word.bytes().filter(u8::is_ascii_digit).count();
         let has_both = digits > 0 && digits < word.len();
         let is_mixed = has_both && word.len() >= 8 && changes(word) >= 4;
         is_mixed || (word.len() >= LEAST && changes_a_lot(word, 10))
     })
+}
+
+/// `word` without the words that somebody joined in it: of `shippingAddressLine1`, the `1`. A
+/// capital and two small letters are one, and so is how it starts when there is another.
+fn without_words(word: &str) -> String {
+    static WORDS: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Z][a-z]{2,}|^[a-z]{3,}").expect("a regular expression"));
+    let is_a_start = |three: &[u8]| {
+        three[0].is_ascii_uppercase() && three[1..].iter().all(u8::is_ascii_lowercase)
+    };
+    if word.as_bytes().windows(3).any(is_a_start) {
+        WORDS.replace_all(word, "").into_owned()
+    } else {
+        word.to_owned()
+    }
 }
 
 /// An UUID, or what MongoDB calls each thing by. They say which one is asked for, and without
@@ -476,6 +527,12 @@ mod tests {
             "507f1f77bcf86cd799439011",
             "1234567890123456789012345",
             "https://api.shop.example/v2/customers/42/orders",
+            "shippingAddressLine1",
+            "GetCustomerInvoicesV2",
+            "/graphql/GetCustomerInvoicesV2",
+            "ctl00$MainContentPlaceHolder1$TextBoxAddressLine2",
+            "ElectoralCollege2008.svg",
+            "getTrackingIdByOther1",
         ] {
             assert_eq!(random_in(one), [], "{one}");
         }
@@ -488,6 +545,30 @@ mod tests {
         let more = more_in_address(address);
         let places: Vec<&str> = more.iter().map(|one| &address[one.at.clone()]).collect();
         assert_eq!(places, ["9f86d081884c7d659a2feaa0c55ad015"]);
+    }
+
+    #[test]
+    fn where_something_is_is_no_secret_unless_it_has_one() {
+        for one in [
+            "https://api.shop.example",
+            "https://shop.example/callback/v2",
+            "tienda2026.myshopify.example",
+            ".shop2026.example",
+            "/account/orders/2026",
+        ] {
+            assert!(!tells_something(one), "{one}");
+        }
+        for one in [
+            "https://a.example/go?key=door-9912",
+            "https://ana:door-9912@a.example/",
+            "https://a.example/k3Jd92mZqP0sLx8VbN4t",
+            "k3Jd92mZqP0sLx8VbN4t.example",
+            "Summer.door.of.2026",
+            "summer.door.2026",
+            "/9j4+AbCdEfGhIjKl==",
+        ] {
+            assert!(tells_something(one), "{one}");
+        }
     }
 
     #[test]

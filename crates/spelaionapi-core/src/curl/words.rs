@@ -365,13 +365,18 @@ const DOUBLE: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{201e}'];
 /// What `write` puts around a command that needs it.
 const AS_BEFORE: &str = "$PSNativeCommandArgumentPassing = 'Legacy'";
 
+/// What is between a command and the next thing.
+const GAPS: [char; 5] = [';', '\r', '\n', ' ', '\t'];
+
+/// What is after the start of a command that was written by us: its words have the quotes of what
+/// a program is given.
+pub(super) fn after_our_start(text: &str) -> Option<&str> {
+    let inside = text.strip_prefix("& {")?.trim_start();
+    Some(inside.strip_prefix(AS_BEFORE)?.trim_start_matches(GAPS))
+}
+
 fn power_shell(text: &str) -> Words {
-    // Written by us: what is in it has the quotes of what a program is given.
-    let ours = text
-        .strip_prefix("& {")
-        .and_then(|inside| inside.trim_start().strip_prefix(AS_BEFORE))
-        .and_then(|inside| inside.trim_end().strip_suffix('}'))
-        .map(|inside| inside.trim_matches([';', '\r', '\n', ' ', '\t']));
+    let ours = after_our_start(text);
     let is_ours = ours.is_some();
     let mut reader = Reader::new(ours.unwrap_or_else(|| {
         // `& "C:\…\curl.exe"` runs what it says.
@@ -390,7 +395,7 @@ fn power_shell(text: &str) -> Words {
                 let len = reader.left().find('\n').unwrap_or(reader.left().len());
                 reader.at += len;
             }
-            '\n' | ';' | '|' | '&' | '>' | ')' | '}' => return reader.ends(),
+            '\n' | ';' | '|' | '&' | '>' | ')' | '}' => break,
             '(' if reader.word.is_none() => {
                 let len = in_parentheses(reader.left());
                 reader.not_run(len);
@@ -452,11 +457,11 @@ fn power_shell(text: &str) -> Words {
             }
         }
     }
-    let mut read = reader.ends();
-    if is_ours {
-        // It is all in its braces.
-        read.left = 0;
+    if is_ours && let Some(after) = reader.left().trim_start_matches(GAPS).strip_prefix('}') {
+        // What closes it is of the command, and what is after that is another.
+        reader.at = reader.text.len() - after.len();
     }
+    let mut read = reader.ends();
     for word in &mut read.words {
         *word = given_to_a_program(word, is_ours);
     }
