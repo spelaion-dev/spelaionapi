@@ -523,6 +523,7 @@
       "connect": "The server did not take the connection in {{seconds}} s.",
       "whole": "The whole response did not arrive in {{seconds}} s."
     },
+    "keychainSilent": "The system’s keychain did not give the key of the kept cookies in {{seconds}} s. It may be waiting for you to unlock it.",
     "internal": "Internal error while sending.",
     "fileCut": "The file {{file}} got shorter while it was sent.",
     "fileUnread": "The rest of the file {{file}} could not be read.",
@@ -1374,6 +1375,7 @@
     "untilHelpKept": "Empty: until 30 days pass without being used. 400 days at most.",
     "kept": {
       "noPlace": "There is no personal folder to keep the cookies in.",
+      "inUse": "Another open window of SpelaionAPI has them. To use them here, or to change whether they are kept, close both and open one.",
       "notOpened": "What was kept of them could not be opened, so none of those is used. The next that a server sets are kept again.",
       "keychain": "They are not kept: {{problem}}",
       "notRead": "The file where they are kept could not be read, so they are not used: {{detail}}.",

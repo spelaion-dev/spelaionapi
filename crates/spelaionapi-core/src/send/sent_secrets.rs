@@ -129,6 +129,7 @@ impl SentSecrets {
             | SendProblem::NeedsMemory { .. }
             | SendProblem::TooLong
             | SendProblem::TimedOut { .. }
+            | SendProblem::KeychainSilent { .. }
             | SendProblem::Internal => None,
         };
         if let Some(said) = said {

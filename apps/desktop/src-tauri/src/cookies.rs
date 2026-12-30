@@ -157,6 +157,8 @@ impl From<CookieProblem> for CommandError {
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum KeptProblemItem {
     NoPlace,
+    /// Another window of the app has them.
+    InUse,
     Keychain {
         problem: SecretProblemItem,
     },
@@ -177,6 +179,7 @@ impl From<KeptProblem> for KeptProblemItem {
     fn from(problem: KeptProblem) -> Self {
         match problem {
             KeptProblem::NoPlace => Self::NoPlace,
+            KeptProblem::InUse => Self::InUse,
             KeptProblem::Keychain(error) => Self::Keychain {
                 problem: error.into(),
             },

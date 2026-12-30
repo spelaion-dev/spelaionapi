@@ -96,6 +96,9 @@ pub enum SendProblem {
     TooLong,
     #[error("{} s passed, the limit {limit}", after.as_secs_f64())]
     TimedOut { limit: Limit, after: Duration },
+    /// It was asked for the key of the cookies that are kept. Nothing was asked of the server.
+    #[error("the system's keychain did not give the key of the kept cookies in {} s", after.as_secs_f64())]
+    KeychainSilent { after: Duration },
     /// A bug of ours.
     #[error("an internal error of SpelaionAPI")]
     Internal,
@@ -181,6 +184,7 @@ impl SendProblem {
             | Self::NotKept { .. }
             | Self::TooLong
             | Self::TimedOut { .. }
+            | Self::KeychainSilent { .. }
             | Self::Internal => {}
         }
     }
@@ -226,7 +230,11 @@ impl SendProblem {
                 change(detail);
             }
             Self::NeedsMemory { encoding } => change(encoding),
-            Self::HeadersTooLarge | Self::TooLong | Self::TimedOut { .. } | Self::Internal => {}
+            Self::HeadersTooLarge
+            | Self::TooLong
+            | Self::TimedOut { .. }
+            | Self::KeychainSilent { .. }
+            | Self::Internal => {}
         }
     }
 }
