@@ -6,7 +6,7 @@ use super::bru::{Block, File, Pair, Says, value};
 use super::environments::Environment;
 use super::items::{self, Item};
 use crate::importing::{Body, Common, Flat, Folder, Part, Request, Row};
-use crate::postman::{NotPostman, What, for_people};
+use crate::postman::{NotPostman, Sensitive, What, for_people, sensitive_of};
 
 /// The blocks that say a method and an address.
 const METHODS: [&str; 10] = [
@@ -79,8 +79,38 @@ fn common(left: &mut Left<'_>) -> Result<Common, NotPostman> {
             variables(&mut found, left.pairs("vars:pre-request"), &mut left_out)?;
             found.variables
         },
+        sensitive: sensitive(left.file),
         left_out,
     })
+}
+
+/// All that `file` has in the place of a credential, sent or not.
+fn sensitive(file: &File) -> Vec<Sensitive> {
+    let mut found = Vec::new();
+    for block in &file.blocks {
+        let Says::Pairs(pairs) = &block.says else {
+            continue;
+        };
+        if block.name.starts_with("auth:") {
+            let fields = pairs.iter();
+            let fields = fields.map(|pair| (pair.name.clone(), pair.value.clone()));
+            found.extend(sensitive_of(fields.collect()));
+        } else if [
+            "headers",
+            "metadata",
+            "query",
+            "params:query",
+            "params:path",
+        ]
+        .contains(&block.name.as_str())
+        {
+            found.extend(pairs.iter().map(|pair| row(pair).sensitive()));
+        } else if ["ws", "grpc", "app"].contains(&block.name.as_str()) {
+            // Nobody else reads the address of these.
+            found.push(Sensitive::address(value(pairs, "url")));
+        }
+    }
+    found
 }
 
 fn variables(found: &mut Flat, pairs: &[Pair], left_out: &mut Vec<What>) -> Result<(), NotPostman> {
@@ -163,7 +193,7 @@ pub(super) fn request(file: &File, name: &str) -> Result<Item, NotPostman> {
         own_name
     };
     if let Some(what) = items::other_kind(&value(meta, "type")) {
-        return Ok(Item::Other(name, what));
+        return Ok(Item::Other(name, what, sensitive(file)));
     }
     let Some(method) = METHODS.into_iter().find(|method| file.has(method)) else {
         let kind = ["grpc", "ws", "app"]
@@ -171,7 +201,7 @@ pub(super) fn request(file: &File, name: &str) -> Result<Item, NotPostman> {
             .find(|kind| file.has(kind));
         let what = kind.and_then(items::other_kind);
         let what = what.unwrap_or_else(|| What::NotRead(for_people(&name)));
-        return Ok(Item::Other(name, what));
+        return Ok(Item::Other(name, what, sensitive(file)));
     };
     let line = left.pairs(method);
     let mut says = common(&mut left)?;

@@ -403,6 +403,46 @@ impl Scopes {
         now
     }
 
+    /// `text` with those of its variables that have a value, as they are called here, when it has
+    /// any. It may be sent by nobody: what is worked out in it is not here, nor told.
+    pub fn known(&mut self, text: &str) -> Option<String> {
+        if self.works(text.len() + pieces_of(text)) {
+            return None;
+        }
+        let pieces = (self.pieces)(text);
+        // A program can write its variables in another way than the one that is counted above.
+        if self.works(pieces.len() * A_PIECE) {
+            return None;
+        }
+        let depth = self.levels.len();
+        let mut now = String::new();
+        let mut has_any = false;
+        for piece in pieces {
+            match piece {
+                Piece::Text(text) => now.push_str(&text),
+                Piece::Name(name) => {
+                    self.works(self.environments.len());
+                    if self.given_by(&name, depth) > 0 || self.is_of_all(&name) {
+                        has_any = true;
+                        now.push_str(&format!("{{{{{}}}}}", self.name_of(&name, depth)));
+                    }
+                }
+                Piece::Worked { .. }
+                | Piece::MadeUp { .. }
+                | Piece::Kept { .. }
+                | Piece::Braces => {}
+            }
+        }
+        self.settle();
+        has_any.then_some(now)
+    }
+
+    /// Whether `name` has a value that is of no folder.
+    fn is_of_all(&self, name: &str) -> bool {
+        let mut all = self.environments.iter().map(|(_, own)| own);
+        self.base.by_name.contains_key(name) || all.any(|own| own.by_name.contains_key(name))
+    }
+
     /// Whether `text` is more than one part of a path, or can be.
     pub fn is_many(&mut self, text: &str) -> bool {
         let depth = self.levels.len();
@@ -574,10 +614,7 @@ impl Scopes {
                 });
             }
             self.works(self.environments.len());
-            let mut all = self.environments.iter().map(|(_, own)| own);
-            let has_a_value = self.base.by_name.contains_key(name)
-                || all.any(|own| own.by_name.contains_key(name));
-            if !has_a_value && (self.is_asked)(name) {
+            if !self.is_of_all(name) && (self.is_asked)(name) {
                 self.more.push(row(&now, "", Kept::Secret, Vec::new()));
             }
         }

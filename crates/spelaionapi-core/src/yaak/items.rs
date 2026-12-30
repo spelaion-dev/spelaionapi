@@ -10,7 +10,9 @@ use super::templates::{json, known};
 use crate::importing::{
     Body, Common, Folder, Part, Request, Row, Variable, Variables, Who, Written,
 };
-use crate::postman::{LARGEST, NotPostman, What, for_people, is_true, list, text_of};
+use crate::postman::{
+    LARGEST, NotPostman, Sensitive, What, for_people, is_true, list, sensitive_in, text_of,
+};
 
 pub(super) fn text(says: &Value, field: &str) -> String {
     says.get(field).map(text_of).unwrap_or_default()
@@ -157,8 +159,25 @@ fn common(says: &Value) -> Common {
         headers: with_one_cookie(rows(says, "headers")),
         auth: who(says, &mut left_out),
         variables: Variables::default(),
+        sensitive: sensitive(says),
         left_out,
     }
+}
+
+/// The same as `sensitive`, of a request that has no place here: with what its address has.
+pub(super) fn sensitive_of_other(says: &Value) -> Vec<Sensitive> {
+    let mut found = sensitive(says);
+    found.push(Sensitive::address(text(says, "url")));
+    found
+}
+
+/// All that `says` has in the place of a credential, sent or not.
+fn sensitive(says: &Value) -> Vec<Sensitive> {
+    let mut found = sensitive_in(says.get("authentication").unwrap_or(&Value::Null));
+    for field in ["headers", "metadata", "urlParameters"] {
+        found.extend(rows(says, field).iter().map(Row::sensitive));
+    }
+    found
 }
 
 fn rows(says: &Value, field: &str) -> Vec<Row> {
@@ -289,6 +308,7 @@ pub(super) fn request(says: &Value, given: &Given, room: &mut Room) -> Result<Re
         name: text(says, "name"),
         description: text(says, "description"),
         says: common,
+        wins: None,
         method,
         url,
         query,

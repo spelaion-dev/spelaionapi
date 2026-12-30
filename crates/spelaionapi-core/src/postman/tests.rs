@@ -617,6 +617,112 @@ fn a_way_that_is_not_here_never_becomes_what_the_folder_says() {
     assert_eq!(whats(&import), [&What::Auth("digest".into())]);
 }
 
+/// Its variable is in the file of the environment all the same.
+#[test]
+fn a_variable_of_a_credential_that_is_not_sent_is_a_secret() {
+    let row = |name: &str, value: &str| json!([{ "key": name, "value": value }]);
+    for (auth, expected) in [
+        (
+            json!({ "type": "oauth2", "oauth2": row("clientSecret", "{{shared}}") }),
+            vec!["shared"],
+        ),
+        (
+            json!({ "type": "digest", "digest": row("password", "{{shared}}") }),
+            vec!["shared"],
+        ),
+        (
+            json!({ "type": "noauth", "bearer": row("token", "{{shared}}") }),
+            vec!["shared"],
+        ),
+        // As the older files say it.
+        (
+            json!({ "type": "ntlm", "ntlm": { "password": "{{shared}}" } }),
+            vec!["shared"],
+        ),
+        (
+            json!({ "type": "oauth2", "oauth2": row("accessTokenUrl", "{{shared}}/token") }),
+            vec![],
+        ),
+    ] {
+        let import = read(&[collection(json!({
+            "item": [{ "name": "a", "request": { "url": "http://a", "auth": auth } }],
+            "variable": row("shared", SECRET),
+        }))]);
+        assert_eq!(secrets(&import), expected, "{auth}");
+    }
+    // The server of a request goes on being in clear: with a secret, nothing would be sent to it.
+    let auth = json!({ "type": "oauth2", "oauth2": row("tokenHost", "{{host}}") });
+    let import = read(&[collection(json!({
+        "item": [{ "name": "a", "request": { "url": "http://{{host}}/x", "auth": auth } }],
+        "variable": row("host", "a.example"),
+    }))]);
+    assert!(secrets(&import).is_empty());
+    // By the name that it has here.
+    let auth = json!({ "type": "oauth2", "oauth2": row("clientSecret", "{{the shared}}") });
+    let import = read(&[collection(json!({
+        "item": [{ "name": "a", "request": { "url": "http://a", "auth": auth } }],
+        "variable": row("the shared", SECRET),
+    }))]);
+    assert_eq!(secrets(&import), ["the_shared"]);
+    // What is left out: a name that the address does not have, and one that cannot be sent.
+    for (request, expected) in [
+        (
+            json!({ "url": { "raw": "http://a/x", "variable": row("token", "{{shared}}") } }),
+            true,
+        ),
+        (
+            json!({ "url": { "raw": "http://a/x", "variable": row("id", "{{shared}}") } }),
+            false,
+        ),
+        (
+            json!({ "url": "http://a", "header": row("{{mine}}-token", "{{shared}}") }),
+            true,
+        ),
+        (
+            json!({ "url": "http://a", "header": row("{{mine}}-id", "{{shared}}") }),
+            false,
+        ),
+    ] {
+        let import = read(&[collection(json!({
+            "item": [{ "name": "a", "request": request }],
+            "variable": row("shared", SECRET),
+        }))]);
+        let is_there = secrets(&import).contains(&"shared".to_owned());
+        assert_eq!(is_there, expected, "{request}");
+    }
+    // Each collection has its own.
+    let two = [("One", "oauth2"), ("Two", "none")].map(|(name, kind)| {
+        json!({ "info": { "name": name }, "variable": row("shared", &format!("{SECRET} of {name}")),
+            "item": [{ "name": "a", "request": { "url": "http://a/{{shared}}", "auth": {
+                "type": kind, "oauth2": row(if kind == "none" { "scope" } else { "clientSecret" }, "{{shared}}"),
+            } } }] })
+    });
+    let import = read(&two);
+    assert_eq!(secrets(&import).len(), 1, "{:?}", secrets(&import));
+    // Nothing is told nor asked for of a variable that only such a place has.
+    let asks = "{{my nobody}} {{$guid}} {{nobody}}";
+    let import = read(&[collection(json!({ "item": [{ "name": "a", "request": {
+        "url": { "raw": "http://a", "variable": row("token", asks) },
+        "auth": { "type": "oauth2", "oauth2": row("clientSecret", asks) },
+    } }] }))]);
+    assert_eq!(whats(&import), [&What::Auth("oauth2".into())]);
+    assert!(import.no_value.is_empty(), "{:?}", import.no_value);
+    // Who sends it is in the address, and something else does.
+    let auth = json!({ "type": "bearer", "bearer": row("token", "abc") });
+    for (url, expected) in [
+        ("http://ana:{{shared}}@a", true),
+        ("http://{{shared}}@a", true),
+        ("http://{{shared}}:abc@a", false),
+    ] {
+        let import = read(&[collection(json!({
+            "item": [{ "name": "a", "request": { "url": url, "auth": auth } }],
+            "variable": row("shared", SECRET),
+        }))]);
+        let is_there = secrets(&import).contains(&"shared".to_owned());
+        assert_eq!(is_there, expected, "{url}");
+    }
+}
+
 #[test]
 fn who_sends_it_is_said_once() {
     let header = json!([{ "key": "authorization", "value": "Bearer {{a}}" }]);
@@ -755,6 +861,12 @@ fn a_file_that_is_none_of_postmans_is_said() {
         not(r#"{"requests": [], "order": []}"#),
         Some(NotPostman::OldFormat)
     );
+    // Those that have no order apart have a name.
+    assert_eq!(
+        not(r#"{"id": "a", "name": "Shop", "requests": []}"#),
+        Some(NotPostman::OldFormat)
+    );
+    assert_eq!(not(r#"{"requests": []}"#), Some(NotPostman::Neither));
     assert!(matches!(
         not(&"[".repeat(100_000)),
         Some(NotPostman::NotJson { .. })

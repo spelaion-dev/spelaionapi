@@ -8,7 +8,7 @@ use std::path::Path;
 use serde_json::Value;
 
 use super::requests::{Reader, go_after_one_address};
-use super::secret_places::for_people;
+use super::secret_places::{Sensitive, for_people};
 use super::together::{One, Shared, secrets_of};
 use super::variables::{
     Given, Uses, is_secret_in_query, named_in, without_users, worth, worth_of_all,
@@ -404,23 +404,26 @@ pub(crate) fn put_together(
     collections: &[Value],
     environments: &[Value],
 ) -> Result<Import, NotPostman> {
-    let nothing = Shared::default();
-    imported(read(Reader::default(), collections, environments, nothing)?)
+    let (reader, nothing) = (Reader::default(), Shared::default());
+    let all = read(reader, collections, environments, nothing, &BTreeSet::new())?;
+    imported(all)
 }
 
 /// The same, of what another program's files say, written as Postman's: a folder can have
 /// headers, and what is sent, how long to wait. `shared` is what others have too, and what is a
-/// secret waits for them.
+/// secret waits for them. `sensitive` is what was in the place of a credential, also when it is
+/// not in `collections`.
 pub(crate) fn read_more(
     collections: &[Value],
     environments: &[Value],
     shared: Shared,
+    sensitive: &BTreeSet<Sensitive>,
 ) -> Result<Arriving, NotPostman> {
     let reader = Reader {
         has_more: true,
         ..Reader::default()
     };
-    read(reader, collections, environments, shared)
+    read(reader, collections, environments, shared, sensitive)
 }
 
 /// What is read, before it is decided what is a secret.
@@ -468,6 +471,7 @@ fn read(
     collections: &[Value],
     environments: &[Value],
     mut shared: Shared,
+    sensitive: &BTreeSet<Sensitive>,
 ) -> Result<Arriving, NotPostman> {
     let mut theirs: Vec<(String, Rows)> = Vec::new();
     for says in environments {
@@ -519,6 +523,9 @@ fn read(
         .collect();
     for one in &collections {
         reader.note_used(one);
+    }
+    for one in sensitive {
+        reader.marks(one);
     }
     let uses = Uses::new(&reader.taken_out, reader.servers.clone());
     for (name, rows) in &mut own {

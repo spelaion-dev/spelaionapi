@@ -594,6 +594,115 @@ fn who_sends_it_is_who_did() {
     arrived.tells("Small/F/One", &What::SecondCredential("bearer".into()));
 }
 
+/// What is in the place of a credential is a secret, whether it is sent or not: its variable is
+/// in the file of the environment all the same.
+#[test]
+fn a_credential_that_is_not_sent_is_in_no_file() {
+    let shared = "{{ _.shared }}";
+    let header = |name: &str, value: &str| json!([{ "name": name, "value": value }]);
+    let by = |name: &str, value: &str| json!({ "headers": header(name, value) });
+    let auth = |says: Json| json!({ "authentication": says });
+    let both = |says: Json, headers: Json| json!({ "authentication": says, "headers": headers });
+    let bearer = |token: &str| json!({ "type": "bearer", "token": token });
+    let key = json!({ "type": "apikey", "key": "X-Client", "value": "abc", "addTo": "header" });
+    let arrived = |of_folder: &Json, own: &Json, kind: &str| {
+        let base = json!({ "_id": "e", "_type": "environment", "parentId": "w", "name": "Base",
+            "data": { "shared": SECRET } });
+        let mut folder =
+            json!({ "_id": "f", "_type": "request_group", "parentId": "w", "name": "F" });
+        let mut one = request(json!({ "parentId": "f", "_type": kind }));
+        for (whole, says) in [(&mut folder, of_folder), (&mut one, own)] {
+            for (field, value) in says.as_object().unwrap() {
+                whole[field] = value.clone();
+            }
+        }
+        let own =
+            json!({ "_id": "w", "_type": "workspace", "name": "Small", "scope": "collection" });
+        Arrived::of(&[&export(json!([own, base, folder, one]))])
+    };
+    let none = json!({});
+    for says in [
+        // The one that the other wins over.
+        both(bearer(shared), header("Authorization", "Bearer abc")),
+        both(
+            json!({ "type": "basic", "username": "a", "password": shared }),
+            header("Authorization", "Bearer abc"),
+        ),
+        both(key.clone(), header("x-client", shared)),
+        json!({ "headers": [{ "name": "Authorization", "value": shared },
+            { "name": "Authorization", "value": "b" }] }),
+        // Off, or not here.
+        auth(json!({ "type": "bearer", "token": shared, "disabled": true })),
+        auth(json!({ "type": "none", "password": shared })),
+        auth(json!({ "type": "oauth2", "clientSecret": shared })),
+        auth(json!({ "type": "hawk", "id": "a", "key": shared })),
+    ] {
+        println!("{says}");
+        arrived(&says, &none, "request").keeps(SECRET);
+        arrived(&none, &says, "request").keeps(SECRET);
+    }
+    // No part of the address has it.
+    let path = json!({ "pathParameters": [{ "name": "token", "value": shared }] });
+    arrived(&none, &path, "request").keeps(SECRET);
+    // Those of a request that is not here.
+    for (kind, says) in [
+        ("websocket_request", auth(bearer(shared))),
+        ("websocket_request", by("Authorization", shared)),
+        (
+            "websocket_request",
+            json!({ "parameters": header("api_key", shared) }),
+        ),
+        (
+            "websocket_request",
+            json!({ "url": format!("wss://a.example/?token={shared}") }),
+        ),
+        (
+            "grpc_request",
+            json!({ "metadata": header("authorization", shared) }),
+        ),
+    ] {
+        println!("{kind} {says}");
+        arrived(&none, &says, kind).keeps(SECRET);
+        let mut one =
+            json!({ "name": "One", "url": "ws://a.example", "meta": { "id": "ws-req_1" } });
+        for (field, value) in says.as_object().unwrap() {
+            one[field] = value.clone();
+        }
+        let whole = json!({ "type": "collection.insomnia.rest/5.0", "name": "Small",
+            "collection": [one], "environments": { "name": "Base", "data": { "shared": SECRET } } });
+        Arrived::of(&[&whole.to_string()]).keeps(SECRET);
+    }
+    // Of what is worked out there, or has no value, nothing is told nor asked for.
+    let asks = "{{ _['my nobody'] }}{% prompt 'Token' %}{{ _.shared }}";
+    let says = auth(json!({ "type": "bearer", "token": asks, "disabled": true }));
+    let asked = arrived(&none, &says, "request");
+    asked.keeps(SECRET);
+    assert_eq!(asked.told(), ["Small/F/One: Part(\"authentication\")"]);
+    assert!(asked.import.no_value.is_empty());
+    assert_eq!(asked.import.environments[0].variables.len(), 1);
+    // The one that is hidden is the one of its folder, which has another name here.
+    let off = auth(json!({ "type": "bearer", "token": shared, "disabled": true }));
+    let mut folder = off.clone();
+    folder["environment"] = json!({ "shared": "of-the-folder" });
+    let of_folder = arrived(&folder, &off, "request");
+    of_folder.hides("of-the-folder");
+    let worth = of_folder.worth("Small", "shared");
+    assert_eq!(worth, Some((SECRET.into(), false)));
+    // One that only its folder has.
+    let mut folder = auth(json!({ "type": "bearer", "token": "{{ _.mine }}", "disabled": true }));
+    folder["environment"] = json!({ "mine": "of-the-folder" });
+    arrived(&folder, &none, "request").hides("of-the-folder");
+    // What is in no such place stays as it was.
+    let url = format!("{shared}/token");
+    for says in [
+        both(key, header("X-Trace", shared)),
+        auth(json!({ "type": "oauth2", "accessTokenUrl": url, "clientId": "a" })),
+    ] {
+        let worth = arrived(&none, &says, "request").worth("Small", "shared");
+        assert_eq!(worth, Some((SECRET.into(), false)), "{says}");
+    }
+}
+
 /// What a variable is worth is more than one part of a path there, and one here.
 #[test]
 fn a_variable_with_a_path_in_it_is_sent_as_it_was() {

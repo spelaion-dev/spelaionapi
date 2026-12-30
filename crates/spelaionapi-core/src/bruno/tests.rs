@@ -387,6 +387,90 @@ fn who_sends_it_is_who_did() {
     }
 }
 
+/// What is in the place of a credential is a secret, whether it is sent or not: its variable is
+/// in the file of the environment all the same.
+#[test]
+fn a_credential_that_is_not_sent_is_in_no_file() {
+    let bru = |kind: &str, auth: &str, more: &str| {
+        let one = format!("{kind} {{\n  url: http://a.example\n  auth: {auth}\n}}\n{more}\n");
+        Disk::of(&[
+            ("bruno.json", "{ \"name\": \"C\" }"),
+            ("one.bru", &one),
+            (
+                "environments/E.bru",
+                &format!("vars {{\n  shared: {SECRET}\n}}\n"),
+            ),
+        ])
+        .import()
+    };
+    let header = "headers {\n  Authorization: Bearer {{shared}}\n}";
+    for (kind, auth, more) in [
+        (
+            "get",
+            "bearer",
+            format!("auth:bearer {{\n  token: abc\n}}\n{header}"),
+        ),
+        (
+            "get",
+            "none",
+            "auth:bearer {\n  token: {{shared}}\n}".into(),
+        ),
+        (
+            "get",
+            "oauth2",
+            "auth:oauth2 {\n  client_secret: {{shared}}\n}".into(),
+        ),
+        ("ws", "none", header.to_owned()),
+        (
+            "ws",
+            "none",
+            "ws {\n  url: wss://a.example/?token={{shared}}\n}".into(),
+        ),
+        (
+            "grpc",
+            "none",
+            "metadata {\n  authorization: {{shared}}\n}".into(),
+        ),
+    ] {
+        println!("{kind} {auth} {more}");
+        bru(kind, auth, &more).keeps(SECRET);
+    }
+    let yaml = |kind: &str, says: serde_json::Value| {
+        let variables = json!([{ "name": "shared", "value": SECRET }]);
+        let whole = json!({ "opencollection": "1.0.0", "info": { "name": "C" },
+            "config": { "environments": [{ "name": "E", "variables": variables }] },
+            "items": [{ "info": { "name": "one", "type": kind }, kind: says }] });
+        Arrived::of(&[&whole.to_string()])
+    };
+    let by_header = json!([{ "name": "Authorization", "value": "Bearer {{shared}}" }]);
+    for (kind, says) in [
+        (
+            "http",
+            json!({ "auth": { "type": "bearer", "token": "abc" }, "headers": by_header }),
+        ),
+        (
+            "http",
+            json!({ "auth": { "type": "oauth2", "credentials": { "clientSecret": "{{shared}}" } } }),
+        ),
+        ("websocket", json!({ "headers": by_header })),
+        (
+            "websocket",
+            json!({ "url": "wss://a.example/?token={{shared}}" }),
+        ),
+        (
+            "grpc",
+            json!({ "auth": { "type": "bearer", "token": "{{shared}}" } }),
+        ),
+    ] {
+        println!("{kind} {says}");
+        yaml(kind, says).keeps(SECRET);
+    }
+    // What is in no such place stays as it was.
+    let trace = "headers {\n  X-Trace: {{shared}}\n}";
+    let worth = bru("get", "none", trace).worth("E", "shared");
+    assert_eq!(worth, Some((SECRET.into(), false)));
+}
+
 #[test]
 fn a_body_is_sent_as_it_was() {
     let post = |kind: &str, blocks: &str| {

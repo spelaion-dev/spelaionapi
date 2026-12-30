@@ -283,7 +283,10 @@ impl Walk {
             }
             match self.request(&entry, &name)? {
                 Some(Item::Request(request)) => to.requests.push(*request),
-                Some(Item::Other(name, what)) => to.others.push((name, what)),
+                Some(Item::Other(name, what, sensitive)) => {
+                    to.others.push((name, what));
+                    to.says.sensitive.extend(sensitive);
+                }
                 None => to.says.left_out.push(What::NotRead(shown)),
             }
         }

@@ -11,7 +11,12 @@ pub(super) fn import(all: Vec<Theirs>, language: Language) -> Result<Vec<Import>
     let has_common = all.iter().any(|theirs| !theirs.shared.is_empty());
     let read = |theirs: Theirs| {
         let (says, report) = as_postman(theirs, language)?;
-        let arriving = read_more(&says.collections, &says.environments, says.shared)?;
+        let arriving = read_more(
+            &says.collections,
+            &says.environments,
+            says.shared,
+            &says.sensitive,
+        )?;
         Ok((arriving, report))
     };
     if !has_common {

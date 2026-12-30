@@ -8,15 +8,112 @@ use std::ops::Range;
 use std::sync::LazyLock;
 
 use regex::Regex;
+use serde_json::Value;
 use spelaion_files::Secret;
 
 use super::variables::{Names, named_in};
-use super::{NewVariable, Worth};
+use super::{NewVariable, Worth, text_of};
 use crate::collections::{around_variables, variable_names, variables_in};
 use crate::secrets::{
     DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_text_with,
     places_in_value_with, places_in_variable, replaced,
 };
+
+/// What a file has in the place of a credential. The variables that are there are a secret whether
+/// it is sent or not: they are in the files of the environments all the same. No `Debug`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+pub(crate) enum Sensitive {
+    /// A password, a token or the value of a key, whatever it is called.
+    Credential(String),
+    /// A header, a parameter or a field: its name says whether it is one.
+    Named { name: String, value: String },
+}
+
+impl Sensitive {
+    /// An address: who sends it, and the parameters that are written in it.
+    pub fn address(url: String) -> Self {
+        Self::Named {
+            name: String::new(),
+            value: url,
+        }
+    }
+
+    pub fn value(&self) -> &str {
+        match self {
+            Self::Credential(value) | Self::Named { value, .. } => value,
+        }
+    }
+
+    /// The same, with its value as `value`.
+    pub fn with(&self, value: String) -> Self {
+        match self {
+            Self::Credential(_) => Self::Credential(value),
+            Self::Named { name, .. } => Self::Named {
+                name: name.clone(),
+                value,
+            },
+        }
+    }
+}
+
+/// What `auth`, which is what a program says of who sends something, has in the place of a
+/// credential: of the way that is chosen, of the others that are left there, and of those that are
+/// off or that are not here.
+pub(crate) fn sensitive_in(auth: &Value) -> Vec<Sensitive> {
+    let mut found = Vec::new();
+    let mut left = vec![auth];
+    while let Some(one) = left.pop() {
+        let mut fields = Vec::new();
+        match one {
+            Value::Object(own) => {
+                for (name, value) in own {
+                    if value.is_object() || value.is_array() {
+                        left.push(value);
+                    } else {
+                        fields.push((name.clone(), text_of(value)));
+                    }
+                }
+            }
+            Value::Array(all) => {
+                for one in all {
+                    match (one.get("key"), one.get("value")) {
+                        (Some(name), Some(value)) => fields.push((text_of(name), text_of(value))),
+                        _ => left.push(one),
+                    }
+                }
+            }
+            Value::Null | Value::Bool(_) | Value::Number(_) | Value::String(_) => {}
+        }
+        found.extend(sensitive_of(fields));
+    }
+    found
+}
+
+/// The same, of the fields of one way.
+pub(crate) fn sensitive_of(fields: Vec<(String, String)>) -> Vec<Sensitive> {
+    let has = |is_it: fn(&str) -> bool| {
+        let mut all = fields.iter();
+        all.any(|(name, value)| is_it(&name.to_lowercase()) && !value.trim().is_empty())
+    };
+    let has_password = has(|name| name.contains("password"));
+    let has_value = has(|name| name == "value");
+    // Where a token is asked for is no secret: it can be the server of all the requests.
+    let is_address = |name: &str| {
+        let mut ends = ["url", "uri", "endpoint"].into_iter();
+        ends.any(|end| name.ends_with(end))
+    };
+    let one = |(name, value): (String, String)| match name.to_lowercase().as_str() {
+        "value" => Some(Sensitive::Credential(value)),
+        // What the key is called.
+        "key" if has_value => None,
+        // Some services have their key as the user, with no password.
+        "username" | "httpuser" => (!has_password).then_some(Sensitive::Credential(value)),
+        lower if is_address(lower) => Some(Sensitive::address(value)),
+        // The name of each of the others says whether it is one.
+        _ => Some(Sensitive::Named { name, value }),
+    };
+    fields.into_iter().filter_map(one).collect()
+}
 
 /// The secrets taken out so far. No `Debug`.
 #[derive(Default)]
@@ -145,6 +242,22 @@ impl TakenOut {
         let used = variable_names(&written).into_iter().map(str::to_owned);
         self.credentials.extend(used);
         written
+    }
+
+    /// The variables of `one` are a secret, and nothing of it is written.
+    pub fn marks(&mut self, one: &Sensitive) {
+        match one {
+            Sensitive::Credential(value) => {
+                let used = variable_names(value).into_iter().map(str::to_owned);
+                self.credentials.extend(used);
+            }
+            Sensitive::Named { name, value } => {
+                let said = &self.said;
+                let look = |value: &str| places_in_value_with(name, value, said);
+                let left = left_to(value, look, said);
+                self.named.extend(left);
+            }
+        }
     }
 
     /// A password that is empty: a value, and not one that is missing.

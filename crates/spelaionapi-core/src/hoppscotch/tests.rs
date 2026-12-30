@@ -547,11 +547,10 @@ fn a_header_wins_over_the_authentication_where_it_did() {
                 }
             }
         }
-        // What stays is what is told that stays.
+        // What stays is what is told that stays: a collection says what its other requests send.
         let whole = both(auth("auth"), header("header"));
         let arrived = small(&[graphql(json!({}))], whole.clone());
-        let left = if name == "X-Api-Key" { called } else { name };
-        arrived.tells("Shop", &What::SecondCredential(left.into()));
+        arrived.tells("Shop", &What::SecondCredential(called.into()));
         let arrived = small(&[graphql(whole)], json!({}));
         arrived.tells("Shop/One", &What::SecondCredential(called.into()));
         // It is as much of a secret as the one that it is in the place of.
@@ -563,6 +562,172 @@ fn a_header_wins_over_the_authentication_where_it_did() {
     let above = both(bearer("auth"), by("Authorization", "Bearer header"));
     let sent = small(&[graphql(off)], above).sends("Local", "Shop/One");
     assert!(sent.contains("authorization: Bearer header\n"), "{sent}");
+}
+
+/// A collection can have requests of both kinds, in any of its folders: each one is sent as its
+/// own kind is.
+#[test]
+fn a_request_of_graphql_changes_nothing_of_the_others() {
+    let bearer = |token: &str| json!({ "auth": { "authType": "bearer", "authActive": true, "token": token } });
+    let key = json!({ "auth": { "authType": "api-key", "authActive": true, "key": "X-Api-Key",
+        "value": "k", "addTo": "HEADERS" } });
+    let by = |rows: &[Json]| json!({ "headers": rows });
+    let of_all = row("Authorization", "Bearer of-all", true);
+    let named = |one: Json, name: &str| with(one, json!({ "name": name }));
+    // One of each, with a GraphQL before and after, in the collection and in a folder.
+    let arrived = |above: &Json, own: &Json| {
+        let requests = json!({ "requests": [
+            named(graphql(own.clone()), "Ask"), named(request(own.clone()), "Get"),
+            named(graphql(own.clone()), "Again") ] });
+        let folders = json!({ "folders": [collection("In", requests.clone()),
+            collection("Rest", json!({ "requests": [named(request(own.clone()), "Get")] }))] });
+        small(&[], with(with(above.clone(), requests), folders))
+    };
+    let authorization = "authorization: Bearer ";
+    let above = by(std::slice::from_ref(&of_all));
+    let both = with(bearer("auth"), above.clone());
+    let two = by(&[
+        row("authorization", "Bearer first", true),
+        row("Authorization", "Bearer last", true),
+    ]);
+    let off = by(&[row("Authorization", "Bearer off", false)]);
+    for (above, own, by_rest, by_graphql) in [
+        (above.clone(), bearer("mine"), "of-all", "mine"),
+        (above.clone(), json!({}), "of-all", "of-all"),
+        (both.clone(), json!({}), "of-all", "auth"),
+        (both.clone(), bearer("mine"), "of-all", "mine"),
+        (both, two, "last", "last"),
+        (bearer("auth"), off.clone(), "auth", "auth"),
+        (above.clone(), with(bearer("mine"), off), "of-all", "mine"),
+    ] {
+        let arrived = arrived(&above, &own);
+        for (place, who) in [
+            ("Shop/Ask", by_graphql),
+            ("Shop/Get", by_rest),
+            ("Shop/Again", by_graphql),
+            ("Shop/In/Ask", by_graphql),
+            ("Shop/In/Get", by_rest),
+            ("Shop/In/Again", by_graphql),
+            ("Shop/Rest/Get", by_rest),
+        ] {
+            let sent = arrived.sends("Local", place);
+            let found: Vec<&str> = sent
+                .lines()
+                .filter_map(|line| line.strip_prefix(authorization))
+                .collect();
+            assert_eq!(found, [who], "{place} {above} {own}\n{sent}");
+        }
+    }
+    let above = by(&[of_all]);
+    // Only one is sent there too, so there is nothing to tell.
+    let told = arrived(&above, &bearer("mine")).told();
+    let of_ask = told.iter().filter(|one| one.starts_with("Shop/Ask:"));
+    assert_eq!(of_ask.count(), 0, "{told:?}");
+    // There a key is sent with the header of the collection, and here only one of the two is:
+    // the other one is told.
+    let second = What::SecondCredential("Authorization".into());
+    for (above, own) in [(above.clone(), key.clone()), (with(key, above), json!({}))] {
+        let arrived = arrived(&above, &own);
+        for place in ["Shop/Ask", "Shop/In/Ask"] {
+            let sent = arrived.sends("Local", place);
+            assert!(sent.contains("x-api-key: k\n"), "{sent}");
+            assert!(!sent.contains("authorization"), "{sent}");
+            arrived.tells(place, &second);
+        }
+        for place in ["Shop/Get", "Shop/In/Get", "Shop/Rest/Get"] {
+            let sent = arrived.sends("Local", place);
+            assert!(sent.contains("authorization: Bearer of-all\n"), "{sent}");
+        }
+    }
+}
+
+/// What is in the place of a credential is a secret, whether it is sent or not: its variable is
+/// in the file of the environment all the same.
+#[test]
+fn a_credential_that_is_not_sent_is_in_no_file() {
+    let shared = "<<shared>>";
+    let auth = |kind: &str, is_on: bool, says: Json| json!({ "auth": with(json!({ "authType": kind, "authActive": is_on }), says) });
+    let bearer = |token: &str| auth("bearer", true, json!({ "token": token }));
+    let key = |value: &str| {
+        let says = json!({ "key": "X-Client", "value": value, "addTo": "HEADERS" });
+        auth("api-key", true, says)
+    };
+    let by = |name: &str, value: &str| json!({ "headers": [row(name, value, true)] });
+    let of_bearer = format!("Bearer {shared}");
+    let mut all = vec![
+        // The one that the other wins over.
+        with(key(shared), by("X-Client", "abc")),
+        with(key("abc"), by("x-client", shared)),
+        with(bearer(shared), by("Authorization", "Bearer abc")),
+        with(bearer("abc"), by("Authorization", &of_bearer)),
+        with(key("abc"), by("Authorization", &of_bearer)),
+        with(
+            key("abc"),
+            json!({ "headers": [row("X-Client", shared, false)] }),
+        ),
+        json!({ "headers": [row("Authorization", shared, true), row("Authorization", "b", true)] }),
+        // Off, or not here.
+        auth("bearer", false, json!({ "token": shared })),
+        auth(
+            "basic",
+            false,
+            json!({ "username": shared, "password": "" }),
+        ),
+        auth("none", true, json!({ "password": shared })),
+        auth(
+            "oauth-2",
+            true,
+            json!({ "grantTypeInfo": { "clientSecret": shared } }),
+        ),
+        auth("aws-signature", true, json!({ "secretKey": shared })),
+        auth("hawk", true, json!({ "authKey": shared })),
+    ];
+    // What is sent when it asks for a token.
+    let asked = json!([{ "id": 1, "key": "client_password", "value": shared, "active": true }]);
+    let asked = json!({ "grantTypeInfo": { "tokenRequestParams": asked } });
+    all.push(auth("oauth-2", true, asked));
+    // As the first version says it.
+    for field in ["httpPassword", "httpUser", "bearerToken"] {
+        all.push(json!({ "auth": "None", field: shared }));
+    }
+    let arrived = |of_all: &Json, requests: &[Json]| {
+        let shop = collection(
+            "Shop",
+            with(json!({ "requests": requests }), of_all.clone()),
+        );
+        let own = environment("Local", json!({ "shared": SECRET }));
+        Arrived::of(&[&json!([shop]).to_string(), &own.to_string()])
+    };
+    let none = json!({});
+    for says in &all {
+        println!("{says}");
+        arrived(says, &[]).keeps(SECRET);
+        arrived(says, &[request(none.clone())]).keeps(SECRET);
+        arrived(says, &[graphql(none.clone())]).keeps(SECRET);
+        arrived(&none, &[request(says.clone())]).keeps(SECRET);
+        arrived(&none, &[graphql(says.clone())]).keeps(SECRET);
+    }
+    // What is in no such place stays as it was.
+    let endpoint = json!({ "grantTypeInfo": { "tokenEndpoint": format!("{shared}/token") } });
+    for says in [
+        with(key("abc"), by("X-Trace", shared)),
+        auth("oauth-2", true, endpoint),
+        // What the key is called.
+        auth(
+            "api-key",
+            false,
+            json!({ "key": shared, "value": "abc", "addTo": "HEADERS" }),
+        ),
+        auth(
+            "basic",
+            false,
+            json!({ "username": shared, "password": "b" }),
+        ),
+    ] {
+        let arrived = arrived(&none, &[request(says.clone())]);
+        let worth = arrived.worth("Local", "shared");
+        assert_eq!(worth, Some((SECRET.into(), false)), "{says}");
+    }
 }
 
 #[test]
