@@ -17,17 +17,17 @@ use spelaion_files::atomic::{self, NewFileMode};
 use spelaion_files::keychain::Keychain;
 use spelaion_files::profiles::{
     FoundProfile, PasswordRef, ProfileFile, ProfileHop, ProfileProxy, ProfileWay, TUNNELS_DIR,
-    find_profiles, parse_profile, save_profile,
+    parse_profile, save_profile,
 };
 use spelaion_files::reference::{ReferenceProblem, SecretReference};
 use spelaion_files::secret_reading::SecretSources;
 use spelaion_files::{FileOf, Secret, edit, vars};
 
 use super::{ChangeError, EXTENSION, EnvironmentsFolder};
-use crate::collections::{SaveError, is_link, works_everywhere};
+use crate::collections::{SaveError, is_link, link_on_the_way, works_everywhere};
 use crate::environments::reading::{EnvironmentProblem, invalid};
 use crate::environments::secret_values::{ValueError, check_reference, expanded};
-use crate::environments::tunnel::{TunnelProblem, way_here};
+use crate::environments::tunnel::{TunnelProblem, profiles_in, read_profiles, way_here};
 use crate::environments::types::Types;
 use crate::problem::FileProblem;
 
@@ -170,19 +170,9 @@ fn is_below(name: &str) -> bool {
 
 impl EnvironmentsFolder {
     /// The link that `path`, from this folder, would be read or written through, when it is a
-    /// team's: a pull can bring one to anywhere. Nothing past it is asked for.
+    /// team's: a pull can bring one to anywhere, above the folder too. Nothing past it is asked for.
     fn link_on(&self, path: &str) -> Option<PathBuf> {
-        let mut at = self.is_of_a_team()?.to_path_buf();
-        if is_link(&at) {
-            return Some(at);
-        }
-        for part in path.split('/') {
-            at.push(part);
-            if is_link(&at) {
-                return Some(at);
-            }
-        }
-        None
+        link_on_the_way(&self.is_of_a_team()?.join(path))
     }
 
     /// Every network profile of this folder, the ones that do not load too.
@@ -194,7 +184,7 @@ impl EnvironmentsFolder {
                 problems: vec![is_linked(&link)],
             };
         }
-        let (found, problems) = find_profiles(&self.folder.join(TUNNELS_DIR));
+        let (found, problems) = read_profiles(&self.folder, self.of);
         let entry = |one: FoundProfile| {
             let content = match self.of {
                 FileOf::Team if is_link(&one.file) => Err(is_linked(&one.file)),
@@ -272,7 +262,7 @@ impl EnvironmentsFolder {
         if let Some(file) = self.link_on(&format!("{TUNNELS_DIR}/{name}{EXTENSION}")) {
             return Err(SaveError::Link { file });
         }
-        let found = find_profiles(&self.folder.join(TUNNELS_DIR)).0;
+        let found = profiles_in(&self.folder, self.of);
         let Some(found) = found.into_iter().find(|one| one.name == name) else {
             return Ok(None);
         };
@@ -322,7 +312,7 @@ impl EnvironmentsFolder {
         }
         let file = self.profile_file(name);
         // Windows and macOS take both for one, and so do their keychains.
-        let mut all = find_profiles(&self.folder.join(TUNNELS_DIR)).0.into_iter();
+        let mut all = profiles_in(&self.folder, self.of).into_iter();
         let is_taken = all.any(|one| one.name.eq_ignore_ascii_case(name));
         if is_taken || std::fs::symlink_metadata(&file).is_ok() {
             return Err(SaveError::Exists { file }.into());

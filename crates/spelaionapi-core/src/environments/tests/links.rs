@@ -7,7 +7,7 @@ use spelaion_files::profiles::{TUNNELS_DIR, find_profiles};
 use super::super::secret_values::references_in;
 use super::super::send_guard::can_use;
 use super::super::tls_files::{authority_files, check_authorities};
-use super::super::tunnel::{find, profiles_in, team_known_hosts};
+use super::super::tunnel::{find, profiles_in, read_profiles, team_known_hosts};
 use super::super::types::Types;
 use super::*;
 #[cfg(windows)]
@@ -178,6 +178,33 @@ fn the_profiles_of_a_team_are_the_ones_that_the_shared_crate_finds() {
     let found = profiles_in(&team, FileOf::Team);
     assert_eq!(found.len(), 5);
     assert_eq!(found, find_profiles(&team.join(TUNNELS_DIR)).0);
+
+    // Nor is anything lost of what is wrong: here, a name that is no text.
+    #[cfg(unix)]
+    let no_text: std::ffi::OsString =
+        std::os::unix::ffi::OsStringExt::from_vec(b"z/\xff.toml".to_vec());
+    #[cfg(windows)]
+    let no_text: std::ffi::OsString =
+        std::os::windows::ffi::OsStringExt::from_wide(&[0x7a, 0x5c, 0xd800]);
+    let is_made = std::fs::write(team.join(TUNNELS_DIR).join(no_text), "").is_ok();
+    assert_eq!(
+        is_made,
+        cfg!(not(target_os = "macos")),
+        "macOS takes no such name"
+    );
+    if is_made {
+        let found = read_profiles(&team, FileOf::Team);
+        assert_eq!(found.1.len(), 1);
+        assert_eq!(found, find_profiles(&team.join(TUNNELS_DIR)));
+    }
+    person.write("two/tunnels", "");
+    let team = person.dir.path().join("two");
+    let found = read_profiles(&team, FileOf::Team);
+    assert_eq!(found.1.len(), 1);
+    assert_eq!(found, find_profiles(&team.join(TUNNELS_DIR)));
+    // Having none is no problem.
+    let none = read_profiles(&person.dir.path().join("three"), FileOf::Team);
+    assert_eq!(none, (Vec::new(), Vec::new()));
 }
 
 /// One that goes nowhere is told as any other link: it was not looked for.

@@ -138,20 +138,44 @@ pub(crate) fn team_profiles(folder: &Path) -> BTreeMap<String, ProfileFile> {
         .collect()
 }
 
-/// The profiles of `folder`, by name. A team's that is a link does not load, and where it goes is
-/// not asked: it can be another machine, and a pull can bring one.
+/// The profiles of `folder`, by name, as [`read_profiles`] finds them.
 pub(super) fn profiles_in(folder: &Path, of: FileOf) -> Vec<FoundProfile> {
+    read_profiles(folder, of).0
+}
+
+/// The profiles of `folder`, by name, and what could not be read. A team's that is a link does not
+/// load, and where it goes is not asked: it can be another machine, and a pull can bring one. When
+/// its folder is behind one, nothing is found: that is for the caller to tell.
+pub(super) fn read_profiles(
+    folder: &Path,
+    of: FileOf,
+) -> (Vec<FoundProfile>, Vec<spelaion_files::FileProblem>) {
     let tunnels = folder.join(TUNNELS_DIR);
-    let mut found = match of {
-        FileOf::Person => return find_profiles(&tunnels).0,
-        FileOf::Team if link_on_the_way(&tunnels).is_some() => return Vec::new(),
-        FileOf::Team => Vec::new(),
+    let (mut found, mut problems) = match of {
+        FileOf::Person => return find_profiles(&tunnels),
+        FileOf::Team => (Vec::new(), Vec::new()),
     };
+    if link_on_the_way(&tunnels).is_some() || std::fs::symlink_metadata(&tunnels).is_err() {
+        return (found, problems);
+    }
     let mut folders = vec![(tunnels, String::new())];
     while let Some((folder, above)) = folders.pop() {
-        for entry in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+        let entries = match std::fs::read_dir(&folder) {
+            Ok(entries) => entries,
+            Err(error) => {
+                problems.push(spelaion_files::FileProblem::folder_unreadable(
+                    &folder, &error,
+                ));
+                continue;
+            }
+        };
+        for entry in entries.flatten() {
             let (file, name) = (entry.path(), entry.file_name());
-            let (Some(name), Ok(kind)) = (name.to_str(), entry.file_type()) else {
+            let Some(name) = name.to_str() else {
+                problems.push(spelaion_files::FileProblem::name_not_text(&file));
+                continue;
+            };
+            let Ok(kind) = entry.file_type() else {
                 continue;
             };
             if kind.is_dir() {
@@ -180,7 +204,7 @@ pub(super) fn profiles_in(folder: &Path, of: FileOf) -> Vec<FoundProfile> {
         }
     }
     found.sort_by(|a, b| a.name.cmp(&b.name));
-    found
+    (found, problems)
 }
 
 /// The names of the profiles that an environment of `folder` can have, the ones that do not load
