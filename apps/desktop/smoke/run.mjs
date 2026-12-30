@@ -418,6 +418,8 @@ const steps = [
       await page.clickButton(overwrite.confirmGone);
       await waitForFile("shop/echo.toml", "/mine");
       await page.waitForNoDialog();
+      // It was gone for a moment, and the next step goes through the tree.
+      await page.waitForTree(["Shop", "  Echo"]);
     },
   ],
   [
@@ -3248,6 +3250,8 @@ const steps = [
       const press = () => driver.evaluate(`document.querySelector(${JSON.stringify(check)}).click()`);
       await press();
       await saved("check_on_start = false");
+      // The box shows what the app answered, a little after the file has it.
+      await page.waitFor("the box off", `document.querySelector(${JSON.stringify(check)}).checked === false`);
       await press();
       await saved("check_on_start = true");
       await page.press("Escape");
