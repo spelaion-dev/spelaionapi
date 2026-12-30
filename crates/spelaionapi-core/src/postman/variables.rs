@@ -238,6 +238,8 @@ pub(super) struct Uses {
     pub credentials: BTreeSet<String>,
     /// Those of a place whose name says that it is secret.
     pub named: BTreeSet<String>,
+    /// As those, but this says nothing of what they are made of.
+    pub alone: BTreeSet<String>,
     /// Those that say which server a request goes to.
     pub servers: BTreeSet<String>,
     /// Those that are a secret whatever else is known of them.
@@ -291,6 +293,7 @@ impl Uses {
         Self {
             credentials: taken_out.credentials.clone(),
             named: taken_out.named.clone(),
+            alone: BTreeSet::new(),
             servers,
             secrets: BTreeSet::new(),
         }
@@ -304,6 +307,7 @@ impl Uses {
         Self {
             credentials: reach(&self.credentials, all, Given::others),
             named: reach(&named, all, Given::others),
+            alone: self.alone.clone(),
             servers: reach(&self.servers, all, |one| names_in(server_of(&one.value))),
             secrets: self.secrets.clone(),
         }
@@ -316,10 +320,11 @@ impl Uses {
         }
         let by_name = is_secret(&one.name, &one.value);
         let is_credential = self.credentials.contains(&one.name);
-        if !by_name && !is_credential && !self.named.contains(&one.name) {
+        let is_named = self.named.contains(&one.name) || self.alone.contains(&one.name);
+        let is_a_place = is_credential || is_named;
+        if !by_name && !is_a_place {
             return false;
         }
-        let is_a_place = is_credential || self.named.contains(&one.name);
         if !is_a_place && self.servers.contains(&one.name) && is_secret_in_query(&one.name, value) {
             return false;
         }

@@ -471,6 +471,47 @@ fn a_credential_that_is_not_sent_is_in_no_file() {
     assert_eq!(worth, Some((SECRET.into(), false)));
 }
 
+/// Who the token is for is said next to it, and it can be the server of all the requests.
+#[test]
+fn a_server_goes_on_being_one_when_a_token_is_asked_for_it() {
+    let arrived = |field: &str, name: &str, value: &str| {
+        let row = json!({ "name": name, "value": value, "placement": "body" });
+        let auth = json!({ "type": "oauth2", "flow": "client_credentials",
+            "accessTokenUrl": "https://login.example/oauth/token",
+            "credentials": { "clientId": "{{id}}", "clientSecret": "{{shared}}" },
+            "additionalParameters": { field: [row] } });
+        let one = |name: &str, says: serde_json::Value| {
+            let mut http = json!({ "method": "GET", "url": "https://{{domain}}/api/v2/users" });
+            http["auth"] = says;
+            json!({ "info": { "name": name, "type": "http" }, "http": http })
+        };
+        let variables = json!([{ "name": "domain", "value": "shop.example" },
+            { "name": "id", "value": "x1" }, { "name": "shared", "value": SECRET },
+            { "name": "other", "value": "of-the-other" }]);
+        let whole = json!({ "opencollection": "1.0.0", "info": { "name": "C" },
+            "config": { "environments": [{ "name": "E", "variables": variables }] },
+            "items": [one("One", auth), one("Other", json!("inherit"))] });
+        Arrived::of(&[&whole.to_string()])
+    };
+    for field in [
+        "accessTokenRequest",
+        "authorizationRequest",
+        "refreshTokenRequest",
+    ] {
+        for name in ["audience", "resource"] {
+            let arrived = arrived(field, name, "https://{{domain}}/api/v2/");
+            arrived.keeps(SECRET);
+            let sent = arrived.sends("E", "C/Other");
+            assert_eq!(
+                sent, "GET https://shop.example/api/v2/users\n",
+                "{field} {name}"
+            );
+        }
+        // One that is a secret goes on being so.
+        arrived(field, "client_password", "{{other}}").keeps("of-the-other");
+    }
+}
+
 #[test]
 fn a_body_is_sent_as_it_was() {
     let post = |kind: &str, blocks: &str| {
