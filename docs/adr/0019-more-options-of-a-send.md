@@ -1,10 +1,11 @@
 # ADR-019: More options of a send: redirects, HTTP version, the query as it is written, cookies
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-30
 - **Work item:** API-90
-- **Changes:** ADR-002, with five more fields of `[options]`, and decides its "Sending a query
-  value already encoded"; ADR-003, in when HTTP/2 or HTTP/1.1 is spoken. The rest of both holds
+- **Changes:** ADR-002, with four more fields of `[options]` and one of a row of `query`, and
+  decides its "Sending a query value already encoded"; ADR-003, in when HTTP/2 or HTTP/1.1 is
+  spoken. The rest of both holds
 
 ## Context
 `[options]` says how long a send may take and whether redirects are followed. Some servers need
@@ -17,18 +18,18 @@ more:
 
 **The third loses something today.** Rows are written decoded (ADR-002), so an address typed with
 `?q=a%2Cb` is sent so from its tab. Saved and opened again, it is sent as `?q=a,b`. It means the
-same to most servers, and to one that checks a signature it does not.
+same to most servers, and to one that checks a signature it does not. Whoever it happens to does not
+know why, so an option to look for would not help them.
 
 ## Decision
 
 ### The fields
-All in `[options]`, of a request and of a `_folder.toml`:
+Four in `[options]`, of a request and of a `_folder.toml`:
 
 | Field | | Without it |
 |---|---|---|
 | `max_redirects` | How many are followed, from 1 to 50 | 10 |
 | `http_version` | `"1.1"` or `"2"`: only that one | Agreed in TLS, as today. In clear, HTTP/1.1 |
-| `encode_query` | `false`: the query goes as it is written | `true` |
 | `send_cookies` | `false`: the environment's cookies do not go | `true` |
 | `accept_cookies` | `false`: what the answer sets is not taken | `true` |
 
@@ -60,18 +61,47 @@ All in `[options]`, of a request and of a `_folder.toml`:
   they inherit. The other one in their own file is an error.
 
 ### The query as it is written
-With `encode_query = false`:
+**What was typed in an address is what is sent, also once it is saved.** For that a row of `query`
+can have `encoded = true`: its `name` and its `value` are written in the file as they go, so
+`value = "a%2Cb"` is sent as `a%2Cb`. It is of that row alone, and no folder gives it. A row of
+headers or of a form does not have it.
 
-- **Each row of `query` is written in the file as it goes:** `value = "a%2Cb"` is sent as `a%2Cb`.
-  A `+` is a `+`, and a `%` that encodes nothing is a `%`.
-- **What a variable is worth goes as it is too.** It has to be encoded already.
-- **What cannot be a part of a query stops the send,** and the app says which parameter it is: a
-  space, a line break or another control character, `"`, `<`, `>`, `#`, `&`, any letter outside
-  ASCII, and an `=` in a name. It is looked at with the variables replaced. Nothing is encoded for
-  the person, and nothing is left out.
+- **The app writes it on its own,** when it saves a row that would be sent in another way without
+  it, and only then. `a%2Cb`, `a+b` and `filter%5Bstatus%5D` need it; `a,b`, `a%20b` and
+  `C%C3%A1diz` do not. What it writes is what was being sent.
+- **What a variable is worth is encoded, as in any other row:** all but letters, digits and `-._~`.
+  So is what is made up (ADR-008). `name%3D{{name}}` with `José` goes as `name%3DJos%C3%A9`, saved
+  or not, and no value can say more than one parameter. In a row that is only `{{signature}}` the
+  mark changes nothing, and `spelaionapi check` warns of it: the variable has to have the signature
+  decoded.
+- **What an address would not leave as it is cannot be in one:** a space, a line break or another
+  control character, `"`, `'`, `<`, `>`, `#`, `&`, any letter outside ASCII, a `%` that encodes
+  nothing, and an `=` in a name. It is an error of the file, with its line and its parameter, so
+  nothing is sent. Nothing is encoded for the person, and nothing is left out.
 - The path and what `[auth]` adds to the query are encoded as always.
-- **Turning it on or off in a tab does not change the address:** it changes how the rows are shown
-  and saved.
+- **Whatever looks for a parameter by its name,** to hide a secret or to let an agent see it, reads
+  the name decoded.
+
+**What the person sees** is what there is today, with no option and no mark on the screen: the
+address says `a%2Cb`, and the table, `a,b`.
+
+- **Editing it in the address,** it is what is typed.
+- **Editing it in the table,** the half that was edited is encoded whole, as a variable's value is:
+  `a,b` changed to `a,c` is `a%2Cc`. The other half stays as it was. The address shows it at once.
+- **Editing its file,** `value` is what goes. Without the mark, `a%2Cb` is a text with a `%`, as in
+  any row, and is sent as `a%252Cb`.
+- When it is saved again, the mark is written or taken off by the same rule. A row that nobody
+  changed stays as its file has it.
+
+**An import** writes the mark by the same rule, for what somebody wrote encoded:
+
+- **cURL:** its address is one that was typed.
+- **Postman, Bruno and Insomnia:** a parameter that is written encoded, and that the program sends
+  so, has the mark. Where the program is told to encode what is written, the row is a text as any
+  other, with no mark, though a `,` went as `%2C` there.
+- Where it is told to encode nothing (`disableUrlEncoding`, `encodeUrl = false`), what a variable
+  is worth is not encoded there, and here it is. The import says it of each request that has a
+  variable in its query.
 
 ### Cookies
 - **The two are apart.** To send none and take the new one is signing in again; to send them and
@@ -100,15 +130,15 @@ name = "Download an invoice"
 method = "GET"
 url = "/files/invoice.pdf"
 query = [
-  { name = "scope", value = "a%2Cb" },
+  { name = "scope", value = "a%2Cb", encoded = true },
   { name = "signature", value = "{{signature}}" },
 ]
 
 [options]
-encode_query = false
 send_cookies = false
 ```
-It is sent by HTTP/1.1, follows 3 redirects at most, and takes the cookies that it is given.
+With a signature that is `x/y=`, it asks for `/files/invoice.pdf?scope=a%2Cb&signature=x%2Fy%3D`. It
+is sent by HTTP/1.1, follows 3 redirects at most, and takes the cookies that it is given.
 
 ## An earlier version
 Each is a field it does not know: that request does not load, and in a `_folder.toml` nothing below
@@ -120,7 +150,9 @@ Whoever can change a file of a team's folder. A change is reviewed before anythi
 and besides:
 
 - **To add a parameter, or another request, through a value:** `x&admin=true`, or one with a line
-  break. It stops the send.
+  break. In a row with the mark it is an error of its file, and in what a variable is worth it is
+  encoded.
+- **To hide a secret's name from whoever looks for it,** as `api%5Fkey`: names are read decoded.
 - **To keep a computer asking for ever,** with a server that always redirects: 50 at most.
 - **To take a credential to another server with more redirects:** each one goes through what the
   first one does.
@@ -129,19 +161,24 @@ and besides:
 - **To have cookies written to a disk:** no field here can.
 
 ## Consequences
-- **With `encode_query`, what a row means depends on its folder too.** Moving a request to a folder
-  that says another thing, or changing the folder's, changes what is sent without changing the
-  request's file. It is so with `base_url` and `[auth]` already, and Options says where it comes
-  from.
-- An importer keeps these settings, where the other format has them, instead of saying that they
-  were left out.
+- **What a row means is in the row.** Moving a request to another folder, or changing the folder,
+  does not change how its query goes.
+- A review of a change shows `value = "a%2Cb", encoded = true`, which is read worse than `a,b`. Only
+  the rows that need it are so.
+- **A value that is encoded already cannot be in a variable.** It has to be decoded there, and what
+  is sent has all its signs encoded, which is how most signatures are made.
+- An importer keeps the settings of redirects, of the version and of cookies, where the other format
+  has them, instead of saying that they were left out.
 
 ## Alternatives
-- **`encoded = true` in a row,** instead of `encode_query`. What a row means would be in the row,
-  and the app could write it on its own when the address that was typed is not the one that would
-  be written, so nobody would have to know that it exists. But it is said row by row, a folder
-  cannot give it, and API-90 asks for an option that is inherited. **It is the one to choose if the
-  consequence above weighs more than being inherited.**
+- **`encode_query = false` in `[options]`,** inherited as the rest. Whoever loses a `%2C` does not
+  know which option to look for, and what a row means would depend on the folder it is in: moving a
+  request would change what it sends without changing its file.
+- **A variable's value as it is in a row with the mark,** as if it were encoded already. The app
+  writes the mark on its own, so typing a `%3D` beside `{{name}}` would change how `{{name}}` goes:
+  one with a space would stop the send, and one with a `&` would be two parameters.
+- **A mark that is seen and changed in the table.** It would be one more thing to understand, and
+  the address says already how each parameter goes.
 - **Keeping in the file the whole address, as it was typed.** A changed parameter would not be one
   line of a diff, and the file would say its query twice.
 - **`follow_redirects = 3`,** one field that is a yes, a no or a number. A file is read worse, and
@@ -155,11 +192,13 @@ and besides:
 ## Tested
 - The examples against today's JSON Schemas: what they do not know is the new fields, and nothing
   else.
-- The app's own code for addresses (`address.ts`), with `?q=a%2Cb`, `?q=a+b` and `?sig=ab%2Fcd%3D`
-  typed, saved and opened again: the three are sent in another way than the one that was typed.
+- The app's own code for addresses (`address.ts`), with 20 queries typed, saved and opened again.
+  Nine are sent in another way than the one that was typed, as `a%2Cb`, `a+b`, `ab%2Fcd%3D`,
+  `filter%5Bstatus%5D`, `%FF` and `name%3D{{v}}`. The other eleven are sent the same.
 - **Not tested:** HTTP/2 in clear with our client, and a server that takes only one of the two.
   Both need a test when this is written.
 
 ## Revisit if
-- Somebody has a whole signed query in one variable: today's rule stops it, by its `&`.
+- Somebody has a value that is encoded already in a variable, or a whole signed query in one: here
+  they are encoded again.
 - HTTP/3 is spoken: `"3"` is one more value.
