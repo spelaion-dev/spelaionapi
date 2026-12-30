@@ -83,6 +83,8 @@ pub(crate) use sent_secrets::SentSecrets;
 pub use signing::AwsField;
 pub(crate) use tls::ClientKey;
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
+#[cfg(test)]
+pub(crate) use tls::{READ, ReadAs};
 pub use way::Way;
 
 /// How a request is sent: what its environment and its own options decide.
