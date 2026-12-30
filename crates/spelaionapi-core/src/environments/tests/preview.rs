@@ -1146,6 +1146,8 @@ fn what_is_not_shown_is_not_copied_either() {
         "s3cr3t10",
         "ghp_s3cr3t100123456789abcdefghijklmnopqr",
         "Bearer s3cr3t10",
+        // By its shape, which what is before it once it is encoded would change.
+        "Bearer ghp_s3cr3t100123456789abcdefghijklmnopqr",
         "password: correct s3cr3t10",
         "ana:s3cr3t10@b.test",
         "https://ana:s3cr3t10@b.test/x",

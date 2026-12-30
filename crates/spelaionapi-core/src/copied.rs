@@ -53,7 +53,7 @@ pub(crate) fn resolve(
     secrets: Secrets,
 ) -> Result<Resolved, DraftProblem> {
     let whole = draft.whole(given, |_| false)?;
-    let address = whole.address();
+    let mut address = whole.address();
     let given = whole.given;
     if secrets == Secrets::Shown {
         // The one that a send would stop is not written to go there either.
@@ -75,13 +75,15 @@ pub(crate) fn resolve(
     let mut headers = given.headers;
     let mut path = draft.path.clone();
     if secrets == Secrets::Hidden {
+        // Before it is encoded: with a `%20` before it, a key has another shape.
+        address = hiding.address(&address);
         // By its name: once it is in the address it has none.
         path.retain(|name, _| address.contains(&format!("{{{name}}}")));
         for (name, value) in &mut path {
             *value = hiding.value(name, value);
         }
     }
-    let mut address = with_path(&address, &path)?;
+    address = with_path(&address, &path)?;
     let mut user = None;
     match given.auth {
         Auth::None => {}
