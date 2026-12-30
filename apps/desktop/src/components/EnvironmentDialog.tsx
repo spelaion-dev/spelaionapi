@@ -1,8 +1,9 @@
-import { useId, useState } from "react";
+import { type ReactNode, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { EnvironmentSaysItem_Serialize as EnvironmentSaysItem, EnvironmentTypeItem_Serialize as EnvironmentTypeItem } from "../bindings";
 import { asWritten, type EnvironmentForm, formOf, isKept, PLACES, problemOf, type VariableRow, withFile, withoutVariable, withVariable } from "../environments";
 import { typeName } from "../environmentTexts";
+import { seenIn, type SortedBy, sortedBy, viewOf } from "../environmentView";
 import { FileField } from "./FileField";
 import { Icon } from "./Icons";
 import { FormDialog } from "./RequestDialogs";
@@ -11,8 +12,8 @@ import { FormDialog } from "./RequestDialogs";
 const NONE = "";
 
 /** The value of a variable, or what stands for it: a secret is never shown, and only what was
- *  typed now is in the page. */
-function ValueField({ row, place, onChange }: { row: number; place: VariableRow; onChange: (change: Partial<Pick<VariableRow, "value" | "secret">>) => void }) {
+ *  typed now is in the page. `isMissing`: the keychain has none for it. */
+function ValueField({ row, place, isMissing, onChange }: { row: number; place: VariableRow; isMissing: boolean; onChange: (change: Partial<Pick<VariableRow, "value" | "secret">>) => void }) {
   const { t } = useTranslation("shell");
   const label = t("environment.valueOf", { row });
   switch (place.place) {
@@ -36,7 +37,7 @@ function ValueField({ row, place, onChange }: { row: number; place: VariableRow;
           type="password"
           className="rows-field"
           aria-label={label}
-          placeholder={t(isKept(place) ? "environment.kept" : "environment.askedFirst")}
+          placeholder={t(!isKept(place) ? "environment.askedFirst" : isMissing ? "environment.lacking" : "environment.kept")}
           spellCheck={false}
           autoComplete="off"
           value={place.secret}
@@ -52,20 +53,48 @@ function ValueField({ row, place, onChange }: { row: number; place: VariableRow;
   }
 }
 
-function VariablesTable({ form, onChange }: { form: EnvironmentForm; onChange: (change: (now: EnvironmentForm) => EnvironmentForm) => void }) {
-  const { t } = useTranslation("shell");
-  const blank: VariableRow = { id: form.nextRow, name: "", place: "text", value: "", secret: "", kept: null };
+/** The name of a column that the rows can be sorted by. */
+function SortHeader({ by, className, sort, onSort, children }: { by: SortedBy; className: string; sort: ReturnType<typeof sortedBy>; onSort: (by: SortedBy) => void; children: ReactNode }) {
+  const way = sort?.by !== by ? "none" : sort.descending ? "descending" : "ascending";
   return (
+    <th scope="col" className={className} aria-sort={way}>
+      <button type="button" className="rows-sort" onClick={() => onSort(by)}>
+        {children}
+        {way !== "none" && <Icon name={way} />}
+      </button>
+    </th>
+  );
+}
+
+/** The variables, which are looked for and sorted only to be seen: the form, and so the file, has
+ *  them as it had them. */
+function VariablesTable({ form, missing, onChange }: { form: EnvironmentForm; missing: readonly string[]; onChange: (change: (now: EnvironmentForm) => EnvironmentForm) => void }) {
+  const { t } = useTranslation("shell");
+  const [view, setView] = useState(() => viewOf(form, "", null));
+  // From the start or not at all: nothing moves as the first one is written.
+  const [canSearch] = useState(form.variables.length > 0);
+  const seen = seenIn(form, view);
+  // With fewer rows it keeps its height: the dialog is centered, and the field would move.
+  const rows = useRef<HTMLDivElement>(null);
+  const [height, setHeight] = useState<number>();
+  const search = (query: string) => {
+    if (query === "") setHeight(undefined);
+    else if (view.query === "") setHeight(rows.current?.offsetHeight);
+    setView(viewOf(form, query, view.sort));
+  };
+  const sort = (by: SortedBy) => setView(viewOf(form, view.query, sortedBy(by, view.sort)));
+  const blank: VariableRow = { id: form.nextRow, name: "", place: "text", value: "", secret: "", kept: null };
+  const table = (
     <table className="rows rows-framed">
       <caption className="visually-hidden">{t("environment.variables")}</caption>
       <thead>
         <tr>
-          <th scope="col" className="rows-name">
+          <SortHeader by="name" className="rows-name" sort={view.sort} onSort={sort}>
             {t("rows.name")}
-          </th>
-          <th scope="col" className="rows-place">
+          </SortHeader>
+          <SortHeader by="place" className="rows-place" sort={view.sort} onSort={sort}>
             {t("environment.place")}
-          </th>
+          </SortHeader>
           <th scope="col">{t("rows.value")}</th>
           <th scope="col" className="rows-tool">
             <span className="visually-hidden">{t("rows.remove")}</span>
@@ -73,7 +102,7 @@ function VariablesTable({ form, onChange }: { form: EnvironmentForm; onChange: (
         </tr>
       </thead>
       <tbody>
-        {[...form.variables, blank].map((one, at) => {
+        {[...seen, blank].map((one, at) => {
           const row = at + 1;
           const write = (change: Parameters<typeof withVariable>[2]) => onChange((now) => withVariable(now, one.id, change));
           return (
@@ -99,10 +128,10 @@ function VariablesTable({ form, onChange }: { form: EnvironmentForm; onChange: (
                 </select>
               </td>
               <td>
-                <ValueField row={row} place={one} onChange={write} />
+                <ValueField row={row} place={one} isMissing={one.kept !== null && missing.includes(one.kept)} onChange={write} />
               </td>
               <td className="rows-tool">
-                {at < form.variables.length && (
+                {at < seen.length && (
                   <button
                     type="button"
                     className="icon-button"
@@ -123,6 +152,37 @@ function VariablesTable({ form, onChange }: { form: EnvironmentForm; onChange: (
         })}
       </tbody>
     </table>
+  );
+  if (!canSearch) return table;
+  return (
+    <>
+      <div className="tree-filter field-filter">
+        <Icon name="search" />
+        <input
+          type="text"
+          className="tree-filter-field"
+          aria-label={t("environment.search")}
+          placeholder={t("environment.search")}
+          spellCheck={false}
+          autoComplete="off"
+          value={view.query}
+          onChange={(event) => search(event.target.value)}
+          onKeyDown={(event) => {
+            // It saves nothing, and Escape closes the dialog only with nothing written here.
+            if (event.key === "Enter" && !event.ctrlKey && !event.metaKey) event.preventDefault();
+            if (event.key !== "Escape" || view.query === "") return;
+            event.preventDefault();
+            search("");
+          }}
+        />
+        <span className="field-help" role="status">
+          {view.query.trim() !== "" && t("environment.found", { count: seen.length, total: form.variables.length })}
+        </span>
+      </div>
+      <div ref={rows} style={{ minHeight: height }}>
+        {table}
+      </div>
+    </>
   );
 }
 
@@ -189,6 +249,7 @@ function TlsFields({ form, onChange, onChoose }: { form: EnvironmentForm; onChan
 export function EnvironmentDialog({
   id: environment,
   says,
+  missing,
   types,
   tunnels,
   onChooseFile,
@@ -199,6 +260,8 @@ export function EnvironmentDialog({
   id: string;
   /** What its file said when the dialog opened: it is saved over that, and over nothing else. */
   says: EnvironmentSaysItem;
+  /** The variables whose secret goes in the keychain, and is not there. */
+  missing: readonly string[];
   types: readonly EnvironmentTypeItem[];
   /** The network profiles that there are, by name. */
   tunnels: readonly string[];
@@ -215,6 +278,7 @@ export function EnvironmentDialog({
   const change = (some: Partial<EnvironmentForm>) => setForm((now) => ({ ...now, ...some }));
   const problem = problemOf(form);
   const wrong = problem === null ? null : problem.kind === "noName" ? t("environment.noName") : t("environment.twice", { name: problem.name });
+  const lacking = form.variables.filter((row) => isKept(row) && row.kept !== null && missing.includes(row.kept)).map(({ name }) => name);
   const isOther = form.label !== NONE && !types.some((type) => type.id === form.label);
   return (
     <FormDialog
@@ -251,7 +315,8 @@ export function EnvironmentDialog({
       </div>
       <div className="field">
         <span className="field-label">{t("environment.variables")}</span>
-        <VariablesTable form={form} onChange={setForm} />
+        <VariablesTable form={form} missing={missing} onChange={setForm} />
+        {lacking.length > 0 && <p className="dialog-warning">{t("environment.missing", { names: lacking.join(", ") })}</p>}
         {wrong !== null && (
           <p className="field-error" role="alert">
             {wrong}

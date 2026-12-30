@@ -92,6 +92,29 @@ const ROWS: [&[&str]; 4] = [
     &["body", "parts"],
 ];
 
+/// Makes the new `file` say `now`, with the comments and the order of `like`, the text of the one
+/// that it is a copy of.
+pub(crate) fn save_copy<T: Serialize + PartialEq>(
+    file: &Path,
+    like: Option<&str>,
+    now: &T,
+    new_file: NewFileMode,
+    parse: impl Fn(&str) -> Result<T, FileProblem>,
+) -> Result<(), SaveError> {
+    let _one_at_a_time = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+    let text = as_text(file, like, now, parse)?;
+    // Somebody else may have made it since its name was found free.
+    if std::fs::symlink_metadata(file).is_ok() {
+        return Err(SaveError::Exists {
+            file: file.to_path_buf(),
+        });
+    }
+    atomic::replace(file, text.as_bytes(), new_file).map_err(|source| SaveError::Io {
+        file: file.to_path_buf(),
+        source,
+    })
+}
+
 /// Makes `file` say `now`, if it still says `was` (`None`: there is no file).
 pub(crate) fn save<T: Serialize + PartialEq>(
     file: &Path,
@@ -104,10 +127,6 @@ pub(crate) fn save<T: Serialize + PartialEq>(
     let io_error = |source| SaveError::Io {
         file: file.to_path_buf(),
         source,
-    };
-    let would_not_read_back = |detail: String| SaveError::WouldNotReadBack {
-        file: file.to_path_buf(),
-        detail,
     };
     let existing = match std::fs::read_to_string(file) {
         Ok(text) => Some(text),
@@ -131,16 +150,7 @@ pub(crate) fn save<T: Serialize + PartialEq>(
             }
         }
     }
-    let fresh = fresh_document(now).map_err(would_not_read_back)?;
-    let text = match &existing {
-        Some(old) => merged(old, fresh).map_err(would_not_read_back)?,
-        None => fresh.to_string(),
-    };
-    match parse(&text) {
-        Ok(read_back) if read_back == *now => {}
-        Ok(_) => return Err(would_not_read_back("a value differs".into())),
-        Err(problem) => return Err(would_not_read_back(problem.reason.to_string())),
-    }
+    let text = as_text(file, existing.as_deref(), now, parse)?;
     if existing.as_deref() == Some(text.as_str()) {
         return Ok(());
     }
@@ -148,6 +158,29 @@ pub(crate) fn save<T: Serialize + PartialEq>(
         std::fs::create_dir_all(parent).map_err(io_error)?;
     }
     atomic::replace(file, text.as_bytes(), new_file).map_err(io_error)
+}
+
+/// The text `old` of `file`, or a new one, saying what `now` says.
+pub(crate) fn as_text<T: Serialize + PartialEq>(
+    file: &Path,
+    old: Option<&str>,
+    now: &T,
+    parse: impl Fn(&str) -> Result<T, FileProblem>,
+) -> Result<String, SaveError> {
+    let would_not_read_back = |detail: String| SaveError::WouldNotReadBack {
+        file: file.to_path_buf(),
+        detail,
+    };
+    let fresh = fresh_document(now).map_err(would_not_read_back)?;
+    let text = match old {
+        Some(old) => merged(old, fresh).map_err(would_not_read_back)?,
+        None => fresh.to_string(),
+    };
+    match parse(&text) {
+        Ok(read_back) if read_back == *now => Ok(text),
+        Ok(_) => Err(would_not_read_back("a value differs".into())),
+        Err(problem) => Err(would_not_read_back(problem.reason.to_string())),
+    }
 }
 
 /// The document of `text`. Not the reader's message when it is none: it may quote the file.

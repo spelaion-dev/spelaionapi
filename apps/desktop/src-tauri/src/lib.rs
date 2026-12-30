@@ -12,6 +12,7 @@ mod code;
 mod cookies;
 mod curl;
 mod drawings;
+mod environment_copies;
 mod environments;
 mod error;
 mod finder;
@@ -113,6 +114,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             environments::create_environment,
             environments::save_environment,
             environments::delete_environment,
+            environment_copies::environments_side_by_side,
+            environment_copies::secrets_to_copy,
+            environment_copies::duplicate_environment,
             environments::variables_used,
             environments::variables_of,
             environments::made_up_values,

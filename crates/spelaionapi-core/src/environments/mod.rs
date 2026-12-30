@@ -4,7 +4,7 @@
 //!
 //! - `model`: what a file can say.
 //! - `reading`: a file's text, checked, with the line of what is wrong.
-//! - `folder`: the environments of a folder, read and saved.
+//! - `folder`: the environments of a folder, read, saved, copied and seen beside each other.
 //! - `tls_files`: the certificates that it names.
 //! - `tunnel`: the network profile that it names.
 //! - `types`: the types that say how each looks and what it asks.
@@ -37,7 +37,8 @@ use schemars::Schema;
 pub use active::{active_environment, set_active_environment};
 pub use agent_guard::{NotForAgent, Writing};
 pub use folder::{
-    ChangeError, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
+    Cell, ChangeError, Column, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment,
+    OpenError, SecretsInCopy,
 };
 pub(crate) use hosts_guard::HostRules;
 pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};

@@ -185,6 +185,16 @@ async function inMenuOf(name, item) {
   await page.clickButton(item);
 }
 
+/** Runs a command by its name in the palette. */
+async function byPalette(language, command) {
+  await page.press("P", { ctrl: true, shift: true });
+  await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), language.palette.commands[command]);
+  await page.press("Enter");
+}
+
+/** What the open dialog's table says, a list for each row. */
+const inTable = () => driver.evaluate("[...document.querySelectorAll('dialog[open] table tr')].map((row) => [...row.cells].map((cell) => cell.innerText.trim()))");
+
 /** A field of the request in front, by the name of its row. */
 const rowField = (text, row) => `[aria-label=${JSON.stringify(text.replace("{{row}}", row))}]`;
 
@@ -1262,6 +1272,111 @@ const steps = [
       await picker(environment.none);
       expect(!existsSync(file), "the environment is still there");
       await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
+    "an environment is copied without its secrets, looked through, and seen beside the others",
+    async () => {
+      const { environment, dialog } = texts.en;
+      const ofEnvironments = (name) => join(personal, "environments", `${name}.toml`);
+      const says = (name, type, variables) => writeFileSync(ofEnvironments(name.toLowerCase()), `schema_version = 1\nname = "${name}"\nenv = "${type}"\n\n[variables]\n${variables.join("\n")}\n`);
+      mkdirSync(join(personal, "environments"), { recursive: true });
+      says("Local", "dev", ['base = "http://127.0.0.1:8080"', 'page = "1"', 'region = "eu-west-1"', 'token = { secret = "prompt" }']);
+      says("Staging", "staging", ["# Where the shop is tried", 'base = "https://staging.shop.test"', 'password = "hunter2"', 'page = "1"', 'item10 = "ten"', 'item9 = "nine"', 'token = { secret = "prompt" }']);
+      const original = readFileSync(ofEnvironments("staging"), "utf8");
+      await page.press("T", { ctrl: true });
+      await page.comeBack();
+      const openMenu = async () => {
+        await page.press("E", { ctrl: true });
+        await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
+      };
+      await openMenu();
+      const staging = await page.mark("the environment", `[...document.querySelectorAll('[role=menuitemradio]')].find((one) => one.textContent.includes('Staging'))`);
+      await driver.evaluate(`document.querySelector(${JSON.stringify(staging)}).click()`);
+      await page.waitFor("the environment chosen", `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === 'Staging'`);
+
+      await openMenu();
+      await page.accessible("the menu of an environment that can be copied");
+      await page.shot("90-environment-menu-light");
+      await page.clickButton(environment.duplicate.replace("{{name}}", "Staging"));
+      await page.waitForDialog(environment.duplicateTitle.replace("{{name}}", "Staging"));
+      await page.waitForFocus("the copy's name", `e.value === ${JSON.stringify(texts.en.tree.copyName.replace("{{name}}", "Staging"))}`);
+      await page.waitForDialog(environment.copySecretsHelp.replace("{{names}}", "password"));
+      expect(await driver.evaluate("document.querySelector('dialog[open] input[type=checkbox]').checked === false"), "the secrets go with the copy unless the person says no");
+      await page.accessible("the question before an environment is copied");
+      await page.shot("91-duplicate-light");
+      await page.fill(dialog.name, "Smoke test copy");
+      await page.press("Enter");
+      await page.waitForDialog(environment.editTitle.replace("{{name}}", "Smoke test copy"));
+      const copy = readFileSync(ofEnvironments("smoke-test-copy"), "utf8");
+      expect(!copy.includes("hunter2") && copy.includes('password = { secret = "keychain" }') && copy.includes('env = "staging"') && copy.includes("# Where the shop is tried"), `the copy is\n${copy}`);
+      expect(readFileSync(ofEnvironments("staging"), "utf8") === original, "the one that was copied has changed");
+      // Nobody has that entry of the keychain: it is only looked for. Linux's machine has no
+      // keychain, and what cannot be looked for is not said to be missing.
+      if (process.platform !== "linux") {
+        await page.waitForDialog(environment.missing.replace("{{names}}", "password"));
+        expect(await driver.evaluate(`document.querySelector(${JSON.stringify(rowField(environment.valueOf, 5))}).placeholder === ${JSON.stringify(environment.lacking)}`), "its row does not say that it is missing");
+      }
+      await page.accessible("a copy that lacks a secret");
+      await page.shot("92-copy-lacks-light");
+
+      const names = () => driver.evaluate("[...document.querySelectorAll('dialog[open] .rows tbody tr')].map((row) => row.querySelector('input').value).filter((name) => name !== '')");
+      const seen = async (expected, what) => {
+        const now = await names();
+        expect(JSON.stringify(now) === JSON.stringify(expected), `${what}: ${now.join(", ")}`);
+      };
+      const field = "dialog[open] .tree-filter-field";
+      const found = (count) => page.waitForDialog(environment.found.replace("{{count}}", count).replace("{{total}}", 6));
+      const place = () => driver.evaluate(`document.querySelector(${JSON.stringify(field)}).getBoundingClientRect().top`);
+      const wasAt = await place();
+      await page.replaceIn(field, "IT em");
+      await found(2);
+      expect((await place()) === wasAt, "the field moves while it is written in");
+      await seen(["item10", "item9"], "what is looked for");
+      await page.accessible("the variables that are looked for");
+      await page.shot("93-search-variables-light");
+      // Neither key does what it does in the rest of the dialog, which is still there.
+      await page.press("Enter");
+      await page.press("Escape");
+      await page.waitFor("nothing looked for", `document.querySelector(${JSON.stringify(field)})?.value === ''`);
+      const sort = async (way) => {
+        await page.clickButton(texts.en.rows.name);
+        await page.waitFor(`the names ${way}`, `document.querySelector('dialog[open] thead th').ariaSort === ${JSON.stringify(way)}`);
+      };
+      await sort("ascending");
+      await seen(["base", "item9", "item10", "page", "password", "token"], "the names in order");
+      await sort("descending");
+      await seen(["token", "password", "page", "item10", "item9", "base"], "the names the other way round");
+      await page.accessible("the variables in order");
+      await page.shot("94-sorted-variables-light");
+      expect((await page.walk("the dialog of an environment")) > 20, "Tab does not go through the whole dialog");
+      await page.replaceIn(rowField(environment.valueOf, 3), "2");
+      await page.clickButton(environment.save);
+      await page.waitForNoDialog();
+      const after = readFileSync(ofEnvironments("smoke-test-copy"), "utf8");
+      expect(after === copy.replace('page = "1"', 'page = "2"'), `more than what was written has changed:\n${after}`);
+
+      await byPalette(texts.en, "compare_environments");
+      await page.waitForDialog(environment.compareTitle);
+      await page.waitFor("the columns", "document.querySelectorAll('dialog[open] thead th').length === 4");
+      const table = await inTable();
+      const row = (name) => JSON.stringify(table.find(([first]) => first === name)?.slice(1));
+      expect(table[0].slice(1).every((head, at) => head.startsWith(["Local", "Smoke test copy", "Staging"][at])), `the columns are ${table[0].join(", ")}`);
+      expect(row("region") === JSON.stringify(["eu-west-1", environment.notThere, environment.notThere]), `the region is ${row("region")}`);
+      expect(row("token") === JSON.stringify(Array(3).fill(environment.secretAsked)), `the token is ${row("token")}`);
+      if (process.platform !== "linux") expect(JSON.parse(row("password"))[1] === environment.secretMissing, `the password is ${row("password")}`);
+      expect(!JSON.stringify(table).includes("hunter2"), "a secret is shown");
+      await page.accessible("the environments beside each other");
+      await page.shot("95-compare-light");
+      await page.walk("the environments beside each other");
+      await page.clickButton(dialog.close);
+      await page.waitForNoDialog();
+      for (const name of ["local", "staging", "smoke-test-copy"]) rmSync(ofEnvironments(name));
+      await page.comeBack();
+      await openMenu();
+      await page.clickButton(environment.none);
+      await page.press("W", { ctrl: true });
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
     },
   ],
@@ -3357,6 +3472,24 @@ const steps = [
       await page.waitForNoDialog();
       expect(server.asked("/theirs") === 0 && asked() === before + 2, "what the pull changed was sent");
 
+      // A copy of its environment goes beside it, in the repository, and both are compared.
+      const { environment } = texts.en;
+      await byPalette(texts.en, "duplicate_environment");
+      await page.waitForDialog(environment.duplicateTitle.replace("{{name}}", "Shared"));
+      expect(await driver.evaluate("document.querySelector('dialog[open] input[type=checkbox]') === null"), "it is asked about secrets that it does not have");
+      await page.fill(dialog.name, "Shared two");
+      await page.press("Enter");
+      await page.waitForDialog(environment.editTitle.replace("{{name}}", "Shared two"));
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      const [ours, copied] = ["shared", "shared-two"].map((name) => readFileSync(ofTeam(`environments/${name}.toml`), "utf8"));
+      expect(copied === ours.replace('"Shared"', '"Shared two"'), `the copy is\n${copied}`);
+      await byPalette(texts.en, "compare_environments");
+      await page.waitFor("both of the team, and only them", `(() => { const heads = [...document.querySelectorAll('dialog[open] thead th')].slice(1); return heads.length === 2 && heads.every((one) => one.textContent.includes('orders-team')); })()`);
+      await page.accessible("the environments of a team beside each other");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+
       await inMenuOf("orders-team", folders.stopTrusting);
       await page.waitForDialog(folders.stopText);
       await page.clickButton(folders.stopTrusting);
@@ -3685,6 +3818,25 @@ const steps = [
       await page.waitForDialog(environment.editTitle.replace("{{name}}", "Live"));
       await page.accessible("the dialog of an environment, in the dark theme");
       await page.shot("36-environment-dark-spanish");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      // One that lacks what the other has, in both dialogs.
+      const other = join(personal, "environments/local.toml");
+      writeFileSync(other, 'schema_version = 1\nname = "Local"\n[variables]\nbase = "http://127.0.0.1:8080"\npassword = "hunter2"\n');
+      await page.comeBack();
+      await byPalette(texts.es, "compare_environments");
+      await page.waitForDialog(environment.compareTitle);
+      await page.waitFor("the columns", "document.querySelectorAll('dialog[open] thead th').length === 3");
+      await page.accessible("the environments beside each other, in the dark theme");
+      await page.shot("95-compare-dark-spanish");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      rmSync(other);
+      await page.comeBack();
+      await byPalette(texts.es, "duplicate_environment");
+      await page.waitForDialog(environment.duplicateTitle.replace("{{name}}", "Live"));
+      await page.accessible("the question before an environment is copied, in the dark theme");
+      await page.shot("91-duplicate-dark-spanish");
       await page.press("Escape");
       await page.waitForNoDialog();
       rmSync(environmentFile);

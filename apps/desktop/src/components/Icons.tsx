@@ -4,6 +4,8 @@
 // from a number written here; it is drawn in `currentColor` and hidden from assistive technology
 // (the control around it carries the name). Only the icons listed here reach the bundle.
 import {
+  ArrowDown,
+  ArrowUp,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -44,6 +46,9 @@ const ICONS = {
   agents: Plug,
   add: Plus,
   addFolder: FolderPlus,
+  /** Which way a column is sorted. */
+  ascending: ArrowUp,
+  descending: ArrowDown,
   broken: FileWarning,
   chevronClosed: ChevronRight,
   chevronOpen: ChevronDown,

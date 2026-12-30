@@ -209,7 +209,15 @@ a time.
 - **What is selected becomes a variable** from the field's menu or by a command
   (`MakeVariableDialog`). In a field that hides what is typed, the keychain is offered first.
 - **An environment is edited** in a dialog (`EnvironmentDialog`), saved whole with Save. A secret that
-  is kept is never shown: writing another replaces it.
+  is kept is never shown: writing another replaces it. Its variables are searched, and sorted by
+  the name of a column, only to be seen: the file keeps its order. A row that is being written
+  neither moves nor hides, and one with no name is always there.
+- **An environment is copied** (`DuplicateEnvironmentDialog`) beside the one it comes from. When that
+  one has secrets, a box that starts empty asks whether they go too, and names them; without them,
+  the copy opens saying which ones are missing.
+- **Environments are compared** (`EnvironmentColumns`): a column for each one, a row for each variable.
+  A secret says that it is kept or missing, never its value, and what one lacks is said with a text,
+  not only a color.
 - **What a send asks** (`SendAskDialog`) comes from the core: the secrets that only the person has, and
   whether to send at all in a guarded environment. That one says the method, the server and why it
   asks; its button says the method, and the focus starts on "Do not send". Escape sends nothing.

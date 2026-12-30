@@ -4,6 +4,7 @@ import type { EnvironmentItem_Serialize as EnvironmentItem, EnvironmentTypeItem_
 import { typeName } from "../environmentTexts";
 import { fileProblemText } from "../errorText";
 import { shownKeys } from "../keymap";
+import { canCompare } from "../environmentView";
 import type { Environments } from "../useEnvironments";
 import { Icon } from "./Icons";
 import { Menu, type MenuItem } from "./Menu";
@@ -13,6 +14,9 @@ export type EnvironmentActions = {
   readonly choose: (id: string | null) => void;
   readonly create: () => void;
   readonly edit: (id: string) => void;
+  readonly duplicate: (id: string) => void;
+  /** Shows several beside each other. */
+  readonly compare: () => void;
   /** Shows the cookies of the one that is chosen. */
   readonly cookies: () => void;
 };
@@ -78,8 +82,14 @@ export function EnvironmentPicker({ environments, button, actions }: { environme
       };
     }),
     ...state.problems.map((problem, at): MenuItem => ({ id: `problem-${at}`, label: t("environment.doesNotLoad"), detail: fileProblemText(t, problem), disabled: true, onSelect: () => undefined })),
-    ...(one !== null && one.problem === null ? [{ id: "edit", label: t("environment.edit", { name: one.name }), separatorBefore: true, onSelect: () => actions.edit(one.id) }] : []),
+    ...(one !== null && one.problem === null
+      ? [
+          { id: "edit", label: t("environment.edit", { name: one.name }), separatorBefore: true, onSelect: () => actions.edit(one.id) },
+          { id: "duplicate", label: t("environment.duplicate", { name: one.name }), onSelect: () => actions.duplicate(one.id) },
+        ]
+      : []),
     { id: "new", label: t("environment.new"), separatorBefore: one === null || one.problem !== null, onSelect: actions.create },
+    ...(canCompare(state) ? [{ id: "compare", label: t("environment.compare"), onSelect: actions.compare }] : []),
     ...(chosen.kind === "gone" ? [] : [{ id: "cookies", label: t("cookies.open"), separatorBefore: true, onSelect: actions.cookies }]),
   ];
   const summary = one === null ? undefined : describe(one);

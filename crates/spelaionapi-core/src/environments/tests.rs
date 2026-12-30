@@ -17,9 +17,11 @@ use crate::proxy::PersonsProxy;
 use crate::send::{Draft, DraftProblem};
 use crate::trust::TrustedFolders;
 
+mod duplicating;
 mod links;
 mod made_up;
 mod preview;
+mod side_by_side;
 
 /// The secret of every test: it is in no error and in no `Debug`.
 const SECRET: &str = "hunter2";

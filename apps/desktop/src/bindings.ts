@@ -260,6 +260,18 @@ export const commands = {
 	/**  Deletes an environment, and the secrets that are only its own. Its cookies go with it. */
 	deleteEnvironment: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_environment", { id })),
 	/**
+	 *  What each of the environments `ids` has, in that order. One that is not there any more, or
+	 *  does not load, is left out. It says whether a secret is there, and never the secret.
+	 */
+	environmentsSideBySide: (ids: string[]) => typedError<EnvironmentColumnItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("environments_side_by_side", { ids })),
+	/**  The names of the variables of the environment `id` whose secret a copy could take with it. */
+	secretsToCopy: (id: string) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("secrets_to_copy", { id })),
+	/**
+	 *  Makes a copy of the environment `id` in its own folder, called `name`, and answers with its id.
+	 *  Its secrets go too only with `with_secrets`: the person was asked.
+	 */
+	duplicateEnvironment: (id: string, name: string, withSecrets: boolean) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("duplicate_environment", { id, name, withSecrets })),
+	/**
 	 *  The variables that a tab's request uses, with what its folders give, and what each one is
 	 *  worth where it would be sent. Reads no secret.
 	 */
@@ -1160,6 +1172,54 @@ export type EditedItem_Serialize = {
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects: boolean | null,
 	times: TimesItem_Serialize,
+};
+
+/**  What an environment has for a variable. */
+export type EnvironmentCellItem = EnvironmentCellItem_Serialize | EnvironmentCellItem_Deserialize;
+
+/**  What an environment has for a variable. */
+export type EnvironmentCellItem_Deserialize = 
+/**  A text, as it can be shown. */
+{ kind: "worth"; worth: WorthItem_Deserialize } | 
+/**  Its secret is where the file says. */
+{ kind: "kept" } | 
+/**  Nothing is there. */
+{ kind: "missing" } | 
+/**  The person types it before each send. */
+{ kind: "asked" } | 
+/**  A program gives it, and is not started to look. */
+{ kind: "elsewhere"; reference: string } | { kind: "notKnown"; detail: string };
+
+/**  What an environment has for a variable. */
+export type EnvironmentCellItem_Serialize = 
+/**  A text, as it can be shown. */
+{ kind: "worth"; worth: WorthItem_Serialize } | 
+/**  Its secret is where the file says. */
+{ kind: "kept" } | 
+/**  Nothing is there. */
+{ kind: "missing" } | 
+/**  The person types it before each send. */
+{ kind: "asked" } | 
+/**  A program gives it, and is not started to look. */
+{ kind: "elsewhere"; reference: string } | { kind: "notKnown"; detail: string };
+
+/**  An environment beside others. */
+export type EnvironmentColumnItem = EnvironmentColumnItem_Serialize | EnvironmentColumnItem_Deserialize;
+
+/**  An environment beside others. */
+export type EnvironmentColumnItem_Deserialize = {
+	/**  The environment's. */
+	id: string,
+	/**  By the variable's name. One that is not here is not in its file. */
+	cells: { [key in string]: EnvironmentCellItem_Deserialize },
+};
+
+/**  An environment beside others. */
+export type EnvironmentColumnItem_Serialize = {
+	/**  The environment's. */
+	id: string,
+	/**  By the variable's name. One that is not here is not in its file. */
+	cells: { [key in string]: EnvironmentCellItem_Serialize },
 };
 
 /**  An environment as it is named where it is chosen, and where it asks. */
