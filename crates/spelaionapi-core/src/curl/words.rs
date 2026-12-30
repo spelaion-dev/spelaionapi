@@ -32,8 +32,17 @@ pub(super) fn shell_of(text: &str) -> Shell {
     }
     // In PowerShell `curl` can be another program: who writes for it says `curl.exe`. In its
     // double quotes `\"` ends the word, so who writes that writes for `cmd`.
-    let first = text.split_whitespace().next().unwrap_or_default();
-    let is_exe = first.trim_matches('"').to_lowercase().ends_with("curl.exe");
+    // A file can have a comment, a variable or another command before its first one.
+    let is_exe = text.lines().any(|line| {
+        let line = line.trim_start();
+        let given = line.split_once('=');
+        let given = given.filter(|(name, _)| name.starts_with('$'));
+        let line = given.map_or(line, |(_, command)| command);
+        let line = line.trim_start_matches(['&', '(', '{', ' ']);
+        let first = line.split_whitespace().next().unwrap_or_default();
+        let first = first.trim_matches(['"', '\'']).to_lowercase();
+        first.ends_with("curl.exe")
+    });
     let is_for_cmd = text.contains("\\\"") && !text.contains('\'');
     if goes_on_with('`') || text.starts_with("& ") || (is_exe && !is_for_cmd) {
         return Shell::PowerShell;
@@ -950,6 +959,13 @@ mod tests {
             ("curl.exe 'https://a' `\n  -d b", Shell::PowerShell),
             ("curl.exe -d '{\\\"a\\\":1}' https://a", Shell::PowerShell),
             ("& { $x = 1; curl.exe a }", Shell::PowerShell),
+            ("# orders\n$r = (curl.exe 'https://a')", Shell::PowerShell),
+            ("cd C:\\a\n& 'C:\\b\\curl.exe' https://a", Shell::PowerShell),
+            (
+                "rem all\ncurl.exe -d \"{\\\"a\\\":1}\" https://a",
+                Shell::Cmd,
+            ),
+            ("# not curl.exe\ncurl 'https://a'", Shell::Bash),
             ("", Shell::Bash),
         ] {
             assert_eq!(shell_of(text), shell, "{text}");

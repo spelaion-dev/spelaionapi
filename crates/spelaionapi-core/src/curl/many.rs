@@ -165,6 +165,32 @@ mod tests {
         }
     }
 
+    /// Most scripts do not start with the command.
+    #[test]
+    fn a_script_of_power_shell_is_one_whatever_it_starts_with() {
+        let one = r#"curl.exe https://a.example/1 -d '{\"a\": 1}'"#;
+        for start in [
+            "# orders",
+            "#Requires -Version 7",
+            "$token = 'abc'",
+            "param([string]$name)",
+            "cd C:\\work",
+            "Write-Host 'It starts'",
+            "<# orders #>",
+        ] {
+            let text = format!("{start}\r\n{one}\r\n{one}\r\n");
+            let (found, _) = commands_in(&text, None, 100);
+            let found = found.into_iter().filter_map(|one| match one {
+                InAText::Command(pasted) => Some(format!("{:?}", pasted.body)),
+                InAText::NoAddress | InAText::Other(_) => None,
+            });
+            let found: Vec<String> = found.collect();
+            assert_eq!(found.len(), 2, "{text}");
+            let body = format!("{:?}", r#"{"a": 1}"#);
+            assert!(found.iter().all(|says| says.contains(&body)), "{found:?}");
+        }
+    }
+
     #[test]
     fn what_is_no_curl_is_told_by_its_program_alone() {
         let text = "TOKEN=hunter2\n$ curl https://a.example/1 | jq . > out.json\n/usr/bin/wget b.example\ncurl\ncurl https://a.example/2 2> errors.txt\n";

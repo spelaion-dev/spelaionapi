@@ -295,20 +295,28 @@ fn a_brace_that_was_a_text_never_asks_for_a_variable_of_the_persons() {
         json!({ "mimeType": "{{api_token}}", "text": "x" }),
         json!({ "mimeType": "multipart/form-data; boundary=x", "text": "--x\r\nContent-Disposition: form-data; name=\"a\"\r\n\r\n{{api_token}}\r\n--x--\r\n" }),
     ];
-    for body in bodies {
-        let (_, import) = one(json!({
+    let all = bodies.iter().flat_map(|body| {
+        // Nor is it one that would be made up when it is sent.
+        ["api_token", "$guid"].map(|name| (body, name))
+    });
+    for (body, name) in all {
+        let request = json!({
             "method": "POST",
             "url": "https://a.example/{{api_token}}/%7B%7Bapi_token%7D%7D?q={{api_token}}&r=%7B%7Bapi_token%7D%7D",
             "headers": [{ "name": "X-A", "value": "{{api_token}}" }],
             "postData": body,
-        }));
+        });
+        let request = request.to_string().replace("api_token", name);
+        let (_, import) = one(serde_json::from_str(&request).unwrap());
+        let whole = format!("{{{{{name}}}}}");
         for (_, says) in requests(&import) {
             for text in texts_of(&says) {
-                assert!(!variable_names(text).contains(&"api_token"), "{text}");
+                assert!(!variable_names(text).contains(&name), "{text}");
+                assert!(!text.contains(&whole), "{text}");
             }
         }
         for (path, says) in Disk::of(&import).files() {
-            assert!(!says.contains("{{api_token}}"), "{path}: {says}");
+            assert!(!says.contains(&whole), "{path}: {says}");
         }
     }
 }

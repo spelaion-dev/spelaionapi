@@ -5,12 +5,13 @@
 
 use std::sync::LazyLock;
 
-use regex::Regex;
+use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::collections::{Body, Part};
 use crate::curl::{InAText, Pasted, commands_in, sent};
 use crate::importing::{MOST, item_of, not_in_it, title_of};
+use crate::made_up;
 use crate::postman::{Import, LeftOut, NotPostman, What, for_people, put_together};
 
 #[cfg(test)]
@@ -40,6 +41,56 @@ static OF_A_FILE: LazyLock<Regex> = LazyLock::new(|| {
 static ENCODED: LazyLock<Regex> =
     LazyLock::new(|| Regex::new(r"\{\{\s*%").expect("a regular expression"));
 
+/// `{{$timestamp -3 h}}`, and all that an editor makes up or takes from the system.
+static OF_THE_EDITOR: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\{\{\s*(\$[^{}]*?)\s*\}\}").expect("a regular expression"));
+
+/// `line` with what an editor makes up as it is called here, where it is the same. Any other stays,
+/// and is told as a variable that has no value.
+fn with_ours(line: &str) -> String {
+    // What a variable is worth is never made up here (ADR-008).
+    let can_be = !VARIABLE.is_match(line);
+    let one = |says: &Captures<'_>| {
+        let ours = ours_of(&says[1]).filter(|ours| can_be && made_up::is_one(ours));
+        // With a `"` in its name it would be a text, and nobody would know.
+        let called = ours.unwrap_or_else(|| says[1].replace('"', "'"));
+        format!("{{{{{called}}}}}")
+    };
+    OF_THE_EDITOR.replace_all(line, one).into_owned()
+}
+
+/// What `theirs` is called here, if it is another name: `$randomInt 5 200` of VS Code and
+/// `$random.integer(5, 200)` of JetBrains are `$randomInt:5:199`. It may be wrong.
+fn ours_of(theirs: &str) -> Option<String> {
+    let is_apart = [' ', '\t', '(', ')', ','];
+    let mut words = theirs.split(is_apart).filter(|word| !word.is_empty());
+    let name = words.next()?;
+    let given: Vec<&str> = words.collect();
+    let moved = |ours: &str, by: &[&str]| match by {
+        [] => Some(ours.to_owned()),
+        [many, unit] => {
+            let sign = if many.starts_with('-') { "" } else { "+" };
+            Some(format!("{ours}:{sign}{many}{unit}"))
+        }
+        _ => None,
+    };
+    match (name, given.as_slice()) {
+        ("$uuid" | "$random.uuid", []) => Some("$guid".to_owned()),
+        ("$timestamp", by) => moved("$timestamp", by),
+        ("$datetime", ["iso8601", by @ ..]) => moved("$isoTimestamp", by),
+        ("$datetime", ["'YYYY-MM-DD'" | "\"YYYY-MM-DD\"", by @ ..]) => moved("$date", by),
+        ("$random.integer", []) => Some("$randomInt".to_owned()),
+        // Their last one is never made up, and ours is.
+        ("$randomInt" | "$random.integer", [least, past]) => {
+            let most = past.parse::<i64>().ok()?.checked_sub(1)?;
+            Some(format!("$randomInt:{least}:{most}"))
+        }
+        ("$random.alphanumeric", [len]) => Some(format!("$randomString:{len}")),
+        ("$random.email", []) => Some("$randomEmail".to_owned()),
+        _ => None,
+    }
+}
+
 /// What a file has, as Postman would say it.
 struct File {
     name: String,
@@ -51,6 +102,7 @@ struct File {
 /// Reads the text of the file `name`.
 pub(crate) fn read(name: &str, text: &str) -> Result<Import, NotPostman> {
     let text = ENCODED.replace_all(text, "{{");
+    let text: Vec<String> = text.lines().map(with_ours).collect();
     let mut file = File {
         name: for_people(name),
         variables: Vec::new(),
@@ -59,7 +111,7 @@ pub(crate) fn read(name: &str, text: &str) -> Result<Import, NotPostman> {
     };
     let mut lines: Vec<&str> = Vec::new();
     let mut title = "";
-    for line in text.lines() {
+    for line in &text {
         match line.strip_prefix("###") {
             Some(next) => {
                 file.request(title, &lines);

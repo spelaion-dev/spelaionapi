@@ -42,6 +42,19 @@ fn asserts_no_secret(import: &Import, secrets: &[&str]) {
     }
 }
 
+/// What an editor makes up, that is a variable with no value here.
+fn dynamic(import: &Import) -> Vec<&str> {
+    let one = |what: &&What| match what {
+        What::Dynamic { from, .. } => Some(from.clone()),
+        _ => None,
+    };
+    let told = whats(import).iter().filter_map(one).count();
+    let names = import.no_value.iter().map(String::as_str);
+    let names: Vec<&str> = names.filter(|name| name.starts_with("dynamic.")).collect();
+    assert_eq!(told, names.len(), "{names:?}");
+    names
+}
+
 #[test]
 fn a_file_of_vs_code_arrives() {
     let import = import("vscode.http");
@@ -122,7 +135,14 @@ fn a_file_of_vs_code_arrives() {
         "{whats:?}"
     );
     assert!(import.no_value.contains(&"customer".to_owned()));
-    assert!(import.no_value.contains(&"dynamic.guid".to_owned()));
+    // It is made up when it is sent, and has no value to ask for.
+    let of_each = &named(&found, "A new one").headers;
+    let of_each = of_each.iter().find(|row| row.name == "X-Request-Id");
+    assert_eq!(
+        of_each.and_then(|row| row.value.as_deref()),
+        Some("{{$guid}}")
+    );
+    assert_eq!(dynamic(&import), Vec::<&str>::new());
     let secrets = [
         "vscode-token-81",
         "vscode-pass-82",
@@ -155,6 +175,8 @@ fn a_file_of_jetbrains_arrives() {
     assert!(create.headers.iter().all(|row| row.name != "Host"));
     let says: Value = serde_json::from_str(text(create)).unwrap();
     assert_eq!(says["n"], 1);
+    assert_eq!(says["id"], "{{$guid}}");
+    assert_eq!(dynamic(&import), Vec::<&str>::new());
     assert_eq!(named(&found, "/graphql").method, "POST");
     assert_eq!(named(&found, "Digest").auth, Some(Auth::None));
 
@@ -175,6 +197,92 @@ fn a_file_of_jetbrains_arrives() {
     asserts_no_secret(&import, &["jetbrains-key-91", "jetbrains-digest-92"]);
 }
 
+fn read_one(text: &str) -> (Request, Import) {
+    let import = read("one", text).unwrap_or_else(|error| panic!("{error}: {text}"));
+    let mut found = requests(&import);
+    assert_eq!(found.len(), 1, "{text}");
+    (found.remove(0).1, import)
+}
+
+/// Each editor has its own way to say what is made up. What is the same here goes on being made
+/// up, wherever it is.
+#[test]
+fn what_an_editor_makes_up_is_made_up_here_too() {
+    for (theirs, ours) in [
+        ("$guid", "$guid"),
+        ("$uuid", "$guid"),
+        ("$random.uuid", "$guid"),
+        ("$timestamp", "$timestamp"),
+        ("$timestamp -3 h", "$timestamp:-3h"),
+        ("$timestamp 2 d", "$timestamp:+2d"),
+        ("$isoTimestamp", "$isoTimestamp"),
+        ("$datetime iso8601", "$isoTimestamp"),
+        ("$datetime iso8601 1 w", "$isoTimestamp:+1w"),
+        ("$datetime 'YYYY-MM-DD'", "$date"),
+        ("$datetime \"YYYY-MM-DD\" -1 d", "$date:-1d"),
+        ("$randomInt", "$randomInt"),
+        // The last one is out for them, and in here.
+        ("$randomInt 5 200", "$randomInt:5:199"),
+        ("$random.integer(-10, 1)", "$randomInt:-10:0"),
+        ("$random.integer()", "$randomInt"),
+        ("$random.alphanumeric(8)", "$randomString:8"),
+        ("$random.email", "$randomEmail"),
+    ] {
+        let theirs = format!("{{{{{theirs}}}}}");
+        let ours = format!("{{{{{ours}}}}}");
+        let (says, import) = read_one(&format!(
+            "POST https://a.example/{theirs}/x?q={theirs}\nX-A: {theirs}\nContent-Type: application/json\n\n{{\"a\": \"{theirs}\"}}"
+        ));
+        assert_eq!(says.url, format!("/{ours}/x"), "{theirs}");
+        assert_eq!(says.query[0].value.as_ref(), Some(&ours), "{theirs}");
+        assert_eq!(says.headers[0].value.as_ref(), Some(&ours), "{theirs}");
+        assert_eq!(text(&says), format!("{{\"a\": \"{ours}\"}}"));
+        assert!(import.no_value.is_empty() && whats(&import).is_empty());
+
+        let (says, import) = read_one(&format!(
+            "POST https://a.example/x\nContent-Type: application/x-www-form-urlencoded\n\na={theirs}&b=1"
+        ));
+        let Some(Body::Form { fields }) = &says.body else {
+            panic!("{:?}", says.body);
+        };
+        assert_eq!(fields[0].value.as_ref(), Some(&ours), "{theirs}");
+        assert!(import.no_value.is_empty() && whats(&import).is_empty());
+    }
+}
+
+/// What has nothing like it here, and what is wrong, is a variable that the person is told of. So
+/// is what a variable is worth, which is never made up.
+#[test]
+fn what_an_editor_makes_up_and_nobody_does_here_is_told() {
+    for theirs in [
+        "$timestamp 1 M",
+        "$timestamp 1 y",
+        "$timestamp 5 ms",
+        "$datetime rfc1123",
+        "$datetime \"DD-MM-YYYY\"",
+        "$localDatetime iso8601",
+        "$randomInt 5 5",
+        "$randomInt 1",
+        "$random.float(1, 2)",
+        "$random.hexadecimal(8)",
+        "$random.alphabetic(8)",
+        "$processEnv USER",
+        "$dotenv USER",
+        "$env.USER",
+    ] {
+        let (says, import) = read_one(&format!("GET https://a.example/x\nX-A: {{{{{theirs}}}}}\n"));
+        let value = says.headers[0].value.as_deref().unwrap_or_default();
+        assert!(value.starts_with("{{dynamic."), "{theirs}: {value}");
+        assert_eq!(dynamic(&import).len(), 1, "{theirs}");
+    }
+    for theirs in ["$guid", "$uuid", "$datetime \"DD-MM-YYYY\""] {
+        let (_, import) = read_one(&format!(
+            "@id = {{{{{theirs}}}}}\nGET https://a.example/{{{{id}}}}\n"
+        ));
+        assert!(!import.no_value.is_empty(), "{theirs}");
+    }
+}
+
 #[test]
 fn it_ends_whatever_the_file_has() {
     for text in [
@@ -189,6 +297,8 @@ fn it_ends_whatever_the_file_has() {
         "curl ",
         "curl",
         "< {%\nGET a",
+        "GET a?b={{$}}",
+        "GET a?b={{$ ( , }}{{$randomInt 1 -9223372036854775808}}",
     ] {
         let _ = read("odd", text);
     }

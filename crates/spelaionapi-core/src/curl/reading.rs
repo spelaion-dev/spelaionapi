@@ -773,7 +773,7 @@ fn fields_of(text: &str) -> Option<Vec<Row>> {
     if text.is_empty() || !text.split('&').all(is_field) {
         return None;
     }
-    let rows: Vec<Row> = form_urlencoded::parse(text.as_bytes())
+    let rows: Vec<Row> = form_urlencoded::parse(made_up::for_a_form(text).as_bytes())
         .map(|(name, value)| Row::new(name, value))
         .collect();
     // Bytes that are no text would be others.
@@ -1117,6 +1117,9 @@ mod tests {
             assert!(read(text).body == Some(body), "{text}");
         }
         assert!(read("curl a --data-raw @f=1").body == form(&[("@f", "1")]));
+        // A `+` is a space there, but not the one of what is made up.
+        let body = read("curl a -d 'a=b+c&d={{$date:+2d}}+{{e}}'").body;
+        assert!(body == form(&[("a", "b c"), ("d", "{{$date:+2d}} {{e}}")]));
 
         let pasted =
             read("curl 'a?x=1#top' -G -d 'q=a b' --data-urlencode 'r=c d' --url-query s=1");
