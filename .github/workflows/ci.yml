@@ -168,7 +168,8 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: bash testing/system-proxy/run.sh
-      # GNOME's settings, kept in a file, and the service that runs the automatic one.
+      # GNOME's settings, kept in a file, and the service that runs the automatic one. Then KDE's, as
+      # they are asked for from inside of an AppImage (the real one, in release.yml).
       - name: The system's proxy, set in each way (Linux)
         if: runner.os == 'Linux'
         env:
@@ -176,8 +177,10 @@ jobs:
           GSETTINGS_BACKEND: keyfile
         run: |
           sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends dbus-daemon \
-            glib-networking glib-networking-services gsettings-desktop-schemas libglib2.0-bin
+            glib-networking glib-networking-services gsettings-desktop-schemas libglib2.0-bin \
+            xdg-desktop-portal
           dbus-run-session -- bash testing/system-proxy/run.sh
+          XDG_CURRENT_DESKTOP=KDE dbus-run-session -- bash testing/system-proxy/run.sh
       # Its library says `test = false`, because a Tauri test executable does not start on
       # Windows, so `--workspace` skips them. On Linux it starts: named, they run.
       - name: The desktop app's own tests (Linux)

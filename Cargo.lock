@@ -5645,6 +5645,7 @@ dependencies = [
  "plist",
  "spelaionapi-core",
  "system-configuration",
+ "tempfile",
  "windows 0.62.2",
 ]
 

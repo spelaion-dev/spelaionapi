@@ -530,7 +530,7 @@
       "settingsNotRead": "El archivo de ajustes no se puede cargar, así que no se sabe si vas por un proxy. Abre los ajustes para ver qué le pasa.",
       "noHost": "Has elegido un proxy propio y su servidor no está escrito. Escríbelo en los ajustes, en Proxy.",
       "automatic": "Este sistema elige su proxy con una configuración automática (PAC), que esta aplicación no puede ejecutar aquí. Pide a quien lleve tu red la dirección del proxy y escríbela en los ajustes, en Proxy.",
-      "notRead": "El sistema no dice por qué proxy hay que ir.",
+      "notRead": "El sistema no dice por qué proxy hay que ir. Elige en los ajustes, en Proxy, si vas por alguno.",
       "notSpoken": "El proxy es del tipo «{{scheme}}», que esta aplicación no habla.",
       "badVariable": "La variable {{name}} no tiene la dirección de un proxy.",
       "asksWho": "El proxy «{{proxy}}» pide un usuario. Escríbelo en los ajustes, en Proxy.",

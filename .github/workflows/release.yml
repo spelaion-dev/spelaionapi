@@ -44,6 +44,10 @@ on:
       - apps/cli/build.rs
       - apps/desktop/scripts/release.mjs
       - apps/desktop/scripts/start-in-container.sh
+      - crates/spelaionapi-system-proxy/Cargo.toml
+      - crates/spelaionapi-system-proxy/src/linux.rs
+      - crates/spelaionapi-system-proxy/tests/system.rs
+      - testing/system-proxy/*.sh
       - apps/desktop/src-tauri/tauri.conf.json
       - apps/desktop/src-tauri/tauri.update.conf.json
       - apps/desktop/src-tauri/src/update.rs
@@ -398,6 +402,11 @@ jobs:
           run debian:13 deb "/dist/$deb" "$VERSION"
           run fedora:latest rpm "/dist/$rpm" "$VERSION"
           run ubuntu:24.04 appimage "/dist/$appimage" "$VERSION"
+      # The deb and the rpm read it with the system's GLib, as ci.yml checks. The AppImage has its own.
+      - name: The system's proxy, from inside the AppImage (Linux)
+        if: runner.os == 'Linux'
+        shell: bash
+        run: bash testing/system-proxy/appimage.sh dist/*.AppImage
 
   # The only job with the key of the updates. In a release it waits for a person, who approves it
   # in the run's page once every installer was built and started.

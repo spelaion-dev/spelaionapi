@@ -5,7 +5,12 @@
 #
 # It CHANGES THE SETTINGS OF THE MACHINE, so it only runs on a runner of GitHub's own, which is
 # thrown away. One on somebody's machine is a runner of CI too.
-# On Linux it goes inside `dbus-run-session`, with GNOME's settings.
+# On Linux it goes inside `dbus-run-session`, with the settings of the desktop that
+# `XDG_CURRENT_DESKTOP` says: GNOME's or KDE's. In KDE it is asked as an AppImage's programs are,
+# which do not read its settings themselves and have to ask the desktop.
+#
+# `ASK` is the crate's test already built, or what starts it (appimage.sh). With nothing, cargo
+# builds it.
 set -euo pipefail
 
 if [ "${GITHUB_ACTIONS:-}" != true ] || [ "${RUNNER_ENVIRONMENT:-}" != github-hosted ]; then
@@ -39,6 +44,19 @@ internet_setting() {
     /v "$1" /t "$2" /d "$3" /f > /dev/null
 }
 
+# KDE's settings, which are a file: which of the ways it is, and the lines that it takes. The rest
+# are empty: who reads them keeps what a line said if it goes away.
+kde() {
+  printf '%s\n' '[Proxy Settings]' "ProxyType=$1" httpProxy= httpsProxy= NoProxyFor= "${@:2}" \
+    > "${XDG_CONFIG_HOME:-$HOME/.config}/kioslaverc"
+}
+
+if [ "$RUNNER_OS" = Linux ]; then
+  mkdir -p "${XDG_CONFIG_HOME:-$HOME/.config}"
+  # As the start of a desktop does, so that its services know which one it is.
+  dbus-update-activation-environment XDG_CURRENT_DESKTOP
+fi
+
 set_none() {
   case "$RUNNER_OS" in
     Windows)
@@ -51,7 +69,10 @@ set_none() {
       sudo networksetup -setsocksfirewallproxystate "$service" off
       sudo networksetup -setautoproxystate "$service" off
       ;;
-    Linux) gsettings set org.gnome.system.proxy mode none ;;
+    Linux)
+      if [ "$XDG_CURRENT_DESKTOP" = KDE ]; then kde 0; return; fi
+      gsettings set org.gnome.system.proxy mode none
+      ;;
   esac
 }
 
@@ -68,6 +89,11 @@ set_own() {
       sudo networksetup -setproxybypassdomains "$service" only.test '*.corp.test'
       ;;
     Linux)
+      if [ "$XDG_CURRENT_DESKTOP" = KDE ]; then
+        kde 1 'httpProxy=http://plain.test 3128' 'httpsProxy=http://secure.test 3129' \
+          'NoProxyFor=only.test,.corp.test'
+        return
+      fi
       gsettings set org.gnome.system.proxy.http host plain.test
       gsettings set org.gnome.system.proxy.http port 3128
       gsettings set org.gnome.system.proxy.https host secure.test
@@ -103,6 +129,7 @@ set_automatic() {
       sudo networksetup -setautoproxyurl "$service" "$1"
       ;;
     Linux)
+      if [ "$XDG_CURRENT_DESKTOP" = KDE ]; then kde 2 "Proxy Config Script=$1"; return; fi
       gsettings set org.gnome.system.proxy ignore-hosts "['only.test']"
       gsettings set org.gnome.system.proxy autoconfig-url "$1"
       gsettings set org.gnome.system.proxy mode auto
@@ -120,13 +147,30 @@ if [ "$RUNNER_OS" = macOS ]; then
   echo "The network in use is '$service' ($interface)."
 fi
 
+if [ -n "${ASK:-}" ]; then
+  ask=("$ASK")
+elif [ "${XDG_CURRENT_DESKTOP:-}" = KDE ]; then
+  # In a folder that looks like the one of an AppImage.
+  mkdir -p "$folder/usr/bin"
+  touch "$folder/AppRun"
+  ask=("$folder/usr/bin/system-test")
+  bash testing/system-proxy/build.sh "${ask[0]}" --workspace
+else
+  ask=(cargo test --quiet --locked --workspace --test system --)
+fi
+
 check() {
   echo "== $1"
   # The system takes a moment to tell the others. With the whole workspace, what was built for its
   # tests is used again.
   sleep 2
-  PROXIES=$2 cargo test --quiet --locked --workspace --test system -- \
-    --ignored --exact --nocapture the_system_says_what_it_was_set_to
+  PROXIES=$2 "${ask[@]}" --ignored --exact --nocapture the_system_says_what_it_was_set_to |
+    tee "$folder/said"
+  # With another name, or if what starts it does not hand on what it is told, nothing fails either.
+  if ! grep -q ' 1 passed; 0 failed; 0 ignored;' "$folder/said"; then
+    echo "The test that asks the system did not run." >&2
+    exit 1
+  fi
 }
 
 set_none
@@ -142,12 +186,15 @@ check "One for each kind of server, with exceptions" "
   http://a.corp.test/ direct://"
 set_none
 
-set_socks
-if [ "$RUNNER_OS" = Windows ]; then version=4; else version=5; fi
-check "Only a SOCKS one" "
-  https://api.test/ socks$version://socks.test:1080
-  http://api.test/ socks$version://socks.test:1080"
-set_none
+# KDE's is not looked for: who reads its settings for GLib (libproxy) says nothing of it for the web.
+if [ "${XDG_CURRENT_DESKTOP:-}" != KDE ]; then
+  set_socks
+  if [ "$RUNNER_OS" = Windows ]; then version=4; else version=5; fi
+  check "Only a SOCKS one" "
+    https://api.test/ socks$version://socks.test:1080
+    http://api.test/ socks$version://socks.test:1080"
+  set_none
+fi
 
 set_automatic "$pac"
 if [ "$RUNNER_OS" = macOS ]; then
@@ -164,3 +211,13 @@ else
 fi
 set_none
 check "None again" "https://a.corp.test/ direct://"
+
+if [ "${XDG_CURRENT_DESKTOP:-}" = KDE ]; then
+  # With nobody to ask it cannot know, and that is said: never that there is none.
+  set_own
+  DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere check "Nobody to ask" "https://api.test/ error"
+  # But a desktop with no settings for it has nothing to say, and needs nobody.
+  XDG_CURRENT_DESKTOP=XFCE DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere \
+    check "Nobody to ask, where there is nothing to know" "https://api.test/ direct://"
+  set_none
+fi
