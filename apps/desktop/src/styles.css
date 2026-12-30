@@ -795,6 +795,8 @@ summary:focus-visible {
   margin: 0;
   font-size: var(--text-sm);
   line-height: var(--leading-sm);
+  /* The path of a folder's file is in some, with no space in it. */
+  overflow-wrap: anywhere;
 }
 .field-help {
   color: var(--muted);

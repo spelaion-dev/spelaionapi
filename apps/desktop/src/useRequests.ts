@@ -4,6 +4,7 @@ import { commands, type CommandError_Serialize as CommandError, type NamedFileIt
 import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, type Place, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
 import { errorText } from "./errorText";
 import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
+import { filesRead } from "./useInherited";
 import type { TabsState } from "./useTabs";
 
 /** Why a tab was not saved, in words. */
@@ -36,6 +37,7 @@ export function useRequests({ now, change }: TabsState) {
     const result = await commands.listRequests(shownItems(now()));
     // One that was asked for later knows better.
     if (turn !== reading.current.turn) return;
+    filesRead();
     if (result.status === "error") {
       failed("read", result.error);
       return;

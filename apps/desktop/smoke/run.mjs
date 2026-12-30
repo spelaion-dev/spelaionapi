@@ -1841,6 +1841,80 @@ const steps = [
     },
   ],
   [
+    "what a folder gives is told again when its file changes, as it is sent",
+    async () => {
+      const { request, auth, options, answer } = texts.en;
+      // Longer than the field, with nowhere to break it.
+      const id = "a".repeat(64);
+      const folder = join(apis, id, "_folder.toml");
+      const gives = (timeout, more) => writeFileSync(folder, `schema_version = 1\nname = "Given"\nbase_url = "${server.address}"\n[options]\ntimeout = ${timeout}\n${more}`);
+      const bearer = '[auth]\ntype = "bearer"\ntoken = "{{token}}"\n';
+      mkdirSync(join(apis, id), { recursive: true });
+      gives(20, `follow_redirects = true\n${bearer}`);
+      writeFileSync(join(apis, id, "tape.toml"), 'schema_version = 1\nname = "Tape"\nmethod = "GET"\nurl = "/slow"\n');
+      const slow = server.asked("/slow");
+      await page.comeBack();
+      await page.waitFor("the folder", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Given')`);
+      await driver.evaluate(`(() => { const row = (name) => [...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === name);
+        if (row('Tape')) row('Tape').click(); else { row('Given').click(); setTimeout(() => row('Tape')?.click(), 300); } })()`);
+      await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/slow'`);
+
+      const notes = "[...document.querySelectorAll('.tab-panel:not([hidden]) .request-auth p')].map((one) => one.textContent)";
+      const says = (what, list) => page.waitFor(what, `JSON.stringify(${notes}) === ${JSON.stringify(JSON.stringify(list))}`);
+      const inOptions = (follow, whole) => [
+        options[follow ? "inheritedFollow" : "inheritedStay"].replace("{{file}}", folder),
+        options.redirectsHelp,
+        options.usualTime.replace("{{seconds}}", "30"),
+        options.timeInherited.replace("{{seconds}}", String(whole)).replace("{{file}}", folder),
+      ];
+      await page.choose(request.sections, "options");
+      await says("what the folder gives", inOptions(true, 20));
+      await page.waitFor("nothing of the path outside", `[...document.querySelectorAll('.tab-panel:not([hidden]) .request-auth p')].every((one) => one.scrollWidth <= one.clientWidth)`);
+
+      // Another program writes the file while the tab shows it. What was said stays until there is something else to say.
+      await driver.evaluate(`(() => { const seen = window.smokeSeen = []; window.smokeSees = new MutationObserver(() => seen.push(${notes}));
+        window.smokeSees.observe(document.querySelector('.tab-panel:not([hidden]) .request-auth'), { childList: true, characterData: true, subtree: true }); })()`);
+      gives(5, "follow_redirects = false\n");
+      await page.comeBack();
+      await says("what the folder gives now", inOptions(false, 5));
+      const seen = await driver.evaluate("(window.smokeSees.disconnect(), window.smokeSeen)");
+      expect(seen.length > 0 && seen.every((one) => one.length === 4 && one.every((text) => text !== "")), `it was left with nothing: ${JSON.stringify(seen)}`);
+
+      // The app reads the files again after what is done in it too. And what is told is what is sent.
+      gives(1, "follow_redirects = false\n");
+      await page.replace(".request-address", "/slow?of=tape");
+      await page.press("S", { ctrl: true });
+      await waitForFile(`${id}/tape.toml`, "tape");
+      await says("what the folder gives after saving", inOptions(false, 1));
+      await page.sendByCommand();
+      await page.waitForAnswer(answer.failedIn.wait);
+      expect(server.asked("/slow") === slow + 1, "it was not sent once");
+
+      await page.choose(request.sections, "auth");
+      await says("that no folder says who sends it", [auth.nothingInherited]);
+      gives(1, bearer);
+      await page.comeBack();
+      await says("who sends it now", [auth.inherited.replace("{{kind}}", auth.kinds.bearer).replace("{{file}}", folder)]);
+
+      // One that does not load is told once, and nothing is said of what it gave.
+      await page.choose(request.sections, "options");
+      await says("what the folder gives, without redirects", [options.nothingInherited, ...inOptions(false, 1).slice(1)]);
+      gives(0, "");
+      await page.comeBack();
+      const wrong = "document.querySelectorAll('.tab-panel:not([hidden]) .request-auth .field-error')";
+      await page.waitFor("that the folder does not load, once", `${wrong}.length === 1 && ${wrong}[0].textContent.includes(${JSON.stringify(folder)}) && ${notes}.length === 2`);
+      await page.waitFor("nothing of the error outside", `${wrong}[0].scrollWidth <= ${wrong}[0].clientWidth`);
+      gives(9, "follow_redirects = true\n");
+      await page.comeBack();
+      await says("what the folder gives once it loads", inOptions(true, 9));
+
+      await page.press("W", { ctrl: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, id), { recursive: true });
+      await page.comeBack();
+    },
+  ],
+  [
     "a request says who sends it, and its folder says it for those that do not",
     async () => {
       const { request, auth, dialog, history } = texts.en;
