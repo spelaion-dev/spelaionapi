@@ -18,6 +18,7 @@ pub mod environments;
 pub mod finder;
 pub mod folders;
 pub mod history;
+mod hoppscotch;
 pub mod importing;
 mod insomnia;
 mod known_secrets;
@@ -42,6 +43,7 @@ mod settings;
 pub mod table;
 pub mod trust;
 mod unseen;
+mod yaak;
 
 pub use personal::{USER_DIR_VARIABLE, personal_folder};
 pub use problem::{FileProblem, ProblemReason};

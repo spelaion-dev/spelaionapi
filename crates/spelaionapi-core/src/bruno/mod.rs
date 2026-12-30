@@ -23,13 +23,13 @@ mod walk;
 pub(crate) use from_yaml::{is_one, read_whole};
 pub(crate) use walk::{folder_of, is_a_part, read_folder};
 
-use crate::importing::{Language, Sequence};
+use crate::importing::{Headers, Language, Sequence};
 
 pub(crate) const LANGUAGE: Language = Language {
     pieces: templates::pieces,
     // Of the system, or of the file `.env`, which are not read.
     is_asked: |name| name.starts_with("process.env."),
-    headers_add_up: false,
+    headers: Headers::Last,
     header_wins: false,
     path_as_it_is: true,
     sequence: Sequence::FoldersFirst,

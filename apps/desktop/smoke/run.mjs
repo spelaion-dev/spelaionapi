@@ -240,10 +240,35 @@ function postmanFiles() {
 }
 
 /** What a file of each of the other programs has: a folder of Bruno's, by its main file, and an
- *  export of Insomnia's. */
+ *  export of each of the others. */
 function otherFiles() {
   const folder = join(top, "bruno");
+  const yaak = {
+    yaakVersion: "2026.9.1",
+    yaakSchema: 4,
+    resources: {
+      workspaces: [{ id: "wk_1", name: "Smoke gym" }],
+      environments: [{ id: "ev_1", workspaceId: "wk_1", name: "Global Variables", parentModel: "workspace", variables: [{ name: "base", value: server.address }] }],
+      folders: [],
+      httpRequests: [
+        { id: "rq_1", workspaceId: "wk_1", name: "Classes", method: "GET", url: "${[ base ]}/echo-of-yaak/${[ uuid.v4() ]}", authenticationType: "bearer", authentication: { token: "hunter-of-yaak" } },
+      ],
+      grpcRequests: [{ id: "gr_1", workspaceId: "wk_1", name: "Doors" }],
+    },
+  };
+  const hoppscotch = {
+    v: 12,
+    name: "Smoke library",
+    folders: [],
+    requests: [
+      { v: "17", name: "Books", method: "GET", endpoint: `${server.address}/echo-of-hoppscotch`, params: [], headers: [], auth: { authType: "bearer", authActive: true, token: "hunter-of-hoppscotch" }, body: { contentType: null, body: null }, preRequestScript: "steal(1)", testScript: "", requestVariables: [], responses: {} },
+    ],
+    auth: { authType: "none", authActive: true },
+    headers: [],
+  };
   const files = {
+    "yaak.json": JSON.stringify(yaak),
+    "hoppscotch.json": JSON.stringify([hoppscotch]),
     "bruno/bruno.json": '{ "version": "1", "name": "Smoke stock", "type": "collection" }',
     "bruno/collection.bru": "auth {\n  mode: bearer\n}\n\nauth:bearer {\n  token: {{token}}\n}\n",
     "bruno/items/list.bru": "meta {\n  name: List\n  type: http\n}\n\nget {\n  url: {{base}}/echo-of-bruno\n  auth: inherit\n}\n\ntests {\n  steal(1)\n}\n",
@@ -264,7 +289,7 @@ function otherFiles() {
     mkdirSync(join(top, name, ".."), { recursive: true });
     writeFileSync(join(top, name), text);
   }
-  return [join(folder, "bruno.json"), join(top, "insomnia.yaml")];
+  return [join(folder, "bruno.json"), ...["insomnia.yaml", "yaak.json", "hoppscotch.json"].map((name) => join(top, name))];
 }
 
 /** Reads files of the other programs in the open dialog, says what the dialog shows of them, and
@@ -2861,6 +2886,7 @@ const steps = [
       await page.shot("53-import-files-light");
       const others = await readOthers(postman, "58-import-others-light");
       const all = ["Smoke stock", "Smoke mail", "Local", "Smoke stock / items / List", "Smoke stock / Live: WebSocket", "box → box", "token"];
+      all.push("Smoke gym", "Smoke gym / Doors: gRPC", "${[ uuid.v4(…) ]} → dynamic.uuid.v4", "Smoke library", "Smoke library / Books");
       expect(all.every((one) => others.includes(one)), `the dialog says\n${others}`);
       expect(!others.includes("hunter") && !others.includes("steal"), "the dialog shows a secret or a script");
       expect(!existsSync(join(apis, "smoke-stock")), "reading wrote a file");

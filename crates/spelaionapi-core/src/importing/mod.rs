@@ -1,15 +1,17 @@
 //! What other programs have, as ours: which one each file is of, and what every one of them
-//! needs (API-114). Postman's files are read in `postman`, Insomnia's in `insomnia`, Bruno's in
-//! `bruno` and an OpenAPI in `openapi`. What Insomnia and Bruno have is said as Postman says it
-//! and read there, so one place alone decides what is a secret.
+//! needs (API-114). Postman's files are read in `postman`, and those of the others each in a
+//! folder with its name. What the others have is said as Postman says it and read there, so one
+//! place alone decides what is a secret; an OpenAPI is read in `openapi`, whole.
 //!
 //! - `yaml`: a YAML that comes from anybody, with a limit to what it grows to.
 //! - `levels`: folders and requests, with what each gives to what is in it.
 //! - `order`: in which order each program shows them.
 //! - `scopes`: the variables that only a folder or a request has.
 //! - `flat`: a variable with others inside.
+//! - `json`: a JSON with comments.
 
 mod flat;
+mod json;
 mod levels;
 mod order;
 mod scopes;
@@ -23,15 +25,16 @@ use std::path::Path;
 use serde_json::Value;
 
 pub(crate) use flat::Flat;
+pub(crate) use json::{without_comments, without_last_commas};
 pub(crate) use levels::{
-    Body, Common, DEEPEST, Folder, Language, Part, Request, Row, Theirs, Who, Written,
+    Body, Common, DEEPEST, Folder, Headers, Language, Part, Request, Row, Theirs, Who, Written,
 };
 pub(crate) use order::{Key, Sequence};
 pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};
 
 use crate::openapi::{Choices, Described};
 use crate::postman::{Import, Kind, NotPostman, NotRead, kind_in, put_together, read_file};
-use crate::{bruno, insomnia, openapi};
+use crate::{bruno, hoppscotch, insomnia, openapi, yaak};
 
 /// What has been read of each program, still apart.
 #[derive(Default)]
@@ -40,6 +43,8 @@ struct Files {
     environments: Vec<Value>,
     insomnia: Vec<Value>,
     bruno: Vec<Theirs>,
+    yaak: Vec<Value>,
+    hoppscotch: Vec<Value>,
     openapi: Vec<Import>,
     described: Option<Described>,
 }
@@ -51,8 +56,8 @@ pub struct ReadFiles {
     pub described: Option<Described>,
 }
 
-/// Reads some files of Postman's, of Insomnia's or of Bruno's, the folders of Bruno's collections,
-/// and some OpenAPI as `choices` says, together. Nothing is written, and nothing that they name
+/// Reads some files of any of these programs, the folders of Bruno's collections, and some
+/// OpenAPI as `choices` says, together. Nothing is written, and nothing that they name
 /// is read unless `choices` has it.
 pub fn read_files(files: &[impl AsRef<Path>], choices: &Choices) -> Result<ReadFiles, NotRead> {
     let mut found = Files::default();
@@ -109,6 +114,10 @@ impl Files {
             files.extend(described.files);
             files.sort();
             files.dedup();
+        } else if yaak::is_one(&says) {
+            self.yaak.push(says);
+        } else if hoppscotch::is_one(&says) {
+            self.hoppscotch.push(says);
         } else {
             match kind_in(says)? {
                 Kind::Collection(says) => self.collections.push(says),
@@ -129,7 +138,12 @@ impl Files {
             .bruno
             .into_iter()
             .map(|theirs| (theirs, bruno::LANGUAGE));
-        for (theirs, language) in insomnia.chain(bruno) {
+        let yaak = yaak::read(&self.yaak)?.into_iter();
+        let yaak = yaak.map(|theirs| (theirs, yaak::LANGUAGE));
+        let hoppscotch = hoppscotch::read(&self.hoppscotch)?.into_iter();
+        let hoppscotch = hoppscotch.map(|theirs| (theirs, hoppscotch::LANGUAGE));
+        let theirs = insomnia.chain(bruno).chain(yaak).chain(hoppscotch);
+        for (theirs, language) in theirs {
             all.push(levels::import(theirs, language)?);
         }
         all.extend(self.openapi);

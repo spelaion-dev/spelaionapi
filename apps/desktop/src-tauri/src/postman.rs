@@ -1,4 +1,4 @@
-//! The collections and environments of Postman, of Insomnia and of Bruno, and what an OpenAPI
+//! The collections and environments of Postman and of other programs, and what an OpenAPI
 //! describes, brought here. The core reads them (`spelaionapi_core::importing`) and writes them
 //! (`spelaionapi_core::postman`); what was read stays here between the two, and the page only gets
 //! what there is of it: a name or a count, and never what a secret is worth.
