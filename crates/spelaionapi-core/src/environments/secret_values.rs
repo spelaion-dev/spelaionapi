@@ -109,6 +109,14 @@ impl Values {
         }
     }
 
+    /// The ones that are no secret, by their names, each with what it is worth.
+    pub fn texts(&self) -> impl Iterator<Item = (&str, &str)> {
+        self.by_name.iter().filter_map(|(name, worth)| match worth {
+            Worth::Text(text) => Some((&**name, &**text)),
+            Worth::Secret(_) => None,
+        })
+    }
+
     pub fn secret(&self, name: &str) -> Option<&Secret> {
         match self.by_name.get(name)? {
             Worth::Text(_) => None,

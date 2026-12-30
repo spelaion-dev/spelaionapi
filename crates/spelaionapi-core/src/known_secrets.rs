@@ -161,6 +161,32 @@ impl KnownSecrets {
         }
     }
 
+    /// The same, of one that has a word in the place of each variable, which `worth` changes for what
+    /// it is worth. That goes whole, whatever signs it has: only what is around it is read.
+    pub fn add_written_with(&mut self, written: &str, worth: impl Fn(&str) -> String) {
+        self.search.take();
+        let mut words = Self::default();
+        words.add_written("", written);
+        for (to, from) in [
+            (&mut self.whole, words.whole),
+            (&mut self.parts, words.parts),
+            (&mut self.values, words.values),
+        ] {
+            for (name, form) in from {
+                let now = worth(&form);
+                if now == form {
+                    to.insert((name, form));
+                    continue;
+                }
+                each_undone(&now, |written| {
+                    if let Ok(text) = std::str::from_utf8(&written.bytes) {
+                        add_word(to, &name, text.trim());
+                    }
+                });
+            }
+        }
+    }
+
     /// The password of who goes somewhere with a user, alone and as both are written together.
     pub fn add_basic(&mut self, user: &str, password: &str) {
         self.add("", password);
@@ -804,6 +830,47 @@ mod tests {
             known.add_written("x", written);
             assert_eq!(known.out_of(secret), HIDDEN, "{written}");
             assert_eq!(known.out_of("Bearer true"), "Bearer true");
+        }
+    }
+
+    /// What a variable is worth goes whole, whatever signs it has, and what it has in it is not
+    /// taken apart: the names of a JSON are in any text.
+    #[test]
+    fn what_a_variable_is_worth_is_one_word_of_what_is_written() {
+        let text = r#"{"user": "ana1", "scope": "a/b"}"#;
+        let worth = |written: &str| {
+            written
+                .replace("zz0zz", "s3c&r/et=?")
+                .replace("zz1zz", text)
+                .replace("zz2zz", " s3c%2Fr\\/et\n")
+        };
+        for (written, secrets, words) in [
+            (
+                "postgres:zz0zz",
+                &["s3c&r/et=?", "s3c%26r%2Fet%3D%3F", "postgres:s3c&r/et=?"][..],
+                &["s3c", "r/et"][..],
+            ),
+            ("a=prezz0zz; b=1", &["pres3c&r/et=?"], &["s3c&r/et=?"]),
+            ("zz0zz:hunter2", &["s3c&r/et=?", "hunter2"], &["r/et"]),
+            ("Bearer zz0zz", &["s3c&r/et=?"], &["Bearer"]),
+            (
+                "a:zz2zz",
+                &["s3c%2Fr\\/et", "s3c/r\\/et", "s3c%2Fr/et"],
+                &["s3c", "r"],
+            ),
+            ("zz1zz", &[text], &["user", "scope", "ana1"]),
+        ] {
+            let mut known = KnownSecrets::default();
+            known.add_written_with(written, worth);
+            for secret in secrets {
+                assert_eq!(known.out_of(secret), HIDDEN, "{written}");
+            }
+            assert_eq!(known.out_of(&STANDARD.encode(secrets[0])), HIDDEN);
+            for word in words {
+                assert_eq!(known.out_of(word), *word, "{written}");
+            }
+            // Of what the person wrote only all of it is taken out.
+            assert_eq!(known.out_of_written("postgres://a").0, "postgres://a");
         }
     }
 

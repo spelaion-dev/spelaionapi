@@ -761,6 +761,78 @@ async fn what_a_variable_has_is_not_kept_when_it_is_used_as_a_secret() {
     }
 }
 
+/// The same of one that has a `/`, a `?` or a `#`, as a password in base64: no address has them
+/// before its `@`.
+#[tokio::test]
+async fn a_password_that_a_variable_gives_to_an_address_is_not_kept_whatever_its_signs() {
+    for sign in ["/", "?", "#", "&", "\""] {
+        let (start, end) = ("st4rt-of-it", "3nd-of-it");
+        let value = format!("{start}{sign}{end}");
+        let said = value.clone();
+        let server = server(move |mut talk| {
+            let said = said.clone();
+            async move {
+                talk.head().await.unwrap();
+                talk.answer(&format!("{said} is not the one")).await;
+            }
+        })
+        .await;
+        for dsn in ["postgres://app:{{db}}@h/x", "postgres://{{who}}:{{db}}@h/x"] {
+            let json = Content::Text {
+                text: format!("{{\"dsn\": \"{dsn}\", \"a\": \"{{{{who}}}}\"}}"),
+                variables: true,
+            };
+            let in_header = Draft {
+                headers: vec![Row::new("X-Dsn", dsn)],
+                ..to(&server, "/a")
+            };
+            let in_body = Draft {
+                body: Some(Body::Json(json)),
+                ..to(&server, "/a")
+            };
+            for (draft, given) in [
+                (in_header, String::new()),
+                (in_body, String::new()),
+                // Its folder gives it.
+                (
+                    Draft {
+                        address: "/a".into(),
+                        ..to(&server, "")
+                    },
+                    format!(
+                        "base_url = \"http://127.0.0.1:{}\"\n\
+                         headers = [{{ name = \"X-Dsn\", value = \"{dsn}\" }}]",
+                        server.port
+                    ),
+                ),
+            ] {
+                let person = Person::new();
+                let file = person.dir.path().join("environments/e.toml");
+                let mut environment = std::fs::read_to_string(&file).unwrap();
+                environment += &format!("\ndb = \"{}\"\nwho = \"postgres\"", in_json(&value));
+                std::fs::write(&file, environment).unwrap();
+                let (past, came) = person.send(draft, &given, true).await;
+                assert!(came.contains(&value), "{came}");
+                assert_eq!(past.body, BodyKept::Whole);
+                // It can be sent again: only what was written there and may be a secret is missing.
+                let is_left = past.request.missing.is_empty();
+                assert_eq!(is_left, !dsn.contains("app:") || !given.is_empty());
+                if let Some(Body::Json(Content::Text { text, .. })) = &past.request.body
+                    && is_left
+                {
+                    assert!(text.contains(dsn), "{text}");
+                }
+                for file in std::fs::read_dir(person.dir.path().join("api")).unwrap() {
+                    let bytes = std::fs::read(file.unwrap().path()).unwrap();
+                    for half in [start, end] {
+                        assert!(!has(&bytes, half), "{half} is there: {value} in {dsn}");
+                    }
+                }
+            }
+        }
+    }
+}
+
 /// The same of a variable that is the whole address, or all its query, with a secret in it.
 #[tokio::test]
 async fn a_secret_in_an_address_that_a_variable_has_is_not_kept() {

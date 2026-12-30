@@ -185,6 +185,16 @@ impl Person {
         person
     }
 
+    /// One with two variables more that nothing says to be a secret: who goes to it, and `password`.
+    fn with_a_database(password: &str) -> Self {
+        let person = Self::new();
+        let file = person.dir.path().join("environments/e.toml");
+        let mut environment = std::fs::read_to_string(&file).unwrap();
+        environment += &format!("\ndb = \"{}\"\nwho = \"app\"", in_json(password));
+        std::fs::write(&file, environment).unwrap();
+        person
+    }
+
     fn write(&self, file: &str, text: &str) {
         let file = self.dir.path().join(file);
         std::fs::create_dir_all(file.parent().unwrap()).unwrap();
@@ -1444,6 +1454,46 @@ async fn a_certificate_that_says_a_secret_does_not_tell_it() {
     );
 }
 
+/// They are told before anything is sent, and one that the send has can be there too.
+#[tokio::test]
+async fn a_known_secret_in_the_name_of_a_server_or_in_its_certificate_is_hidden() {
+    let with = |address: String, secrets: &[&str]| Draft {
+        method: "GET".into(),
+        address,
+        headers: secrets.iter().map(|one| row("X-Api-Key", one)).collect(),
+        ..Draft::default()
+    };
+    let person = Person::new();
+    for secret in ["{{plain}}", PLAIN] {
+        let address = format!("http://{PLAIN}.invalid/");
+        let conversation = person.send(with(address, &[secret])).await;
+        let [exchange] = &conversation.exchanges[..] else {
+            panic!("{conversation:?}");
+        };
+        assert_eq!(told(&exchange.to), "http://***.invalid");
+        assert_eq!(told_of(&exchange.opened.name), "***.invalid");
+        has_none(&conversation, &[PLAIN]);
+    }
+
+    let authority = Authority::new();
+    let hello = |_| async { Ok(Response::new(Pieces::whole("hello"))) };
+    let names = ["localhost", &format!("{PLAIN}.a.test")];
+    let server = secure(&authority, &names, VALID, &["h2"], hello).await;
+    let certificate = async |secrets: &[&str]| {
+        let address = format!("https://localhost:{}/", server.port);
+        let conversation = person.send(with(address, secrets)).await;
+        let shown = &conversation.exchanges[0].opened.certificates[0];
+        let says = shown.says.clone().unwrap();
+        let names: Vec<String> = says.names.iter().map(told).collect();
+        (told(&says.subject), told(&says.issuer), names)
+    };
+    let (subject, issuer, names) = certificate(&["{{plain}}"]).await;
+    assert_eq!(names, ["localhost", "***.a.test"]);
+    let secrets = [&subject, &issuer].map(|name| name.strip_prefix("CN=").unwrap());
+    let (subject, issuer, _) = certificate(&secrets).await;
+    assert_eq!([subject, issuer], ["CN=***", "CN=***"]);
+}
+
 #[tokio::test]
 async fn of_a_long_body_or_one_with_files_only_what_can_be_read_is_told() {
     let (server, _) = noting(ok).await;
@@ -1923,6 +1973,128 @@ async fn who_sends_an_address_inside_of_a_request_is_hidden_after_too() {
         }
     }
     assert!(told.is_empty(), "{told:#?}");
+}
+
+/// `value` in each place that can have an address, which has a user and a password.
+fn as_an_address(server: &Server, value: &str) -> Vec<(&'static str, Draft)> {
+    let with = |body: Body| Draft {
+        body: Some(body),
+        ..to(server, "/")
+    };
+    let part = Part {
+        name: "dsn".into(),
+        value: Some(value.into()),
+        file: None,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    let escaped = value.replace('/', "\\/");
+    vec![
+        ("the query", to(server, &format!("/?dsn={value}&b=1"))),
+        (
+            "a header",
+            Draft {
+                headers: vec![row("X-Dsn", value)],
+                ..to(server, "/")
+            },
+        ),
+        ("a body", with(Body::Text(text(value)))),
+        (
+            "a line of a body",
+            with(Body::Text(text(format!("10:30 goes to {value} now")))),
+        ),
+        (
+            "a JSON",
+            with(Body::Json(text(format!("{{\"dsn\": \"{value}\"}}")))),
+        ),
+        (
+            "a JSON with its slashes escaped",
+            with(Body::Json(text(format!("{{\"dsn\": \"{escaped}\"}}")))),
+        ),
+        (
+            "a XML",
+            with(Body::Xml(text(format!("<dsn>{value}</dsn>")))),
+        ),
+        (
+            "a form",
+            with(Body::Form {
+                fields: vec![row("dsn", value)],
+            }),
+        ),
+        ("a part", with(Body::Multipart { parts: vec![part] })),
+    ]
+}
+
+/// What is around a variable says that it is a secret, whatever signs there are in what it is
+/// worth: a password in base64 usually has a `/`, and an address has none before its `@`.
+#[tokio::test]
+async fn what_a_variable_has_where_a_secret_goes_is_hidden_whatever_its_signs() {
+    const START: &str = "st4rt-of-it";
+    const END: &str = "3nd-of-it";
+    let (all_of_it, _) = noting(telltale).await;
+    let mut found = Vec::new();
+    for sign in ["/", "?", "#", "&", "\"", "<", " ", "\\", "/?#&"] {
+        let value = format!("{START}{sign}{END}");
+        let said = value.clone();
+        let (alone, _) = noting(move |_, _| {
+            let head = format!("HTTP/1.1 200 OK\r\nX-Alone: it is {said}");
+            (head, String::new())
+        })
+        .await;
+        for (says, server) in [("all of it", &all_of_it), ("it alone", &alone)] {
+            let mut all = used_as_one(server, "{{db}}");
+            all.extend(as_an_address(server, "postgres://app:{{db}}@h/x"));
+            let is_seen = all.len();
+            all.extend(as_an_address(server, "postgres://{{who}}:{{db}}@h/x"));
+            for (at, (place, draft)) in all.into_iter().enumerate() {
+                let person = Person::with_a_database(&value);
+                if at < is_seen {
+                    let before = person.seen(draft.clone());
+                    let is_told = before.contains(START) || before.contains(END);
+                    assert!(!is_told, "{value} in {place}: {before}");
+                }
+                let all = all_of(&*person.send(draft).await);
+                let is_told = |way: &String| all.contains(way);
+                if all.contains(START) || all.contains(END) || ways(&value).iter().any(is_told) {
+                    found.push(format!("{value} in {place}, and the server says {says}"));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Not even the part of it that is too short to be looked for. And what it has inside is no
+/// secret of its own: the names of a JSON are in any text.
+#[tokio::test]
+async fn what_a_variable_has_where_a_secret_goes_is_one_secret() {
+    for (value, body, told) in [
+        (
+            "q7&st4rt/3nd",
+            "{\"dsn\": \"postgres://app:{{db}}@h/x\"}",
+            "X-Alone: it is ***",
+        ),
+        (
+            r#"{"user": "ana1", "scope": "a/b"}"#,
+            "{\"session\": {{db}}}",
+            "X-Alone: it is the user, with its scope",
+        ),
+    ] {
+        let says = match told.contains("***") {
+            true => told.replace("***", value),
+            false => told.to_owned(),
+        };
+        let (server, _) =
+            noting(move |_, _| (format!("HTTP/1.1 200 OK\r\n{says}"), String::new())).await;
+        let draft = Draft {
+            body: Some(Body::Json(text(body))),
+            ..to(&server, "/")
+        };
+        let conversation = Person::with_a_database(value).send(draft).await;
+        let came = lines(&conversation.exchanges[0].came);
+        assert!(came.contains(&told.to_owned()), "{value}: {came:?}");
+    }
 }
 
 /// One that is too short to be looked for is not told where it went. In a path nothing says its

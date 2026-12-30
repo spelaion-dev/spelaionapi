@@ -5,8 +5,10 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
+use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
+use regex::{Captures, Regex};
 use serde::{Deserialize, Serialize};
 use spelaion_files::FileOf;
 
@@ -192,7 +194,7 @@ impl Trace {
             missing: Vec::new(),
             without_body: false,
         };
-        let sent = in_what_is_sent(&kept, &whole, values);
+        add_what_is_sent(&mut known, &kept, &whole, values);
         kept.path = std::mem::take(&mut kept.path)
             .into_iter()
             .map(|(name, value)| (hiding.name(&name, &name), hiding.value(&name, &value)))
@@ -204,7 +206,7 @@ impl Trace {
         if let Some(body) = &mut kept.body {
             hiding.body(body);
         }
-        for written in sent.taken().iter().chain(hiding.taken()) {
+        for written in hiding.taken() {
             known.add_written("", written);
         }
         let replace = |value: &str| Ok(replaced(value, |name| values.get(name))?);
@@ -401,23 +403,43 @@ impl Trace {
     }
 }
 
-/// What may be secret in `written` as the server is sent it: with what its folders give, which is
-/// not in the request, and with what its variables are worth. A place such as `X-Api-Key` says that
-/// one is a secret, whatever it is called. The ones that are secrets are known already.
-fn in_what_is_sent(written: &KeptRequest, whole: &Whole, values: &Values) -> Hiding {
-    let mut sent = KeptRequest {
+/// In the place of what the variable number `at` is worth. No address, header nor body reads it in
+/// another way, nor takes it for the name of a secret.
+fn word(at: usize) -> String {
+    format!("zz{at}variablezz")
+}
+
+static WORDS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("zz([0-9]+)variablezz").expect("a regular expression"));
+
+/// Adds to what is `known` what may be secret in `written` as the server is sent it: with what its
+/// folders give, which is not in the request, and with what its variables are worth. A place such
+/// as `X-Api-Key` says that one is a secret, whatever it is called. The ones that are secrets are
+/// known already.
+fn add_what_is_sent(
+    known: &mut KnownSecrets,
+    written: &KeptRequest,
+    whole: &Whole,
+    values: &Values,
+) {
+    let written = KeptRequest {
         address: whole.address(),
         headers: whole.given.headers.clone(),
         auth: Some(whole.given.auth.clone()),
         ..written.clone()
     };
+    let with = |worth: &dyn Fn(&str) -> Option<String>| {
+        let mut sent = written.clone();
+        sent.each_text(&mut |text| {
+            if let Ok(now) = replaced(text, worth) {
+                *text = now;
+            }
+        });
+        sent
+    };
     let left = |name: &str| format!("{{{{{name}}}}}");
-    let worth = |name: &str| Some(values.text(name).unwrap_or_else(|| left(name)));
-    sent.each_text(&mut |text| {
-        if let Ok(now) = replaced(text, worth) {
-            *text = now;
-        }
-    });
+
+    let sent = with(&|name| Some(values.text(name).unwrap_or_else(|| left(name))));
     let mut hiding = Hiding::new("");
     hiding.address(&sent.address);
     // After the server they go encoded: a `&` that one has ends nothing there.
@@ -428,6 +450,39 @@ fn in_what_is_sent(written: &KeptRequest, whole: &Whole, values: &Values) -> Hid
     if let Ok(address) = replaced(&whole.address(), encoded) {
         hiding.address(&address);
     }
+    look_after_the_address(&mut hiding, sent);
+    for written in hiding.taken() {
+        known.add_written("", written);
+    }
+
+    // What one is worth can hide where it is: with a `/` in it, `postgres://ana:{{password}}@a.test`
+    // reads as an address with no user. So they are looked for with a word in its place too, as
+    // what is seen before a send is.
+    let texts: Vec<(&str, &str)> = values.texts().collect();
+    if texts.is_empty() {
+        return;
+    }
+    let sent = with(&|name| {
+        let at = texts.iter().position(|(own, _)| *own == name);
+        Some(at.map_or_else(|| left(name), word))
+    });
+    let worth = |text: &str| {
+        let one = |found: &Captures<'_>| {
+            let text = found[1].parse().ok().and_then(|at: usize| texts.get(at));
+            text.map_or_else(|| found[0].to_owned(), |(_, text)| (*text).to_owned())
+        };
+        WORDS.replace_all(text, one).into_owned()
+    };
+    let mut hiding = Hiding::new("");
+    hiding.address(&sent.address);
+    look_after_the_address(&mut hiding, sent);
+    for written in hiding.taken() {
+        known.add_written_with(written, worth);
+    }
+}
+
+/// Looks with `hiding` in all that `sent` has after its address.
+fn look_after_the_address(hiding: &mut Hiding, mut sent: KeptRequest) {
     for (name, value) in &sent.path {
         hiding.value(name, value);
     }
@@ -438,7 +493,6 @@ fn in_what_is_sent(written: &KeptRequest, whole: &Whole, values: &Values) -> Hid
     if let Some(body) = &mut sent.body {
         hiding.body(body);
     }
-    hiding
 }
 
 /// What is kept of `body`, without what is `known`.
