@@ -1,7 +1,8 @@
 //! What would be sent, before it is: its address, its headers with who gives each one, and its
 //! body, with the variables replaced. It is made as a send makes it, by the same code. Seeing it
-//! sends nothing, reads no secret and runs no program: a word is in the place of each secret from
-//! the start, and then the name of its variable in the place of the word.
+//! sends nothing, reads no secret of an environment and runs no program: a word is in the place of
+//! each secret from the start, and then the name of its variable in the place of the word. Where the
+//! cookies are kept (ADR-018), the app opens them with their key, and only their names are shown.
 
 use std::collections::{BTreeSet, HashMap, VecDeque};
 use std::path::PathBuf;

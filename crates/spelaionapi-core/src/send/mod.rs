@@ -32,7 +32,7 @@ mod way;
 
 use std::path::Path;
 use std::sync::Arc;
-use std::time::{Duration, SystemTime};
+use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
 use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
@@ -183,6 +183,12 @@ pub struct Sending {
     waiting: Arc<Waiting>,
 }
 
+/// When this program was built, as `build.rs` says it.
+fn built() -> SystemTime {
+    let since = env!("SPELAIONAPI_BUILT").parse().unwrap_or_default();
+    UNIX_EPOCH + Duration::from_secs(since)
+}
+
 impl Client {
     pub fn new() -> Self {
         Self::default()
@@ -202,8 +208,9 @@ impl Client {
     /// One that keeps in the folder of the person the cookies of the environments that they choose,
     /// with their keys in `keychain` (ADR-018). Only the app is one: no other reads what was kept.
     pub fn keeping_cookies(personal: &Path, keychain: Arc<dyn Keychain>) -> Self {
+        let folder = personal.join("api/cookies");
         let shared = Shared {
-            cookies: Arc::new(Cookies::kept_in(personal.join("api/cookies"), keychain)),
+            cookies: Arc::new(Cookies::kept_in(folder, keychain, built())),
             ..Shared::default()
         };
         Self {

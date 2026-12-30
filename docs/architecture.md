@@ -37,7 +37,8 @@ what a team's request or environment names through one is neither seen nor sent 
 that folder, and each link is looked at before it is followed, so one that names another machine is
 refused with nothing asked of it. The folder itself is kept by where it really is, so a link that is
 above it was put there later: nothing in it is read or written then. Each secret, and what may be
-one, is told by the name of its variable. A test compares what is shown with what arrives, header by
+one, is told by the name of its variable. The one that it does read is the key of the cookies of an
+environment that keeps them, and it shows only their names. A test compares what is shown with what arrives, header by
 header.
 
 Two crates come from [`spelaion-common`](https://github.com/spelaion-dev/spelaion-common), by tag

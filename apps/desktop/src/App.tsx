@@ -1205,7 +1205,10 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               setDialog(null);
               setNotDone(null);
               void commands.deleteEnvironment(id).then(async (result) => {
-                if (result.status === "error") setNotDone(errorText(t, result.error));
+                if (result.status === "error") {
+                  const problem = errorText(t, result.error);
+                  setNotDone(result.error.kind === "cookiesStillKept" ? t("environment.notDeleted", { name, problem }) : problem);
+                }
                 else if (environments?.state.active === id) await chooseEnvironment(null);
                 await refreshEnvironments();
               });

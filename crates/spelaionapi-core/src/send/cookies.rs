@@ -143,11 +143,12 @@ impl Cookies {
         self.jars.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// The same, that keeps in `folder` the ones of the environments that the person chooses.
-    pub fn kept_in(folder: PathBuf, keychain: Arc<dyn Keychain>) -> Self {
+    /// The same, that keeps in `folder` the ones of the environments that the person chooses. No
+    /// clock is right that says a time before `built`.
+    pub fn kept_in(folder: PathBuf, keychain: Arc<dyn Keychain>, built: SystemTime) -> Self {
         Self {
             jars: Mutex::default(),
-            files: Some(Files::new(folder, keychain)),
+            files: Some(Files::new(folder, keychain, built)),
         }
     }
 
@@ -163,9 +164,13 @@ impl Cookies {
         let (Some(files), Some(own)) = (&self.files, environment) else {
             return;
         };
+        let mut is_from_later = false;
         files.open(own, |is_kept, text| {
             let kept = text.and_then(|text| serde_json::from_slice::<Vec<Written>>(&text).ok());
-            let kept = kept.into_iter().flatten();
+            let kept = kept.unwrap_or_default();
+            let today = seconds_since_1970(now);
+            is_from_later = kept.iter().any(|one| one.used > today);
+            let kept = kept.into_iter();
             let mut jars = self.jars();
             for mut cookie in kept.filter_map(|one| Cookie::kept(one, now)) {
                 jars.last = jars.last.wrapping_add(1);
@@ -180,6 +185,11 @@ impl Cookies {
                 jars.kept.insert(own.clone());
             }
         });
+        // Its days count from now, which has to be written: each time that the app opens would be
+        // the first one. Not with a clock that is behind: once it is right they would be over.
+        if is_from_later && !files.is_behind(now) {
+            self.save(environment, now);
+        }
     }
 
     fn is_kept(&self, environment: &Option<String>) -> bool {

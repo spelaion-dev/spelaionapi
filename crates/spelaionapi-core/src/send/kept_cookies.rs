@@ -4,8 +4,8 @@
 
 use std::collections::HashMap;
 use std::fs::TryLockError;
-use std::io;
-use std::path::PathBuf;
+use std::io::{self, Read as _};
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
@@ -21,8 +21,13 @@ use spelaion_files::keychain_names::KeychainScope;
 
 /// How a file starts. One that is only this has no cookie: it says that they are kept.
 const START: &[u8] = b"SpelaionAPI cookies 1\n";
-/// None is kept for longer without being used.
+/// None is kept for longer without being used. The clock of the computer says it, and nothing tells
+/// one that is wrong: with one far ahead they are over, and what comes from later is of now. That
+/// costs a login, and the other way around a session would be kept with no end. Only one that says
+/// a day before the app was built is known to be wrong: nothing is dated again with it.
 pub(super) const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+/// The most that is read of a file: twice what the most cookies of an environment take.
+const LARGEST: u64 = 16 * 1024 * 1024;
 
 /// Why the cookies of an environment are not kept, or the ones that were are not there.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -83,6 +88,8 @@ pub struct Kept {
 /// on an async runtime's thread.
 pub(super) struct Files {
     folder: PathBuf,
+    /// When the app was built.
+    built: SystemTime,
     keychain: Arc<dyn Keychain>,
     /// Tried once, the first time that a file is needed. Locked until this goes, or the program
     /// ends however it ends.
@@ -96,13 +103,19 @@ fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 }
 
 impl Files {
-    pub fn new(folder: PathBuf, keychain: Arc<dyn Keychain>) -> Self {
+    pub fn new(folder: PathBuf, keychain: Arc<dyn Keychain>, built: SystemTime) -> Self {
         Self {
             folder,
+            built,
             keychain,
             claim: OnceLock::new(),
             all: Mutex::default(),
         }
+    }
+
+    /// Whether a clock that says `now` is known to be behind.
+    pub fn is_behind(&self, now: SystemTime) -> bool {
+        now < self.built
     }
 
     /// Whether the files are of this program. With no claim none is read nor written.
@@ -175,7 +188,7 @@ impl Files {
             };
             return (file, None);
         }
-        let written = match std::fs::read(self.path(environment)) {
+        let written = match read_up_to(LARGEST, &self.path(environment)) {
             Ok(written) => written,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return (File::Off, None),
             Err(error) => {
@@ -185,6 +198,11 @@ impl Files {
         };
         if written == START {
             let (key, problem) = (None, None);
+            return (File::On { key, problem }, None);
+        }
+        // This program did not write it.
+        if written.len() as u64 > LARGEST {
+            let (key, problem) = (None, Some(KeptProblem::NotOpened));
             return (File::On { key, problem }, None);
         }
         let key = match self.key(environment) {
@@ -239,7 +257,8 @@ impl Files {
     }
 
     /// Deletes the key of an environment, and then its file: without it nobody opens what is left.
-    /// While the key cannot be deleted all is as it was, for it to be told again the next time.
+    /// While the key cannot be deleted all is as it was, for it to be told again the next time. With
+    /// a file that cannot be, they are still kept, as when the app opens again: with a new key.
     pub fn turn_off(&self, environment: &str) -> Result<(), KeptProblem> {
         let file = self.of(environment);
         let mut file = locked(&file);
@@ -260,8 +279,10 @@ impl Files {
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 let problem = KeptProblem::NotDeleted(error.to_string());
-                // Nothing is written there again.
-                *file = File::Closed(problem.clone());
+                *file = File::On {
+                    key: None,
+                    problem: Some(problem.clone()),
+                };
                 return Err(problem);
             }
         }
@@ -319,8 +340,8 @@ impl Files {
     /// Takes the cookies out of the files that nobody wrote for so long that all of them are over:
     /// no environment may ever be opened again. That they are kept stays said.
     pub fn forget_old(&self, now: SystemTime) {
-        // Who has them does it.
-        if self.claimed().is_err() {
+        // With a clock that is behind, all would be from later. Who has them does it.
+        if self.is_behind(now) || self.claimed().is_err() {
             return;
         }
         // One that cannot be looked at is over all the same when it is opened.
@@ -338,15 +359,25 @@ impl Files {
                 .clone();
             let _own = locked(&own);
             // Not `file.metadata()`: on Windows it is of when the folder was listed.
-            let is_old = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
-                let written = meta.modified().ok();
-                let since = written.and_then(|written| now.duration_since(written).ok());
-                meta.is_file()
-                    && meta.len() != START.len() as u64
-                    && since.is_some_and(|since| since > UNUSED)
-            });
-            if is_one && is_old {
-                let _ = atomic::replace(&path, START, NewFileMode::OwnerOnly);
+            let Ok(meta) = std::fs::symlink_metadata(&path) else {
+                continue;
+            };
+            let Ok(written) = meta.modified() else {
+                continue;
+            };
+            if !is_one || !meta.is_file() || meta.len() == START.len() as u64 {
+                continue;
+            }
+            match now.duration_since(written) {
+                Ok(since) if since > UNUSED => {
+                    let _ = atomic::replace(&path, START, NewFileMode::OwnerOnly);
+                }
+                Ok(_) => {}
+                // With a clock that was wrong it would never be over: its days count from now.
+                Err(_) => {
+                    let file = std::fs::File::options().write(true).open(&path);
+                    let _ = file.and_then(|file| file.set_modified(now));
+                }
             }
         }
     }
@@ -358,6 +389,15 @@ impl Files {
 }
 
 const EXTENSION: &str = "cookies";
+
+/// What a file has, and of one with more than `most` bytes only one byte more.
+fn read_up_to(most: u64, path: &Path) -> io::Result<Vec<u8>> {
+    let mut read = Vec::new();
+    std::fs::File::open(path)?
+        .take(most + 1)
+        .read_to_end(&mut read)?;
+    Ok(read)
+}
 
 /// It does not say which environment it is of.
 fn name_of(environment: &str) -> String {

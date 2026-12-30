@@ -78,7 +78,11 @@ impl Computer {
     }
 
     fn app(&self) -> Cookies {
-        Cookies::kept_in(self.folder(), self.keychain.clone())
+        self.app_of(now() - 365 * DAY)
+    }
+
+    fn app_of(&self, built: SystemTime) -> Cookies {
+        Cookies::kept_in(self.folder(), self.keychain.clone(), built)
     }
 
     fn files(&self) -> Vec<PathBuf> {
@@ -434,11 +438,129 @@ fn a_file_that_cannot_be_deleted_has_no_key_and_is_told_each_time() {
         assert!(matches!(told, Err(KeptProblem::NotDeleted(_))), "{told:?}");
         assert_eq!(computer.keys(), 0);
     }
-    // Nor is another key made for it.
-    set(&app, PROD, "sid=2", now());
-    app.save(&own(PROD), now());
-    assert_eq!(computer.keys(), 0);
     std::fs::remove_dir(&file).unwrap();
     app.keep_no_more(PROD).unwrap();
     assert_eq!(app.kept(&own(PROD)), Kept::default());
+    set(&app, PROD, "sid=2", now());
+    assert_eq!((computer.files().len(), computer.keys()), (0, 0));
+}
+
+/// The app says that they are kept, and they are.
+#[test]
+fn while_its_file_cannot_be_deleted_they_are_still_kept() {
+    let computer = Computer::new();
+    let file = computer.with_one(PROD, "sid=1");
+    let app = computer.app();
+    assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=1"));
+    let was = computer.keychain.entries.lock().unwrap().clone();
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    app.keep_no_more(PROD).unwrap_err();
+    let kept = app.kept(&own(PROD));
+    assert!(kept.on && matches!(kept.problem, Some(KeptProblem::NotDeleted(_))));
+
+    // It was busy, and is not any more.
+    std::fs::remove_dir(&file).unwrap();
+    set(&app, PROD, "sid=2", now());
+    let kept = app.kept(&own(PROD));
+    assert!(kept.on && kept.problem.is_none(), "{kept:?}");
+    drop(app);
+    assert_eq!(sent(&computer.app(), PROD, now()).as_deref(), Some("sid=2"));
+    // The key that was deleted does not come back.
+    assert_ne!(*computer.keychain.entries.lock().unwrap(), was);
+}
+
+#[test]
+fn one_that_is_too_large_is_not_read_whole_nor_opened() {
+    let computer = Computer::new();
+    let path = computer.with_one(PROD, "sid=1");
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_len(16 * 1024 * 1024 + 1).unwrap();
+    drop(file);
+    let app = computer.app();
+    assert_eq!(sent(&app, PROD, now()), None);
+    let not_opened = Kept {
+        on: true,
+        problem: Some(KeptProblem::NotOpened),
+    };
+    assert_eq!(app.kept(&own(PROD)), not_opened);
+    // The next one that a server sets takes its place.
+    set(&app, PROD, "sid=2", now());
+    drop(app);
+    assert!(std::fs::metadata(&path).unwrap().len() < 1024);
+    assert_eq!(sent(&computer.app(), PROD, now()).as_deref(), Some("sid=2"));
+}
+
+/// The most that there can be, with all that makes it longer when it is written.
+#[test]
+fn the_most_cookies_that_there_can_be_are_read_again() {
+    let computer = Computer::new();
+    let app = computer.app();
+    app.keep(PROD.into(), now()).unwrap();
+    let environment = own(PROD);
+    let value = "\"".repeat(4000);
+    for host in 0..10 {
+        let asked = to(&format!("https://{host}.api{host}.test/"));
+        let all: Vec<String> = (0..100).map(|name| format!("n{name}={value}")).collect();
+        let all = all.iter().map(|one| one.as_bytes());
+        assert!(app.take(&environment, &asked, all, now()));
+    }
+    app.save(&environment, now());
+    drop(app);
+    let app = computer.app();
+    app.open(&environment, now());
+    assert_eq!(app.shown(&environment, now()).len(), 1000);
+    assert_eq!(app.kept(&environment).problem, None);
+}
+
+/// The battery of the clock is worn out, and the app is opened before anybody puts it right.
+#[test]
+fn a_clock_from_before_the_app_was_built_changes_nothing_that_is_kept() {
+    let computer = Computer::new();
+    let path = computer.with_one(PROD, "sid=1");
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(now()).unwrap();
+    drop(file);
+    let was = std::fs::read(&path).unwrap();
+    for days in [31, 400, 3000] {
+        let (app, at) = (computer.app_of(now() - 30 * DAY), now() - days * DAY);
+        app.forget_old(at);
+        app.open(&own(PROD), at);
+        assert_eq!(app.shown(&own(PROD), at).len(), 1, "{days}");
+        drop(app);
+        assert_eq!(std::fs::read(&path).unwrap(), was, "{days}");
+        let written = std::fs::metadata(&path).unwrap().modified().unwrap();
+        assert_eq!(written, now(), "{days}");
+    }
+    let app = computer.app();
+    app.forget_old(now() + DAY);
+    assert_eq!(sent(&app, PROD, now() + DAY).as_deref(), Some("sid=1"));
+}
+
+#[test]
+fn what_was_kept_with_a_clock_far_ahead_is_over_all_the_same() {
+    let years = 5 * 365 * DAY;
+    // The app is opened now and then, and nothing is sent.
+    let computer = Computer::new();
+    let app = computer.app();
+    app.keep(PROD.into(), now()).unwrap();
+    set(&app, PROD, "sid=1", now() + years);
+    drop(app);
+    for (days, left) in [(0, 1), (29, 1), (31, 0)] {
+        let (app, at) = (computer.app(), now() + days * DAY);
+        app.open(&own(PROD), at);
+        assert_eq!(app.shown(&own(PROD), at).len(), left, "{days}");
+    }
+
+    // Nor is its file left there when its environment is not opened again.
+    let computer = Computer::new();
+    let path = computer.with_one(PROD, "sid=1");
+    let file = std::fs::File::options().write(true).open(&path).unwrap();
+    file.set_modified(now() + years).unwrap();
+    drop(file);
+    let was = std::fs::read(&path).unwrap();
+    for (days, is_left) in [(0, true), (29, true), (31, false)] {
+        computer.app().forget_old(now() + days * DAY);
+        assert_eq!(std::fs::read(&path).unwrap() == was, is_left, "{days}");
+    }
 }
