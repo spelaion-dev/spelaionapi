@@ -715,6 +715,46 @@ fn a_read_that_says_it_is_something_else_is_asked_about() {
         let body = draft.body.clone();
         assert_eq!(person.asks(draft), None, "{body:?}");
     }
+    // Each server reads the name in its way.
+    for name in [
+        "name*=UTF-8''_method",
+        "name*=utf-8'en'%5Fmethod",
+        "name*=\"UTF-8''_method\"",
+        r#"name="\_method""#,
+        r#"name="\_\m\e\t\h\o\d""#,
+        "name=\"%5Fmethod\"",
+        "name=%5fmethod",
+    ] {
+        let of = |method: &str| {
+            format!("--x\r\nContent-Disposition: form-data; {name}\r\n\r\n{method}\r\n--x--")
+        };
+        let asked = person.asks(written(parts, &of("DELETE")));
+        assert_eq!(asked, Some(Why::AnotherMethod), "{name}");
+        assert_eq!(person.asks(written(parts, &of("GET"))), None, "{name}");
+    }
+    let part = "--x\r\nContent-Disposition: form-data; name=_method\r\n\r\nDELETE\r\n--x--";
+    let before = "--x\r\ncontent-disposition: form-data; name=\"a\"\r\n\r\nb\r\n";
+    for text in [
+        part.replace("\r\n", "\r"),
+        part.replace("\r\n", "\n"),
+        part.replace("; name", ";\r\n name"),
+        format!("{before}{part}"),
+        format!("{before}{part}").replace("\r\n", "\r"),
+        format!("{before}{part}").replace("\r\n", "\n"),
+    ] {
+        let asked = person.asks(written(parts, &text));
+        assert_eq!(asked, Some(Why::AnotherMethod), "{text:?}");
+    }
+    // A page that a field has is no field.
+    let page = "--x\r\nContent-Disposition: form-data; name=page\r\n\r\n<form>\r\n<input name=\"_method\" value=\"x\">\r\n</form>\r\n\
+                --x\r\nContent-Disposition: form-data; name=title\r\n\r\nHello\r\n--x--";
+    let both = page.replace("name=title", "name=_method");
+    for ends in ["\r\n", "\n"] {
+        let [page, both] = [page, &both].map(|text| text.replace("\r\n", ends));
+        assert_eq!(person.asks(written(parts, &page)), None, "{ends:?}");
+        let asked = person.asks(written(parts, &both));
+        assert_eq!(asked, Some(Why::AnotherMethod), "{ends:?}");
+    }
     // One that is long is not read whole, and is never taken for what it starts with.
     for (spaces, end) in [
         (1, "DELETE"),

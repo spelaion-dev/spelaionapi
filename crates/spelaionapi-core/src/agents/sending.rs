@@ -172,7 +172,7 @@ fn told(
         trace.also_hides("path", &key);
     }
     let is_encoded = matches!(state, SendState::Done(answer)
-        if answer.head.is_still_encoded() || is_in_pieces(answer));
+        if answer.head.is_still_encoded() || is_in_pieces(answer, limits.body));
     let told = trace.told(state).map_err(|_| Refused::NotTold)?;
     let (state, kept) = told.ok_or(Refused::NotTold)?;
     match state {
@@ -236,10 +236,11 @@ fn told(
     }
 }
 
-/// Whether its body still has the pieces of `aws-chunked`, each after a line with how long it is. A
-/// secret can be cut between two.
-fn is_in_pieces(answer: &Answer) -> bool {
-    const LONGEST_LINE: usize = 1024;
+/// Whether the start of its body, up to `most` bytes, still has the pieces of `aws-chunked`, each
+/// after a line with how long it is. A secret can be cut between two, also when they come badly made
+/// or from the middle: any such line is enough. Only when the answer says that it is so: a server
+/// that wants to cut one can do it in any other way, and says nothing.
+fn is_in_pieces(answer: &Answer, most: usize) -> bool {
     let mut headers = answer.head.headers.iter();
     if !headers.any(|(name, value)| {
         name.eq_ignore_ascii_case("content-encoding")
@@ -247,11 +248,15 @@ fn is_in_pieces(answer: &Answer) -> bool {
     }) {
         return false;
     }
-    let Ok(start) = answer.body.bytes(0, LONGEST_LINE) else {
+    let Ok(start) = answer.body.bytes(0, most) else {
         return true;
     };
-    let line = start.split(|byte| *byte == b'\n').next();
-    let length = line.and_then(|line| line.split(|byte| *byte == b';').next());
+    start.split(|byte| *byte == b'\n').any(says_how_long)
+}
+
+/// `5`, or `5;chunk-signature=…`, alone in its line.
+fn says_how_long(line: &[u8]) -> bool {
+    let length = line.split(|byte| *byte == b';').next();
     let length = length.unwrap_or_default().trim_ascii();
     !length.is_empty() && length.iter().all(u8::is_ascii_hexdigit)
 }

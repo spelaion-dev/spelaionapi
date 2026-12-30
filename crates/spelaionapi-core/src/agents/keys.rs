@@ -101,7 +101,8 @@ fn is_a_key(text: &str, place: Place) -> bool {
             || has(char::is_ascii_uppercase) && has(char::is_ascii_lowercase)
             || text.len() >= NO_WORD && text.chars().all(|c| c.is_ascii_alphabetic())
     } else {
-        let is_known = place == Place::Other && (is_product(text) || is_reference(text));
+        let is_known = place == Place::Other
+            && (is_product(text) || is_reference(text) || is_word_and_year(text));
         text.chars().count() >= SHORTEST && (is_hexadecimal(text) || is_jumbled(text)) && !is_known
     }
 }
@@ -147,6 +148,22 @@ fn is_reference(text: &str) -> bool {
     parts.len() > 2 && is_capitals(parts[0]) && is_mixed_right
 }
 
+/// `facade2026`: a word that is also hexadecimal. One of these made at random is less than one in ten
+/// thousand.
+fn is_word_and_year(text: &str) -> bool {
+    const SHORTEST_WORD: usize = 4;
+    let word = ["19", "20"].iter().find_map(|century| {
+        let (word, year) = text.split_at_checked(text.len().checked_sub(4)?)?;
+        let is_year = year.starts_with(century) && year.bytes().all(|b| b.is_ascii_digit());
+        is_year.then_some(word)
+    });
+    word.is_some_and(|word| {
+        word.len() >= SHORTEST_WORD
+            && word.bytes().all(|b| b.is_ascii_alphabetic())
+            && word.bytes().skip(1).all(|b| b.is_ascii_lowercase())
+    })
+}
+
 /// `123456abcdef`: what is made of bytes has letters and digits, that may change few times.
 fn is_hexadecimal(text: &str) -> bool {
     text.chars().all(|c| c.is_ascii_hexdigit())
@@ -156,7 +173,8 @@ fn is_hexadecimal(text: &str) -> bool {
 
 /// `how-to-build-2026`: words with something between them, and few digits. Not
 /// `Correct-Horse-Battery-Staple-42`: three words or more that all start with a capital are how a
-/// manager of passwords writes a phrase.
+/// manager of passwords writes a phrase. `United_States_Senate` is hidden too: nothing tells one from
+/// the other, and a phrase that is told cannot be taken back.
 fn is_of_words(text: &str) -> bool {
     const LONGEST_WORD: usize = 15;
     const PHRASE: usize = 3;
@@ -262,6 +280,12 @@ mod tests {
             "Correct-Horse-Battery-Staple",
             "Correct_Horse_Battery_Staple_42",
             "Red-Blue-Go-42",
+            "United_States_Senate",
+            // Nearly a word with a year.
+            "facade2126",
+            "faCade2026",
+            "abcde12026",
+            "facade20260",
             "report-2026-12-29.pdf",
             // Nearly a reference, or the number of a product.
             "A1B2-C3D4-E5F6",
@@ -285,6 +309,8 @@ mod tests {
             "Administración-general",
             "internationalization",
             "Orders2026",
+            "facade2026",
+            "Decade1999",
             "B07XJ8C8F5",
             "B07XJ8C8F5.json",
             "ORD-2026-A1B2",

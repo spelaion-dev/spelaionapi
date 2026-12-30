@@ -1303,6 +1303,17 @@ async fn a_text_whose_encoding_is_none_is_told() {
         ),
         ("AWS-Chunked", plain_pieces.into_bytes(), BodyTold::Encoded),
         ("aws-chunked, gzip", gzip(pieces), BodyTold::Encoded),
+        // From the middle, and with something before.
+        (
+            "aws-chunked",
+            format!("{start}\r\n5\r\n{end}\r\n0\r\n\r\n").into_bytes(),
+            BodyTold::Encoded,
+        ),
+        (
+            "aws-chunked",
+            format!("\r\n{start}\r\n5;chunk-signature=x\r\n{end}").into_bytes(),
+            BodyTold::Encoded,
+        ),
         ("utf-8, rot13", b"uhagre2".to_vec(), BodyTold::Encoded),
     ] {
         let header = format!("Content-Encoding: {encoding}\r\n");
@@ -1609,8 +1620,7 @@ async fn another_method_is_looked_for_in_a_body_and_after_a_redirect() {
     assert_eq!(server.seen.times("GET "), 1);
 }
 
-/// Where the other method is, a request can have anything: a page inside a form that looks like a
-/// field, or a variable that is a secret.
+/// Where the other method is, a request can have anything, such as a variable that is a secret.
 #[tokio::test]
 async fn a_secret_where_another_method_would_be_is_not_told() {
     let server = echo().await;
@@ -1643,12 +1653,12 @@ async fn a_secret_where_another_method_would_be_is_not_told() {
             requests.push(format!("url = \"/x\"\n{body}"));
         }
     }
-    // A page that is one field, and the secret in the next one.
+    // A page that is one field, and the secret in the next one: no field says another method.
     let page = "<form><input name=\\\"_method\\\" value=\\\"x\\\"></form>";
-    requests.push(format!(
-        "url = \"/x\"\n[body]\ntype = \"multipart\"\nparts = [\
+    let with_page = format!(
+        "method = \"GET\"\nurl = \"/x\"\n[body]\ntype = \"multipart\"\nparts = [\
          {{ name = \"page\", value = \"{page}\" }}, {{ name = \"key\", value = \"{{{{token}}}}\" }}]"
-    ));
+    );
     let has_it = |text: &str| text.to_lowercase().contains(SECRET);
     let mut told = Vec::new();
     for more in ["", "env = \"prod\"", "env = \"dev\""] {
@@ -1692,4 +1702,8 @@ async fn a_secret_where_another_method_would_be_is_not_told() {
     person.write("apis/shop/hidden.toml", &says);
     let why = not_for_agent(person.send("shop/hidden", "dev").await);
     assert!(!has_it(&format!("{why} {why:?}")), "{why:?}");
+
+    person.write("apis/shop/page.toml", &with_page);
+    let sent = person.send("shop/page", "dev").await.unwrap();
+    assert!(!format!("{sent:?}").contains(SECRET), "{sent:?}");
 }

@@ -9,6 +9,7 @@ use hyper::header::{
 };
 use hyper::http::uri::{Authority, PathAndQuery};
 use hyper::{Method, Uri};
+use percent_encoding::percent_decode_str;
 use regex::Regex;
 use url::{Host, Position, Url, form_urlencoded};
 
@@ -224,11 +225,15 @@ impl Outgoing {
 
 /// Where the name of a part is, in its headers.
 static NAME_OF_PART: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"(?i)[;\s]name[ \t]*=").expect("a regular expression"));
+    LazyLock::new(|| Regex::new(r"(?i)[;\s]name\*?[ \t]*=").expect("a regular expression"));
 
 /// The line with nothing that ends the headers of a part.
 static END_OF_HEADERS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new(r"\r?\n[ \t]*\r?\n").expect("a regular expression"));
+    LazyLock::new(|| Regex::new(r"\r?\n[ \t]*\r?\n|\r[ \t]*\r").expect("a regular expression"));
+
+/// What a part has to say for a server to take a name from it.
+static DISPOSITION: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("(?i)content-disposition").expect("a regular expression"));
 
 /// The name of each part of a `multipart/form-data`, and the start of the first line of what it has.
 /// A person can write one with no quotes, or with `\n` alone, and servers do not agree on what they
@@ -240,10 +245,32 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
         .collect();
     let strict = body.match_indices("\r\n\r\n");
     let strict: Vec<_> = strict.map(|(at, end)| at..at + end.len()).collect();
+    let dispositions = DISPOSITION.find_iter(body);
+    let dispositions: Vec<_> = dispositions.map(|found| found.start()).collect();
+    // The page that a field has may have names too. Only what all the servers that read it take for
+    // the end of the headers counts here: in one with no `\r\n\r\n`, that is `\n\n`.
+    let sure: Vec<_> = match &*strict {
+        [] => body.match_indices("\n\n").map(|(at, _)| at + 2).collect(),
+        strict => strict.iter().map(|end| end.end).collect(),
+    };
+    let is_in_headers = |at: usize| {
+        let start = sure.partition_point(|end| *end <= at);
+        let start = start.checked_sub(1).map_or(0, |last| sure[last]);
+        let said = dispositions.partition_point(|one| *one < at);
+        said.checked_sub(1)
+            .is_some_and(|last| dispositions[last] >= start)
+    };
     let mut fields = Vec::new();
     for found in NAME_OF_PART.find_iter(body) {
+        if !is_in_headers(found.start()) {
+            continue;
+        }
         let rest = body[found.end()..].trim_start_matches([' ', '\t']);
         let (rest, is_end): (_, fn(char) -> bool) = match rest.strip_prefix(['"', '\'']) {
+            // After `UTF-8`, `name*=` has two of the others.
+            Some(quoted) if found.as_str().contains('*') => {
+                (quoted.trim_start(), |c| matches!(c, '"' | '\r' | '\n'))
+            }
             Some(quoted) => (quoted.trim_start(), |c| {
                 matches!(c, '"' | '\'' | '\r' | '\n')
             }),
@@ -255,10 +282,21 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
             let Some(end) = ends.get(ends.partition_point(|end| end.start < after)) else {
                 continue;
             };
-            fields.push((name.to_owned(), start_of_line(&body[end.end..])));
+            let line = start_of_line(&body[end.end..]);
+            fields.extend(names_read_in(name).map(|name| (name, line.clone())));
         }
     }
     fields
+}
+
+/// What servers can take `written` for: as it is, and without what some take off, which is a `\` before
+/// a letter, `%5F`, and the `UTF-8''` of a `name*=`.
+fn names_read_in(written: &str) -> impl Iterator<Item = String> {
+    let plain = written.replace('\\', "");
+    let own = plain.rsplit('\'').next().unwrap_or_default();
+    let read = percent_decode_str(own).decode_utf8_lossy().into_owned();
+    let is_other = read != written;
+    std::iter::once(written.to_owned()).chain(is_other.then_some(read))
 }
 
 /// The first line of `text` or, of a long one, its start and `…`, so that it is never taken for a
@@ -573,6 +611,34 @@ mod tests {
         read.sent_fields()
     }
 
+    #[test]
+    fn a_name_in_what_a_field_has_is_no_field() {
+        let part = |name: &str, has: &str| {
+            format!("--x\r\nContent-Disposition: form-data; {name}\r\n\r\n{has}\r\n")
+        };
+        let page = "<form>\r\n<input name=\"_method\">\r\n</form>";
+        let fields = parts(part("name=page", page) + &part("name=title", "Hello"));
+        assert!(
+            !fields.iter().any(|(name, _)| name == "_method"),
+            "{fields:?}"
+        );
+        assert!(fields.contains(&row("title", "Hello")), "{fields:?}");
+        // It is one where servers may not agree on where the headers end, or for one that reads
+        // what the field has as another part.
+        for body in [
+            "--x\r\nContent-Disposition: form-data;\n\n name=_method\r\n\r\nDELETE".to_owned(),
+            part(
+                "name=page",
+                "\n--x\nContent-Disposition: form-data; name=_method\n\nDELETE",
+            ),
+        ] {
+            assert!(
+                parts(body.clone()).contains(&row("_method", "DELETE")),
+                "{body:?}"
+            );
+        }
+    }
+
     /// A team's folder can bring the body, of any length. All of its names have the same line after
     /// them: with a copy for each, one of 1 MB took 85 GB.
     #[test]
@@ -585,7 +651,7 @@ mod tests {
             ("<a name=\"a\"/>", "{\"a\":1},"),
         ] {
             let body = format!(
-                "{}\r\n\r\n{}",
+                "Content-Disposition: {}\r\n\r\n{}",
                 name.repeat(names),
                 line.repeat(64 * 1024 / line.len())
             );
@@ -620,7 +686,10 @@ mod tests {
         }
         // With no line after it, the body ends with it.
         for body in ["name=a\n\nGET", "name=a\n\nGET\r\n"] {
-            assert_eq!(parts(format!(";{body}"))[0].1, "GET");
+            assert_eq!(
+                parts(format!("Content-Disposition: form-data;{body}"))[0].1,
+                "GET"
+            );
         }
     }
 
