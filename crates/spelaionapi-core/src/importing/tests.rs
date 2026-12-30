@@ -330,25 +330,200 @@ info: { title: Local }
 servers: [{ url: "http://o.example" }]
 paths: { /o: { get: { summary: One } } }
 "#;
+const YAAK: &str = r#"{ "yaakVersion": "2026.9.1", "yaakSchema": 4, "resources": {
+    "workspaces": [{ "id": "wk", "name": "Y" }],
+    "environments": [
+        { "id": "e0", "workspaceId": "wk", "name": "Global", "parentModel": "workspace",
+          "variables": [{ "enabled": true, "name": "host", "value": "http://y.example" }] },
+        { "id": "e1", "workspaceId": "wk", "name": "Local", "parentModel": "environment",
+          "variables": [] }],
+    "httpRequests": [
+        { "id": "rq", "workspaceId": "wk", "name": "One", "method": "GET", "url": "${[ host ]}/y" }] } }"#;
+const HOPPSCOTCH: &str = r#"[{ "v": 12, "name": "H", "folders": [], "requests": [
+    { "v": "17", "name": "One", "method": "GET", "endpoint": "<<host>>/h" }] }]"#;
+const HOPPSCOTCHS: &str = r#"{ "v": 2, "id": "e", "name": "Local", "variables": [
+    { "key": "host", "initialValue": "http://h.example", "currentValue": "", "secret": false }] }"#;
 
 /// Each one is known by what it says, and none of them has the variables of another.
 #[test]
 fn files_of_each_program_arrive_together() {
-    let arrived = Arrived::of(&[OPENAPI, POSTMAN, INSOMNIA, BRUNO, POSTMANS]);
+    let arrived = Arrived::of(&[
+        OPENAPI,
+        HOPPSCOTCHS,
+        POSTMAN,
+        YAAK,
+        INSOMNIA,
+        BRUNO,
+        POSTMANS,
+        HOPPSCOTCH,
+    ]);
     // The one of an OpenAPI is called as its collection.
-    let names = ["Local (P)", "Local (I)", "Local (B)", "Local"];
+    let names = [
+        "Local (P)",
+        "Local (I)",
+        "Local (B)",
+        "Local (Y)",
+        "Local (H)",
+        "Local",
+    ];
     assert_eq!(arrived.environments(), names);
     for (environment, at, sent) in [
         (names[0], "P/One", "GET http://p.example/p\n"),
         (names[1], "I/One", "GET http://i.example/i\n"),
         (names[2], "B/One", "GET http://b.example/b\n"),
-        (names[3], "Local/One", "GET http://o.example/o\n"),
+        (names[3], "Y/One", "GET http://y.example/y\n"),
+        (names[4], "H/One", "GET http://h.example/h\n"),
+        (names[5], "Local/One", "GET http://o.example/o\n"),
     ] {
         assert_eq!(arrived.sends(environment, at), sent);
     }
     // Postman's alone are as they were.
     let arrived = Arrived::of(&[POSTMAN, POSTMANS]);
     assert_eq!(arrived.environments(), ["Local"]);
+}
+
+/// A request that says the same in each of three programs: a header, a parameter or a body.
+fn that_says(place: &str, name: &str, value: &str) -> [String; 3] {
+    let one = |on: &str, name_is: &str| json!([{ name_is: name, "value": value, on: true }]);
+    let none = || json!([]);
+    let is = |other: &str| place == other;
+    let or = |is: bool, rows: serde_json::Value| if is { rows } else { none() };
+    let yaak = json!({ "yaakVersion": "2026.9.1", "yaakSchema": 4, "resources": {
+        "workspaces": [{ "id": "wk", "name": "Y" }],
+        "httpRequests": [{ "id": "rq", "workspaceId": "wk", "name": "One", "method": "POST",
+            "url": "http://a.example",
+            "headers": or(is("header"), one("enabled", "name")),
+            "urlParameters": or(is("query"), one("enabled", "name")),
+            "bodyType": is("body").then_some("application/json"),
+            "body": if is("body") { json!({ "text": value }) } else { json!({}) } }] } });
+    let hoppscotch = json!([{ "v": 12, "name": "H", "folders": [], "requests": [{ "v": "17",
+        "name": "One", "method": "POST", "endpoint": "http://a.example",
+        "headers": or(is("header"), one("active", "key")),
+        "params": or(is("query"), one("active", "key")),
+        "body": { "contentType": is("body").then_some("application/json"),
+            "body": is("body").then_some(value) } }] }]);
+    let says = json!([{ "name": name, "in": place, "required": true, "example": value }]);
+    let mut operation = json!({ "summary": "One", "parameters": or(!is("body"), says) });
+    if is("body") {
+        operation["requestBody"] =
+            json!({ "content": { "application/json": { "example": value } } });
+    }
+    let openapi = json!({ "openapi": "3.1.0", "info": { "title": "O" },
+        "servers": [{ "url": "http://a.example" }], "paths": { "/": { "post": operation } } });
+    [yaak, hoppscotch, openapi].map(|says| says.to_string())
+}
+
+/// What the only request of the collection `at` says, with no spaces: a body can be laid out.
+fn said_by(import: &Import, at: usize) -> String {
+    let request = &import.collections[at].requests[0].says;
+    let said = format!(
+        "{:?} {:?} {:?}",
+        request.headers, request.query, request.body
+    );
+    said.replace("\\n", "").replace(' ', "")
+}
+
+/// One place alone decides what is a secret: the same is one in the same place, whoever says it,
+/// and in the same way when they arrive together.
+#[test]
+fn a_secret_is_hidden_in_the_same_way_whoever_it_is_of() {
+    let token = "ghp_0123456789abcdefghijABCDEFGHIJ012345";
+    let escaped = format!(r"see https:\/\/ana:{SECRET}@b.example\/x");
+    for (place, name, value, secret) in [
+        ("header", "X-Api-Key", SECRET.to_owned(), Some(SECRET)),
+        ("header", "X-Client", token.to_owned(), Some(token)),
+        ("header", "X-Client", escaped.clone(), Some(SECRET)),
+        ("header", "X-Client", "web".to_owned(), None),
+        ("query", "token", SECRET.to_owned(), Some(SECRET)),
+        (
+            "query",
+            "next",
+            format!("https://ana:{SECRET}@b.example/"),
+            Some(SECRET),
+        ),
+        (
+            "query",
+            "next",
+            format!("https://b.example/?a=1&token={SECRET}"),
+            Some(SECRET),
+        ),
+        ("query", "page", "2".to_owned(), None),
+        (
+            "body",
+            "",
+            json!({ "a": 1, "password": SECRET }).to_string(),
+            Some(SECRET),
+        ),
+        (
+            "body",
+            "",
+            json!({ "a": json!({ "password": SECRET }).to_string() }).to_string(),
+            Some(SECRET),
+        ),
+        ("body", "", json!({ "a": token }).to_string(), Some(token)),
+        ("body", "", json!({ "a": 1 }).to_string(), None),
+    ] {
+        let texts = that_says(place, name, &value);
+        let [yaak, hoppscotch, openapi] = &texts;
+        let together = Arrived::of(&[openapi, yaak, hoppscotch]);
+        let alone = texts.each_ref().map(|text| Arrived::of(&[text]));
+        println!("{place} {name} {value}");
+        let said = alone.each_ref().map(|one| said_by(&one.import, 0));
+        for (at, one) in said.iter().enumerate() {
+            assert_eq!(said_by(&together.import, at), *one);
+            assert_eq!(*one, said[0]);
+        }
+        match secret {
+            Some(secret) => {
+                // An example of a document is nobody's secret: it is asked for, and kept nowhere.
+                together.keeps(secret);
+                alone[0].keeps(secret);
+                alone[1].keeps(secret);
+                alone[2].hides(secret);
+                assert!(alone[2].keychain_is_empty());
+            }
+            None => assert!(together.keychain_is_empty()),
+        }
+    }
+}
+
+/// What a document says that is a password is one in it, and not in what arrives with it. Nor is
+/// what others have as a credential one in the document.
+#[test]
+fn what_one_says_that_is_a_secret_is_not_one_of_another() {
+    let [yaak, hoppscotch, _] = that_says("header", "shade", "blue");
+    let openapi = format!(
+        r#"{{ "openapi": "3.1.0", "info": {{ "title": "O" }}, "paths": {{ "/": {{ "get": {{ "summary": "One",
+        "parameters": [
+            {{ "name": "shade", "in": "header", "required": true, "example": "{SECRET}",
+               "schema": {{ "type": "string", "format": "password" }} }},
+            {{ "name": "plain", "in": "header", "required": true, "example": "red" }}] }} }} }} }}"#
+    );
+    let credential = json!({ "yaakVersion": "2026.9.1", "yaakSchema": 4, "resources": {
+        "workspaces": [{ "id": "wk", "name": "Z" }],
+        "environments": [{ "id": "e", "workspaceId": "wk", "name": "Global",
+            "parentModel": "workspace",
+            "variables": [{ "enabled": true, "name": "plain", "value": SECRET }] }],
+        "httpRequests": [{ "id": "rq", "workspaceId": "wk", "name": "One", "method": "GET",
+            "url": "http://a.example", "authenticationType": "bearer",
+            "authentication": { "token": "${[ plain ]}", "disabled": true } }] } })
+    .to_string();
+    for texts in [
+        [&openapi, &yaak, &hoppscotch, &credential],
+        [&credential, &hoppscotch, &yaak, &openapi],
+    ] {
+        let arrived = Arrived::of(&texts.map(String::as_str));
+        arrived.keeps(SECRET);
+        let all = &arrived.import.collections;
+        for (at, one) in all.iter().enumerate() {
+            let said = said_by(&arrived.import, at);
+            match one.name.as_str() {
+                "Y" | "H" => assert!(said.contains("blue"), "{said}"),
+                "O" => assert!(said.contains("{{shade}}") && said.contains("red"), "{said}"),
+                _ => {}
+            }
+        }
+    }
 }
 
 /// With one that is not read, nothing is.
@@ -418,6 +593,32 @@ fn what_grows_without_end_is_refused() {
     let read = Arrived::try_of(&[&deep]);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     assert!(read.is_ok() || read.err() == Some(NotPostman::TooLarge));
+}
+
+/// The same limit for any of them: it is of the YAML, before it is known whose it is.
+#[test]
+fn an_alias_of_an_alias_is_refused_whoever_it_is_of() {
+    let mut bomb = "a0: &a0 [x]\n".to_owned();
+    for n in 1..12 {
+        let nine = [format!("*a{}", n - 1).as_str(); 9].join(", ");
+        bomb.push_str(&format!("a{n}: &a{n} [{nine}]\n"));
+    }
+    for start in [
+        "yaakVersion: 2026.9.1\nyaakSchema: 4\nresources: {}\n",
+        "v: 12\nname: H\nfolders: []\nrequests: []\n",
+        "openapi: 3.1.0\ninfo: { title: O }\npaths: {}\n",
+    ] {
+        let problem = Arrived::try_of(&[&format!("{start}{bomb}")]).err();
+        assert!(
+            matches!(problem, Some(NotPostman::NotYaml { .. })),
+            "{start} {problem:?}"
+        );
+        assert_ne!(
+            Arrived::try_of(&[start]).err(),
+            Some(NotPostman::Neither),
+            "{start}"
+        );
+    }
 }
 
 /// What is not sent counts too, and each of its variables does: a program can write them in other
