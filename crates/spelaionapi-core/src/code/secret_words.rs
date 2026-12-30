@@ -21,8 +21,8 @@ use crate::collections::{
 use crate::environments::Texts;
 use crate::known_secrets::{KnownSecrets, readings};
 use crate::secrets::{
-    Found, Hiding, USER, by_shape, in_address, in_order, is_document, is_scheme, places_in_text,
-    places_in_value, replaced,
+    Found, Hiding, USER, by_shape, in_address, in_order, is_document, is_scheme, parameters,
+    places_in_text, places_in_value, replaced,
 };
 use crate::send::Parts;
 
@@ -543,7 +543,7 @@ impl SecretWords {
         let (whole, after) = address.split_at(address.find('#').unwrap_or(address.len()));
         let (path, query) = whole.split_at(whole.find('?').unwrap_or(whole.len()));
         let mut now = self.cut(path, in_address(path), false);
-        for (at, piece) in query.split_inclusive(['?', '&']).enumerate() {
+        for (at, piece) in parameters(query).into_iter().enumerate() {
             let (part, sign) = match piece.strip_suffix('&') {
                 Some(part) => (part, "&"),
                 None => (piece, ""),

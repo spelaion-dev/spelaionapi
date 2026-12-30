@@ -1913,6 +1913,22 @@ export default function () {
         beside_a_secret(&key, shown, "", &["hunter"]);
     }
 
+    #[test]
+    fn a_secret_of_an_address_goes_on_after_a_question_mark() {
+        let draft = Draft {
+            method: "GET".into(),
+            address: "https://a.test/?b=who?&token=hunt?er2".into(),
+            ..Draft::default()
+        };
+        let requests = alone(vec![of_draft(draft)]);
+        let script = copy_as_k6(requests, RUNS, &SecretSources::system());
+        assert_eq!(script.left_out, []);
+        assert_eq!(script.asked, ["API_TOKEN"]);
+        let written = "\"https://a.test/?b=who?&token=\" + encodeURIComponent(API_TOKEN)";
+        assert!(script.text.contains(written), "{}", script.text);
+        assert!(!script.text.contains("er2"), "{}", script.text);
+    }
+
     /// Another password would make it go to another place.
     #[test]
     fn a_secret_does_not_change_where_an_address_goes() {

@@ -3,6 +3,7 @@
 
 use std::io::{BufRead as _, BufReader, Read as _, Write as _};
 use std::net::TcpListener;
+use std::sync::LazyLock;
 use std::thread::JoinHandle;
 
 use base64::Engine as _;
@@ -10,7 +11,9 @@ use base64::engine::general_purpose::STANDARD;
 use regex::Regex;
 
 use super::*;
+use crate::code::{CodeLanguage, OfFolder, OfScript, Runs, Saved, copy_as_code, copy_as_k6};
 use crate::collections::{ApiKeyPlace, Auth};
+use crate::curl::{Secrets, Shell, copy_as_curl};
 use crate::random_texts::random_texts;
 use crate::send::{Client, HeaderFrom, SendState};
 
@@ -1021,4 +1024,212 @@ async fn a_session_that_is_kept_goes_with_the_next_send_and_is_seen_before() {
         .find(|(name, _)| name == "Cookie")
         .unwrap();
     assert_eq!(sent, "sid=c00kie; lang=es");
+}
+
+/// Whether `text` has `secret`, as it is or in what it has in base64.
+fn tells(text: &str, secret: &str) -> bool {
+    static ENCODED: LazyLock<Regex> =
+        LazyLock::new(|| Regex::new("[A-Za-z0-9+/]{8,}={0,2}").unwrap());
+    text.contains(secret)
+        || ENCODED.find_iter(text).any(|one| {
+            let decoded = STANDARD.decode(one.as_str()).unwrap_or_default();
+            String::from_utf8_lossy(&decoded).contains(secret)
+        })
+}
+
+/// What is copied of `draft` with its secrets hidden, as a command and as code: all the languages
+/// write the same request.
+fn copies(draft: &Draft) -> Vec<(&'static str, String)> {
+    let command = copy_as_curl(draft, None, Shell::Bash, Secrets::Hidden);
+    let code = copy_as_code(draft, None, CodeLanguage::Http, Secrets::Hidden);
+    let command = command.map(|copied| ("cURL", copied.text));
+    let code = code.map(|code| ("HTTP", code.text));
+    command.into_iter().chain(code).collect()
+}
+
+/// The same, as a script.
+fn script(person: &Person, draft: &Draft) -> String {
+    let requests = vec![OfScript {
+        name: "One".into(),
+        unsent: Ok(person.unsent(draft.clone())),
+    }];
+    let saved = Saved::default();
+    let runs = Runs {
+        times: 1,
+        seconds: 1,
+    };
+    copy_as_k6(OfFolder { requests, saved }, runs, &untouched()).text
+}
+
+/// `text` in each place of a request where somebody writes one, called `name` where it has a name.
+fn in_each_place(name: &str, text: &str) -> Vec<Draft> {
+    const TO: &str = "https://a.test/x";
+    let part = |name: &str, value: &str| Part {
+        name: name.into(),
+        value: Some(value.into()),
+        file: None,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    let with_auth = |auth: Auth| Draft {
+        auth: Some(auth),
+        ..get(TO)
+    };
+    let basic = |username: &str, password: &str| {
+        with_auth(Auth::Basic {
+            username: username.into(),
+            password: password.into(),
+        })
+    };
+    let key = |name: &str, value: &str, place| {
+        with_auth(Auth::ApiKey {
+            name: name.into(),
+            value: value.into(),
+            place,
+        })
+    };
+    let form = |name: &str, value: &str| Body::Form {
+        fields: vec![Row::new("first", "1"), Row::new(name, value)],
+    };
+    let in_json = serde_json::json!({ name: text, "a": [text] }).to_string();
+    let mut all = vec![
+        get(text),
+        get(&format!("https://a.test/{text}")),
+        get(&format!("https://a.test/{name}/{text}/x")),
+        get(&format!("https://a.test/x?{name}={text}&b=1")),
+        get(&format!("https://a.test/x?{text}")),
+        get(&format!("https://a.test/x#{name}={text}")),
+        Draft {
+            path: BTreeMap::from([(name.to_owned(), text.to_owned())]),
+            ..get(&format!("https://a.test/{{{name}}}/x"))
+        },
+        with_header(TO, name, text),
+        with_header(TO, text, "1"),
+        with_header(TO, "Authorization", &format!("Bearer {text}")),
+        basic("ana", text),
+        basic(text, ""),
+        basic(text, "{{plain}}"),
+        basic(text, "x"),
+        with_auth(Auth::Bearer { token: text.into() }),
+        post(TO, form(name, text)),
+        post(TO, form(text, "1")),
+        post(TO, Body::Text(typed(text))),
+        post(TO, Body::Text(typed(&format!("{name}: {text}")))),
+        post(TO, Body::Text(typed(&format!("{name}={text}")))),
+        post(TO, Body::Json(typed(text))),
+        post(TO, Body::Json(typed(&in_json))),
+        post(TO, Body::Xml(typed(&format!("<{name}>{text}</{name}>")))),
+    ];
+    for place in [ApiKeyPlace::Header, ApiKeyPlace::Query] {
+        all.extend([key(name, text, place), key(text, "1", place)]);
+    }
+    for parts in [vec![part(name, text)], vec![part(text, "1")]] {
+        all.push(post(TO, Body::Multipart { parts }));
+    }
+    all
+}
+
+/// Who copies a request sees no more of it than who sees what it would send.
+#[test]
+fn what_is_not_shown_is_not_copied_either() {
+    let person = Person::with(
+        r#"[variables]
+        auth_url = "https://auth.test/s3cr3t91/x"
+        api_token = "s3cr3t92"
+        plain = "s3cr3t93"
+        jwt = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.s3cr3t94"
+        host = "ana:s3cr3t95@b.test"
+        "#,
+    );
+    let written = [
+        "s3cr3t10",
+        "ghp_s3cr3t100123456789abcdefghijklmnopqr",
+        "Bearer s3cr3t10",
+        "password: correct s3cr3t10",
+        "ana:s3cr3t10@b.test",
+        "https://ana:s3cr3t10@b.test/x",
+        "https://s3cr3t10@b.test/x",
+        "https://b.test/?token=s3cr3t10",
+        "https://b.test/x?u=https://ana:s3cr3t10@c.test/",
+        "sqlserver://a.test\\db;pass=p@s3cr3t10",
+        "sid=s3cr3t10; token=s3cr3t11",
+        r#"{"password": "s3cr3t10"}"#,
+        r#"{"a": "{\"token\": \"s3cr3t10\"}"}"#,
+        "{{plain}}",
+        "{{api_token}}",
+        "{{jwt}}",
+        "{{host}}",
+        "{{auth_url}}/y",
+        "{{plain}}s3cr3t10",
+        "https://{{host}}/s3cr3t10",
+        "https://a.test{{plain}}ana@s3cr3t10",
+        "s3cr3t10?s3cr3t11",
+        ";={{plain}}\\{{api_token}}%20",
+    ];
+    let pieces = [
+        "s3cr3t10",
+        "s3cr3t11",
+        "{{plain}}",
+        "{{host}}",
+        "{{api_token}}",
+        "://",
+        "/",
+        "?",
+        "&",
+        "=",
+        ":",
+        "@",
+        " ",
+        ";",
+        ",",
+        "\"",
+        "{",
+        "}",
+        "%20",
+        "%40",
+        "\\",
+        "#",
+        "token",
+        "password",
+        "ana",
+        "a.test",
+        "https",
+        "Bearer",
+    ];
+    let mut cases = Vec::new();
+    for name in ["token", "a", "Cookie"] {
+        cases.extend(written.map(|text| (name, text.to_owned(), true)));
+    }
+    // What a cookie is called is told, and here it could be anything. Of a string with a secret
+    // inside, a script only takes that out.
+    for (at, text) in random_texts(&pieces, 9, 20).enumerate() {
+        cases.push((["token", "a"][at % 2], text, false));
+    }
+    let mut compared = 0;
+    for (name, text, in_a_script) in &cases {
+        for (at, draft) in in_each_place(name, text).into_iter().enumerate() {
+            let Ok(shown) = preview(&person, draft.clone()) else {
+                continue;
+            };
+            // A header is seen with its name in capitals.
+            let shown = format!("{shown:?}").to_lowercase();
+            let mut copies = copies(&draft);
+            if *in_a_script {
+                copies.push(("k6", script(&person, &draft)));
+            }
+            for number in ["10", "11", "91", "92", "93", "94", "95"] {
+                let secret = format!("s3cr3t{number}");
+                if tells(&shown, &secret) {
+                    continue;
+                }
+                compared += 1;
+                for (copy, copied) in &copies {
+                    let case = format!("{copy}, place {at}, {name}: {text}");
+                    assert!(!tells(copied, &secret), "{case}\n{copied}");
+                }
+            }
+        }
+    }
+    assert!(compared > 5000, "{compared}");
 }

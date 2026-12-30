@@ -313,6 +313,14 @@ mod tests {
                 password: String::new(),
             });
         });
+        // Whatever it looks like, when it goes with no password.
+        let key = with(&|draft| {
+            draft.auth = Some(Auth::Basic {
+                username: "hunter2".into(),
+                password: String::new(),
+            });
+        });
+        assert_eq!(key.hidden, ["username"]);
         // An API key, whatever the name that its server gives it.
         for place in [ApiKeyPlace::Header, ApiKeyPlace::Query] {
             let copied = with(&|draft| {
