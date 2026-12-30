@@ -15,6 +15,7 @@ use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem,
 use spelaionapi_core::environments::{
     NotSent, Question, SecretsAsked, Step, TypedSecret, Unsent, Why,
 };
+use spelaionapi_core::examples::Proposed;
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
 use spelaionapi_core::personal_folder;
@@ -121,16 +122,19 @@ enum One {
     Working,
     Secrets(Box<SecretsAsked>, Channel<SendStateItem>),
     Question(Box<Question>, Channel<SendStateItem>),
-    Sent(Sending),
-    /// One of the history, as it ended.
+    /// With what must not be read in what comes back.
+    Sent(Sending, Arc<Trace>),
+    /// One of the history, as it ended, or an example.
     Past(SendState),
+    /// What an answer would be as an example, and the same as an answer.
+    Proposed(Arc<Proposed>, SendState),
 }
 
 impl One {
     fn state(&self) -> Option<SendState> {
         match self {
-            Self::Sent(sending) => Some(sending.state()),
-            Self::Past(state) => Some(state.clone()),
+            Self::Sent(sending, _) => Some(sending.state()),
+            Self::Past(state) | Self::Proposed(_, state) => Some(state.clone()),
             Self::New | Self::Working | Self::Secrets(..) | Self::Question(..) => None,
         }
     }
@@ -1167,15 +1171,52 @@ impl Sends {
         self.with_number(One::Past(state))
     }
 
+    /// What there is to make an example of the answer that the send `id` got. One of the history has
+    /// less than what came.
+    pub fn to_propose(&self, id: u32) -> CmdResult<(Arc<Trace>, SendState)> {
+        match self.open().sends.get(&id) {
+            Some(One::Sent(sending, trace)) => Ok((trace.clone(), sending.state())),
+            Some(
+                One::New
+                | One::Working
+                | One::Secrets(..)
+                | One::Question(..)
+                | One::Past(_)
+                | One::Proposed(..),
+            )
+            | None => Err(CommandError::NoAnswer),
+        }
+    }
+
+    /// Has a proposal, so that it is read as any other answer, until `forget_send`.
+    pub fn proposed(&self, proposed: Arc<Proposed>, state: SendState) -> u32 {
+        self.with_number(One::Proposed(proposed, state))
+    }
+
+    pub fn proposal(&self, id: u32) -> CmdResult<Arc<Proposed>> {
+        match self.open().sends.get(&id) {
+            Some(One::Proposed(proposed, _)) => Ok(proposed.clone()),
+            Some(
+                One::New
+                | One::Working
+                | One::Secrets(..)
+                | One::Question(..)
+                | One::Sent(..)
+                | One::Past(_),
+            )
+            | None => Err(CommandError::NoAnswer),
+        }
+    }
+
     /// Stops the send `id`: one on its way says so by its states, and any other is let go, and
     /// is never sent. Whether it was let go.
     fn stop(&self, id: u32) -> bool {
         let mut open = self.open();
-        if let Some(One::Sent(sending)) = open.sends.get_mut(&id) {
+        if let Some(One::Sent(sending, _)) = open.sends.get_mut(&id) {
             sending.cancel();
             return false;
         }
-        if let Some(One::Past(_)) = open.sends.get(&id) {
+        if let Some(One::Past(_) | One::Proposed(..)) = open.sends.get(&id) {
             return false;
         }
         open.sends.remove(&id);
@@ -1189,7 +1230,7 @@ impl Sends {
         id: u32,
         step: CmdResult<Step>,
         on_state: Channel<SendStateItem>,
-        ended: impl FnOnce(Trace, SendState) + Send + 'static,
+        ended: impl FnOnce(Arc<Trace>, SendState) + Send + 'static,
     ) -> CmdResult<AskedSendItem> {
         let mut open = self.open();
         if !matches!(open.sends.get(&id), Some(One::Working)) {
@@ -1205,9 +1246,11 @@ impl Sends {
         let (next, one) = match step {
             Step::Ready(ready) => {
                 let (sending, trace) = ready.send(&self.client);
-                tell(&sending, on_state, |state| ended(trace, state));
+                let trace = Arc::new(trace);
+                let sent = trace.clone();
+                tell(&sending, on_state, |state| ended(sent, state));
                 let unverified = sending.is_unverified();
-                (NextItem::Sent { unverified }, One::Sent(sending))
+                (NextItem::Sent { unverified }, One::Sent(sending, trace))
             }
             Step::AskSecrets(secrets) => {
                 let asked = secrets.asked().iter().map(|asked| AskedSecretItem {
@@ -1311,8 +1354,9 @@ pub async fn send_request(
         other @ (One::Working
         | One::Secrets(..)
         | One::Question(..)
-        | One::Sent(_)
-        | One::Past(_)) => Err(other),
+        | One::Sent(..)
+        | One::Past(_)
+        | One::Proposed(..)) => Err(other),
     })?;
     let step = match to_send(draft, &requests).await {
         // Its secrets are read, and the files of its body are opened.
@@ -1333,9 +1377,12 @@ pub async fn answer_secrets(
 ) -> CmdResult<AskedSendItem> {
     let (secrets, on_state) = sends.take(send, |one| match one {
         One::Secrets(secrets, on_state) => Ok((secrets, on_state)),
-        other @ (One::New | One::Working | One::Question(..) | One::Sent(_) | One::Past(_)) => {
-            Err(other)
-        }
+        other @ (One::New
+        | One::Working
+        | One::Question(..)
+        | One::Sent(..)
+        | One::Past(_)
+        | One::Proposed(..)) => Err(other),
     })?;
     let typed = typed.into_iter().map(|one| TypedSecret {
         name: one.name,
@@ -1360,9 +1407,12 @@ pub async fn confirm_send(
 ) -> CmdResult<AskedSendItem> {
     let (question, on_state) = sends.take(send, |one| match one {
         One::Question(question, on_state) => Ok((question, on_state)),
-        other @ (One::New | One::Working | One::Secrets(..) | One::Sent(_) | One::Past(_)) => {
-            Err(other)
-        }
+        other @ (One::New
+        | One::Working
+        | One::Secrets(..)
+        | One::Sent(..)
+        | One::Past(_)
+        | One::Proposed(..)) => Err(other),
     })?;
     let step = next(&reviews, move || Ok(Step::Ready(Box::new(question.yes()?)))).await;
     sends.go_on(send, step, on_state, keep(app, send))
@@ -1379,8 +1429,15 @@ pub async fn answer_route(
 ) -> CmdResult<bool> {
     let open = sends.open();
     Ok(match open.sends.get(&send) {
-        Some(One::Sent(sending)) => sending.answer(number, answer.into()),
-        Some(One::New | One::Working | One::Secrets(..) | One::Question(..) | One::Past(_))
+        Some(One::Sent(sending, _)) => sending.answer(number, answer.into()),
+        Some(
+            One::New
+            | One::Working
+            | One::Secrets(..)
+            | One::Question(..)
+            | One::Past(_)
+            | One::Proposed(..),
+        )
         | None => false,
     })
 }

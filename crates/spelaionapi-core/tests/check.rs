@@ -598,3 +598,59 @@ fn a_finding_is_written_as_compilers_do() {
     let start = format!("{}:3:10: error: ", place.display());
     assert!(shown.contains(&start), "{shown}");
 }
+
+const EXAMPLE: &str = "apis/shop/_examples/list/open.toml";
+
+#[test]
+fn an_example_is_looked_at_as_any_other_file() {
+    for (text, line, says) in [
+        ("status = 20", Some(2), "three digits"),
+        ("status = 200\nurl = \"/\"", Some(3), "`url`"),
+        (
+            "status = 200\n[body]\ntype = \"file\"\nfile = \"gone.bin\"",
+            None,
+            "could not be read",
+        ),
+        (
+            "status = 200\n[body]\ntype = \"file\"\nfile = \"../../list.toml\"",
+            Some(5),
+            "beside",
+        ),
+    ] {
+        let found = Repository::with(EXAMPLE, text);
+        assert_eq!((found.severity, found.line), (Severity::Error, line));
+        assert!(found.message.contains(says), "{found}");
+    }
+    let with_token = format!("status = 200\n[body]\ntype = \"text\"\ntext = \"{TOKEN}\"");
+    let found = Repository::with(EXAMPLE, &with_token);
+    assert_eq!((found.severity, found.line), (Severity::Error, Some(5)));
+    let large = format!("status = 200\ndescription = \"{}\"", "x".repeat(256 * 1024));
+    let found = Repository::with(EXAMPLE, &large);
+    assert!(found.message.contains("256 KiB"), "{found}");
+}
+
+#[test]
+fn what_an_example_says_of_somebody_who_enters_is_a_warning() {
+    let rows = |rows: &str| format!("status = 200\nheaders = [{rows}]");
+    let cookie = rows("{ name = \"Set-Cookie\", value = \"s=hunter2\" }");
+    let found = Repository::with(EXAMPLE, &cookie);
+    assert_eq!(found.severity, Severity::Warning);
+    assert!(found.message.contains("Set-Cookie"), "{found}");
+    // What was hidden in one, and what the person who kept it said that is no secret.
+    let made = Repository::good();
+    let hidden = rows("{ name = \"X-Auth-Token\", value = \"•••\" }");
+    let body = "[body]\ntype = \"json\"\ntext = '{ \"token\": \"next-page\" }'";
+    made.file(EXAMPLE, &format!("{hidden}\n{body}"));
+    assert_eq!(made.check().findings, []);
+}
+
+#[test]
+fn an_example_of_no_request_is_a_warning() {
+    let found = Repository::with("apis/shop/_examples/gone/open.toml", "status = 200");
+    assert_eq!(found.severity, Severity::Warning);
+    assert!(found.message.contains("no request `gone`"), "{found}");
+    assert!(found.file.ends_with("gone"), "{found}");
+    let found = Repository::with("apis/shop/_examples/open.toml", "status = 200");
+    assert_eq!(found.severity, Severity::Warning);
+    assert!(found.message.contains("nobody finds it"), "{found}");
+}

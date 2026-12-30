@@ -72,6 +72,7 @@ pub use outgoing::{Outgoing, OutgoingProblem};
 pub(crate) use outgoing::{read_header, read_method};
 pub(crate) use payload::BodyShown;
 pub use payload::Payload;
+pub(crate) use receive::usual_reason;
 pub use receive::{Answer, Cut, Head, HttpVersion};
 pub use redirects::{Following, Hop, NotFollowed, Redirects};
 pub use route::Route;

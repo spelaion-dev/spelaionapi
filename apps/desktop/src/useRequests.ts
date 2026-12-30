@@ -345,5 +345,5 @@ export function useRequests({ now, change }: TabsState) {
     return result.status === "ok";
   };
 
-  return { tree, view, setView, problem, doing, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, moveTo, place, sort, duplicate, remove, showFolder, closeFolder };
+  return { tree, view, setView, problem, doing, notSaved, refresh, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, moveTo, place, sort, duplicate, remove, showFolder, closeFolder };
 }

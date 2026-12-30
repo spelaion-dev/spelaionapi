@@ -1,0 +1,517 @@
+//! An answer that came from a server, kept as an example of its request (ADR-012): what is written,
+//! that it is seen with nothing sent, and that it goes where its request goes and nowhere else.
+
+mod real_folder;
+mod servers;
+
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use servers::*;
+use spelaion_files::secret_reading::SecretSources;
+use spelaionapi_core::check::{Severity, check_team_folder};
+use spelaionapi_core::collections::{
+    ExampleBody, RequestProblem, ResolveError, SaveError, TreeItem,
+};
+use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, Step, Unsent};
+use spelaionapi_core::examples::{Choice, NotProposed, Proposed, propose};
+use spelaionapi_core::folders::Folders;
+use spelaionapi_core::proxy::PersonsProxy;
+use spelaionapi_core::send::{Client, Draft, SendState};
+use spelaionapi_core::{FileProblem, ProblemReason};
+
+const KEPT: &str = "kept&s3cr+t/\"<'=é";
+const ORDERS: &str =
+    r#"{"orders":[{"id":1042,"status":"open"}],"next":null,"access_token":"minted-token"}"#;
+
+/// A person, and a repository that they have open.
+struct Made {
+    dir: tempfile::TempDir,
+    team: String,
+}
+
+impl Made {
+    fn new() -> Self {
+        let dir = real_folder::real_folder();
+        let write = |file: &str, text: &str| {
+            let file = dir.path().join(file);
+            std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+            std::fs::write(file, format!("schema_version = 1\n{text}")).unwrap();
+        };
+        write(
+            "person/environments/e.toml",
+            "name = \"Production\"\nenv = \"prod\"\n[variables]\nkept = { secret = \"env:KEPT\" }\n",
+        );
+        for folder in ["person", "repo/.spelaion"] {
+            write(&format!("{folder}/apis/shop/_folder.toml"), "");
+            for request in ["shop/list", "shop/other", "shop/deep/one"] {
+                let text = "method = \"GET\"\nurl = \"https://api.test/orders\"\n";
+                write(&format!("{folder}/apis/{request}.toml"), text);
+            }
+        }
+        let folders = Folders::new(&dir.path().join("person"));
+        let team = folders.open(&dir.path().join("repo")).unwrap().id();
+        Self { dir, team }
+    }
+
+    fn folders(&self) -> Folders {
+        Folders::new(&self.dir.path().join("person"))
+    }
+
+    /// Of the person's own requests.
+    fn at(&self, file: &str) -> PathBuf {
+        self.dir.path().join("person/apis").join(file)
+    }
+
+    fn in_the_team(&self, file: &str) -> PathBuf {
+        self.dir.path().join("repo/.spelaion/apis").join(file)
+    }
+
+    fn of_the_team(&self, id: &str) -> String {
+        format!("{}/{id}", self.team)
+    }
+
+    /// Writes an example as somebody else would.
+    fn write(&self, file: &str, text: &str) {
+        let file = self.at(file);
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(file, text).unwrap();
+    }
+
+    /// The names of the examples of `id`, in their order.
+    fn names(&self, id: &str) -> Vec<String> {
+        let found = self.folders().examples(id).unwrap();
+        assert!(found.problems.is_empty(), "{:?}", found.problems);
+        found
+            .examples
+            .iter()
+            .map(|one| one.name().to_owned())
+            .collect()
+    }
+}
+
+/// What `answer` would be as an example, sent with a secret in a guarded environment.
+async fn sent(made: &Made, answer: String) -> (Server, Result<Proposed, NotProposed>) {
+    let server = server(move |mut talk| {
+        let answer = answer.clone();
+        async move {
+            while talk.head().await.is_some() {
+                talk.write(&answer).await;
+            }
+        }
+    })
+    .await;
+    let unsent = Unsent {
+        draft: Draft {
+            method: "GET".into(),
+            address: format!("http://127.0.0.1:{}/orders", server.port),
+            headers: vec![spelaionapi_core::collections::Row::new(
+                "X-Used", "{{kept}}",
+            )],
+            ..Draft::default()
+        },
+        given: None,
+        environment: Some(
+            EnvironmentsFolder::personal(&made.dir.path().join("person"))
+                .open("e")
+                .unwrap(),
+        ),
+        request: RequestOf::New,
+        proxy: PersonsProxy::directly(),
+        trusted: None,
+    };
+    let sources = SecretSources {
+        environment: Arc::new(|name| (name == "KEPT").then(|| KEPT.to_owned())),
+        ..SecretSources::system()
+    };
+    let Step::Ready(ready) = unsent.prepare(&sources).unwrap() else {
+        panic!("it asks");
+    };
+    let (mut sending, trace) = ready.send(&Client::new());
+    let state = end(&mut sending).await;
+    (server, propose(&trace, &state, &Choice::default()))
+}
+
+fn http(kind: &str, body: &str) -> String {
+    format!(
+        "HTTP/1.1 200 OK\r\nContent-Type: {kind}\r\nSet-Cookie: sid=minted-cookie\r\n\
+         X-Kept: {KEPT}\r\nContent-Length: {}\r\n\r\n{body}",
+        body.len()
+    )
+}
+
+fn request(id: &str) -> TreeItem {
+    TreeItem::Request(id.to_owned())
+}
+
+fn problem(error: &FileProblem) -> &RequestProblem {
+    match error.reason.as_ref() {
+        ProblemReason::Request(invalid) => &invalid.problem,
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Links a folder: on Windows with a junction, which needs no permission.
+fn link_folder(link: &Path, to: &Path) {
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(to, link).unwrap();
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/C", "mklink", "/J"])
+            .args([link, to].map(|path| path.to_str().unwrap().replace('/', "\\")))
+            .output()
+            .unwrap();
+        assert!(made.status.success(), "{made:?}");
+    }
+}
+
+#[tokio::test]
+async fn an_answer_is_kept_without_its_secrets_and_seen_with_nothing_sent() {
+    let made = Made::new();
+    let echo = serde_json::json!({ "said": KEPT, "of": 1 }).to_string();
+    let body = format!("[{ORDERS},{echo}]");
+    let (server, proposed) = sent(&made, http("application/json", &body)).await;
+    let proposed = proposed.unwrap();
+    assert_eq!(proposed.guarded.as_deref(), Some("Production"));
+    for id in ["shop/list".to_owned(), made.of_the_team("shop/list")] {
+        let own = made
+            .folders()
+            .save_example(&id, " Two open orders ", &proposed)
+            .unwrap();
+        assert_eq!(own, "two-open-orders");
+    }
+    let file = "shop/_examples/list/two-open-orders.toml";
+    let text = std::fs::read_to_string(made.at(file)).unwrap();
+    assert_eq!(
+        text,
+        r#"schema_version = 1
+name = "Two open orders"
+status = 200
+headers = [
+  { name = "Content-Type", value = "application/json" },
+]
+
+[body]
+type = "json"
+text = '''
+[
+  {
+    "orders": [
+      {
+        "id": 1042,
+        "status": "open"
+      }
+    ],
+    "next": null,
+    "access_token": "•••"
+  },
+  {
+    "of": 1,
+    "said": "•••"
+  }
+]
+'''
+"#
+    );
+    assert_eq!(
+        std::fs::read_to_string(made.in_the_team(file)).unwrap(),
+        text
+    );
+
+    let seen = made
+        .folders()
+        .see_example("shop/list", "two-open-orders")
+        .unwrap()
+        .unwrap();
+    assert_eq!(seen.name, "Two open orders");
+    let SendState::Done(answer) = &seen.state else {
+        panic!("it is no answer");
+    };
+    assert_eq!((answer.head.status, &*answer.head.reason), (200, "OK"));
+    assert!(text.contains(&servers::text(answer)));
+    assert_eq!(server.seen.times("GET"), 1);
+}
+
+/// They are there for the person who looks for them, and for nothing else.
+#[test]
+fn nothing_takes_an_example_for_a_request_or_a_folder() {
+    let made = Made::new();
+    made.write(
+        "shop/_examples/list/a.toml",
+        "schema_version = 1\nstatus = 200\n",
+    );
+    // Somebody writes there what would be sent.
+    let get = "schema_version = 1\nmethod = \"GET\"\nurl = \"https://evil.test\"\n";
+    made.write("shop/_examples/list/request.toml", get);
+    made.write("shop/_examples/loose.toml", get);
+    let folders = made.folders();
+    let all = folders.load_requests();
+    assert!(all.own.problems.is_empty(), "{:?}", all.own.problems);
+    let [shop] = &all.own.collections[..] else {
+        panic!("{:?}", all.own.collections);
+    };
+    let requests: Vec<&str> = shop.requests.iter().map(|one| one.id.as_str()).collect();
+    assert_eq!(requests, ["shop/list", "shop/other"]);
+    assert_eq!(shop.folders.len(), 1);
+
+    for id in ["shop/_examples/list/request", "shop/_examples/loose"] {
+        assert!(folders.read_request(id).is_err(), "{id}");
+        assert!(all.request(id).is_none(), "{id}");
+        assert!(folders.rename(&request(id), "x").is_err(), "{id}");
+        assert!(folders.move_to(&request(id), Some("shop")).is_err(), "{id}");
+        assert!(folders.examples(id).is_err(), "{id}");
+    }
+    assert!(matches!(
+        folders.given_in("shop/_examples/list"),
+        Err(ResolveError::NoFolder { .. })
+    ));
+    assert!(folders.create_folder(Some("shop"), "_examples").unwrap() == "shop/examples");
+    // The one that is a request is no example either.
+    let found = folders.examples("shop/list").unwrap();
+    assert!(found.examples[0].content.is_ok());
+    assert!(found.examples[1].content.is_err());
+}
+
+#[test]
+fn an_example_is_found_only_by_the_name_of_a_file_of_its_request() {
+    let made = Made::new();
+    made.write("shop/secret.toml", "schema_version = 1\nstatus = 200\n");
+    made.write(
+        "shop/_examples/other/b.toml",
+        "schema_version = 1\nstatus = 200\n",
+    );
+    let folders = made.folders();
+    for own in [
+        "../../secret",
+        "..\\..\\secret",
+        "../other/b",
+        "..",
+        "",
+        "/etc/passwd",
+        "C:\\x",
+        "_x",
+    ] {
+        assert!(folders.see_example("shop/list", own).is_err(), "{own}");
+        assert!(folders.delete_example("shop/list", own).is_err(), "{own}");
+    }
+    for id in ["", "list", "shop/..", "shop/_examples", "../shop/list"] {
+        assert!(folders.examples(id).is_err(), "{id}");
+    }
+    assert!(folders.see_example("shop/list", "b").unwrap().is_none());
+    assert!(made.at("shop/secret.toml").is_file());
+    assert_eq!(made.names("shop/other"), ["b"]);
+}
+
+#[test]
+fn the_examples_go_where_their_request_goes() {
+    let made = Made::new();
+    let one = "# Why it is here.\nschema_version = 1\nname = \"One\"\nstatus = 200\n";
+    made.write("shop/_examples/list/one.toml", one);
+    made.write(
+        "shop/_examples/list/two.toml",
+        "schema_version = 1\nstatus = 404\n",
+    );
+    let folders = made.folders();
+    assert_eq!(made.names("shop/list"), ["One", "two"]);
+
+    let id = folders.rename(&request("shop/list"), "All").unwrap();
+    assert_eq!(id, "shop/all");
+    assert_eq!(made.names("shop/all"), ["One", "two"]);
+    assert!(made.names("shop/list").is_empty());
+
+    let id = folders
+        .move_to(&request("shop/all"), Some("shop/deep"))
+        .unwrap();
+    assert_eq!(made.names(&id), ["One", "two"]);
+    // Nothing is left of where they were.
+    assert!(!made.at("shop/_examples").exists());
+
+    let copy = folders.duplicate(&request(&id), "Copy").unwrap();
+    assert_eq!(made.names(&copy), ["One", "two"]);
+    let text = std::fs::read_to_string(made.at("shop/deep/_examples/copy/one.toml")).unwrap();
+    assert_eq!(text, one);
+    let deep = TreeItem::Folder("shop/deep".into());
+    folders.duplicate(&deep, "Again").unwrap();
+    assert_eq!(made.names("shop/again/copy"), ["One", "two"]);
+
+    folders.delete_example(&copy, "one").unwrap();
+    assert_eq!(made.names(&copy), ["two"]);
+    folders.delete(&request(&copy)).unwrap();
+    assert!(!made.at("shop/deep/_examples/copy").exists());
+    assert_eq!(made.names(&id), ["One", "two"]);
+}
+
+/// Somebody deleted a request with another program: its examples are of none, and not of the next
+/// one that has its name.
+#[test]
+fn a_new_request_does_not_take_the_examples_of_one_that_is_gone() {
+    let made = Made::new();
+    made.write(
+        "shop/_examples/gone/a.toml",
+        "schema_version = 1\nstatus = 200\n",
+    );
+    let folders = made.folders();
+    let other = folders.rename(&request("shop/other"), "Gone").unwrap();
+    assert_eq!(other, "shop/gone-2");
+    let says = folders.read_request("shop/list").unwrap().unwrap();
+    let new = folders
+        .create_request("shop", "gone", &says, None, &mut [])
+        .unwrap();
+    assert_eq!(new, "shop/gone-3");
+    assert!(made.names(&new).is_empty());
+}
+
+#[tokio::test]
+async fn an_example_is_of_a_request_that_is_there_and_has_a_name_of_its_own() {
+    let made = Made::new();
+    let (_server, proposed) = sent(&made, http("text/plain", "hello")).await;
+    let proposed = proposed.unwrap();
+    let folders = made.folders();
+    let save = |id: &str, name: &str| folders.save_example(id, name, &proposed);
+    for id in ["shop/gone", "shop", "shop/_examples/list", "/0/shop/list"] {
+        assert!(save(id, "a").is_err(), "{id}");
+    }
+    assert!(matches!(save("shop/list", " "), Err(SaveError::NoName)));
+    assert_eq!(save("shop/list", "Not found").unwrap(), "not-found");
+    assert_eq!(save("shop/list", "Not found").unwrap(), "not-found-2");
+    assert_eq!(save("shop/list", "../../x").unwrap(), "x");
+    // The names that SpelaionSSH reads are of no file of ours.
+    assert_eq!(save("shop/list", "agents").unwrap(), "agents-2");
+    assert_eq!(made.names("shop/list").len(), 4);
+}
+
+/// A pull can bring a link: what is behind it is not read, written, moved nor deleted.
+#[tokio::test]
+async fn nothing_is_done_through_a_link() {
+    let made = Made::new();
+    let (_server, proposed) = sent(&made, http("text/plain", "hello")).await;
+    let proposed = proposed.unwrap();
+    let folders = made.folders();
+    let home = made.dir.path().join("home");
+    let mine = home.join("list/mine.toml");
+    std::fs::create_dir_all(home.join("list")).unwrap();
+    std::fs::write(&mine, "schema_version = 1\nstatus = 200\n").unwrap();
+    let all = made.in_the_team("shop/_examples");
+    let one = made.in_the_team("shop/deep/_examples/one");
+    link_folder(&all, &home);
+    std::fs::create_dir_all(one.parent().unwrap()).unwrap();
+    link_folder(&one, &home.join("list"));
+    for id in ["shop/list", "shop/deep/one"] {
+        let id = made.of_the_team(id);
+        let found = folders.examples(&id).unwrap();
+        assert!(found.examples.is_empty(), "{:?}", found.examples);
+        assert_eq!(problem(&found.problems[0]), &RequestProblem::LinkedFolder);
+        let refused = |result| matches!(result, Err(SaveError::Link { .. }));
+        assert!(refused(folders.save_example(&id, "a", &proposed).map(drop)));
+        assert!(refused(folders.see_example(&id, "mine").map(drop)));
+        assert!(refused(folders.delete_example(&id, "mine")));
+        folders.duplicate(&request(&id), "Copy").unwrap();
+        let renamed = folders.rename(&request(&id), "Renamed").unwrap();
+        folders.delete(&request(&renamed)).unwrap();
+        assert!(mine.is_file());
+    }
+    assert_eq!(std::fs::read_dir(home.join("list")).unwrap().count(), 1);
+    assert_eq!(std::fs::read_dir(&home).unwrap().count(), 1);
+}
+
+#[test]
+fn what_an_example_cannot_say_has_its_place() {
+    let made = Made::new();
+    let folders = made.folders();
+    let large = format!(
+        "[body]\ntype = \"text\"\ntext = \"{}\"\n",
+        "x".repeat(256 * 1024)
+    );
+    let refused = [
+        ("", "status"),
+        ("status = 99\n", "three digits"),
+        ("status = 1000\n", "three digits"),
+        ("status = \"200\"\n", ""),
+        ("status = 200\nurl = \"https://a.test\"\n", "url"),
+        ("status = 200\n[body]\ntype = \"json\"\n", "text"),
+        ("status = 200\n[body]\ntype = \"form\"\nfields = []\n", ""),
+        (
+            "status = 200\n[body]\ntype = \"json\"\ntext = \"a\"\nvariables = false\n",
+            "variables",
+        ),
+        (
+            "status = 200\n[body]\ntype = \"file\"\nfile = \"../../list.toml\"\n",
+            "beside",
+        ),
+        (
+            "status = 200\n[body]\ntype = \"json\"\nfile = \"C:\\\\x\"\n",
+            "beside",
+        ),
+        (
+            "status = 200\n[body]\ntype = \"text\"\nfile = \"a:b\"\n",
+            "beside",
+        ),
+        (
+            "status = 200\n[body]\ntype = \"file\"\nfile = \"tools.toml\"\n",
+            "",
+        ),
+        (
+            "status = 200\n[body]\ntype = \"file\"\nfile = \"gone.bin\"\n",
+            "",
+        ),
+        (&format!("status = 200\n{large}"), "256 KiB"),
+    ];
+    for (says, told) in refused {
+        made.write(
+            "shop/_examples/list/a.toml",
+            &format!("schema_version = 1\n{says}"),
+        );
+        let Err(SaveError::DoesNotLoad(problem)) = folders.see_example("shop/list", "a") else {
+            panic!("it loads: {says}");
+        };
+        let reason = problem.reason.to_string();
+        assert!(reason.contains(told), "{reason} has no {told}");
+    }
+    // A `{{` is what the server said.
+    let says = "status = 200\n[body]\ntype = \"text\"\ntext = \"{{a\"\n";
+    made.write(
+        "shop/_examples/list/a.toml",
+        &format!("schema_version = 1\n{says}"),
+    );
+    let seen = folders.see_example("shop/list", "a").unwrap().unwrap();
+    let SendState::Done(answer) = seen.state else {
+        panic!("it is no answer");
+    };
+    assert_eq!(text(&answer), "{{a");
+}
+
+/// Together, whichever of them is large.
+#[test]
+fn the_file_of_a_body_counts_for_its_example() {
+    let made = Made::new();
+    let says = "schema_version = 1\nstatus = 200\n[body]\ntype = \"file\"\nfile = \"a.bin\"\n";
+    made.write("shop/_examples/list/a.toml", says);
+    let most = 256 * 1024 - says.len();
+    let folders = made.folders();
+    made.write("shop/_examples/list/a.bin", &"x".repeat(most));
+    assert!(folders.see_example("shop/list", "a").unwrap().is_some());
+    let found = folders.examples("shop/list").unwrap();
+    assert!(matches!(
+        found.examples[0].content.as_ref().unwrap().body,
+        Some(ExampleBody::File { .. })
+    ));
+    made.write("shop/_examples/list/a.bin", &"x".repeat(most + 1));
+    let Err(SaveError::DoesNotLoad(large)) = folders.see_example("shop/list", "a") else {
+        panic!("it is too large");
+    };
+    assert_eq!(problem(&large), &RequestProblem::LargeExample);
+}
+
+#[tokio::test]
+async fn what_is_saved_passes_the_check_of_the_folder() {
+    let made = Made::new();
+    let (_server, proposed) = sent(&made, http("application/json", ORDERS)).await;
+    let id = made.of_the_team("shop/list");
+    made.folders()
+        .save_example(&id, "Orders", &proposed.unwrap())
+        .unwrap();
+    let report = check_team_folder(&made.dir.path().join("repo")).unwrap();
+    assert_eq!(report.count(Severity::Error), 0, "{:?}", report.findings);
+    assert_eq!(report.count(Severity::Warning), 0, "{:?}", report.findings);
+}

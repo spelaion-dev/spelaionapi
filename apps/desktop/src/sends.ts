@@ -1,6 +1,6 @@
 // What a tab sends, and what it shows of it: the core's state, whole, as the core tells it. The
 // answer's body stays in the core, and is let go with the tab or when the tab sends again.
-import type { AskedSendItem_Serialize as AskedSendItem, CommandError_Serialize as CommandError, DraftItem, NextItem_Serialize as NextItem, RecalledItem_Serialize as RecalledItem, RouteAnswerItem, SendStateItem_Serialize as SendStateItem, TypedSecretItem } from "./bindings";
+import type { AskedSendItem_Serialize as AskedSendItem, CommandError_Serialize as CommandError, DraftItem, NextItem_Serialize as NextItem, RecalledItem_Serialize as RecalledItem, RouteAnswerItem, SeenExampleItem_Serialize as SeenExampleItem, SendStateItem_Serialize as SendStateItem, TypedSecretItem } from "./bindings";
 
 /** What the core asks before it sends: some secrets, or whether to send at all. */
 export type SendAsk = Exclude<NextItem, { kind: "sent" }>;
@@ -20,6 +20,9 @@ export function askOf(view: SendView): Ask | null {
 /** What is said of one of the history. */
 export type PastAnswer = Pick<RecalledItem, "id" | "at" | "environment" | "kept">;
 
+/** What is said of an example. */
+export type ExampleAnswer = Pick<SeenExampleItem, "own" | "name" | "description">;
+
 export type SendView =
   | { readonly kind: "nothing" }
   /** The core gets it ready, and may be reading its secrets: it has not been sent. */
@@ -28,7 +31,7 @@ export type SendView =
   | { readonly kind: "refused"; readonly error: CommandError }
   /** The core waits for the person: nothing was sent. */
   | { readonly kind: "waiting"; readonly send: number; readonly ask: SendAsk }
-  | { readonly kind: "sent"; readonly send: number; readonly state: SendStateItem; readonly unverified: boolean; /** It is one of the history: this is not what the tab just got. */ readonly past?: PastAnswer };
+  | { readonly kind: "sent"; readonly send: number; readonly state: SendStateItem; readonly unverified: boolean; /** It is one of the history: this is not what the tab just got. */ readonly past?: PastAnswer; /** Nor is this: it is an example of its request. */ readonly example?: ExampleAnswer };
 
 export const NOTHING: SendView = { kind: "nothing" };
 
@@ -94,6 +97,11 @@ export function underWay(view: SendView): boolean {
   }
 }
 
+/** Whether what is in sight is what the tab got, and the core knows all of its send. */
+export function isGot(view: SendView): boolean {
+  return view.kind === "sent" && view.past === undefined && view.example === undefined;
+}
+
 /** What was asked once: the core tells its states by one channel, from the first to the last. */
 type Turn = { state: SendStateItem; isSent: boolean; unverified: boolean };
 
@@ -109,7 +117,7 @@ export class TabSends {
   private turn: Turn | null = null;
   /** The number that the core gave it, once it has one. */
   private number: number | null = null;
-  /** What the tab got, while one of the history is in sight: the core has all of it, and the
+  /** What the tab got, while one of the history or an example is in sight: the core has all of it, and the
    *  history may have only its start. */
   private got: Shown | null = null;
 
@@ -141,9 +149,9 @@ export class TabSends {
     this.goOn(turn, await this.core.send(number, draft, told));
   }
 
-  /** Shows how a send of the history ended. Nothing is sent, and it gives way to what is. What the
-   *  tab got stays, to go `back` to. */
-  async recall(load: () => Promise<RecalledItem | null | { readonly error: CommandError }>): Promise<void> {
+  /** Shows how a send of the history ended, or an example. Nothing is sent, and it gives way to what
+   *  is. What the tab got stays, to go `back` to. */
+  async recall(load: () => Promise<RecalledItem | SeenExampleItem | null | { readonly error: CommandError }>): Promise<void> {
     if (underWay(this.view)) return;
     const before: Shown = { view: this.view, turn: this.turn, number: this.number };
     const turn: Turn = { state: { kind: "preparing" }, isSent: false, unverified: false };
@@ -158,15 +166,20 @@ export class TabSends {
       this.turn = before.turn;
       return;
     }
-    if (before.view.kind === "sent" && before.view.past === undefined) this.got = before;
+    if (isGot(before.view)) this.got = before;
     else if (before.number !== null) this.core.forget(before.number);
     if ("error" in past) return this.goOn(turn, past);
+    this.number = past.send;
+    if ("own" in past) {
+      const { send, state, own, name, description } = past;
+      this.set({ kind: "sent", send, state, unverified: false, example: { own, name, description } });
+      return;
+    }
     const { send, state, unverified, id, at, environment, kept } = past;
-    this.number = send;
     this.set({ kind: "sent", send, state, unverified, past: { id, at, environment, kept } });
   }
 
-  /** The send that the tab got its answer from, while one of the history is in sight. */
+  /** The send that the tab got its answer from, while another one is in sight. */
   gotBefore(): number | null {
     return this.got?.number ?? null;
   }
@@ -180,6 +193,14 @@ export class TabSends {
     this.turn = got.turn;
     this.number = got.number;
     this.set(got.view);
+  }
+
+  /** Stops showing an example: what the tab got comes back, when there is any. */
+  leave(): void {
+    if (this.view.kind !== "sent" || this.view.example === undefined) return;
+    if (this.got !== null) return this.back();
+    this.forget();
+    this.set(NOTHING);
   }
 
   /** What the person typed for the secrets that were asked for. */

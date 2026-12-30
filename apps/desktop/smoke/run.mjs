@@ -370,6 +370,17 @@ function inHistory(work) {
 /** How many of the history are as `where` says. */
 const counted = (where) => inHistory((database) => database.prepare(`select count(*) as count from sends where ${where}`).get().count);
 
+/** Deletes the history with its command, in English. */
+async function clearHistory() {
+  const { history, palette } = texts.en;
+  await page.press("P", { ctrl: true, shift: true });
+  await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.clear_history);
+  await page.press("Enter");
+  await page.waitForDialog(history.clearTitle);
+  await page.clickButton(history.clearConfirm);
+  await page.waitForNoDialog();
+}
+
 /** Closes the tab in front, losing what is written in it. */
 async function loseTab() {
   await page.press("W", { ctrl: true });
@@ -2505,19 +2516,11 @@ const steps = [
       // Asked for without seeing it, while another program has it: that it is still there is said.
       await page.press("E", { ctrl: true, shift: true });
       await page.waitFor("the tree", `document.querySelector('.request-tree')`);
-      const clearByCommand = async () => {
-        await page.press("P", { ctrl: true, shift: true });
-        await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.en.palette.commands.clear_history);
-        await page.press("Enter");
-        await page.waitForDialog(history.clearTitle);
-        await page.clickButton(history.clearConfirm);
-        await page.waitForNoDialog();
-      };
       const notDeleted = texts.en.errors.historyNotDeleted.split("{{")[0];
       const isSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.startsWith(${JSON.stringify(notDeleted)}))`;
       const other = new DatabaseSync(join(personal, "api/history.db"));
       other.exec("begin exclusive");
-      await clearByCommand();
+      await clearHistory();
       await page.waitFor("that it was not deleted", isSaid);
       await page.accessible("a history that could not be deleted");
       other.exec("rollback");
@@ -2537,6 +2540,83 @@ const steps = [
       rmSync(join(apis, "team"), { recursive: true });
       await page.comeBack();
       await page.waitFor("the team's folder gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Team')`);
+    },
+  ],
+  [
+    "an answer is kept as an example without its secrets, and is seen again with nothing sent",
+    async () => {
+      const { request, auth, examples, tree } = texts.en;
+      mkdirSync(join(apis, "kept"), { recursive: true });
+      writeFileSync(join(apis, "kept/_folder.toml"), `schema_version = 1\nname = "Kept"\nbase_url = "${server.address}"\n`);
+      writeFileSync(join(apis, "kept/account.toml"), 'schema_version = 1\nname = "Account"\nmethod = "GET"\nurl = "/account"\n');
+      await page.comeBack();
+      await page.waitFor("the request's folder", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Kept')`);
+      await driver.evaluate(`(() => { const row = (name) => [...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === name);
+        if (row('Account')) row('Account').click(); else { row('Kept').click(); setTimeout(() => row('Account')?.click(), 300); } })()`);
+      await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/account'`);
+      await page.choose(request.sections, "examples");
+      await page.waitFor("that it has none", `document.querySelector('.tab-panel:not([hidden]) .request-section')?.textContent === ${JSON.stringify(examples.none)}`);
+      await page.accessible("a request with no examples");
+      await page.choose(request.sections, "auth");
+      await chooseIn(`[aria-label="${auth.kind}"]`, "apiKey");
+      await page.replaceIn(".request-auth .field:nth-child(1) input", "X-Team");
+      await page.replaceIn(".request-auth .field:nth-child(2) input", "hunter-of-example");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+
+      const inDialog = "document.querySelector('dialog[open]')";
+      await page.clickButton(examples.save.title, { label: true });
+      await page.waitForDialog(examples.save.help);
+      await page.waitFor("what would be written", `${inDialog}.querySelector('.example-body .body-text')?.textContent === '{'`);
+      await page.waitFor("the secret hidden, for good", `[...${inDialog}.querySelectorAll('.rows td')].some((cell) => cell.textContent === ${JSON.stringify(examples.save.ofTheSend)})`);
+      expect(!(await driver.evaluate(`${inDialog}.textContent.includes('hunter')`)), "the dialog has the secret");
+      await page.accessible("what would be an example");
+      await page.shot("85-example-light");
+      await page.waitFor("a name for it, chosen whole", `(() => { const field = ${inDialog}.querySelector('[data-autofocus]');
+        return field.value === '200 OK' && document.activeElement === field && field.selectionStart === 0 && field.selectionEnd === 6; })()`);
+      // Another text is hidden, and it is what is written.
+      await page.replaceIn("dialog[open] .file-field-name", "/account");
+      await page.press("Enter");
+      await page.waitFor("the text hidden too", `[...${inDialog}.querySelectorAll('.rows th')].some((cell) => cell.textContent === '/account')`);
+      await page.replaceIn("dialog[open] [data-autofocus]", "It is there");
+      await page.waitFor("its button ready", `[...${inDialog}.querySelectorAll('button')].some((one) => one.textContent === ${JSON.stringify(examples.save.confirm)} && one.ariaDisabled !== 'true' && !one.disabled)`);
+      await page.clickButton(examples.save.confirm);
+      await page.waitForNoDialog();
+      const file = "kept/_examples/account/it-is-there.toml";
+      const says = await waitForFile(file, 'name = "It is there"');
+      expect(says.includes("•••") && !says.includes("hunter") && !says.includes("/account"), `the example has what was hidden:\n${says}`);
+
+      await page.choose(request.sections, "examples");
+      await page.waitFor("the example", `document.querySelector('.tab-panel:not([hidden]) .request-section tbody th')?.textContent === 'It is there'`);
+      expect(!(await driver.evaluate(`[...document.querySelectorAll('.tree-name')].some((name) => name.textContent.includes('_examples'))`)), "the tree has the examples as a folder");
+      await page.accessible("the examples of a request");
+      await page.clickButton(examples.showOf.replace("{{name}}", "It is there"), { label: true });
+      const notice = "document.querySelector('.tab-panel:not([hidden]) .example-notice')";
+      await page.waitFor("whose answer it is", `${notice}?.textContent.startsWith(${JSON.stringify(examples.shown.replace("{{name}}", "It is there"))})`);
+      await page.waitForAnswer("200 OK");
+      expect((await page.shownBody()).includes("•••"), "the example is not what is shown");
+      await page.accessible("an example in the place of the answer");
+      await page.shot("86-example-shown-light");
+      await page.clickButton(texts.en.dialog.close);
+      await page.waitFor("what the tab got", `${notice} === null && [...document.querySelectorAll('.tab-panel:not([hidden]) .body-text')].some((row) => row.textContent.includes('hunter-of-example'))`);
+      expect(server.asked("/account") === 1, "an example was sent");
+
+      await page.clickButton(examples.deleteOf.replace("{{name}}", "It is there"), { label: true });
+      await page.waitForDialog(examples.deleteText);
+      await page.accessible("the question before an example is deleted");
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitFor("none left", `document.querySelector('.tab-panel:not([hidden]) .request-section')?.textContent === ${JSON.stringify(examples.none)}`);
+      expect(!existsSync(join(apis, file)), "its file is still there");
+      await page.waitForFocus("what is left where it was", "e !== document.body && e.getClientRects().length > 0");
+      await loseTab();
+      rmSync(join(apis, "kept"), { recursive: true });
+      await page.comeBack();
+      await page.waitFor("the folder gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Kept')`);
+      // Seeing an example is no send. The next step starts with nothing in the history.
+      expect(counted("true") === 1, "the history does not have the one send");
+      await clearHistory();
+      for (const deadline = Date.now() + 10_000; counted("true") > 0; await sleep(50)) expect(Date.now() < deadline, "the history was not deleted");
     },
   ],
   [
@@ -4031,6 +4111,16 @@ const steps = [
       await page.shot("24-file-changed-dark-spanish");
       await page.clickButton(request.file.reload);
       await page.waitFor("no tab with changes", `!document.querySelector('.tab-changed')`);
+      const { examples } = texts.es;
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      await page.clickButton(examples.save.title, { label: true });
+      await page.waitForDialog(examples.save.help);
+      await page.waitFor("what would be written", "document.querySelector('dialog[open] .example-body .body-text')");
+      await page.accessible("what would be an example, in the dark theme");
+      await page.shot("87-example-dark-spanish");
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
       await page.clickButton("Cerrar First one", { label: true });
       await page.waitForTabs(["Petición nueva 1", "Petición nueva 2*"]);
       await page.press("S", { ctrl: true });

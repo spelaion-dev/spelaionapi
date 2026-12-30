@@ -15,6 +15,7 @@ mod copied;
 pub mod curl;
 pub mod drawer;
 pub mod environments;
+pub mod examples;
 pub mod finder;
 pub mod folders;
 pub mod history;

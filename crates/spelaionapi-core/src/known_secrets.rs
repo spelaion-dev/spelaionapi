@@ -128,8 +128,12 @@ impl KnownSecrets {
 
     /// `text`, which came back, without them.
     pub fn out_of(&self, text: &str) -> String {
-        let found = found_in(text, self.whole.iter().chain(&self.parts));
-        replaced(text, &found, HIDDEN)
+        replaced(text, &self.places_in(text), HIDDEN)
+    }
+
+    /// Where `text`, which came back, has one, once and in order.
+    pub fn places_in(&self, text: &str) -> Vec<Found> {
+        found_in(text, self.whole.iter().chain(&self.parts))
     }
 
     /// Whether `text`, which would go to another server, has one: also one that is short, or the

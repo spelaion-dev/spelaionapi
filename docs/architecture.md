@@ -129,6 +129,11 @@ A signature is a secret as long as it lasts, so it is noted before it is sent an
 
 What was sent is kept in `api/history.db` (`history`), in SQLite: `history/redacted.rs` hides what looks to be secret and every secret that was sent, in each way that `known_secrets.rs` knows to write it, before anything reaches the database; how much is kept has a limit, and the answers can be left out.
 
+An answer can be kept as an example of its request (`collections/examples.rs`), in `_examples/` of the request's folder and with a limit of size ([ADR-012](adr/0012-saved-answers.md)).
+`examples` proposes what would be written, from the answer and what its send knew: what may be secret is hidden, no header goes but its `Content-Type`, and what the person says goes through the same again.
+A secret that the request was sent with cannot be shown again, and before anything is proposed the whole file is looked at once more: with one of them in it, nothing is.
+An example is read as an answer that nobody sent. It is not a request of the tree, nothing of it is ever sent, and it goes with its request when the app moves, copies or deletes it.
+
 Requests, folders and environments are found by part of what they are called or of what they have written (`finder`), the last ones used first: what is written is read once, when it is first looked into, with what may be secret hidden before it is kept, and a body's file only when it is inside its collection.
 Which were used last is kept in `api/last-used.toml`, by their ids alone.
 
@@ -147,6 +152,7 @@ The page draws the tree in the order that the core gives it (`collections/orderi
 What is looked for in the palette is found over the requests as the tree last read them (`finder.rs`).
 The page gives it the open tabs a second after they change at the most, and gets them back when the app starts (`open_tabs.rs`): that sends nothing.
 A send that ends goes to the history, though its tab was closed; one that is opened again (`history.rs`) is read by the page as any other answer.
+So is an example (`examples.rs`), and what would be one: the page says yes to its number, and what is written is what it was shown.
 
 ### What an agent can do
 All of it is in the core (`agents`), and [`mcp.md`](mcp.md) says it for whoever uses it. What agents

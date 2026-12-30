@@ -8,8 +8,9 @@ use std::path::Path;
 use spelaion_files::is_hidden_char;
 
 use super::{Finding, Severity};
-use crate::collections::{FolderDefaults, Request, Row};
+use crate::collections::{Example, FolderDefaults, Request, Row};
 use crate::environments::{Environment, Value};
+use crate::examples::MARK;
 use crate::problem::{FileProblem, ProblemReason};
 use crate::secrets::{Hiding, USER, by_shape, in_order, replaced};
 
@@ -118,6 +119,14 @@ pub(super) fn in_request(says: &Request) -> Vec<String> {
             hiding.body(&mut body.clone());
         }
     })
+}
+
+/// Its body has only what the person who kept it saw, and showed when it was no secret: what has the
+/// shape of one is told all the same, by `in_file`.
+pub(super) fn in_example(says: &Example) -> Vec<String> {
+    let mut rows = without_shape(&says.headers);
+    rows.retain(|row| row.value.as_deref() != Some(MARK));
+    told(|hiding| hiding.rows(&mut rows))
 }
 
 /// A text with a `${…}` is worth what each person has.

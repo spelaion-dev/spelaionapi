@@ -1,6 +1,7 @@
-//! Saving a request, a `_folder.toml` or an environment: what changed is merged into the file as it is, so its
-//! comments, its order and every other line stay; read back before it is written; and replaced
-//! atomically. A file that does not load, a newer version's too, is never rewritten.
+//! Saving a request, a `_folder.toml`, an example or an environment: what changed is merged into
+//! the file as it is, so its comments, its order and every other line stay; read back before it is
+//! written; and replaced atomically. A file that does not load, a newer version's too, is never
+//! rewritten.
 
 use std::io;
 use std::path::{Path, PathBuf};
@@ -16,7 +17,8 @@ use super::reading::with_lf;
 use super::rows::{lay_out, merge_row, merge_rows};
 use crate::problem::FileProblem;
 
-/// Why a request, a folder or an environment was not saved. The file, if there was one, is as it was.
+/// Why a request, a folder, an example or an environment was not saved. The file, if there was one,
+/// is as it was.
 #[derive(Debug, thiserror::Error)]
 pub enum SaveError {
     /// It has a value it cannot have.
@@ -246,6 +248,11 @@ pub(crate) fn as_text<T: Serialize + PartialEq>(
         Ok(_) => Err(would_not_read_back("a value differs".into())),
         Err(problem) => Err(would_not_read_back(problem.reason.to_string())),
     }
+}
+
+/// `value` as `save` would write it in a new file.
+pub(super) fn written(value: &impl Serialize) -> Result<String, String> {
+    Ok(fresh_document(value)?.to_string())
 }
 
 /// The document of `text`. Not the reader's message when it is none: it may quote the file.

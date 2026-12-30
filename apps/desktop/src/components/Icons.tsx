@@ -6,6 +6,7 @@
 import {
   ArrowDown,
   ArrowUp,
+  BookmarkPlus,
   Check,
   ChevronDown,
   ChevronLeft,
@@ -60,6 +61,7 @@ const ICONS = {
   copy: Copy,
   edit: Pencil,
   error: CircleAlert,
+  example: BookmarkPlus,
   pin: Pin,
   folder: Folder,
   folderOpen: FolderOpen,

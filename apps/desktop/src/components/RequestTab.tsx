@@ -3,7 +3,7 @@ import { type FormEvent, type KeyboardEvent, memo, useEffect, useRef, useState }
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
 import { decoded, pathNames, type Row, withAddress, withoutParameter, withParameter } from "../address";
-import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type FileNowItem_Serialize as FileNowItem, type PastId, type SendStateItem_Serialize as SendStateItem } from "../bindings";
+import { type AskedSendItem_Serialize as AskedSendItem, commands, type CommandError_Serialize as CommandError, type ExampleItem_Serialize as ExampleItem, type FileNowItem_Serialize as FileNowItem, type PastId, type SendStateItem_Serialize as SendStateItem } from "../bindings";
 import {
   AUTH_KINDS,
   type AuthKind,
@@ -32,10 +32,11 @@ import type { AnswerPlace } from "../answerPlace";
 import { errorText, fileProblemText } from "../errorText";
 import { type RequestCommand, shownKeys } from "../keymap";
 import type { RowsKind } from "../rowsText";
-import { type Ask, askOf, NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
+import { type Ask, askOf, isGot, NOTHING, type SendCommands, type SendView, TabSends, underWay } from "../sends";
 import { withPartFiles, withRowMoved } from "../tables";
 import { useBeside } from "../useBeside";
 import type { Environments } from "../useEnvironments";
+import { useExamples } from "../useExamples";
 import { useRecentPaths } from "../useRecentPaths";
 import { AnswerPanel, type AnswerView, type Saving } from "./AnswerPanel";
 import { type Alone, type AnswerLayout, AnswerSplit } from "./AnswerSplit";
@@ -43,6 +44,7 @@ import { AuthSection } from "./AuthSection";
 import { CodeEditor, type EditorHandle, type EditorPreferences } from "./CodeEditor";
 import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
+import { ExamplesSection } from "./ExamplesSection";
 import { FileField } from "./FileField";
 import { OptionsSection } from "./OptionsSection";
 import { HeadersGiven, RequestPreview } from "./RequestPreview";
@@ -89,11 +91,16 @@ export type TabHandle = {
   readonly reviewed: () => void;
 };
 
-type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables" | "preview";
+type Section = "parameters" | "headers" | "auth" | "body" | "options" | "variables" | "preview" | "examples";
 
 /** The send whose answer has a body to save, if there is one. */
 function savable(view: SendView): number | null {
   return view.kind === "sent" && view.state.kind === "done" && view.state.answer.length > 0 ? view.send : null;
+}
+
+/** The send whose answer can be an example, if there is one: one that the tab just got, whole. */
+function keepable(view: SendView): number | null {
+  return isGot(view) && view.kind === "sent" && view.state.kind === "done" && view.state.answer.stream === null ? view.send : null;
 }
 
 /** Whether what is wrong is in the address. */
@@ -156,6 +163,9 @@ export const RequestTab = memo(function RequestTab({
   onPasteCurl,
   onCloseNotice,
   onShowSent,
+  files,
+  onKeepExample,
+  onDeleteExample,
   answerLayout,
   onAnswerSize,
 }: {
@@ -182,13 +192,18 @@ export const RequestTab = memo(function RequestTab({
   onCloseNotice: (id: number, notice: "pasted" | "missing") => void;
   /** Shows what its saved request sent, in the history. */
   onShowSent: (id: number) => void;
+  /** The saved requests as they were read last: another one each time. */
+  files: unknown;
+  /** Keeps the answer of the send `send` as an example of its saved request. */
+  onKeepExample: (request: string, send: number) => void;
+  onDeleteExample: (request: string, example: ExampleItem) => void;
   answerLayout: AnswerLayout;
   /** Keeps what an answer has of its tab in `place`, in percent. */
   onAnswerSize: (place: AnswerPlace, percent: number) => void;
 }) {
   const { t, i18n } = useTranslation("shell");
   const [view, setView] = useState<SendView>(NOTHING);
-  const [section, setSection] = useState<Section>("parameters");
+  const [chosenSection, setSection] = useState<Section>("parameters");
   /** Whether its tables are written as text. */
   const [asText, setAsText] = useState(false);
   const [answerView, setAnswerView] = useState<AnswerView>({ section: "body", shownAs: "best", path: "", joined: false });
@@ -205,6 +220,9 @@ export const RequestTab = memo(function RequestTab({
 
   const { id, method, address, query, path, headers, auth, body, redirects, nextRow, place, past } = draft;
   const request = place.kind === "saved" ? place.request : null;
+  // Only a saved request has them, and its file can be gone.
+  const section = chosenSection === "examples" && request === null ? "parameters" : chosenSection;
+  const examples = useExamples(request, files, active);
   const paths = useRecentPaths(request, view.kind === "sent");
   const recall = (find: () => Promise<PastId | null>) =>
     void sends.current?.recall(async () => {
@@ -217,6 +235,21 @@ export const RequestTab = memo(function RequestTab({
   useEffect(() => {
     if (pastId !== null) recall(async () => pastId);
   }, [pastId]);
+  const showExample = (own: string) => {
+    if (request === null) return;
+    // Who shows it wants to see it.
+    setAlone((now) => (now === "request" ? null : now));
+    void sends.current?.recall(async () => {
+      const result = await commands.seeExample(request, own);
+      return result.status === "ok" ? result.data : { error: result.error };
+    });
+  };
+  /** Keeps the answer in sight as an example, when it can be one. */
+  const keepExample = (): (() => void) | null => {
+    const got = keepable(view);
+    return request === null || got === null ? null : () => onKeepExample(request, got);
+  };
+  const example = view.kind === "sent" ? (view.example ?? null) : null;
   const beside = useBeside(request, view);
   /** What the tab got before it went to one of the history. */
   const got = sends.current.gotBefore();
@@ -316,6 +349,8 @@ export const RequestTab = memo(function RequestTab({
         return cancel();
       case "save_response":
         return void save();
+      case "save_example":
+        return keepExample()?.();
       case "format_body":
         // The editor is there, and in sight, before it is asked.
         flushSync(() => {
@@ -347,6 +382,8 @@ export const RequestTab = memo(function RequestTab({
         return underWay(view);
       case "save_response":
         return savable(view) !== null;
+      case "save_example":
+        return keepExample() !== null;
       case "format_body":
         return hasEditor && body.kind !== "text" && body.text.trim() !== "";
       case "choose_environment":
@@ -392,6 +429,7 @@ export const RequestTab = memo(function RequestTab({
     ["options", t("request.options")],
     ["variables", t("request.variables")],
     ["preview", t("request.preview")],
+    ...(request === null ? [] : [["examples", counted(t("examples.section"), examples.kind === "read" ? examples.found.examples.length : 0)] as const]),
   ];
   /** How the table of the section in front is edited, when it has one. */
   const howEdited = (
@@ -577,6 +615,11 @@ export const RequestTab = memo(function RequestTab({
             {section === "options" && <OptionsSection redirects={redirects} times={draft.times} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} onTimes={(times) => write(() => ({ times }))} />}
             {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
             {section === "preview" && active && environments !== null && <RequestPreview draft={item} environments={environments} after={after} />}
+            {section === "examples" && request !== null && (
+              <div className="request-section">
+                <ExamplesSection examples={examples} onShow={showExample} onDelete={(one) => onDeleteExample(request, one)} />
+              </div>
+            )}
             {section === "body" && notChosen !== null && (
               <p className="field-error request-refused" role="alert">
                 {errorText(t, notChosen)}
@@ -656,10 +699,13 @@ export const RequestTab = memo(function RequestTab({
               saving={saving}
               fontSize={preferences.fontSize}
               note={pastNote()}
-              steps={request === null ? null : { onOlder: canGo.older ? goOlder : null, onNewer: canGo.newer ? () => void goNewer() : null, onAll: () => onShowSent(id) }}
+              example={example}
+              steps={request === null || example !== null ? null : { onOlder: canGo.older ? goOlder : null, onNewer: canGo.newer ? () => void goNewer() : null, onAll: () => onShowSent(id) }}
               onView={(change) => setAnswerView((now) => ({ ...now, ...change }))}
               onCancel={cancel}
               onSave={() => void save()}
+              onKeep={keepExample()}
+              onLeave={() => sends.current?.leave()}
             />
           ) : null
         }

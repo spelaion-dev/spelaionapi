@@ -9,6 +9,7 @@ use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
 use crate::cookies::{CookieProblemItem, KeptProblemItem};
 use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
+use crate::examples::NotProposedItem;
 use crate::folders::FolderProblemItem;
 use crate::history::HistoryProblemItem;
 use crate::paths::PathProblemItem;
@@ -150,6 +151,9 @@ pub enum CommandError {
     /// The send has no whole answer: it has not ended, it failed, or it was let go.
     #[error("there is no answer")]
     NoAnswer,
+    /// The answer cannot be an example: why. Nothing was written.
+    #[error("no example can be made of the answer: {problem:?}")]
+    NotProposed { problem: NotProposedItem },
     #[error("the search cannot be made")]
     NotSearched { problem: SearchProblemItem },
     /// A path finds nothing that can be shown in the answer: why.

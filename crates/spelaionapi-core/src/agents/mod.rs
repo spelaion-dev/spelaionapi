@@ -46,6 +46,7 @@ use places::Places;
 pub use access::ACCESS_FILE;
 pub(crate) use access::NamesOfAgents;
 pub use audit::{AUDIT_FILE, Asked, Audit, AuditError, Call, CallEnd, calls};
+pub(crate) use sending::is_in_pieces;
 pub use sending::{Answered, BodyTold, Followed, Stopped};
 
 /// The requests that one list has.

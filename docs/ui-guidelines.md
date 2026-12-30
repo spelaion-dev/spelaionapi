@@ -320,6 +320,14 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   copies the cell. Copying and saving as CSV take the rows that are left, in their order.
 - **Saving** opens the system's own dialog, from the app and never from the page, and writes the
   body as it came. The name it offers has nothing of what the server says.
+- **Saving it as an example** (`ExampleDialog`) is another button of the bar, only for the answer
+  that a saved request just got. The dialog shows what would be written, as it would be: the headers
+  to tick, the body in its frame, and each thing that was hidden in it, with its line and a button
+  to show it again, except a secret that the request was sent with. Each change is asked of the core
+  again, and Save waits for what is in sight to be the last one.
+- **The examples of a request** (`ExamplesSection`) are the last section of its bar, with how many
+  there are. Show puts one in the place of the answer, with its name over it and no times, since
+  nobody sent it; closing it brings back what the tab got.
 
 ### Menus
 Every action is in the command palette; a menu is a shortcut to the ones on the thing under the

@@ -15,6 +15,7 @@ export type CommandId =
   | "send_request"
   | "cancel_request"
   | "save_response"
+  | "save_example"
   | "format_body"
   | "show_variable"
   | "make_variable"
@@ -85,6 +86,7 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "send_request", keys: "Ctrl+Enter" },
   { id: "cancel_request", keys: "" },
   { id: "save_response", keys: "" },
+  { id: "save_example", keys: "" },
   { id: "format_body", keys: "Shift+Alt+F" },
   { id: "show_variable", keys: "Ctrl+." },
   { id: "make_variable", keys: "" },
@@ -271,10 +273,10 @@ export function shownKeys(id: CommandId): string {
 }
 
 /** A command of the request in front, which it carries out itself. */
-export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "format_body" | "only_request" | "only_response" | "older_response" | "newer_response" | "choose_environment";
+export type RequestCommand = "send_request" | "cancel_request" | "save_response" | "save_example" | "format_body" | "only_request" | "only_response" | "older_response" | "newer_response" | "choose_environment";
 
 const OF_THE_REQUEST: ReadonlySet<CommandId> = new Set<RequestCommand>([
-  "send_request", "cancel_request", "save_response", "format_body", "only_request", "only_response", "older_response", "newer_response", "choose_environment",
+  "send_request", "cancel_request", "save_response", "save_example", "format_body", "only_request", "only_response", "older_response", "newer_response", "choose_environment",
 ]);
 
 export function isRequestCommand(id: CommandId): id is RequestCommand {
@@ -321,6 +323,7 @@ export function needsTab(id: CommandId): boolean {
     case "send_request":
     case "cancel_request":
     case "save_response":
+    case "save_example":
     case "format_body":
     case "show_variable":
     case "make_variable":

@@ -31,11 +31,13 @@ export function useBeside(request: string | null, view: SendView): BesideState {
   const idOf = useCallback((send: number | null) => (send === null ? null : (kept.current.get(send) ?? null)), []);
   const isUnderWay = underWay(view);
   const shown = view.kind === "sent" ? (view.past?.id ?? idOf(view.send)) : null;
+  /** An example is before and after nothing. */
+  const isExample = view.kind === "sent" && view.example !== undefined;
   const read = useCallback(async () => {
-    if (request === null) return NONE;
+    if (request === null || isExample) return NONE;
     const result = await commands.besidePast(request, shown);
     return result.status === "ok" ? result.data : NONE;
-  }, [request, shown]);
+  }, [request, shown, isExample]);
   useEffect(() => {
     if (isUnderWay) return;
     let gone = false;

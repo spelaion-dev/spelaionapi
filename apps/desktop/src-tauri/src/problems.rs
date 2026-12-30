@@ -103,6 +103,9 @@ pub enum RequestProblemItem {
     NotInCollection,
     LinkedFolder,
     NameNotText,
+    NotStatus,
+    NotBesideExample,
+    LargeExample,
 }
 
 impl From<&RequestProblem> for RequestProblemItem {
@@ -143,6 +146,9 @@ impl From<&RequestProblem> for RequestProblemItem {
             RequestProblem::NotInCollection => Self::NotInCollection,
             RequestProblem::LinkedFolder => Self::LinkedFolder,
             RequestProblem::NameNotText => Self::NameNotText,
+            RequestProblem::NotStatus => Self::NotStatus,
+            RequestProblem::NotBesideExample => Self::NotBesideExample,
+            RequestProblem::LargeExample => Self::LargeExample,
         }
     }
 }

@@ -247,7 +247,7 @@ fn told(
 /// after a line with how long it is. A secret can be cut between two, also when they come badly made
 /// or from the middle: any such line is enough. Only when the answer says that it is so: a server
 /// that wants to cut one can do it in any other way, and says nothing.
-fn is_in_pieces(answer: &Answer, most: usize) -> bool {
+pub(crate) fn is_in_pieces(answer: &Answer, most: usize) -> bool {
     let mut headers = answer.head.headers.iter();
     if !headers.any(|(name, value)| {
         name.eq_ignore_ascii_case("content-encoding")

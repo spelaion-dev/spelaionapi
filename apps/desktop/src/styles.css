@@ -1901,8 +1901,13 @@ select.rows-field {
   overflow-wrap: anywhere;
   vertical-align: top;
 }
-.rows-fixed > .field-help {
+.rows-fixed > :is(.field-help, .button) {
   font-family: var(--font-ui);
+}
+/* The examples of a request: their names are for people. */
+.examples .rows-fixed {
+  font-family: var(--font-ui);
+  vertical-align: middle;
 }
 /* Environments beside each other (`EnvironmentColumns`): the names of the variables and of the
    environments stay in sight. */
@@ -2375,13 +2380,13 @@ select.rows-field {
   white-space: nowrap;
 }
 /* What the number says already, at a glance. */
-:is(.answer-status, .history-outcome)[data-tone="good"] {
+:is(.answer-status, .history-outcome, .example-status)[data-tone="good"] {
   color: var(--success-fg);
 }
-:is(.answer-status, .history-outcome)[data-tone="warning"] {
+:is(.answer-status, .history-outcome, .example-status)[data-tone="warning"] {
   color: var(--warning-fg);
 }
-:is(.answer-status, .history-outcome)[data-tone="bad"] {
+:is(.answer-status, .history-outcome, .example-status)[data-tone="bad"] {
   color: var(--danger-fg);
 }
 .answer-detail {
@@ -2423,6 +2428,33 @@ select.rows-field {
   padding: var(--space-md) var(--space-lg);
   color: var(--muted);
   overflow-wrap: anywhere;
+}
+/* Whose answer it is, when it is an example. */
+.example-notice {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-lg);
+  border-bottom: var(--hairline) solid var(--line);
+}
+.example-notice p {
+  margin: 0;
+}
+.example-notice > .button {
+  flex: none;
+}
+/* What would be written of an answer: its headers, and its body in its own frame. */
+.example-header {
+  min-width: 0;
+  font-family: var(--font-code);
+  overflow-wrap: anywhere;
+}
+.example-body {
+  display: flex;
+  height: var(--palette-list-max-h);
+  border: var(--hairline) solid var(--line);
+  border-radius: var(--radius-md);
+  overflow: hidden;
 }
 .answer-page {
   flex: 1;

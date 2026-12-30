@@ -359,7 +359,10 @@ pub struct RecalledItem {
 }
 
 /// What keeps the send of the number `send` once it ends, and tells the page.
-pub(crate) fn keep(app: AppHandle, send: u32) -> impl FnOnce(Trace, SendState) + Send + 'static {
+pub(crate) fn keep(
+    app: AppHandle,
+    send: u32,
+) -> impl FnOnce(Arc<Trace>, SendState) + Send + 'static {
     move |trace, state| {
         let histories = app.state::<Histories>().inner().clone();
         tauri::async_runtime::spawn(async move {

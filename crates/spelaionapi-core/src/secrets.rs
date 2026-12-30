@@ -471,7 +471,7 @@ fn secret_name(name: &str, said: &Said) -> Option<Arc<str>> {
 }
 
 /// A name can be a secret too: it is told as one that has none.
-fn name_to_tell(name: &str) -> String {
+pub(crate) fn name_to_tell(name: &str) -> String {
     match SHAPES.find(name) {
         Some(secret) => start_of_secret(secret.as_str()),
         None => name.to_owned(),

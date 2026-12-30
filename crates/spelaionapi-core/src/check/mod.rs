@@ -4,10 +4,11 @@
 //!
 //! - Errors: what does not load, the verification of a server turned off, agent access or
 //!   anything else of the person's in `api/`, a program that a file chooses, what has the shape
-//!   of a secret, a file that a request or an environment names and is not there, a network
-//!   profile that is not there, and two names that differ only in case.
+//!   of a secret, a file that a request, an example or an environment names and is not there, a
+//!   network profile that is not there, an example that is too large, and two names that differ
+//!   only in case.
 //! - Warnings, which can fail it too: a value that looks like a credential by its name, a name
-//!   that some system cannot have, and what was not looked at.
+//!   that some system cannot have, an example of no request, and what was not looked at.
 //!
 //! What a finding says of a secret is where it is, and never what it is.
 
@@ -24,7 +25,7 @@ use spelaion_files::vars;
 
 use crate::collections::{
     Body, Collections, CollectionsFolder, Content, Defaults, Folder, Request, ResolveError,
-    is_link, is_reserved, variable_names, works_everywhere,
+    body_of, is_link, is_reserved, variable_names, works_everywhere,
 };
 use crate::environments::{Environment, EnvironmentsFolder};
 use crate::made_up::MadeUp;
@@ -244,6 +245,7 @@ impl Check {
                 }
             }
         }
+        self.examples(of, folder);
         let mut requests = folder.requests.len();
         for one in &folder.folders {
             requests += self.folder_and_below(of, all, one);
@@ -261,6 +263,48 @@ impl Check {
             uses.wrong
         {
             self.say(Severity::Error, file, problem.to_string());
+        }
+    }
+
+    /// The answers that are kept beside the requests of `folder`, whichever they are of.
+    fn examples(&mut self, of: &CollectionsFolder, folder: &Folder) {
+        let found = of.examples_of_folder(&folder.id);
+        for problem in &found.problems {
+            self.does_not_load(problem);
+        }
+        for file in &found.of_none {
+            let message = "an example is in a folder with the name of its request: here nobody \
+                finds it";
+            self.say(Severity::Warning, file, message);
+        }
+        for (own, at, examples) in &found.of_requests {
+            let id = format!("{}/{own}", folder.id);
+            if !folder.requests.iter().any(|entry| entry.id == id) {
+                let message = format!("there is no request `{own}` that these are examples of");
+                self.say(Severity::Warning, at, message);
+            }
+            for problem in &examples.problems {
+                self.does_not_load(problem);
+            }
+            for entry in &examples.examples {
+                match &entry.content {
+                    Ok(says) => {
+                        let names = written_secrets::in_example(says);
+                        for name in names {
+                            let message = format!(
+                                "`{name}` looks like a credential, and whoever reads this file \
+                                 has it: write ••• in its place"
+                            );
+                            self.say(Severity::Warning, &entry.file, message);
+                        }
+                        // Its size too, with the file of its body.
+                        if let Err(problem) = body_of(&entry.file, says) {
+                            self.does_not_load(&problem);
+                        }
+                    }
+                    Err(problem) => self.does_not_load(problem),
+                }
+            }
         }
     }
 

@@ -153,7 +153,7 @@ impl Known {
 }
 
 /// Does `work` on the person's requests, where waiting for the disk holds nothing else.
-async fn on_files<T: Send + 'static>(
+pub(crate) async fn on_files<T: Send + 'static>(
     requests: &State<'_, Requests>,
     work: impl FnOnce(&Folders, &mut Known) -> CmdResult<T> + Send + 'static,
 ) -> CmdResult<T> {
