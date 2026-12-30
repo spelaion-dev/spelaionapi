@@ -12,8 +12,8 @@ use super::work::Work;
 use super::{LeftOut, NewFolder, NewRequest, What};
 use crate::collections::{
     ApiKeyPlace, Auth, Body, Content, FolderDefaults, Part, Request, Row, body_file_stays_inside,
-    could_be_a_teams, has_mistyped, is_reserved, split_address, variable_names, with_lf,
-    works_everywhere,
+    could_be_a_teams, has_made_up, has_mistyped, is_reserved, split_address, variable_names,
+    with_lf, works_everywhere,
 };
 use crate::secrets::is_secret_name;
 
@@ -531,12 +531,12 @@ impl Reader {
         let text = self.names.written(&with_lf(text));
         let text = self.taken_out.text(&mut self.names, &text);
         let has_other_braces = has_mistyped(&text);
-        let has_variables = !variable_names(&text).is_empty();
-        if has_other_braces && has_variables {
+        let is_filled = !variable_names(&text).is_empty() || has_made_up(&text);
+        if has_other_braces && is_filled {
             self.leave_out(place, What::Braces);
         }
         Content::Text {
-            variables: has_variables || !has_other_braces,
+            variables: is_filled || !has_other_braces,
             text,
         }
     }
