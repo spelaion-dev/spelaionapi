@@ -102,19 +102,23 @@ what it was not given of it. It takes these variables, and no other:
 
 - **What your agent's program gives goes first.** If it gives any of the proxy's variables, none of
   your session's is taken. So one that you take away in a terminal comes back, since your session has it:
-  to go without it, give it with nothing in it (`HTTPS_PROXY=`).
+  to go without it, give it with nothing in it (`HTTPS_PROXY=`). Then your desktop is not taken either,
+  since its settings may have one. If your agent's program gives the desktop too, its settings count.
 - **Only your own session is asked,** and never by root: with `sudo` nothing is taken.
 - **They are written nowhere.** A proxy's may have a password: it is not in a file, nor in the audit,
   nor told to the agent.
 - **The programs that it starts for your secrets have them too,** every one of the table, as from the
   app: `op`, for one that is `op://…`, and the command of one that is `cmd:…`.
-- **With nobody in a desktop,** as in a server or a CI, nothing is taken and it goes as it was started.
+- **With nobody in a desktop,** as in a server that you go into by SSH, the proxy's variables are taken
+  if your session has them. If it has none, nothing is taken and it goes as it was started.
 - **If your session is there and cannot be read,** it starts, and what would go by the system's proxy is
   not sent: the agent is told that it could not be read, and the [audit](#the-audit) says why. It is so
   when `systemd` does not answer in a second, as it may while you sign in, and when `/run/user/` and
-  your number, or the `bus` in it, is somebody else's or others can write there. It is so whatever your
-  agent's program gives, unless it gives a proxy. It is asked only when it starts, so start the agent
-  again, or choose the proxy in the app, in **Settings → Proxy**, which counts for agents too.
+  your number, or the `bus` in it, is somebody else's or others can write there. It is asked only when it
+  starts, so start the agent again, or choose the proxy in the app, in **Settings → Proxy**, which counts
+  for agents too.
+- **From a terminal of your desktop,** which gives the desktop and the bus, it sends all the same if
+  `systemd` does not answer.
 
 **Without `systemd`** (Alpine, Devuan, Void, Artix, or Gentoo with OpenRC) none of this is found, and it
 may go directly. The same happens if your session does not tell `systemd` which desktop it is, which

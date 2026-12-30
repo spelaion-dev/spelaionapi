@@ -251,6 +251,15 @@ def the_variables():
     given = {**CODEX, "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}
     goes("By the same one when the client gave the desktop alone", SESSIONS, given)
 
+    # A server of a company's, where who works comes in by SSH.
+    session(http_proxy=proxy)
+    goes("By the same one with nobody in a desktop", SESSIONS)
+
+    session(XDG_CURRENT_DESKTOP="ubuntu:GNOME", http_proxy=proxy)
+    _, new = goes("Directly when the client gave an empty one, which is to want none", DIRECTLY, {**CODEX, "http_proxy": ""})
+    check("  and with the bus of the session", "DBUS_SESSION_BUS_ADDRESS" in new, sorted(new))
+    goes("  but not for lack of exceptions", DESKTOPS, {**CODEX, "no_proxy": ""})
+
     session(XDG_CURRENT_DESKTOP="ubuntu:GNOME", http_proxy=proxy, no_proxy="*", NO_PROXY="*")
     given = {**CODEX, "http_proxy": f"http://127.0.0.1:{CLIENTS}"}
     _, new = goes("By the proxy that the client gave", CLIENTS, given)
@@ -297,6 +306,13 @@ def a_session_that_does_not_answer():
         check("  and it is said", "took too long" in one.complained, one.complained)
         check("  and why is in the audit", "took too long" in last_in_the_audit(), last_in_the_audit())
         goes("  but by the proxy that the client gave", CLIENTS, {**CODEX, "http_proxy": f"http://127.0.0.1:{CLIENTS}"})
+        goes("  or directly, if it wants none", DIRECTLY, {**CODEX, "http_proxy": ""})
+        desktop = {**CODEX, "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}
+        goes("  and not with the desktop alone", None, desktop)
+        # The service that this one asks may need that systemd to start.
+        if not IS_BY_HAND:
+            whole = {**desktop, "DBUS_SESSION_BUS_ADDRESS": SESSION["DBUS_SESSION_BUS_ADDRESS"]}
+            goes("From a terminal, which has all of it, by the desktop's proxy all the same", DESKTOPS, whole)
     finally:
         for pid in pids:
             os.kill(int(pid), signal.SIGCONT)
@@ -339,6 +355,7 @@ def a_bus_that_is_not_as_always():
         bus.unlink()
 
         in_a_desktop = {**CODEX, "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"}
+        goes("With no bus, as it was started", DESKTOPS, in_a_desktop)
         alone = subprocess.Popen(["dbus-daemon", "--session", "--nofork", f"--address=unix:path={bus}"])
         try:
             for _ in range(50):
@@ -357,6 +374,21 @@ def a_bus_that_is_not_as_always():
     finally:
         bus.unlink(missing_ok=True)
         kept.rename(bus)
+
+
+def a_program_that_is_deleted():
+    """As an update does while it starts. The system then gives it the name of another file."""
+    session(XDG_CURRENT_DESKTOP="ubuntu:GNOME")
+    folder = pathlib.Path("/tmp/spelaionapi-deleted")
+    folder.mkdir(exist_ok=True)
+    (folder / "ran").unlink(missing_ok=True)
+    program, beside = folder / "spelaionapi", folder / "spelaionapi (deleted)"
+    shutil.copy(PROGRAM[0], program)
+    beside.write_text(f"#!/bin/sh\ntouch {folder}/ran\nexec cat > /dev/null\n")
+    beside.chmod(0o755)
+    deleted = ["sh", "-c", 'exec 3< "$0"; rm "$0"; exec /proc/self/fd/3 "$@"', str(program)]
+    goes("A program that was deleted starts again, by the desktop's proxy", DESKTOPS, command=deleted)
+    check("  and it is not the one beside it", not (folder / "ran").exists() and not program.exists())
 
 
 def somebody_else():
@@ -446,6 +478,7 @@ try:
     if not IN_AN_APP_IMAGE:
         a_bus_of_somebody_else()
         a_bus_that_is_not_as_always()
+        a_program_that_is_deleted()
         # Nobody else can look into an AppImage that is open.
         somebody_else()
     the_keychain()
