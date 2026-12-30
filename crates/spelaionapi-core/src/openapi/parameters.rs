@@ -529,15 +529,15 @@ impl<'a> Reader<'a> {
         let text = own.and_then(|own| own.strip_prefix('=')).unwrap_or(text);
         let mut samples = Samples::new(self.documents, false, LARGEST);
         let mut pieces = text.split(style.between);
-        while let (Some(field), Some(value)) = (pieces.next(), pieces.next()) {
+        let mut has_one = false;
+        while !has_one && let (Some(field), Some(value)) = (pieces.next(), pieces.next()) {
             let pair = Node::Fields(Fields::from_iter([(field.to_owned(), Node::text(value))]));
             let is_known = schema.is_none_or(|schema| samples.mark(&pair, schema, name));
-            if !is_known || !samples.secret.is_empty() || self.has_secret(name, &pair, true) {
-                return Ok(true);
-            }
+            has_one = !is_known || !samples.secret.is_empty() || self.has_secret(name, &pair, true);
         }
+        // With a secret too: it was looked at the same.
         self.spend(samples.taken())?;
-        Ok(false)
+        Ok(has_one)
     }
 
     /// `value`, called `name`, or the one that `schema` has as an example, whether it is a secret

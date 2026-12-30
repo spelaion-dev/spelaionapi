@@ -48,6 +48,16 @@ pub(super) fn own_ways(says: At<'_>) -> Option<Vec<Vec<String>>> {
     says.get("security").map(|_| ways(says, "security"))
 }
 
+/// What it costs to look at the ways of `says`, in characters more or less. Most of them can be
+/// the same one, or ask for nothing, and those are never told.
+pub(super) fn cost_of_ways(says: At<'_>) -> usize {
+    let cost = |way: At<'_>| match way.node {
+        Node::Fields(names) => names.keys().map(|name| 32 + name.len()).sum(),
+        Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) | Node::List(_) => 0,
+    };
+    says.list("security").map(|way| 32 + cost(way)).sum()
+}
+
 impl<'a> Reader<'a> {
     /// The first of `ways` that can be sent whole, or the first one with what can.
     pub fn who(&mut self, ways: &[Vec<String>], place: &[String]) -> Result<Who, TooMuch> {

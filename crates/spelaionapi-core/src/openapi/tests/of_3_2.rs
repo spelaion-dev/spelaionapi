@@ -427,6 +427,14 @@ fn what_3_2_adds_has_the_same_limits() {
             &format!("tags: [{tag}]"),
         );
     }
+    // What is looked at until a secret is found counts as when there is none.
+    let many = vec!["{}"; 60_000].join(", ");
+    for value in ["a,1,b,1", "a,1,mine,x1y2z3"] {
+        let more = format!(
+            "pathItems: {{ a: {{ get: {{ parameters: [{{ name: filter, in: query, explode: false, schema: {{ type: object, properties: {{ a: {{ allOf: [{many}] }}, mine: {{ type: string, format: password }} }} }}, examples: {{ one: {{ serializedValue: 'filter={value}' }} }} }}] }} }} }}"
+        );
+        are_refused_soon(80, "{ $ref: '#/components/pathItems/a' }", &more, "");
+    }
     // Schemas that have themselves, in a query.
     let (_, import) = one_3_2(
         "parameters: [{ in: querystring, name: a, content: { application/x-www-form-urlencoded: { schema: { $ref: '#/components/schemas/S' } } } }]",

@@ -6,7 +6,7 @@ use super::documents::At;
 use super::node::Node;
 use super::parameters::Path;
 use super::reader::{BASE_URL, Reader, TooMuch, named, short};
-use super::security::{Who, own_ways};
+use super::security::{Who, cost_of_ways, own_ways};
 use super::tags::Tags;
 use super::{FoldersBy, NamedBy};
 use crate::collections::{Auth, FolderDefaults, Request, could_be_a_teams};
@@ -140,7 +140,7 @@ impl<'a> Reader<'a> {
                 if found.len() >= MOST {
                     return Err(TooMuch);
                 }
-                self.spend(path.len())?;
+                self.spend(path.len() + cost_of_ways(says))?;
                 found.push(Operation {
                     path,
                     method,

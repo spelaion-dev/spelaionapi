@@ -3,6 +3,7 @@
 
 use std::collections::{BTreeSet, HashSet};
 
+use indexmap::IndexSet;
 use regex::RegexBuilder;
 use serde_json::Number;
 
@@ -48,7 +49,7 @@ pub(super) struct Samples<'a> {
     /// The fields that are the bytes of a file, and whether the whole of it is.
     pub files: BTreeSet<String>,
     pub is_file: bool,
-    pub lost: Vec<Lost>,
+    pub lost: IndexSet<Lost>,
 }
 
 impl<'a> Samples<'a> {
@@ -67,7 +68,7 @@ impl<'a> Samples<'a> {
             secret: BTreeSet::new(),
             files: BTreeSet::new(),
             is_file: false,
-            lost: Vec::new(),
+            lost: IndexSet::new(),
         }
     }
 
@@ -93,9 +94,7 @@ impl<'a> Samples<'a> {
         match self.documents.follow(at) {
             Ok(at) => Some(at),
             Err(lost) => {
-                if !self.lost.contains(&lost) {
-                    self.lost.push(lost);
-                }
+                self.lost.insert(lost);
                 None
             }
         }
@@ -167,7 +166,8 @@ impl<'a> Samples<'a> {
                     }
                 }
                 Node::List(list) => {
-                    let first: Vec<At<'a>> = schema.list("prefixItems").collect();
+                    let first = schema.list("prefixItems").take(list.len());
+                    let first: Vec<At<'a>> = first.collect();
                     let rest = schema.get("items");
                     if !self.look(list.len()) {
                         return false;
@@ -243,11 +243,11 @@ impl<'a> Samples<'a> {
             self.secret.insert(name.to_owned());
             return true;
         }
-        if !text.contains(['{', '[', '<', ':', '=']) {
-            return true;
-        }
         if !self.look(1 + text.len() / LOOK) {
             return false;
+        }
+        if !text.contains(['{', '[', '<', ':', '=']) {
+            return true;
         }
         if text.trim_start().starts_with(['{', '['])
             && let Ok(says @ (Node::Fields(_) | Node::List(_))) = parsed(text)
@@ -319,15 +319,16 @@ impl<'a> Samples<'a> {
         {
             return Some(own);
         }
+        // Before anything else: what comes to nothing is looked at too.
+        if !self.take(EACH) {
+            return None;
+        }
         let schema = self.follow(schema)?;
         if self.inside.iter().any(|one| one.is_same(schema)) {
             return None;
         }
         if self.inside.len() >= DEEPEST {
             self.is_cut = true;
-            return None;
-        }
-        if !self.take(EACH) {
             return None;
         }
         self.inside.push(schema);
@@ -351,6 +352,10 @@ impl<'a> Samples<'a> {
         let mut other = None;
         // All of them at once.
         for part in schema.list("allOf") {
+            if self.left == 0 {
+                self.is_cut = true;
+                break;
+            }
             match self.of(part, name) {
                 Some(Node::Fields(more)) => fields.extend(more),
                 Some(one) => other = other.or(Some(one)),
@@ -380,14 +385,27 @@ impl<'a> Samples<'a> {
 
     /// The first of the shapes `one_of` that can be made, with the name by which it is told.
     fn first_of(&mut self, schema: At<'a>, one_of: &'static str, name: &str) -> Option<Node> {
-        let is_none = |one: &At<'a>| one.text("type") == Some("null");
-        let shapes: Vec<At<'a>> = schema.list(one_of).filter(|one| !is_none(one)).collect();
-        if shapes.len() > 1 {
+        let mut found = None;
+        let mut shapes = 0;
+        for shape in schema.list(one_of) {
+            // No more than it takes to know both: there can be thousands of them.
+            if shapes > 1 && (found.is_some() || self.left == 0) {
+                self.is_cut |= found.is_none();
+                break;
+            }
+            if shape.text("type") == Some("null") {
+                self.take(LOOK);
+                continue;
+            }
+            shapes += 1;
+            if found.is_none() {
+                found = self.of(shape, name).map(|made| (shape, made));
+            }
+        }
+        if shapes > 1 {
             self.others.insert(one_of);
         }
-        let (shape, mut made) = shapes
-            .into_iter()
-            .find_map(|shape| Some((shape, self.of(shape, name)?)))?;
+        let (shape, mut made) = found?;
         let told_by = schema.get("discriminator");
         let field = told_by.and_then(|told| told.text("propertyName"));
         if let (Some(field), Node::Fields(fields), Some(reference)) =
@@ -408,6 +426,10 @@ impl<'a> Samples<'a> {
 
     /// The field `own` of an object, unless it is only in the answers.
     fn field(&mut self, own: &str, says: At<'a>, fields: &mut Fields) {
+        // Before anything else: one that is left out is looked at too.
+        if !self.take(own.len()) {
+            return;
+        }
         let Some(schema) = self.follow(says) else {
             return;
         };
@@ -416,9 +438,6 @@ impl<'a> Samples<'a> {
         }
         if self.objects > DEEPEST_OBJECT && has_others(schema) {
             self.is_cut = true;
-            return;
-        }
-        if !self.take(own.len()) {
             return;
         }
         let Some(value) = self.of(says, own) else {
@@ -471,14 +490,13 @@ impl<'a> Samples<'a> {
         Some(match kind(schema)? {
             "object" => Node::Fields(Fields::new()),
             "array" => {
-                let first: Vec<At<'a>> = schema.list("prefixItems").collect();
-                let list = if first.is_empty() {
+                let mut first = schema.list("prefixItems").peekable();
+                let list = if first.peek().is_none() {
                     let items = schema.get("items");
                     let one = items.and_then(|items| self.of(items, name));
                     one.into_iter().collect()
                 } else {
-                    let each = first.into_iter();
-                    each.map_while(|one| self.of(one, name)).collect()
+                    first.map_while(|one| self.of(one, name)).collect()
                 };
                 Node::List(list)
             }
@@ -511,7 +529,9 @@ pub(super) fn said_by(example: At<'_>, is_text: bool) -> Option<(&Node, bool)> {
 /// The type of `schema`, said or not. A list of them can say that there may be nothing.
 pub(super) fn kind(schema: At<'_>) -> Option<&str> {
     let first = || {
-        let mut all = schema.list("type").filter_map(|one| one.node.as_text());
+        // There are seven of them, and a list has each one once.
+        let all = schema.list("type").take(7);
+        let mut all = all.filter_map(|one| one.node.as_text());
         all.find(|kind| *kind != "null")
     };
     let has = |field: &str| has(schema, field);
@@ -721,6 +741,155 @@ mod tests {
         let (made, _) = sample(&text);
         assert_eq!(made.matches("\"next\"").count(), DEEPEST_OBJECT);
         assert_eq!(made.matches("\"name\"").count(), DEEPEST_OBJECT + 1);
+    }
+
+    /// Thousands of things of which nothing is made, in a schema that a thousand fields have.
+    #[test]
+    fn what_comes_to_nothing_is_looked_at_too() {
+        let all = |one: &str, n: usize| vec![one; n].join(",");
+        let each = |says: &dyn Fn(usize) -> String, n: usize| {
+            let all: Vec<String> = (0..n).map(|n| format!(r#""a{n}": {}"#, says(n))).collect();
+            all.join(",")
+        };
+        let own = r##"{ "$ref": "#/S" }"##;
+        let gone = r##"{ "$ref": "#/gone" }"##;
+        for (what, says, fields) in [
+            (
+                "shapes that are not needed",
+                format!(r#""oneOf": [{}]"#, all(r#"{ "type": "string" }"#, 120_000)),
+                1_000,
+            ),
+            (
+                "shapes that are nothing",
+                format!(r#""oneOf": [{}]"#, all(r#"{ "type": "null" }"#, 120_000)),
+                1_000,
+            ),
+            (
+                "fields of the answers",
+                format!(
+                    r#""properties": {{ {} }}"#,
+                    each(&|_| r#"{ "readOnly": true }"#.to_owned(), 120_000)
+                ),
+                1_000,
+            ),
+            (
+                "parts that are not there",
+                format!(r#""allOf": [{}]"#, all(gone, 10_000)),
+                1_000,
+            ),
+            (
+                "parts that have themselves",
+                format!(r#""allOf": [{}]"#, all(own, 10_000)),
+                1_000,
+            ),
+            (
+                "types that are nothing",
+                format!(r#""type": [{}, "string"]"#, all(r#""null""#, 500_000)),
+                1_000,
+            ),
+            (
+                "items that are not needed",
+                format!(
+                    r#""type": "array", "prefixItems": [{gone}, {}]"#,
+                    all("{}", 1_000_000)
+                ),
+                1_000,
+            ),
+            (
+                "fields that are not there, each its own",
+                format!(
+                    r#""properties": {{ {} }}"#,
+                    each(&|n| format!(r##"{{ "$ref": "#/gone/{n}" }}"##), 60_000)
+                ),
+                1,
+            ),
+        ] {
+            let fields: Vec<String> = (0..fields).map(|n| format!(r#""p{n}": {own}"#)).collect();
+            let text = format!(
+                r#"{{ "Whole": {{ "properties": {{ {} }} }}, "S": {{ {says} }} }}"#,
+                fields.join(",")
+            );
+            let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
+            let mut samples = Samples::new(&documents, false, LARGEST);
+            let started = std::time::Instant::now();
+            let _ = samples.of(documents.first().get("Whole").unwrap(), "");
+            let took = started.elapsed();
+            assert!(took.as_secs() < 5, "{what}: {took:?}");
+        }
+    }
+
+    /// Schemas in schemas, each with thousands more after the next one.
+    #[test]
+    fn nothing_more_is_looked_at_when_there_is_no_more_room() {
+        for kind in ["allOf", "oneOf"] {
+            let more = vec!["{}"; 50_000].join(",");
+            let one = |n: usize| {
+                let next = n + 1;
+                format!(r##""S{n}": {{ "{kind}": [{{ "$ref": "#/S{next}" }}, {more}] }}"##)
+            };
+            let all: Vec<String> = (0..30).map(one).collect();
+            let text = format!(r#"{{ {}, "S30": {{}} }}"#, all.join(","));
+            let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
+            let first = documents.first().get("S0").unwrap();
+            let started = std::time::Instant::now();
+            for _ in 0..200 {
+                let mut samples = Samples::new(&documents, false, 1_000);
+                let _ = samples.of(first, "");
+                assert!(samples.is_cut, "{kind}");
+            }
+            let took = started.elapsed();
+            assert!(took.as_secs() < 5, "{kind}: {took:?}");
+        }
+    }
+
+    /// The same in an example that is looked at beside its schema.
+    #[test]
+    fn what_has_no_secret_is_looked_at_too() {
+        let look = |schema: &str, value: &Node, times: usize| {
+            let text = format!(r#"{{ "Whole": {{ {schema} }} }}"#);
+            let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
+            documents.passwords();
+            let whole = documents.first().get("Whole").unwrap();
+            let started = std::time::Instant::now();
+            let all = (0..times)
+                .all(|_| Samples::new(&documents, false, LARGEST).mark(value, whole, "a"));
+            let took = started.elapsed();
+            assert!(took.as_secs() < 5, "{took:?}");
+            all
+        };
+        // A long text that each one of thousands of schemas could say something of.
+        let many = |n: usize| vec!["{}"; n].join(",");
+        let long = Node::text("a".repeat(20_000));
+        assert!(!look(&format!(r#""allOf": [{}]"#, many(10_000)), &long, 1));
+        // A list with less than what its schema says that is in it.
+        let first = format!(r#""prefixItems": [{}]"#, many(200_000));
+        assert!(look(&first, &Node::List(Vec::new()), 20_000));
+    }
+
+    /// It is told that there are more, also when the first one is cut.
+    #[test]
+    fn the_first_shape_is_made_and_the_others_are_told() {
+        for (shapes, others) in [
+            ("{ type: 'null' }, { type: string }", false),
+            ("{ type: string }, { type: 'null' }", false),
+            (
+                "{ type: string }, { type: 'null' }, { type: integer }",
+                true,
+            ),
+            ("{ $ref: '#/Gone' }, { type: string }", true),
+            ("{ $ref: '#/Long' }, { type: string }", true),
+        ] {
+            let long = "x".repeat(LARGEST);
+            let text = format!(
+                "Whole: {{ oneOf: [{shapes}] }}\nLong: {{ properties: {{ a: {{ type: string }}, b: {{ example: {long} }} }} }}"
+            );
+            let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
+            let mut samples = Samples::new(&documents, false, LARGEST);
+            let made = samples.of(documents.first().get("Whole").unwrap(), "");
+            assert!(made.is_some(), "{shapes}");
+            assert_eq!(samples.others.contains("oneOf"), others, "{shapes}");
+            assert_eq!(samples.is_cut, shapes.contains("Long"), "{shapes}");
+        }
     }
 
     #[test]
