@@ -298,6 +298,15 @@ export const commands = {
 	deleteCookie: (environment: string | null, id: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_cookie", { environment, id })),
 	/**  Deletes the ones of that environment, and no other's. */
 	clearCookies: (environment: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_cookies", { environment })),
+	/**
+	 *  Whether the ones of an environment are kept, and what is wrong with it. They are read now, if
+	 *  nobody had.
+	 */
+	cookiesKept: (environment: string) => typedError<KeptItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("cookies_kept", { environment })),
+	/**  Keeps them from now on. A guarded environment asks first: `said_yes` is what the person answered. */
+	keepCookies: (environment: string, saidYes: boolean) => typedError<KeepingItem, CommandError_Serialize>(__TAURI_INVOKE("keep_cookies", { environment, saidYes })),
+	/**  Deletes what was kept of them. The ones that there are go on until the app closes. */
+	keepCookiesNoMore: (environment: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("keep_cookies_no_more", { environment })),
 	/**  The last sends of the ones that are what is `sought`, or the ones before `before`. */
 	listHistory: (sought: SoughtItem_Deserialize, before: PastId | null) => typedError<HistoryPageItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_history", { sought, before })),
 	/**
@@ -851,6 +860,8 @@ review: number } |
 { kind: "clientFile"; problem: ClientFileProblemItem } | 
 /**  A cookie that the person wrote is not kept. The others are as they were. */
 { kind: "cookie"; problem: CookieProblemItem } | 
+/**  The cookies of an environment are not kept after closing the app, or are not deleted. */
+{ kind: "cookiesNotKept"; problem: KeptProblemItem_Deserialize } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */
@@ -955,6 +966,8 @@ review: number } |
 { kind: "clientFile"; problem: ClientFileProblemItem } | 
 /**  A cookie that the person wrote is not kept. The others are as they were. */
 { kind: "cookie"; problem: CookieProblemItem } | 
+/**  The cookies of an environment are not kept after closing the app, or are not deleted. */
+{ kind: "cookiesNotKept"; problem: KeptProblemItem_Serialize } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */
@@ -1008,7 +1021,10 @@ export type CookieItem_Deserialize = {
 	/**  Whether it goes only by HTTPS, or to this machine. */
 	secure: boolean,
 	httpOnly: boolean,
-	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	/**
+	 *  In milliseconds since 1970; `null` when it lasts until the app closes, or until
+	 *  nobody uses it where they are kept.
+	 */
 	expires?: number | null,
 };
 
@@ -1023,7 +1039,10 @@ export type CookieItem_Serialize = {
 	/**  Whether it goes only by HTTPS, or to this machine. */
 	secure: boolean,
 	httpOnly: boolean,
-	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	/**
+	 *  In milliseconds since 1970; `null` when it lasts until the app closes, or until
+	 *  nobody uses it where they are kept.
+	 */
 	expires: number | null,
 };
 
@@ -1042,7 +1061,10 @@ export type CookieWrittenItem_Deserialize = {
 	path: string,
 	secure: boolean,
 	httpOnly: boolean,
-	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	/**
+	 *  In milliseconds since 1970; `null` when it lasts until the app closes, or until
+	 *  nobody uses it where they are kept.
+	 */
 	expires?: number | null,
 };
 
@@ -1055,7 +1077,10 @@ export type CookieWrittenItem_Serialize = {
 	path: string,
 	secure: boolean,
 	httpOnly: boolean,
-	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	/**
+	 *  In milliseconds since 1970; `null` when it lasts until the app closes, or until
+	 *  nobody uses it where they are kept.
+	 */
 	expires: number | null,
 };
 
@@ -1683,7 +1708,40 @@ export type InheritedTimesItem_Serialize = {
 
 export type KeepForItem = "week" | "month" | "year" | "always";
 
+/**  What comes of asking for them to be kept. */
+export type KeepingItem = "kept" | 
+/**  Nothing is kept: its environment asks before. */
+"asks";
+
 export type KeptAsItem = "used" | "pinned" | "unpinned";
+
+/**  Whether the cookies of an environment are kept after closing the app. */
+export type KeptItem = KeptItem_Serialize | KeptItem_Deserialize;
+
+/**  Whether the cookies of an environment are kept after closing the app. */
+export type KeptItem_Deserialize = {
+	on: boolean,
+	problem?: KeptProblemItem_Deserialize | null,
+};
+
+/**  Whether the cookies of an environment are kept after closing the app. */
+export type KeptItem_Serialize = {
+	on: boolean,
+	problem: KeptProblemItem_Serialize | null,
+};
+
+/**  Why the cookies of an environment are not kept, or the ones that were are not there. */
+export type KeptProblemItem = KeptProblemItem_Serialize | KeptProblemItem_Deserialize;
+
+/**  Why the cookies of an environment are not kept, or the ones that were are not there. */
+export type KeptProblemItem_Deserialize = { kind: "noPlace" } | { kind: "keychain"; problem: SecretProblemItem_Deserialize } | 
+/**  Its key is gone, or it is not the file that was written. */
+{ kind: "notOpened" } | { kind: "notRead"; detail: string } | { kind: "notWritten"; detail: string } | { kind: "notDeleted"; detail: string };
+
+/**  Why the cookies of an environment are not kept, or the ones that were are not there. */
+export type KeptProblemItem_Serialize = { kind: "noPlace" } | { kind: "keychain"; problem: SecretProblemItem_Serialize } | 
+/**  Its key is gone, or it is not the file that was written. */
+{ kind: "notOpened" } | { kind: "notRead"; detail: string } | { kind: "notWritten"; detail: string } | { kind: "notDeleted"; detail: string };
 
 export type KeyPlaceItem = "header" | "query";
 

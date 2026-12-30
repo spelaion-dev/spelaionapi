@@ -18,6 +18,8 @@ spelaionapi-system-proxy = { path = "crates/spelaionapi-system-proxy" }
 # It takes out of a page all that is not how it looks, before a window draws it.
 ammonia = "4"
 async-trait = "0.1"
+# It encrypts the cookies that are kept (ADR-018): the same that does it for TLS.
+aws-lc-rs = { version = "1", default-features = false, features = ["aws-lc-sys", "alloc"] }
 base64 = "0.23"
 # A response's `Content-Encoding`: brotli, gzip and zstd, each in Rust alone, since what they
 # read comes from any server.

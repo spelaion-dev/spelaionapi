@@ -1,0 +1,332 @@
+//! The cookies that are kept after closing the app (ADR-018): one file for each environment whose
+//! cookies the person chose to keep, encrypted with a key that is only in the system's keychain.
+//! Only bytes and files are here: which cookies there are, `cookies.rs` says.
+
+use std::collections::HashMap;
+use std::io;
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::time::{Duration, SystemTime};
+
+use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
+use aws_lc_rs::rand;
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
+use sha2::{Digest, Sha256};
+use spelaion_files::Secret;
+use spelaion_files::atomic::{self, NewFileMode};
+use spelaion_files::keychain::{Keychain, KeychainError, forget, remember};
+use spelaion_files::keychain_names::KeychainScope;
+
+/// How a file starts. One that is only this has no cookie: it says that they are kept.
+const START: &[u8] = b"SpelaionAPI cookies 1\n";
+/// None is kept for longer without being used.
+pub(super) const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
+
+/// Why the cookies of an environment are not kept, or the ones that were are not there.
+#[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
+pub enum KeptProblem {
+    #[error("there is no folder to keep the cookies in")]
+    NoPlace,
+    #[error("{0}")]
+    Keychain(KeychainError),
+    /// Its key is gone, or it is not the file that was written.
+    #[error("the file of the cookies could not be opened with its key")]
+    NotOpened,
+    #[error("the file of the cookies could not be read: {0}")]
+    NotRead(String),
+    #[error("the file of the cookies could not be written: {0}")]
+    NotWritten(String),
+    #[error("the file of the cookies could not be deleted: {0}")]
+    NotDeleted(String),
+}
+
+impl From<KeychainError> for KeptProblem {
+    fn from(error: KeychainError) -> Self {
+        Self::Keychain(error)
+    }
+}
+
+type Key = [u8; 32];
+
+/// What is known of the file of an environment.
+#[derive(Default)]
+enum File {
+    /// Nobody has looked.
+    #[default]
+    Unread,
+    /// There is none: they are only in memory.
+    Off,
+    On {
+        /// `None`: there is none yet, or it did not open what there was.
+        key: Option<Key>,
+        problem: Option<KeptProblem>,
+    },
+    /// It is there and could not be looked at. It may be all right: it is not written over.
+    Closed(KeptProblem),
+}
+
+/// Whether the cookies of an environment are kept.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct Kept {
+    /// The person chose it.
+    pub on: bool,
+    pub problem: Option<KeptProblem>,
+}
+
+/// The files. All of it can wait for the disk or for the person, whom the keychain may ask: never
+/// on an async runtime's thread.
+pub(super) struct Files {
+    folder: PathBuf,
+    keychain: Arc<dyn Keychain>,
+    /// By the name of the file. Each has its own lock: one that waits stops no other.
+    all: Mutex<HashMap<String, Arc<Mutex<File>>>>,
+}
+
+fn locked<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
+    mutex.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+impl Files {
+    pub fn new(folder: PathBuf, keychain: Arc<dyn Keychain>) -> Self {
+        Self {
+            folder,
+            keychain,
+            all: Mutex::default(),
+        }
+    }
+
+    fn of(&self, environment: &str) -> Arc<Mutex<File>> {
+        let mut all = locked(&self.all);
+        all.entry(name_of(environment)).or_default().clone()
+    }
+
+    pub fn kept(&self, environment: &str) -> Kept {
+        match &*locked(&self.of(environment)) {
+            File::Unread | File::Off => Kept::default(),
+            File::On { problem, .. } => Kept {
+                on: true,
+                problem: problem.clone(),
+            },
+            File::Closed(problem) => Kept {
+                on: true,
+                problem: Some(problem.clone()),
+            },
+        }
+    }
+
+    /// Reads the file of an environment, the first time that it is asked. `found` is given whether
+    /// they are kept and what it has, before anybody else can write it.
+    pub fn open(&self, environment: &str, found: impl FnOnce(bool, Option<Vec<u8>>)) {
+        let file = self.of(environment);
+        let mut file = locked(&file);
+        if !matches!(*file, File::Unread) {
+            return;
+        }
+        let (now, text) = self.read(environment);
+        *file = now;
+        found(!matches!(*file, File::Off), text);
+    }
+
+    fn read(&self, environment: &str) -> (File, Option<Vec<u8>>) {
+        let written = match std::fs::read(self.path(environment)) {
+            Ok(written) => written,
+            Err(error) if error.kind() == io::ErrorKind::NotFound => return (File::Off, None),
+            Err(error) => {
+                let problem = KeptProblem::NotRead(error.to_string());
+                return (File::Closed(problem), None);
+            }
+        };
+        if written == START {
+            let (key, problem) = (None, None);
+            return (File::On { key, problem }, None);
+        }
+        let key = match self.key(environment) {
+            Ok(key) => key,
+            // It may answer the next time.
+            Err(error) => return (File::Closed(error.into()), None),
+        };
+        let text = key.and_then(|key| opened(&written, &key, environment));
+        let problem = text.is_none().then_some(KeptProblem::NotOpened);
+        (File::On { key, problem }, text)
+    }
+
+    fn key(&self, environment: &str) -> Result<Option<Key>, KeychainError> {
+        if !self.keychain.available() {
+            return Err(KeychainError::Unavailable);
+        }
+        let kept = self.keychain.get(&entry(environment))?;
+        let key = kept.and_then(|key| STANDARD.decode(key.expose()).ok());
+        Ok(key.and_then(|key| key.try_into().ok()))
+    }
+
+    /// Makes a file for the cookies of an environment, with what `text` gives. When it cannot be,
+    /// all is as it was.
+    pub fn turn_on(
+        &self,
+        environment: &str,
+        text: impl FnOnce() -> Option<Vec<u8>>,
+    ) -> Result<(), KeptProblem> {
+        let file = self.of(environment);
+        let mut file = locked(&file);
+        match &*file {
+            File::Unread | File::Off => {}
+            File::On { .. } => return Ok(()),
+            File::Closed(problem) => return Err(problem.clone()),
+        }
+        let key = self.new_key(environment)?;
+        let written = match text() {
+            None => self.write(environment, START),
+            Some(text) => self.write_text(environment, &key, text),
+        };
+        if let Err(problem) = written {
+            // What matters is told already.
+            let _ = forget(self.keychain.as_ref(), &entry(environment), &[]);
+            return Err(problem);
+        }
+        *file = File::On {
+            key: Some(key),
+            problem: None,
+        };
+        Ok(())
+    }
+
+    /// Deletes the file of an environment, and then its key. What it had is no longer there even if
+    /// the key could not be deleted.
+    pub fn turn_off(&self, environment: &str) -> Result<(), KeptProblem> {
+        let file = self.of(environment);
+        let mut file = locked(&file);
+        let path = self.path(environment);
+        match std::fs::remove_file(path) {
+            Ok(()) => {}
+            // There may be none, and never have been: its keychain is not asked for anything.
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {
+                let was_on = matches!(*file, File::On { .. } | File::Closed(_));
+                *file = File::Off;
+                if !was_on {
+                    return Ok(());
+                }
+            }
+            Err(error) => return Err(KeptProblem::NotDeleted(error.to_string())),
+        }
+        *file = File::Off;
+        Ok(forget(self.keychain.as_ref(), &entry(environment), &[])?)
+    }
+
+    /// Writes what `text` gives, which is asked for once nobody else can write. Only where they are
+    /// kept; what goes wrong is told by [`Files::kept`].
+    pub fn save(&self, environment: &str, text: impl FnOnce() -> Option<Vec<u8>>) {
+        let file = self.of(environment);
+        let mut file = locked(&file);
+        let File::On { key, problem } = &mut *file else {
+            return;
+        };
+        let text = text();
+        // What does not open is written over only by something new.
+        if text.is_none() && *problem == Some(KeptProblem::NotOpened) {
+            return;
+        }
+        let written = match (&key, text) {
+            (_, None) => self.write(environment, START),
+            (Some(key), Some(text)) => self.write_text(environment, key, text),
+            (None, Some(text)) => self.new_key(environment).and_then(|new| {
+                *key = Some(new);
+                self.write_text(environment, &new, text)
+            }),
+        };
+        *problem = written.err();
+    }
+
+    fn new_key(&self, environment: &str) -> Result<Key, KeptProblem> {
+        let mut key = Key::default();
+        rand::fill(&mut key).map_err(|error| KeptProblem::NotWritten(error.to_string()))?;
+        let kept = Secret::new(STANDARD.encode(key));
+        remember(self.keychain.as_ref(), &entry(environment), &kept)?;
+        Ok(key)
+    }
+
+    fn write_text(&self, environment: &str, key: &Key, text: Vec<u8>) -> Result<(), KeptProblem> {
+        let sealed = sealed(text, key, environment);
+        let sealed = sealed.ok_or_else(|| KeptProblem::NotWritten("AES-256-GCM".into()))?;
+        self.write(environment, &sealed)
+    }
+
+    fn write(&self, environment: &str, written: &[u8]) -> Result<(), KeptProblem> {
+        std::fs::create_dir_all(&self.folder)
+            .and_then(|()| {
+                let path = self.path(environment);
+                atomic::replace(&path, written, NewFileMode::OwnerOnly)
+            })
+            .map_err(|error| KeptProblem::NotWritten(error.to_string()))
+    }
+
+    /// Takes the cookies out of the files that nobody wrote for so long that all of them are over:
+    /// no environment may ever be opened again. That they are kept stays said.
+    pub fn forget_old(&self, now: SystemTime) {
+        // One that cannot be looked at is over all the same when it is opened.
+        let files = std::fs::read_dir(&self.folder).into_iter().flatten();
+        for file in files.flatten() {
+            let path = file.path();
+            let is_one = path.extension().is_some_and(|own| own == EXTENSION);
+            let Some(name) = path.file_stem().and_then(|name| name.to_str()) else {
+                continue;
+            };
+            // Its environment may be in use by now, and write it meanwhile.
+            let own = locked(&self.all)
+                .entry(name.to_owned())
+                .or_default()
+                .clone();
+            let _own = locked(&own);
+            // Not `file.metadata()`: on Windows it is of when the folder was listed.
+            let is_old = std::fs::symlink_metadata(&path).is_ok_and(|meta| {
+                let written = meta.modified().ok();
+                let since = written.and_then(|written| now.duration_since(written).ok());
+                meta.is_file()
+                    && meta.len() != START.len() as u64
+                    && since.is_some_and(|since| since > UNUSED)
+            });
+            if is_one && is_old {
+                let _ = atomic::replace(&path, START, NewFileMode::OwnerOnly);
+            }
+        }
+    }
+
+    fn path(&self, environment: &str) -> PathBuf {
+        let name = format!("{}.{EXTENSION}", name_of(environment));
+        self.folder.join(name)
+    }
+}
+
+const EXTENSION: &str = "cookies";
+
+/// It does not say which environment it is of.
+fn name_of(environment: &str) -> String {
+    let digest = Sha256::digest(environment.as_bytes());
+    digest[..16].iter().map(|b| format!("{b:02x}")).collect()
+}
+
+fn entry(environment: &str) -> String {
+    KeychainScope::Person.entry(&format!("api/cookies/{}", name_of(environment)))
+}
+
+/// What is authenticated and not written: the file of one environment does not open in another's
+/// place.
+fn beside(environment: &str) -> Aad<Vec<u8>> {
+    Aad::from([START, environment.as_bytes()].concat())
+}
+
+/// `text` as it is written: with another nonce each time.
+fn sealed(mut text: Vec<u8>, key: &Key, environment: &str) -> Option<Vec<u8>> {
+    let key = RandomizedNonceKey::new(&AES_256_GCM, key).ok()?;
+    let nonce = key.seal_in_place_append_tag(beside(environment), &mut text);
+    Some([START, nonce.ok()?.as_ref(), &text].concat())
+}
+
+fn opened(written: &[u8], key: &Key, environment: &str) -> Option<Vec<u8>> {
+    let (nonce, text) = written.strip_prefix(START)?.split_at_checked(NONCE_LEN)?;
+    let key = RandomizedNonceKey::new(&AES_256_GCM, key).ok()?;
+    let nonce = Nonce::try_assume_unique_for_key(nonce).ok()?;
+    let mut text = text.to_vec();
+    let opened = key.open_in_place(nonce, beside(environment), &mut text);
+    Some(opened.ok()?.to_vec())
+}

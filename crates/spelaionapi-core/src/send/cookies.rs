@@ -1,14 +1,18 @@
 //! The cookies that servers set, and which of them go with a request (RFC 6265, and what browsers
-//! do since). Each environment has its own, and none goes to another. They are only in memory:
-//! one can be a session, and a secret is never written to a file. Kept apart so that a change here
-//! needs a person (`.github/CODEOWNERS`).
+//! do since). Each environment has its own, and none goes to another. They are only in memory, unless
+//! the person chose to keep the ones of an environment (ADR-018), which `kept_cookies.rs` encrypts.
+//! Kept apart so that a change here needs a person (`.github/CODEOWNERS`).
 
-use std::collections::HashMap;
-use std::sync::{Mutex, MutexGuard, PoisonError};
+use std::collections::{HashMap, HashSet};
+use std::path::PathBuf;
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
+use serde::{Deserialize, Serialize};
+use spelaion_files::keychain::Keychain;
 use url::Host;
 
+use super::kept_cookies::{Files, Kept, KeptProblem, UNUSED};
 use super::outgoing::Outgoing;
 
 /// The longest name and value together: what browsers take.
@@ -18,6 +22,8 @@ const MOST_OF_A_DOMAIN: usize = 100;
 const MOST: usize = 1000;
 /// No cookie lasts longer, whatever its server says.
 const LONGEST_LIFE: Duration = Duration::from_secs(400 * 24 * 60 * 60);
+/// That one was used is noted once in this time, for its file not to be written with each send.
+const A_DAY: Duration = Duration::from_secs(24 * 60 * 60);
 
 /// It may be a session: it has no `Debug`.
 #[derive(Clone)]
@@ -31,8 +37,10 @@ struct Cookie {
     path: String,
     secure: bool,
     http_only: bool,
-    /// `None`: until the app ends.
+    /// `None`: until the app ends, or until nobody uses it where they are kept.
     expires: Option<SystemTime>,
+    /// When it was set or sent, or up to a day before.
+    used: SystemTime,
 }
 
 /// A cookie as it is shown: without its value, which is asked for apart.
@@ -102,12 +110,32 @@ pub enum CookieProblem {
 struct Jars {
     last: u32,
     by_environment: HashMap<Option<String>, Vec<Cookie>>,
+    /// The environments whose file was looked for, and of those the ones that keep theirs.
+    looked: HashSet<String>,
+    kept: HashSet<String>,
+}
+
+/// A cookie in its file.
+#[derive(Serialize, Deserialize)]
+struct Written {
+    name: String,
+    value: String,
+    domain: String,
+    host_only: bool,
+    path: String,
+    secure: bool,
+    http_only: bool,
+    /// In seconds since 1970, as `used`.
+    expires: Option<u64>,
+    used: u64,
 }
 
 /// The cookies of every environment, by its key.
 #[derive(Default)]
 pub(super) struct Cookies {
     jars: Mutex<Jars>,
+    /// `None`: none is ever kept, nor read from where the app keeps them.
+    files: Option<Files>,
 }
 
 impl Cookies {
@@ -115,15 +143,144 @@ impl Cookies {
         self.jars.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Keeps what the answer to `asked` sets.
+    /// The same, that keeps in `folder` the ones of the environments that the person chooses.
+    pub fn kept_in(folder: PathBuf, keychain: Arc<dyn Keychain>) -> Self {
+        Self {
+            jars: Mutex::default(),
+            files: Some(Files::new(folder, keychain)),
+        }
+    }
+
+    /// Whether [`Cookies::open`] has something to do.
+    pub fn is_to_be_opened(&self, environment: &Option<String>) -> bool {
+        let is_new = |own: &String| !self.jars().looked.contains(own);
+        self.files.is_some() && environment.as_ref().is_some_and(is_new)
+    }
+
+    /// Reads the ones that were kept of an environment, the first time that it is asked. It can wait
+    /// for the keychain: not on an async runtime's thread, as all that has to do with the file.
+    pub fn open(&self, environment: &Option<String>, now: SystemTime) {
+        let (Some(files), Some(own)) = (&self.files, environment) else {
+            return;
+        };
+        files.open(own, |is_kept, text| {
+            let kept = text.and_then(|text| serde_json::from_slice::<Vec<Written>>(&text).ok());
+            let kept = kept.into_iter().flatten();
+            let mut jars = self.jars();
+            for mut cookie in kept.filter_map(|one| Cookie::kept(one, now)) {
+                jars.last = jars.last.wrapping_add(1);
+                cookie.id = jars.last;
+                let jar = jars.by_environment.entry(environment.clone()).or_default();
+                if !jar.iter().any(|own| own.is_same(&cookie)) {
+                    add(jar, cookie);
+                }
+            }
+            jars.looked.insert(own.clone());
+            if is_kept {
+                jars.kept.insert(own.clone());
+            }
+        });
+    }
+
+    fn is_kept(&self, environment: &Option<String>) -> bool {
+        let jars = self.jars();
+        environment
+            .as_ref()
+            .is_some_and(|own| jars.kept.contains(own))
+    }
+
+    /// Writes the file of an environment, if its cookies are kept.
+    pub fn save(&self, environment: &Option<String>, now: SystemTime) {
+        if let (Some(files), Some(own)) = (&self.files, environment) {
+            files.save(own, || self.text_of(environment, now));
+        }
+    }
+
+    /// `None`: there is nothing to keep.
+    fn text_of(&self, environment: &Option<String>, now: SystemTime) -> Option<Vec<u8>> {
+        let jars = self.jars();
+        let jar = jars.by_environment.get(environment)?;
+        let kept: Vec<Written> = (jar.iter())
+            .filter(|cookie| !cookie.is_over(now) && !cookie.is_unused(now))
+            .map(Cookie::written)
+            .collect();
+        (!kept.is_empty())
+            .then(|| serde_json::to_vec(&kept).ok())
+            .flatten()
+    }
+
+    /// Whether they are kept, and what is wrong with it.
+    pub fn kept(&self, environment: &Option<String>) -> Kept {
+        match (&self.files, environment) {
+            (Some(files), Some(own)) => files.kept(own),
+            (None, _) | (_, None) => Kept::default(),
+        }
+    }
+
+    /// Keeps from now on the ones of `environment`, with the ones that there are.
+    pub fn keep(&self, environment: String, now: SystemTime) -> Result<(), KeptProblem> {
+        let Some(files) = &self.files else {
+            return Err(KeptProblem::NoPlace);
+        };
+        let own = Some(environment.clone());
+        self.open(&own, now);
+        files.turn_on(&environment, || self.text_of(&own, now))?;
+        self.jars().kept.insert(environment);
+        Ok(())
+    }
+
+    /// Deletes what was kept of `environment`. The ones that there are go on until the app closes.
+    pub fn keep_no_more(&self, environment: &str) -> Result<(), KeptProblem> {
+        let Some(files) = &self.files else {
+            return Ok(());
+        };
+        let done = files.turn_off(environment);
+        let mut jars = self.jars();
+        jars.looked.insert(environment.to_owned());
+        jars.kept.remove(environment);
+        done
+    }
+
+    pub fn forget_old(&self, now: SystemTime) {
+        if let Some(files) = &self.files {
+            files.forget_old(now);
+        }
+    }
+
+    /// Notes that the ones of `asked` are used. Whether its file has to be written.
+    pub fn use_for(&self, environment: &Option<String>, asked: &Outgoing, now: SystemTime) -> bool {
+        let is_kept = self.is_kept(environment);
+        let mut jars = self.jars();
+        let jar = jars.by_environment.get_mut(environment);
+        let (Some(at), Some(jar)) = (Place::of(asked), jar) else {
+            return false;
+        };
+        let mut is_noted = false;
+        for cookie in jar.iter_mut().filter(|cookie| cookie.is_for(&at)) {
+            if now
+                .duration_since(cookie.used)
+                .map_or(true, |since| since >= A_DAY)
+            {
+                cookie.used = now;
+                is_noted = true;
+            }
+        }
+        is_kept && is_noted
+    }
+
+    /// Keeps what the answer to `asked` sets. Whether its file has to be written.
     pub fn take<'a>(
         &self,
         environment: &Option<String>,
         asked: &Outgoing,
         set: impl Iterator<Item = &'a [u8]>,
         now: SystemTime,
-    ) {
-        let Some(at) = Place::of(asked) else { return };
+    ) -> bool {
+        let Some(at) = Place::of(asked) else {
+            return false;
+        };
+        let is_kept = self.is_kept(environment);
+        let mut is_changed = false;
         let mut jars = self.jars();
         for text in set {
             let Some(mut cookie) = read(text, &at, now) else {
@@ -133,7 +290,9 @@ impl Cookies {
             cookie.id = jars.last;
             let jar = jars.by_environment.entry(environment.clone()).or_default();
             put(jar, cookie, &at, now);
+            is_changed = true;
         }
+        is_kept && is_changed
     }
 
     /// The `Cookie` header of `asked`, if there is one for it.
@@ -285,6 +444,7 @@ impl CookieWritten {
             expires: self
                 .expires
                 .map(|end| furthest.map_or(end, |most| end.min(most))),
+            used: now,
         };
         if cookie.is_over(now) {
             return Err(CookieProblem::Over);
@@ -370,6 +530,49 @@ impl Cookie {
         self.expires.is_some_and(|end| end <= now)
     }
 
+    /// For so long that it is not kept.
+    fn is_unused(&self, now: SystemTime) -> bool {
+        let since = now.duration_since(self.used);
+        since.is_ok_and(|since| since >= UNUSED)
+    }
+
+    fn written(&self) -> Written {
+        Written {
+            name: self.name.clone(),
+            value: self.value.clone(),
+            domain: self.domain.to_string(),
+            host_only: self.host_only,
+            path: self.path.clone(),
+            secure: self.secure,
+            http_only: self.http_only,
+            expires: self.expires.map(seconds_since_1970),
+            used: seconds_since_1970(self.used),
+        }
+    }
+
+    /// One of a file, if it is still to be used.
+    fn kept(written: Written, now: SystemTime) -> Option<Self> {
+        let at = |seconds| UNIX_EPOCH.checked_add(Duration::from_secs(seconds));
+        let expires = match written.expires {
+            Some(end) => Some(at(end)?),
+            None => None,
+        };
+        let cookie = Self {
+            id: 0,
+            name: written.name,
+            value: written.value,
+            domain: Host::parse(&written.domain).ok()?,
+            host_only: written.host_only,
+            path: written.path,
+            secure: written.secure,
+            http_only: written.http_only,
+            expires,
+            // With a clock that was wrong it would never be over.
+            used: at(written.used)?.min(now),
+        };
+        (!cookie.is_over(now) && !cookie.is_unused(now)).then_some(cookie)
+    }
+
     fn is_for(&self, at: &Place) -> bool {
         let is_its_host = if self.host_only {
             self.domain == at.host
@@ -385,6 +588,12 @@ impl Cookie {
             && self.host_only == other.host_only
             && self.path == other.path
     }
+}
+
+fn seconds_since_1970(time: SystemTime) -> u64 {
+    time.duration_since(UNIX_EPOCH)
+        .unwrap_or_default()
+        .as_secs()
 }
 
 /// Whether `host` is `domain`, or is below it.
@@ -543,6 +752,7 @@ fn read(text: &[u8], at: &Place, now: SystemTime) -> Option<Cookie> {
         secure: said.secure,
         http_only: said.http_only,
         expires: said.expires,
+        used: now,
     })
 }
 
@@ -614,6 +824,10 @@ fn days_since_1970(year: u64, month: u64, day: u64) -> Option<u64> {
     let days = year * 365 + year / 4 - year / 100 + year / 400 + of_the_year;
     days.checked_sub(719_468)
 }
+
+#[cfg(test)]
+#[path = "kept_cookies_tests.rs"]
+mod kept_tests;
 
 #[cfg(test)]
 mod tests {

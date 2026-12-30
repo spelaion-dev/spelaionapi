@@ -1,5 +1,5 @@
-//! The cookies of each environment, to be seen, written and deleted. The core has them, only in memory, and
-//! decides where each one goes. Its value may be a session: it is given apart, when it is asked
+//! The cookies of each environment, to be seen, written and deleted. The core has them, keeps the
+//! ones that the person chose (ADR-018), and decides where each one goes. Its value may be a session: it is given apart, when it is asked
 //! for.
 
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
@@ -7,11 +7,13 @@ use std::time::{Duration, SystemTime, UNIX_EPOCH};
 use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
-use spelaionapi_core::send::{CookieProblem, CookieShown, CookieWritten};
+use spelaionapi_core::environments::Keeping;
+use spelaionapi_core::send::{CookieProblem, CookieShown, CookieWritten, Kept, KeptProblem};
 use spelaionapi_desktop_macros::command;
 use tauri::State;
 
-use crate::environments::key;
+use crate::answers::blocking;
+use crate::environments::{SecretProblemItem, key, opened};
 use crate::error::{CmdResult, CommandError};
 use crate::sends::Sends;
 
@@ -28,7 +30,8 @@ pub struct CookieItem {
     /// Whether it goes only by HTTPS, or to this machine.
     pub secure: bool,
     pub http_only: bool,
-    /// In milliseconds since 1970; `null` when it lasts until the app closes.
+    /// In milliseconds since 1970; `null` when it lasts until the app closes, or until
+    /// nobody uses it where they are kept.
     #[specta(type = Option<Number>)]
     pub expires: Option<i64>,
 }
@@ -64,7 +67,8 @@ pub struct CookieWrittenItem {
     pub path: String,
     pub secure: bool,
     pub http_only: bool,
-    /// In milliseconds since 1970; `null` when it lasts until the app closes.
+    /// In milliseconds since 1970; `null` when it lasts until the app closes, or until
+    /// nobody uses it where they are kept.
     #[specta(type = Option<Number>)]
     pub expires: Option<i64>,
 }
@@ -148,14 +152,97 @@ impl From<CookieProblem> for CommandError {
     }
 }
 
+/// Why the cookies of an environment are not kept, or the ones that were are not there.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum KeptProblemItem {
+    NoPlace,
+    Keychain {
+        problem: SecretProblemItem,
+    },
+    /// Its key is gone, or it is not the file that was written.
+    NotOpened,
+    NotRead {
+        detail: String,
+    },
+    NotWritten {
+        detail: String,
+    },
+    NotDeleted {
+        detail: String,
+    },
+}
+
+impl From<KeptProblem> for KeptProblemItem {
+    fn from(problem: KeptProblem) -> Self {
+        match problem {
+            KeptProblem::NoPlace => Self::NoPlace,
+            KeptProblem::Keychain(error) => Self::Keychain {
+                problem: error.into(),
+            },
+            KeptProblem::NotOpened => Self::NotOpened,
+            KeptProblem::NotRead(detail) => Self::NotRead { detail },
+            KeptProblem::NotWritten(detail) => Self::NotWritten { detail },
+            KeptProblem::NotDeleted(detail) => Self::NotDeleted { detail },
+        }
+    }
+}
+
+impl From<KeptProblem> for CommandError {
+    fn from(problem: KeptProblem) -> Self {
+        Self::CookiesNotKept {
+            problem: problem.into(),
+        }
+    }
+}
+
+/// Whether the cookies of an environment are kept after closing the app.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct KeptItem {
+    pub on: bool,
+    pub problem: Option<KeptProblemItem>,
+}
+
+impl From<Kept> for KeptItem {
+    fn from(kept: Kept) -> Self {
+        Self {
+            on: kept.on,
+            problem: kept.problem.map(KeptProblemItem::from),
+        }
+    }
+}
+
+/// What comes of asking for them to be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum KeepingItem {
+    Kept,
+    /// Nothing is kept: its environment asks before.
+    Asks,
+}
+
+impl From<Keeping> for KeepingItem {
+    fn from(keeping: Keeping) -> Self {
+        match keeping {
+            Keeping::Kept => Self::Kept,
+            Keeping::Asks => Self::Asks,
+        }
+    }
+}
+
 /// The cookies of an environment; with `null`, the ones of what is sent in none.
 #[command]
 pub async fn list_cookies(
     environment: Option<String>,
     sends: State<'_, Sends>,
 ) -> CmdResult<Vec<CookieItem>> {
-    let all = sends.client().cookies(key(environment.as_deref())?);
-    Ok(all.into_iter().map(CookieItem::from).collect())
+    let client = sends.client().clone();
+    blocking(move || {
+        let all = client.cookies(key(environment.as_deref())?);
+        Ok(all.into_iter().map(CookieItem::from).collect())
+    })
+    .await
 }
 
 /// What one of them is worth; `null` when it is not there any more.
@@ -183,8 +270,12 @@ pub async fn write_cookie(
     cookie: CookieWrittenItem,
     sends: State<'_, Sends>,
 ) -> CmdResult<()> {
-    let key = key(environment.as_deref())?;
-    Ok(sends.client().write_cookie(key, id, cookie.into())?)
+    let client = sends.client().clone();
+    blocking(move || {
+        let key = key(environment.as_deref())?;
+        Ok(client.write_cookie(key, id, cookie.into())?)
+    })
+    .await
 }
 
 #[command]
@@ -193,15 +284,58 @@ pub async fn delete_cookie(
     id: u32,
     sends: State<'_, Sends>,
 ) -> CmdResult<()> {
-    let key = key(environment.as_deref())?;
-    sends.client().delete_cookie(key, id);
-    Ok(())
+    let client = sends.client().clone();
+    blocking(move || {
+        client.delete_cookie(key(environment.as_deref())?, id);
+        Ok(())
+    })
+    .await
 }
 
 /// Deletes the ones of that environment, and no other's.
 #[command]
 pub async fn clear_cookies(environment: Option<String>, sends: State<'_, Sends>) -> CmdResult<()> {
-    let key = key(environment.as_deref())?;
-    sends.client().clear_cookies(key);
-    Ok(())
+    let client = sends.client().clone();
+    blocking(move || {
+        client.clear_cookies(key(environment.as_deref())?);
+        Ok(())
+    })
+    .await
+}
+
+/// Whether the ones of an environment are kept, and what is wrong with it. They are read now, if
+/// nobody had.
+#[command]
+pub async fn cookies_kept(environment: String, sends: State<'_, Sends>) -> CmdResult<KeptItem> {
+    let client = sends.client().clone();
+    blocking(move || Ok(client.cookies_kept(&key(Some(&environment))?).into())).await
+}
+
+/// Keeps them from now on. A guarded environment asks first: `said_yes` is what the person answered.
+#[command]
+pub async fn keep_cookies(
+    environment: String,
+    said_yes: bool,
+    sends: State<'_, Sends>,
+) -> CmdResult<KeepingItem> {
+    let client = sends.client().clone();
+    blocking(move || match opened(Some(&environment))? {
+        Some(own) => Ok(own.keep_cookies(&client, said_yes)?.into()),
+        None => Err(CommandError::NoEnvironment { id: environment }),
+    })
+    .await
+}
+
+/// Deletes what was kept of them. The ones that there are go on until the app closes.
+#[command]
+pub async fn keep_cookies_no_more(environment: String, sends: State<'_, Sends>) -> CmdResult<()> {
+    let client = sends.client().clone();
+    blocking(move || {
+        // It may not load, and this is done all the same.
+        if let Some(key) = key(Some(&environment))? {
+            client.keep_cookies_no_more(&key)?;
+        }
+        Ok(())
+    })
+    .await
 }

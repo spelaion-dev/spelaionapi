@@ -399,16 +399,21 @@ pub async fn choose_certificate_file(window: WebviewWindow) -> CmdResult<Option<
 /// Deletes an environment, and the secrets that are only its own. Its cookies go with it.
 #[command]
 pub async fn delete_environment(id: String, sends: State<'_, Sends>) -> CmdResult<()> {
-    let key = key(Some(&id))?;
+    let client = sends.client().clone();
     blocking(move || {
+        let key = key(Some(&id))?;
+        // Before it, as its secrets: if they cannot be deleted, nor is it.
+        if let Some(key) = &key {
+            client.keep_cookies_no_more(key)?;
+        }
         let keychain = SecretSources::system().keychain;
         folders()?
             .delete_environment(&id, keychain.as_ref())
-            .map_err(CommandError::from)
+            .map_err(CommandError::from)?;
+        client.clear_cookies(key);
+        Ok(())
     })
-    .await?;
-    sends.client().clear_cookies(key);
-    Ok(())
+    .await
 }
 
 /// What a variable is worth, as it can be shown.

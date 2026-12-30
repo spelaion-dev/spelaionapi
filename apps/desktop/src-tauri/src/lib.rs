@@ -127,6 +127,9 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             cookies::write_cookie,
             cookies::delete_cookie,
             cookies::clear_cookies,
+            cookies::cookies_kept,
+            cookies::keep_cookies,
+            cookies::keep_cookies_no_more,
             history::list_history,
             history::beside_past,
             history::open_past,
@@ -218,7 +221,7 @@ pub fn run() {
         })
         // Only for `save_body`: no capability lets the page call it.
         .plugin(tauri_plugin_dialog::init())
-        .manage(sends::Sends::default())
+        .manage(sends::Sends::of_the_person())
         .manage(requests::Requests::default())
         .manage(finder::Finding::default())
         .manage(postman::ReadImport::default())
@@ -234,6 +237,7 @@ pub fn run() {
             builder.mount_events(app);
             window::build(app.handle())?;
             history::start(app.handle());
+            sends::start(app.handle());
             Ok(())
         })
         .run(context);

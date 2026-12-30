@@ -13,6 +13,7 @@ mod cookies;
 mod draft;
 mod error;
 mod idle;
+mod kept_cookies;
 mod lifecycle;
 mod outgoing;
 mod payload;
@@ -29,6 +30,7 @@ mod tls;
 mod tls_certificate;
 mod way;
 
+use std::path::Path;
 use std::sync::Arc;
 use std::time::{Duration, SystemTime};
 
@@ -36,6 +38,7 @@ use hyper::body::Incoming;
 use hyper::client::conn::TrySendError;
 use hyper::header::{COOKIE, HOST, HeaderValue, SET_COOKIE};
 use hyper::{Request, Response, Uri};
+use spelaion_files::keychain::Keychain;
 use tokio::sync::{oneshot, watch};
 use tokio::task::JoinHandle;
 use tokio::time::Instant;
@@ -61,6 +64,7 @@ pub use cookies::{CookieProblem, CookieShown, CookieWritten};
 pub use draft::{Draft, DraftProblem, HeaderFrom};
 pub(crate) use draft::{Made, Uses, Whole, address_with, as_it_reads, up_to_path};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
+pub use kept_cookies::{Kept, KeptProblem};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
 pub(crate) use outgoing::{read_header, read_method};
@@ -124,7 +128,7 @@ struct Shared {
     idle: Arc<Idle>,
     routes: Arc<Routes>,
     tls: Arc<TlsConfigs>,
-    cookies: Cookies,
+    cookies: Arc<Cookies>,
     /// The bytes that a body can have, once it is decoded.
     most: Option<u64>,
 }
@@ -137,6 +141,22 @@ impl Shared {
         (!own)
             .then(|| self.cookies.header_for(environment, outgoing, now))
             .flatten()
+    }
+
+    /// Once the ones that were kept are read.
+    async fn cookies_opened(&self, environment: &Option<String>) {
+        if self.cookies.is_to_be_opened(environment) {
+            let (cookies, environment) = (self.cookies.clone(), environment.clone());
+            let opening = move || cookies.open(&environment, SystemTime::now());
+            // With no thread for it they are not read, and it is sent without them.
+            let _ = tokio::task::spawn_blocking(opening).await;
+        }
+    }
+
+    /// Nobody waits for it: the send goes on.
+    fn save_cookies(&self, environment: &Option<String>) {
+        let (cookies, environment) = (self.cookies.clone(), environment.clone());
+        tokio::task::spawn_blocking(move || cookies.save(&environment, SystemTime::now()));
     }
 }
 
@@ -160,6 +180,18 @@ impl Client {
     pub fn keeping_at_most(most: u64) -> Self {
         let shared = Shared {
             most: Some(most),
+            ..Shared::default()
+        };
+        Self {
+            shared: Arc::new(shared),
+        }
+    }
+
+    /// One that keeps in the folder of the person the cookies of the environments that they choose,
+    /// with their keys in `keychain` (ADR-018). Only the app is one: no other reads what was kept.
+    pub fn keeping_cookies(personal: &Path, keychain: Arc<dyn Keychain>) -> Self {
+        let shared = Shared {
+            cookies: Arc::new(Cookies::kept_in(personal.join("api/cookies"), keychain)),
             ..Shared::default()
         };
         Self {
@@ -195,8 +227,38 @@ impl Client {
     }
 
     /// The cookies of an environment, by its key; with `None`, the ones of what is sent in none.
+    /// Where they are kept, this and all that has to do with them can wait for the keychain: it must
+    /// not be on an async runtime's thread.
     pub fn cookies(&self, environment: Option<String>) -> Vec<CookieShown> {
+        self.open_cookies(&environment);
         self.shared.cookies.shown(&environment, SystemTime::now())
+    }
+
+    /// Reads the ones that were kept, for what is sent next not to wait for them.
+    pub fn open_cookies(&self, environment: &Option<String>) {
+        self.shared.cookies.open(environment, SystemTime::now());
+    }
+
+    /// Whether they are kept after closing the app, and what is wrong with it.
+    pub fn cookies_kept(&self, environment: &Option<String>) -> Kept {
+        self.open_cookies(environment);
+        self.shared.cookies.kept(environment)
+    }
+
+    /// Only once a guarded environment was asked about: `OpenEnvironment::keep_cookies`.
+    pub(crate) fn keep_cookies(&self, environment: String) -> Result<(), KeptProblem> {
+        self.shared.cookies.keep(environment, SystemTime::now())
+    }
+
+    /// Deletes the file of an environment and its key. Its cookies go on until the app closes.
+    pub fn keep_cookies_no_more(&self, environment: &str) -> Result<(), KeptProblem> {
+        self.shared.cookies.keep_no_more(environment)
+    }
+
+    /// Takes out of every file the cookies that nobody used for too long, also of the environments
+    /// that are not opened again.
+    pub fn forget_old_cookies(&self) {
+        self.shared.cookies.forget_old(SystemTime::now());
     }
 
     /// What one of them is worth. `None` when it is not there any more.
@@ -212,11 +274,15 @@ impl Client {
         cookie: CookieWritten,
     ) -> Result<(), CookieProblem> {
         let now = SystemTime::now();
-        self.shared.cookies.write(&environment, id, cookie, now)
+        self.open_cookies(&environment);
+        self.shared.cookies.write(&environment, id, cookie, now)?;
+        self.shared.cookies.save(&environment, now);
+        Ok(())
     }
 
     pub fn delete_cookie(&self, environment: Option<String>, id: u32) {
         self.shared.cookies.delete(&environment, id);
+        self.shared.cookies.save(&environment, SystemTime::now());
     }
 
     /// The names of the cookies that would go with `outgoing` in an environment, in order.
@@ -233,7 +299,9 @@ impl Client {
 
     /// Deletes the ones of that environment, and no other's.
     pub fn clear_cookies(&self, environment: Option<String>) {
+        self.open_cookies(&environment);
         self.shared.cookies.clear(&environment);
+        self.shared.cookies.save(&environment, SystemTime::now());
     }
 }
 
@@ -396,7 +464,7 @@ async fn exchange(
             connection,
         } = answer_to(shared, &outgoing, &terms, whole, secrets, lifecycle).await?;
         let headers = response.headers();
-        shared.cookies.take(
+        let is_to_be_saved = shared.cookies.take(
             &terms.environment,
             &outgoing,
             headers
@@ -405,6 +473,9 @@ async fn exchange(
                 .map(HeaderValue::as_bytes),
             SystemTime::now(),
         );
+        if is_to_be_saved {
+            shared.save_cookies(&terms.environment);
+        }
         let time = time_kept(headers);
         let status = response.status().as_u16();
         let has_gone = sent.at().is_some();
@@ -492,9 +563,14 @@ async fn answer_to(
     let within = to_connect(limit, whole, lifecycle);
     let route = way::find(terms, outgoing, within, lifecycle).await?;
     let key = Key::of(outgoing, terms, route);
+    shared.cookies_opened(&key.environment).await;
     let cookie = shared.cookie_for(&key.environment, outgoing);
     if let Some(cookie) = &cookie {
         secrets.note_cookies(cookie);
+        let now = SystemTime::now();
+        if (shared.cookies).use_for(&key.environment, outgoing, now) {
+            shared.save_cookies(&key.environment);
+        }
     }
     let mut kept = shared.idle.take(&key, secrets);
     loop {

@@ -13,7 +13,7 @@ use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
 use super::types::Asks;
 use crate::collections::Beside;
-use crate::send::{Draft, Outgoing, Uses};
+use crate::send::{Client, Draft, KeptProblem, Outgoing, Uses};
 
 /// Why a send is asked about.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -70,6 +70,27 @@ impl Question {
         } else {
             Err(NotSent::EnvironmentChanged)
         }
+    }
+}
+
+/// What comes of asking for the cookies of an environment to be kept.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Keeping {
+    Kept,
+    /// Nothing is kept: the person has to say yes first.
+    Asks,
+}
+
+impl OpenEnvironment {
+    /// Keeps its cookies after closing the app, encrypted (ADR-018). One that asks before any send
+    /// asks before this too, unless the person `said_yes`. It can wait for the keychain.
+    pub fn keep_cookies(&self, client: &Client, said_yes: bool) -> Result<Keeping, KeptProblem> {
+        let asks = self.kind.as_ref().map(|kind| kind.asks);
+        if asks.unwrap_or_default() != Asks::default() && !said_yes {
+            return Ok(Keeping::Asks);
+        }
+        client.keep_cookies(self.key())?;
+        Ok(Keeping::Kept)
     }
 }
 

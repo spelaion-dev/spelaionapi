@@ -9,6 +9,7 @@ import type { EditorPreferences } from "./components/CodeEditor";
 import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { CookiesDialog } from "./components/CookiesDialog";
+import { CookiesNotice } from "./components/CookiesNotice";
 import { CopyCodeDialog, CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
 import { DuplicateEnvironmentDialog } from "./components/DuplicateEnvironmentDialog";
 import { EnvironmentColumns } from "./components/EnvironmentColumns";
@@ -1346,6 +1347,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               {t("errors.environments", { detail: notDone ?? (environmentsProblem === null ? "" : errorText(t, environmentsProblem)) })}
             </p>
           )}
+          {chosenEnvironment !== null && <CookiesNotice environment={chosenEnvironment.id} name={chosenEnvironment.name} />}
           <div className="workspace">
             {tabs.tabs.length === 0 && <WelcomeScreen onCommand={run} />}
             <VariablesProvider variables={variables} handle={inField} onEditEnvironment={environmentActions.edit} onChanged={refreshEnvironments} onMake={onMakeVariable}>

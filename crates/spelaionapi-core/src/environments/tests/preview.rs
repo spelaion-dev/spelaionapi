@@ -957,3 +957,57 @@ fn what_is_made_up_is_known_when_it_is_sent() {
         assert_eq!(sent.map(|_| ()).unwrap_err().to_string(), refused);
     }
 }
+
+/// By real sends, with the app closed and opened between them.
+#[tokio::test]
+async fn a_session_that_is_kept_goes_with_the_next_send_and_is_seen_before() {
+    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let person = Person::with("env = \"prod\"\n");
+    let folder = person.personal().join("api/cookies");
+    let app = || Client::keeping_cookies(&person.personal(), person.keychain.clone());
+    let environment = person.folder().open("e").unwrap();
+    let key = Some(environment.key());
+
+    // One that asks before a send asks before this.
+    let client = app();
+    let asked = environment.keep_cookies(&client, false).unwrap();
+    assert_eq!(asked, Keeping::Asks);
+    assert!(!client.cookies_kept(&key).on && !folder.exists());
+    assert!(person.keychain.all().is_empty());
+    let yes = environment.keep_cookies(&client, true).unwrap();
+    assert_eq!(yes, Keeping::Kept);
+
+    let arrived = attend(&listener);
+    let (mut sending, _) = person.sent(get(&address)).send(&client);
+    assert!(matches!(sending.ended().await, SendState::Done(_)));
+    let has_cookie = |arrived: &Arrived| arrived.headers.iter().any(|(name, _)| name == "Cookie");
+    assert!(!has_cookie(&arrived.join().unwrap()));
+    // It is written while the answer comes, first beside where it goes.
+    let is_written = || {
+        let files = std::fs::read_dir(&folder).unwrap().flatten();
+        let mut own = files.filter(|file| file.path().extension().is_some_and(|e| e == "cookies"));
+        own.any(|file| file.metadata().is_ok_and(|meta| meta.len() > 100))
+    };
+    for _ in 0..100 {
+        if is_written() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    assert!(is_written());
+
+    let shown = person.unsent(get(&address)).preview(&app(), &untouched());
+    let cookie = header_of(&shown.unwrap(), "Cookie").0;
+    assert_eq!(cookie, "sid=<?>; lang=<?>");
+    let arrived = attend(&listener);
+    let (mut sending, _) = person.sent(get(&address)).send(&app());
+    assert!(matches!(sending.ended().await, SendState::Done(_)));
+    let arrived = arrived.join().unwrap();
+    let (_, sent) = arrived
+        .headers
+        .iter()
+        .find(|(name, _)| name == "Cookie")
+        .unwrap();
+    assert_eq!(sent, "sid=c00kie; lang=es");
+}

@@ -17,6 +17,7 @@ use spelaionapi_core::environments::{
 };
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
+use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::{
     Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
     OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
@@ -25,7 +26,7 @@ use spelaionapi_core::send::{
 use spelaionapi_core::table::{Arranged, Table};
 use spelaionapi_desktop_macros::command;
 use tauri::ipc::Channel;
-use tauri::{AppHandle, State};
+use tauri::{AppHandle, Manager, State};
 
 use crate::answers::{
     AnswerItem, BodyViewItem, HopItem, StreamItem, Text, TimingsItem, blocking, milliseconds,
@@ -142,7 +143,23 @@ pub enum ToRead {
     Stream(Events),
 }
 
+/// The app opens: the cookies that nobody used for too long go, though nobody looks at them.
+pub fn start(app: &AppHandle) {
+    let client = app.state::<Sends>().client().clone();
+    tauri::async_runtime::spawn_blocking(move || client.forget_old_cookies());
+}
+
 impl Sends {
+    /// The ones of the app, that keeps the cookies that the person chooses in their folder.
+    pub fn of_the_person() -> Self {
+        let client = personal_folder()
+            .map(|personal| Client::keeping_cookies(&personal, SecretSources::system().keychain));
+        Self {
+            client: client.unwrap_or_default(),
+            open: Mutex::default(),
+        }
+    }
+
     pub fn client(&self) -> &Client {
         &self.client
     }
@@ -1327,7 +1344,6 @@ pub async fn forget_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
 #[cfg(test)]
 mod tests {
     use spelaionapi_core::proxy::PersonsProxy;
-    use tauri::Manager;
 
     use super::*;
 

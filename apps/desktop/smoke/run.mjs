@@ -1240,6 +1240,27 @@ const steps = [
       expect(server.asked("/guarded") === 2 && server.asked("/elsewhere/guarded") === 0, "it was not sent once, where it was asked about");
       expect(!readFileSync(file, "utf8").includes("hunter"), "a secret is in the environment's file");
 
+      // Its cookies are kept only after a yes, which is not given: the keychain is the person's.
+      const { cookies } = texts.en;
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.show_cookies);
+      await page.press("Enter");
+      await page.waitForDialog(cookies.title.replace("{{name}}", "Shop"));
+      const keeps = `[...document.querySelectorAll('dialog[open] label')].find((one) => one.textContent === ${JSON.stringify(cookies.keep)})?.control`;
+      await page.waitFor("whether its cookies are kept", `${keeps}?.checked === false`);
+      await page.accessible("the choice of keeping cookies");
+      await page.shot("54-keep-cookies-light");
+      await driver.evaluate(`${keeps}.click()`);
+      await page.waitForDialog(cookies.keepTitle.replace("{{name}}", "Shop"));
+      await page.accessible("the question before cookies are kept");
+      await page.shot("54-keep-cookies-ask-light");
+      await page.press("Escape");
+      await page.waitForDialog(cookies.title.replace("{{name}}", "Shop"));
+      await page.waitFor("that they are not kept", `${keeps}?.checked === false`);
+      expect(!existsSync(join(personal, "api/cookies")), "cookies are kept without a yes");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+
       // Its server is not verified: it is said before it is sent, and of the send itself.
       const marks = (where, count) => page.waitFor(`${count} marks in ${where}`, `document.querySelectorAll('.tab-panel:not([hidden]) ${where} .unverified-mark').length === ${count}`);
       await marks(".answer-bar", 0);
