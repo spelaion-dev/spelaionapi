@@ -99,7 +99,7 @@ pub(crate) fn read(files: &[Value]) -> Result<Option<Theirs>, NotPostman> {
         collections,
         base,
         environments: chosen,
-        left_out: Vec::new(),
+        ..Theirs::default()
     }))
 }
 

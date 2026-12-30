@@ -10,7 +10,7 @@ use serde_json::Value;
 use super::requests::{Reader, go_after_one_address};
 use super::secret_places::for_people;
 use super::variables::{
-    Given, Uses, is_secret_in_query, named_in, without_users, worth, worth_of_all,
+    Given, SaidElsewhere, Uses, is_secret_in_query, named_in, without_users, worth, worth_of_all,
 };
 use super::work::{A_ROW, Work};
 use super::{Import, NewEnvironment, NewVariable, What, Worth, starts};
@@ -401,27 +401,32 @@ pub(crate) fn put_together(
     collections: &[Value],
     environments: &[Value],
 ) -> Result<Import, NotPostman> {
-    put_together_with(Reader::default(), collections, environments)
+    let nothing = SaidElsewhere::default();
+    let read = put_together_with(Reader::default(), collections, environments, &nothing);
+    read.map(|(import, _)| import)
 }
 
 /// The same, of what another program's files say, written as Postman's: a folder can have
-/// headers, and what is sent, how long to wait.
+/// headers, and what is sent, how long to wait. With what other collections say of the same
+/// variables, and it gives the names of those of a credential here.
 pub(crate) fn put_together_more(
     collections: &[Value],
     environments: &[Value],
-) -> Result<Import, NotPostman> {
+    elsewhere: &SaidElsewhere,
+) -> Result<(Import, BTreeSet<String>), NotPostman> {
     let reader = Reader {
         has_more: true,
         ..Reader::default()
     };
-    put_together_with(reader, collections, environments)
+    put_together_with(reader, collections, environments, elsewhere)
 }
 
 fn put_together_with(
     mut reader: Reader,
     collections: &[Value],
     environments: &[Value],
-) -> Result<Import, NotPostman> {
+    elsewhere: &SaidElsewhere,
+) -> Result<(Import, BTreeSet<String>), NotPostman> {
     let mut theirs: Vec<(String, Rows)> = Vec::new();
     for says in environments {
         let name = name_of(says.get("name"));
@@ -465,7 +470,7 @@ fn put_together_with(
     }
 
     let mut built = Vec::new();
-    let mut uses = Uses::new(&reader.taken_out, reader.servers.clone());
+    let mut uses = Uses::new(&reader.taken_out, reader.servers.clone(), elsewhere);
     for (name, rows) in &mut own {
         for one in without_users(rows, &uses.servers) {
             reader.leave_out(std::slice::from_ref(name), What::UserOfServer(one));
@@ -502,6 +507,7 @@ fn put_together_with(
     for one in &mut collections {
         go_after_one_address(one);
     }
+    let credentials = uses.all_credentials(&own);
     for ((name, _), (found, without)) in own.into_iter().zip(all) {
         for one in without {
             reader.leave_out(std::slice::from_ref(&name), What::Nested(one));
@@ -539,12 +545,13 @@ fn put_together_with(
     let renamed = std::mem::take(&mut reader.names.changed);
     let mut left_out = reader.left_out;
     left_out.extend(renamed);
-    Ok(Import {
+    let import = Import {
         collections,
         environments: built,
         left_out,
         no_value,
-    })
+    };
+    Ok((import, credentials))
 }
 
 /// Whether the system's keychain can have it: the one of Windows has 2,560 bytes, in UTF-16.

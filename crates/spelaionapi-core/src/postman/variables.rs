@@ -195,6 +195,15 @@ pub(super) struct Given {
     pub with: Vec<String>,
 }
 
+impl Given {
+    /// The variables that its value has, and those that have a part of it.
+    fn others(&self) -> BTreeSet<String> {
+        let mut names = names_in(&self.value);
+        names.extend(self.with.iter().cloned());
+        names
+    }
+}
+
 /// What is known of the variables besides their file.
 #[derive(Default, Clone)]
 pub(super) struct Uses {
@@ -206,36 +215,57 @@ pub(super) struct Uses {
     pub servers: BTreeSet<String>,
 }
 
+/// What other collections say of some variables, by the name that each has here.
+#[derive(Default)]
+pub(crate) struct SaidElsewhere {
+    /// Those of a credential there.
+    pub credentials: BTreeSet<String>,
+    /// Those that are a secret there for something else: here one can be a server.
+    pub secrets: BTreeSet<String>,
+}
+
+/// The names of `from`, and those that `next` says of each one, and of each of those.
+fn reach(
+    from: &BTreeSet<String>,
+    all: &BTreeMap<&str, &Given>,
+    next: impl Fn(&Given) -> BTreeSet<String>,
+) -> BTreeSet<String> {
+    let mut found = from.clone();
+    let mut left: Vec<String> = from.iter().cloned().collect();
+    while let Some(name) = left.pop() {
+        let others = all.get(name.as_str()).map(|one| next(one));
+        for other in others.into_iter().flatten() {
+            if found.insert(other.clone()) {
+                left.push(other);
+            }
+        }
+    }
+    found
+}
+
 impl Uses {
-    pub fn new(taken_out: &TakenOut, servers: BTreeSet<String>) -> Self {
+    pub fn new(taken_out: &TakenOut, servers: BTreeSet<String>, elsewhere: &SaidElsewhere) -> Self {
+        let both = |own: &BTreeSet<String>, others| own.union(others).cloned().collect();
         Self {
-            credentials: taken_out.credentials.clone(),
-            named: taken_out.named.clone(),
+            credentials: both(&taken_out.credentials, &elsewhere.credentials),
+            named: both(&taken_out.named, &elsewhere.secrets),
             servers,
         }
+    }
+
+    /// Those of a credential in any of `environments`, with the ones that each is made of.
+    pub fn all_credentials(&self, environments: &[(String, Vec<Given>)]) -> BTreeSet<String> {
+        let mut found = self.credentials.clone();
+        for (_, given) in environments {
+            let by_name = given.iter().map(|one| (one.name.as_str(), one)).collect();
+            found.extend(reach(&self.credentials, &by_name, Given::others));
+        }
+        found
     }
 
     /// The same, with what each value has of others: what makes a variable secret, or a server,
     /// makes so those that it is made of.
     fn through(&self, all: &BTreeMap<&str, &Given>) -> Self {
-        let reach = |from: &BTreeSet<String>, next: &dyn Fn(&Given) -> BTreeSet<String>| {
-            let mut found = from.clone();
-            let mut left: Vec<String> = from.iter().cloned().collect();
-            while let Some(name) = left.pop() {
-                let others = all.get(name.as_str()).map(|one| next(one));
-                for other in others.into_iter().flatten() {
-                    if found.insert(other.clone()) {
-                        left.push(other);
-                    }
-                }
-            }
-            found
-        };
-        let every = |one: &Given| {
-            let mut names = names_in(&one.value);
-            names.extend(one.with.iter().cloned());
-            names
-        };
         let mut named = self.named.clone();
         for one in all.values() {
             // An address is no secret because of its name, and what it has may be.
@@ -243,16 +273,16 @@ impl Uses {
             let name = if is_address { "" } else { &one.name };
             named.extend(left_to_variables(name, &one.value));
             if one.is_secret {
-                named.extend(every(one));
+                named.extend(one.others());
             }
             if one.is_secret_elsewhere {
                 named.insert(one.name.clone());
             }
         }
         Self {
-            credentials: reach(&self.credentials, &every),
-            named: reach(&named, &every),
-            servers: reach(&self.servers, &|one| names_in(server_of(&one.value))),
+            credentials: reach(&self.credentials, all, Given::others),
+            named: reach(&named, all, Given::others),
+            servers: reach(&self.servers, all, |one| names_in(server_of(&one.value))),
         }
     }
 

@@ -584,6 +584,11 @@ impl Scopes {
         now
     }
 
+    /// What a variable of everybody's is called here, when there is one.
+    pub fn called(&self, name: &str) -> Option<String> {
+        self.names.get(&(name.to_owned(), 0)).cloned()
+    }
+
     /// Gives a value to each one that has a name of its own.
     fn settle(&mut self) {
         while let Some((name, home, now)) = self.left.pop() {

@@ -344,6 +344,7 @@ pub(super) fn together(
         collections: vec![collection],
         environments,
         left_out,
+        ..Theirs::default()
     })
 }
 

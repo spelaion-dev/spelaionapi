@@ -108,10 +108,10 @@ fn alone(one: Workspace) -> Theirs {
         environments.push((name, Variables::default()));
     }
     Theirs {
-        collections: Vec::new(),
         base: one.base,
         environments,
         left_out,
+        ..Theirs::default()
     }
 }
 
@@ -124,7 +124,14 @@ fn with(one: Workspace, of_all: &[Workspace]) -> Theirs {
     let names: BTreeSet<String> = environments.iter().map(|(name, _)| name.clone()).collect();
     let own: BTreeSet<String> = one.base.all.iter().map(|own| own.name.clone()).collect();
     let mut base = Variables::default();
+    // The names that are the ones of all here too.
+    let mut shared = BTreeSet::new();
+    let mut share = |variables: &Variables| {
+        let names = variables.all.iter().map(|one| &one.name);
+        shared.extend(names.filter(|name| !own.contains(*name)).cloned());
+    };
     for all in of_all {
+        share(&all.base);
         base.extend(all.base.clone());
         for (name, variables) in &all.environments {
             let name = if names.contains(name) {
@@ -134,6 +141,7 @@ fn with(one: Workspace, of_all: &[Workspace]) -> Theirs {
             };
             let mut variables = variables.clone();
             variables.all.retain(|other| !own.contains(&other.name));
+            share(&variables);
             environments.push((name, variables));
         }
     }
@@ -142,6 +150,7 @@ fn with(one: Workspace, of_all: &[Workspace]) -> Theirs {
         collections: vec![one.collection],
         base,
         environments,
+        shared,
         left_out: Vec::new(),
     }
 }
