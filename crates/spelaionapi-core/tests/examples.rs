@@ -342,6 +342,32 @@ fn the_examples_go_where_their_request_goes() {
     assert_eq!(made.names(&id), ["One", "two"]);
 }
 
+/// Where a request goes among the others is said in its file and in theirs: its examples stay with
+/// it, and go with it to another folder.
+#[test]
+fn a_request_that_is_put_in_order_keeps_its_examples() {
+    let made = Made::new();
+    let one = "schema_version = 1\nname = \"One\"\nstatus = 200\n";
+    made.write("shop/_examples/list/one.toml", one);
+    made.write("shop/_examples/other/two.toml", one);
+    let folders = made.folders();
+    let [list, other] = ["shop/list", "shop/other"].map(request);
+
+    let id = folders.place(&other, Some("shop"), Some(&list)).unwrap();
+    assert_eq!(id, "shop/other");
+    let both = || [made.names("shop/list"), made.names("shop/other")];
+    assert_eq!(both(), [["One"], ["One"]]);
+    folders.alphabetical(Some("shop")).unwrap();
+    assert_eq!(both(), [["One"], ["One"]]);
+
+    let id = folders.place(&list, Some("shop/deep"), None).unwrap();
+    assert_eq!(id, "shop/deep/list");
+    assert_eq!(made.names(&id), ["One"]);
+    assert!(made.names("shop/list").is_empty());
+    assert!(!made.at("shop/_examples/list").exists());
+    assert_eq!(made.names("shop/other"), ["One"]);
+}
+
 /// Somebody deleted a request with another program: its examples are of none, and not of the next
 /// one that has its name.
 #[test]
