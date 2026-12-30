@@ -38,9 +38,15 @@ fn after(client: McpClient, before: &str) -> Result<String, ClientFileError> {
 fn a_client_with_no_file_gets_one_that_says_what_is_shown() {
     let home = tempfile::tempdir().unwrap();
     for system in [System::Windows, System::MacOs, System::Linux] {
-        let folders = ClientFolders::under(&home.path().join(format!("{system:?}")), system);
         for client in McpClient::ALL {
-            let file = folders.file_of(client);
+            let folder = home.path().join(format!("{system:?}{client:?}"));
+            let file = ClientFolders::under(&folder, system).file_of(client);
+            // The folder of a client that is not there is not made.
+            assert_eq!(setup_of(client, &file, &program()), Setup::NoClient);
+            let error = set_up(client, &file, &program()).unwrap_err();
+            assert_eq!(error, ClientFileError::NoFolder);
+            assert!(!file.parent().unwrap().exists());
+            fs::create_dir_all(file.parent().unwrap()).unwrap();
             assert_eq!(setup_of(client, &file, &program()), Setup::NotThere);
             set_up(client, &file, &program()).unwrap();
             assert_eq!(setup_of(client, &file, &program()), Setup::Ready);
@@ -121,6 +127,16 @@ fn what_the_person_added_to_our_entry_stays() {
     let ours = &now["mcpServers"]["spelaionapi"];
     assert_eq!(ours["env"]["SPELAION_USER_DIR"], "x");
 
+    // In the order and the lines that they had.
+    let json = "{\n  \"mcpServers\": {\n    \"spelaionapi\": {\n      \"env\": { \"Z\": \"1\", \"A\": \"2\" },\n      \"command\": \"old\",\n      \"disabled\": false\n    }\n  }\n}\n";
+    let now = after(McpClient::Windsurf, json).unwrap();
+    let command = serde_json::to_string(&program().command).unwrap();
+    let expected = json.replace("\"old\"", &command).replace(
+        "false\n",
+        "false,\n      \"args\": [\n        \"mcp\"\n      ]\n",
+    );
+    assert_eq!(now, expected);
+
     let toml =
         "[mcp_servers.spelaionapi]\ncommand = \"old\" # mine\nargs = []\nstartup_timeout_sec = 9\n";
     let now = after(McpClient::Codex, toml).unwrap();
@@ -193,6 +209,75 @@ fn a_program_that_moved_is_told_from_one_that_is_right() {
         assert_eq!(setup_of(client, &file, &moved), Setup::Different);
         set_up(client, &file, &moved).unwrap();
         assert_eq!(setup_of(client, &file, &moved), Setup::Ready);
+    }
+}
+
+#[test]
+fn an_entry_that_was_turned_off_is_told_and_stays_so() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    for (client, off) in [
+        (McpClient::Windsurf, "\"disabled\": true"),
+        (McpClient::ClaudeDesktop, "\"enabled\": false"),
+        (McpClient::Codex, "enabled = false"),
+    ] {
+        let says = if client == McpClient::Codex {
+            format!("[mcp_servers.spelaionapi]\ncommand = 'old'\n{off}\n")
+        } else {
+            format!("{{\"mcpServers\": {{\"spelaionapi\": {{\"command\": \"old\", {off}}}}}}}")
+        };
+        fs::write(&file, says).unwrap();
+        assert_eq!(setup_of(client, &file, &program()), Setup::Different);
+        // It is not turned on by who only puts its program right.
+        set_up(client, &file, &program()).unwrap();
+        assert_eq!(setup_of(client, &file, &program()), Setup::TurnedOff);
+        assert!(fs::read_to_string(&file).unwrap().contains(off));
+    }
+}
+
+#[test]
+fn a_file_that_can_only_be_read_is_left_alone() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    fs::write(&file, "{}").unwrap();
+    let usual = fs::metadata(&file).unwrap().permissions();
+    let mut only_read = usual.clone();
+    only_read.set_readonly(true);
+    fs::set_permissions(&file, only_read).unwrap();
+    let error = set_up(McpClient::Cursor, &file, &program()).unwrap_err();
+    assert!(matches!(error, ClientFileError::NotWritten(_)), "{error:?}");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+    assert_eq!(fs::read_dir(folder.path()).unwrap().count(), 1);
+    // Windows does not delete it as it is.
+    fs::set_permissions(&file, usual).unwrap();
+}
+
+/// It has all that the file says, keys too.
+#[test]
+fn what_an_app_that_ended_halfway_left_is_deleted() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("mcp.json");
+    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
+    let beside = [
+        (".mcp.json.12-0.spelaion-tmp", true, false),
+        // Another app may be writing it.
+        (".mcp.json.13-0.spelaion-tmp", false, true),
+        (".mcp.json.mine.spelaion-tmp", true, true),
+        (".other.json.12-0.spelaion-tmp", true, true),
+        ("mcp.json.bak", true, true),
+    ];
+    for (name, is_old, _) in beside {
+        fs::write(folder.path().join(name), "{}").unwrap();
+        if is_old {
+            let one = fs::File::options()
+                .write(true)
+                .open(folder.path().join(name));
+            one.unwrap().set_modified(old).unwrap();
+        }
+    }
+    set_up(McpClient::Cursor, &file, &program()).unwrap();
+    for (name, _, stays) in beside {
+        assert_eq!(folder.path().join(name).exists(), stays, "{name}");
     }
 }
 

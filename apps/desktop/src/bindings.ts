@@ -690,7 +690,7 @@ export type ChangedItem_Serialize = {
 };
 
 /**  Why the file of a client is as it was. */
-export type ClientFileProblemItem = { kind: "unreadable"; detail: string } | { kind: "notValid"; line: number } | { kind: "unexpected" } | { kind: "noProgram" } | { kind: "changed" } | { kind: "notWritten"; detail: string };
+export type ClientFileProblemItem = { kind: "unreadable"; detail: string } | { kind: "notValid"; line: number } | { kind: "unexpected" } | { kind: "noProgram" } | { kind: "noFolder" } | { kind: "changed" } | { kind: "notWritten"; detail: string };
 
 export type ClientSetupItem = {
 	client: McpClientItem,
@@ -2470,6 +2470,10 @@ export type SettingsState_Serialize = {
 
 /**  Whether a client starts our server. */
 export type SetupItem = { kind: "notThere" } | { kind: "ready" } | 
+/**  The person turned it off in the client. */
+{ kind: "turnedOff" } | 
+/**  It is not installed, or it was never opened. */
+{ kind: "noClient" } | 
 /**  It has our entry, and starts something else. */
 { kind: "different" } | 
 /**  Its file is left alone. */

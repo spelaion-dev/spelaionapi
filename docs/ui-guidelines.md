@@ -236,9 +236,11 @@ each with its request, how it ended, at what time and in which environment. It o
 
 - **Opening one** shows under it all that was written of it, with why it was refused or failed. All of
   it is what the agent said, so it is drawn as text.
-- **It is read** when it opens and when its button is pressed: another program writes it.
+- **It is read** when it opens, when its command is run, when the window comes back to the front and
+  when its button is pressed: another program writes it. The older ones that were read stay.
 - **Setting up an agent's program** (`AgentsPage`, in the settings) shows what is added and to which
   file before its button writes it. A file that does not load has no button: it says at which line.
+  Neither has a program that is not there, nor one where the person turned ours off.
 
 ### The response
 Under the request that got it, in the lower half of its tab (`AnswerPanel`).

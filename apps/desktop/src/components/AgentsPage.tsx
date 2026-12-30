@@ -55,8 +55,10 @@ export function AgentsPage({ onShowCalls }: { onShowCalls: () => void }) {
     switch (now.kind) {
       case "notThere":
       case "ready":
+      case "turnedOff":
+      case "noClient":
       case "different":
-        return t(`agents.setup.${now.kind}`);
+        return t(`agents.setup.${now.kind}`, { client: name });
       case "unusable":
         return t("agents.setup.unusable", { detail: clientFileProblemText(t, now.problem) });
       default: {

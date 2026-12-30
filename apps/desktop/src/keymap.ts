@@ -189,15 +189,18 @@ export function keysText(keys: string, mac: boolean): string {
   return mac ? keys.replace(/^Ctrl\+/, "⌘") : keys;
 }
 
-/** Each command's keys now: its own from the settings when they are a shortcut, else its
- *  default. */
+/** Each command's keys now: its own from the settings when they are a shortcut, else its default. The
+ *  person's choice goes first: a default that they gave to another command, before this one had it
+ *  perhaps, is only of that one. */
 export function bindings(overrides: Readonly<Record<string, string | undefined>>): ReadonlyMap<CommandId, string> {
-  return new Map(
-    COMMANDS.map((command) => {
-      const own = overrides[command.id];
-      return [command.id, own !== undefined && isShortcut(own) ? own : command.keys];
+  const own = new Map(
+    COMMANDS.flatMap(({ id }) => {
+      const keys = overrides[id];
+      return keys !== undefined && isShortcut(keys) ? [[id, keys] as const] : [];
     }),
   );
+  const chosen = new Set(own.values());
+  return new Map(COMMANDS.map(({ id, keys }) => [id, own.get(id) ?? (chosen.has(keys) ? "" : keys)]));
 }
 
 /** The command a key press runs, if any. */

@@ -154,7 +154,8 @@ pub(super) async fn send(ready: Ready, limits: AgentLimits) -> Result<Answered, 
         sending.cancel();
     }
     let state = sending.ended().await;
-    blocking(move || told(trace, &state, unverified, stopped, limits)).await?
+    let told = blocking(move || told(trace, &state, unverified, stopped, limits));
+    told.await.map_err(|_| Refused::NotTold)?
 }
 
 fn told(
@@ -172,8 +173,8 @@ fn told(
     }
     let is_encoded = matches!(state, SendState::Done(answer)
         if answer.head.is_still_encoded() || is_in_pieces(answer));
-    let told = trace.told(state).map_err(|_| Refused::Broken)?;
-    let (state, kept) = told.ok_or(Refused::Broken)?;
+    let told = trace.told(state).map_err(|_| Refused::NotTold)?;
+    let (state, kept) = told.ok_or(Refused::NotTold)?;
     match state {
         SendState::Done(answer) => {
             let (body, body_told) = if is_encoded {
@@ -226,12 +227,12 @@ fn told(
             Some(why) => Refused::Stopped(why),
             None => Refused::Failed(Box::new(failure.error.clone())),
         }),
-        SendState::Cancelled => Err(stopped.map_or(Refused::Broken, Refused::Stopped)),
+        SendState::Cancelled => Err(stopped.map_or(Refused::NotTold, Refused::Stopped)),
         SendState::Preparing
         | SendState::Connecting { .. }
         | SendState::Asking(_)
         | SendState::Waiting
-        | SendState::Downloading { .. } => Err(Refused::Broken),
+        | SendState::Downloading { .. } => Err(Refused::NotTold),
     }
 }
 
@@ -322,13 +323,13 @@ fn body_of(
         }
         BodyKept::MayHaveSecret => return Ok((None, BodyTold::MayHaveSecret)),
     };
-    let mut bytes = answer.body.bytes(0, most).map_err(|_| Refused::Broken)?;
+    let mut bytes = answer.body.bytes(0, most).map_err(|_| Refused::NotTold)?;
     let is_cut = answer.body.len() > bytes.len() as u64;
     // The end can be in the middle of a character.
     if let Err(error) = std::str::from_utf8(&bytes) {
         bytes.truncate(error.valid_up_to());
     }
-    let text = String::from_utf8(bytes).map_err(|_| Refused::Broken)?;
+    let text = String::from_utf8(bytes).map_err(|_| Refused::NotTold)?;
     Ok((Some(text), if is_cut { BodyTold::Start } else { told }))
 }
 

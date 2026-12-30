@@ -53,6 +53,9 @@ pub(super) fn entry(body: &str) -> Result<Option<Entry>, ClientFileError> {
                 let args = args.iter().map(|arg| arg.as_str().map(str::to_owned));
                 args.collect()
             }),
+        // Each client says it in its own way.
+        is_off: entry.get("disabled").and_then(Value::as_bool) == Some(true)
+            || entry.get("enabled").and_then(Value::as_bool) == Some(false),
     }))
 }
 
@@ -76,7 +79,7 @@ pub(super) fn with_entry(
     if body.trim().is_empty() {
         return Ok(by_hand(program, says_type));
     }
-    let file = read(body)?;
+    read(body)?;
     let unexpected = || ClientFileError::Unexpected;
     let text = Text { body };
     let root = text.object(text.space(0)).ok_or_else(unexpected)?;
@@ -100,22 +103,13 @@ pub(super) fn with_entry(
                 None => text.new_member(&servers, SERVER_NAME, unit, |indent| {
                     written(&new, indent, unit)
                 }),
+                // What the person added, such as its variables, stays, and where it is.
+                Some(ours) if text.object(ours.value.start).is_some() => {
+                    return with_fields(body, &new, unit).ok_or_else(unexpected);
+                }
                 Some(ours) => {
                     let indent = text.indent_of(ours.name.start).unwrap_or_default();
-                    let said = match &file[SERVERS][SERVER_NAME] {
-                        // What the person added, such as its variables, stays.
-                        Value::Object(old) => {
-                            let mut entry = old.clone();
-                            if says_type {
-                                entry.insert("type".to_owned(), json!("stdio"));
-                            }
-                            entry.insert("command".to_owned(), json!(program.command));
-                            entry.insert("args".to_owned(), json!(program.args));
-                            written(&entry, indent, unit)
-                        }
-                        _ => written(&new, indent, unit),
-                    };
-                    (ours.value.clone(), said)
+                    (ours.value.clone(), written(&new, indent, unit))
                 }
             }
         }
@@ -123,6 +117,38 @@ pub(super) fn with_entry(
     let mut changed = body.to_owned();
     changed.replace_range(place, &with_ends_of(body, said));
     Ok(changed)
+}
+
+/// `body`, whose entry of ours is an object, with what `new` says in it.
+fn with_fields(body: &str, new: &Written, unit: &str) -> Option<String> {
+    let fields = [
+        ("type", new.kind.as_ref().map(|kind| json!(kind))),
+        ("command", Some(json!(new.command))),
+        ("args", Some(json!(new.args))),
+    ];
+    let mut changed = body.to_owned();
+    for (name, value) in fields {
+        let Some(value) = value else { continue };
+        // Each one moves the ones after it.
+        let text = Text { body: &changed };
+        let root = text.object(text.space(0))?;
+        let servers = text.object(root.member(SERVERS)?.value.start)?;
+        let ours = text.object(servers.member(SERVER_NAME)?.value.start)?;
+        let (place, said) = match ours.member(name) {
+            Some(old) => {
+                let indent = text.indent_of(old.name.start);
+                let said = match indent {
+                    Some(indent) => written(&value, indent, unit),
+                    None => value.to_string(),
+                };
+                (old.value.clone(), said)
+            }
+            None => text.new_member(&ours, name, unit, |indent| written(&value, indent, unit)),
+        };
+        let said = with_ends_of(body, said);
+        changed.replace_range(place, &said);
+    }
+    Some(changed)
 }
 
 fn read(body: &str) -> Result<Map<String, Value>, ClientFileError> {

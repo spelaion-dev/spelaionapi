@@ -41,7 +41,8 @@ own_environment = true
 
 Then the agent's program has to start it. In the app, **Settings → MCP agents** does it for Claude
 Code, Claude Desktop, Codex, Cursor, Windsurf and Antigravity. It shows what is added and to which
-file, and writes it only when you press its button. All the rest of that file stays as it is, and one
+file, and writes it only when you press its button. The program has to have been opened once: its
+folder is not made for it. All the rest of that file stays as it is, and one
 that does not load is not touched. With the AppImage, or on macOS with the app opened from what was
 downloaded, the `spelaionapi` inside goes away when the app closes: the page asks for one that stays,
 such as the one of the [release](releasing.md) in a folder of the `PATH`. By hand, in the format that most of them read:

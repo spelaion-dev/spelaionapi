@@ -449,6 +449,7 @@ export function clientFileProblemText(t: Say, problem: ClientFileProblemItem): s
       return t("agents.problem.notValid", { line: problem.line });
     case "unexpected":
     case "noProgram":
+    case "noFolder":
     case "changed":
       return t(`agents.problem.${problem.kind}`);
     default: {

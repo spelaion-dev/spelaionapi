@@ -37,6 +37,16 @@ test("the person's keys replace the defaults, a bad one is ignored, and only dif
   assert.equal(ownKeys("close_tab", ""), "", "no keys is a choice, not the default");
 });
 
+test("the keys that the person gave to a command are not taken by the default of another", () => {
+  // `show_agents` goes before in the list, and came after.
+  const current = bindings({ last_tab: "Ctrl+Shift+Y", show_agents: undefined });
+  assert.equal(commandFor("Ctrl+Shift+Y", current), "last_tab");
+  assert.equal(current.get("show_agents"), "");
+  assert.equal(bindings({ last_tab: "" }).get("show_agents"), "Ctrl+Shift+Y");
+  const swapped = bindings({ last_tab: "Ctrl+Shift+Y", show_agents: "Ctrl+9" });
+  assert.deepEqual([swapped.get("last_tab"), swapped.get("show_agents")], ["Ctrl+Shift+Y", "Ctrl+9"]);
+});
+
 test("two commands never share keys, and the editor's keys are taken", () => {
   const current = bindings({});
   assert.equal(conflictOf("full_screen", "Ctrl+B", current), "toggle_side_panel");
