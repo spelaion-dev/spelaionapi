@@ -339,7 +339,9 @@ mod tests {
         std::fs::create_dir_all(team.join("apis/c")).unwrap();
         let says = format!("schema_version = 1\nmethod = \"GET\"\nurl = \"{url}\"\n");
         std::fs::write(team.join("apis/c/r.toml"), says).unwrap();
-        let review = TrustedFolders::new(dir.path()).review(&team).unwrap();
+        let team = Folders::new(dir.path()).open(&team).unwrap();
+        let trusted = TrustedFolders::new(dir.path());
+        let review = trusted.review(team.path()).unwrap();
         (dir, review)
     }
 

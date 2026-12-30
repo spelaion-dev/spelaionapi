@@ -3,6 +3,7 @@
 //! certificate or a body to another server, to do what the environment asks about, and to leave
 //! a secret in the history.
 
+mod real_folder;
 mod servers;
 
 use std::path::PathBuf;
@@ -85,7 +86,7 @@ struct Person {
 impl Person {
     fn new() -> Self {
         let person = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: real_folder::real_folder(),
             client: Client::new(),
         };
         person.environment("e", "");

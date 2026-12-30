@@ -2,6 +2,7 @@
 //! Most of it tries to get the password of one: from where the request goes, from another proxy,
 //! from a file of a team, or from what is kept.
 
+mod real_folder;
 mod servers;
 
 use std::collections::BTreeMap;
@@ -84,7 +85,7 @@ impl Person {
     /// One whose own proxy is the one at `port`, also for this machine.
     fn with(kind: ProxyType, port: u16, user: &str) -> Self {
         let person = Self {
-            dir: tempfile::tempdir().unwrap(),
+            dir: real_folder::real_folder(),
             keychain: Arc::default(),
             system: Arc::default(),
             variables: BTreeMap::new(),
