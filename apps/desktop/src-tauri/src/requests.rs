@@ -1938,10 +1938,12 @@ mod tests {
         let text = std::fs::read_to_string(&file).unwrap();
         std::fs::write(&file, text + "[body]\ntype = \"json\"\nfile = \"a.json\"\n").unwrap();
         let mut tab = person.open("c/r");
-        for (called, inside) in [
-            (Some(" New one "), None),
-            (None, Some("c/s")),
-            (Some("r"), None),
+        for (called, inside, expected) in [
+            // Its file was named by hand, and keeps its name.
+            (Some(" r "), None, "c/r"),
+            (Some("New one"), None, "c/new-one"),
+            (None, Some("c/s"), "c/s/new-one"),
+            (Some("r"), None, "c/s/r"),
         ] {
             let item = TreeItem::Request(tab.id.clone());
             let Person { files, known, .. } = &mut person;
@@ -1949,9 +1951,8 @@ mod tests {
                 Some(name) => files.rename(&item, name),
                 None => files.move_to(&item, inside),
             });
-            let id = to.unwrap_or_else(|_| panic!()).id;
-            assert_ne!(id, tab.id);
-            tab.id = id;
+            tab.id = to.unwrap_or_else(|_| panic!()).id;
+            assert_eq!(tab.id, expected);
             let read = person.files.read_request(&tab.id).unwrap();
             let last = person.known.requests[&tab.id]
                 .last()
