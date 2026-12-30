@@ -697,6 +697,44 @@ fn more_secrets_than_somebody_has_are_refused_soon() {
     );
 }
 
+/// Ten thousand names that are the same one here, each with its parameter: a path of 50 KB.
+#[test]
+fn a_path_with_thousands_of_names_that_are_the_same_here_is_read_soon() {
+    let names: Vec<char> = ('\u{4e00}'..).take(10_000).collect();
+    let path: String = names.iter().map(|name| format!("{{{name}}}")).collect();
+    assert_eq!(path.len(), 50_000);
+    let each = names.iter().enumerate();
+    let each = each.map(|(n, name)| {
+        serde_json::json!({ "name": name.to_string(), "in": "path", "example": format!("v{n}") })
+    });
+    let all: Vec<_> = each.collect();
+    // In a YAML no key is this long.
+    let says = parsed(
+        &serde_json::json!({
+            "openapi": "3.1.0",
+            "info": { "title": "Shop", "version": "1" },
+            "paths": { format!("/{path}"): { "get": { "parameters": all } } },
+        })
+        .to_string(),
+    );
+    let says = says.unwrap_or_else(|error| panic!("{error}"));
+    let started = std::time::Instant::now();
+    let read = read(says, None, &Choices::default());
+    let took = started.elapsed();
+    println!("read in {took:?}");
+    let (import, _) = read.unwrap_or_else(|error| panic!("{error}"));
+    let all = all_in(&import.collections[0]);
+    let [(_, _, request)] = all.as_slice() else {
+        panic!("{:?}", import.left_out);
+    };
+    assert_eq!(request.path.len(), names.len());
+    assert_eq!(request.path["_"], "v0");
+    assert_eq!(request.path["__2"], "v1");
+    assert_eq!(request.path["__10000"], "v9999");
+    // Less than one here; looking for each name among the others takes minutes.
+    assert!(took.as_secs() < 20, "{took:?}");
+}
+
 /// As the ones of large services: a thousand operations, with schemas that have each other.
 #[test]
 fn a_large_description_arrives_whole() {
