@@ -10,7 +10,9 @@ use serde_json::{Map, Value, json};
 
 use super::order::{self, Key, Sequence};
 use super::scopes::{Named, Pieces, Scopes, Variables};
-use crate::postman::{AGAIN, Import, LeftOut, NotPostman, What, for_people, name_of, text_of};
+use crate::postman::{
+    AGAIN, Import, LeftOut, NotPostman, Shared, What, for_people, name_of, text_of,
+};
 use crate::secrets::is_secret_name;
 
 /// Folders in folders, at most. What is deeper is told, and is not read.
@@ -26,6 +28,8 @@ pub(crate) struct Theirs {
     pub environments: Named<Variables>,
     /// The names of the variables that others have too, each with a copy of its own.
     pub shared: BTreeSet<String>,
+    /// How many of `environments`, the last ones, others have too.
+    pub in_common: usize,
     pub left_out: Vec<LeftOut>,
 }
 
@@ -33,8 +37,11 @@ pub(crate) struct Theirs {
 pub(super) struct AsPostman {
     pub collections: Vec<Value>,
     pub environments: Vec<Value>,
-    /// What each variable that others have too is called here, by its name there.
-    pub shared: BTreeMap<String, String>,
+    pub shared: Shared,
+}
+
+/// What there is to tell of it, besides what `postman` says.
+pub(super) struct Report {
     left_out: Vec<LeftOut>,
     /// How the report tells each one that is worked out.
     shown: BTreeMap<String, String>,
@@ -273,12 +280,16 @@ fn secrets_of(folders: &[Folder]) -> BTreeSet<String> {
     found
 }
 
-pub(super) fn as_postman(theirs: Theirs, language: Language) -> Result<AsPostman, NotPostman> {
+pub(super) fn as_postman(
+    theirs: Theirs,
+    language: Language,
+) -> Result<(AsPostman, Report), NotPostman> {
     let Theirs {
         collections,
         base,
         environments,
         shared,
+        in_common,
         mut left_out,
     } = theirs;
     let mut walk = Walk {
@@ -312,7 +323,10 @@ pub(super) fn as_postman(theirs: Theirs, language: Language) -> Result<AsPostman
         let here = walk.scopes.called(&name)?;
         Some((name, here))
     };
-    let shared = shared.into_iter().filter_map(called).collect();
+    let shared = Shared {
+        names: shared.into_iter().filter_map(called).collect(),
+        environments: in_common,
+    };
     if let [says] = found.as_mut_slice() {
         says["variable"] = Value::Array(base);
     } else {
@@ -336,17 +350,20 @@ pub(super) fn as_postman(theirs: Theirs, language: Language) -> Result<AsPostman
         .collect();
     left_out.extend(walk.left_out);
     left_out.extend(walk.scopes.left_out);
-    Ok(AsPostman {
+    let report = Report {
+        left_out,
+        shown: walk.scopes.shown,
+    };
+    let says = AsPostman {
         collections: found,
         environments,
         shared,
-        left_out,
-        shown: walk.scopes.shown,
-    })
+    };
+    Ok((says, report))
 }
 
-impl AsPostman {
-    /// `import`, which is made of this, with all that there is to tell.
+impl Report {
+    /// `import`, which is what this is of, with all that there is to tell.
     pub fn told(self, mut import: Import) -> Import {
         let mut left_out = self.left_out;
         left_out.append(&mut import.left_out);

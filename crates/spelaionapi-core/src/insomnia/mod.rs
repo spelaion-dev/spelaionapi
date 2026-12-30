@@ -65,9 +65,20 @@ pub(crate) fn read(files: &[Value]) -> Result<Vec<Theirs>, NotPostman> {
         own.extend(of_all);
         return Ok(own.into_iter().map(alone).collect());
     }
-    // Each collection has all of them.
+    // Each collection has all of them, and each of its environments what they have in none.
     let letters = of_all.iter().map(Workspace::letters).sum::<u64>();
-    if letters.saturating_mul(own.len() as u64) > LARGEST {
+    let in_none = of_all
+        .iter()
+        .map(|one| one.base.letters() as u64)
+        .sum::<u64>();
+    let many = of_all
+        .iter()
+        .map(|one| one.environments.len())
+        .sum::<usize>();
+    let environments = own.iter().map(|one| (one.environments.len() + many) as u64);
+    if letters.saturating_mul(own.len() as u64) > LARGEST
+        || in_none.saturating_mul(environments.sum()) > LARGEST * 2
+    {
         return Err(NotPostman::TooLarge);
     }
     let mut found: Vec<Theirs> = own.into_iter().map(|one| with(one, &of_all)).collect();
@@ -151,6 +162,7 @@ fn with(one: Workspace, of_all: &[Workspace]) -> Theirs {
         base,
         environments,
         shared,
+        in_common: of_all.iter().map(|one| one.environments.len()).sum(),
         left_out: Vec::new(),
     }
 }

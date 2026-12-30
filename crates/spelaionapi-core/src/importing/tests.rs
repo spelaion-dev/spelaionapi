@@ -55,11 +55,7 @@ impl Arrived {
     }
 
     pub fn try_of(texts: &[&str]) -> Result<Self, NotPostman> {
-        let mut files = Files::default();
-        for text in texts {
-            files.add(text, None, &Choices::default())?;
-        }
-        Ok(Self::new(files.together()?.import))
+        Ok(Self::new(import_of(texts)?))
     }
 
     /// Files and folders of the disk.
@@ -178,25 +174,7 @@ impl Arrived {
 
     /// What `variable` is worth: a secret that is asked for is `?`.
     pub fn worth(&self, environment: &str, variable: &str) -> Option<(String, bool)> {
-        self.values(environment)
-            .into_iter()
-            .find(|(name, ..)| name == variable)
-            .map(|(_, value, is_secret)| (value, is_secret))
-    }
-
-    fn values(&self, environment: &str) -> Vec<(String, String, bool)> {
-        let mut all = self.import.environments.iter();
-        let own = all.find(|one| one.name == environment);
-        let own = own.unwrap_or_else(|| panic!("{environment}: {:?}", self.environments()));
-        let worth = |worth: &Worth| match worth {
-            Worth::Text(text) => (text.clone(), false),
-            Worth::Secret(secret) => (secret.expose().to_owned(), true),
-            Worth::Asked => ("?".to_owned(), true),
-        };
-        let one = |name: &str, (value, is_secret)| (name.to_owned(), value, is_secret);
-        let all = own.variables.iter();
-        all.map(|variable| one(&variable.name, worth(&variable.worth)))
-            .collect()
+        worth_in(&self.import, environment, variable)
     }
 
     /// What the request `at` (`Shop/Orders/Search`) sends in `environment`: its first line, each
@@ -246,14 +224,17 @@ impl Arrived {
         let mut making = MadeUp::now();
         given.made_up(&mut making);
         draft.made_up(&mut making, true);
-        let made = match draft.outgoing_with(
-            Some(given),
-            &Values::of(self.values(environment)),
-            crate::send::For::Sending,
-        ) {
+        let values = Values::of(values_in(&self.import, environment));
+        let sending = crate::send::For::Sending;
+        let made = match draft.outgoing_with(Some(given.clone()), &values, sending) {
             Ok(made) => made.outgoing,
             Err(problem) => return problem.to_string(),
         };
+        // As the app does before it sends one.
+        let uses = draft.uses(Some(given)).unwrap();
+        if let Some(name) = draft.unknown_in_server(&uses, |name| values.text(name)) {
+            return format!("the secret of `{name}` cannot be the name of a host");
+        }
         let usual = ["accept", "accept-encoding", "user-agent"];
         // An empty body is none.
         let is_nothing = |name: &str, value: &str| name == "content-length" && value == "0";
@@ -272,6 +253,42 @@ impl Arrived {
             headers.concat()
         )
     }
+}
+
+/// What `variable` is worth in an import that nobody writes, as `Arrived::worth`.
+pub(crate) fn worth_in(
+    import: &Import,
+    environment: &str,
+    variable: &str,
+) -> Option<(String, bool)> {
+    values_in(import, environment)
+        .into_iter()
+        .find(|(name, ..)| name == variable)
+        .map(|(_, value, is_secret)| (value, is_secret))
+}
+
+fn values_in(import: &Import, environment: &str) -> Vec<(String, String, bool)> {
+    let mut all = import.environments.iter();
+    let own = all.find(|one| one.name == environment);
+    let own = own.unwrap_or_else(|| panic!("no {environment}"));
+    let worth = |worth: &Worth| match worth {
+        Worth::Text(text) => (text.clone(), false),
+        Worth::Secret(secret) => (secret.expose().to_owned(), true),
+        Worth::Asked => ("?".to_owned(), true),
+    };
+    let one = |name: &str, (value, is_secret)| (name.to_owned(), value, is_secret);
+    let all = own.variables.iter();
+    all.map(|variable| one(&variable.name, worth(&variable.worth)))
+        .collect()
+}
+
+/// What some files say, and nobody writes.
+pub(crate) fn import_of(texts: &[&str]) -> Result<Import, NotPostman> {
+    let mut files = Files::default();
+    for text in texts {
+        files.add(text, None, &Choices::default())?;
+    }
+    Ok(files.together()?.import)
 }
 
 /// Whether nobody wrote it: the app puts it when it is not there.
