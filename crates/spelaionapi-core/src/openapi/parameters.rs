@@ -20,8 +20,8 @@ pub(super) struct Path {
     pub url: String,
     pub query: Option<String>,
     pub has_fragment: bool,
-    /// The names in it, each as the document has it and as it is here.
-    pub names: Vec<(String, String)>,
+    /// The names in it, each as the document has it, with what it is called here.
+    pub names: indexmap::IndexMap<String, String>,
 }
 
 impl Path {
@@ -35,8 +35,9 @@ impl Path {
             url: "/".to_owned(),
             query,
             has_fragment: !fragment.is_empty(),
-            names: Vec::new(),
+            names: indexmap::IndexMap::new(),
         };
+        let mut taken = Taken::default();
         let mut rest = path.trim_start_matches('/');
         while let Some(at) = rest.find(['{', '}']) {
             read.url.push_str(&rest[..at]);
@@ -51,31 +52,40 @@ impl Path {
                 rest = after;
                 continue;
             };
-            let own = read.own(name);
+            let own = read.names.entry(name.to_owned());
+            let own = own.or_insert_with(|| taken.new_one(name));
             read.url.push_str(&format!("{{{own}}}"));
             rest = after;
         }
         read.url.push_str(rest);
         read
     }
+}
 
-    /// What the name `name` of the document is called here.
-    fn own(&mut self, name: &str) -> String {
-        if let Some((_, own)) = self.names.iter().find(|(there, _)| there == name) {
-            return own.clone();
-        }
+/// The names that a path has here already. Thousands of the document can be the same one here
+/// (`{é}` and `{ñ}` are `_`), so none is looked for twice.
+#[derive(Default)]
+struct Taken {
+    names: std::collections::HashSet<String>,
+    /// The last number that was tried after each one: those before it are taken.
+    tried: std::collections::HashMap<String, usize>,
+}
+
+impl Taken {
+    /// What the name `name` of the document, which was not seen yet, is called here.
+    fn new_one(&mut self, name: &str) -> String {
         let one = |c: char| {
             let stays = c.is_ascii_alphanumeric() || matches!(c, '_' | '-' | '.');
             if stays { c } else { '_' }
         };
         let base: String = name.chars().map(one).collect();
         let mut own = base.clone();
-        let mut n = 2;
-        while !is_variable_name(&own) || self.names.iter().any(|(_, there)| *there == own) {
-            own = format!("{base}_{n}");
-            n += 1;
+        while !is_variable_name(&own) || self.names.contains(&own) {
+            let tried = self.tried.entry(base.clone()).or_insert(1);
+            *tried += 1;
+            own = format!("{base}_{tried}");
         }
-        self.names.push((name.to_owned(), own.clone()));
+        self.names.insert(own.clone());
         own
     }
 }
@@ -185,7 +195,7 @@ impl<'a> Reader<'a> {
         of: [At<'a>; 2],
         place: &[String],
     ) -> Result<(), TooMuch> {
-        for (_, own) in &path.names {
+        for own in path.names.values() {
             self.spend(own.len())?;
             request.path.insert(own.clone(), String::new());
         }
@@ -209,8 +219,7 @@ impl<'a> Reader<'a> {
             let name = one.text("name").unwrap_or_default();
             match one.text("in").unwrap_or_default() {
                 "path" => {
-                    let is_it = |(there, _): &&(String, String)| there == name;
-                    let Some((_, own)) = path.names.iter().find(is_it) else {
+                    let Some(own) = path.names.get(name) else {
                         self.leave_part(place, &format!("path: {name}"))?;
                         continue;
                     };
@@ -413,13 +422,24 @@ mod tests {
             ("/a/{x}.{y}/{x}", "/a/{x}.{y}/{x}", &["x", "y"]),
             ("/a({pet id})", "/a({pet_id})", &["pet_id"]),
             ("/{a b}/{a_b}", "/{a_b}/{a_b_2}", &["a_b", "a_b_2"]),
+            // A number that another name has already is not given again.
+            (
+                "/{a_3}/{a b}/{a_2}/{a.}/{a b}/{a+b}/{a é}/{a_b_3}/{a}",
+                "/{a_3}/{a_b}/{a_2}/{a.}/{a_b}/{a_b_2}/{a__}/{a_b_3}/{a}",
+                &["a_3", "a_b", "a_2", "a.", "a_b_2", "a__", "a_b_3", "a"],
+            ),
+            (
+                "/{é_2}/{é}/{ñ}/{ü}/{é}",
+                "/{__2}/{_}/{__3}/{__4}/{_}",
+                &["__2", "_", "__3", "__4"],
+            ),
             // Whatever it says, it is no variable of the person's.
             ("/x/{{token}}", "/x/%7B{token}%7D", &["token"]),
             ("/x/{}/{a/b}/}", "/x/%7B%7D/%7Ba/b%7D/%7D", &[]),
         ] {
             let read = Path::read(path);
             assert_eq!(read.url, url, "{path}");
-            let own: Vec<&str> = read.names.iter().map(|(_, own)| own.as_str()).collect();
+            let own: Vec<&str> = read.names.values().map(String::as_str).collect();
             assert_eq!(own, names, "{path}");
         }
         let read = Path::read("/a?action=list#it");
