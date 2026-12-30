@@ -139,7 +139,7 @@ pub(super) fn one(name: &str, by: &mut Chance, now: Moment) -> Option<String> {
         "randomUserName" => user_name(by),
         "randomPassword" => by.letters_and_digits(15),
         "randomPhoneNumber" => phone(by),
-        "randomPhoneNumberExt" => format!("{}-{}", by.between(1, 99), phone(by)),
+        "randomPhoneNumberExt" => format!("1-{}", phone(by)),
         "randomCity" => by.of(&CITIES).into(),
         "randomStreetName" => street(by),
         "randomStreetAddress" => format!("{} {}", by.between(1, 9999), street(by)),
@@ -453,6 +453,10 @@ mod tests {
         }
         assert!(made("randomDomainName").iter().all(|host| ends(host)));
         assert!(made("randomEmail").iter().all(|email| email.contains('@')));
+        // A `1` is of the only country where those are nobody's.
+        for number in made("randomPhoneNumberExt") {
+            assert!(number.starts_with("1-") && number.len() == 14, "{number}");
+        }
         for number in made("randomPhoneNumber") {
             assert!(
                 number.len() == 12 && number[3..].starts_with("-555-01"),

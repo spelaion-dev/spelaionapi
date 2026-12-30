@@ -547,5 +547,16 @@ print(response.text)
         assert_eq!(after, "");
         let shown = code(&draft, CodeLanguage::Agent, Secrets::Shown).text;
         assert!(!shown.contains("HIDDEN"));
+        assert!(!shown.contains("make up"));
+
+        // What is made up is not asked for: it is worth another thing in each send.
+        draft.body = Some(Body::Text(text("{{$guid}}")));
+        draft.address = "https://a.test/".into();
+        draft.path.clear();
+        draft.headers.clear();
+        draft.auth = None;
+        let made_up = code(&draft, CodeLanguage::Agent, Secrets::Hidden).text;
+        assert!(made_up.contains("a value for you to make up"));
+        assert!(!made_up.contains("ask me what it is worth"), "{made_up}");
     }
 }

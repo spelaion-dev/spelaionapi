@@ -13,6 +13,7 @@ use super::*;
 use crate::collections::TreeItem;
 use crate::collections::{CollectionsFolder, Folder as Saved, around_variables};
 use crate::environments::{EnvironmentsFolder, Values};
+use crate::made_up::MadeUp;
 use crate::postman::{SecretsGo, What, Worth};
 use crate::send::Draft;
 
@@ -232,7 +233,7 @@ impl Arrived {
             })
             .collect();
         let sign = if query.is_empty() { "" } else { "?" };
-        let draft = Draft {
+        let mut draft = Draft {
             method: says.method.clone(),
             address: format!("{}{sign}{}", says.url, query.join("&")),
             path: says.path.clone(),
@@ -241,7 +242,10 @@ impl Arrived {
             auth: says.auth.clone(),
             options: says.options.clone(),
         };
-        let given = folder.given_in(&last.id).unwrap();
+        let mut given = folder.given_in(&last.id).unwrap();
+        let mut making = MadeUp::now();
+        given.made_up(&mut making);
+        draft.made_up(&mut making, true);
         let made = match draft.outgoing_with(
             Some(given),
             &Values::of(self.values(environment)),

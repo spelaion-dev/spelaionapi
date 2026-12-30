@@ -254,7 +254,7 @@ impl Inherited {
             base.value = making.in_address(&base.value);
         }
         for header in &mut self.headers {
-            making.in_row(&mut header.value);
+            making.in_header(&mut header.value);
         }
         if let Some(auth) = &mut self.auth {
             making.in_auth(&mut auth.value);

@@ -212,3 +212,168 @@ fn a_guarded_environment_looks_at_what_is_made_up() {
     };
     assert!(!format!("{question:?}").contains("{{"));
 }
+
+/// Some of them have a `#`, a `/` or a space.
+#[test]
+fn what_is_made_up_adds_nothing_to_an_address() {
+    let person = Person::with("");
+    person.write(
+        "personal/apis/c/_folder.toml",
+        "base_url = \"https://a.test/{{$randomHexColor}}\"",
+    );
+    let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+    let made = "{{$randomHexColor}}/{{$randomFilePath}}/{one}";
+    let query = "?a={{$randomHexColor}}&b={{$randomFilePath}}&c={{$randomImageUrl}}&d=1";
+    for (address, in_a_folder) in [("https://a.test/x/", false), ("/", true)] {
+        let mut draft = get(&format!("{address}{made}{query}"));
+        draft.path = [("one".to_owned(), "{{$randomFilePath}}".to_owned())].into();
+        let mut unsent = person.unsent(draft);
+        unsent.given = in_a_folder.then(|| files.given_in("c").unwrap());
+        let sent = target(&ready(unsent.prepare(&person.sources()).unwrap()));
+        let sent = url::Url::parse(&sent).unwrap();
+        assert_eq!(sent.path_segments().unwrap().count(), 4, "{sent}");
+        assert_eq!(sent.fragment(), None, "{sent}");
+        let names: Vec<String> = sent.query_pairs().map(|(name, _)| name.into()).collect();
+        assert_eq!(names, ["a", "b", "c", "d"], "{sent}");
+        assert!(
+            sent.query_pairs().any(|(_, value)| value.starts_with('#')),
+            "{sent}"
+        );
+    }
+}
+
+/// `$randomInt:7:7` is always the same, so that what is sent can be told.
+#[test]
+fn it_is_made_up_wherever_a_variable_can_be() {
+    const SEVEN: &str = "{{$randomInt:7:7}}";
+    let person = Person::with("");
+    let sent = |body: Body| {
+        let mut draft = json("");
+        draft.body = Some(body);
+        person.sent(draft).outgoing().body_text()
+    };
+    let typed = |text: &str| Content::Text {
+        text: text.into(),
+        variables: true,
+    };
+    assert_eq!(
+        sent(Body::Xml(typed(&format!("<a>{SEVEN}</a>")))),
+        "<a>7</a>"
+    );
+    assert_eq!(sent(Body::Text(typed(SEVEN))), "7");
+    let off = |mut row: Row| {
+        row.enabled = false;
+        row
+    };
+    let fields = vec![Row::new("a", SEVEN), off(Row::new("b", "{{$nothing}}"))];
+    assert_eq!(sent(Body::Form { fields }), "a=7");
+    let part = |enabled: bool, value: &str| Part {
+        name: "a".into(),
+        value: Some(value.into()),
+        file: None,
+        content_type: Some(format!("text/plain; v={value}")),
+        enabled,
+        description: None,
+    };
+    let parts = vec![part(true, SEVEN), part(false, "{{$nothing}}")];
+    let body = sent(Body::Multipart { parts });
+    assert!(body.contains("text/plain; v=7\r\n\r\n7\r\n"), "{body}");
+    assert!(!body.contains("nothing"), "{body}");
+
+    // Who sends, of the request and of its folder.
+    let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+    let of_seven = |given: &str| given.replace("SEVEN", &format!("a{SEVEN}"));
+    for (name, auth, folder, expected) in [
+        (
+            "authorization",
+            Auth::Bearer {
+                token: of_seven("SEVEN"),
+            },
+            "type = \"bearer\"\ntoken = \"SEVEN\"",
+            "Bearer a7",
+        ),
+        (
+            "x-key",
+            Auth::ApiKey {
+                name: "X-Key".into(),
+                value: of_seven("SEVEN"),
+                place: crate::collections::ApiKeyPlace::Header,
+            },
+            "type = \"api_key\"\nname = \"X-Key\"\nvalue = \"SEVEN\"\nin = \"header\"",
+            "a7",
+        ),
+    ] {
+        let mut own = get("https://a.test");
+        own.auth = Some(auth);
+        assert_eq!(header(&person.sent(own), name).as_deref(), Some(expected));
+        let text = format!(
+            "base_url = \"https://a.test\"\n[auth]\n{}",
+            of_seven(folder)
+        );
+        person.write("personal/apis/c/_folder.toml", &text);
+        let Ok(given) = files.given_in("c") else {
+            // A file has no credential but in a variable (ADR-002).
+            continue;
+        };
+        let mut unsent = person.unsent(get("/x"));
+        unsent.given = Some(given);
+        let sent = ready(unsent.prepare(&person.sources()).unwrap());
+        assert_eq!(header(&sent, name).as_deref(), Some(expected));
+    }
+}
+
+#[test]
+fn what_is_too_much_for_a_send_is_not_made_up() {
+    let person = Person::with("");
+    let many = |times: usize| {
+        json(&format!(
+            "[\"{}\"]",
+            "{{$randomString:10000}}".repeat(times)
+        ))
+    };
+    person.sent(many(20));
+    let told = person.refused(many(201));
+    assert_eq!(told, NotSent::Draft(DraftProblem::TooMuchMadeUp));
+    let told = person
+        .unsent(many(201))
+        .preview(&crate::send::Client::new(), &person.sources());
+    assert_eq!(
+        told.unwrap_err(),
+        NotSent::Draft(DraftProblem::TooMuchMadeUp)
+    );
+    // The same one, written many times, is as much.
+    let one = json(&"{{$randomString.a:10000}}".repeat(201));
+    assert_eq!(
+        person.refused(one),
+        NotSent::Draft(DraftProblem::TooMuchMadeUp)
+    );
+}
+
+/// A request that is opened from the history says again what was sent.
+#[test]
+fn the_history_keeps_what_was_sent_and_not_another() {
+    let person = Person::with("[variables]\nbase = \"https://a.test\"");
+    let mut draft = json("[\"{{$guid}}\", \"{{$randomString:40}}\"]");
+    draft.address = "{{base}}/{{$guid}}".into();
+    draft.headers = vec![
+        Row::new("X-Id", "{{$guid}}"),
+        Row::new("X-Off", "{{$guid}}"),
+    ];
+    draft.headers[1].enabled = false;
+    let sent = person.sent(draft);
+    let address = target(&sent);
+    let id = header(&sent, "x-id");
+    let body = sent.outgoing().body_text();
+    let kept = sent.into_trace();
+    assert_eq!(
+        kept.address().replace("{{base}}", "https://a.test"),
+        address
+    );
+    assert_eq!(kept.request.headers[0].value, id);
+    // It was not sent, and stays as it is written.
+    assert_eq!(kept.request.headers[1].value.as_deref(), Some("{{$guid}}"));
+    let Some(Body::Json(Content::Text { text, .. })) = &kept.request.body else {
+        panic!("it had one");
+    };
+    assert_eq!(*text, body);
+}

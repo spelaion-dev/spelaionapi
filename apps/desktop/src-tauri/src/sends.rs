@@ -469,6 +469,7 @@ pub enum DraftProblemItem {
     MadeUpHere {
         name: String,
     },
+    TooMuchMadeUp,
     Mistyped,
     NoBaseUrl,
     ServerInPath,
@@ -540,6 +541,7 @@ impl From<DraftProblem> for DraftProblemItem {
             DraftProblem::VariableInName { name } => Self::VariableInName { name },
             DraftProblem::NotMadeUp { name } => Self::NotMadeUp { name },
             DraftProblem::MadeUpHere { name } => Self::MadeUpHere { name },
+            DraftProblem::TooMuchMadeUp => Self::TooMuchMadeUp,
             DraftProblem::Mistyped => Self::Mistyped,
             DraftProblem::NoBaseUrl => Self::NoBaseUrl,
             DraftProblem::ServerInPath => Self::ServerInPath,

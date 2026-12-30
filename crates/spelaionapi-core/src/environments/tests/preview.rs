@@ -953,6 +953,8 @@ fn what_is_made_up_is_known_when_it_is_sent() {
         ("{{base}}/{{$nothing}}", "$nothing"),
         ("{{base}}/{{$randomInt:6:1}}", "$randomInt:6:1"),
         ("http://{{$randomDomainName}}/", "$randomDomainName"),
+        // It is told before what the environment does not have.
+        ("{{base}}/{{none}}/{{$nothing}}", "$nothing"),
     ] {
         let refused = preview(&person, draft(address)).unwrap_err().to_string();
         assert!(refused.contains(name), "{refused}");
@@ -1234,4 +1236,127 @@ fn what_is_not_shown_is_not_copied_either() {
         }
     }
     assert!(compared > 5000, "{compared}");
+}
+
+/// It is no secret that is written there, whatever the field is called.
+#[test]
+fn what_is_made_up_is_not_hidden_by_the_name_of_its_field() {
+    let person = Person::with("");
+    let fields = vec![
+        Row::new("password", "{{$randomPassword}}"),
+        Row::new("token", "{{$date:+2d}}"),
+    ];
+    let mut draft = Draft {
+        headers: vec![
+            Row::new("Idempotency-Key", "{{$guid}}"),
+            Row::new("X-Api-Key", "{{$randomInt:1:6}}"),
+            Row::new("Cookie", "session={{$guid.a}}"),
+        ],
+        auth: Some(Auth::Bearer {
+            token: "{{$guid}}".into(),
+        }),
+        path: [("secret".to_owned(), "{{$guid.a}}".to_owned())].into(),
+        ..post(
+            "http://a.test/{secret}?api_key={{$isoTimestamp:+2d}}",
+            Body::Form { fields },
+        )
+    };
+    let shown = preview(&person, draft.clone()).unwrap();
+    let address = "http://a.test/<when sent>?api_key=<when sent>";
+    assert_eq!(text_of(&shown.address), address);
+    for (name, expected) in [
+        ("Idempotency-Key", "<when sent>"),
+        ("X-Api-Key", "<when sent>"),
+        ("Cookie", "session=<when sent>"),
+        ("Authorization", "Bearer <when sent>"),
+    ] {
+        assert_eq!(header_of(&shown, name).0, expected, "{name}");
+    }
+    let expected = "password=<when sent>&token=<when sent>";
+    assert_eq!(body_text(&shown), expected);
+
+    let text = "{\"password\": \"{{$randomPassword}}\", \"pin\": {{$randomInt:1:6}}}";
+    draft.body = Some(Body::Json(typed(text)));
+    draft.auth = Some(Auth::Basic {
+        username: "{{$guid}}".into(),
+        password: "{{$guid}}".into(),
+    });
+    let shown = preview(&person, draft).unwrap();
+    let expected = "{\"password\": \"<when sent>\", \"pin\": <when sent>}";
+    assert_eq!(body_text(&shown), expected);
+    let expected = "Basic base64(<when sent>:<when sent>)";
+    assert_eq!(header_of(&shown, "Authorization").0, expected);
+}
+
+/// A key is one with something made up before it, as it is with a variable.
+#[test]
+fn a_key_next_to_what_is_made_up_is_hidden() {
+    const KEY: &str = "ghp_16C7e42F292c6912E7710c838347Ae178B4a";
+    let person = Person::with("");
+    let written = format!("{{{{$guid}}}}{KEY}");
+    let part = Part {
+        name: "a".into(),
+        value: Some(written.clone()),
+        file: None,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    let address = format!("http://a.test/{written}?a={written}");
+    let draft = Draft {
+        headers: vec![Row::new("X-A", written.clone())],
+        auth: Some(Auth::Basic {
+            username: written.clone(),
+            password: "{{$guid}}".into(),
+        }),
+        ..post(&address, Body::Multipart { parts: vec![part] })
+    };
+    let shown = preview(&person, draft).unwrap();
+    assert!(!format!("{shown:?}").contains("16C7e42F"), "{shown:?}");
+    for text in [format!("[\"{written}\"]"), written] {
+        let shown = preview(&person, post("http://a.test", Body::Text(typed(&text)))).unwrap();
+        assert!(!format!("{shown:?}").contains("16C7e42F"), "{shown:?}");
+    }
+}
+
+/// What stops a send can be in what it makes up: a `:` in who sends.
+#[test]
+fn what_is_made_up_stops_the_preview_when_it_stops_the_send() {
+    let person = Person::with(
+        "hosts = [\"a.test\", \"a.test:80\"]\n[variables]\ntoken = { secret = \"env:SET\" }",
+    );
+    let user = |written: &str| Draft {
+        auth: Some(Auth::Basic {
+            username: written.into(),
+            password: "{{$guid}}".into(),
+        }),
+        ..get("https://a.test")
+    };
+    let header = |name: &str, written: &str| {
+        let mut draft = with_header("https://a.test", name, written);
+        draft.headers.push(Row::new("X-Token", "{{token}}"));
+        draft
+    };
+    for (draft, is_sent) in [
+        (user("{{$isoTimestamp}}"), false),
+        (user("{{$randomUrl}}"), false),
+        (user("{{$randomIPV6}}"), false),
+        (user("{{$guid}}"), true),
+        (user("{{$randomLoremLines}}"), true),
+        (header("Host", "a.test:{{$randomInt:80:80}}"), true),
+        (header("Host", "{{$randomDomainName}}"), false),
+        (header("X-A", "{{$randomLoremParagraphs}}"), true),
+        (header("X-A", "{{$randomLoremLines}}"), true),
+        (header("X-A", "{{$randomString:10000}}"), true),
+    ] {
+        let written = format!(
+            "{:?} {:?}",
+            draft.headers.first().map(|row| &row.value),
+            draft.auth.is_some()
+        );
+        let told = preview(&person, draft.clone()).map(|_| ());
+        let sent = person.unsent(draft).prepare(&person.sources()).map(|_| ());
+        assert_eq!(told.is_ok(), is_sent, "{written}: {told:?}");
+        assert_eq!(sent.is_ok(), is_sent, "{written}: {sent:?}");
+    }
 }

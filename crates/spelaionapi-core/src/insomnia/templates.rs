@@ -91,13 +91,38 @@ fn end_of(text: &str, end: &str, has_quotes: &mut bool) -> Option<usize> {
     text.find(end)
 }
 
+/// What the tag `inside` is here, when it is made up in the same way.
+fn made_up(inside: &str) -> Option<&'static str> {
+    let is_space = |c: char| c.is_whitespace() || c == ',';
+    let words: Vec<&str> = inside
+        .split(is_space)
+        .filter(|one| !one.is_empty())
+        .collect();
+    let (name, given) = words.split_first()?;
+    // A format of its own is the second one, and is empty when there is none.
+    let given: Vec<&str> = given
+        .iter()
+        .map(|one| one.trim_matches(['"', '\'']))
+        .collect();
+    match (*name, given.as_slice()) {
+        ("uuid", [] | ["v4"]) => Some("$guid"),
+        ("now", [] | ["iso-8601"] | ["iso-8601", ""]) => Some("$isoTimestamp"),
+        ("now", ["unix"] | ["unix", ""]) => Some("$timestamp"),
+        _ => None,
+    }
+}
+
 /// Only its name is told: what a tag is given can be a secret.
 fn tag(inside: &str) -> Piece {
     let is_of_a_name = |c: &char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
     let name: String = inside.chars().take_while(is_of_a_name).take(30).collect();
+    let shown = format!("{{% {name} … %}}");
+    if let Some(name) = made_up(inside) {
+        return Piece::MadeUp { name, shown };
+    }
     Piece::Worked {
         called: if name.is_empty() { "tag" } else { &name }.to_owned(),
-        shown: format!("{{% {name} … %}}"),
+        shown,
         whole: format!("% {inside}"),
     }
 }
@@ -175,7 +200,11 @@ mod tests {
     #[test]
     fn what_is_worked_out_is_named_with_nothing_of_what_it_is_given() {
         for (text, called, shown) in [
-            ("{% uuid 'v4' %}", "uuid", "{% uuid … %}"),
+            ("{% uuid 'v1' %}", "uuid", "{% uuid … %}"),
+            ("{% uuids %}", "uuids", "{% uuids … %}"),
+            ("{% now 'millis', '' %}", "now", "{% now … %}"),
+            ("{% now 'custom', 'yyyy' %}", "now", "{% now … %}"),
+            ("{% now 'iso-8601', 'yyyy' %}", "now", "{% now … %}"),
             (
                 "{% base64 'encode', 'normal', 'hunter2 %} {{' %}",
                 "base64",
@@ -200,6 +229,26 @@ mod tests {
                 panic!("{text}: {found:?}");
             };
             assert_eq!((is.as_str(), says.as_str()), (called, shown), "{text}");
+        }
+    }
+
+    #[test]
+    fn what_is_made_up_here_too_is_called_as_here() {
+        for (text, called) in [
+            ("{% uuid 'v4' %}", "$guid"),
+            ("{%- uuid \"v4\" -%}", "$guid"),
+            ("{% uuid %}", "$guid"),
+            ("{% now 'iso-8601', '' %}", "$isoTimestamp"),
+            ("{% now 'iso-8601' %}", "$isoTimestamp"),
+            ("{%now%}", "$isoTimestamp"),
+            ("{% now 'unix', '' %}", "$timestamp"),
+        ] {
+            let found = pieces(text);
+            let [Piece::MadeUp { name, .. }] = found.as_slice() else {
+                panic!("{text}: {found:?}");
+            };
+            assert_eq!(*name, called, "{text}");
+            assert!(crate::made_up::is_one(name));
         }
     }
 

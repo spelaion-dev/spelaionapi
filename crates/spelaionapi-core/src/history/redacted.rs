@@ -150,7 +150,7 @@ pub struct Trace {
     pub(super) unverified: bool,
     /// The address after its folder's `base_url`, for the list.
     pub(super) address: String,
-    pub(super) request: KeptRequest,
+    pub(crate) request: KeptRequest,
     known: KnownSecrets,
     /// The ones that only the send knows, once they are sent.
     secrets: SentSecrets,

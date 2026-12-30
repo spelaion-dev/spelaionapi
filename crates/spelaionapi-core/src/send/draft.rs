@@ -10,9 +10,9 @@ use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Content, Inherited, NotReplaced, Options, PathProblem, Request,
-    Row, Together, encoded_in_path, fill_path, replace_in_address, replaced, start_of_address,
-    variable_names, with_made_up,
+    Auth, Body, BodyFileProblem, Content, FolderDefaults, Inherited, NotReplaced, Options,
+    PathProblem, Request, Row, Together, encoded_in_path, fill_path, replace_in_address, replaced,
+    start_of_address, variable_names, with_made_up,
 };
 use crate::environments::Values;
 use crate::made_up::{self, MadeUp};
@@ -63,6 +63,8 @@ pub enum DraftProblem {
         "`{{{{{name}}}}}` is not made up in the server of an address, nor in the name of a file"
     )]
     MadeUpHere { name: String },
+    #[error("what it makes up is too much for one send")]
+    TooMuchMadeUp,
     #[error("a `{{{{` starts no variable")]
     Mistyped,
     #[error("the name `{name}` cannot have a variable")]
@@ -156,6 +158,16 @@ impl Draft {
             options: says.options.clone(),
         }
     }
+
+    /// What the folder that `says` this gives, as if it was a request.
+    pub(crate) fn of_folder(says: &FolderDefaults) -> Self {
+        Self {
+            address: says.base_url.clone().unwrap_or_default(),
+            headers: says.headers.clone(),
+            auth: says.auth.clone(),
+            ..Self::default()
+        }
+    }
 }
 
 /// `url` with the rows of its query that are turned on, as the page writes them (`address.ts`):
@@ -203,7 +215,7 @@ impl Draft {
         let written = self.address.trim();
         self.address = if in_a_folder && written.starts_with('/') {
             // Its server is the folder's to say.
-            with_made_up(written, |one| Some(encoded_in_path(&making.one(one)?)))
+            with_made_up(written, |one| making.one_of_address(one))
         } else {
             making.in_address(written)
         };
@@ -211,7 +223,7 @@ impl Draft {
             making.in_value(value);
         }
         for header in &mut self.headers {
-            making.in_row(header);
+            making.in_header(header);
         }
         if let Some(auth) = &mut self.auth {
             making.in_auth(auth);
