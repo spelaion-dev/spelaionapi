@@ -77,7 +77,7 @@ pub use redirects::{Following, Hop, NotFollowed, Redirects};
 pub use route::Route;
 pub(crate) use route::{ProxyPart, RouteParts};
 pub use route_error::{RouteError, RouteProblem, RouteStep};
-pub use route_questions::{Asked, RouteAnswer, RouteQuestion};
+pub use route_questions::{Asked, RouteAnswer, RouteQuestion, Said};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub(crate) use sent_secrets::SentSecrets;
 pub use signing::AwsField;

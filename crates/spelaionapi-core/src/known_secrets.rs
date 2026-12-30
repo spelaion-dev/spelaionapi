@@ -7,12 +7,15 @@ use std::ops::Range;
 
 use base64::Engine as _;
 use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_SAFE_NO_PAD};
+use icu_normalizer::DecomposingNormalizerBorrowed;
+use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
 
 use crate::collections::around_variables;
 use crate::secrets::{Found, in_order, is_scheme, replaced};
+use crate::unseen::is_unseen;
 
 /// Shorter than this it is anywhere by chance, and where it was would say it.
-pub(crate) const SHORTEST: usize = 4;
+const SHORTEST: usize = 4;
 
 /// What goes in the place of a secret. No longer than any that is taken out.
 pub(crate) const HIDDEN: &str = "***";
@@ -53,8 +56,8 @@ impl KnownSecrets {
     /// One that is known to be a secret, called `name`.
     pub fn add(&mut self, name: &str, secret: &str) {
         for secret in [secret, secret.trim()] {
-            if !secret.is_empty() && secret.len() < SHORTEST {
-                each_form(&mut self.short, name, secret);
+            for short in ways(secret).filter(|way| !way.is_empty() && way.len() < SHORTEST) {
+                each_form(&mut self.short, name, &short);
             }
             add_forms(&mut self.whole, name, secret);
         }
@@ -150,6 +153,18 @@ impl KnownSecrets {
     }
 }
 
+/// Whether `secret` cannot be looked for: also when only what is seen of it is so short.
+pub(crate) fn is_too_short(secret: &str) -> bool {
+    ways(secret).any(|way| way.len() < SHORTEST)
+}
+
+/// `secret` as it is written and, if it is another, as it is seen.
+fn ways(secret: &str) -> impl Iterator<Item = String> {
+    let seen = Written::of(secret).as_seen();
+    let seen = seen.and_then(|seen| String::from_utf8(seen.bytes).ok());
+    std::iter::once(secret.to_owned()).chain(seen)
+}
+
 fn is_around(c: char) -> bool {
     c.is_whitespace() || "\"'`,;=:<>{}[]()&|".contains(c)
 }
@@ -208,8 +223,8 @@ fn add_values(to: &mut Forms, name: &str, text: &str) {
 }
 
 fn add_forms(to: &mut Forms, name: &str, secret: &str) {
-    if secret.len() >= SHORTEST {
-        each_form(to, name, secret);
+    for way in ways(secret).filter(|way| way.len() >= SHORTEST) {
+        each_form(to, name, &way);
     }
 }
 
@@ -250,13 +265,13 @@ fn values_of(text: &str, between: char) -> Option<Vec<String>> {
 }
 
 /// Where `text` has one of `secrets`, however it is written there: what is written in another way
-/// is undone, whoever wrote it, and looked for in that.
+/// is undone, whoever wrote it, and looked for in that, and in what is seen of it.
 fn found_in<'a>(
     text: &str,
     secrets: impl Iterator<Item = &'a (String, String)> + Clone,
 ) -> Vec<Found> {
     let mut found = Vec::new();
-    each_undone(text, |written| {
+    let mut look = |written: &Written| {
         for (name, form) in secrets.clone() {
             written.find(form.as_bytes(), |at| {
                 let name = name.clone();
@@ -266,6 +281,12 @@ fn found_in<'a>(
                     is_around: false,
                 });
             });
+        }
+    };
+    each_undone(text, |written| {
+        look(written);
+        if let Some(seen) = written.as_seen() {
+            look(&seen);
         }
     });
     in_order(found)
@@ -361,12 +382,76 @@ impl Written {
         let mut from = 0;
         while let Some(at) = self.bytes[from..].iter().position(|byte| byte == first) {
             let at = from + at;
-            if self.bytes[at..].starts_with(form) {
-                found(self.at[at].start..self.at[at + form.len() - 1].end);
+            let last = at + form.len() - 1;
+            // Half of a letter is another one: `cafe` is not in `café`.
+            let is_whole = || {
+                let before = at.checked_sub(1).map(|before| &self.at[before]);
+                before != Some(&self.at[at]) && self.at.get(last + 1) != Some(&self.at[last])
+            };
+            if self.bytes[at..].starts_with(form) && is_whole() {
+                found(self.at[at].start..self.at[last].end);
             }
             // One can start inside another.
             from = at + 1;
         }
+    }
+
+    /// As it is seen: without what is not drawn, and each letter apart from its accents, which are in
+    /// one order, since `é` can be one letter or two. `None` when it is no other.
+    fn as_seen(&self) -> Option<Self> {
+        let is_kept = |c: char| matches!(c, '\n' | '\r' | '\t') || !is_unseen(c);
+        let is_plain = |byte: &u8| byte.is_ascii() && is_kept(char::from(*byte));
+        if self.bytes.iter().all(is_plain) {
+            return None;
+        }
+        let classes = CanonicalCombiningClassMapBorrowed::new();
+        let mut seen = Self {
+            bytes: Vec::with_capacity(self.bytes.len()),
+            at: Vec::with_capacity(self.bytes.len()),
+        };
+        let mut from = 0;
+        for chunk in self.bytes.utf8_chunks() {
+            // A letter with its accents, and where it is.
+            let mut letter = String::new();
+            let mut whole = 0..0;
+            for c in chunk.valid().chars() {
+                let at = self.at[from].start..self.at[from + c.len_utf8() - 1].end;
+                from += c.len_utf8();
+                if !is_kept(c) {
+                    continue;
+                }
+                // No accent is before that one, and most of any text is.
+                if c < '\u{300}' || classes.get_u8(c) == 0 {
+                    seen.push_letter(&letter, &whole);
+                    letter.clear();
+                }
+                if letter.is_empty() {
+                    whole.start = at.start;
+                }
+                whole.end = at.end;
+                letter.push(c);
+            }
+            seen.push_letter(&letter, &whole);
+            // It is no text.
+            for byte in chunk.invalid() {
+                seen.bytes.push(*byte);
+                seen.at.push(self.at[from].clone());
+                from += 1;
+            }
+        }
+        (seen.bytes != self.bytes).then_some(seen)
+    }
+
+    /// Adds `letter`, with its accents apart, all of it at `at`.
+    fn push_letter(&mut self, letter: &str, at: &Range<usize>) {
+        if let [byte] = letter.as_bytes() {
+            self.bytes.push(*byte);
+            self.at.push(at.clone());
+            return;
+        }
+        let apart = DecomposingNormalizerBorrowed::new_nfd().normalize(letter);
+        self.at.extend(apart.bytes().map(|_| at.clone()));
+        self.bytes.extend(apart.bytes());
     }
 
     /// `None` when it has nothing to undo.
@@ -523,6 +608,53 @@ mod tests {
     }
 
     #[test]
+    fn a_secret_is_found_as_it_is_seen() {
+        for (secret, written) in [
+            ("caf\u{e9}-12", "cafe\u{301}-12"),
+            ("cafe\u{301}-12", "caf\u{e9}-12"),
+            // The accents of a letter in another order.
+            ("ab\u{1ec7}cd", "abe\u{302}\u{323}cd"),
+            ("e\u{302}\u{323}bcd", "\u{ea}\u{323}bcd"),
+            ("a\u{ac01}bc", "a\u{1100}\u{1161}\u{11a8}bc"),
+            // Without what is not drawn, or with another.
+            ("ab\u{200d}cd", "abcd"),
+            ("abcd", "a\u{2060}b\u{ad}c\u{fe0f}\u{e0041}d"),
+            ("ab\u{2060}cd", "ab\u{61c}cd"),
+            ("caf\u{e9}", "cafe\u{200d}\u{301}"),
+            ("a\u{0}bcd", "abcd"),
+            // And written in another way too.
+            ("caf\u{e9}-12", r"cafe\u0301-12"),
+            ("caf\u{e9}-12", "cafe%CC%81-12"),
+            ("abcd", r"ab\u{2060}cd"),
+            ("abcd", "ab&#x2060;cd"),
+        ] {
+            let mut known = KnownSecrets::default();
+            known.add("x", secret);
+            assert!(known.can_be_found());
+            for (text, left) in [
+                (format!("ñ {written} é"), "ñ *** é"),
+                (format!("{written}{written}"), "******"),
+            ] {
+                assert_eq!(known.out_of(&text), left, "{secret:?} {text:?}");
+                assert!(known.may_be_in(&text));
+            }
+        }
+        // It is another letter, and what is around it stays as it was.
+        let mut known = KnownSecrets::default();
+        known.add("x", "cafe");
+        for text in ["a caf\u{e9} b", "a\u{200d}b e\u{301}", "ca\nfe", "ca\tfe"] {
+            assert_eq!(known.out_of(text), text);
+        }
+    }
+
+    #[test]
+    fn what_is_no_text_once_undone_is_looked_at_all_the_same() {
+        let mut known = KnownSecrets::default();
+        known.add("x", "caf\u{e9}-12");
+        assert_eq!(known.out_of("%ffcafe%CC%81-12%fe%CC"), "%ff***%fe%CC");
+    }
+
+    #[test]
     fn two_that_overlap_leave_nothing_of_either() {
         let mut known = KnownSecrets::default();
         known.add("a", "abcd12");
@@ -538,6 +670,13 @@ mod tests {
         assert!(known.can_be_found());
         known.add("pin", "123");
         assert!(!known.can_be_found());
+        // What is seen of it is as short.
+        let mut known = KnownSecrets::default();
+        known.add("pin", "1\u{200d}23");
+        assert!(!known.can_be_found());
+        assert!(known.may_be_in("it is 123"));
+        assert_eq!(known.out_of("it is 123"), "it is 123");
+        assert!(is_too_short("1\u{200d}23") && !is_too_short("1234"));
     }
 
     #[test]

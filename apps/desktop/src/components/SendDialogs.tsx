@@ -3,6 +3,7 @@ import { useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { RouteAnswerItem, TypedSecretItem } from "../bindings";
 import { typeName } from "../environmentTexts";
+import { type TextQuestion, wordsOf } from "../routeWords";
 import type { Ask, RouteAsk, SendAsk } from "../sends";
 import { ConfirmDialog } from "./ConfirmDialog";
 import { FormDialog } from "./RequestDialogs";
@@ -56,36 +57,6 @@ function SecretsDialog({ ask, onAnswer }: { ask: Extract<SendAsk, { kind: "secre
       ))}
     </FormDialog>
   );
-}
-
-type TextQuestion = Exclude<RouteAsk["question"], { kind: "unknownHost" }>;
-
-/** How a question of the way is worded: its own server says the last one. */
-function wordsOf(t: TFunction<"shell">, question: TextQuestion): { readonly title: string; readonly text: string; readonly label: string } {
-  switch (question.kind) {
-    case "passphrase": {
-      const { hop, file, again } = question;
-      const text = t("ask.passphraseText", { hop, file });
-      return { title: t("ask.passphraseTitle"), text: again ? `${t("ask.again")} ${text}` : text, label: t("ask.passphrase") };
-    }
-    case "password": {
-      const { hop, user, host } = question;
-      return { title: t("ask.passwordTitle"), text: t("ask.passwordText", { hop, user, host }), label: t("ask.password") };
-    }
-    case "proxyPassword": {
-      const { user, host } = question;
-      return { title: t("ask.passwordTitle"), text: t("ask.proxyText", { user, host }), label: t("ask.password") };
-    }
-    case "challenge": {
-      const { hop, host, instructions, prompt } = question;
-      const text = t("ask.challengeText", { hop, host });
-      return { title: t("ask.challengeTitle"), text: instructions.trim() === "" ? text : `${text} ${t("ask.itSays", { said: instructions.trim() })}`, label: prompt.trim() === "" ? t("ask.answer") : prompt.trim() };
-    }
-    default: {
-      const unknown: never = question;
-      return unknown;
-    }
-  }
 }
 
 function RouteTextDialog({ question, onAnswer }: { question: TextQuestion; onAnswer: (answer: RouteAnswerItem) => void }) {

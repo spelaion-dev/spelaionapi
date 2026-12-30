@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use spelaion_files::Secret;
 use tokio::sync::oneshot;
 
-/// What is asked. A server wrote the texts of a `Challenge`.
+/// What is asked.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum RouteQuestion {
     /// No file says what the key of this hop is. A yes keeps it in the person's `known_hosts`.
@@ -45,11 +45,19 @@ pub enum RouteQuestion {
     Challenge {
         hop: usize,
         host: String,
-        instructions: String,
-        prompt: String,
+        instructions: Said,
+        prompt: Said,
         /// Whether what is typed can be seen.
         echo: bool,
     },
+}
+
+/// What a server wrote, to be shown.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Said {
+    Text(String),
+    /// It may have a password that is too short to be taken out of it.
+    Hidden,
 }
 
 /// A question, with the number that its answer has to have.

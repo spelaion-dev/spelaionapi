@@ -2794,7 +2794,7 @@ export type RouteQuestionItem =
 /**  The one before was not right. */
 again: boolean; canBeKept: boolean } | { kind: "password"; hop: number; user: string; host: string; canBeKept: boolean } | { kind: "proxyPassword"; user: string; host: string; canBeKept: boolean } | 
 /**  In the words of the server. */
-{ kind: "challenge"; hop: number; host: string; instructions: string; prompt: string; 
+{ kind: "challenge"; hop: number; host: string; instructions: ServerTextItem; prompt: ServerTextItem; 
 /**  Whether what is typed can be seen. */
 echo: boolean };
 
@@ -3043,6 +3043,11 @@ hops: HopItem[];
 way: WayItem | null; 
 /**  With the hops, in milliseconds. */
 took: number } | { kind: "cancelled" };
+
+/**  What a server wrote. */
+export type ServerTextItem = { kind: "text"; text: string } | 
+/**  It may have a password that is too short to be taken out of it. */
+{ kind: "hidden" };
 
 /**
  *  One setting changed. The page never sends them all: the ones it shows may be older than the

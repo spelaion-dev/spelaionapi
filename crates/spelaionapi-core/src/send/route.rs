@@ -24,10 +24,10 @@ use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
 use hyper::StatusCode;
 use hyper::header::{HeaderValue, PROXY_AUTHORIZATION};
+use spelaion_files::Secret;
 use spelaion_files::keychain::{self, Keychain};
 use spelaion_files::keychain_names::key_passphrase;
 use spelaion_files::profiles::ProfileFile;
-use spelaion_files::{Secret, is_hidden_char};
 use spelaion_transport as transport;
 use spelaion_transport::{
     AuthAttempt, ByteStream, ConnectionState, HostInfo, Interaction, KeyPassphraseAnswer,
@@ -43,10 +43,11 @@ use super::error::{SendError, SendProblem, chain};
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::{Outgoing, Server};
 use super::route_error::{RouteError, RouteProblem, RouteStep};
-use super::route_questions::{RouteAnswer, RouteQuestion};
+use super::route_questions::{RouteAnswer, RouteQuestion, Said};
 use super::sent_secrets::SentSecrets;
 use super::way::Way;
 use crate::proxy::{ProxyProblem, ProxySource, ProxyType, with_port};
+use crate::unseen::is_unseen;
 
 /// How long one waits for another send.
 const KEPT: Duration = Duration::from_secs(5 * 60);
@@ -880,17 +881,20 @@ fn ours(secret: &transport::Secret) -> Secret {
 
 /// What a server wrote, without what would hide a part of it nor what it was `told` on the way, and
 /// no longer than can be read: the field and the buttons go after it.
-fn shown(text: &str, told: &SentSecrets) -> String {
-    let is_shown = |c: &char| *c == '\n' || !is_hidden_char(*c);
+fn shown(text: &str, told: &SentSecrets) -> Said {
+    let is_shown = |c: &char| *c == '\n' || !is_unseen(*c);
     // Once as it wrote it, since a password may have such a letter, and once as it is seen.
-    let text: String = told.out_of_said(text).chars().filter(is_shown).collect();
-    let text = told.out_of_said(&text);
+    let once = told.out_of_said(text);
+    let seen = once.map(|text| text.chars().filter(is_shown).collect::<String>());
+    let Some(text) = seen.and_then(|text| told.out_of_said(&text)) else {
+        return Said::Hidden;
+    };
     let mut letters = text.chars();
     let mut shown: String = letters.by_ref().take(MOST_TOLD).collect();
     if letters.next().is_some() {
         shown.push('…');
     }
-    shown
+    Said::Text(shown)
 }
 
 #[async_trait]
@@ -1065,8 +1069,12 @@ mod tests {
 
     #[test]
     fn a_text_of_a_server_leaves_room_for_the_answer() {
-        let shown = |text: &str| shown(text, &SentSecrets::default());
+        let shown = |text: &str| match shown(text, &SentSecrets::default()) {
+            Said::Text(text) => text,
+            Said::Hidden => panic!("it was told nothing"),
+        };
         assert_eq!(shown("a\u{202e}b\nc"), "ab\nc");
+        assert_eq!(shown("a\u{2060}b\u{ad}\u{fe0f}\u{e0041}c"), "abc");
         assert_eq!(shown(&"ñ".repeat(MOST_TOLD)).chars().count(), MOST_TOLD);
         let long = shown(&"ñ".repeat(200_000));
         assert_eq!(long.chars().count(), MOST_TOLD + 1);
@@ -1078,12 +1086,21 @@ mod tests {
         let told = SentSecrets::default();
         told.note_hop(&Secret::new("hunter2"));
         told.note_hop(&Secret::new("a\u{200d}bcd"));
+        told.note_hop(&Secret::new("x\tyz1"));
+        told.note_hop(&Secret::new("caf\u{e9}-12"));
         // Also when it is cut in the middle, or written with what is not seen.
         let cut = format!("{}hunter2", "x".repeat(MOST_TOLD - 3));
         for (said, seen) in [
             ("hunter2 has expired", "*** has expired"),
             ("hun\u{200b}ter2 has expired", "*** has expired"),
             ("a\u{200d}bcd has expired", "*** has expired"),
+            // As it is seen it is the same one.
+            ("abcd has expired", "*** has expired"),
+            ("a\u{2060}bcd has expired", "*** has expired"),
+            ("hun\u{ad}ter\u{fe0f}2 has expired", "*** has expired"),
+            ("hun\tter2 has expired", "*** has expired"),
+            ("x\tyz1 has expired", "*** has expired"),
+            ("cafe\u{301}-12 has expired", "*** has expired"),
             (&cut, &format!("{}***", "x".repeat(MOST_TOLD - 3))),
             (
                 "The code of your app, 6 digits: ",
@@ -1091,11 +1108,14 @@ mod tests {
             ),
             ("New password: ", "New password: "),
         ] {
-            assert_eq!(shown(said, &told), seen);
+            assert_eq!(shown(said, &told), Said::Text(seen.into()), "{said:?}");
         }
         // Where one so short was would say it.
         told.note_hop(&Secret::new("abc"));
-        assert_eq!(shown("abc has expired", &told), "");
-        assert_eq!(shown("New password: ", &told), "New password: ");
+        for said in ["abc has expired", "a\u{200b}bc", "a\tbc"] {
+            assert_eq!(shown(said, &told), Said::Hidden, "{said:?}");
+        }
+        let asks = "New password: ";
+        assert_eq!(shown(asks, &told), Said::Text(asks.into()));
     }
 }

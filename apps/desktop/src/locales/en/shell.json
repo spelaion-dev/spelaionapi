@@ -1238,6 +1238,7 @@
     "challengeTitle": "The server asks for something else",
     "challengeText": "It is “{{host}}”, hop {{hop}} of the network profile. Nothing has been sent yet.",
     "itSays": "It says: “{{said}}”",
+    "notShown": "Not all that it says is shown: it may have a password that is too short to be hidden.",
     "answer": "Answer"
   },
   "inEnvironment": {

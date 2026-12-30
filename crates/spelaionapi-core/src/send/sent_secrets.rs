@@ -18,7 +18,7 @@ use spelaion_files::Secret;
 
 use super::error::{SendError, SendProblem};
 use super::route_error::RouteProblem;
-use crate::known_secrets::{KnownSecrets, SHORTEST};
+use crate::known_secrets::{KnownSecrets, is_too_short};
 
 /// Its clones are of the same send, or of the same way.
 #[derive(Clone, Default)]
@@ -72,7 +72,7 @@ impl SentSecrets {
     /// person wants, `1`, and then no error with a `1` would say why: one that is too short to be
     /// looked for is not noted.
     pub(super) fn note_answer(&self, answer: &Secret) {
-        if answer.expose().len() >= SHORTEST {
+        if !is_too_short(answer.expose()) {
             self.note_hop(answer);
         }
     }
@@ -141,23 +141,23 @@ impl SentSecrets {
             | SendProblem::Internal => None,
         };
         if let Some(said) = said {
-            *said = self.out_of_said(said);
+            *said = self.out_of_said(said).unwrap_or_default();
         }
         error
     }
 
-    /// `said`, what whoever is told them on the way wrote, without them. Nothing of it is left if
-    /// it may have one that is too short to be taken out: where it was would say it.
-    pub(super) fn out_of_said(&self, said: &str) -> String {
+    /// `said`, what whoever is told them on the way wrote, without them. `None` if it may have one
+    /// that is too short to be taken out: where it was would say it.
+    pub(super) fn out_of_said(&self, said: &str) -> Option<String> {
         let mut known = KnownSecrets::default();
         self.add_to(&mut known);
         self.add_hops_to(&mut known);
         if known.can_be_found() {
-            known.out_of(said)
+            Some(known.out_of(said))
         } else if known.may_be_in(said) {
-            String::new()
+            None
         } else {
-            said.to_owned()
+            Some(said.to_owned())
         }
     }
 }
@@ -214,7 +214,12 @@ mod tests {
         // The person chooses among what an SSH server offers.
         told.note_answer(&Secret::new("1"));
         told.note_answer(&Secret::new("abcd"));
-        assert_eq!(shown(&told, "1: abcd"), "the proxy (abc.test): 1: ***");
+        told.note_answer(&Secret::new("2\u{200d}\u{200d}"));
+        assert_eq!(
+            shown(&told, "1, 2: abcd"),
+            "the proxy (abc.test): 1, 2: ***"
+        );
+        assert_eq!(shown(&told, "ab\u{2060}cd"), "the proxy (abc.test): ***");
         // What an SSH server says as it closes is written as a text of Rust's.
         told.note_hop(&Secret::new("pa\"ss\\word"));
         let said = format!("{:?}", "no pa\"ss\\word here");

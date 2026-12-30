@@ -18,6 +18,7 @@ flate2 = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
 hayro = { workspace = true }
+icu_normalizer = { workspace = true }
 imagesize = { workspace = true }
 indexmap = { workspace = true }
 ipnet = { workspace = true }

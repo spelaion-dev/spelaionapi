@@ -31,7 +31,7 @@ use spelaionapi_core::history::{BodyKept, History, Past};
 use spelaionapi_core::proxy::{PersonsProxy, ProxyFor, SystemProxy, SystemProxyError};
 use spelaionapi_core::send::{
     Answer, Arrival, Asked, Client, Draft, Failure, Phase, RouteAnswer, RouteProblem,
-    RouteQuestion, RouteStep, SendProblem, SendState, Sending,
+    RouteQuestion, RouteStep, Said, SendProblem, SendState, Sending,
 };
 use spelaionapi_core::trust::{Review, TrustedFolders};
 use tokio::io::{AsyncBufReadExt, AsyncReadExt, AsyncWriteExt, BufReader, copy_bidirectional};
@@ -648,14 +648,17 @@ impl russh::server::Handler for Attends {
         response: Option<Response<'a>>,
     ) -> Result<Auth, Self::Error> {
         let asks_with_it = self.0.asks_with_it.load(Ordering::SeqCst);
-        let ask = |what: &'static str| Auth::Partial {
-            name: "".into(),
-            instructions: format!("{} has expired", self.0.last.lock().unwrap()).into(),
-            prompts: vec![(what.into(), false)].into(),
+        let ask = |what: &'static str| {
+            let last = self.0.last.lock().unwrap();
+            Auth::Partial {
+                name: "".into(),
+                instructions: format!("{last} has expired").into(),
+                prompts: vec![(format!("{what} (after {last}): ").into(), false)].into(),
+            }
         };
         let Some(mut said) = response else {
             if asks_with_it {
-                return Ok(ask("New password: "));
+                return Ok(ask("New password"));
             }
             return Ok(Auth::Partial {
                 name: "".into(),
@@ -667,7 +670,7 @@ impl russh::server::Handler for Attends {
         let said = std::str::from_utf8(&said).unwrap();
         if asks_with_it && said != CODE {
             *self.0.last.lock().unwrap() = said.to_owned();
-            return Ok(ask("The code of your app: "));
+            return Ok(ask("The code of your app"));
         }
         if asks_with_it {
             return Ok(Auth::Accept);
@@ -1024,8 +1027,8 @@ async fn a_question_of_a_hop_is_shown_without_the_password_that_it_repeats() {
     ));
     let sending = person.send("e", "http://inside.test/");
     for (asks, answer) in [
-        ("New password: ", "typed-by-hand"),
-        ("The code of your app: ", CODE),
+        ("New password (after ***): ", "typed-by-hand"),
+        ("The code of your app (after ***): ", CODE),
     ] {
         let question = asked(&sending).await;
         let RouteQuestion::Challenge {
@@ -1036,8 +1039,8 @@ async fn a_question_of_a_hop_is_shown_without_the_password_that_it_repeats() {
         else {
             panic!("{:?}", question.question);
         };
-        assert_eq!(instructions, "*** has expired");
-        assert_eq!(prompt, asks);
+        assert_eq!(instructions, &Said::Text("*** has expired".into()));
+        assert_eq!(prompt, &Said::Text(asks.into()));
         says(&sending, &question, typed(answer, false)).await;
     }
     done(&sending).await;
