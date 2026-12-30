@@ -895,8 +895,9 @@ async fn a_kept_password_that_a_hop_refuses_now_is_asked_for() {
 }
 
 impl Person {
-    /// Sends, answers each question with `secret`, and says how it ended, and what is kept of it.
-    async fn ends(&self, address: &str, secret: &str) -> (SendState, Past) {
+    /// Sends, answers each question with `secret`, and says how it ended, what is kept of it, and
+    /// what is told that went and came.
+    async fn ends(&self, address: &str, secret: &str) -> (SendState, Past, String) {
         let folder = EnvironmentsFolder::personal(&self.personal());
         let Step::Ready(ready) = self.step(&folder, "e", address).unwrap() else {
             panic!("it asks");
@@ -913,19 +914,21 @@ impl Person {
         let [last] = &history.list(None, 1).unwrap()[..] else {
             panic!("it was not kept");
         };
-        (ended, history.past(last.id).unwrap().unwrap())
+        let conversation = sending.telling().unwrap().conversation();
+        let past = history.past(last.id).unwrap().unwrap();
+        (ended, past, servers::all_of(&conversation))
     }
 
-    /// The same of one that ends badly: what is shown of it. Neither that nor what is kept has any
-    /// of `secrets`.
+    /// The same of one that ends badly: what is shown of it. None of that has any of `secrets`.
     async fn fails_without_saying(&self, secret: &str, secrets: &[&str]) -> String {
-        let (ended, kept) = self.ends("http://inside.test/", secret).await;
+        let (ended, kept, told) = self.ends("http://inside.test/", secret).await;
         let SendState::Failed(failure) = &ended else {
             panic!("{ended:?}");
         };
         let shown = format!("{} {failure:?}", failure.error);
         let mut said = vec![("shown".to_owned(), shown.clone())];
         said.push(("kept".to_owned(), format!("{:?}", kept.state)));
+        said.push(("told".to_owned(), told));
         for file in std::fs::read_dir(self.personal().join("api")).unwrap() {
             let file = file.unwrap().path();
             let bytes = String::from_utf8_lossy(&std::fs::read(&file).unwrap()).into_owned();
@@ -1041,6 +1044,17 @@ async fn a_question_of_a_hop_is_shown_without_the_password_that_it_repeats() {
         says(&sending, &question, typed(answer, false)).await;
     }
     done(&sending).await;
+    // What was said on the way is not of what went to the server, nor of what came from it.
+    let told = servers::all_of(&sending.telling().unwrap().conversation());
+    for on_the_way in [
+        PASSWORD,
+        "typed-by-hand",
+        CODE,
+        "has expired",
+        "New password",
+    ] {
+        assert!(!told.contains(on_the_way), "{on_the_way} is in {told}");
+    }
 }
 
 /// The server that answers is never told it: what it says is its own, also when it is a word of any
@@ -1064,7 +1078,9 @@ async fn the_password_of_a_hop_changes_nothing_of_an_answer() {
         let bastion = Bastion::to(&server).await;
         *bastion.now.password.lock().unwrap() = password.into();
         let person = bastion.person(true);
-        let (ended, kept) = person.ends("http://inside.test/go", password).await;
+        let (ended, kept, told) = person.ends("http://inside.test/go", password).await;
+        let location = "Location: http://other.test/admin/abc\n";
+        assert!(told.contains(location), "{password}: {told}");
         for state in [&ended, &kept.state] {
             let SendState::Done(answer) = state else {
                 panic!("{password}: {state:?}");

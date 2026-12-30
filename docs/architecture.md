@@ -169,3 +169,33 @@ send is over once a stream starts; one that is cut, or that the person stops, is
 what had come, and says so. It is never opened again on its own, with `Last-Event-ID` or without
 it. In the history a stream has no times, and its text is not joined: it could put back together a
 secret that was taken out of it in pieces.
+
+### What went and came by the network
+What goes and comes by the network in a send is noted as it does (`send/overheard.rs`): by
+HTTP/1.1, the bytes of each head on the connection itself; by HTTP/2, where they are no text, what
+is given to the library and taken from it. The certificates are noted as the verifier is given
+them, so one that is refused is told too.
+
+Once the send ends, `conversation/redacted.rs` makes of it what can be seen and copied, without
+what may be secret: the ones that the send had, however they are written, what has the name or the
+shape of one, and all that an address has after its path when a server says it. What a server
+gives, as a cookie or the code of a redirect, is looked for in the rest too, and when it gives too
+much to look for, none of its values is told. Each one is given apart, by its number, when the
+person asks for that one. With a secret that is too short to be looked for, no value is told. None
+of this is kept in the history, and an agent is told none of it.
+
+What a proxy is told of who goes by it is a secret of the send (`send/sent_secrets.rs`): it goes
+with a request that is asked of the proxy itself, which may say it again. What is said to open a
+tunnel, or to know whether the proxy asks who goes, is not of the send, and is not noted.
+
+### How the secrets of a send are looked for
+What a send must not tell is looked for in what went and came, however it is written there, in one
+search for all of it (`known_secrets.rs`): it takes about the same with ten texts as with ten
+thousand. One of several lines is looked for with LF and with CRLF: a body is sent with LF. When only
+the start of a text is kept, what is at its end is hidden if a secret starts so. A server can write
+what makes the search stop in millions of places: past ten million, all that is left is hidden.
+
+What is hidden of a request before it is sent (`environments/preview.rs`) is hidden once it went too.
+So what a variable has is a secret of the send when it is used as one, by the name of its header,
+parameter or field, as if it were written there: a path does not say those names, nor may a server
+that repeats the value. One that is too short to be found in a path hides all of the path.

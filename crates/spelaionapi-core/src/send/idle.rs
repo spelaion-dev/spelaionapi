@@ -110,6 +110,8 @@ impl Idle {
                 refusal: one.connection.refusal.clone(),
                 way: one.connection.way.clone(),
                 forwards: one.connection.forwards,
+                reached: one.connection.reached.clone(),
+                tap: one.connection.tap.clone(),
             });
         }
         Some(kept.swap_remove(at).connection)

@@ -16,6 +16,7 @@ use super::connect::{Connection, Sender, http1};
 use super::error::{SendError, SendProblem};
 use super::lifecycle::Phase;
 use super::outgoing::Server;
+use super::overheard::Listening;
 use super::payload::{Payload, Upload};
 use super::route::{Credential, Opened, RouteParts};
 use super::tls::Refusal;
@@ -92,7 +93,9 @@ async fn tunnel(
 ) -> Result<Says, SendError> {
     let internal = || SendError::new(Phase::Route, SendProblem::Internal);
     let stream = parts.reach_proxy().await?;
-    let connection = http1(stream, Refusal::default(), Phase::Route).await?;
+    // It is not of the send, which is not told what is said here.
+    let nobody = Listening::default();
+    let connection = http1(stream, Refusal::default(), Phase::Route, &nobody).await?;
     let Sender::Http1(mut sender) = connection.sender else {
         return Err(internal());
     };

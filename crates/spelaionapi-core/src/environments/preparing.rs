@@ -141,7 +141,8 @@ impl Ready {
     /// Sends it, once. The trace is what the history keeps of it, once it ends.
     pub fn send(self, client: &Client) -> (Sending, Trace) {
         let unverified = self.is_unverified();
-        let sending = client.send(self.outgoing, self.terms);
+        let known = self.trace.known().clone();
+        let sending = client.send(self.outgoing, self.terms).knowing(known);
         let trace = self.trace.sent_now(unverified, sending.secrets());
         (sending, trace)
     }

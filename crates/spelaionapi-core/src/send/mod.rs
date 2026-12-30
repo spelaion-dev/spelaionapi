@@ -16,6 +16,7 @@ mod idle;
 mod kept_cookies;
 mod lifecycle;
 mod outgoing;
+mod overheard;
 mod payload;
 mod pulse;
 mod receive;
@@ -28,10 +29,12 @@ mod sent_secrets;
 mod tests;
 mod tls;
 mod tls_certificate;
+mod tls_shown;
 mod way;
 
+use std::fmt;
 use std::path::Path;
-use std::sync::Arc;
+use std::sync::{Arc, OnceLock};
 use std::time::{Duration, SystemTime};
 
 use hyper::body::Incoming;
@@ -44,6 +47,8 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::body::Body;
+use crate::conversation::Conversation;
+use crate::known_secrets::KnownSecrets;
 use crate::proxy::ProxyTerms;
 use by_proxy::say_who;
 use connect::{Connection, Sender, has_too_many, open};
@@ -51,6 +56,7 @@ use cookies::Cookies;
 use error::chain;
 use idle::{Idle, Key, time_kept};
 use lifecycle::{Lifecycle, Stream};
+use overheard::{Listening, by_http2};
 use payload::{Sent, Upload};
 use receive::{drop_body, follow, head_of, receive};
 use redirects::{Next, after, tls_elsewhere};
@@ -68,6 +74,7 @@ pub use kept_cookies::{Kept, KeptProblem};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
 pub use outgoing::{Outgoing, OutgoingProblem};
 pub(crate) use outgoing::{read_header, read_method};
+pub(crate) use overheard::{Agreed, Exchange, Line, Lines, Overheard, Reached, SentBody};
 pub(crate) use payload::BodyShown;
 pub use payload::Payload;
 pub use receive::{Answer, Cut, Head, HttpVersion};
@@ -79,6 +86,7 @@ pub use route_questions::{Asked, RouteAnswer, RouteQuestion};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub(crate) use sent_secrets::SentSecrets;
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
+pub(crate) use tls_shown::says;
 pub use way::Way;
 
 /// How a request is sent: what its environment and its own options decide.
@@ -173,14 +181,59 @@ impl Shared {
 }
 
 /// A send under way. Dropping it cancels it.
-#[derive(Debug)]
 pub struct Sending {
     states: watch::Receiver<SendState>,
     /// The send ends when this is dropped.
     cancel: Option<oneshot::Sender<()>>,
     unverified: bool,
-    secrets: SentSecrets,
     waiting: Arc<Waiting>,
+    telling: Telling,
+}
+
+/// What went and came by the network in a send, and the secrets that it had, to tell the first
+/// without the second. It has no `Debug`.
+#[derive(Clone)]
+pub struct Telling(Arc<Told>);
+
+struct Told {
+    overheard: Overheard,
+    known: KnownSecrets,
+    secrets: SentSecrets,
+    made: OnceLock<Arc<Conversation>>,
+}
+
+impl Telling {
+    fn new(overheard: Overheard, known: KnownSecrets, secrets: SentSecrets) -> Self {
+        let made = OnceLock::new();
+        Self(Arc::new(Told {
+            overheard,
+            known,
+            secrets,
+            made,
+        }))
+    }
+
+    /// Made the first time, which can take a while: call it where blocking is allowed.
+    pub fn conversation(&self) -> Arc<Conversation> {
+        let Told {
+            overheard,
+            known,
+            secrets,
+            made,
+        } = &*self.0;
+        let make = || Arc::new(Conversation::of(overheard, known, secrets));
+        made.get_or_init(make).clone()
+    }
+}
+
+/// What it was sent with, and what came, can be secret.
+impl fmt::Debug for Sending {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("Sending")
+            .field("states", &self.states)
+            .field("unverified", &self.unverified)
+            .finish_non_exhaustive()
+    }
 }
 
 impl Client {
@@ -220,12 +273,14 @@ impl Client {
         let shared = self.shared.clone();
         let secrets = SentSecrets::default();
         let noted = secrets.clone();
+        let overheard = Overheard::default();
+        let hears = overheard.clone();
         tokio::spawn(async move {
             let lifecycle = Arc::new(lifecycle);
             tokio::select! {
                 biased;
                 _ = cancelled => lifecycle.cancelled(),
-                () = run(&shared, outgoing, terms, &noted, &lifecycle) => {}
+                () = run(&shared, outgoing, terms, &noted, &hears, &lifecycle) => {}
             }
         });
         let cancel = Some(cancel);
@@ -233,8 +288,8 @@ impl Client {
             states,
             cancel,
             unverified,
-            secrets,
             waiting,
+            telling: Telling::new(overheard, KnownSecrets::default(), secrets),
         }
     }
 
@@ -328,7 +383,24 @@ impl Terms {
 impl Sending {
     /// The secrets that only the send knows, for the history: it has them as they are sent.
     pub(crate) fn secrets(&self) -> SentSecrets {
-        self.secrets.clone()
+        self.telling.0.secrets.clone()
+    }
+
+    /// The same send, whose secrets are `known`: they are taken out of what is told of it.
+    pub(crate) fn knowing(self, known: KnownSecrets) -> Self {
+        let Told {
+            overheard, secrets, ..
+        } = &*self.telling.0;
+        Self {
+            telling: Telling::new(overheard.clone(), known, secrets.clone()),
+            ..self
+        }
+    }
+
+    /// What was said in it, once it has ended.
+    pub fn telling(&self) -> Option<Telling> {
+        let is_over = self.states.borrow().is_final();
+        is_over.then(|| self.telling.clone())
     }
 
     /// Whether its server is not verified. Whoever shows the send shows this too.
@@ -424,13 +496,18 @@ async fn run(
     outgoing: Outgoing,
     terms: Terms,
     secrets: &SentSecrets,
+    overheard: &Overheard,
     lifecycle: &Arc<Lifecycle>,
 ) {
     let whole = terms
         .limits
         .whole
         .and_then(|after| Deadline::new(Limit::Whole, after, lifecycle));
-    match exchange(shared, outgoing, terms, whole, secrets, lifecycle).await {
+    match exchange(
+        shared, outgoing, terms, whole, secrets, overheard, lifecycle,
+    )
+    .await
+    {
         Ok(Ended::Whole {
             head,
             body,
@@ -465,16 +542,21 @@ async fn exchange(
     mut terms: Terms,
     whole: Option<Deadline>,
     secrets: &SentSecrets,
+    overheard: &Overheard,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Ended, SendError> {
     let mut followed = 0;
     loop {
+        let listening = overheard.next(outgoing.to());
         let Answered {
             key,
             response,
             sent,
             connection,
-        } = answer_to(shared, &outgoing, &terms, whole, secrets, lifecycle).await?;
+        } = answer_to(
+            shared, &outgoing, &terms, whole, secrets, &listening, lifecycle,
+        )
+        .await?;
         let headers = response.headers();
         let is_to_be_saved = shared.cookies.take(
             &terms.environment,
@@ -569,6 +651,7 @@ async fn answer_to(
     terms: &Terms,
     whole: Option<Deadline>,
     secrets: &SentSecrets,
+    listening: &Listening,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Answered, SendError> {
     let limit = terms.limits.connect;
@@ -590,8 +673,19 @@ async fn answer_to(
     loop {
         let used_again = kept.is_some();
         let mut connection = match kept.take() {
-            Some(connection) => connection,
-            None => connect(shared, &key, within, secrets, lifecycle).await?,
+            Some(connection) => {
+                listening.reached(|reached| {
+                    *reached = Reached {
+                        was_open: true,
+                        ..connection.reached.clone()
+                    };
+                });
+                connection
+            }
+            None => {
+                listening.opens();
+                connect(shared, &key, within, secrets, listening, lifecycle).await?
+            }
         };
         lifecycle.sending();
         match ask(
@@ -599,6 +693,7 @@ async fn answer_to(
             outgoing,
             cookie.as_deref(),
             whole,
+            listening,
             lifecycle,
         )
         .await
@@ -653,6 +748,7 @@ async fn connect(
     key: &Key,
     within: Option<Deadline>,
     secrets: &SentSecrets,
+    listening: &Listening,
     lifecycle: &Arc<Lifecycle>,
 ) -> Result<Connection, SendError> {
     let started = std::time::Instant::now();
@@ -662,6 +758,7 @@ async fn connect(
         shared.tls.clone(),
         secrets.clone(),
         lifecycle.clone(),
+        listening.clone(),
     )));
     match Deadline::hold(within, lifecycle, &mut task.0).await {
         Ok(Ok(opened)) => opened,
@@ -693,6 +790,7 @@ async fn ask(
     outgoing: &Outgoing,
     cookie: Option<&str>,
     whole: Option<Deadline>,
+    listening: &Listening,
     lifecycle: &Lifecycle,
 ) -> Result<(Response<Incoming>, Sent), NotAnswered> {
     let (upload, sent) = Upload::new(outgoing.body.clone());
@@ -701,13 +799,23 @@ async fn ask(
         NotAnswered::Failed(error.unsent())
     };
     let request = write(outgoing, cookie, connection, upload).map_err(internal)?;
+    listening.sends(&outgoing.body, &sent);
     let answered = match &mut connection.sender {
         Sender::Http1(sender) => {
+            connection.tap.open(listening);
             Deadline::hold(whole, lifecycle, sender.try_send_request(request)).await
         }
         Sender::Http2(sender, pulse) => {
             pulse.asks();
-            Deadline::hold(whole, lifecycle, sender.try_send_request(request)).await
+            let lines = by_http2(&request);
+            let answered = Deadline::hold(whole, lifecycle, sender.try_send_request(request)).await;
+            if !matches!(&answered, Ok(Err(error)) if error.message().is_some()) {
+                listening.sent(lines);
+            }
+            if let Ok(Ok(response)) = &answered {
+                listening.came(response);
+            }
+            answered
         }
     };
     let phase = match sent.at() {

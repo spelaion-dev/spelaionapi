@@ -12,7 +12,8 @@ An open-source desktop HTTP client of the Spelaion family, for teams.
 ## Status
 Just started: there is nothing to install yet. The desktop app sends a request written in a tab,
 with its parameters, its headers and a body: JSON, XML, text, a form, a form with files or a file. It
-shows what it gets: the body, the headers and how long each part took. A response that comes as a
+shows what it gets: the body, the headers and how long each part took, and what really went and came
+by the network, to be read and copied without its secrets. A response that comes as a
 stream is shown while it comes, with a language model's text joined. It makes a request of a cURL
 command, and copies one as a command or as code in fourteen languages. It imports collections and environments of Postman (v2.1), Insomnia (v4 and v5) and Bruno (`.bru` and YAML), and
 makes a collection of an OpenAPI (3.0 or 3.1), with an environment for each server. It lists what does

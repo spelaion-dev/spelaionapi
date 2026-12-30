@@ -1,19 +1,21 @@
-import type { TFunction } from "i18next";
-import { type ReactNode, useId } from "react";
+import type { ReactNode } from "react";
 import { useTranslation } from "react-i18next";
 import { sizeText, timeText } from "../amounts";
-import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem, WayItem } from "../bindings";
+import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
 import { type Tone, toneOf } from "../sends";
 import type { RecentPaths } from "../useRecentPaths";
+import { wayText } from "../way";
 import { BodyView, type ShownAs } from "./BodyView";
+import { ConversationView } from "./ConversationView";
 import { UnverifiedMark } from "./EnvironmentPicker";
 import { EventsView } from "./EventsView";
+import { type Fact, Facts } from "./Facts";
 import { Icon, type IconName } from "./Icons";
 import { Segmented } from "./Segmented";
 
-type Section = "body" | "headers" | "timings";
+type Section = "body" | "headers" | "timings" | "conversation";
 
 /** What of an answer is in sight: the tab keeps it from one answer to the next. */
 export type AnswerView = {
@@ -55,6 +57,7 @@ export function AnswerPanel({
   send,
   state,
   unverified,
+  past,
   view,
   paths,
   saving,
@@ -69,6 +72,8 @@ export function AnswerPanel({
   state: SendStateItem;
   /** Anybody could be the server: it is said for as long as the send is in sight. */
   unverified: boolean;
+  /** It is one of the history, which does not keep what went and came by the network. */
+  past: boolean;
   view: AnswerView;
   /** The ones that its request was asked before. */
   paths: RecentPaths;
@@ -137,11 +142,12 @@ export function AnswerPanel({
             <Segmented
               className="answer-end"
               label={t("answer.sections")}
-              value={view.section}
+              value={past && view.section === "conversation" ? "body" : view.section}
               options={[
                 ["body", t("answer.bodySection")],
                 ["headers", t("counted", { label: t("answer.headers"), amount: state.answer.headers.length })],
                 ["timings", t("answer.timings")],
+                ...(past ? [] : [["conversation", t("conversation.label")] as const]),
               ]}
               onChange={(section) => onView({ section })}
             />
@@ -151,6 +157,18 @@ export function AnswerPanel({
               </button>
             )}
           </>
+        )}
+        {state.kind === "failed" && !past && (
+          <Segmented
+            className="answer-end"
+            label={t("answer.sections")}
+            value={view.section === "conversation" ? "conversation" : "why"}
+            options={[
+              ["why", t("answer.whySection")],
+              ["conversation", t("conversation.label")],
+            ]}
+            onChange={(section) => onView({ section: section === "why" ? "body" : section })}
+          />
         )}
         {steps !== null && !underWay && <Steps steps={steps} />}
       </div>
@@ -166,9 +184,9 @@ export function AnswerPanel({
       )}
       {state.kind === "done" && state.answer.cut !== null && <CutShort cut={state.answer.cut} />}
       <Saved saving={saving} />
-      {state.kind === "failed" && <Failed state={state} />}
+      {state.kind === "failed" && (view.section === "conversation" && !past ? <ConversationView key={send} send={send} /> : <Failed state={state} />)}
       {(state.kind === "done" || state.kind === "downloading") && (
-        <Shown key={send} send={send} state={state} view={view} paths={paths} fontSize={fontSize} onView={onView} />
+        <Shown key={send} send={send} state={state} past={past} view={view} paths={paths} fontSize={fontSize} onView={onView} />
       )}
     </section>
   );
@@ -261,6 +279,7 @@ function Failed({ state: { error, timings, hops, way, took } }: { state: Extract
 function Shown({
   send,
   state,
+  past,
   view,
   paths,
   fontSize,
@@ -268,6 +287,7 @@ function Shown({
 }: {
   send: number;
   state: Extract<SendStateItem, { kind: "done" | "downloading" }>;
+  past: boolean;
   view: AnswerView;
   paths: RecentPaths;
   fontSize: number;
@@ -286,7 +306,8 @@ function Shown({
   );
   if (state.kind === "downloading") return state.stream === null ? null : events(state.stream);
   const { answer } = state;
-  switch (view.section) {
+  const section = past && view.section === "conversation" ? "body" : view.section;
+  switch (section) {
     case "body":
       if (answer.stream !== null && answer.length > 0) return events(answer.stream);
       if (answer.rows === 0) return <p className="answer-empty">{t("answer.empty")}</p>;
@@ -314,8 +335,10 @@ function Shown({
           <Timings answer={answer} />
         </Page>
       );
+    case "conversation":
+      return <ConversationView send={send} />;
     default: {
-      const unknown: never = view.section;
+      const unknown: never = section;
       return unknown;
     }
   }
@@ -356,38 +379,6 @@ function Headers({ headers }: { headers: readonly HeaderItem[] }) {
       </tbody>
     </table>
   );
-}
-
-type Fact = readonly [name: string, value: string];
-
-function Facts({ facts }: { facts: readonly Fact[] }) {
-  const id = useId();
-  return (
-    <dl className="facts">
-      {facts.map(([name, value], at) => (
-        <div key={`${id}-${at}`}>
-          <dt>{name}</dt>
-          <dd>{value}</dd>
-        </div>
-      ))}
-    </dl>
-  );
-}
-
-/** Which way a request went, and who said so. */
-function wayText(t: TFunction<"shell">, way: WayItem): string {
-  switch (way.kind) {
-    case "directly":
-      return t("answer.way.directly");
-    case "profile":
-      return t("answer.way.profile", { name: way.name });
-    case "proxy":
-      return t(`answer.way.${way.from}`, { address: way.address });
-    default: {
-      const unknown: never = way;
-      return unknown;
-    }
-  }
 }
 
 /** What was followed until the last request, which the parts below are of. */

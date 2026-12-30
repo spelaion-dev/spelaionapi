@@ -76,14 +76,31 @@ impl SentSecrets {
         self.all().push(Sent::Way(way.clone()));
     }
 
+    /// The cookies that have gone until now, as their `Cookie` headers had them.
+    pub fn cookies(&self) -> Vec<String> {
+        let of_one = |sent: &Sent| match sent {
+            Sent::Cookies(cookies) => vec![cookies.clone()],
+            Sent::Way(way) => way.cookies(),
+            Sent::Proxy { .. } | Sent::Hop(_) => Vec::new(),
+        };
+        self.all().iter().flat_map(of_one).collect()
+    }
+
     /// Adds to what is `known` the ones that have gone until now and may come back in an answer.
     pub fn add_to(&self, known: &mut KnownSecrets) {
+        for cookies in self.cookies() {
+            known.add_written("", &cookies);
+        }
+        self.add_told_to(known);
+    }
+
+    /// The same without the cookies, which a server gave: it can give any word as one.
+    pub fn add_told_to(&self, known: &mut KnownSecrets) {
         for sent in self.all().iter() {
             match sent {
-                Sent::Cookies(cookies) => known.add_written("", cookies),
                 Sent::Proxy { user, password } => known.add_basic(user, password.expose()),
-                Sent::Hop(_) => {}
-                Sent::Way(way) => way.add_to(known),
+                Sent::Way(way) => way.add_told_to(known),
+                Sent::Cookies(_) | Sent::Hop(_) => {}
             }
         }
     }
