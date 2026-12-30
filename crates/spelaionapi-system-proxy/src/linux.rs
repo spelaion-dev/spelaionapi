@@ -16,6 +16,7 @@
 //! And in an AppImage alone, in a desktop with no settings for it, SUSE's `/etc/sysconfig/proxy`.
 
 use std::path::{Path, PathBuf};
+use std::sync::Once;
 
 use gio::glib;
 use gio::glib::prelude::{StaticVariantType, ToVariant};
@@ -42,6 +43,30 @@ pub fn proxies(to: &ProxyFor) -> Result<Vec<String>, SystemProxyError> {
         return ask_glib(to).map_err(|error| not_read(error.message()));
     }
     heard(&desktop, ask_desktop(to))
+}
+
+/// Has GLib know when the settings change, for as long as the program is open. It is told, and only
+/// learns of it when somebody attends: a window does, and this is for a program that has none.
+///
+/// What GLib complains of is not written: of a proxy that is badly set it writes the whole address,
+/// with its password, and what such a program writes may be kept by who started it.
+pub fn attend() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        glib::log_set_writer_func(|level, said| {
+            // With one of these the program ends.
+            if level == glib::LogLevel::Error {
+                glib::log_writer_default(level, said)
+            } else {
+                glib::LogWriterOutput::Handled
+            }
+        });
+        let attends = || glib::MainLoop::new(None, false).run();
+        // Without it the settings are the ones that there were when the first request was sent.
+        let _ = std::thread::Builder::new()
+            .name("glib".into())
+            .spawn(attends);
+    });
 }
 
 /// What `desktop` said. It says "directly" with a word, so nothing at all is not that.

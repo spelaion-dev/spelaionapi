@@ -18,6 +18,9 @@ mod system;
 #[path = "windows.rs"]
 mod system;
 
+#[cfg(not(any(windows, target_os = "macos")))]
+pub use system::attend;
+
 use spelaionapi_core::proxy::{ProxyFor, SystemProxy, SystemProxyError};
 
 /// This machine's system.

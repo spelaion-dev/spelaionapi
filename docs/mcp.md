@@ -80,8 +80,54 @@ such as the one of the [release](releasing.md) in a folder of the `PATH`. By han
   requests are on their way at once. **This is for each program that is open:** each one starts its
   own server, and two of them can make twice as many calls.
 - **It goes by your proxy,** as what you send in the app does: the system's, or the one of your
-  settings. If they do not load, nothing is sent.
+  settings. If they do not load, nothing is sent. On Linux, it may first have to
+  [look for your session](#on-linux-your-session).
 - **No cookie** goes from one call to another, nor comes from the app.
+
+## On Linux: your session
+What an agent's program starts may be given almost nothing. Codex gives `HOME`, `PATH` and little
+more: not which desktop you are in, nor how to talk to it. With that, the proxy of your settings cannot
+be known, and what an agent sent would go directly where the app goes by the proxy. The secrets that you
+keep in the keychain would not be found either.
+
+So `spelaionapi mcp` first asks your `systemd` what your session has, and starts itself again with
+what it was not given of it. It takes these variables, and no other:
+
+| | What for |
+|---|---|
+| `XDG_CURRENT_DESKTOP` | Whose settings have the proxy |
+| `DBUS_SESSION_BUS_ADDRESS` | To reach the keychain, and the service that knows the proxy of some desktops. One that would start a program is not taken: it is then the bus of `/run/user/` and your number |
+| `XDG_RUNTIME_DIR` | To know that you changed the proxy while the agent is open. It is always `/run/user/` and your number, whatever your session says |
+| `HTTPS_PROXY`, `HTTP_PROXY`, `ALL_PROXY` and `NO_PROXY`, in capitals or not | The proxy itself, where your session has it so |
+
+- **What your agent's program gives goes first.** If it gives any of the proxy's variables, none of
+  your session's is taken. So one that you take away in a terminal comes back, since your session has it:
+  to go without it, give it with nothing in it (`HTTPS_PROXY=`).
+- **Only your own session is asked,** and never by root: with `sudo` nothing is taken.
+- **They are written nowhere.** A proxy's may have a password: it is not in a file, nor in the audit,
+  nor told to the agent.
+- **The programs that it starts for your secrets have them too,** every one of the table, as from the
+  app: `op`, for one that is `op://…`, and the command of one that is `cmd:…`.
+- **With nobody in a desktop,** as in a server or a CI, nothing is taken and it goes as it was started.
+- **If your session is there and cannot be read,** it starts, and what would go by the system's proxy is
+  not sent: the agent is told that it could not be read, and the [audit](#the-audit) says why. It is so
+  when `systemd` does not answer in a second, as it may while you sign in, and when `/run/user/` and
+  your number, or the `bus` in it, is somebody else's or others can write there. It is so whatever your
+  agent's program gives, unless it gives a proxy. It is asked only when it starts, so start the agent
+  again, or choose the proxy in the app, in **Settings → Proxy**, which counts for agents too.
+
+**Without `systemd`** (Alpine, Devuan, Void, Artix, or Gentoo with OpenRC) none of this is found, and it
+may go directly. The same happens if your session does not tell `systemd` which desktop it is, which
+`systemctl --user show-environment` shows. Then choose the proxy in **Settings → Proxy**, or have your
+agent's program give the server those of the table that your session has: in Codex, with their names in
+`env_vars`.
+
+**If your session keeps its settings in a place of its own** (it has `XDG_CONFIG_HOME` or
+`DCONF_PROFILE`), have your agent's program give those two as well. They are not taken, and without them
+the proxy of your desktop's settings is not found.
+
+**With no `XDG_RUNTIME_DIR`,** neither given nor taken, it may not see that you changed the proxy: restart
+the agent after you change it.
 
 ## What it is told
 The answer as the history keeps it: every secret that was sent, and what looks to be one, is `***`.
