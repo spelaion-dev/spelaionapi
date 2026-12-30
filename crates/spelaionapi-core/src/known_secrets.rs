@@ -39,6 +39,9 @@ const DEEPEST: usize = 3;
 /// them. It has no `Debug`.
 type Forms = BTreeSet<(String, String)>;
 
+/// Whether a piece of a secret is not looked for.
+type IsLeft = fn(&str) -> bool;
+
 /// The secrets of a send. It has no `Debug`.
 #[derive(Default, Clone)]
 pub(crate) struct KnownSecrets {
@@ -67,6 +70,23 @@ impl KnownSecrets {
     /// One that was written in a request, with what is around it there: a scheme, its quotes, the
     /// names of a cookie. What is found by a name can be a word that says nothing.
     pub fn add_written(&mut self, name: &str, written: &str) {
+        self.add_written_but(name, written, None);
+    }
+
+    /// The value of a cookie that a server gives, as it is and with what is written in another way
+    /// undone. It can have anything, also a JSON: a piece of it that `is_ordinary` is in any other
+    /// text by chance, and is not looked for.
+    pub fn add_given(&mut self, name: &str, value: &str, is_ordinary: fn(&str) -> bool) {
+        self.add_written_but(name, value, Some(is_ordinary));
+        each_undone(value.trim_matches(is_around), |written| {
+            if let Some(text) = written.text() {
+                add_word(&mut self.whole, name, text.trim_matches(is_around));
+            }
+        });
+    }
+
+    /// As `add_written`, without the pieces that `is_left` says.
+    fn add_written_but(&mut self, name: &str, written: &str, is_left: Option<IsLeft>) {
         let whole = written.trim_matches(is_around);
         add_word(&mut self.whole, name, whole);
         // What a variable is called is no secret.
@@ -84,11 +104,11 @@ impl KnownSecrets {
         let after = first.filter(|(word, _)| !word.contains(['=', ';', ',', ':']));
         if let Some(values) = after.and_then(|(_, rest)| values_of(rest, ',')) {
             for value in values {
-                add_pieces(&mut self.parts, name, &value);
+                add_pieces(&mut self.parts, name, &value, is_left);
             }
         } else if let Some((scheme, rest)) = after.filter(|(word, _)| is_scheme(word)) {
             add_word(&mut self.whole, name, rest.trim_matches(is_around));
-            add_pieces(&mut self.parts, name, rest);
+            add_pieces(&mut self.parts, name, rest, is_left);
             // The `=` that it may end with are not in `whole`.
             if scheme.eq_ignore_ascii_case("basic")
                 && let Ok(decoded) = STANDARD_NO_PAD.decode(rest.trim().trim_end_matches('='))
@@ -101,10 +121,10 @@ impl KnownSecrets {
             }
         } else if let Some(values) = values_of(&own, ';') {
             for value in values {
-                add_pieces(&mut self.parts, name, &value);
+                add_pieces(&mut self.parts, name, &value, is_left);
             }
         } else {
-            add_pieces(&mut self.parts, name, &own);
+            add_pieces(&mut self.parts, name, &own, is_left);
         }
     }
 
@@ -215,15 +235,21 @@ fn add_word(to: &mut Forms, name: &str, word: &str) {
 }
 
 /// `text` and each of its words, also of what it says once undone: a secret can be only a part of a
-/// value, as in `ana:secret` or in a JSON.
-fn add_pieces(to: &mut Forms, name: &str, text: &str) {
-    each_undone(text, |written| {
+/// value, as in `ana:secret` or in a JSON. Not the ones that `is_left` says, when it is given: then
+/// what is written in another way is only looked at undone, where a word is one. In
+/// `%22name%22%3A10000`, `22name` and `3A10000` are none.
+fn add_pieces(to: &mut Forms, name: &str, text: &str, is_left: Option<IsLeft>) {
+    each_with_undone(text, |written, undone| {
+        if is_left.is_some() && undone.iter().any(|one| one.text().is_some()) {
+            return;
+        }
         // What is undone may be no text.
         if let Ok(text) = std::str::from_utf8(&written.bytes) {
             for piece in [text.trim_matches(is_around)]
                 .into_iter()
                 .chain(text.split(is_around))
                 .chain(text.split(may_join))
+                .filter(|piece| !is_left.is_some_and(|is_left| is_left(piece)))
             {
                 add_word(to, name, piece);
             }
@@ -375,14 +401,20 @@ pub(crate) fn readings(text: &str) -> BTreeSet<String> {
 
 /// Gives `text` to `look`, as it is and with what is written in another way undone.
 fn each_undone(text: &str, mut look: impl FnMut(&Written)) {
+    each_with_undone(text, |written, _| look(written));
+}
+
+/// The same, each with the ones that undo something of it, which `look` is given too.
+fn each_with_undone(text: &str, mut look: impl FnMut(&Written, &[Written])) {
     let mut left = vec![(Written::of(text), 0)];
     while let Some((written, depth)) = left.pop() {
-        look(&written);
+        let mut undone = Vec::new();
         if depth < DEEPEST {
             let all = [Undoing::Backslash, Undoing::Percent, Undoing::Html];
-            let undone = all.into_iter().filter_map(|how| written.undone(how));
-            left.extend(undone.map(|undone| (undone, depth + 1)));
+            undone.extend(all.into_iter().filter_map(|how| written.undone(how)));
         }
+        look(&written, &undone);
+        left.extend(undone.into_iter().map(|undone| (undone, depth + 1)));
     }
 }
 

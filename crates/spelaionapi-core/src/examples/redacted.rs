@@ -8,6 +8,7 @@ use std::io;
 use std::ops::Range;
 
 use super::as_an_answer;
+use super::redacted_cookies::{self, cookies_of, names_in_json, names_in_xml};
 use super::redacted_inside::{Inner, secrets_in};
 use crate::agents::is_in_pieces;
 use crate::body::{Body, Format, Look};
@@ -207,7 +208,7 @@ pub fn propose(trace: &Trace, state: &SendState, choice: &Choice) -> Result<Prop
         for one in &mut also {
             one.places += places_of(&text, &one.text).len();
         }
-        let (text, places) = kind.without_secrets(&text, &secrets, choice);
+        let (text, places) = Reading::of(kind, &text).without_secrets(&secrets, choice);
         without(&text)?;
         hidden = places;
         let content = ExampleContent::Text { text };
@@ -241,18 +242,6 @@ struct Secrets {
     cookies: KnownSecrets,
 }
 
-fn cookies_of(answer: &Answer) -> KnownSecrets {
-    let mut cookies = KnownSecrets::default();
-    let headers = answer.head.headers.iter();
-    for (_, cookie) in headers.filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")) {
-        let pair = cookie.split(';').next().unwrap_or_default();
-        let (name, value) = pair.split_once('=').unwrap_or(("", pair));
-        // A body has it as it was before it was written for a cookie, or only a part of it.
-        cookies.add_written(name.trim(), value);
-    }
-    cookies
-}
-
 fn headers_of(answer: &Answer, secrets: &Secrets, choice: &Choice) -> Vec<ProposedHeader> {
     let all = answer.head.headers.iter().enumerate();
     all.map(|(number, (name, value))| {
@@ -263,7 +252,11 @@ fn headers_of(answer: &Answer, secrets: &Secrets, choice: &Choice) -> Vec<Propos
         };
         // A code that gives a session has any name in the address that somebody is sent to.
         let is_address = name.eq_ignore_ascii_case("location") && value.contains(['?', '#']);
-        let is_secret_in_name = told_name != *name || is_known(name);
+        // A header can be called as a word that a cookie says.
+        let whole = 0..name.len();
+        let is_known_in_name = !secrets.known.places_in(name).is_empty()
+            || !redacted_cookies::places_in(&secrets.cookies, name, &[whole]).is_empty();
+        let is_secret_in_name = told_name != *name || is_known_in_name;
         let may_be_secret = is_secret_in_name
             || is_secret_name(name)
             || is_address
@@ -399,30 +392,44 @@ struct Place {
     inside: Vec<Place>,
 }
 
-impl Kind {
-    /// `text` without what may be secret in it and what the person hid, and every place where
+/// A body as it is read. It can have thousands of places: none makes the whole be read again.
+struct Reading<'a> {
+    kind: Kind,
+    text: &'a str,
+    /// Each string of a JSON, with its quotes, and each other value, in order.
+    pieces: Vec<Range<usize>>,
+}
+
+impl<'a> Reading<'a> {
+    fn of(kind: Kind, text: &'a str) -> Self {
+        let pieces = match kind {
+            Kind::Json => pieces_of_json(text),
+            Kind::Xml | Kind::Text => Vec::new(),
+        };
+        Self { kind, text, pieces }
+    }
+
+    /// The text without what may be secret in it and what the person hid, and every place where
     /// something may be.
-    fn without_secrets(
-        self,
-        text: &str,
-        secrets: &Secrets,
-        choice: &Choice,
-    ) -> (String, Vec<HiddenPlace>) {
-        let places = self.places_in(text, secrets);
+    fn without_secrets(&self, secrets: &Secrets, choice: &Choice) -> (String, Vec<HiddenPlace>) {
+        let text = self.text;
+        let places = self.places_in(secrets);
         let (mut cuts, mut told) = (Vec::new(), Vec::new());
         decide(&places, choice, &mut cuts, &mut told);
         for asked in asked(&choice.also) {
             for found in places_of(text, asked) {
-                cuts.extend(self.cuts_of(text, found.at));
+                cuts.extend(self.cuts_of(found.at));
             }
         }
         let cuts = together(cuts);
         let (now, lines) = written_without(text, &cuts);
+        let ends: Vec<usize> = text.match_indices('\n').map(|(at, _)| at).collect();
         let line_of = |at: usize| {
+            let before = ends.partition_point(|end| *end < at) as u64;
             // What is hidden before it may have had some lines.
-            let lost = lines.iter().take_while(|(end, _)| *end <= at);
-            let lost: u64 = lost.map(|(_, lines)| lines).sum();
-            lines_in(&text[..at]) + 1 - lost
+            let hidden = lines.partition_point(|(end, _)| *end <= at);
+            let lost = hidden.checked_sub(1).map_or(0, |last| lines[last].1);
+            before + 1 - lost
         };
         let told = told.into_iter().map(|(place, is_shown)| HiddenPlace {
             number: place.number,
@@ -434,15 +441,22 @@ impl Kind {
         (now, told.collect())
     }
 
-    /// Each place of `text` where something may be secret, once and in order.
-    fn places_in(self, text: &str, secrets: &Secrets) -> Vec<Place> {
-        let may_be = secrets_in(text, secrets.cookies.places_in(text));
+    /// Each place of the text where something may be secret, once and in order.
+    fn places_in(&self, secrets: &Secrets) -> Vec<Place> {
+        let text = self.text;
+        let names = match self.kind {
+            Kind::Json => names_in_json(text),
+            Kind::Xml => names_in_xml(text),
+            Kind::Text => Vec::new(),
+        };
+        let cookies = redacted_cookies::places_in(&secrets.cookies, text, &names);
+        let may_be = secrets_in(text, cookies);
         let mut all: Vec<Place> = may_be
             .iter()
-            .flat_map(|inner| self.places_with(text, inner))
+            .flat_map(|inner| self.places_with(inner))
             .collect();
         for found in secrets.known.places_in(text) {
-            let cuts = self.cuts_of(text, found.at).into_iter();
+            let cuts = self.cuts_of(found.at).into_iter();
             all.extend(cuts.map(|cut| Place {
                 number: 0,
                 cut,
@@ -463,11 +477,11 @@ impl Kind {
         apart
     }
 
-    /// `inner`, and what is inside it, as they are taken out of `text`.
-    fn places_with(self, text: &str, inner: &Inner) -> Vec<Place> {
+    /// `inner`, and what is inside it, as they are taken out of the text.
+    fn places_with(&self, inner: &Inner) -> Vec<Place> {
         let inside = inner.inside.iter();
-        let inside: Vec<Place> = inside.flat_map(|one| self.places_with(text, one)).collect();
-        let cuts = self.cuts_of(text, inner.at.clone()).into_iter();
+        let inside: Vec<Place> = inside.flat_map(|one| self.places_with(one)).collect();
+        let cuts = self.cuts_of(inner.at.clone()).into_iter();
         let places = cuts.map(|cut| {
             let is_in =
                 |one: &&Place| one.cut.at.start >= cut.at.start && one.cut.at.end <= cut.at.end;
@@ -482,13 +496,13 @@ impl Kind {
         places.collect()
     }
 
-    /// What is taken out of `text` so that nothing of `at` is left. A JSON goes on being one: what
+    /// What is taken out of the text so that nothing of `at` is left. A JSON goes on being one: what
     /// is hidden there is a whole value, or a part of a string.
-    fn cuts_of(self, text: &str, at: Range<usize>) -> Vec<Cut> {
-        match self {
-            Self::Json => cuts_in_json(text, &at),
-            Self::Xml | Self::Text => {
-                let slice = &text[at.clone()];
+    fn cuts_of(&self, at: Range<usize>) -> Vec<Cut> {
+        match self.kind {
+            Kind::Json => self.cuts_in_json(&at),
+            Kind::Xml | Kind::Text => {
+                let slice = &self.text[at.clone()];
                 let is_quoted = |quote: char| {
                     slice.len() > 1 && slice.starts_with(quote) && slice.ends_with(quote)
                 };
@@ -505,6 +519,29 @@ impl Kind {
                 }]
             }
         }
+    }
+
+    /// The values and the parts of strings of a JSON that have something of `wanted`.
+    fn cuts_in_json(&self, wanted: &Range<usize>) -> Vec<Cut> {
+        let first = self.pieces.partition_point(|one| one.end <= wanted.start);
+        let pieces = self.pieces[first..].iter();
+        let pieces = pieces.take_while(|one| one.start < wanted.end);
+        let cuts = pieces.filter_map(|one| {
+            let is_all = wanted.start <= one.start && one.end <= wanted.end;
+            // A part of a number says the rest of it.
+            if is_all || self.text.as_bytes()[one.start] != b'"' {
+                return Some(Cut {
+                    at: one.clone(),
+                    is_whole: true,
+                });
+            }
+            let part = part_of_string(self.text, one.start + 1..one.end - 1, wanted);
+            (!part.is_empty()).then_some(Cut {
+                at: part,
+                is_whole: false,
+            })
+        });
+        cuts.collect()
     }
 }
 
@@ -592,11 +629,11 @@ fn together(mut cuts: Vec<Cut>) -> Vec<Cut> {
 }
 
 /// `text` with the mark in each of `cuts`, which are in order; and for each one, where it ends and
-/// how many lines went with it.
+/// how many lines went with it and with the ones before it.
 fn written_without(text: &str, cuts: &[Cut]) -> (String, Vec<(usize, u64)>) {
     let mut now = String::with_capacity(text.len());
     let mut lines = Vec::new();
-    let mut from = 0;
+    let (mut from, mut lost) = (0, 0);
     for Cut { at, is_whole } in cuts {
         now.push_str(&text[from..at.start]);
         if *is_whole {
@@ -606,7 +643,8 @@ fn written_without(text: &str, cuts: &[Cut]) -> (String, Vec<(usize, u64)>) {
         } else {
             now.push_str(MARK);
         }
-        lines.push((at.end, lines_in(&text[at.clone()])));
+        lost += lines_in(&text[at.clone()]);
+        lines.push((at.end, lost));
         from = at.end;
     }
     now.push_str(&text[from..]);
@@ -617,53 +655,29 @@ fn lines_in(text: &str) -> u64 {
     text.bytes().filter(|byte| *byte == b'\n').count() as u64
 }
 
-/// The values and the parts of strings of `text`, a JSON that is well written, that have something
-/// of `wanted`. What is between them says nothing.
-fn cuts_in_json(text: &str, wanted: &Range<usize>) -> Vec<Cut> {
+/// Where `text`, a JSON that is well written, has each string, with its quotes, and each other
+/// value. What is between them says nothing.
+fn pieces_of_json(text: &str) -> Vec<Range<usize>> {
     let bytes = text.as_bytes();
-    let mut cuts = Vec::new();
+    let mut pieces = Vec::new();
     let mut at = 0;
-    while at < bytes.len() && at < wanted.end {
+    while at < bytes.len() {
         let start = at;
         match bytes[at] {
-            b'"' => {
-                let end = end_of_string(bytes, start);
-                at = end;
-                if end <= wanted.start {
-                    continue;
-                }
-                if wanted.start <= start && end <= wanted.end {
-                    cuts.push(Cut {
-                        at: start..end,
-                        is_whole: true,
-                    });
-                    continue;
-                }
-                let part = part_of_string(text, start + 1..end - 1, wanted);
-                if !part.is_empty() {
-                    cuts.push(Cut {
-                        at: part,
-                        is_whole: false,
-                    });
-                }
+            b'"' => at = end_of_string(bytes, start),
+            byte if byte.is_ascii_whitespace() || b"{}[],:".contains(&byte) => {
+                at += 1;
+                continue;
             }
-            byte if byte.is_ascii_whitespace() || b"{}[],:".contains(&byte) => at += 1,
             _ => {
                 let ends = |byte: &u8| byte.is_ascii_whitespace() || b"{}[],:\"".contains(byte);
                 let rest = &bytes[start..];
-                let end = start + rest.iter().position(ends).unwrap_or(rest.len());
-                at = end;
-                // A part of a number says the rest of it.
-                if end > wanted.start {
-                    cuts.push(Cut {
-                        at: start..end,
-                        is_whole: true,
-                    });
-                }
+                at = start + rest.iter().position(ends).unwrap_or(rest.len());
             }
         }
+        pieces.push(start..at);
     }
-    cuts
+    pieces
 }
 
 /// Past the string that starts at `start`.
@@ -679,12 +693,30 @@ fn end_of_string(bytes: &[u8], start: usize) -> usize {
     bytes.len()
 }
 
+/// Where a letter of `inside`, which is in a string of a JSON, starts: the one that has `at`, or one
+/// that is just before it.
+fn start_of_letter(text: &str, inside: &Range<usize>, at: usize) -> usize {
+    /// The longest one is `\u0041`.
+    const LONGEST: usize = 6;
+    let bytes = text.as_bytes();
+    let at = at.clamp(inside.start, inside.end);
+    let near = (at + 1).saturating_sub(LONGEST).max(inside.start);
+    let Some(mark) = (near..at).find(|at| bytes[*at] == b'\\') else {
+        return (near..=at)
+            .rfind(|at| text.is_char_boundary(*at))
+            .unwrap_or(inside.start);
+    };
+    // With many together, only the first one is known to start a letter.
+    let together = bytes[inside.start..mark].iter().rev();
+    mark - together.take_while(|byte| **byte == b'\\').count()
+}
+
 /// What of `inside`, which is in a string of a JSON, has something of `wanted`: whole letters, and
 /// one that is written with a `\` is one.
 fn part_of_string(text: &str, inside: Range<usize>, wanted: &Range<usize>) -> Range<usize> {
     let bytes = text.as_bytes();
     let (mut from, mut to) = (None, inside.start);
-    let mut at = inside.start;
+    let mut at = start_of_letter(text, &inside, wanted.start);
     while at < inside.end && at < wanted.end {
         let len = match bytes[at] {
             b'\\' if bytes.get(at + 1) == Some(&b'u') => 6,
@@ -699,4 +731,40 @@ fn part_of_string(text: &str, inside: Range<usize>, wanted: &Range<usize>) -> Ra
         at = end;
     }
     from.map_or(inside.start..inside.start, |from| from..to)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Wherever it starts to read, it takes the same letters as from the start of the string.
+    #[test]
+    fn a_part_of_a_string_has_whole_letters() {
+        let text = r#""a\\\u00e9é\\\\u0041\"\n名\ud83d\ude00\\""#;
+        let inside = 1..text.len() - 1;
+        // Where each letter starts, read from the first one.
+        let mut starts = vec![inside.start];
+        while let Some(at) = starts.last().copied().filter(|at| *at < inside.end) {
+            let rest = &text[at..];
+            starts.push(
+                at + match rest.as_bytes() {
+                    [b'\\', b'u', ..] => 6,
+                    [b'\\', ..] => 2,
+                    _ => rest.chars().next().map_or(1, char::len_utf8),
+                },
+            );
+        }
+        for from in inside.clone() {
+            for to in from + 1..=inside.end {
+                let first = starts.iter().rfind(|at| **at <= from).copied();
+                let last = starts.iter().find(|at| **at >= to).copied();
+                let part = part_of_string(text, inside.clone(), &(from..to));
+                assert_eq!(
+                    (Some(part.start), Some(part.end)),
+                    (first, last),
+                    "{from}..{to}"
+                );
+            }
+        }
+    }
 }

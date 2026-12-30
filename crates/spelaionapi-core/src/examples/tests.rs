@@ -246,6 +246,97 @@ fn a_cookie_that_the_answer_gives_is_hidden_however_its_body_writes_it() {
     }
 }
 
+/// The cookie of a balancer ends in `.0000`, and one can have a JSON with what somebody likes: what
+/// is in any other body by chance stays there, and nothing is called `•••`.
+#[test]
+fn a_word_or_a_number_of_a_cookie_hides_nothing_else() {
+    let likes = "%7B%22name%22%3A%22Ana%20Ruiz%22%2C%22created_at%22%3A%222026-12-30T10%3A00%3A00.000Z\
+                 %22%2C%22page%22%3A10000%2C%22key%22%3A%22q1W2e3R4t5%22%7D";
+    let likes = format!("likes={likes}; Path=/");
+    for (cookie, kind, body, hidden) in [
+        (
+            "BIGipServerpool=1677787402.36895.0000; path=/",
+            JSON,
+            r#"{"id":10000,"at":"2026-12-30T10:00:00.0000Z","pool":36895,"to":"1677787402.36895.0000"}"#,
+            r#"{"id":10000,"at":"2026-12-30T10:00:00.0000Z","pool":36895,"to":"•••"}"#,
+        ),
+        (
+            &likes,
+            JSON,
+            r#"{"name":"Eva Ruiz","created_at":"2026-12-30T10:20:00.000Z","page":10000,"n":"q1W2e3R4t5"}"#,
+            r#"{"name":"Eva Ruiz","created_at":"2026-12-30T10:20:00.000Z","page":10000,"n":"•••"}"#,
+        ),
+        // The whole of it is hidden, whatever it is, but not what a field is called.
+        (
+            "sort=name",
+            JSON,
+            r#"{"name":"name","full_name":["by name"]}"#,
+            r#"{"name":"•••","full_name":["by •••"]}"#,
+        ),
+        (
+            "sort=name",
+            XML,
+            "<name name=\"name\"><!-- name --><a>name</a></name>",
+            "<name name=\"•••\"><!-- ••• --><a>•••</a></name>",
+        ),
+        // A session is one there too.
+        (
+            "sid=s%3AAbCdEfGh.c2lnbmVk",
+            JSON,
+            r#"{"s:AbCdEfGh.c2lnbmVk":1,"AbCdEfGh":{"n":2}}"#,
+            r#"{"•••":{"n":2}}"#,
+        ),
+        // What is no text once undone is looked for as it is.
+        (
+            "sid=%FF|x8Kq2pLm9Z",
+            JSON,
+            r#"{"a":"x8Kq2pLm9Z"}"#,
+            r#"{"a":"•••"}"#,
+        ),
+        // A real one beside a word and a number.
+        (
+            "user=ana|x8Kq2pLm9Z|1767088800|4929123412341234",
+            JSON,
+            r#"{"by":"ana","at":1767088800,"a":"x8Kq2pLm9Z","b":"4929123412341234"}"#,
+            r#"{"by":"ana","at":1767088800,"a":"•••","b":"•••"}"#,
+        ),
+    ] {
+        let state = answered(200, &[kind, ("set-cookie", cookie)], body.as_bytes());
+        let proposed = proposed(&state, &Choice::default());
+        let text = text_in(&proposed);
+        if kind == JSON {
+            let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+            assert_eq!(read(text), read(hidden), "{cookie}");
+        } else {
+            let lines: String = text.lines().map(str::trim).collect();
+            assert_eq!(lines, hidden, "{cookie}");
+        }
+    }
+}
+
+/// A server decides how many there are: each one is a step of a loop, and not a call inside
+/// another one, which ends the app when they are too many.
+#[test]
+fn thousands_of_secrets_in_one_text_are_hidden() {
+    let many = "token=x8Kq2pLm&".repeat(9_000);
+    let cookie = format!("a={many}");
+    let in_json = serde_json::json!({ "said": format!("it was {many}") }).to_string();
+    for (kind, body) in [(TEXT, format!("it was {many} ok")), (JSON, in_json)] {
+        for headers in [vec![kind], vec![kind, ("set-cookie", &cookie)]] {
+            let state = answered(200, &headers, body.as_bytes());
+            let first = proposed(&state, &Choice::default());
+            assert!(!text_in(&first).contains("x8Kq2pLm"));
+            // Also with each place shown, but for what is inside.
+            let shown = first.hidden.iter().map(|place| place.number).collect();
+            let choice = Choice {
+                shown,
+                ..Choice::default()
+            };
+            drop(proposed(&state, &choice));
+        }
+    }
+}
+
 /// A key that was written on Windows, in an answer that has it as it was sent.
 #[test]
 fn a_secret_of_many_lines_is_hidden_whatever_its_lines_end_with() {

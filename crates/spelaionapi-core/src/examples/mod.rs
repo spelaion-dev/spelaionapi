@@ -3,11 +3,13 @@
 //! and nothing else. Nothing here sends.
 //!
 //! - `redacted`: what of an answer goes in an example, and what is hidden there.
+//! - `redacted_cookies`: what of the cookies that it gives is looked for there.
 //! - `redacted_inside`: what may be secret inside something that may be secret.
 //!
 //! The files are `collections::examples`.
 
 mod redacted;
+mod redacted_cookies;
 mod redacted_inside;
 #[cfg(test)]
 mod tests;

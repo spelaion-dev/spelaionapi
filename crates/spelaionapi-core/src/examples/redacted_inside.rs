@@ -78,6 +78,17 @@ impl Inner {
         }
     }
 
+    /// What of it is in `at`, with nothing inside.
+    fn part(&self, at: Range<usize>) -> Self {
+        Self {
+            names: self.names.clone(),
+            core: at.clone(),
+            at,
+            is_around: false,
+            inside: Vec::new(),
+        }
+    }
+
     /// `found`, which is in `written`, with what it has inside. `written` is inside `depth` others.
     fn of(written: &Written, found: Found, depth: usize) -> Self {
         let at = written.place(found.at.clone());
@@ -144,43 +155,71 @@ impl Inner {
 
 /// Puts `one` where it goes among `all`: inside the one that has it, or around the ones that it
 /// has. What it has in common with another one is inside that one, and the rest is apart.
-fn put(all: &mut Vec<Inner>, mut one: Inner) {
-    let is_apart = |other: &Inner| other.at.end <= one.at.start || other.at.start >= one.at.end;
-    let Some(n) = all.iter().position(|other| !is_apart(other)) else {
-        let n = all.partition_point(|other| other.at.start < one.at.start);
-        all.insert(n, one);
-        return;
-    };
-    let other = &mut all[n];
-    if other.at.start <= one.at.start && other.at.end >= one.at.end {
+///
+/// A text can have thousands: it goes from one to the next in a loop, and only what is inside
+/// another one, which is a few times at the most, is put by a call.
+fn put(mut all: &mut Vec<Inner>, one: Inner) {
+    loop {
+        // They are apart and in order: the ones that have something in common with it are together.
+        let first = all.partition_point(|other| other.at.end <= one.at.start);
+        let end = all.partition_point(|other| other.at.start < one.at.end);
+        let has_it = all
+            .get(first)
+            .is_some_and(|other| other.at.start <= one.at.start && other.at.end >= one.at.end);
+        if !has_it {
+            return put_around(all, first..end, one);
+        }
+        let other = &mut all[first];
         if other.is_same(&one) {
             for inner in one.inside {
                 put(&mut other.inside, inner);
             }
-        } else {
-            put(&mut other.inside, one);
+            return;
         }
-        return;
+        all = &mut all[first].inside;
     }
-    if one.at.start <= other.at.start && one.at.end >= other.at.end {
-        let other = all.remove(n);
-        if one.is_same(&other) {
-            for inner in other.inside {
-                put(&mut one.inside, inner);
+}
+
+/// Puts `one` around the ones of `all` that are in `common`, which have something of it. The first
+/// one may start before it, and the last one end after it.
+fn put_around(all: &mut Vec<Inner>, common: Range<usize>, mut one: Inner) {
+    let Range { start, mut end } = common;
+    let mut first = start;
+    let mut at = one.at.clone();
+    if first < end && all[first].at.start < at.start {
+        let other = &mut all[first];
+        put(&mut other.inside, one.part(at.start..other.at.end));
+        at.start = other.at.end;
+        first += 1;
+    }
+    if first < end && all[end - 1].at.end > at.end {
+        let other = &mut all[end - 1];
+        put(&mut other.inside, one.part(other.at.start..at.end));
+        at.end = other.at.start;
+        end -= 1;
+    }
+    // What was inside it can be in any of its parts now.
+    let mut left = Vec::new();
+    if at != one.at {
+        left = std::mem::take(&mut one.inside);
+        one = one.part(at);
+    }
+    if !one.at.is_empty() {
+        let within: Vec<Inner> = all.drain(first..end).collect();
+        for other in within {
+            if one.is_same(&other) {
+                for inner in other.inside {
+                    put(&mut one.inside, inner);
+                }
+            } else {
+                put(&mut one.inside, other);
             }
-        } else {
-            put(&mut one.inside, other);
         }
-        return put(all, one);
+        all.insert(first, one);
     }
-    let (shared, rest) = if one.at.start < other.at.start {
-        (other.at.start..one.at.end, one.at.start..other.at.start)
-    } else {
-        (one.at.start..other.at.end, other.at.end..one.at.end)
-    };
-    let name = one.names.join(", ");
-    put(&mut other.inside, Inner::alone(name.clone(), shared));
-    put(all, Inner::alone(name, rest));
+    for inner in left {
+        put(all, inner);
+    }
 }
 
 /// What may be secret in a text that was a value: it can be a line of a log, or an address.
@@ -243,4 +282,76 @@ fn is_all_of(says: &str, at: &Range<usize>) -> bool {
     let before = says[..at.start].trim_matches(is_around);
     let after = says[at.end..].trim_matches(is_around);
     after.is_empty() && (before.is_empty() || is_scheme(before))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// What is written of each: its name, where it is, and the same of what it has inside.
+    fn told(all: &[Inner]) -> String {
+        let one = |one: &Inner| {
+            let Range { start, end } = one.at;
+            let name = one.names.join("+");
+            format!("{name} {start}..{end} [{}]", told(&one.inside))
+        };
+        all.iter().map(one).collect::<Vec<_>>().join(", ")
+    }
+
+    #[test]
+    fn one_that_has_others_and_parts_of_others_loses_none() {
+        let place = |name: &str, at| Inner::alone(name.to_owned(), at);
+        let there = [
+            ("a", 0..3),
+            ("b", 4..5),
+            ("c", 6..7),
+            ("d", 8..12),
+            ("e", 20..22),
+        ];
+        for (one, expected) in [
+            // It starts in one, has two whole and ends in another.
+            (
+                2..10,
+                "a 0..3 [x 2..3 []], x 3..8 [b 4..5 [], c 6..7 []], d 8..12 [x 8..10 []], \
+                 e 20..22 []",
+            ),
+            (
+                3..8,
+                "a 0..3 [], x 3..8 [b 4..5 [], c 6..7 []], d 8..12 [], e 20..22 []",
+            ),
+            (
+                0..30,
+                "x 0..30 [a 0..3 [], b 4..5 [], c 6..7 [], d 8..12 [], e 20..22 []]",
+            ),
+            (
+                9..10,
+                "a 0..3 [], b 4..5 [], c 6..7 [], d 8..12 [x 9..10 []], e 20..22 []",
+            ),
+            (
+                13..15,
+                "a 0..3 [], b 4..5 [], c 6..7 [], d 8..12 [], x 13..15 [], e 20..22 []",
+            ),
+            // The same one goes on called as it was.
+            (
+                4..5,
+                "a 0..3 [], b 4..5 [], c 6..7 [], d 8..12 [], e 20..22 []",
+            ),
+        ] {
+            let mut all: Vec<Inner> = there
+                .iter()
+                .map(|(name, at)| place(name, at.clone()))
+                .collect();
+            put(&mut all, place("x", one.clone()));
+            assert_eq!(told(&all), expected, "{one:?}");
+        }
+        // What one that is cut had inside goes with each part.
+        let mut all = vec![place("a", 0..5)];
+        let mut one = place("x", 2..9);
+        one.inside = vec![place("b", 3..4), place("c", 4..7), place("d", 8..9)];
+        put(&mut all, one);
+        assert_eq!(
+            told(&all),
+            "a 0..5 [x 2..5 [b 3..4 [], c 4..5 []]], x 5..9 [c 5..7 [], d 8..9 []]"
+        );
+    }
 }
