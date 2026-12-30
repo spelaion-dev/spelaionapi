@@ -252,33 +252,138 @@ fn a_file_that_can_only_be_read_is_left_alone() {
     fs::set_permissions(&file, usual).unwrap();
 }
 
+/// A new file of `file` that the app numbered `app` would be writing.
+fn new_file_of(file: &Path, app: u32) -> PathBuf {
+    let name = file.file_name().unwrap().to_str().unwrap();
+    file.with_file_name(format!(".{name}.{app}-0.spelaion-tmp"))
+}
+
 /// It has all that the file says, keys too.
 #[test]
-fn what_an_app_that_ended_halfway_left_is_deleted() {
+fn what_an_app_that_ended_halfway_left_is_deleted_at_once() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("mcp.json");
-    let old = std::time::SystemTime::now() - Duration::from_secs(2 * 60 * 60);
-    let beside = [
-        (".mcp.json.12-0.spelaion-tmp", true, false),
-        // Another app may be writing it.
-        (".mcp.json.13-0.spelaion-tmp", false, true),
-        (".mcp.json.mine.spelaion-tmp", true, true),
-        (".other.json.12-0.spelaion-tmp", true, true),
-        ("mcp.json.bak", true, true),
+    let (this, other) = (std::process::id(), std::process::id() + 1);
+    let left = new_file_of(&file, other);
+    let writing = new_file_of(&file, other + 1);
+    let stay = [
+        writing.clone(),
+        // Of this app, which has not ended.
+        new_file_of(&file, this),
+        new_file_of(&folder.path().join("other.json"), other),
+        folder.path().join(".mcp.json.mine.spelaion-tmp"),
+        folder.path().join("mcp.json.bak"),
     ];
-    for (name, is_old, _) in beside {
-        fs::write(folder.path().join(name), "{}").unwrap();
-        if is_old {
-            let one = fs::File::options()
-                .write(true)
-                .open(folder.path().join(name));
-            one.unwrap().set_modified(old).unwrap();
+    for one in &stay {
+        fs::write(one, "{}").unwrap();
+    }
+    #[cfg(unix)]
+    let stay = {
+        let link = new_file_of(&file, other + 2);
+        std::os::unix::fs::symlink(folder.path().join("mcp.json.bak"), &link).unwrap();
+        [stay.as_slice(), &[link]].concat()
+    };
+    let other_app = File::options().write(true).open(&writing).unwrap();
+    other_app.lock().unwrap();
+
+    let set_up = || set_up(McpClient::Cursor, &file, &program()).unwrap();
+    let look = || assert_eq!(setup_of(McpClient::Cursor, &file, &program()), Setup::Ready);
+    // The second one finds our entry as it has to be. After it nobody asks for it again, and the page
+    // only looks.
+    for ask in [&set_up as &dyn Fn(), &set_up, &look] {
+        fs::write(&left, "{}").unwrap();
+        ask();
+        assert!(!left.exists());
+        for one in &stay {
+            assert!(one.exists(), "{}", one.display());
         }
     }
-    set_up(McpClient::Cursor, &file, &program()).unwrap();
-    for (name, _, stays) in beside {
-        assert_eq!(folder.path().join(name).exists(), stays, "{name}");
+    drop(other_app);
+    look();
+    assert!(!writing.exists());
+}
+
+/// Where the tests that need another app say which file it writes.
+const WRITES: &str = "SPELAION_TEST_WRITES";
+
+/// It is the other app of the next one, and does nothing on its own.
+#[test]
+fn an_app_that_never_ends_writing() {
+    let Some(file) = std::env::var_os(WRITES).map(PathBuf::from) else {
+        return;
+    };
+    let _ = replace(&file, Some("{}"), "{\"new\": 1}", || {
+        loop {
+            std::thread::sleep(Duration::from_secs(60));
+        }
+    });
+}
+
+#[test]
+fn what_another_app_is_writing_is_left_alone_until_it_is_killed() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("mcp.json");
+    fs::write(&file, "{}").unwrap();
+    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "mcp_clients::tests::an_app_that_never_ends_writing",
+        ])
+        .env(WRITES, &file)
+        .stdout(std::process::Stdio::null())
+        .stderr(std::process::Stdio::null())
+        .spawn()
+        .unwrap();
+    let left = new_file_of(&file, other.id());
+    let wait_until = |is_so: &dyn Fn() -> bool| {
+        let start = std::time::Instant::now();
+        while !is_so() && start.elapsed() < Duration::from_secs(30) {
+            std::thread::sleep(Duration::from_millis(20));
+        }
+        is_so()
+    };
+    // It is locked before anything is written in it.
+    let is_written = || fs::metadata(&left).is_ok_and(|left| left.len() > 0);
+    let began = wait_until(&is_written);
+    let look = || setup_of(McpClient::Cursor, &file, &program());
+    let (seen, stayed) = (look(), left.exists());
+    other.kill().unwrap();
+    other.wait().unwrap();
+    assert!(began, "the other app wrote nothing");
+    assert_eq!((seen, stayed), (Setup::NotThere, true));
+    // The system may take a moment to take its lock off.
+    let is_gone = || {
+        look();
+        !left.exists()
+    };
+    assert!(wait_until(&is_gone), "it stays");
+    assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+}
+
+#[test]
+fn a_file_that_changes_while_the_new_one_is_written_is_left_as_it_is_now() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("file");
+    for (before, now) in [
+        (Some("{}"), Some("{\"theirs\": 1}")),
+        (None, Some("{}")),
+        (Some("{}"), None),
+    ] {
+        let _ = fs::remove_file(&file);
+        let says = |text: Option<&str>| match text {
+            Some(text) => fs::write(&file, text).unwrap(),
+            None => fs::remove_file(&file).unwrap_or_default(),
+        };
+        says(before);
+        let error = replace(&file, before, "ours", || says(now)).unwrap_err();
+        assert_eq!(error, ClientFileError::Changed);
+        assert_eq!(fs::read_to_string(&file).ok().as_deref(), now);
+        let beside = fs::read_dir(folder.path()).unwrap().count();
+        assert_eq!(beside, usize::from(now.is_some()));
     }
+    fs::write(&file, "{}").unwrap();
+    replace(&file, Some("{}"), "ours", || {}).unwrap();
+    assert_eq!(fs::read_to_string(&file).unwrap(), "ours");
 }
 
 #[test]

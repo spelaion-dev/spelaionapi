@@ -3,10 +3,9 @@
 use std::ops::Range;
 use std::str::CharIndices;
 
-use spelaion_files::is_hidden_char;
-
 use super::{Change, Said};
 use crate::secrets::{Kind, server_in, server_read_in};
+use crate::unseen::is_unseen;
 
 /// What is in the place of who sends to a server. It is ours, and no letter of the server.
 const HIDDEN_USER: &str = "•••@";
@@ -70,25 +69,7 @@ fn after_slashes(text: &str) -> impl Iterator<Item = Range<usize>> {
 fn with_numbers(text: &str, lines: bool, mut servers: Vec<Range<usize>>) -> String {
     let is_drawn = |c: char| match c {
         '\n' | '\t' => lines,
-        // What the shared crate does not count among the hidden ones, and is not drawn either.
-        '\u{ad}'
-        | '\u{34f}'
-        | '\u{61c}'
-        | '\u{115f}'
-        | '\u{1160}'
-        | '\u{17b4}'
-        | '\u{17b5}'
-        | '\u{180b}'..='\u{180f}'
-        | '\u{2028}'
-        | '\u{2029}'
-        | '\u{2060}'..='\u{206f}'
-        | '\u{2800}'
-        | '\u{3164}'
-        | '\u{fe00}'..='\u{fe0f}'
-        | '\u{ffa0}'
-        | '\u{fff0}'..='\u{fffb}'
-        | '\u{e0000}'..='\u{e0fff}' => false,
-        c => !is_hidden_char(c),
+        c => !is_unseen(c),
     };
     servers.sort_by_key(|server| server.start);
     let mut servers = servers.into_iter().peekable();

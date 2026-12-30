@@ -41,6 +41,7 @@ pub mod send;
 mod settings;
 pub mod table;
 pub mod trust;
+mod unseen;
 
 pub use personal::{USER_DIR_VARIABLE, personal_folder};
 pub use problem::{FileProblem, ProblemReason};
