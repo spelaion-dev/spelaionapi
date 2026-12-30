@@ -11,7 +11,7 @@ use super::saved_secrets::Saved;
 use super::secret_words::{Kind, SecretWords, known_in_all, used_as_secrets};
 use super::text::{Quotes, quoted};
 use super::wanted::{Sent, Stretch, Value, Wanted, is, stretches_with};
-use crate::collections::{Auth, Folder, RequestEntry, ResolveError};
+use crate::collections::{Auth, Folder, RequestEntry, ResolveError, TreeItem};
 use crate::copied::Resolved;
 use crate::environments::{
     NotSent, OpenEnvironment, RequestOf, SavedRequest, Unsent, WithWords, texts_in,
@@ -168,11 +168,23 @@ fn folder_in<'a>(folders: &'a [Folder], id: &str) -> Option<&'a Folder> {
 
 /// Each request below `folder` with its name from there, in the order of the tree.
 fn walk(folder: &Folder, above: &str, each: &mut impl FnMut(String, &Folder, &RequestEntry)) {
-    for inner in &folder.folders {
-        walk(inner, &format!("{above}{} / ", inner.name()), each);
-    }
-    for entry in &folder.requests {
-        each(format!("{above}{}", entry.name()), folder, entry);
+    let folders = folder.folders.iter().map(|one| (one.id.as_str(), one));
+    let folders: BTreeMap<&str, &Folder> = folders.collect();
+    let requests = folder.requests.iter().map(|one| (one.id.as_str(), one));
+    let requests: BTreeMap<&str, &RequestEntry> = requests.collect();
+    for item in folder.in_order() {
+        match item {
+            TreeItem::Folder(id) => {
+                if let Some(inner) = folders.get(id.as_str()) {
+                    walk(inner, &format!("{above}{} / ", inner.name()), each);
+                }
+            }
+            TreeItem::Request(id) => {
+                if let Some(entry) = requests.get(id.as_str()) {
+                    each(format!("{above}{}", entry.name()), folder, entry);
+                }
+            }
+        }
     }
 }
 
@@ -650,6 +662,36 @@ export default function () {
         let only = super::tests::script(personal.path(), "shop/orders", Some("live"));
         assert_eq!(only.requests, 1);
         assert!(only.text.contains("name: \"New\""), "{}", only.text);
+    }
+
+    /// Folders and requests are in one sequence, as people see them.
+    #[test]
+    fn requests_are_sent_in_the_order_that_somebody_chose() {
+        let personal = tempfile::tempdir().unwrap();
+        let request = |name: &str, order: &str| {
+            format!(
+                "schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.test/{name}\"\n{order}"
+            )
+        };
+        let files = [
+            ("apis/a/z.toml", request("first", "order = 1")),
+            (
+                "apis/a/in/_folder.toml",
+                "schema_version = 1\norder = 2".into(),
+            ),
+            ("apis/a/in/b.toml", request("second", "")),
+            ("apis/a/a.toml", request("third", "order = 3")),
+            ("apis/a/other/c.toml", request("fourth", "")),
+            ("apis/a/b.toml", request("fifth", "")),
+        ];
+        write(
+            personal.path(),
+            &files.each_ref().map(|(file, says)| (*file, says.as_str())),
+        );
+        let text = script(personal.path(), "a", None).text;
+        let names = ["first", "second", "third", "fourth", "fifth"];
+        let places = names.map(|name| text.find(&format!("a.test/{name}")).unwrap());
+        assert!(places.is_sorted(), "{text}");
     }
 
     #[test]
