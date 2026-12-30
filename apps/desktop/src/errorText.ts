@@ -727,6 +727,8 @@ export function sendErrorText(t: Say, error: SendErrorItem): { readonly text: st
 
 /** Of a network profile, whose passwords are not the secrets of an environment. */
 export function profileErrorText(t: Say, error: CommandError): string {
+  if (error.kind === "passwordsNotPutBack")
+    return `${profileErrorText(t, error.error)} ${t("networkProfiles.passwordsNotPutBack", { problem: secretProblemText(t, error.problem) })}`;
   if (error.kind !== "secretsNotKept" && error.kind !== "secretsNotForgotten") return errorText(t, error);
   return t(`networkProfiles.${error.kind}`, { problem: secretProblemText(t, error.problem) });
 }
@@ -763,6 +765,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("environment.secretsNotKept", { problem: secretProblemText(t, error.problem) });
     case "secretsNotForgotten":
       return t("environment.secretsNotForgotten", { problem: secretProblemText(t, error.problem) });
+    case "passwordsNotPutBack":
+      return profileErrorText(t, error);
     case "profileInUse":
       return t("networkProfiles.inUse", { name: error.name, environments: error.by.map(({ environment, team }) => (team === null ? environment : t("networkProfiles.ofTeam", { name: environment, team }))).join(", ") });
     case "notTrusted":

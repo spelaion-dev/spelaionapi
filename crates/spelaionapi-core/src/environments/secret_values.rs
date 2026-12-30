@@ -17,7 +17,7 @@ use spelaion_files::user::load_user_variables;
 use spelaion_files::vars::{self, Variable, VariableError};
 use spelaion_files::{FileOf, Secret};
 
-use super::folder::OpenEnvironment;
+use super::folder::{ChangeError, OpenEnvironment};
 use super::model::{SecretAt, Value};
 use crate::collections::{link_on_the_way, variable_names};
 use crate::known_secrets::KnownSecrets;
@@ -515,7 +515,7 @@ pub(super) struct Changed {
 }
 
 impl Changed {
-    pub(super) fn remember(
+    pub fn remember(
         &mut self,
         keychain: &dyn Keychain,
         entry: String,
@@ -529,11 +529,7 @@ impl Changed {
         keychain::remember(keychain, &entry, secret)
     }
 
-    pub(super) fn forget(
-        &mut self,
-        keychain: &dyn Keychain,
-        entry: String,
-    ) -> Result<(), KeychainError> {
+    pub fn forget(&mut self, keychain: &dyn Keychain, entry: String) -> Result<(), KeychainError> {
         if !keychain.available() {
             return Ok(());
         }
@@ -544,15 +540,37 @@ impl Changed {
         keychain::forget(keychain, &entry, &[])
     }
 
-    /// Puts everything back, as far as the keychain lets it: the last one first, since two
-    /// entries can be the same one.
+    /// Puts everything back, as far as the keychain lets it.
     pub fn undo(self, keychain: &dyn Keychain) {
+        let _ = self.put_back(keychain);
+    }
+
+    /// As `undo`, for what was not done because of `why`: it tells that too, and whether something
+    /// could not be put back.
+    pub fn undo_or_say(self, keychain: &dyn Keychain, why: ChangeError) -> ChangeError {
+        match self.put_back(keychain) {
+            Ok(()) => why,
+            Err(keychain) => ChangeError::NotPutBack {
+                why: Box::new(why),
+                keychain,
+            },
+        }
+    }
+
+    /// The last one first, since two entries can be the same one. All are tried even if one fails.
+    fn put_back(self, keychain: &dyn Keychain) -> Result<(), KeychainError> {
+        let mut all = Ok(());
         for (entry, had) in self.before.into_iter().rev() {
-            let _ = match had {
+            // It was not changed: what failed may be that.
+            if keychain.get(&entry).is_ok_and(|has| has == had) {
+                continue;
+            }
+            all = all.and(match had {
                 Some(secret) => keychain::remember(keychain, &entry, &secret),
                 None => keychain::forget(keychain, &entry, &[]),
-            };
+            });
         }
+        all
     }
 }
 

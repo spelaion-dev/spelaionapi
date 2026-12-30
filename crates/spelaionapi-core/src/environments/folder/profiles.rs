@@ -5,6 +5,7 @@
 //!
 //! - `text`: its text, edited in place.
 //! - `passwords`: its own entries of the keychain, which follow it.
+//! - `entries`: what they are called, and what they were.
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io;
@@ -30,9 +31,11 @@ use crate::environments::tunnel::{TunnelProblem, way_here};
 use crate::environments::types::Types;
 use crate::problem::FileProblem;
 
+mod entries;
 mod passwords;
 mod text;
 
+use entries::Entries;
 pub use passwords::PasswordOf;
 
 const SSH_PORT: u16 = 22;
@@ -326,11 +329,9 @@ impl EnvironmentsFolder {
         }
         let now = says.over(ProfileFile::new(Default::default()));
         self.check_profile(&file, None, &now)?;
-        let changed = passwords::keep(keychain, &self.entries(name)?, None, Some(&now), typed)
-            .map_err(ChangeError::SecretsNotKept)?;
+        let changed = passwords::keep(keychain, &self.entries(name)?, None, Some(&now), typed)?;
         if let Err(error) = save_profile(&file, &now, self.of) {
-            changed.undo(keychain);
-            return Err(SaveError::from(error).into());
+            return Err(changed.undo_or_say(keychain, SaveError::from(error).into()));
         }
         self.tell(|trusted, folder| trusted.wrote_profile(folder, name, None, &now));
         Ok(())
@@ -358,16 +359,14 @@ impl EnvironmentsFolder {
         self.check_profile(&file, Some(&was), &now)?;
         let new = text::edited(&file, &text, &was, &now)?;
         let entries = self.entries(name)?;
-        let changed = passwords::keep(keychain, &entries, Some(&was), Some(&now), typed)
-            .map_err(ChangeError::SecretsNotKept)?;
+        let changed = passwords::keep(keychain, &entries, Some(&was), Some(&now), typed)?;
         if new != text {
             let mode = match self.of {
                 FileOf::Person => NewFileMode::OwnerOnly,
                 FileOf::Team => NewFileMode::Default,
             };
             if let Err(source) = atomic::replace(&file, new.as_bytes(), mode) {
-                changed.undo(keychain);
-                return Err(SaveError::Io { file, source }.into());
+                return Err(changed.undo_or_say(keychain, SaveError::Io { file, source }.into()));
             }
         }
         self.tell(|trusted, folder| trusted.wrote_profile(folder, name, Some(&was), &now));
@@ -389,12 +388,10 @@ impl EnvironmentsFolder {
         let was = parse_profile(&file, &text)
             .map_err(|problem| SaveError::DoesNotLoad(problem.into()))?;
         let entries = self.entries(name)?;
-        let changed = passwords::keep(keychain, &entries, Some(&was), None, &BTreeMap::new())
-            .map_err(ChangeError::SecretsNotForgotten)?;
+        let changed = passwords::keep(keychain, &entries, Some(&was), None, &BTreeMap::new())?;
         match std::fs::remove_file(&file) {
             Err(source) if source.kind() != io::ErrorKind::NotFound => {
-                changed.undo(keychain);
-                Err(SaveError::Io { file, source }.into())
+                Err(changed.undo_or_say(keychain, SaveError::Io { file, source }.into()))
             }
             Ok(()) | Err(_) => {
                 self.tell(|trusted, folder| trusted.deleted_profile(folder, name));
@@ -404,12 +401,11 @@ impl EnvironmentsFolder {
     }
 
     /// The entries of the keychain that are the profile `name`'s alone, in every product.
-    fn entries(&self, name: &str) -> Result<impl Fn(PasswordOf) -> String + use<>, SaveError> {
-        let scope = self.references()?.scope();
-        let name = name.to_owned();
-        Ok(move |of| match of {
-            PasswordOf::Proxy => scope.proxy_password(&name),
-            PasswordOf::Hop(n) => scope.hop_password(&name, n),
+    fn entries(&self, name: &str) -> Result<Entries, SaveError> {
+        Ok(Entries {
+            scope: self.references()?.scope(),
+            personal: self.personal.clone(),
+            profile: name.to_owned(),
         })
     }
 

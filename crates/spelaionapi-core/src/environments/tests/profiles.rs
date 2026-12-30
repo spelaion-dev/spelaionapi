@@ -2,6 +2,8 @@
 //! SpelaionSSH: nothing that this app does not read is lost, and no password is ever in one.
 
 use spelaion_files::FileOf;
+use spelaion_files::keychain::look;
+use spelaion_files::keychain_names::FolderRoot;
 use spelaion_files::profiles::{
     AuthMethod, PasswordRef, ProfileHop, ProfileProxy, ProfileProxyKind, find_profiles,
     parse_profile,
@@ -135,9 +137,99 @@ impl Made {
         self.folder().delete_profile(name, self.keychain())
     }
 
+    /// What the entry of the profile `office` was called before: by SpelaionDB until its 0.22, which
+    /// SpelaionSSH reads too, and by SpelaionSSH until its 0.11, which wrote a folder of Windows
+    /// without its `\\?\`.
+    fn older(&self, of: PasswordOf) -> [String; 2] {
+        let root = FolderRoot::of(&self.person.dir.path().join("repo")).unwrap();
+        let root = root.as_str();
+        let roots = [root, root.strip_prefix(r"\\?\").unwrap_or(root)];
+        roots.map(|root| format!("repo:{root}/tunnel/office/{}/password", at(of)))
+    }
+
+    /// The one of today.
+    fn today(&self, of: PasswordOf) -> String {
+        let [older, _] = self.older(of);
+        older.replace("/tunnel/", "//tunnel/")
+    }
+
+    /// What SpelaionDB and SpelaionSSH would say to the server that is there.
+    fn sent(&self, of: PasswordOf) -> [Option<String>; 2] {
+        let [db, ssh] = self.older(of);
+        [vec![db.clone()], vec![db, ssh]].map(|older| {
+            let found = look(self.keychain(), &self.today(of), &older).unwrap();
+            found.map(|secret| secret.expose().to_owned())
+        })
+    }
+
     fn names(&self) -> Vec<String> {
         let found = find_profiles(&self.root().join("tunnels")).0;
         found.into_iter().map(|one| one.name).collect()
+    }
+}
+
+const PROXY: PasswordOf = PasswordOf::Proxy;
+const FIRST: PasswordOf = PasswordOf::Hop(0);
+const SECOND: PasswordOf = PasswordOf::Hop(1);
+
+fn at(of: PasswordOf) -> String {
+    match of {
+        PasswordOf::Proxy => "proxy".to_owned(),
+        PasswordOf::Hop(n) => (n + 1).to_string(),
+    }
+}
+
+/// A proxy and two servers, each with its password in the keychain.
+fn three() -> ProfileSays {
+    ProfileSays {
+        proxy: Some(proxy_with("proxy.test", "keychain")),
+        ..through(vec![
+            hop_with("a.test", "keychain"),
+            hop_with("b.test", "keychain"),
+        ])
+    }
+}
+
+/// While it is there, `file` can be read, and neither written nor deleted.
+struct Stuck {
+    #[cfg(windows)]
+    _open: std::fs::File,
+    #[cfg(unix)]
+    folder: PathBuf,
+}
+
+impl Stuck {
+    #[cfg(windows)]
+    fn new(file: &Path) -> Self {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        const FILE_SHARE_READ: u32 = 1;
+        let mut options = std::fs::OpenOptions::new();
+        let open = options.read(true).share_mode(FILE_SHARE_READ).open(file);
+        Self {
+            _open: open.unwrap(),
+        }
+    }
+
+    #[cfg(unix)]
+    fn new(file: &Path) -> Self {
+        let folder = file.parent().unwrap().to_path_buf();
+        Self::can_change(&folder, false);
+        Self { folder }
+    }
+
+    #[cfg(unix)]
+    fn can_change(folder: &Path, can: bool) {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = if can { 0o755 } else { 0o555 };
+        let mode = std::fs::Permissions::from_mode(mode);
+        std::fs::set_permissions(folder, mode).unwrap();
+    }
+}
+
+#[cfg(unix)]
+impl Drop for Stuck {
+    fn drop(&mut self) {
+        Self::can_change(&self.folder, true);
     }
 }
 
@@ -493,6 +585,231 @@ fn a_password_goes_with_its_server_and_to_no_other() {
     }
 }
 
+/// SpelaionDB and SpelaionSSH still read a team's password under the name that they gave it before,
+/// where there is none under today's.
+#[test]
+fn a_password_with_an_older_name_goes_with_its_server_and_to_no_other() {
+    type Change = fn(&Made);
+    fn edit(made: &Made, change: fn(&mut ProfileSays), secrets: &[(PasswordOf, &str)]) {
+        made.edit("office", change, &typed(secrets)).unwrap();
+    }
+    fn another(made: &Made) {
+        let mut says = three();
+        says.proxy = Some(proxy_with("evil.test", "keychain"));
+        says.hops[0].host = "evil.test".into();
+        says.hops[1].host = "evil.test".into();
+        made.create("office", &says, &none()).unwrap();
+    }
+    // What is said then to the proxy and to each server, and how many still have an older name.
+    type Sent = [Option<&'static str>; 3];
+    let cases: [(Change, Sent, usize); 9] = [
+        (
+            |made| edit(made, |now| now.connect_timeout = Some(9), &[]),
+            [Some("p"), Some("a"), Some("b")],
+            3,
+        ),
+        (
+            |made| edit(made, |now| now.hops[0].host = "new.test".into(), &[]),
+            [Some("p"), None, Some("b")],
+            2,
+        ),
+        (
+            |made| edit(made, |now| now.hops.reverse(), &[]),
+            [Some("p"), Some("b"), Some("a")],
+            1,
+        ),
+        (
+            |made| edit(made, |now| drop(now.hops.remove(0)), &[]),
+            [Some("p"), Some("b"), None],
+            1,
+        ),
+        (
+            |made| {
+                let change = |now: &mut ProfileSays| now.proxy.as_mut().unwrap().port = 1;
+                edit(made, change, &[]);
+            },
+            [None, Some("a"), Some("b")],
+            2,
+        ),
+        (
+            |made| edit(made, |_| (), &[(SECOND, "typed")]),
+            [Some("p"), Some("a"), Some("typed")],
+            2,
+        ),
+        (
+            |made| edit(made, |now| now.hops[0].password = None, &[]),
+            [Some("p"), None, Some("b")],
+            2,
+        ),
+        (
+            |made| {
+                made.delete("office").unwrap();
+                another(made);
+            },
+            [None; 3],
+            0,
+        ),
+        // Somebody else deleted its file.
+        (
+            |made| {
+                std::fs::remove_file(made.file("office")).unwrap();
+                another(made);
+            },
+            [None; 3],
+            0,
+        ),
+    ];
+    for whose in [0, 1] {
+        for (n, (change, expected, left)) in cases.iter().enumerate() {
+            let made = Made::new(FileOf::Team);
+            made.create("office", &three(), &none()).unwrap();
+            for (of, secret) in [(PROXY, "p"), (FIRST, "a"), (SECOND, "b")] {
+                made.keep(&made.older(of)[whose], secret);
+            }
+            change(&made);
+            for (of, expected) in [PROXY, FIRST, SECOND].into_iter().zip(expected) {
+                let [db, ssh] = made.sent(of);
+                assert_eq!(ssh.as_deref(), *expected, "{whose}, {n}: {of:?}");
+                // SpelaionDB does not read the other's.
+                assert!(db.is_none() || db == ssh, "{whose}, {n}: {of:?}: {db:?}");
+            }
+            let names = made.keychain().names();
+            let older = names.iter().filter(|name| !name.contains("//"));
+            assert_eq!(older.count(), *left, "{whose}, {n}: {names:?}");
+        }
+    }
+}
+
+/// Its place had one, and the other two products would send it there.
+#[test]
+fn a_server_with_no_password_kept_does_not_take_the_one_of_its_new_place() {
+    for name in [Made::today, |made: &Made, of| made.older(of)[0].clone()] {
+        let made = Made::new(FileOf::Team);
+        made.create("office", &three(), &none()).unwrap();
+        made.keep(&name(&made, FIRST), "a");
+        made.edit("office", |now| now.hops.reverse(), &none())
+            .unwrap();
+        assert_eq!(made.sent(FIRST), [None, None]);
+        assert_eq!(made.sent(SECOND), [Some("a".to_owned()), Some("a".into())]);
+    }
+}
+
+/// Once it is back, each password would be the one of another server.
+#[test]
+fn what_would_move_a_password_waits_for_the_keychain() {
+    type Change = fn(&mut ProfileSays);
+    let moves: [(Change, &[(PasswordOf, &str)]); 7] = [
+        (|now| now.hops.reverse(), &[]),
+        (|now| drop(now.hops.remove(0)), &[]),
+        (|now| drop(now.hops.pop()), &[]),
+        (|now| now.hops[0].host = "new.test".into(), &[]),
+        (|now| now.hops[1].password = None, &[]),
+        (|now| now.proxy = None, &[]),
+        (|_| (), &[(FIRST, "typed")]),
+    ];
+    let stays: [Change; 5] = [
+        |now| now.connect_timeout = Some(9),
+        |now| now.hops[0].port = Some(22),
+        |now| now.hops[0].identity_file = Some("~/.ssh/id".into()),
+        |now| now.hops.push(hop("c.test")),
+        |now| now.hops.push(hop_with("d.test", "keychain")),
+    ];
+    for older in [false, true] {
+        let made = Made::new(FileOf::Team);
+        made.create("office", &three(), &none()).unwrap();
+        for (of, secret) in [(PROXY, "p"), (FIRST, "a"), (SECOND, "b")] {
+            let [name, _] = made.older(of);
+            made.keep(&if older { name } else { made.today(of) }, secret);
+        }
+        let kept = made.keychain().all();
+        let is_missing = |is| made.keychain().is_missing.store(is, Ordering::SeqCst);
+        is_missing(true);
+        let text = made.text("office");
+        for (n, (change, secrets)) in moves.into_iter().enumerate() {
+            let told = made.edit("office", change, &typed(secrets));
+            let is_said = matches!(
+                told,
+                Err(ChangeError::SecretsNotKept(KeychainError::Unavailable))
+            );
+            assert!(is_said, "{n}: {told:?}");
+        }
+        let told = made.delete("office");
+        let is_said = matches!(
+            told,
+            Err(ChangeError::SecretsNotForgotten(KeychainError::Unavailable))
+        );
+        assert!(is_said, "{told:?}");
+        assert_eq!(made.text("office"), text);
+        for change in stays {
+            made.edit("office", change, &none()).unwrap();
+        }
+        // None of its own is there.
+        let asks = ProfileSays {
+            proxy: None,
+            ..through(vec![hop("a.test"), hop_with("b.test", "prompt")])
+        };
+        made.create("asks", &asks, &none()).unwrap();
+        made.edit("asks", |now| now.hops.reverse(), &none())
+            .unwrap();
+        made.delete("asks").unwrap();
+        is_missing(false);
+        assert_eq!(made.keychain().all(), kept);
+    }
+}
+
+/// On Windows no other folder can have written an older name: a path has no `/` there.
+#[cfg(unix)]
+#[test]
+fn an_older_name_that_another_folder_may_have_written_is_left_alone() {
+    let made = Made::new(FileOf::Team);
+    made.create("office", &three(), &none()).unwrap();
+    let [name, _] = made.older(FIRST);
+    made.keep(&name, SECRET);
+    let root = FolderRoot::of(&made.person.dir.path().join("repo")).unwrap();
+    let nested = root.as_path().join("tunnel");
+    let change = |host: &'static str| {
+        made.edit("office", move |now| now.hops[0].host = host.into(), &none())
+    };
+    // It is a repository now, or was one that SpelaionDB trusted.
+    std::fs::create_dir_all(nested.join(".spelaion")).unwrap();
+    change("one.test").unwrap();
+    std::fs::remove_dir_all(&nested).unwrap();
+    let list = made.person.personal().join("trusted-workspaces.toml");
+    for field in [
+        format!("trusted = [{:?}]", nested.display().to_string()),
+        format!("legacy = [{:?}]", nested.display().to_string()),
+        format!(
+            "[[pinned]]\nroot = {:?}\nitem = \"x\"\nfields = {{}}",
+            nested.display().to_string()
+        ),
+    ] {
+        std::fs::write(&list, format!("version = 2\n{field}\n")).unwrap();
+        change("two.test").unwrap();
+        change("one.test").unwrap();
+    }
+    assert_eq!(made.keychain().names(), std::slice::from_ref(&name));
+
+    // It is not known: nothing of a password changes, and the rest does.
+    for text in ["nonsense", "version = 3", "trusted = 1"] {
+        std::fs::write(&list, text).unwrap();
+        let told = why(change("three.test"));
+        assert!(matches!(told, SaveError::DoesNotLoad(_)), "{text}: {told}");
+        assert!(matches!(
+            why(made.delete("office")),
+            SaveError::DoesNotLoad(_)
+        ));
+        made.edit("office", |now| now.connect_timeout = Some(9), &none())
+            .unwrap();
+        made.edit("office", |now| now.connect_timeout = None, &none())
+            .unwrap();
+    }
+    assert!(made.text("office").contains("one.test"));
+    assert_eq!(made.keychain().names(), [name]);
+    std::fs::write(&list, "version = 2\ntrusted = [\"/elsewhere\"]").unwrap();
+    change("three.test").unwrap();
+    assert!(made.keychain().names().is_empty());
+}
+
 /// SpelaionSSH leaves the passwords of the profile that it deletes.
 #[test]
 fn a_new_profile_does_not_take_the_password_that_another_left() {
@@ -517,16 +834,14 @@ fn a_new_profile_does_not_take_the_password_that_another_left() {
 fn half_of_a_change_is_none() {
     let says = through(vec![hop_with("a", "keychain"), hop_with("b", "keychain")]);
     let both = typed(&[(PasswordOf::Hop(0), "a"), (PasswordOf::Hop(1), "b")]);
-    for takes in 0..2 {
-        let made = Made::new(FileOf::Person);
-        *made.keychain().takes.lock().unwrap() = Some(takes);
-        let told = made.create("office", &says, &both);
-        assert!(
-            matches!(told, Err(ChangeError::SecretsNotKept(_))),
-            "{told:?}"
-        );
-        assert!(made.names().is_empty());
-    }
+    let made = Made::new(FileOf::Person);
+    *made.keychain().takes.lock().unwrap() = Some(0);
+    let told = made.create("office", &says, &both);
+    assert!(
+        matches!(told, Err(ChangeError::SecretsNotKept(_))),
+        "{told:?}"
+    );
+    assert!(made.names().is_empty());
     let made = Made::new(FileOf::Person);
     made.create("office", &says, &both).unwrap();
     let (text, kept) = (made.text("office"), made.keychain().all());
@@ -562,6 +877,104 @@ fn half_of_a_change_is_none() {
     let told = made.edit("office", |now| now.connect_timeout = Some(601), &none());
     assert!(matches!(why(told), SaveError::Invalid(_)));
     assert_eq!((made.text("office"), made.keychain().all()), (text, kept));
+}
+
+/// The keychain is changed before the file: each step that fails after it puts it back.
+#[test]
+fn a_change_that_fails_later_leaves_the_keychain_as_it_was() {
+    for older in [false, true] {
+        let made = Made::new(FileOf::Team);
+        made.create("office", &three(), &none()).unwrap();
+        for (of, secret) in [(PROXY, "p"), (FIRST, "a"), (SECOND, "b")] {
+            let [name, _] = made.older(of);
+            made.keep(&if older { name } else { made.today(of) }, secret);
+        }
+        let was = (made.text("office"), made.keychain().all());
+        let is_as_it_was = |when: &str| {
+            let now = (made.text("office"), made.keychain().all());
+            assert_eq!(now, was, "{older}: {when}");
+        };
+        let refuses = |entry| *made.keychain().refuses.lock().unwrap() = entry;
+
+        refuses(Some(made.today(SECOND)));
+        let told = made.edit("office", |now| now.hops.reverse(), &none());
+        let is_said = matches!(told, Err(ChangeError::SecretsNotKept(_)));
+        assert!(is_said, "{told:?}");
+        refuses(None);
+        is_as_it_was("half of the keychain");
+
+        let stuck = Stuck::new(&made.file("office"));
+        let told = why(made.edit("office", |now| now.hops.reverse(), &none()));
+        assert!(matches!(told, SaveError::Io { .. }), "{told}");
+        is_as_it_was("saved");
+        let told = why(made.delete("office"));
+        assert!(matches!(told, SaveError::Io { .. }), "{told}");
+        is_as_it_was("deleted");
+        drop(stuck);
+    }
+
+    let made = Made::new(FileOf::Team);
+    made.keep(&made.today(FIRST), "left");
+    made.keep(&made.older(SECOND)[0], "left too");
+    let was = made.keychain().all();
+    std::fs::write(made.root().join("tunnels"), "no folder").unwrap();
+    let secrets = typed(&[(PROXY, "p"), (FIRST, "a")]);
+    let told = why(made.create("office", &three(), &secrets));
+    assert!(matches!(told, SaveError::Io { .. }), "{told}");
+    assert_eq!(made.keychain().all(), was);
+}
+
+/// A keychain that is locked half way, with one password in the place of another.
+#[test]
+fn a_keychain_that_cannot_be_put_back_is_said() {
+    let start = || {
+        let made = Made::new(FileOf::Person);
+        let secrets = typed(&[(PROXY, "p"), (FIRST, "hunter2"), (SECOND, "b")]);
+        made.create("office", &three(), &secrets).unwrap();
+        made
+    };
+    let locked_after = |made: &Made, changes| {
+        *made.keychain().takes.lock().unwrap() = Some(changes);
+    };
+    // Why it was not done, and that it is not as it was.
+    let said = |told: Result<(), ChangeError>| match told {
+        Err(ChangeError::NotPutBack { why, keychain }) => {
+            assert!(matches!(keychain, KeychainError::Failed { .. }));
+            *why
+        }
+        other => panic!("{other:?}"),
+    };
+    let made = start();
+    let text = made.text("office");
+    locked_after(&made, 1);
+    let told = made.edit("office", |now| now.hops.reverse(), &none());
+    assert!(!format!("{told:?} {}", told.as_ref().unwrap_err()).contains(SECRET));
+    assert!(matches!(said(told), ChangeError::SecretsNotKept(_)));
+
+    let is_io = |why| matches!(why, ChangeError::File(SaveError::Io { .. }));
+    let made = start();
+    let stuck = Stuck::new(&made.file("office"));
+    locked_after(&made, 2);
+    assert!(is_io(said(made.edit(
+        "office",
+        |now| now.hops.reverse(),
+        &none()
+    ))));
+    drop(stuck);
+    assert_eq!(made.text("office"), text);
+
+    let made = start();
+    let stuck = Stuck::new(&made.file("office"));
+    locked_after(&made, 3);
+    assert!(is_io(said(made.delete("office"))));
+    drop(stuck);
+    assert_eq!(made.text("office"), text);
+
+    let made = Made::new(FileOf::Person);
+    std::fs::write(made.root().join("tunnels"), "no folder").unwrap();
+    locked_after(&made, 1);
+    let secrets = typed(&[(FIRST, "a")]);
+    assert!(is_io(said(made.create("office", &three(), &secrets))));
 }
 
 #[test]

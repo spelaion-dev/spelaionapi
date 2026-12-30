@@ -101,7 +101,8 @@ The team's profile and its `known_hosts` are compared as the rest is, and a team
 A profile is made, edited and deleted from the app too (`folder/profiles.rs`): only over the text that it was read from, never one that does not load, and with every line that did not change, what is only for the other products and what is written beside each server left as they were.
 Its name is its file's and does not change, as in the other two: their connections name it, and so do the entries of its passwords in the keychain, which are shared with them.
 A password goes to the keychain and never to the file, follows its server when that changes places, and goes to no other; what `keychain:<name>` names is never deleted with a profile.
-One that an environment goes through is not deleted (`folders/profiles.rs`), nor while which ones do is not known.
+So does one under the name that SpelaionDB and SpelaionSSH gave it before in a team's folder, which they still read (`folder/profiles/entries.rs`); with no keychain, a change that would move or forget one is not saved, and if the keychain cannot be put back when the file is not written, it is said.
+One that an environment goes through is not deleted (`folders/profiles.rs`), as far as it is known: an environment that does not load, one whose `tunnel` is worth nothing here and those of a folder that is not there do not count.
 The way (`send/route.rs`) is opened by `spelaion-transport`, which looks up the server's name at the far end and refuses a changed or revoked key, with no question that accepts it; what it has to ask, whether an unknown SSH server is the one that is meant or a password, is a state of the send, answered by its number, and the time that the person takes counts for no limit.
 It is kept open five minutes, for the same environment and profile alone.
 
