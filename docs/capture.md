@@ -49,7 +49,7 @@ as any other. The requests after it write it as they write any variable: `{{api_
 | `description` | For people |
 
 `on`, `at` and `matches` mean what they do in the tests of an answer that
-[ADR-009](adr/0009-tests-of-an-answer.md) proposes, so that people learn one way to say where a
+[ADR-009](adr/0009-tests-of-an-answer.md) decides, so that people learn one way to say where a
 value is.
 
 - **None of them has variables.** A `{{name}}` in `at` or in `matches` is an error of the file.

@@ -1,6 +1,6 @@
 # ADR-006: GraphQL, WebSocket and gRPC in a request's file
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work items:** API-73 and API-85 (GraphQL), API-74 (WebSocket), API-76 (gRPC)
 - **Changes:** ADR-002, in what a request and a folder can say; ADR-003, in that gRPC in clear is

@@ -1,6 +1,6 @@
 # ADR-009: Tests of an answer, without scripts
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work item:** API-107
 - **Changes:** ADR-002, with one field more in a request and in a folder. The rest of ADR-002 holds

@@ -1,6 +1,6 @@
 # ADR-011: How a repository is trusted with nobody in front
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work item:** API-110
 - **Builds on:** ADR-002, "Trust"; ADR-010, what a run is. It changes neither: it says who gives the
