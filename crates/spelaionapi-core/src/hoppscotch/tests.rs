@@ -483,6 +483,88 @@ fn who_sends_it_is_who_did() {
     );
 }
 
+/// In a request of GraphQL, a header of its own wins over the authentication, and that one over
+/// the header of a collection. In the others, any header does.
+#[test]
+fn a_header_wins_over_the_authentication_where_it_did() {
+    let bearer = |token: &str| json!({ "auth": { "authType": "bearer", "authActive": true, "token": token } });
+    let key = |value: &str| {
+        json!({ "auth": { "authType": "api-key", "authActive": true, "key": "X-Api-Key",
+            "value": value, "addTo": "HEADERS" } })
+    };
+    let by = |name: &str, value: &str| json!({ "headers": [row(name, value, true)] });
+    let both = |a: Json, b: Json| with(a, b);
+    for (name, auth, prefix) in [
+        ("Authorization", &bearer as &dyn Fn(&str) -> Json, "Bearer "),
+        ("X-Api-Key", &key, ""),
+    ] {
+        let header = |who: &str| by(name, &format!("{prefix}{who}"));
+        let called = if name == "X-Api-Key" {
+            "x-api-key"
+        } else {
+            "bearer"
+        };
+        for (above, own, by_rest, by_graphql) in [
+            (
+                both(auth("auth"), header("header")),
+                json!({}),
+                "header",
+                "auth",
+            ),
+            (header("header"), auth("auth"), "header", "auth"),
+            (auth("auth"), header("header"), "header", "header"),
+            (
+                header("above"),
+                both(auth("auth"), header("own")),
+                "own",
+                "own",
+            ),
+            (
+                both(auth("above"), header("up")),
+                header("own"),
+                "own",
+                "own",
+            ),
+            (header("header"), json!({}), "header", "header"),
+        ] {
+            for (one, expected) in [
+                (request(own.clone()), by_rest),
+                (graphql(own.clone()), by_graphql),
+            ] {
+                let is_graphql = one.get("query").is_some();
+                // Also when there is a folder between the two.
+                let direct = small(std::slice::from_ref(&one), above.clone());
+                let inside = collection("In", json!({ "requests": [one] }));
+                let deep = small(&[], with(above.clone(), json!({ "folders": [inside] })));
+                for (arrived, place) in [(&direct, "Shop/One"), (&deep, "Shop/In/One")] {
+                    let sent = arrived.sends("Local", place);
+                    let of_name: Vec<&str> = sent
+                        .lines()
+                        .filter_map(|line| line.strip_prefix(&name.to_lowercase()))
+                        .collect();
+                    let expected = format!(": {prefix}{expected}");
+                    assert_eq!(of_name, [expected], "{is_graphql} {above} {own}\n{sent}");
+                }
+            }
+        }
+        // What stays is what is told that stays.
+        let whole = both(auth("auth"), header("header"));
+        let arrived = small(&[graphql(json!({}))], whole.clone());
+        let left = if name == "X-Api-Key" { called } else { name };
+        arrived.tells("Shop", &What::SecondCredential(left.into()));
+        let arrived = small(&[graphql(whole)], json!({}));
+        arrived.tells("Shop/One", &What::SecondCredential(called.into()));
+        // It is as much of a secret as the one that it is in the place of.
+        let arrived = small(&[request(header(SECRET))], auth("auth"));
+        arrived.keeps(SECRET);
+    }
+    // With the one of its folder off, there is none that wins.
+    let off = json!({ "auth": { "authType": "inherit", "authActive": false } });
+    let above = both(bearer("auth"), by("Authorization", "Bearer header"));
+    let sent = small(&[graphql(off)], above).sends("Local", "Shop/One");
+    assert!(sent.contains("authorization: Bearer header\n"), "{sent}");
+}
+
 #[test]
 fn a_body_is_sent_as_it_was() {
     let post = |kind: &str, body: Json| {
@@ -743,6 +825,22 @@ fn what_is_none_of_its_files_is_said() {
         json!({ "name": "x", "variables": [{ "name": "a" }] }),
         json!({ "name": "x", "variables": [] }),
         json!({ "folders": [] }),
+    ] {
+        assert_eq!(try_one(&text), Some(NotPostman::Neither), "{text}");
+    }
+    // Thunder Client's have the two lists too: it is not read yet, and is never read by halves.
+    let thunder = json!({ "_id": "r", "colId": "c", "containerId": "", "name": "One", "sortNum": 1,
+        "url": "http://a.example", "method": "GET", "headers": [{ "name": "a", "value": "1" }],
+        "auth": { "type": "bearer", "bearer": SECRET } });
+    for text in [
+        json!({ "clientName": "Thunder Client", "collectionName": "Shop", "collectionId": "c",
+            "dateExported": "2026-12-01T10:00:00.000Z", "version": "1.2", "folders": [],
+            "requests": [thunder], "ref": "x" }),
+        json!({ "_id": "c", "colName": "Shop", "created": "2026-12-01T10:00:00.000Z", "sortNum": 1,
+            "folders": [], "requests": [thunder] }),
+        json!([{ "_id": "c", "colName": "Shop", "folders": [], "requests": [thunder] }]),
+        json!({ "clientName": "Thunder Client", "environmentName": "Local", "version": "1.2",
+            "variables": [{ "name": "a", "value": "1" }] }),
     ] {
         assert_eq!(try_one(&text), Some(NotPostman::Neither), "{text}");
     }

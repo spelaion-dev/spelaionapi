@@ -47,11 +47,22 @@ pub(crate) struct Language {
     /// Whether a variable that nobody gives a value to is a secret that is asked for.
     pub is_asked: fn(&str) -> bool,
     pub headers: Headers,
-    /// Whether a header `Authorization` is sent, and not what the authentication says.
-    pub header_wins: bool,
+    pub wins: Wins,
     /// Whether the value of a `:name` of a path is sent as it is, and not as one part of it.
     pub path_as_it_is: bool,
     pub sequence: Sequence,
+}
+
+/// Which is sent, of the authentication and a header that is for the same.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Wins {
+    Auth,
+    /// A header `Authorization`.
+    Authorization,
+    /// Any header that has the name of the one that the authentication is sent in.
+    Header,
+    /// The same, but only one of the request itself: those of its folders do not.
+    OfTheRequest,
 }
 
 /// Which headers are sent, of those that a request and its folders have with one name.
@@ -68,6 +79,8 @@ pub(crate) struct Folder {
     pub name: String,
     pub description: String,
     pub says: Common,
+    /// For all that is in it, when it is not as in the other files of its program.
+    pub wins: Option<Wins>,
     pub folders: Vec<Folder>,
     pub requests: Vec<Request>,
     /// What is in it and has no place here, by its name.
@@ -417,6 +430,11 @@ const ONCE: [&str; 10] = [
     "trailer",
 ];
 
+fn is_on(rows: &BTreeMap<String, Vec<&Row>>, name: &str) -> bool {
+    let rows = rows.get(name).into_iter().flatten();
+    rows.copied().any(|row| row.enabled)
+}
+
 impl Walk {
     fn leave_out(&mut self, what: What) {
         self.left_out.push(LeftOut {
@@ -457,6 +475,8 @@ impl Walk {
             self.place.pop();
         }
         let own = folder.says.auth.take().map(Rc::new);
+        let wins = self.language.wins;
+        self.language.wins = folder.wins.unwrap_or(wins);
         let (given, headers, auth) = self.level(&folder.says, own, above, false);
         let (of_folders, of_requests) =
             order::numbers(self.language.sequence, &folder.folders, &folder.requests);
@@ -481,6 +501,7 @@ impl Walk {
             request["order"] = order.into();
             items.push(request);
         }
+        self.language.wins = wins;
         self.leave();
         let mut says = json!({
             "name": folder.name,
@@ -563,12 +584,23 @@ impl Walk {
         if is_stopped {
             now.by_header = None;
         }
-        let is_the_same =
-            auth.is_none() && written.is_none() && !is_stopped && !self.scopes.has_own();
+        // Those that can win over what the authentication says.
+        let language = self.language.wins;
+        let wins = |name: &str| match language {
+            Wins::Auth | Wins::Authorization => false,
+            Wins::Header => true,
+            Wins::OfTheRequest => is_request && is_on(&own, name),
+        };
+        let is_another = |name: &str| is_on(&own, name) && wins(name);
+        let is_the_same = auth.is_none()
+            && written.is_none()
+            && !is_stopped
+            && !self.scopes.has_own()
+            && !above.instead.as_deref().is_some_and(is_another);
         let auth = if is_the_same {
             Said::default()
         } else {
-            self.who(auth, written, &mut now, above, is_request)
+            self.who(auth, written, &mut now, above, is_request, wins)
         };
         if let Some(name) = now.instead.clone()
             && now.headers.contains_key(&name)
@@ -621,7 +653,8 @@ impl Walk {
         (now, rows, auth.says)
     }
 
-    /// Which of the two says who sends it, with what there is to write for that.
+    /// Which of the two says who sends it, with what there is to write for that. A header with a
+    /// name that `wins` is sent, and not what the authentication says for the same one.
     fn who(
         &mut self,
         auth: Option<Rc<Who>>,
@@ -629,6 +662,7 @@ impl Walk {
         now: &mut Given,
         above: &Given,
         is_request: bool,
+        wins: impl Fn(&str) -> bool,
     ) -> Said {
         if auth.is_some() {
             now.by_auth.clone_from(&auth);
@@ -637,8 +671,13 @@ impl Walk {
             now.by_header = Some(Rc::new(Who::of_header(&row.value)));
         }
         let by_auth = now.by_auth.clone().filter(|who| !who.is_nobody());
-        let is_by_header =
-            now.by_header.is_some() && (self.language.header_wins || by_auth.is_none());
+        let is_by_header = now.by_header.is_some()
+            && (by_auth.is_none()
+                || match self.language.wins {
+                    Wins::Auth => false,
+                    Wins::Authorization | Wins::Header => true,
+                    Wins::OfTheRequest => is_request && written.is_some(),
+                });
         let who = if is_by_header {
             now.by_header.clone()
         } else {
@@ -656,18 +695,24 @@ impl Walk {
         }
         now.instead = None;
         now.who = match who.as_deref() {
-            Some(who) => {
-                if let Who::Key {
-                    name,
+            Some(Who::Key {
+                name,
+                value,
+                is_in_query: false,
+            }) if !name.trim().eq_ignore_ascii_case("authorization") => {
+                let lower = name.trim().to_lowercase();
+                let held = now.headers.get(&lower).filter(|_| wins(&lower));
+                // What the header says is sent as what it is in the place of, which is a secret.
+                let held = held.and_then(|held| held.last());
+                let value = held.map_or(value, |held| &held.row.value).clone();
+                now.instead = Some(lower);
+                self.as_postmans(&Who::Key {
+                    name: name.clone(),
+                    value,
                     is_in_query: false,
-                    ..
-                } = who
-                    && !name.trim().eq_ignore_ascii_case("authorization")
-                {
-                    now.instead = Some(name.trim().to_lowercase());
-                }
-                self.as_postmans(who)
+                })
             }
+            Some(who) => self.as_postmans(who),
             None => Value::Null,
         };
         // A request that says it in a header goes on saying it there.

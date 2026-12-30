@@ -29,7 +29,8 @@ use serde_json::Value;
 pub(crate) use flat::Flat;
 pub(crate) use json::{without_comments, without_last_commas};
 pub(crate) use levels::{
-    Body, Common, DEEPEST, Folder, Headers, Language, Part, Request, Row, Theirs, Who, Written,
+    Body, Common, DEEPEST, Folder, Headers, Language, Part, Request, Row, Theirs, Who, Wins,
+    Written,
 };
 pub(crate) use order::{Key, Sequence};
 pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};

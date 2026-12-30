@@ -38,40 +38,66 @@ enum Value<'a> {
     Function(&'a str),
 }
 
-fn parts(text: &str) -> Vec<Part<'_>> {
-    let mut found = Vec::new();
-    let mut plain = 0;
-    let mut at = 0;
-    while let Some(len) = text[at..].find(['\\', '$']) {
-        at += len;
-        let rest = &text[at..];
-        let (part, len) = if rest.starts_with("\\\\") {
-            // The second one is not before a `${[`.
-            at += 2;
-            continue;
-        } else if rest.starts_with("\\${[") {
-            (Part::Escaped, 1 + START.len())
-        } else if let Some(after) = rest.strip_prefix(START)
-            && let Some((value, len)) = tag(after)
-        {
-            let inside = &after[..len];
-            let whole = START.len() + len + END.len();
-            (Part::Tag { inside, value }, whole)
-        } else {
-            at += 1;
-            continue;
-        };
-        if plain < at {
-            found.push(Part::Plain(&text[plain..at]));
+/// The stretches of a text, one at a time: all of them take much more than what they are of.
+struct Parts<'a> {
+    text: &'a str,
+    /// Where what is not in a stretch yet starts, and where what is not read yet does.
+    plain: usize,
+    at: usize,
+    /// The one that is after what was given last.
+    next: Option<Part<'a>>,
+}
+
+fn parts(text: &str) -> Parts<'_> {
+    Parts {
+        text,
+        plain: 0,
+        at: 0,
+        next: None,
+    }
+}
+
+impl<'a> Iterator for Parts<'a> {
+    type Item = Part<'a>;
+
+    fn next(&mut self) -> Option<Part<'a>> {
+        if let Some(next) = self.next.take() {
+            return Some(next);
         }
-        found.push(part);
-        at += len;
-        plain = at;
+        let text = self.text;
+        while let Some(len) = text[self.at..].find(['\\', '$']) {
+            self.at += len;
+            let rest = &text[self.at..];
+            let (part, len) = if rest.starts_with("\\\\") {
+                // The second one is not before a `${[`.
+                self.at += 2;
+                continue;
+            } else if rest.starts_with("\\${[") {
+                (Part::Escaped, 1 + START.len())
+            } else if let Some(after) = rest.strip_prefix(START)
+                && let Some((value, len)) = tag(after)
+            {
+                let inside = &after[..len];
+                let whole = START.len() + len + END.len();
+                (Part::Tag { inside, value }, whole)
+            } else {
+                self.at += 1;
+                continue;
+            };
+            let plain = &text[self.plain..self.at];
+            self.at += len;
+            self.plain = self.at;
+            if plain.is_empty() {
+                return Some(part);
+            }
+            self.next = Some(part);
+            return Some(Part::Plain(plain));
+        }
+        let plain = &text[self.plain..];
+        self.at = text.len();
+        self.plain = self.at;
+        (!plain.is_empty()).then_some(Part::Plain(plain))
     }
-    if plain < text.len() {
-        found.push(Part::Plain(&text[plain..]));
-    }
-    found
 }
 
 /// What `text`, which is after a `${[`, says until its `]}`, and where that is. `None` when it is
@@ -239,13 +265,79 @@ impl Found {
     }
 }
 
-/// Whether all that `text` is worth is a secret that is not here.
+/// Whether all that `text` is worth is a secret that is not here. It is asked before anything is
+/// counted, so it keeps nothing of what it reads.
 pub(super) fn is_kept(text: &str) -> bool {
-    matches!(pieces(text.trim()).as_slice(), [Piece::Kept { .. }])
+    only_kept(parts(text.trim())) == Some(1)
 }
 
-/// What is in the place of a tag while a JSON is read. Nobody writes it.
+/// How many secrets that are not here `parts` are. `None` as soon as there is anything else, or
+/// more than one.
+fn only_kept<'a>(parts: impl Iterator<Item = Part<'a>>) -> Option<usize> {
+    let mut found = 0;
+    for part in parts {
+        found += match part {
+            Part::Tag {
+                value: Value::Function(name),
+                ..
+            } if KEPT.contains(&name) => 1,
+            // It can be nothing, or have one in it.
+            Part::Tag {
+                value: Value::Text(says),
+                ..
+            } => only_kept(self::parts(&says))?,
+            Part::Tag {
+                value: Value::Function(_) | Value::Name(_),
+                ..
+            }
+            | Part::Escaped
+            | Part::Plain(_) => return None,
+        };
+        if found > 1 {
+            return None;
+        }
+    }
+    Some(found)
+}
+
+/// What is in the place of a tag while a JSON or an address is read. Nobody writes it.
 const MARK: char = '\u{e000}';
+
+/// `text` as much as it is known before it is sent: with its own texts, and with what each
+/// variable and each function is between two marks. None of those has in it what an address is
+/// split at, so one can be split.
+pub(super) fn known(text: &str) -> String {
+    let mut now = String::with_capacity(text.len());
+    add_known(text, &mut now);
+    now
+}
+
+fn add_known(text: &str, now: &mut String) {
+    for part in parts(text) {
+        let inside = match part {
+            Part::Plain(text) => {
+                now.push_str(text);
+                continue;
+            }
+            Part::Escaped => {
+                now.push_str(START);
+                continue;
+            }
+            Part::Tag {
+                value: Value::Text(says),
+                ..
+            } => {
+                add_known(&says, now);
+                continue;
+            }
+            Part::Tag { inside, .. } => inside.trim(),
+        };
+        let splits = |c: char| matches!(c, '/' | '?' | '#' | '&' | '=' | ':' | '+' | '%');
+        now.push(MARK);
+        now.extend(inside.chars().map(|c| if splits(c) { '_' } else { c }));
+        now.push(MARK);
+    }
+}
 
 /// A JSON as it is sent: with neither its comments nor its last commas, unless it is none
 /// without them.
@@ -375,6 +467,50 @@ mod tests {
             assert_eq!(is, called);
             assert_eq!(shown, &format!("${{[ {called}(…) ]}}"));
             assert_eq!(super::is_kept(written), is_kept);
+        }
+    }
+
+    /// It is asked of each variable before anything of it is counted.
+    #[test]
+    fn what_is_kept_is_known_from_its_start() {
+        for (written, expected) in [
+            ("", false),
+            ("a", false),
+            ("${[ a ]}", false),
+            ("\\${[", false),
+            ("${[ secure() ]}", true),
+            ("${[ '' ]}${[ secure() ]}${[ null ]}", true),
+            ("${[ '${[ secure() ]}' ]}", true),
+            ("${[ secure() ]} ", true),
+            ("${[ secure() ]} a", false),
+            ("${[ secure() ]}${[ secure() ]}", false),
+            ("${[ secure() ]}${[ uuid.v4() ]}", false),
+            ("${[ '${[ secure() ]}' ]}${[ secure() ]}", false),
+        ] {
+            assert_eq!(is_kept(written), expected, "{written}");
+            let all = pieces(written.trim());
+            let is_one = matches!(all.as_slice(), [Piece::Kept { .. }]);
+            assert_eq!(is_one, expected, "{written}");
+        }
+        for one in ["{{a", "${[ a ]}", "\\${[", "${[ secure() ]}", "${[ f() ]}"] {
+            let text = one.repeat(100_000);
+            let mut read = 0;
+            let is_kept = only_kept(parts(&text).inspect(|_| read += 1));
+            assert_eq!(is_kept, None, "{one}");
+            assert!(read <= 2, "{one}: {read}");
+        }
+    }
+
+    #[test]
+    fn an_address_is_known_with_nothing_that_it_is_not_split_at() {
+        for (written, expected) in [
+            ("http://a/?b=${[ 'c&d' ]}", "http://a/?b=c&d"),
+            ("${[ a.b ]}/x", "\u{e000}a.b\u{e000}/x"),
+            ("${[ '${[a]}' ]}${[ null ]}", "\u{e000}a\u{e000}"),
+            ("${[ f(a='?b=1') ]}", "\u{e000}f(a_'_b_1')\u{e000}"),
+            ("\\${[ a ]}", "${[ a ]}"),
+        ] {
+            assert_eq!(known(written), expected, "{written}");
         }
     }
 

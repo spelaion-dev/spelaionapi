@@ -17,7 +17,7 @@ mod tests;
 
 use serde_json::Value;
 
-use crate::importing::{Headers, Language, Sequence, Theirs};
+use crate::importing::{Headers, Language, Sequence, Theirs, Wins};
 use crate::postman::NotPostman;
 use environments::Environments;
 
@@ -25,7 +25,7 @@ pub(crate) const LANGUAGE: Language = Language {
     pieces: templates::pieces,
     is_asked: |_| false,
     headers: Headers::Last,
-    header_wins: true,
+    wins: Wins::Header,
     path_as_it_is: false,
     sequence: Sequence::FoldersFirst,
 };
@@ -54,8 +54,11 @@ fn kind_of_one(says: &Value) -> Option<Kind> {
     let is_list = |field: &str| says.get(field).is_some_and(Value::is_array);
     let has_version = says.get("v").is_some_and(Value::is_number);
     if is_list("requests") {
-        // Postman's first ones have the two lists too, and the order of what is in them.
-        let is_one = has_version || (is_list("folders") && says.get("order").is_none());
+        // Others have the two lists too: Postman's first ones, with the order of what is in them,
+        // and Thunder Client's, which call their name in another way.
+        let has_name = says.get("name").is_some_and(Value::is_string);
+        let is_first = is_list("folders") && has_name && says.get("order").is_none();
+        let is_one = has_version || is_first;
         return is_one.then_some(Kind::Collections);
     }
     let variables = says.get("variables").and_then(Value::as_array)?;
@@ -87,7 +90,9 @@ pub(crate) fn read(files: &[Value]) -> Result<Option<Theirs>, NotPostman> {
     environments.settle();
     let mut collections = Vec::new();
     for says in of(Kind::Collections).flat_map(each) {
-        collections.push(items::folder(says, &environments)?);
+        let mut one = items::folder(says, &environments)?;
+        one.wins = items::has_graphql(says).then_some(Wins::OfTheRequest);
+        collections.push(one);
     }
     let Environments {
         base, mut chosen, ..
