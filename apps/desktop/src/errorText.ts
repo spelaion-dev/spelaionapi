@@ -150,7 +150,6 @@ function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string
   }
 }
 
-/** Why a secret was not read, or not kept. */
 /** Why the cookies of an environment are not kept, or the ones that were are not there. */
 export function keptProblemText(t: Say, problem: KeptProblemItem): string {
   switch (problem.kind) {
@@ -167,6 +166,7 @@ export function keptProblemText(t: Say, problem: KeptProblemItem): string {
   }
 }
 
+/** Why a secret was not read, or not kept. */
 function secretProblemText(t: Say, problem: SecretProblemItem): string {
   switch (problem.kind) {
     case "noKeychain":
@@ -770,6 +770,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t(`cookies.problem.${error.problem.kind}`);
     case "cookiesNotKept":
       return keptProblemText(t, error.problem);
+    case "cookiesStillKept":
+      return error.problem.kind === "keychain" ? t("cookies.kept.stillKept", { problem: secretProblemText(t, error.problem.problem) }) : keptProblemText(t, error.problem);
     case "clientFile":
       return clientFileProblemText(t, error.problem);
     case "notCurl":

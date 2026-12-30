@@ -1116,6 +1116,7 @@
     "description": "Description",
     "save": "Save",
     "delete": "Delete…",
+    "notDeleted": "“{{name}}” has not been deleted. {{problem}}",
     "deleteText": "Its file is deleted, and so are the secrets that only it has in the keychain and its cookies. This cannot be undone.",
     "secretsNotKept": "The environment was not saved, because its secrets could not go to the keychain: {{problem}}",
     "secretsNotForgotten": "The environment was not deleted, because its secrets could not be deleted from the keychain: {{problem}}",
@@ -1414,9 +1415,10 @@
       "inUse": "Another open window of SpelaionAPI has them. To use them here, or to change whether they are kept, close both and open one.",
       "notOpened": "What was kept of them could not be opened, so none of those is used. The next that a server sets are kept again.",
       "keychain": "They are not kept: {{problem}}",
+      "stillKept": "They are still kept: {{problem}}",
       "notRead": "The file where they are kept could not be read, so they are not used: {{detail}}.",
       "notWritten": "The last ones could not be kept: {{detail}}.",
-      "notDeleted": "What was kept of them could not be deleted: {{detail}}."
+      "notDeleted": "Their file could not be deleted, so they are still kept: {{detail}}."
     },
     "problem": {
       "notSetCookie": "That is not a Set-Cookie header.",

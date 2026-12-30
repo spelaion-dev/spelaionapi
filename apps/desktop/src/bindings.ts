@@ -284,7 +284,7 @@ export const commands = {
 	madeUpValues: () => typedError<MadeUpItem[], CommandError_Serialize>(__TAURI_INVOKE("made_up_values")),
 	/**
 	 *  What a tab's request would be sent as, with what its folders give and the cookies that would
-	 *  go with it. Sends nothing and reads no secret.
+	 *  go with it, by their names. Sends nothing, and reads no secret but the key of the cookies.
 	 */
 	previewRequest: (draft: DraftItem_Deserialize) => typedError<PreviewItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("preview_request", { draft })),
 	/**  The cookies of an environment; with `null`, the ones of what is sent in none. */
@@ -865,8 +865,10 @@ review: number } |
 { kind: "clientFile"; problem: ClientFileProblemItem } | 
 /**  A cookie that the person wrote is not kept. The others are as they were. */
 { kind: "cookie"; problem: CookieProblemItem } | 
-/**  The cookies of an environment are not kept after closing the app, or are not deleted. */
+/**  The cookies of an environment are not kept after closing the app. */
 { kind: "cookiesNotKept"; problem: KeptProblemItem_Deserialize } | 
+/**  What was kept of them could not be deleted, nor was their environment, if that was asked. */
+{ kind: "cookiesStillKept"; problem: KeptProblemItem_Deserialize } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */
@@ -971,8 +973,10 @@ review: number } |
 { kind: "clientFile"; problem: ClientFileProblemItem } | 
 /**  A cookie that the person wrote is not kept. The others are as they were. */
 { kind: "cookie"; problem: CookieProblemItem } | 
-/**  The cookies of an environment are not kept after closing the app, or are not deleted. */
+/**  The cookies of an environment are not kept after closing the app. */
 { kind: "cookiesNotKept"; problem: KeptProblemItem_Serialize } | 
+/**  What was kept of them could not be deleted, nor was their environment, if that was asked. */
+{ kind: "cookiesStillKept"; problem: KeptProblemItem_Serialize } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */

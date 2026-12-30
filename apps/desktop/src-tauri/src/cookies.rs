@@ -8,7 +8,9 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use specta_typescript::Number;
 use spelaionapi_core::environments::Keeping;
-use spelaionapi_core::send::{CookieProblem, CookieShown, CookieWritten, Kept, KeptProblem};
+use spelaionapi_core::send::{
+    Client, CookieProblem, CookieShown, CookieWritten, Kept, KeptProblem,
+};
 use spelaionapi_desktop_macros::command;
 use tauri::State;
 
@@ -329,6 +331,14 @@ pub async fn keep_cookies(
     .await
 }
 
+/// Deletes what was kept of the cookies of an environment, or says that they are still kept.
+pub fn keep_no_more(client: &Client, environment: &str) -> CmdResult<()> {
+    let done = client.keep_cookies_no_more(environment);
+    done.map_err(|problem| CommandError::CookiesStillKept {
+        problem: problem.into(),
+    })
+}
+
 /// Deletes what was kept of them. The ones that there are go on until the app closes.
 #[command]
 pub async fn keep_cookies_no_more(environment: String, sends: State<'_, Sends>) -> CmdResult<()> {
@@ -336,7 +346,7 @@ pub async fn keep_cookies_no_more(environment: String, sends: State<'_, Sends>) 
     blocking(move || {
         // It may not load, and this is done all the same.
         if let Some(key) = key(Some(&environment))? {
-            client.keep_cookies_no_more(&key)?;
+            keep_no_more(&client, &key)?;
         }
         Ok(())
     })

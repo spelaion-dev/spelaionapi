@@ -114,9 +114,12 @@ pub enum CommandError {
     /// A cookie that the person wrote is not kept. The others are as they were.
     #[error("the cookie is not kept: {problem:?}")]
     Cookie { problem: CookieProblemItem },
-    /// The cookies of an environment are not kept after closing the app, or are not deleted.
+    /// The cookies of an environment are not kept after closing the app.
     #[error("the kept cookies: {problem:?}")]
     CookiesNotKept { problem: KeptProblemItem },
+    /// What was kept of them could not be deleted, nor was their environment, if that was asked.
+    #[error("the cookies are still kept: {problem:?}")]
+    CookiesStillKept { problem: KeptProblemItem },
     /// What was pasted is no cURL command that a request can be made of.
     #[error("it is no cURL command: {problem:?}")]
     NotCurl { problem: NotCurlItem },

@@ -1116,6 +1116,7 @@
     "description": "Descripción",
     "save": "Guardar",
     "delete": "Eliminar…",
+    "notDeleted": "«{{name}}» no se ha borrado. {{problem}}",
     "deleteText": "Se elimina su archivo, y también los secretos del llavero que son solo suyos y sus cookies. No se puede deshacer.",
     "secretsNotKept": "El entorno no se ha guardado, porque sus secretos no se han podido guardar en el llavero: {{problem}}",
     "secretsNotForgotten": "El entorno no se ha eliminado, porque sus secretos no se han podido eliminar del llavero: {{problem}}",
@@ -1414,9 +1415,10 @@
       "inUse": "Las tiene otra ventana abierta de SpelaionAPI. Para usarlas aquí, o para cambiar si se conservan, cierra las dos y abre una.",
       "notOpened": "Lo que se había conservado de ellas no se ha podido abrir, así que ninguna de esas se usa. Las próximas que ponga un servidor se vuelven a conservar.",
       "keychain": "No se conservan: {{problem}}",
+      "stillKept": "Se siguen conservando: {{problem}}",
       "notRead": "El archivo donde se conservan no se ha podido leer, así que no se usan: {{detail}}.",
       "notWritten": "Las últimas no se han podido conservar: {{detail}}.",
-      "notDeleted": "Lo que se había conservado de ellas no se ha podido borrar: {{detail}}."
+      "notDeleted": "No se ha podido borrar su archivo, así que se siguen conservando: {{detail}}."
     },
     "problem": {
       "notSetCookie": "Eso no es una cabecera Set-Cookie.",

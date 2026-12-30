@@ -32,6 +32,7 @@ use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 
 use crate::answers::blocking;
+use crate::cookies::keep_no_more;
 use crate::error::{CmdResult, CommandError};
 use crate::folders::{folders, trusted};
 use crate::problems::FileProblemItem;
@@ -404,7 +405,7 @@ pub async fn delete_environment(id: String, sends: State<'_, Sends>) -> CmdResul
         let key = key(Some(&id))?;
         // Before it, as its secrets: if they cannot be deleted, nor is it.
         if let Some(key) = &key {
-            client.keep_cookies_no_more(key)?;
+            keep_no_more(&client, key)?;
         }
         let keychain = SecretSources::system().keychain;
         folders()?

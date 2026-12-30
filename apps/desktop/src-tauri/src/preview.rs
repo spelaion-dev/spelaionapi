@@ -1,5 +1,6 @@
 //! What a tab would send, to be seen before it is. The core makes it as it makes a send: nothing
-//! goes out, no secret is read, and what may be one is not in it.
+//! goes out, no secret is read but the key of the cookies that are kept, and what may be one is not
+//! in it.
 
 use std::path::Path;
 
@@ -148,7 +149,7 @@ impl From<Preview> for PreviewItem {
 }
 
 /// What a tab's request would be sent as, with what its folders give and the cookies that would
-/// go with it. Sends nothing and reads no secret.
+/// go with it, by their names. Sends nothing, and reads no secret but the key of the cookies.
 #[command]
 pub async fn preview_request(
     draft: DraftItem,
