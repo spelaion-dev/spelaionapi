@@ -5,7 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::importing::{Body, Flat, Request, Row, Who, Written};
+use crate::importing::{Body, Flat, Key, Request, Row, Who, Written};
 use crate::postman::{NotPostman, What, for_people};
 
 /// What a file of a request, or an item, is.
@@ -13,6 +13,15 @@ pub(super) enum Item {
     Request(Box<Request>),
     /// It has no place here: its name, and why.
     Other(String, What),
+}
+
+/// The place of something, by its `seq`.
+pub(super) fn key(seq: &str) -> Option<Key> {
+    let number: f64 = seq.trim().parse().ok()?;
+    number.is_finite().then(|| Key {
+        number,
+        ..Key::default()
+    })
 }
 
 /// So many are followed when nobody changes it.

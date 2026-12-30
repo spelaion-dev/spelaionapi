@@ -90,8 +90,12 @@ impl Reader {
             requests: Vec::new(),
         };
         for (item, order) in list(says, "item").iter().zip((1..).map(|n: i64| n * 100)) {
-            // Another program's are read by kind and by name, which is nobody's order.
-            let order = (!self.has_more).then_some(order);
+            // Another program's says it, when it has one.
+            let order = if self.has_more {
+                item.get("order").and_then(Value::as_i64)
+            } else {
+                Some(order)
+            };
             // As Postman tells them: a request may have no request yet.
             if item.get("item").is_some_and(Value::is_array) {
                 let mut inside =

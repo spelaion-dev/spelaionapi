@@ -826,3 +826,50 @@ environments: { data: [1], subEnvironments: 3 }
     let arrived = Arrived::of(&[odd]);
     assert_eq!(arrived.import.collections()[0].name, "7");
 }
+
+fn placed(all: &[(&str, i64)]) -> Vec<(String, Option<i64>)> {
+    let all = all.iter();
+    all.map(|(name, n)| ((*name).to_owned(), Some(*n)))
+        .collect()
+}
+
+#[test]
+fn a_collection_keeps_its_order() {
+    let one = |id: &str, name: &str, key: Json| {
+        request(json!({ "_id": id, "name": name, "metaSortKey": key }))
+    };
+    let folder = json!({ "_id": "f", "_type": "request_group", "parentId": "w", "name": "Folder", "metaSortKey": -1.5 });
+    let inside = request(json!({ "_id": "i", "parentId": "f", "name": "In" }));
+    let arrived = Arrived::of(&[&small(&[
+        one("a", "A", json!(3)),
+        one("b", "B", json!(-1_700_000_000_000_i64)),
+        folder,
+        // As they are shown there: of two in the same place, the one with the higher id.
+        one("c", "C", json!(-1)),
+        one("d", "D", json!(-1)),
+        request(json!({ "_id": "e", "name": "None" })),
+        inside,
+    ])]);
+    let all = [
+        ("B", 100),
+        ("Folder/", 200),
+        ("D", 300),
+        ("C", 400),
+        ("None", 500),
+        ("A", 600),
+    ];
+    assert_eq!(arrived.in_order("Small"), placed(&all));
+    // Nobody said one there.
+    assert_eq!(arrived.in_order("Small/Folder"), [("In".to_owned(), None)]);
+
+    let arrived = Arrived::of(&["
+type: collection.insomnia.rest/5.0
+name: Five
+collection:
+  - { name: Last, url: http://a, method: GET, meta: { id: req_1, sortKey: 5 } }
+  - { name: Folder, meta: { id: fld_1, sortKey: -5 }, children: [{ name: In, url: http://a, method: GET }] }
+  - { name: First, url: http://a, method: GET, meta: { id: req_2, sortKey: -10 } }
+"]);
+    let all = [("First", 100), ("Folder/", 200), ("Last", 300)];
+    assert_eq!(arrived.in_order("Five"), placed(&all));
+}

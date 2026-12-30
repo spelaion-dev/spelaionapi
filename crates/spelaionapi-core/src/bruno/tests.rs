@@ -1188,3 +1188,58 @@ fn only_a_server_is_no_secret_where_a_folder_says_it_again() {
     assert_eq!(arrived.sends("E", "C/F/one"), "GET http://a.example/v2/a\n");
     small(&format!("https://a.example/hook?x={SECRET}")).hides(SECRET);
 }
+
+#[test]
+fn a_collection_keeps_its_order() {
+    let request = |name: &str, seq: &str| {
+        format!("meta {{\n  name: {name}\n  type: http\n{seq}}}\n\nget {{\n  url: http://a\n}}\n")
+    };
+    let folder = |name: &str, seq: &str| format!("meta {{\n  name: {name}\n{seq}}}\n");
+    let files = [
+        (
+            "bruno.json",
+            r#"{ "version": "1", "name": "Shop", "type": "collection" }"#.to_owned(),
+        ),
+        ("a.bru", request("A", "  seq: 10\n")),
+        ("b.bru", request("B", "  seq: 2\n")),
+        ("c.bru", request("C", "")),
+        // The number of a folder is its place, among those that have none by name.
+        ("w/folder.bru", folder("W", "  seq: 1\n")),
+        ("x/folder.bru", folder("X", "")),
+        ("y/folder.bru", folder("Y", "  seq: 99\n")),
+        ("v/folder.bru", folder("V", "")),
+        ("v/in.bru", request("In", "")),
+    ];
+    let files: Vec<(&str, &str)> = files
+        .iter()
+        .map(|(at, text)| (*at, text.as_str()))
+        .collect();
+    let arrived = Disk::of(&files).import();
+    let placed = |all: &[(&str, i64)]| -> Vec<(String, Option<i64>)> {
+        let all = all.iter();
+        all.map(|(name, n)| ((*name).to_owned(), Some(*n)))
+            .collect()
+    };
+    let all = [
+        ("W/", 100),
+        ("V/", 200),
+        ("X/", 300),
+        ("Y/", 400),
+        ("B", 500),
+        ("A", 600),
+        ("C", 700),
+    ];
+    assert_eq!(arrived.in_order("Shop"), placed(&all));
+    assert_eq!(arrived.in_order("Shop/V"), [("In".to_owned(), None)]);
+
+    let arrived = Arrived::of(&["
+opencollection: 1.0.0
+info: { name: Whole }
+items:
+  - { info: { name: Second, type: http, seq: 2 }, http: { method: GET, url: http://a } }
+  - { info: { name: First, type: http, seq: 1 }, http: { method: GET, url: http://a } }
+  - { info: { name: Folder, type: folder }, items: [] }
+"]);
+    let all = [("Folder/", 100), ("First", 200), ("Second", 300)];
+    assert_eq!(arrived.in_order("Whole"), placed(&all));
+}

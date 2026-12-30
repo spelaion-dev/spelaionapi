@@ -7,6 +7,7 @@ use std::rc::Rc;
 
 use serde_json::{Map, Value, json};
 
+use super::order::{self, Key, Sequence};
 use super::scopes::{Named, Pieces, Scopes, Variables};
 use crate::postman::{
     AGAIN, Import, LeftOut, NotPostman, What, for_people, name_of, put_together_more,
@@ -38,6 +39,7 @@ pub(crate) struct Language {
     pub header_wins: bool,
     /// Whether the value of a `:name` of a path is sent as it is, and not as one part of it.
     pub path_as_it_is: bool,
+    pub sequence: Sequence,
 }
 
 #[derive(Default)]
@@ -49,6 +51,8 @@ pub(crate) struct Folder {
     pub requests: Vec<Request>,
     /// What is in it and has no place here, by its name.
     pub others: Vec<(String, What)>,
+    /// Its place in what it is in, when the program says one.
+    pub key: Option<Key>,
 }
 
 /// What a folder and a request both have.
@@ -77,6 +81,8 @@ pub(crate) struct Request {
     pub follow_redirects: Option<bool>,
     /// In seconds.
     pub timeout: Option<u64>,
+    /// Its place in what it is in, when the program says one.
+    pub key: Option<Key>,
 }
 
 /// How a parameter that is sent is written.
@@ -354,22 +360,28 @@ impl Walk {
         }
         let own = folder.says.auth.take().map(Rc::new);
         let (given, headers, auth) = self.level(&folder.says, own, above, false);
+        let (of_folders, of_requests) =
+            order::numbers(self.language.sequence, &folder.folders, &folder.requests);
         let mut items = Vec::new();
-        for inside in folder.folders {
+        for (inside, order) in folder.folders.into_iter().zip(of_folders) {
             if self.scopes.is_too_much() {
                 break;
             }
             if self.place.len() > DEEPEST {
                 self.leave_out(What::NotRead(name_of(Some(&inside.name.into()))));
             } else {
-                items.push(self.folder(inside, &given));
+                let mut inside = self.folder(inside, &given);
+                inside["order"] = order.into();
+                items.push(inside);
             }
         }
-        for request in folder.requests {
+        for (request, order) in folder.requests.into_iter().zip(of_requests) {
             if self.scopes.is_too_much() {
                 break;
             }
-            items.push(self.request(request, &given));
+            let mut request = self.request(request, &given);
+            request["order"] = order.into();
+            items.push(request);
         }
         self.leave();
         let mut says = json!({
