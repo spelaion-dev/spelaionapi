@@ -56,7 +56,8 @@ impl KnownSecrets {
     /// One that is known to be a secret, called `name`.
     pub fn add(&mut self, name: &str, secret: &str) {
         for secret in [secret, secret.trim()] {
-            for short in ways(secret).filter(|way| !way.is_empty() && way.len() < SHORTEST) {
+            let is_short = |way: &String| secret.len().min(way.len()) < SHORTEST;
+            for short in ways(secret).filter(|way| !way.is_empty() && is_short(way)) {
                 each_form(&mut self.short, name, &short);
             }
             add_forms(&mut self.whole, name, secret);
@@ -222,8 +223,10 @@ fn add_values(to: &mut Forms, name: &str, text: &str) {
     }
 }
 
+/// One that is short as it is written stays so, though it takes more bytes as it is seen: `sí`.
 fn add_forms(to: &mut Forms, name: &str, secret: &str) {
-    for way in ways(secret).filter(|way| way.len() >= SHORTEST) {
+    let is_long = |way: &String| secret.len() >= SHORTEST && way.len() >= SHORTEST;
+    for way in ways(secret).filter(is_long) {
         each_form(to, name, &way);
     }
 }
@@ -620,6 +623,7 @@ mod tests {
             ("ab\u{200d}cd", "abcd"),
             ("abcd", "a\u{2060}b\u{ad}c\u{fe0f}\u{e0041}d"),
             ("ab\u{2060}cd", "ab\u{61c}cd"),
+            ("abcd", "a\u{1bca0}b\u{1bca3}c\u{1d173}\u{1d17a}d"),
             ("caf\u{e9}", "cafe\u{200d}\u{301}"),
             ("a\u{0}bcd", "abcd"),
             // And written in another way too.
@@ -677,6 +681,33 @@ mod tests {
         assert!(known.may_be_in("it is 123"));
         assert_eq!(known.out_of("it is 123"), "it is 123");
         assert!(is_too_short("1\u{200d}23") && !is_too_short("1234"));
+    }
+
+    #[test]
+    fn a_short_one_whose_accents_go_apart_is_short_all_the_same() {
+        for (word, apart, text) in [
+            ("sí", "si\u{301}", "así que sí"),
+            ("김", "\u{1100}\u{1175}\u{11b7}", "김치 김"),
+        ] {
+            let mut known = KnownSecrets::default();
+            known.add("x", word);
+            assert!(!known.can_be_found() && is_too_short(word));
+            assert!(known.may_be_in(text) && known.may_be_in(apart));
+            assert_eq!(known.out_of(text), text);
+            assert_eq!(known.out_of(apart), apart);
+            let encoded: String = word.bytes().map(|byte| format!("%{byte:02X}")).collect();
+            for written in [
+                word.to_owned(),
+                format!("accepts={word}"),
+                format!("accepts={encoded}; a=1"),
+            ] {
+                let mut known = KnownSecrets::default();
+                known.add_written("x", &written);
+                assert!(known.can_be_found());
+                assert_eq!(known.out_of(text), text, "{written}");
+                assert_eq!(known.out_of_written(text).0, text, "{written}");
+            }
+        }
     }
 
     #[test]
