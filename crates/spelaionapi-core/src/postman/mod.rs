@@ -7,6 +7,7 @@
 //! - `address`: an address, as a request writes it.
 //! - `starts`: the addresses that have several parts of their path in one variable.
 //! - `variables`: their names here, and what they are worth in each environment.
+//! - `together`: what is a secret of what several collections have in common.
 //! - `secret_places`: the secrets that are written in what is read, each as a variable.
 //! - `work`: how much of all that a file can ask for.
 //! - `writing`: all of it as files, or none.
@@ -18,6 +19,7 @@ mod secret_places;
 mod starts;
 #[cfg(test)]
 mod tests;
+mod together;
 mod variables;
 mod work;
 mod writing;
@@ -28,12 +30,13 @@ use crate::collections::{FolderDefaults, Request};
 use crate::problem::FileProblem;
 
 pub(crate) use reading::{
-    Kind, LARGEST, is_true, kind_in, list, name_of, put_together, put_together_more, read_file,
-    text_of,
+    Kind, LARGEST, agree, imported, is_true, kind_in, list, name_of, put_together, read_file,
+    read_more, text_of,
 };
 pub use reading::{NotPostman, NotRead, read_postman, read_postman_files};
 pub(crate) use secret_places::{TakenOut, description, for_people};
-pub(crate) use variables::{Names, SaidElsewhere, as_variable, is_one as is_name};
+pub(crate) use together::Shared;
+pub(crate) use variables::{Names, as_variable, is_one as is_name};
 pub(crate) use work::{A_ROW, AGAIN, Work};
 pub use writing::{SecretsGo, Written};
 

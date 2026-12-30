@@ -9,11 +9,12 @@ use serde_json::Value;
 
 use super::requests::{Reader, go_after_one_address};
 use super::secret_places::for_people;
+use super::together::{One, Shared, secrets_of};
 use super::variables::{
-    Given, SaidElsewhere, Uses, is_secret_in_query, named_in, without_users, worth, worth_of_all,
+    Given, Uses, is_secret_in_query, named_in, without_users, worth, worth_of_all,
 };
 use super::work::{A_ROW, Work};
-use super::{Import, NewEnvironment, NewVariable, What, Worth, starts};
+use super::{Import, NewEnvironment, NewFolder, NewVariable, What, Worth, starts};
 use crate::collections::variable_names;
 
 /// Why a file cannot be imported: one of Postman's, or of the other programs', or an OpenAPI
@@ -403,32 +404,71 @@ pub(crate) fn put_together(
     collections: &[Value],
     environments: &[Value],
 ) -> Result<Import, NotPostman> {
-    let nothing = SaidElsewhere::default();
-    let read = put_together_with(Reader::default(), collections, environments, &nothing);
-    read.map(|(import, _)| import)
+    let nothing = Shared::default();
+    imported(read(Reader::default(), collections, environments, nothing)?)
 }
 
 /// The same, of what another program's files say, written as Postman's: a folder can have
-/// headers, and what is sent, how long to wait. With what other collections say of the same
-/// variables, and it gives the names of those of a credential here.
-pub(crate) fn put_together_more(
+/// headers, and what is sent, how long to wait. `shared` is what others have too, and what is a
+/// secret waits for them.
+pub(crate) fn read_more(
     collections: &[Value],
     environments: &[Value],
-    elsewhere: &SaidElsewhere,
-) -> Result<(Import, BTreeSet<String>), NotPostman> {
+    shared: Shared,
+) -> Result<Arriving, NotPostman> {
     let reader = Reader {
         has_more: true,
         ..Reader::default()
     };
-    put_together_with(reader, collections, environments, elsewhere)
+    read(reader, collections, environments, shared)
 }
 
-fn put_together_with(
+/// What is read, before it is decided what is a secret.
+pub(crate) struct Arriving {
+    reader: Reader,
+    collections: Vec<NewFolder>,
+    /// Each environment, with all its variables.
+    own: Vec<(String, Vec<Given>)>,
+    /// Whether the files have one: if not, there is one made to have the variables.
+    has_environments: bool,
+    uses: Uses,
+    /// What is there at once.
+    written: Work,
+    shared: Shared,
+    /// The variables with no environment, when others have some of them too.
+    base: Vec<Given>,
+    /// Those that are a secret in each environment for what the others say.
+    secrets: Vec<BTreeSet<String>>,
+}
+
+/// Decides what is a secret of what `all` have in common.
+pub(crate) fn agree(all: &mut [Arriving]) -> Result<(), NotPostman> {
+    let has_shared =
+        |one: &&mut Arriving| one.shared.environments > 0 || !one.shared.names.is_empty();
+    let mut all: Vec<&mut Arriving> = all.iter_mut().filter(has_shared).collect();
+    let ones: Vec<One<'_>> = all
+        .iter()
+        .map(|one| One {
+            shared: &one.shared,
+            uses: &one.uses,
+            environments: &one.own,
+            base: &one.base,
+            has_none: !one.has_environments,
+        })
+        .collect();
+    let secrets = secrets_of(&ones)?;
+    for (one, secrets) in all.iter_mut().zip(secrets) {
+        one.secrets = secrets;
+    }
+    Ok(())
+}
+
+fn read(
     mut reader: Reader,
     collections: &[Value],
     environments: &[Value],
-    elsewhere: &SaidElsewhere,
-) -> Result<(Import, BTreeSet<String>), NotPostman> {
+    mut shared: Shared,
+) -> Result<Arriving, NotPostman> {
     let mut theirs: Vec<(String, Rows)> = Vec::new();
     for says in environments {
         let name = name_of(says.get("name"));
@@ -458,8 +498,18 @@ fn put_together_with(
         }
         own.push((name, rows));
     }
+    let mut base = Vec::new();
+    if !shared.names.is_empty() {
+        base = all_of(&Rows::default(), &collections, &mut reader, &mut written);
+        if reader.work.is_too_much() || written.is_too_much() {
+            return Err(NotPostman::TooLarge);
+        }
+        for name in shared.names.values_mut() {
+            *name = reader.names.of(name);
+        }
+    }
     reader.hosts = without_a_scheme(&own, &mut reader.work);
-    let mut collections: Vec<_> = collections
+    let collections: Vec<_> = collections
         .iter()
         .enumerate()
         .map(|(number, one)| {
@@ -470,15 +520,39 @@ fn put_together_with(
     for one in &collections {
         reader.note_used(one);
     }
-
-    let mut built = Vec::new();
-    let mut uses = Uses::new(&reader.taken_out, reader.servers.clone(), elsewhere);
+    let uses = Uses::new(&reader.taken_out, reader.servers.clone());
     for (name, rows) in &mut own {
         for one in without_users(rows, &uses.servers) {
             reader.leave_out(std::slice::from_ref(name), What::UserOfServer(one));
         }
     }
-    let mut all = worth_of_all(&own, &uses, &mut reader.work);
+    Ok(Arriving {
+        reader,
+        collections,
+        own,
+        has_environments: !environments.is_empty(),
+        uses,
+        written,
+        shared,
+        base,
+        secrets: Vec::new(),
+    })
+}
+
+/// What is read, with each variable as a secret or in clear.
+pub(crate) fn imported(arriving: Arriving) -> Result<Import, NotPostman> {
+    let Arriving {
+        mut reader,
+        mut collections,
+        mut own,
+        has_environments,
+        mut uses,
+        mut written,
+        secrets,
+        ..
+    } = arriving;
+    let mut built = Vec::new();
+    let mut all = worth_of_all(&own, &uses, &secrets, &mut reader.work);
     let starts = starts::write(&mut collections, &all, &mut reader);
     if reader.work.is_too_much() {
         return Err(NotPostman::TooLarge);
@@ -499,7 +573,7 @@ fn put_together_with(
             reader.note_used(one);
         }
         uses.servers = reader.servers.clone();
-        all = worth_of_all(&own, &uses, &mut reader.work);
+        all = worth_of_all(&own, &uses, &secrets, &mut reader.work);
     }
     // What was taken out is of each environment too.
     let taken_out = reader.taken_out.variables.len().saturating_mul(own.len());
@@ -509,7 +583,6 @@ fn put_together_with(
     for one in &mut collections {
         go_after_one_address(one);
     }
-    let credentials = uses.all_credentials(&own);
     for ((name, _), (found, without)) in own.into_iter().zip(all) {
         for one in without {
             reader.leave_out(std::slice::from_ref(&name), What::Nested(one));
@@ -537,7 +610,7 @@ fn put_together_with(
         built.push(NewEnvironment { name, variables });
     }
     // One made only to have the variables, when there are none.
-    if environments.is_empty() {
+    if !has_environments {
         built.retain(|one| !one.variables.is_empty());
     }
     let all = built.iter().flat_map(|one| &one.variables);
@@ -547,13 +620,12 @@ fn put_together_with(
     let renamed = std::mem::take(&mut reader.names.changed);
     let mut left_out = reader.left_out;
     left_out.extend(renamed);
-    let import = Import {
+    Ok(Import {
         collections,
         environments: built,
         left_out,
         no_value,
-    };
-    Ok((import, credentials))
+    })
 }
 
 /// Whether the system's keychain can have it: the one of Windows has 2,560 bytes, in UTF-16.

@@ -197,7 +197,7 @@ pub(super) struct Given {
 
 impl Given {
     /// The variables that its value has, and those that have a part of it.
-    fn others(&self) -> BTreeSet<String> {
+    pub fn others(&self) -> BTreeSet<String> {
         let mut names = names_in(&self.value);
         names.extend(self.with.iter().cloned());
         names
@@ -213,21 +213,37 @@ pub(super) struct Uses {
     pub named: BTreeSet<String>,
     /// Those that say which server a request goes to.
     pub servers: BTreeSet<String>,
+    /// Those that are a secret whatever else is known of them.
+    pub secrets: BTreeSet<String>,
 }
 
-/// What other collections say of some variables, by the name that each has here.
-#[derive(Default)]
-pub(crate) struct SaidElsewhere {
-    /// Those of a credential there.
-    pub credentials: BTreeSet<String>,
-    /// Those that are a secret there for something else: here one can be a server.
-    pub secrets: BTreeSet<String>,
+/// The variables of an environment.
+pub(super) type ByName<'a> = BTreeMap<&'a str, &'a Given>;
+
+pub(super) fn by_name<'a>(given: impl IntoIterator<Item = &'a Given>) -> ByName<'a> {
+    let given = given.into_iter();
+    given.map(|one| (one.name.as_str(), one)).collect()
+}
+
+/// The variables that are of a secret for what `one` says: its value, or what it is.
+pub(super) fn named_by(one: &Given) -> BTreeSet<String> {
+    // An address is no secret because of its name, and what it has may be.
+    let is_address = one.value.contains("://");
+    let name = if is_address { "" } else { &one.name };
+    let mut named = left_to_variables(name, &one.value);
+    if one.is_secret {
+        named.extend(one.others());
+    }
+    if one.is_secret_elsewhere {
+        named.insert(one.name.clone());
+    }
+    named
 }
 
 /// The names of `from`, and those that `next` says of each one, and of each of those.
 fn reach(
     from: &BTreeSet<String>,
-    all: &BTreeMap<&str, &Given>,
+    all: &ByName<'_>,
     next: impl Fn(&Given) -> BTreeSet<String>,
 ) -> BTreeSet<String> {
     let mut found = from.clone();
@@ -244,51 +260,31 @@ fn reach(
 }
 
 impl Uses {
-    pub fn new(taken_out: &TakenOut, servers: BTreeSet<String>, elsewhere: &SaidElsewhere) -> Self {
-        let both = |own: &BTreeSet<String>, others| own.union(others).cloned().collect();
+    pub fn new(taken_out: &TakenOut, servers: BTreeSet<String>) -> Self {
         Self {
-            credentials: both(&taken_out.credentials, &elsewhere.credentials),
-            named: both(&taken_out.named, &elsewhere.secrets),
+            credentials: taken_out.credentials.clone(),
+            named: taken_out.named.clone(),
             servers,
+            secrets: BTreeSet::new(),
         }
-    }
-
-    /// Those of a credential in any of `environments`, with the ones that each is made of.
-    pub fn all_credentials(&self, environments: &[(String, Vec<Given>)]) -> BTreeSet<String> {
-        let mut found = self.credentials.clone();
-        for (_, given) in environments {
-            let by_name = given.iter().map(|one| (one.name.as_str(), one)).collect();
-            found.extend(reach(&self.credentials, &by_name, Given::others));
-        }
-        found
     }
 
     /// The same, with what each value has of others: what makes a variable secret, or a server,
     /// makes so those that it is made of.
-    fn through(&self, all: &BTreeMap<&str, &Given>) -> Self {
+    fn through(&self, all: &ByName<'_>) -> Self {
         let mut named = self.named.clone();
-        for one in all.values() {
-            // An address is no secret because of its name, and what it has may be.
-            let is_address = one.value.contains("://");
-            let name = if is_address { "" } else { &one.name };
-            named.extend(left_to_variables(name, &one.value));
-            if one.is_secret {
-                named.extend(one.others());
-            }
-            if one.is_secret_elsewhere {
-                named.insert(one.name.clone());
-            }
-        }
+        named.extend(all.values().flat_map(|one| named_by(one)));
         Self {
             credentials: reach(&self.credentials, all, Given::others),
             named: reach(&named, all, Given::others),
             servers: reach(&self.servers, all, |one| names_in(server_of(&one.value))),
+            secrets: self.secrets.clone(),
         }
     }
 
     /// Whether `one`, which is worth `value`, is a secret by itself.
     fn is_secret(&self, one: &Given, value: &str) -> bool {
-        if one.is_secret {
+        if one.is_secret || self.secrets.contains(&one.name) {
             return true;
         }
         let by_name = is_secret(&one.name, &one.value);
@@ -320,10 +316,12 @@ pub(super) type Worths = (Vec<(String, Worth)>, Vec<String>);
 
 /// What each of `environments` is worth, as `worth` says of one. A variable that is secret in one
 /// is so in all of them, and so is each copy of it: it would be in clear under another name.
-/// Nothing is there when it is too much `work`.
+/// `for_others` are the ones that each environment has for what other collections say. Nothing is
+/// there when it is too much `work`.
 pub(super) fn worth_of_all(
     environments: &[(String, Vec<Given>)],
     uses: &Uses,
+    for_others: &[BTreeSet<String>],
     work: &mut Work,
 ) -> Vec<Worths> {
     let mut copies: BTreeMap<&str, BTreeSet<&str>> = BTreeMap::new();
@@ -333,16 +331,18 @@ pub(super) fn worth_of_all(
         }
     }
     let mut each: Vec<Uses> = environments.iter().map(|_| uses.clone()).collect();
-    loop {
+    let mut worths = |each: &[Uses]| {
         let mut written = Work::default();
-        let found: Vec<_> = environments
-            .iter()
-            .zip(&each)
+        let all = environments.iter().zip(each);
+        let found: Vec<_> = all
             .map(|((_, rows), uses)| worth(rows, uses, &mut written))
             .collect();
-        if work.did(&written) {
+        (!work.did(&written)).then_some(found)
+    };
+    loop {
+        let Some(found) = worths(&each) else {
             return Vec::new();
-        }
+        };
         let is_text = |worth: &Worth| match worth {
             Worth::Text(_) => true,
             Worth::Secret(_) | Worth::Asked => false,
@@ -364,13 +364,25 @@ pub(super) fn worth_of_all(
                 }
             }
         }
-        if !is_new {
+        if is_new {
+            continue;
+        }
+        let is_known = |((found, _), for_others): (&Worths, &BTreeSet<String>)| {
+            let mut in_clear = found.iter().filter(|(_, worth)| is_text(worth));
+            in_clear.all(|(name, _)| !for_others.contains(name))
+        };
+        if found.iter().zip(for_others).all(is_known) {
             return found;
         }
+        // They are told last: that one is a secret for others says nothing of the rest here.
+        for (uses, for_others) in each.iter_mut().zip(for_others) {
+            uses.secrets.clone_from(for_others);
+        }
+        return worths(&each).unwrap_or_default();
     }
 }
 
-fn names_in(text: &str) -> BTreeSet<String> {
+pub(super) fn names_in(text: &str) -> BTreeSet<String> {
     let names = variable_names(text).into_iter();
     names.map(str::to_owned).collect()
 }
@@ -422,32 +434,45 @@ pub(super) fn without_users(given: &mut [Given], servers: &BTreeSet<String>) -> 
         servers: servers.clone(),
         ..Uses::default()
     };
-    let by_name = given.iter().map(|one| (one.name.as_str(), one)).collect();
-    let servers = uses.through(&by_name).servers;
+    let servers = uses.through(&by_name(&*given)).servers;
     let mut had = Vec::new();
     for one in given.iter_mut().filter(|one| servers.contains(&one.name)) {
-        let server = server_of(&one.value);
-        let start = server.find("://").map_or(0, |at| at + 3);
-        if let Some(at) = server.rfind('@').filter(|at| *at >= start) {
-            one.value.replace_range(start..=at, "");
+        if let Some(value) = without_user(&one.value) {
+            one.value = value;
             had.push(one.name.clone());
         }
     }
     had
 }
 
+/// `address` without who sends it, when it says so.
+pub(super) fn without_user(address: &str) -> Option<String> {
+    let server = server_of(address);
+    let start = server.find("://").map_or(0, |at| at + 3);
+    let at = server.rfind('@').filter(|at| *at >= start)?;
+    Some(format!("{}{}", &address[..start], &address[at + 1..]))
+}
+
 /// What each of `given` is worth: Postman reads the variables that a value has, and here a value
 /// is never read again. One that has another with no value is not in it, but in the second. One
 /// that has a secret with none is in both.
 pub(super) fn worth(given: &[Given], uses: &Uses, work: &mut Work) -> Worths {
-    let by_name: BTreeMap<&str, &Given> =
-        given.iter().map(|one| (one.name.as_str(), one)).collect();
-    let uses = uses.through(&by_name);
+    let all = by_name(given);
+    worth_of(given, &all, &uses.through(&all), work)
+}
+
+/// The same, when `uses` has already what each value has of others.
+pub(super) fn worth_of<'a>(
+    given: impl IntoIterator<Item = &'a Given>,
+    all: &ByName<'a>,
+    uses: &Uses,
+    work: &mut Work,
+) -> Worths {
     let mut found = Vec::new();
     let mut without = Vec::new();
     let mut known = Known::new();
     for one in given {
-        read(one, &by_name, &uses, &mut Vec::new(), &mut known, work);
+        read(one, all, uses, &mut Vec::new(), &mut known, work);
         if work.is_too_much() {
             return (Vec::new(), Vec::new());
         }
@@ -494,7 +519,7 @@ type Known<'a> = BTreeMap<&'a str, IsWorth>;
 /// Leaves in `known` what `one` is worth. `inside` are those that wait for it.
 fn read<'a>(
     one: &'a Given,
-    all: &BTreeMap<&'a str, &'a Given>,
+    all: &ByName<'a>,
     uses: &Uses,
     inside: &mut Vec<&'a str>,
     known: &mut Known<'a>,

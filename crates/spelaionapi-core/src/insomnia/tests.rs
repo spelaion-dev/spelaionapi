@@ -1,7 +1,9 @@
 use serde_json::{Value as Json, json};
 
-use crate::importing::tests::{Arrived, SECRET};
+use crate::importing::tests::{Arrived, SECRET, import_of, worth_in};
 use crate::postman::{NotPostman, What};
+
+mod common;
 
 /// A shop, in the format 5: folders in folders, with what each gives to what is in it.
 const SHOP: &str = r##"
@@ -838,19 +840,21 @@ fn is_one_for_every_collection(format: fn([String; 2]) -> String) {
     let in_header = vec![request(
         json!({ "headers": [{ "name": "X-Api-Key", "value": "{{ _.plain }}" }] }),
     )];
+    let in_its_own = vec![
+        with_token("{{ _.mine }}"),
+        own(json!({ "mine": "{{ _.plain }}" })),
+    ];
     let as_server = vec![request(json!({ "url": "http://{{ _.plain }}/x" }))];
     let uses = [
         vec![with_token("{{ _.plain }}")],
         in_header.clone(),
         // Through another of all, one of its own, and one of a folder.
         vec![with_token("{{ _.whole }}")],
+        in_its_own.clone(),
         vec![
-            with_token("{{ _.mine }}"),
-            own(json!({ "mine": "{{ _.plain }}" })),
-        ],
-        vec![
-            folder(json!({ "deep": "{{ _.plain }}" })),
-            request(json!({ "parentId": "f",
+            json!({ "_id": "g", "_type": "request_group", "parentId": "w", "name": "G",
+                "environment": { "deep": "{{ _.plain }}" } }),
+            request(json!({ "parentId": "g",
                 "authentication": { "type": "bearer", "token": "{{ _.deep }}" } })),
         ],
     ];
@@ -867,38 +871,37 @@ fn is_one_for_every_collection(format: fn([String; 2]) -> String) {
     let plain = format!("{SECRET}{{{{ _.end }}}}");
     let whole = "{{ _.plain }}";
     let base = json!({ "plain": plain, "whole": whole, "end": "-x" });
-    for all in [
-        of_all(base.clone(), json!({ "who": "night" })),
-        of_all(
-            json!({ "whole": whole, "end": "-x" }),
-            json!({ "plain": plain }),
-        ),
-    ] {
+    let everywhere = of_all(base.clone(), json!({ "who": "night" }));
+    let in_night = of_all(
+        json!({ "whole": whole, "end": "-x" }),
+        json!({ "plain": plain }),
+    );
+    for (all, is_in_night) in [(everywhere, false), (in_night, true)] {
         let all = format(all);
         for (uses, shows) in uses
             .iter()
             .flat_map(|one| shows.iter().map(move |two| (one, two)))
         {
+            // It is what it is in one collection with the two. A server is no secret for the name
+            // of a place, or nothing could be sent, nor for a token that has no value in this
+            // environment: and with no server, one that has it in none is no secret either.
+            let is_in_clear = match *shows == as_server {
+                true => *uses == in_header || *uses == in_its_own,
+                false => *uses == in_its_own && is_in_night,
+            };
+            let expected = Some((format!("{SECRET}-x"), !is_in_clear));
+            let both = named("Both", &[uses.clone(), shows.clone()].concat());
+            let both = import_of(&[&both, &all]).unwrap();
+            let both = worth_in(&both, "Night", "plain");
+            assert_eq!(both, expected, "{uses:?} {shows:?}");
             let (one, other) = (named("One", uses), named("Other", shows));
-            if *uses == in_header && *shows == as_server {
-                // A server is no secret for the name of a place, or nothing could be sent: it is
-                // so in one collection with the two.
-                let both = named("Both", &[in_header.clone(), as_server.clone()].concat());
-                let alone = Arrived::of(&[&both, &all]).worth("Night", "plain");
-                assert_eq!(alone, Some((format!("{SECRET}-x"), false)));
-                let arrived = Arrived::of(&[&one, &other, &all]);
-                assert_eq!(arrived.worth("Night (Other)", "plain"), alone);
-                continue;
-            }
             for files in [[&one, &other, &all], [&all, &other, &one]] {
                 let arrived = Arrived::of(&files.map(String::as_str));
-                arrived.keeps(SECRET);
+                if !is_in_clear {
+                    arrived.keeps(SECRET);
+                }
                 let worth = arrived.worth("Night (Other)", "plain");
-                assert_eq!(
-                    worth,
-                    Some((format!("{SECRET}-x"), true)),
-                    "{uses:?} {shows:?}"
-                );
+                assert_eq!(worth, expected, "{uses:?} {shows:?}");
             }
         }
     }
@@ -960,37 +963,6 @@ fn what_no_collection_uses_as_a_secret_stays_in_clear() {
             Some(("own".to_owned(), true))
         );
     }
-}
-
-/// Each of two collections says what the other needs to know the next one.
-#[test]
-fn a_secret_that_goes_from_a_collection_to_another_is_found() {
-    let files = |n: usize| {
-        let mut all = serde_json::Map::new();
-        let mut own = [serde_json::Map::new(), serde_json::Map::new()];
-        for n in 0..n {
-            all.insert(format!("v{n}"), json!(format!("{{{{ _.a{n} }}}}")));
-            own[n % 2].insert(format!("a{n}"), json!(format!("{{{{ _.v{} }}}}", n + 1)));
-        }
-        all.insert(format!("v{n}"), json!(SECRET));
-        let environment = |own: &serde_json::Map<String, Json>| json!({ "_id": "o", "_type": "environment", "parentId": "e", "name": "Own", "data": own });
-        [
-            named("One", &[with_token("{{ _.v0 }}"), environment(&own[0])]),
-            named("Other", &[environment(&own[1])]),
-            of_all(Json::Object(all), json!({}))
-                .into_iter()
-                .next()
-                .unwrap(),
-        ]
-    };
-    let small = files(8);
-    Arrived::of(&small.each_ref().map(String::as_str)).keeps(SECRET);
-    // Until it is too much: it is never left half done.
-    let large = files(100);
-    let started = std::time::Instant::now();
-    let read = Arrived::try_of(&large.each_ref().map(String::as_str)).err();
-    assert!(started.elapsed().as_secs() < 60);
-    assert_eq!(read, Some(NotPostman::TooLarge));
 }
 
 #[test]
