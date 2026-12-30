@@ -42,7 +42,7 @@ import {
 } from "../src/drafts.ts";
 import { isNoTime } from "../src/times.ts";
 import { suggestedName } from "../src/tabNames.ts";
-import { buildTree, canGoIn, folderSelected, inSight, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, wordsOf } from "../src/tree.ts";
+import { buildTree, canGoIn, folderSelected, inSight, isOrdered, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, wordsOf } from "../src/tree.ts";
 
 const folder = (id, name = id.split("/").at(-1)) => ({ id, name, problem: null });
 const request = (id, name, url = "/x", method = "GET") => ({ id, name, says: { kind: "loaded", method, url } });
@@ -109,7 +109,18 @@ test("a whole folder of a team has no place among the collections, and what is i
   assert.equal(spotNext(both, item("/ab"), -1), null);
   assert.equal(spotBeside(both, item("a"), item("/ab"), false), null);
   assert.equal(spotBeside(both, item("a"), item("/ab/c"), false), null);
+  assert.equal(spotBeside(both, item("b"), item("/ab"), true), null, "nor under it");
+  assert.equal(spotBeside(both, item("/ab/c"), item("/ab"), false), null, "nor what is in it");
+  assert.equal(spotBeside(both, item("b"), item("b"), true), null, "nothing goes beside itself");
   assert.deepEqual(spotNext(both, item("/ab/d"), -1), { inside: "/ab", before: item("/ab/c") });
+});
+
+test("a folder is ordered when somebody chose its order, and the collections when they did", () => {
+  const folders = [{ ...folder("a"), ordered: true }, { ...folder("a/b"), ordered: false }, { ...folder("c"), ordered: false }];
+  const of = (ordered) => buildTree({ folders, requests: [request("a/r", "R")], problems: [], changed: [], ordered });
+  const ordered = (tree) => [null, "a", "a/b", "c", "a/r", "gone"].map((id) => isOrdered(tree, id));
+  assert.deepEqual(ordered(of(false)), [false, true, false, false, false, false]);
+  assert.deepEqual(ordered(of(true)), [true, true, false, false, false, false]);
 });
 
 test("a filter shows what has every word, in its folders", () => {

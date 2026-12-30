@@ -60,6 +60,7 @@
       "open": "“{{name}}” could not be opened: {{detail}}",
       "duplicate": "“{{name}}” could not be duplicated: {{detail}}",
       "move": "“{{name}}” could not be moved: {{detail}}",
+      "moveWhole": "“{{name}}” is where you asked, but not everything could be saved: {{detail}}",
       "sort": "It could not be put back in alphabetical order: {{detail}}",
       "delete": "“{{name}}” could not be deleted: {{detail}}",
       "close": "“{{name}}” could not be closed: {{detail}}"

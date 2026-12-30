@@ -70,6 +70,30 @@ impl Request {
             options: Options::default(),
         }
     }
+
+    /// Whether both say the same, wherever each one goes among the others.
+    pub fn says_but_order(&self, other: &Self) -> bool {
+        let order = other.order;
+        let here = Self {
+            order,
+            ..self.clone()
+        };
+        here == *other
+    }
+}
+
+impl FolderDefaults {
+    /// Whether it says nothing of what is sent: only what people see, and where it goes.
+    pub(crate) fn gives_nothing(&self) -> bool {
+        let for_people = Self {
+            schema_version: self.schema_version,
+            name: self.name.clone(),
+            description: self.description.clone(),
+            order: self.order,
+            ..Self::default()
+        };
+        *self == for_people
+    }
 }
 
 /// What a folder gives to everything below it: `_folder.toml`.

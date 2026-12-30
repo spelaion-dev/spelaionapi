@@ -25,7 +25,7 @@ pub fn save(files: &Folders, tab: &OpenTab) -> Result<AutoSaved, SaveError> {
     let (Some(is), Some(was)) = (&is, was.as_deref()) else {
         return Err(changed(id));
     };
-    if is != was {
+    if !is.says_but_order(was) {
         return Err(changed(id));
     }
     let names = only_in_tab(tab, &|_| Some(is.clone()));

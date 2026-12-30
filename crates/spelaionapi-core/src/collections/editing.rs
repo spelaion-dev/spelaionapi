@@ -264,6 +264,8 @@ impl CollectionsFolder {
         let from = self.path_of(item)?;
         let numbers = self.numbers_of_copy(item)?;
         let order = numbers.as_ref().map(|numbers| numbers.own);
+        // First: with one that cannot be written, there is no copy.
+        self.number(numbers.into_iter().flat_map(|numbers| numbers.others))?;
         // Before what it is called is written: what was trusted of the one is of its copy.
         let copied = || self.tell(|trusted, folder| trusted.relocated(folder, item, &copy, true));
         let undone = |copy: TreeItem| self.tell(|trusted, folder| trusted.deleted(folder, &copy));
@@ -307,7 +309,6 @@ impl CollectionsFolder {
                     })?;
             }
         }
-        self.number(numbers.into_iter().flat_map(|numbers| numbers.others))?;
         Ok(copy)
     }
 
@@ -334,7 +335,10 @@ impl CollectionsFolder {
         let id = self.relocate(item, inside, &own)?;
         match self.set_order(&item.called(id.clone()), order) {
             Ok(()) | Err(SaveError::DoesNotLoad(_)) => Ok(id),
-            Err(error) => Err(error),
+            Err(problem) => Err(SaveError::MovedOnly {
+                id,
+                problem: problem.into(),
+            }),
         }
     }
 
@@ -441,7 +445,10 @@ impl CollectionsFolder {
         std::fs::rename(&old_path, &new_path).map_err(io_error(&old_path))?;
         self.tell(|trusted, folder| trusted.relocated(folder, item, &to, false));
         for (id, was, now) in &renamed {
-            self.save_request(id, Some(was), now)?;
+            if let Err(problem) = self.save_request(id, Some(was), now) {
+                let problem = problem.into();
+                return Err(SaveError::MovedOnly { id: to, problem });
+            }
         }
         Ok(to)
     }

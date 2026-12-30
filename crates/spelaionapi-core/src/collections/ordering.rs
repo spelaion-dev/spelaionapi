@@ -53,8 +53,13 @@ impl CollectionsFolder {
         } else {
             self.move_with(item, inside, Some(numbers.own))?
         };
-        self.number(numbers.others)?;
-        Ok(id)
+        match self.number(numbers.others) {
+            Ok(()) => Ok(id),
+            Err(problem) => Err(SaveError::MovedOnly {
+                id,
+                problem: problem.into(),
+            }),
+        }
     }
 
     /// Takes the order out of all that is in the folder `inside`, or with `None` of the
@@ -104,6 +109,7 @@ impl CollectionsFolder {
         Ok(())
     }
 
+    /// The trust is not told: an order is no part of it, nor is a file that says nothing else.
     pub(super) fn set_order(&self, item: &TreeItem, order: Option<i64>) -> Result<(), SaveError> {
         match item {
             TreeItem::Request(id) => {
@@ -115,7 +121,7 @@ impl CollectionsFolder {
                     order,
                     ..was.clone()
                 };
-                self.save_request(id, Some(&was), &now)
+                self.write_request(id, Some(&was), &now).map(drop)
             }
             TreeItem::Folder(id) => {
                 let was = self.read_folder(id)?;
@@ -126,7 +132,7 @@ impl CollectionsFolder {
                     order,
                     ..was.clone().unwrap_or_default()
                 };
-                self.save_folder(id, was.as_ref(), &now)
+                self.write_folder(id, was.as_ref(), &now)
             }
         }
     }

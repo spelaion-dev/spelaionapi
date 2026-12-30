@@ -60,6 +60,7 @@
       "open": "No se pudo abrir «{{name}}»: {{detail}}",
       "duplicate": "No se pudo duplicar «{{name}}»: {{detail}}",
       "move": "No se pudo mover «{{name}}»: {{detail}}",
+      "moveWhole": "«{{name}}» está donde pediste, pero no se pudo guardar todo: {{detail}}",
       "sort": "No se pudo volver al orden alfabético: {{detail}}",
       "delete": "No se pudo eliminar «{{name}}»: {{detail}}",
       "close": "No se pudo cerrar «{{name}}»: {{detail}}"

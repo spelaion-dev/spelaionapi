@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
-import { commands, type CommandError_Serialize as CommandError, type NamedFileItem, type RelocatedItem, type TreeItemItem, type WhereItem } from "./bindings";
+import { commands, type CommandError_Serialize as CommandError, type NamedFileItem, type RelocatedItem_Serialize as RelocatedItem, type TreeItemItem, type WhereItem } from "./bindings";
 import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, type Place, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
 import { errorText } from "./errorText";
 import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, type Spot, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
@@ -29,7 +29,7 @@ export function useRequests({ now, change }: TabsState) {
   /** The requests on their way to a tab, and the tabs on their way to a file. */
   const busy = useRef({ opening: new Set<string>(), saving: new Set<number>() });
 
-  const failed = (what: "read" | "open" | "duplicate" | "move" | "sort" | "delete" | "close", error: CommandError, name = "") =>
+  const failed = (what: "read" | "open" | "duplicate" | "move" | "moveWhole" | "sort" | "delete" | "close", error: CommandError, name = "") =>
     setProblem(words.current(`tree.failed.${what}`, { name, detail: errorText(words.current, error) }));
 
   const refresh = useCallback(async () => {
@@ -188,24 +188,26 @@ export function useRequests({ now, change }: TabsState) {
     await refresh();
   };
 
-  const follow = (item: TreeItemItem, now: RelocatedItem, files: readonly NamedFileItem[]) => {
+  /** Goes on with what has another place or name, and says in the panel what was not saved then. */
+  const follow = (item: TreeItemItem, name: string, now: RelocatedItem, files: readonly NamedFileItem[]) => {
     change((tabs) => relocated(tabs, item, now, files));
     setView((view) => viewAfter(view, item, now.id));
+    if (now.problem !== null) failed("moveWhole", now.problem, name);
   };
 
   const rename = async (item: TreeItemItem, name: string): Promise<string | null> => {
     const files = namedFiles(now());
     const result = await commands.renameItem(item, name, files);
     if (result.status === "error") return done(result);
-    follow(item, result.data, files);
+    follow(item, name, result.data, files);
     return done({ status: "ok", data: { ...item, id: result.data.id } });
   };
 
-  const move = async (item: TreeItemItem, inside: string | null): Promise<string | null> => {
+  const move = async (item: TreeItemItem, name: string, inside: string | null): Promise<string | null> => {
     const files = namedFiles(now());
     const result = await commands.moveItem(item, inside, files);
     if (result.status === "error") return done(result);
-    follow(item, result.data, files);
+    follow(item, name, result.data, files);
     return done({ status: "ok", data: { ...item, id: result.data.id } });
   };
 
@@ -215,7 +217,7 @@ export function useRequests({ now, change }: TabsState) {
     const files = namedFiles(now());
     const result = await commands.placeItem(item, inside, before, files);
     if (result.status === "ok") {
-      follow(item, result.data, files);
+      follow(item, name, result.data, files);
       setView((view) => revealed(view, { ...item, id: result.data.id }));
     } else failed("move", result.error, name);
     await refresh();
@@ -277,7 +279,7 @@ export function useRequests({ now, change }: TabsState) {
   /** Moves it where it was left, and says in the panel why it could not. */
   const drop = async (item: TreeItemItem, name: string, inside: string | null) => {
     setProblem(null);
-    const detail = await move(item, inside);
+    const detail = await move(item, name, inside);
     if (detail !== null) setProblem(words.current("tree.failed.move", { name, detail }));
   };
 

@@ -106,6 +106,13 @@ impl Known {
         read.is_shown.then_some(&read.says)
     }
 
+    /// Whether a tab that shows `version` was given what its file `says`. The order is of the
+    /// tree and not of the tab: a pull may bring another.
+    fn is_as_shown(&self, id: &str, version: u32, says: &Request) -> bool {
+        let shown = self.shown(id, version);
+        shown.is_some_and(|shown| shown.says_but_order(says))
+    }
+
     /// The last that was known of it.
     fn last(&self, id: &str) -> Option<&Request> {
         self.requests.get(id)?.last().map(|read| &read.says)
@@ -462,6 +469,9 @@ pub struct RelocatedItem {
     pub id: String,
     /// How each of the files of the tabs is named now, in the order that they were given.
     pub files: Vec<String>,
+    /// Why something that had to be written once it was there was not: a number of the order, or
+    /// another path of a file.
+    pub problem: Option<CommandError>,
 }
 
 /// A tab that is a new request now.
@@ -539,6 +549,8 @@ impl From<SaveError> for CommandError {
                 problem: (&problem).into(),
             },
             SaveError::Changed { file } => SaveProblemItem::Changed { file: shown(file) },
+            // Whoever moves something says that it was moved.
+            SaveError::MovedOnly { problem, .. } => return Self::from(*problem),
             SaveError::Exists { file } => SaveProblemItem::Exists { file: shown(file) },
             SaveError::BadName { name } => SaveProblemItem::BadName { name },
             SaveError::NoName => SaveProblemItem::NoName,
@@ -852,7 +864,7 @@ pub async fn list_requests(
         let all = files.load_requests();
         let changed = |ShownItem { id, version }: ShownItem| {
             let now = match all.request(&id).map(|entry| &entry.content) {
-                Some(Ok(says)) if known.shown(&id, version) == Some(says) => return None,
+                Some(Ok(says)) if known.is_as_shown(&id, version, says) => return None,
                 Some(Ok(_)) => FileNowItem::Another,
                 Some(Err(problem)) => FileNowItem::Broken {
                     problem: problem.into(),
@@ -983,7 +995,8 @@ fn save(
     over: bool,
 ) -> CmdResult<OpenedItem> {
     let was = files.read_request(&id)?;
-    if !over && (was.is_none() || was.as_ref() != known.shown(&id, version)) {
+    let is_as_shown = |was: &Request| known.is_as_shown(&id, version, was);
+    if !over && !was.as_ref().is_some_and(is_as_shown) {
         return Err(SaveError::Changed { file: id.into() }.into());
     }
     // What the tab cannot show, such as its name, is in no file once this one is gone.
@@ -1144,7 +1157,9 @@ fn in_step<T>(
         .into_iter()
         .map(|(id, reads)| {
             let last = reads.last().map(|read| &read.says);
-            let in_step = last.is_some() && now(&id).as_ref() == last;
+            let in_step = last
+                .zip(now(&id))
+                .is_some_and(|(last, now)| last.says_but_order(&now));
             (id, reads, in_step)
         })
         .collect();
@@ -1194,12 +1209,21 @@ fn relocated(
         }
         says
     };
+    let mut problem = None;
+    let act = || match act() {
+        // The tabs follow it all the same.
+        Err(SaveError::MovedOnly { id, problem: why }) => {
+            problem = Some(CommandError::from(*why));
+            Ok(id)
+        }
+        result => result,
+    };
     let id = in_step(files, known, act, |to, id| item.id_after(id, to), ours)?;
     let files = named
         .into_iter()
         .map(|NamedFileItem { from, file }| item.body_file_after(&file, &from.into(), &id))
         .collect();
-    Ok(RelocatedItem { id, files })
+    Ok(RelocatedItem { id, files, problem })
 }
 
 /// The paths that the requests were asked go with them. They are only offered: without them, what
@@ -1878,6 +1902,67 @@ mod tests {
         assert!(person.save(&a, "GET", false).is_ok());
         assert!(person.save(&b, "GET", false).is_ok());
         assert_eq!(order(&person, "c/b"), None);
+    }
+
+    #[test]
+    fn an_order_that_a_pull_brings_is_no_change_of_a_tab_and_stays() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        let mut tab = person.open("c/r");
+        let file = person.dir.path().join("apis/c/r.toml");
+        let pull = |from: &str, to: &str| {
+            let text = std::fs::read_to_string(&file).unwrap();
+            std::fs::write(&file, text.replace(from, to)).unwrap();
+        };
+        let order = |person: &Person| person.files.read_request("c/r").unwrap().unwrap().order;
+        pull("name =", "order = 7\nname =");
+        let says = person.files.read_request("c/r").unwrap().unwrap();
+        assert!(person.known.is_as_shown("c/r", tab.version, &says));
+        tab = person.save(&tab, "PUT", false).ok().unwrap();
+        assert_eq!(
+            (order(&person), person.method("c/r")),
+            (Some(7), "PUT".into())
+        );
+
+        pull("order = 7", "order = 8");
+        let Person { files, known, .. } = &mut person;
+        let shown = ShownItem {
+            id: "c/r".into(),
+            version: tab.version,
+        };
+        let edited = EditedItem {
+            method: "POST".into(),
+            ..tab.edited.clone()
+        };
+        let saved = save_alone(files, known, shown, edited);
+        assert!(matches!(saved, Ok(AutoSavedItem::Saved { .. })));
+        assert_eq!(
+            (order(&person), person.method("c/r")),
+            (Some(8), "POST".into())
+        );
+    }
+
+    #[test]
+    fn the_tabs_follow_what_was_moved_though_not_all_was_saved() {
+        let mut person = Person::new();
+        person.write("c/r", "GET");
+        person.write("c/x/s", "GET");
+        let tab = person.open("c/r");
+        let Person { files, known, .. } = &mut person;
+        let item = TreeItem::Request("c/r".into());
+        let moved = relocated(files, known, &item, None, Vec::new(), || {
+            let id = files.move_to(&item, Some("c/x"))?;
+            let problem = SaveError::NoName.into();
+            Err(SaveError::MovedOnly { id, problem })
+        });
+        let moved = moved.ok().unwrap();
+        assert_eq!(moved.id, "c/x/r");
+        assert_eq!(moved.problem, Some(SaveError::NoName.into()));
+        let tab = OpenedItem {
+            id: moved.id,
+            ..tab
+        };
+        assert!(person.save(&tab, "PUT", false).is_ok());
     }
 
     /// Another program may write while a folder is numbered: what it wrote is not of the tab.

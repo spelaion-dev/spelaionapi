@@ -9,7 +9,7 @@ use std::sync::{Mutex, PoisonError};
 use serde::Serialize;
 use spelaion_files::atomic::{self, NewFileMode};
 use spelaion_files::edit::{inline_below, merge_tables};
-use toml_edit::{Array, DocumentMut, Item, TableLike, Value};
+use toml_edit::{Array, DocumentMut, Item, Key, Table, TableLike, Value};
 
 use super::guard::BodyFileProblem;
 use super::reading::with_lf;
@@ -69,6 +69,10 @@ pub enum SaveError {
     #[error("{}: not saved, it is a link", file.display())]
     Link { file: PathBuf },
 
+    /// It is `id` now, and what was to be written after that was not all written.
+    #[error("it was moved, but not all could be saved: {problem}")]
+    MovedOnly { id: String, problem: Box<Self> },
+
     #[error("{}: {source}", file.display())]
     Io { file: PathBuf, source: io::Error },
 
@@ -83,6 +87,8 @@ static SAVING: Mutex<()> = Mutex::new(());
 
 /// The tables a file writes under a header of their own (`[auth]`).
 const TABLES: [&str; 6] = ["path", "auth", "body", "capture", "options", "variables"];
+
+const ORDER: &str = "order";
 
 /// Where rows are.
 const ROWS: [&[&str]; 4] = [
@@ -204,7 +210,11 @@ fn merged(old: &str, mut fresh: DocumentMut) -> Result<String, String> {
         }
     }
     merge_captures(&mut document, &mut fresh);
+    let had_order = document.contains_key(ORDER);
     merge_tables(document.as_table_mut(), fresh.as_table(), false);
+    if !had_order {
+        order_at_the_top(document.as_table_mut());
+    }
     let text = document.to_string();
     Ok(if text == old_lf {
         old.to_owned()
@@ -213,6 +223,24 @@ fn merged(old: &str, mut fresh: DocumentMut) -> Result<String, String> {
     } else {
         text
     })
+}
+
+/// An order that was just added goes under the version, which nobody changes: at the end, git would
+/// not join it with a change of the last field.
+fn order_at_the_top(table: &mut Table) {
+    // Sorting goes into a table that is written with dots, whose keys may be called the same.
+    let has_dots = |item: &Item| item.as_table_like().is_some_and(TableLike::is_dotted);
+    if !table.contains_key(ORDER) || table.iter().any(|(_, item)| has_dots(item)) {
+        return;
+    }
+    let mut keys: Vec<String> = table.iter().map(|(key, _)| key.to_owned()).collect();
+    keys.retain(|key| key != ORDER);
+    let Some(version) = keys.iter().position(|key| key == "schema_version") else {
+        return;
+    };
+    keys.insert(version + 1, ORDER.to_owned());
+    let place = |key: &Key| keys.iter().position(|one| one == key.get());
+    table.sort_values_by(|a, _, b, _| place(a).cmp(&place(b)));
 }
 
 /// Each capture is a row of its own, by its name.
