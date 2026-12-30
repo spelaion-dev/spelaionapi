@@ -4,11 +4,11 @@
 // a setting reaches the file and comes back.
 //
 // It never touches the person's own folder: the app gets a temporary `SPELAION_USER_DIR` and
-// WebView2 profile. Screenshots and the log are left in `smoke/out`.
+// WebView2 profile. Screenshots and the log are left in `smoke/out`. On Windows nothing is shown on
+// the screen, unless the build was asked to (`offscreen.mjs`).
 //
 //   npm run smoke
 //   SMOKE_APP             the built app (default: target/debug/spelaionapi-desktop[.exe])
-//   SMOKE_CDP_PORT        WebView2's debugging port, as at the build (default 9565)
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
@@ -68,7 +68,7 @@ const pathName = Object.keys(process.env).find((name) => name.toUpperCase() === 
 async function start() {
   const env = { ...process.env, [pathName]: [commandLine, process.env[pathName]].join(delimiter), SPELAION_MCP_CLIENTS_HOME: clientsHome, TMP: temporary, TEMP: temporary, TMPDIR: temporary, SPELAION_USER_DIR: personal, WEBVIEW2_USER_DATA_FOLDER: join(top, "webview") };
   const driver = windows
-    ? await cdp({ app, env, port: Number(process.env.SMOKE_CDP_PORT ?? 9565), log })
+    ? await cdp({ app, env, log })
     : await webdriver({
         app,
         env,
