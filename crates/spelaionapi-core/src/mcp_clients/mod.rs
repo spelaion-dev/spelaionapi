@@ -12,9 +12,12 @@ mod tests;
 mod toml;
 
 use std::ffi::OsStr;
-use std::fs::{File, TryLockError};
+use std::fs::File;
+#[cfg(not(windows))]
+use std::fs::TryLockError;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+#[cfg(not(windows))]
 use std::time::Duration;
 
 use spelaion_files::atomic::{self, NewFileMode};
@@ -317,7 +320,8 @@ fn replace(
     let mut has_changed = false;
     let replaced = atomic::replace_with(file, NewFileMode::OwnerOnly, |new| {
         // Another app sees by it that this one is not a leftover. The system takes it off when this
-        // program ends, however it ends. Where there are no locks, only its age says it.
+        // program ends, however it ends. On Windows that it is open says it.
+        #[cfg(not(windows))]
         let _ = new.try_lock();
         new.write_all(after.as_bytes())?;
         new.sync_all()?;
@@ -339,11 +343,11 @@ fn has_folder(file: &Path) -> bool {
 }
 
 /// Deletes the new files that were left half written beside `file`, by an app that ended in the
-/// middle: they have all that it says. The ones that are being written now stay.
+/// middle: they have all that it says. The ones that are being written now stay, also the ones of
+/// SpelaionDB and SpelaionSSH, which write these files too.
 fn delete_leftovers(file: &Path) {
-    const RECENT: Duration = Duration::from_secs(60 * 60);
     // This app has not ended.
-    let of_this_app = format!("{}-", std::process::id());
+    let this_app = std::process::id().to_string();
     // They are beside what a link points to.
     let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     let (Some(folder), Some(name)) = (file.parent(), file.file_name().and_then(OsStr::to_str))
@@ -351,29 +355,54 @@ fn delete_leftovers(file: &Path) {
         return;
     };
     let start = format!(".{name}.");
+    let is_number = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
     for one in std::fs::read_dir(folder).into_iter().flatten().flatten() {
-        let is_ours = one.file_name().to_str().is_some_and(|name| {
+        let is_left = one.file_name().to_str().is_some_and(|name| {
             let number = name
                 .strip_prefix(&start)
                 .and_then(|name| name.strip_suffix(".spelaion-tmp"));
-            number.is_some_and(|number| {
-                !number.starts_with(&of_this_app)
-                    && number.chars().all(|c| c == '-' || c.is_ascii_digit())
-            })
+            number
+                .and_then(|number| number.split_once('-'))
+                .is_some_and(|(app, count)| is_number(app) && is_number(count) && app != this_app)
         });
-        let is_file = || one.file_type().is_ok_and(|kind| kind.is_file());
-        let is_old = || {
-            let written = one.metadata().and_then(|one| one.modified()).ok();
-            written.is_some_and(|at| at.elapsed().is_ok_and(|since| since > RECENT))
-        };
-        let is_left = || match File::open(one.path()).map(|one| one.try_lock()) {
-            Ok(Ok(())) => true,
-            Ok(Err(TryLockError::WouldBlock)) => false,
-            Ok(Err(TryLockError::Error(_))) | Err(_) => is_old(),
-        };
-        if is_ours && is_file() && is_left() {
-            let _ = std::fs::remove_file(one.path());
+        if is_left && one.file_type().is_ok_and(|kind| kind.is_file()) {
+            delete_if_nobody_has_it(&one.path());
         }
+    }
+}
+
+/// Deleting it by its name opens it and then marks it: if its app gave it the name of the program's
+/// file between the two, that one would be deleted. Opened so, nobody else has it open nor can
+/// change its name before it is deleted, which is as it is closed.
+#[cfg(windows)]
+fn delete_if_nobody_has_it(left: &Path) {
+    use std::os::windows::fs::OpenOptionsExt as _;
+    const DELETE: u32 = 0x0001_0000;
+    const FILE_FLAG_OPEN_REPARSE_POINT: u32 = 0x0020_0000;
+    const FILE_FLAG_DELETE_ON_CLOSE: u32 = 0x0400_0000;
+    let _ = File::options()
+        .access_mode(DELETE)
+        .share_mode(0)
+        .custom_flags(FILE_FLAG_DELETE_ON_CLOSE | FILE_FLAG_OPEN_REPARSE_POINT)
+        .open(left);
+}
+
+/// Here a name is deleted, whatever has it open: the program's file is never the one that goes, but
+/// the app that was writing would fail. SpelaionDB and SpelaionSSH lock nothing, so it has to be old
+/// too.
+#[cfg(not(windows))]
+fn delete_if_nobody_has_it(left: &Path) {
+    const RECENT: Duration = Duration::from_secs(60);
+    const RECENT_WITHOUT_LOCKS: Duration = Duration::from_secs(60 * 60);
+    let Ok(file) = File::open(left) else { return };
+    let recent = match file.try_lock() {
+        Ok(()) => RECENT,
+        Err(TryLockError::WouldBlock) => return,
+        Err(TryLockError::Error(_)) => RECENT_WITHOUT_LOCKS,
+    };
+    let written = file.metadata().and_then(|file| file.modified()).ok();
+    if written.is_some_and(|at| at.elapsed().is_ok_and(|since| since > recent)) {
+        let _ = std::fs::remove_file(left);
     }
 }
 

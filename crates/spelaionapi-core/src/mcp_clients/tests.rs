@@ -1,4 +1,6 @@
-use std::fs;
+use std::fs::{self, File};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, SystemTime};
 
 use super::*;
 
@@ -258,32 +260,45 @@ fn new_file_of(file: &Path, app: u32) -> PathBuf {
     file.with_file_name(format!(".{name}.{app}-0.spelaion-tmp"))
 }
 
+/// As if it had been written two minutes ago: a recent one stays, but on Windows.
+fn make_old(file: &Path) {
+    let file = File::options().write(true).open(file).unwrap();
+    file.set_modified(SystemTime::now() - Duration::from_secs(120))
+        .unwrap();
+}
+
 /// It has all that the file says, keys too.
 #[test]
-fn what_an_app_that_ended_halfway_left_is_deleted_at_once() {
+fn what_an_app_that_ended_halfway_left_is_deleted() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("mcp.json");
     let (this, other) = (std::process::id(), std::process::id() + 1);
     let left = new_file_of(&file, other);
     let writing = new_file_of(&file, other + 1);
+    let named = |name: &str| folder.path().join(name);
     let stay = [
         writing.clone(),
         // Of this app, which has not ended.
         new_file_of(&file, this),
-        new_file_of(&folder.path().join("other.json"), other),
-        folder.path().join(".mcp.json.mine.spelaion-tmp"),
-        folder.path().join("mcp.json.bak"),
+        new_file_of(&named("other.json"), other),
+        named(".mcp.json.mine.spelaion-tmp"),
+        named(".mcp.json.2026-12-30.spelaion-tmp"),
+        named(".mcp.json.12.spelaion-tmp"),
+        named(".mcp.json.12-.spelaion-tmp"),
+        named("mcp.json.bak"),
     ];
     for one in &stay {
         fs::write(one, "{}").unwrap();
+        make_old(one);
     }
     #[cfg(unix)]
     let stay = {
         let link = new_file_of(&file, other + 2);
-        std::os::unix::fs::symlink(folder.path().join("mcp.json.bak"), &link).unwrap();
+        std::os::unix::fs::symlink(named("mcp.json.bak"), &link).unwrap();
         [stay.as_slice(), &[link]].concat()
     };
     let other_app = File::options().write(true).open(&writing).unwrap();
+    #[cfg(not(windows))]
     other_app.lock().unwrap();
 
     let set_up = || set_up(McpClient::Cursor, &file, &program()).unwrap();
@@ -293,7 +308,13 @@ fn what_an_app_that_ended_halfway_left_is_deleted_at_once() {
     for ask in [&set_up as &dyn Fn(), &set_up, &look] {
         fs::write(&left, "{}").unwrap();
         ask();
-        assert!(!left.exists());
+        // It may be of an app that locks nothing.
+        assert_eq!(left.exists(), cfg!(not(windows)));
+        if left.exists() {
+            make_old(&left);
+            ask();
+            assert!(!left.exists());
+        }
         for one in &stay {
             assert!(one.exists(), "{}", one.display());
         }
@@ -306,7 +327,18 @@ fn what_an_app_that_ended_halfway_left_is_deleted_at_once() {
 /// Where the tests that need another app say which file it writes.
 const WRITES: &str = "SPELAION_TEST_WRITES";
 
-/// It is the other app of the next one, and does nothing on its own.
+/// Another app, which runs only `test`: that one does nothing when this variable is not there. What
+/// it fails with is seen.
+fn other_app(test: &str, file: &Path) -> std::process::Child {
+    std::process::Command::new(std::env::current_exe().unwrap())
+        .args(["--exact", &format!("mcp_clients::tests::{test}")])
+        .arg("--nocapture")
+        .env(WRITES, file)
+        .stdout(std::process::Stdio::null())
+        .spawn()
+        .unwrap()
+}
+
 #[test]
 fn an_app_that_never_ends_writing() {
     let Some(file) = std::env::var_os(WRITES).map(PathBuf::from) else {
@@ -324,16 +356,7 @@ fn what_another_app_is_writing_is_left_alone_until_it_is_killed() {
     let folder = tempfile::tempdir().unwrap();
     let file = folder.path().join("mcp.json");
     fs::write(&file, "{}").unwrap();
-    let mut other = std::process::Command::new(std::env::current_exe().unwrap())
-        .args([
-            "--exact",
-            "mcp_clients::tests::an_app_that_never_ends_writing",
-        ])
-        .env(WRITES, &file)
-        .stdout(std::process::Stdio::null())
-        .stderr(std::process::Stdio::null())
-        .spawn()
-        .unwrap();
+    let mut other = other_app("an_app_that_never_ends_writing", &file);
     let left = new_file_of(&file, other.id());
     let wait_until = |is_so: &dyn Fn() -> bool| {
         let start = std::time::Instant::now();
@@ -345,19 +368,70 @@ fn what_another_app_is_writing_is_left_alone_until_it_is_killed() {
     // It is locked before anything is written in it.
     let is_written = || fs::metadata(&left).is_ok_and(|left| left.len() > 0);
     let began = wait_until(&is_written);
+    if began {
+        make_old(&left);
+    }
     let look = || setup_of(McpClient::Cursor, &file, &program());
     let (seen, stayed) = (look(), left.exists());
     other.kill().unwrap();
     other.wait().unwrap();
     assert!(began, "the other app wrote nothing");
     assert_eq!((seen, stayed), (Setup::NotThere, true));
-    // The system may take a moment to take its lock off.
+    // The system may take a moment to close what it had open.
     let is_gone = || {
         look();
         !left.exists()
     };
     assert!(wait_until(&is_gone), "it stays");
     assert_eq!(fs::read_to_string(&file).unwrap(), "{}");
+}
+
+/// As SpelaionDB and SpelaionSSH do, which lock nothing.
+#[test]
+fn an_app_that_writes_all_the_time() {
+    let Some(file) = std::env::var_os(WRITES).map(PathBuf::from) else {
+        return;
+    };
+    let start = std::time::Instant::now();
+    let (mut now, mut written) = ("{}".to_owned(), 0);
+    for n in 0.. {
+        if start.elapsed() > Duration::from_secs(3) {
+            break;
+        }
+        let new = format!("{{\"n\": {n}}}");
+        match atomic::replace(&file, new.as_bytes(), NewFileMode::OwnerOnly) {
+            Ok(()) => (now, written) = (new, written + 1),
+            // Whoever looks may have it open for an instant.
+            Err(_) if cfg!(windows) => {}
+            Err(error) => panic!("after {written}: {error}"),
+        }
+        let says = fs::read_to_string(&file);
+        assert_eq!(says.ok(), Some(now.clone()), "after {written}");
+    }
+    assert!(written > 0);
+}
+
+#[test]
+fn a_file_is_not_lost_by_looking_at_it_while_another_app_writes_it() {
+    let folder = tempfile::tempdir().unwrap();
+    let file = folder.path().join("mcp.json");
+    fs::write(&file, "{}").unwrap();
+    let mut other = other_app("an_app_that_writes_all_the_time", &file);
+    let has_ended = AtomicBool::new(false);
+    let ended = std::thread::scope(|scope| {
+        for _ in 0..4 {
+            scope.spawn(|| {
+                while !has_ended.load(Ordering::Relaxed) {
+                    setup_of(McpClient::Cursor, &file, &program());
+                }
+            });
+        }
+        let ended = other.wait();
+        has_ended.store(true, Ordering::Relaxed);
+        ended.unwrap()
+    });
+    assert!(ended.success(), "a write failed, or the file was lost");
+    assert!(file.exists());
 }
 
 #[test]
