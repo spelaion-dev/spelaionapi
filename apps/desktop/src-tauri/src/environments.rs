@@ -931,6 +931,10 @@ impl From<ChangeError> for CommandError {
             ChangeError::SecretsNotForgotten(error) => Self::SecretsNotForgotten {
                 problem: error.into(),
             },
+            ChangeError::InUse { name, by } => Self::ProfileInUse {
+                name,
+                by: by.iter().map(Into::into).collect(),
+            },
         }
     }
 }

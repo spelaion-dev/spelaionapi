@@ -28,6 +28,7 @@ mod paths;
 mod postman;
 mod preview;
 mod problems;
+mod profiles;
 mod proxy;
 mod requests;
 mod sends;
@@ -122,6 +123,12 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             environments::variables_of,
             environments::made_up_values,
             preview::preview_request,
+            profiles::list_network_profiles,
+            profiles::open_network_profile,
+            profiles::create_network_profile,
+            profiles::save_network_profile,
+            profiles::delete_network_profile,
+            profiles::choose_key_file,
             cookies::list_cookies,
             cookies::read_cookie,
             cookies::read_set_cookie,

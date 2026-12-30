@@ -32,6 +32,10 @@ use crate::environments::{
 use crate::problem::{FileProblem, ProblemReason};
 use crate::trust::{TrustedFolders, body_item};
 
+mod profiles;
+
+pub use profiles::ProfileUsers;
+
 /// In the personal folder.
 const FILE: &str = "api/open-folders.toml";
 const VERSION: u32 = 1;

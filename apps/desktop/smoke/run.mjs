@@ -1880,18 +1880,45 @@ const steps = [
     },
   ],
   [
-    "a request goes through a network profile, which asks for its password, and an error says which step failed",
+    "a network profile is made, a request goes through it, its password is asked for, and an error says which step failed",
     async () => {
-      const { ask, environment, answer, send } = texts.en;
+      const { ask, dialog, environment, answer, networkProfiles, palette, send } = texts.en;
       const file = join(personal, "environments/inner.toml");
       const profile = join(personal, "tunnels/office.toml");
       const picker = (name) => page.waitFor(`the environment ${name}`, `document.querySelector('.tab-panel:not([hidden]) .environment-name')?.textContent === ${JSON.stringify(name)}`);
       const proxy = await proxyTo(server.address, "hunter4");
-      mkdirSync(join(personal, "tunnels"), { recursive: true });
+      const runCommand = async (title) => {
+        await page.press("P", { ctrl: true, shift: true });
+        await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), title);
+        await page.press("Enter");
+      };
+      const press = async (label) => driver.evaluate(`document.querySelector(${JSON.stringify(await page.field(label))}).click()`);
+      const hop = (text) => networkProfiles[text].replace("{{number}}", "1");
       mkdirSync(join(personal, "environments"), { recursive: true });
-      // Never the keychain: this machine's is the person's.
-      writeFileSync(profile, `schema_version = 1\n[proxy]\ntype = "socks5"\nhost = "127.0.0.1"\nport = ${proxy.port}\nuser = "me"\npassword = { secret = "prompt" }\n`);
       writeFileSync(file, `schema_version = 1\nname = "Inner"\n`);
+
+      await runCommand(palette.commands.network_profiles);
+      await page.waitForDialog(networkProfiles.title);
+      await page.clickButton(networkProfiles.new);
+      await page.waitForDialog(networkProfiles.newTitle);
+      await page.fill(dialog.name, "office");
+      await page.clickButton(networkProfiles.create);
+      const isAtItsHost = "document.activeElement?.getAttribute('aria-invalid') === 'true'";
+      await page.waitFor("the focus in what is missing", isAtItsHost);
+      await page.accessible("a network profile that lacks something");
+      await page.clickButton(hop("removeHop"), { label: true });
+      await press(networkProfiles.throughProxy);
+      await page.fill(networkProfiles.host, "127.0.0.1");
+      await page.fill(networkProfiles.port, String(proxy.port));
+      await page.fill(networkProfiles.proxyUser, "me");
+      await page.accessible("a new network profile");
+      await page.shot("90-new-network-profile-light");
+      // Never the keychain: this machine's is the person's.
+      await page.clickButton(networkProfiles.create);
+      await page.waitForDialog(networkProfiles.title);
+      expect(readFileSync(profile, "utf8") === `schema_version = 1\n\n[proxy]\ntype = "socks5"\nhost = "127.0.0.1"\nport = ${proxy.port}\nuser = "me"\n`, `the profile is\n${readFileSync(profile, "utf8")}`);
+      await page.clickButton(networkProfiles.done);
+      await page.waitForNoDialog();
       await driver.evaluate("window.dispatchEvent(new Event('focus'))");
       await page.press("T", { ctrl: true });
       await page.replace(".request-address", "http://inside.test/inner");
@@ -1930,15 +1957,51 @@ const steps = [
       await page.waitForNoDialog();
       proxy.close();
 
-      // The first step is a port where nobody listens.
-      writeFileSync(profile, `schema_version = 1\n[[hops]]\nhost = "127.0.0.1"\nport = ${proxy.port}\nuser = "me"\n`);
+      // The first step is a port where nobody listens. What somebody else wrote in the file stays.
+      writeFileSync(profile, `# Ours\n${readFileSync(profile, "utf8")}`);
+      const edit = networkProfiles.editNamed.replace("{{name}}", "office");
+      const title = networkProfiles.editTitle.replace("{{name}}", "office");
+      await runCommand(palette.commands.network_profiles);
+      await page.clickButton(edit, { label: true });
+      await page.waitForDialog(title);
+      await press(networkProfiles.throughProxy);
+      await page.clickButton(networkProfiles.addHop);
+      await page.fill(networkProfiles.host, "127.0.0.1");
+      await page.fill(networkProfiles.port, String(proxy.port));
+      await page.fill(networkProfiles.user, "me");
+      await page.accessible("a hop of a network profile");
+      await page.shot("91-network-profile-hop-light");
+      await page.clickButton(networkProfiles.save);
+      await page.waitForDialog(networkProfiles.title);
+      expect(readFileSync(profile, "utf8") === `# Ours\nschema_version = 1\n\n[[hops]]\nhost = "127.0.0.1"\nport = ${proxy.port}\nuser = "me"\nauth = ["agent"]\n`, `the profile is\n${readFileSync(profile, "utf8")}`);
+      await page.accessible("the network profiles");
+      await page.shot("92-network-profiles-light");
+      // An environment goes through it: it is not deleted.
+      await page.clickButton(edit, { label: true });
+      await page.waitForDialog(title);
+      await page.clickButton(networkProfiles.delete);
+      await page.waitFor("who goes through it", `document.querySelector('dialog[open]').textContent.includes(${JSON.stringify(networkProfiles.inUse.replace("{{name}}", "office").replace("{{environments}}", "Inner"))})`);
+      await page.press("Escape");
+      await page.clickButton(networkProfiles.done);
+      await page.waitForNoDialog();
+      expect(existsSync(profile), "a network profile that is used was deleted");
       await page.sendByCommand();
       const step = send.route.hop.replace("{{hop}}", "1").replace("{{host}}", "127.0.0.1");
       await page.waitFor("the step that failed", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes(${JSON.stringify(send.route.other.replace("{{step}}", step))})`);
       await page.accessible("a network profile that fails");
       await page.shot("47-route-failed-light");
       rmSync(file);
-      rmSync(profile);
+      await runCommand(palette.commands.network_profiles);
+      await page.clickButton(edit, { label: true });
+      await page.waitForDialog(title);
+      await page.clickButton(networkProfiles.delete);
+      await page.waitForDialog(networkProfiles.deleteTitle);
+      await page.accessible("the question before a network profile is deleted");
+      await page.clickButton(networkProfiles.deleteConfirm);
+      await page.waitForDialog(networkProfiles.title);
+      expect(!existsSync(profile), "the network profile is still there");
+      await page.clickButton(networkProfiles.done);
+      await page.waitForNoDialog();
       await page.press("E", { ctrl: true });
       await page.waitFor("the menu", `document.querySelector('[role=menu]')`);
       await page.clickButton(environment.none);

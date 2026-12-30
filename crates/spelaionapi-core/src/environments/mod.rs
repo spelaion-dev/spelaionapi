@@ -4,7 +4,8 @@
 //!
 //! - `model`: what a file can say.
 //! - `reading`: a file's text, checked, with the line of what is wrong.
-//! - `folder`: the environments of a folder, read, saved, copied and seen beside each other.
+//! - `folder`: the environments of a folder, read, saved, copied and seen beside each other; and its
+//!   network profiles.
 //! - `tls_files`: the certificates that it names.
 //! - `tunnel`: the network profile that it names.
 //! - `types`: the types that say how each looks and what it asks.
@@ -38,7 +39,7 @@ pub use active::{active_environment, set_active_environment};
 pub use agent_guard::{NotForAgent, Writing};
 pub use folder::{
     Cell, ChangeError, Column, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment,
-    OpenError, SecretsInCopy,
+    OpenError, OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles, SecretsInCopy, UsedBy,
 };
 pub(crate) use hosts_guard::HostRules;
 pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
@@ -54,8 +55,8 @@ pub(crate) use send_guard::covers;
 pub(crate) use send_guard::is_read;
 pub use send_guard::{Keeping, Question, Why};
 pub use tls_files::TlsFileProblem;
-pub use tunnel::TunnelProblem;
 pub(crate) use tunnel::{KNOWN_HOSTS_FILE, TeamsTunnel, team_known_hosts, team_profiles};
+pub use tunnel::{TunnelProblem, from_home};
 pub use types::{Asks, EnvironmentType};
 
 /// The JSON Schema of an environment, for editors.

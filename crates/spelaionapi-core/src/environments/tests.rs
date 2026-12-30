@@ -21,6 +21,7 @@ mod duplicating;
 mod links;
 mod made_up;
 mod preview;
+mod profiles;
 mod side_by_side;
 
 /// The secret of every test: it is in no error and in no `Debug`.

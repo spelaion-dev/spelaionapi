@@ -4,9 +4,12 @@
 use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
+use spelaion_files::profiles::parse_profile;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{Body, BodyFileProblem, Request, SaveError, TreeItem};
-use spelaionapi_core::environments::{Cell, OpenError, SecretsInCopy, Shown};
+use spelaionapi_core::environments::{
+    Cell, ChangeError, OpenError, ProfileSays, Profiles, SecretsInCopy, Shown, UsedBy,
+};
 use spelaionapi_core::folders::{Folders, FoldersError, Placed, TeamFolder};
 use spelaionapi_core::trust::TrustedFolders;
 
@@ -675,4 +678,129 @@ fn an_order_is_of_one_of_the_open_folders() {
     assert_eq!((order("c/r"), order(&two.id_of("c/r"))), (None, None));
     folders.alphabetical(Some(&team)).unwrap();
     assert_eq!((order(z.id()), order(r.id())), (None, None));
+}
+
+/// One thing of each folder, by who goes through it.
+#[test]
+fn a_profile_that_an_environment_goes_through_is_not_deleted() {
+    let person = Person::new();
+    let (one, two) = (person.open("one"), person.open("two"));
+    let profile = "[[hops]]\nhost = \"a\"\nuser = \"ana\"";
+    for file in ["personal", "one/.spelaion"] {
+        write(&person.at(file).join("tunnels/office.toml"), profile);
+    }
+    write(&person.at("personal/tunnels/eu/spare.toml"), profile);
+    write(
+        &person.at("personal/user.toml"),
+        "[vars]\nway = \"eu/spare\"",
+    );
+    let environment = |folder: &str, id: &str, says: &str| {
+        write(
+            &person.at(folder).join(format!("environments/{id}.toml")),
+            says,
+        );
+    };
+    environment("personal", "mine", "name = \"Mine\"\ntunnel = \" office \"");
+    environment("personal", "none", "tunnel = \"${user.nothing}\"");
+    environment("one/.spelaion", "theirs", "tunnel = \"office\"");
+    // Its folder has none of that name.
+    environment("two/.spelaion", "far", "tunnel = \"office\"");
+    environment("two/.spelaion", "each", "tunnel = \"${user.way}\"");
+
+    let folders = person.folders();
+    let sources = SecretSources::system();
+    let users = folders.profile_users(&sources).unwrap();
+    let told = |id: &str| -> Vec<String> {
+        let of = |by: &UsedBy| format!("{} {:?}", by.environment, by.team.as_deref());
+        users.of(id).iter().map(of).collect()
+    };
+    assert_eq!(told("office"), ["Mine None", "far Some(\"two\")"]);
+    assert_eq!(told("eu/spare"), ["each Some(\"two\")"]);
+    assert_eq!(told(&one.id_of("office")), ["theirs Some(\"one\")"]);
+    assert!(told(&two.id_of("office")).is_empty() && told("gone").is_empty());
+
+    for (id, by) in [("office", 2), ("eu/spare", 1), (&one.id_of("office"), 1)] {
+        match folders.delete_profile(id, &sources) {
+            Err(ChangeError::InUse { by: users, .. }) => assert_eq!(users.len(), by, "{id}"),
+            other => panic!("{id}: {other:?}"),
+        }
+        folders.open_profile(id).unwrap();
+    }
+    // Nor while who does is not known.
+    environment("personal", "mine", "");
+    environment("two/.spelaion", "far", "");
+    for file in ["personal/api/open-folders.toml", "personal/user.toml"] {
+        let file = person.at(file);
+        let kept = std::fs::read(&file).unwrap();
+        std::fs::write(&file, "nonsense").unwrap();
+        let told = folders.delete_profile("office", &sources);
+        let is_said = matches!(told, Err(ChangeError::File(SaveError::DoesNotLoad(_))));
+        assert!(is_said, "{}: {told:?}", file.display());
+        std::fs::write(&file, kept).unwrap();
+    }
+
+    folders.delete_profile("office", &sources).unwrap();
+    assert!(!person.at("personal/tunnels/office.toml").exists());
+    assert!(person.at("one/.spelaion/tunnels/office.toml").exists());
+}
+
+#[test]
+fn a_profile_is_made_where_it_is_said_and_only_there() {
+    let person = Person::new();
+    let (one, two) = (person.open("one"), person.open("two"));
+    let (folders, sources) = (person.folders(), SecretSources::system());
+    let hop = |host: &str| {
+        let text = format!("schema_version = 1\n[[hops]]\nhost = \"{host}\"\nuser = \"ana\"");
+        ProfileSays::from(&parse_profile(Path::new("p.toml"), &text).unwrap())
+    };
+    let none = BTreeMap::new();
+    let make = |inside: Option<&str>, host: &str| {
+        folders.create_profile(inside, "eu/office", &hop(host), &none, &sources)
+    };
+    assert_eq!(make(None, "own").unwrap(), "eu/office");
+    let id = make(Some(&one.id()), "one").unwrap();
+    assert_eq!(id, one.id_of("eu/office"));
+    let host = |id: &str| {
+        ProfileSays::from(&folders.open_profile(id).unwrap().says).hops[0]
+            .host
+            .clone()
+    };
+    assert_eq!(
+        (host("eu/office"), host(&id)),
+        ("own".to_owned(), "one".to_owned())
+    );
+    let opened = folders.open_profile(&id).unwrap();
+    folders
+        .save_profile(&id, &opened.revision, &hop("changed"), &none, &sources)
+        .unwrap();
+    assert_eq!(
+        (host("eu/office"), host(&id)),
+        ("own".to_owned(), "changed".to_owned())
+    );
+    let all = folders.load_profiles();
+    let names = |all: &Profiles| -> Vec<String> {
+        all.profiles.iter().map(|one| one.name.clone()).collect()
+    };
+    assert_eq!(names(&all.own), ["eu/office"]);
+    let teams: Vec<_> = all
+        .teams
+        .iter()
+        .map(|(team, all)| (team.id(), names(all)))
+        .collect();
+    assert_eq!(
+        teams,
+        [(one.id(), vec!["eu/office".to_owned()]), (two.id(), vec![])]
+    );
+
+    folders.close(&two.id()).unwrap();
+    for told in [
+        make(Some(&two.id()), "two").map(drop),
+        folders.delete_profile(&two.id_of("eu/office"), &sources),
+    ] {
+        assert!(
+            matches!(told, Err(ChangeError::File(SaveError::NotOpen))),
+            "{told:?}"
+        );
+    }
+    assert!(!person.at("two/.spelaion/tunnels").exists());
 }

@@ -165,6 +165,9 @@ pub enum EnvironmentProblemItem {
     ReservedFile,
     NameNotText,
     Link,
+    Blank,
+    NotPort,
+    RunsAProgram,
 }
 
 impl From<&EnvironmentProblem> for EnvironmentProblemItem {
@@ -186,6 +189,9 @@ impl From<&EnvironmentProblem> for EnvironmentProblemItem {
             EnvironmentProblem::ReservedFile => Self::ReservedFile,
             EnvironmentProblem::NameNotText => Self::NameNotText,
             EnvironmentProblem::Link => Self::Link,
+            EnvironmentProblem::Blank => Self::Blank,
+            EnvironmentProblem::NotPort => Self::NotPort,
+            EnvironmentProblem::RunsAProgram => Self::RunsAProgram,
         }
     }
 }

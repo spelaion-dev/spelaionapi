@@ -98,6 +98,10 @@ What is in one has its folder in its id, `/<key>/shop/orders`, where the key com
 
 An environment can name a network profile (`tunnel.rs`), a file of `tunnels/` shared with the other products: its proxy and its SSH servers are gone through whole or nothing is sent, never directly instead: so is one that needs a program to run first (`[before]`), which is not run yet.
 The team's profile and its `known_hosts` are compared as the rest is, and a team's never chooses a program.
+A profile is made, edited and deleted from the app too (`folder/profiles.rs`): only over the text that it was read from, never one that does not load, and with every line that did not change, what is only for the other products and what is written beside each server left as they were.
+Its name is its file's and does not change, as in the other two: their connections name it, and so do the entries of its passwords in the keychain, which are shared with them.
+A password goes to the keychain and never to the file, follows its server when that changes places, and goes to no other; what `keychain:<name>` names is never deleted with a profile.
+One that an environment goes through is not deleted (`folders/profiles.rs`), nor while which ones do is not known.
 The way (`send/route.rs`) is opened by `spelaion-transport`, which looks up the server's name at the far end and refuses a changed or revoked key, with no question that accepts it; what it has to ask, whether an unknown SSH server is the one that is meant or a password, is a state of the send, answered by its number, and the time that the person takes counts for no limit.
 It is kept open five minutes, for the same environment and profile alone.
 

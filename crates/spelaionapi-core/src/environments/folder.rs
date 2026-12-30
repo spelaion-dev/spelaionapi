@@ -26,9 +26,11 @@ use crate::problem::FileProblem;
 use crate::trust::TrustedFolders;
 
 mod duplicating;
+mod profiles;
 mod side_by_side;
 
 pub use duplicating::SecretsInCopy;
+pub use profiles::{OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles, UsedBy};
 pub use side_by_side::{Cell, Column};
 
 const EXTENSION: &str = ".toml";
@@ -167,6 +169,9 @@ pub enum ChangeError {
     /// Nor is it deleted: its file says which they are.
     #[error("not deleted, since its secrets were not: {0}")]
     SecretsNotForgotten(KeychainError),
+    /// A network profile that environments go through is not deleted.
+    #[error("{name} is not deleted: {} environments go through it", by.len())]
+    InUse { name: String, by: Vec<UsedBy> },
 }
 
 impl EnvironmentsFolder {

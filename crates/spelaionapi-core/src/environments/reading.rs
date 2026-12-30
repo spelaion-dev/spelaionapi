@@ -56,6 +56,14 @@ pub enum EnvironmentProblem {
     NameNotText,
     #[error("it is a link: what is there may be outside the team's folder")]
     Link,
+    /// Of a network profile.
+    #[error("it is empty")]
+    Blank,
+    #[error("a port is a whole number from 1 to 65535")]
+    NotPort,
+    /// The command of a hop. Whoever can push would choose what runs in every computer.
+    #[error("a team's file does not choose a program to run")]
+    RunsAProgram,
 }
 
 /// A value an environment cannot have: its place in the file, and why.

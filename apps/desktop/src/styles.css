@@ -994,6 +994,93 @@ summary:focus-visible {
 .field-row-even {
   grid-template-columns: 1fr 1fr;
 }
+
+/* The network profiles: the list of them, and the editor of one. */
+.profile-list,
+.hop-list,
+.method-list ol {
+  display: flex;
+  flex-direction: column;
+  margin: 0;
+  padding: 0;
+  list-style: none;
+}
+.profile-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+  padding: var(--space-md) 0;
+}
+.profile-row + .profile-row {
+  border-top: var(--hairline) solid var(--line);
+}
+.profile-text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  gap: var(--space-2xs);
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+.profile-name,
+.hop-title {
+  font-weight: 600;
+}
+.profile-way {
+  color: var(--muted);
+  font-family: var(--font-code);
+  font-size: var(--text-sm);
+}
+.profile-proxy {
+  grid-template-columns: 1fr 2fr 1fr;
+}
+.profile-network {
+  grid-template-columns: 1fr 1fr 1fr;
+}
+.editor-group {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding-top: var(--space-lg);
+  border-top: var(--hairline) solid var(--line);
+}
+.editor-title {
+  margin: 0;
+  font-size: var(--text-md);
+  font-weight: 600;
+}
+.hop-list {
+  gap: var(--space-xl);
+}
+.hop {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-lg);
+  padding-left: var(--space-lg);
+  border-left: var(--edge) solid var(--line);
+}
+.hop-header,
+.method-row {
+  display: flex;
+  align-items: center;
+  gap: var(--space-xs);
+}
+.hop-title,
+.method-row > .check-field {
+  flex: 1;
+}
+.method-list {
+  display: flex;
+  flex-direction: column;
+  gap: var(--space-xs);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.method-list legend {
+  padding: 0;
+}
 .form .dialog-actions {
   margin-top: var(--space-md);
 }

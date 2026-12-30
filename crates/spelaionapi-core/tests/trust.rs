@@ -9,12 +9,14 @@ use std::sync::Arc;
 
 use servers::*;
 use spelaion_files::FileOf;
+use spelaion_files::profiles::parse_profile;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{
     Body, CollectionsFolder, Content, Edited, FolderDefaults, Part, Request, TreeItem,
 };
 use spelaionapi_core::environments::{
-    EnvironmentsFolder, NotSent, Ready, RequestOf, SavedRequest, SecretsInCopy, Step, Unsent,
+    EnvironmentsFolder, NotSent, ProfileSays, Ready, RequestOf, SavedRequest, SecretsInCopy, Step,
+    Unsent,
 };
 use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Client, Draft, DraftProblem, SendState};
@@ -1224,6 +1226,106 @@ fn a_copy_of_an_environment_is_trusted_only_when_that_one_is() {
     let team = Team::new();
     duplicate(&team);
     assert!(items(&team.review()).contains(&"environments/test.toml".to_owned()));
+}
+
+const OFFICE: &str = "tunnels/eu/office.toml";
+
+/// Opens a profile of the team, changes its first server and saves it, as the window does.
+fn save_office(team: &Team, host: &str) {
+    let environments = team.environments();
+    let opened = environments.open_profile("eu/office").unwrap();
+    let mut says = ProfileSays::from(&opened.says);
+    says.hops[0].host = host.into();
+    let keychain = SecretSources::system().keychain;
+    let none = std::collections::BTreeMap::new();
+    environments
+        .save_profile(
+            "eu/office",
+            &opened.revision,
+            &says,
+            &none,
+            keychain.as_ref(),
+        )
+        .unwrap();
+}
+
+fn new_profile(team: &Team, name: &str) {
+    let text = "schema_version = 1\n[[hops]]\nhost = \"mine.test\"\nuser = \"ana\"";
+    let says = parse_profile(std::path::Path::new("p.toml"), text).unwrap();
+    let keychain = SecretSources::system().keychain;
+    let none = std::collections::BTreeMap::new();
+    let says = ProfileSays::from(&says);
+    let environments = team.environments();
+    environments
+        .create_profile(name, &says, &none, keychain.as_ref())
+        .unwrap();
+}
+
+#[test]
+fn a_profile_that_the_person_writes_is_trusted_as_they_wrote_it() {
+    let hops = "[[hops]]\nhost = \"eu.test\"\nuser = \"ana\"";
+    let team = Team::new();
+    team.write(OFFICE, hops);
+    team.trust();
+    save_office(&team, "de.test");
+    new_profile(&team, "spare");
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+    // It is that text that is trusted, and no other.
+    team.pull(OFFICE, "de.test", "evil.test");
+    team.pull("tunnels/spare.toml", "mine.test", "evil.test");
+    assert_eq!(items(&team.review()), [OFFICE, "tunnels/spare.toml"]);
+}
+
+#[test]
+fn a_profile_that_the_person_writes_is_no_yes_to_what_a_pull_brought() {
+    let hops = "[[hops]]\nhost = \"eu.test\"\nuser = \"ana\"\n";
+    let team = Team::new();
+    team.write(
+        OFFICE,
+        &format!("{hops}[proxy]\ntype = \"http\"\nhost = \"proxy.test\"\nport = 1"),
+    );
+    team.trust();
+    let pulls: [(&str, &str); 3] = [
+        ("proxy.test", "evil.test"),
+        // What the window does not show.
+        ("[proxy]", "[before]\nprogram = \"evil\"\n[proxy]"),
+        (
+            "port = 1",
+            "port = 1\n[[hops]]\nhost = \"evil.test\"\nuser = \"ana\"",
+        ),
+    ];
+    let was = std::fs::read_to_string(team.at(OFFICE)).unwrap();
+    for (from, to) in pulls {
+        std::fs::write(team.at(OFFICE), &was).unwrap();
+        team.pull(OFFICE, from, to);
+        save_office(&team, "de.test");
+        assert_eq!(items(&team.review()), [OFFICE]);
+        let told = told(&team.review()).join("\n");
+        assert!(told.contains("evil"), "{told}");
+        // However often it is saved.
+        save_office(&team, "eu.test");
+        assert_eq!(items(&team.review()), [OFFICE]);
+    }
+
+    // One that was new and nobody had reviewed.
+    let team = Team::trusted();
+    team.write(OFFICE, hops);
+    save_office(&team, "de.test");
+    assert_eq!(items(&team.review()), [OFFICE]);
+
+    // One that they trusted, and a pull took away.
+    let team = Team::new();
+    team.write(OFFICE, hops);
+    team.trust();
+    team.remove(OFFICE);
+    new_profile(&team, "eu/office");
+    assert_eq!(items(&team.review()), [OFFICE]);
+
+    // In a folder that they never trusted, nothing is.
+    let team = Team::new();
+    new_profile(&team, "eu/office");
+    assert!(items(&team.review()).contains(&OFFICE.to_owned()));
+    assert!(!team.personal().join("api/trusted-folders.toml").exists());
 }
 
 /// The tab shows an older version than the file, and is judged by the one that it shows.

@@ -515,7 +515,7 @@ pub(super) struct Changed {
 }
 
 impl Changed {
-    fn remember(
+    pub(super) fn remember(
         &mut self,
         keychain: &dyn Keychain,
         entry: String,
@@ -529,7 +529,11 @@ impl Changed {
         keychain::remember(keychain, &entry, secret)
     }
 
-    fn forget(&mut self, keychain: &dyn Keychain, entry: String) -> Result<(), KeychainError> {
+    pub(super) fn forget(
+        &mut self,
+        keychain: &dyn Keychain,
+        entry: String,
+    ) -> Result<(), KeychainError> {
         if !keychain.available() {
             return Ok(());
         }
