@@ -1,7 +1,7 @@
 //! The order that a team chooses for its tree (ADR-010): a number in each file, far enough apart
 //! for what is moved to change only its own.
 
-use super::editing::{TreeItem, parent};
+use super::editing::{TreeItem, moved_all, moved_as, parent};
 use super::model::{FolderDefaults, Request};
 use super::saving::SaveError;
 use super::tree::{CollectionsFolder, Sibling};
@@ -29,9 +29,7 @@ impl CollectionsFolder {
         let stays = parent(id) == inside;
         let mut there = self.siblings(inside)?;
         let was_at = there.iter().position(|one| stays && one.item == *item);
-        if let Some(at) = was_at {
-            there.remove(at);
-        }
+        let was = was_at.map(|at| there.remove(at).order);
         let at = match before {
             None => there.len(),
             // Somebody else moved it, or deleted it.
@@ -47,19 +45,19 @@ impl CollectionsFolder {
         }
         let numbers = numbers(&there, at);
         // First its own: when it cannot be written, nothing is.
-        let id = if stays {
+        if let Some(was) = was {
             self.set_order(item, Some(numbers.own))?;
-            id.to_owned()
-        } else {
-            self.move_with(item, inside, Some(numbers.own))?
-        };
-        match self.number(numbers.others) {
-            Ok(()) => Ok(id),
-            Err(problem) => Err(SaveError::MovedOnly {
-                id,
-                problem: problem.into(),
-            }),
+            self.number(numbers.others).inspect_err(|_| {
+                // With only some of the numbers it would be in no place that was asked for.
+                let all = there.into_iter().map(|one| (one.item, one.order));
+                for (one, order) in all.chain([(item.clone(), was)]) {
+                    self.set_order(&one, order).ok();
+                }
+            })?;
+            return Ok(id.to_owned());
         }
+        let (id, whole) = moved_all(self.move_with(item, inside, Some(numbers.own)))?;
+        moved_as(id, whole.and(self.number(numbers.others)))
     }
 
     /// Takes the order out of all that is in the folder `inside`, or with `None` of the

@@ -332,14 +332,12 @@ impl CollectionsFolder {
         order: Option<i64>,
     ) -> Result<String, SaveError> {
         let own = self.free_name(inside, last_part(item.id()), None)?;
-        let id = self.relocate(item, inside, &own)?;
-        match self.set_order(&item.called(id.clone()), order) {
-            Ok(()) | Err(SaveError::DoesNotLoad(_)) => Ok(id),
-            Err(problem) => Err(SaveError::MovedOnly {
-                id,
-                problem: problem.into(),
-            }),
-        }
+        let (id, whole) = moved_all(self.relocate(item, inside, &own))?;
+        let ordered = match self.set_order(&item.called(id.clone()), order) {
+            Err(SaveError::DoesNotLoad(_)) => Ok(()),
+            result => result,
+        };
+        moved_as(id, whole.and(ordered))
     }
 
     /// Deletes it, and all that is in it when it is a folder. A file that it names is not
@@ -444,13 +442,12 @@ impl CollectionsFolder {
         }
         std::fs::rename(&old_path, &new_path).map_err(io_error(&old_path))?;
         self.tell(|trusted, folder| trusted.relocated(folder, item, &to, false));
+        // One that cannot be written keeps no other from finding its file.
+        let mut whole = Ok(());
         for (id, was, now) in &renamed {
-            if let Err(problem) = self.save_request(id, Some(was), now) {
-                let problem = problem.into();
-                return Err(SaveError::MovedOnly { id: to, problem });
-            }
+            whole = whole.and(self.save_request(id, Some(was), now).map(drop));
         }
-        Ok(to)
+        moved_as(to, whole)
     }
 
     /// Each request that names a body file by a path that changes when `item` becomes `to`: its
@@ -490,6 +487,28 @@ impl CollectionsFolder {
             }
         }
         changed
+    }
+}
+
+/// The id of what was moved, and whether all that had to be written then was.
+pub(super) fn moved_all(
+    moved: Result<String, SaveError>,
+) -> Result<(String, Result<(), SaveError>), SaveError> {
+    match moved {
+        Ok(id) => Ok((id, Ok(()))),
+        Err(SaveError::MovedOnly { id, problem }) => Ok((id, Err(*problem))),
+        Err(problem) => Err(problem),
+    }
+}
+
+/// The other way round.
+pub(super) fn moved_as(id: String, whole: Result<(), SaveError>) -> Result<String, SaveError> {
+    match whole {
+        Ok(()) => Ok(id),
+        Err(problem) => Err(SaveError::MovedOnly {
+            id,
+            problem: problem.into(),
+        }),
     }
 }
 
