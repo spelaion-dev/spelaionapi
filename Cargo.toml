@@ -14,6 +14,9 @@ spelaionapi-core = { path = "crates/spelaionapi-core" }
 spelaionapi-mcp = { path = "crates/spelaionapi-mcp" }
 spelaionapi-system-proxy = { path = "crates/spelaionapi-system-proxy" }
 
+# What opens a private key that has a password, as OpenSSL wrote them before PKCS#8: `aes`, `cbc`,
+# `des` and `md5`. `russh` has all of them already, for the same.
+aes = "0.9"
 # What `spelaion-transport` asks of whoever answers its questions.
 # It takes out of a page all that is not how it looks, before a window draws it.
 ammonia = "4"
@@ -26,6 +29,8 @@ base64 = "0.23"
 # read comes from any server.
 brotli-decompressor = "6"
 bytes = "1"
+cbc = "0.2"
+des = "0.9"
 flate2 = "1"
 # The HTTP client (ADR-003): one connection at a time, over a stream of ours. `hyper-util` only
 # joins it with tokio.
@@ -45,10 +50,15 @@ ipnet = "2"
 # It reads a JSONPath (RFC 9535); the core looks for what it finds. Its errors are `pest`'s, which
 # says where.
 jsonpath-rust = "1"
+md5 = "0.8"
 memchr = "2"
+# It opens a `.pfx`, in Rust alone and with a limit to the work that the file can ask for.
+p12-keystore = "0.4.4"
 # The user and the password in the address of a proxy.
 percent-encoding = "2"
 pest = "2"
+# It opens a private key that has a password, as PKCS#8 has them.
+pkcs8 = { version = "0.11", features = ["3des", "encryption", "sha1-insecure"] }
 # Which domains belong to nobody: `co.uk`. A cookie is never for all of one.
 psl = "2"
 regex = "1"
@@ -83,6 +93,8 @@ toml_edit = "0.25"
 # XML and XPath 1.0, with no other crate behind it and limits to what a hostile body can ask for.
 uppsala = "0.12"
 url = "2"
+# What a certificate says: until when it is valid, and who signed it. `p12-keystore` brings it.
+x509-parser = { version = "0.18", features = ["verify-aws"] }
 
 [workspace.lints.rust]
 unsafe_code = "forbid"

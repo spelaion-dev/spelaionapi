@@ -19,8 +19,8 @@ use spelaion_files::types::Tone;
 use spelaionapi_core::collections::{Row, SaveError};
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
-    NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt, Shown, Tls,
-    TlsFileProblem, TunnelProblem, Unsent, Value, ValueError, active_environment,
+    NewSecrets, NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt,
+    Shown, Tls, TlsFileProblem, TunnelProblem, Unsent, Value, ValueError, active_environment,
     set_active_environment,
 };
 use spelaionapi_core::folders::{Placed, TeamFolder};
@@ -243,6 +243,8 @@ pub struct TlsItem {
     pub authorities: Vec<String>,
     pub client_certificate: Option<String>,
     pub client_key: Option<String>,
+    /// Where the password of that key is, as a secret's: never the password.
+    pub client_key_password: Option<String>,
     /// `false`: its servers are not verified. `null`: its file does not say, and they are.
     pub verify: Option<bool>,
 }
@@ -253,6 +255,7 @@ impl From<Tls> for TlsItem {
             authorities: tls.authorities,
             client_certificate: tls.client_certificate,
             client_key: tls.client_key,
+            client_key_password: tls.client_key_password.map(|SecretAt { secret }| secret),
             verify: tls.verify,
         }
     }
@@ -264,6 +267,7 @@ impl From<TlsItem> for Tls {
             authorities: tls.authorities,
             client_certificate: tls.client_certificate,
             client_key: tls.client_key,
+            client_key_password: tls.client_key_password.map(|secret| SecretAt { secret }),
             verify: tls.verify,
         }
     }
@@ -357,6 +361,7 @@ pub struct RenamedVariableItem {
 
 /// Makes the environment `id` say `now`, if its file still says `was`. The secrets that are typed
 /// go to the keychain, and the one of a variable that has another name goes on with it.
+/// `key_password` is the one of its client certificate.
 #[command]
 pub async fn save_environment(
     id: String,
@@ -364,26 +369,23 @@ pub async fn save_environment(
     now: EnvironmentSaysItem,
     typed: Vec<NewSecretItem>,
     renamed: Vec<RenamedVariableItem>,
+    key_password: Option<String>,
 ) -> CmdResult<()> {
     let typed = typed.into_iter();
-    let typed = typed
-        .map(|one| (one.name, Secret::new(one.secret)))
-        .collect();
-    let renamed: Vec<Renamed> = renamed
-        .into_iter()
-        .map(|RenamedVariableItem { from, to }| Renamed { from, to })
-        .collect();
+    let renamed = renamed.into_iter();
+    let new = NewSecrets {
+        variables: typed
+            .map(|one| (one.name, Secret::new(one.secret)))
+            .collect(),
+        renamed: renamed
+            .map(|RenamedVariableItem { from, to }| Renamed { from, to })
+            .collect(),
+        key_password: key_password.map(Secret::new),
+    };
     blocking(move || {
         let keychain = SecretSources::system().keychain;
         folders()?
-            .save_environment(
-                &id,
-                &was.into(),
-                &now.into(),
-                &typed,
-                &renamed,
-                keychain.as_ref(),
-            )
+            .save_environment_with(&id, &was.into(), &now.into(), &new, keychain.as_ref())
             .map_err(CommandError::from)
     })
     .await
@@ -674,10 +676,19 @@ pub enum TlsFileProblemItem {
     NotThere,
     NotAFile,
     Outside,
-    Unreadable { detail: String },
+    Unreadable {
+        detail: String,
+    },
     NoCertificate,
     NoKey,
-    KeyWithPassword,
+    WrongPassword,
+    /// It was not read from where the environment says.
+    PasswordNotRead {
+        problem: SecretProblemItem,
+    },
+    UnknownEncryption,
+    TooMuchWork,
+    BadPfx,
     AnotherKey,
     BadKey,
     BadCertificate,
@@ -694,7 +705,13 @@ impl From<TlsFileProblem> for TlsFileProblemItem {
             TlsFileProblem::Unreadable { detail } => Self::Unreadable { detail },
             TlsFileProblem::NoCertificate => Self::NoCertificate,
             TlsFileProblem::NoKey => Self::NoKey,
-            TlsFileProblem::KeyWithPassword => Self::KeyWithPassword,
+            TlsFileProblem::WrongPassword => Self::WrongPassword,
+            TlsFileProblem::PasswordNotRead(error) => Self::PasswordNotRead {
+                problem: error.into(),
+            },
+            TlsFileProblem::UnknownEncryption => Self::UnknownEncryption,
+            TlsFileProblem::TooMuchWork => Self::TooMuchWork,
+            TlsFileProblem::BadPfx => Self::BadPfx,
             TlsFileProblem::Identity(IdentityProblem::AnotherKey) => Self::AnotherKey,
             TlsFileProblem::Identity(IdentityProblem::BadKey) => Self::BadKey,
             TlsFileProblem::Identity(IdentityProblem::BadCertificate) => Self::BadCertificate,
@@ -897,7 +914,7 @@ impl From<NotSent> for CommandError {
             NotSent::CertificateElsewhere { to } => {
                 NotInEnvironmentItem::CertificateElsewhere { to }
             }
-            NotSent::TlsFile { file, problem } => NotInEnvironmentItem::TlsFile {
+            NotSent::TlsFile { file, problem, .. } => NotInEnvironmentItem::TlsFile {
                 file,
                 problem: problem.into(),
             },

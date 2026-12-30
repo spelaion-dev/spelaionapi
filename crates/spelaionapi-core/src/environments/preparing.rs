@@ -12,12 +12,13 @@ use spelaion_files::user::load_user_variables;
 use spelaion_files::vars::{self, Variable};
 use spelaion_files::{FileOf, Secret};
 
+use super::client_identity::TypedPassword;
 use super::folder::OpenEnvironment;
 use super::secret_values::{
-    AskedSecret, Shown, ValueError, Values, read_values, shown, values_with_words,
+    AskedSecret, SecretOf, Shown, ValueError, Values, read_values, shown, values_with_words,
 };
 use super::send_guard::{self, Question};
-use super::tls_files::{TlsFileProblem, tls_after_clear, tls_settings};
+use super::tls_files::{TlsField, TlsFileProblem, tls_after_clear, tls_settings};
 use super::tunnel::{self, Named, TunnelProblem, Usable};
 use super::types::Asks;
 use crate::collections::{Beside, Inherited, Request};
@@ -71,6 +72,7 @@ pub enum NotSent {
     /// One of the files that its `[tls]` names.
     #[error("{file}, in the environment's `[tls]`: {problem}")]
     TlsFile {
+        field: TlsField,
         /// As the environment's file has it.
         file: String,
         problem: TlsFileProblem,
@@ -244,7 +246,7 @@ impl Unsent {
     /// Reads its secrets and opens its files, which can take a while and must not be on an
     /// async runtime's thread. Sends nothing.
     pub fn prepare(self, sources: &SecretSources) -> Result<Step, NotSent> {
-        self.with(BTreeMap::new(), sources)
+        self.with(BTreeMap::new(), None, sources)
     }
 
     /// The variables that it uses, in order, and what each one is worth. Reads no secret.
@@ -355,6 +357,7 @@ impl Unsent {
     fn with(
         mut self,
         typed: BTreeMap<String, Secret>,
+        password: Option<TypedPassword>,
         sources: &SecretSources,
     ) -> Result<Step, NotSent> {
         let Way { tunnel, vetted } = self.vetted(sources, For::Sending)?;
@@ -403,7 +406,17 @@ impl Unsent {
         // In clear there is nobody to verify, nor anybody to show a certificate to.
         let tls = match &environment.says.tls {
             Some(tls) if outgoing.is_secure() => {
-                tls_settings(&environment, tls, sources, vetted.as_deref())?
+                let password = password.as_ref();
+                match tls_settings(&environment, tls, password, sources, vetted.as_deref())? {
+                    Ok(settings) => settings,
+                    Err(asked) => {
+                        return Ok(Step::AskSecrets(Box::new(SecretsAsked {
+                            unsent: self,
+                            asked: vec![asked],
+                            typed,
+                        })));
+                    }
+                }
             }
             Some(tls) if follows => tls_after_clear(&environment, tls, vetted.as_deref())?,
             Some(_) | None => TlsSettings::default(),
@@ -531,7 +544,7 @@ impl fmt::Debug for SecretsAsked {
     }
 }
 
-/// What the person typed for a variable.
+/// What the person typed for one that was asked, by its name.
 #[derive(Debug, Clone)]
 pub struct TypedSecret {
     pub name: String,
@@ -560,11 +573,23 @@ impl SecretsAsked {
         if !environment.is_some_and(OpenEnvironment::is_as_it_was) {
             return Err(NotSent::EnvironmentChanged);
         }
+        let mut password = None;
         for TypedSecret { name, secret, keep } in secrets {
             // Nothing else is taken: only these were asked for.
             let Some(asked) = self.asked.iter().find(|asked| asked.name == name) else {
                 continue;
             };
+            match asked.of {
+                SecretOf::Variable => {}
+                // Whether it is the one is known only once its file is opened.
+                SecretOf::ClientKey => {
+                    password = Some(TypedPassword {
+                        secret,
+                        keep_in: asked.entry.clone().filter(|_| keep),
+                    });
+                    continue;
+                }
+            }
             if keep
                 && let Some(entry) = &asked.entry
                 && let Err(error) = keychain::remember(sources.keychain.as_ref(), entry, &secret)
@@ -573,6 +598,6 @@ impl SecretsAsked {
             }
             self.typed.insert(name, secret);
         }
-        self.unsent.with(self.typed, sources)
+        self.unsent.with(self.typed, password, sources)
     }
 }

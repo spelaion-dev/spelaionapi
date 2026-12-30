@@ -1535,3 +1535,5 @@ fn an_environment_is_deleted_with_its_secrets_or_not_at_all() {
         assert_eq!(keychain.names(), ["~/environment/other/token/value"]);
     }
 }
+
+mod client_identity;

@@ -748,6 +748,34 @@ fn an_authority_is_compared_by_what_it_has() {
     assert_eq!(items(&team.review()), ["environments/ca.pem"]);
 }
 
+/// As the file of the certificate that it opens: nobody else chooses it without being seen.
+#[test]
+fn where_a_team_says_that_a_password_is_has_to_be_reviewed() {
+    let team = Team::trusted();
+    let with = |more: &str| {
+        let own = "\"${env:ME}\"";
+        format!("[tls]\nclient_certificate = {own}\nclient_key = {own}\n{more}[variables]")
+    };
+    team.pull(LIVE, "[variables]", &with(""));
+    team.trust();
+    let password = "client_key_password = { secret = \"prompt\" }\n[variables]";
+    for (was, now, seen) in [
+        ("[variables]", password, "prompt"),
+        ("\"prompt\"", "\"env:OTHER\"", "env:OTHER"),
+        ("\"env:OTHER\"", "\"keychain:other\"", "keychain:other"),
+    ] {
+        team.pull(LIVE, was, now);
+        assert_eq!(team.refused(), [LIVE]);
+        let told = told(&team.review()).join("\n");
+        assert!(
+            told.contains("client_key_password") && told.contains(seen),
+            "{told}"
+        );
+        team.trust();
+        assert!(team.review().is_as_trusted());
+    }
+}
+
 #[test]
 fn a_folder_is_trusted_where_it_is_and_only_there() {
     let team = Team::trusted();

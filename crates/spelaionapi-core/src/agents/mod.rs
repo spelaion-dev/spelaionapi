@@ -376,6 +376,9 @@ impl Agents {
                 error.problem.hide_the_way(HIDDEN);
                 error.to_string()
             }
+            Refused::NotSent(NotForAgent::NotSent(why)) => {
+                Refused::NotSent(why.without_paths().into()).to_string()
+            }
             other => other.to_string(),
         };
         let personal = self.personal.clone();

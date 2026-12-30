@@ -7,6 +7,7 @@
 #   ca.pem, ca-key.pem            the authority that signs the ones below; no system trusts it
 #   server.pem, server-key.pem    every server's, for localhost, 127.0.0.1, ::1 and their names
 #   client.pem, client-key.pem    what web's port for client certificates accepts
+#   client.pfx, client-locked.pem the same with a password, "hunter2": both, and the key alone
 #   id_ed25519                    the key of the user "spelaion" on both bastions
 #   authorized_keys               its public half
 #   hostkeys/<bastion>/           each bastion's host key
@@ -35,10 +36,15 @@ certificate() { # name, common name, extended key usage, subjectAltName
   # 800 days: Apple's systems refuse a server certificate valid for more than 825.
   openssl x509 -req -in /tmp/request.pem -CA ca.pem -CAkey ca-key.pem -days 800 \
     -extfile /tmp/extensions -out "$1.pem" 2> /dev/null
+  rm -f "$1.pfx" "$1-locked.pem"
 }
 certificate server "SpelaionAPI test server" serverAuth \
   "DNS:localhost,IP:127.0.0.1,IP:::1,DNS:web,DNS:other,DNS:inside"
 certificate client "SpelaionAPI test client" clientAuth "email:client@example.test"
+[ -f client.pfx ] || openssl pkcs12 -export -in client.pem -inkey client-key.pem \
+  -passout pass:hunter2 -out client.pfx
+[ -f client-locked.pem ] || openssl pkcs8 -topk8 -in client-key.pem \
+  -passout pass:hunter2 -out client-locked.pem
 
 [ -f id_ed25519 ] || ssh-keygen -q -t ed25519 -N "" -C spelaion-test -f id_ed25519
 cp id_ed25519.pub authorized_keys

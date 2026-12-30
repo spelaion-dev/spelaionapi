@@ -79,6 +79,7 @@ system trusts this CA, and nothing outside this folder accepts them.
 |---|---|
 | `ca.pem` | The CA a client must be told to trust |
 | `client.pem`, `client-key.pem` | The client certificate for port 24404 |
+| `client.pfx`, `client-locked.pem` | The same with the password `hunter2`: the certificate and its key, and the key alone |
 | `id_ed25519` | The SSH key for both bastions. OpenSSH's own client wants a private copy (`chmod 600`) |
 | `known_hosts` | The bastions' host keys, as `[127.0.0.1]:24421`, `bastion1` and `bastion2` |
 

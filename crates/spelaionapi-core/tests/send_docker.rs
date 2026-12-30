@@ -15,7 +15,13 @@ use std::time::Duration;
 use rustls::pki_types::pem::PemObject;
 use serde_json::{Value, json};
 use servers::{end, fetch, get, text, until};
+use spelaion_files::Secret;
+use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{Body, GraphQl, GraphQlDocument};
+use spelaionapi_core::environments::{
+    EnvironmentsFolder, NotSent, RequestOf, Step, TlsFileProblem, TypedSecret, Unsent,
+};
+use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{
     Answer, Arrival, CertificateDer, Client, ClientIdentity, Draft, Failure, HttpVersion, Outgoing,
     Phase, PrivateKeyDer, SendProblem, SendState, Terms, TlsProblem, TlsSettings,
@@ -254,6 +260,79 @@ async fn a_client_certificate_opens_a_server_that_asks_for_it() {
     match fetch(&Client::new(), "https://127.0.0.1:24404/echo", terms).await {
         SendState::Done(answer) => assert_eq!(answer.head.status, 200),
         other => panic!("{other:?}"),
+    }
+}
+
+/// As a person has it: their environment names the files, and they type the password.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs testing/docker"]
+async fn a_client_certificate_with_a_password_opens_a_server_that_asks_for_it() {
+    let personal = tempfile::tempdir().unwrap();
+    let environments = personal.path().join("environments");
+    std::fs::create_dir(&environments).unwrap();
+    let at = |file: &str| keys().join(file).display().to_string();
+    for (certificate, key) in [
+        ("client.pfx", "client.pfx"),
+        ("client.pem", "client-locked.pem"),
+    ] {
+        let says = format!(
+            "schema_version = 1\n[tls]\nauthorities = ['{}']\nclient_certificate = '{}'\n\
+             client_key = '{}'",
+            at("ca.pem"),
+            at(certificate),
+            at(key),
+        );
+        std::fs::write(environments.join("e.toml"), says).unwrap();
+        let unsent = || Unsent {
+            draft: Draft {
+                method: "GET".into(),
+                address: "https://127.0.0.1:24404/echo".into(),
+                ..Draft::default()
+            },
+            given: None,
+            environment: Some(
+                EnvironmentsFolder::personal(personal.path())
+                    .open("e")
+                    .unwrap(),
+            ),
+            request: RequestOf::New,
+            proxy: PersonsProxy::directly(),
+            trusted: None,
+        };
+        let typed = |password: &str| {
+            let sources = SecretSources::system();
+            let Step::AskSecrets(asked) = unsent().prepare(&sources).unwrap() else {
+                panic!("{key} has a password");
+            };
+            let secret = TypedSecret {
+                name: asked.asked()[0].name.clone(),
+                secret: Secret::new(password),
+                keep: false,
+            };
+            asked.typed(vec![secret], &sources)
+        };
+        let wrong = typed("hunter3");
+        assert!(
+            matches!(
+                wrong,
+                Err(NotSent::TlsFile {
+                    problem: TlsFileProblem::WrongPassword,
+                    ..
+                })
+            ),
+            "{wrong:?}"
+        );
+        let Step::Ready(ready) = typed("hunter2").unwrap() else {
+            panic!("nothing else is asked");
+        };
+        let (mut sending, _) = ready.send(&Client::new());
+        match end(&mut sending).await {
+            SendState::Done(answer) => {
+                let said: Value = serde_json::from_str(&text(&answer)).unwrap();
+                assert_eq!(said["client_certificate"], "SpelaionAPI test client");
+            }
+            other => panic!("{certificate}: {other:?}"),
+        }
     }
 }
 

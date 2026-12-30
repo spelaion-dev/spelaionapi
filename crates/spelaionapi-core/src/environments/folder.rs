@@ -11,6 +11,7 @@ use spelaion_files::reference::ReferenceIn;
 use spelaion_files::types::{TypeConfig, type_id};
 use spelaion_files::{FileOf, Secret};
 
+use super::client_identity::{forget_password, has_own_password, keep_password};
 use super::model::Environment;
 use super::reading::{EnvironmentProblem, check_new, invalid, parse_environment};
 use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secrets, references_in};
@@ -185,6 +186,16 @@ pub enum ChangeError {
     /// one called as the copy, whose secret the copy would then have.
     #[error("not copied, since the keychain did not answer: {0}")]
     KeychainDidNotAnswer(KeychainError),
+}
+
+/// The secrets that the person typed for an environment that is being saved.
+#[derive(Debug, Clone, Default)]
+pub struct NewSecrets {
+    /// By their variable.
+    pub variables: BTreeMap<String, Secret>,
+    pub renamed: Vec<Renamed>,
+    /// The one of its client certificate.
+    pub key_password: Option<Secret>,
 }
 
 impl EnvironmentsFolder {
@@ -504,15 +515,52 @@ impl EnvironmentsFolder {
         renamed: &[Renamed],
         keychain: &dyn Keychain,
     ) -> Result<(), ChangeError> {
+        let new = NewSecrets {
+            variables: typed.clone(),
+            renamed: renamed.to_vec(),
+            key_password: None,
+        };
+        self.save_with(id, was, now, &new, keychain)
+    }
+
+    /// As `save`, with every secret that an environment can have.
+    pub fn save_with(
+        &self,
+        id: &str,
+        was: &Environment,
+        now: &Environment,
+        new: &NewSecrets,
+        keychain: &dyn Keychain,
+    ) -> Result<(), ChangeError> {
         check_new(&self.file(id)?, now, self.of).map_err(SaveError::Invalid)?;
-        let uses_it = |says: &Environment| says.variables.values().any(|v| is_own(Some(v)));
+        let uses_it = |says: &Environment| {
+            says.variables.values().any(|v| is_own(Some(v))) || has_own_password(says.tls.as_ref())
+        };
         if !uses_it(was) && !uses_it(now) {
             return Ok(self.write(id, Some(was), now)?);
         }
         let file = self.references()?;
+        let NewSecrets {
+            variables,
+            renamed,
+            key_password,
+        } = new;
         let (old, new) = (&was.variables, &now.variables);
-        let changed = keep_secrets(keychain, &file, id, old, new, typed, renamed)
+        let mut changed = keep_secrets(keychain, &file, id, old, new, variables, renamed)
             .map_err(ChangeError::SecretsNotKept)?;
+        let tls = [was.tls.as_ref(), now.tls.as_ref()];
+        let kept = keep_password(
+            &mut changed,
+            keychain,
+            &file,
+            id,
+            tls,
+            key_password.as_ref(),
+        );
+        if let Err(error) = kept {
+            changed.undo(keychain);
+            return Err(ChangeError::SecretsNotKept(error));
+        }
         self.write(id, Some(was), now).map_err(|error| {
             changed.undo(keychain);
             error.into()
@@ -539,12 +587,22 @@ impl EnvironmentsFolder {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(()),
             Err(error) => return Err(failed(error).into()),
         };
-        let own = self.own_secrets(&file, &String::from_utf8_lossy(&text));
-        let changed = if own.is_empty() {
+        let text = String::from_utf8_lossy(&text);
+        let own = self.own_secrets(&file, &text);
+        let has_password = self.may_have_password(&file, &text);
+        let changed = if own.is_empty() && !has_password {
             Changed::default()
         } else {
-            forget_secrets(keychain, &self.references()?, id, &own)
-                .map_err(ChangeError::SecretsNotForgotten)?
+            let references = self.references()?;
+            let mut changed = forget_secrets(keychain, &references, id, &own)
+                .map_err(ChangeError::SecretsNotForgotten)?;
+            if has_password
+                && let Err(error) = forget_password(&mut changed, keychain, &references, id)
+            {
+                changed.undo(keychain);
+                return Err(ChangeError::SecretsNotForgotten(error));
+            }
+            changed
         };
         match std::fs::remove_file(&file) {
             Err(error) if error.kind() != io::ErrorKind::NotFound => {
@@ -555,6 +613,15 @@ impl EnvironmentsFolder {
                 self.tell(|trusted, folder| trusted.deleted_environment(folder, id));
                 Ok(())
             }
+        }
+    }
+
+    /// Whether `text`, an environment's, may have the password of its client certificate in an
+    /// entry of its own: one that does not load is not known to have none.
+    fn may_have_password(&self, file: &Path, text: &str) -> bool {
+        match parse_environment(file, text, self.of) {
+            Ok(says) => has_own_password(says.tls.as_ref()),
+            Err(_) => text.contains("keychain"),
         }
     }
 

@@ -1134,8 +1134,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               return null;
             }}
             onSave={async (form) => {
-              const { now, typed, renamed } = savedOf(form, says);
-              const result = await commands.saveEnvironment(id, says, now, typed, renamed);
+              const { now, typed, renamed, keyPassword } = savedOf(form, says);
+              const result = await commands.saveEnvironment(id, says, now, typed, renamed, keyPassword);
               await refreshEnvironments();
               if (result.status === "ok") {
                 setDialog(null);
@@ -1195,7 +1195,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
               if (Object.keys(says.variables).some((one) => one.toLowerCase() === name.toLowerCase())) return say(t("variables.exists", { name }));
               const isKept = place === "keychain";
               const value: ValueItem = isKept ? { kind: "secret", value: place } : { kind: "text", value: asWritten(selected.text) };
-              const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: value } }, isKept ? [{ name, secret: selected.text }] : [], []);
+              const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: value } }, isKept ? [{ name, secret: selected.text }] : [], [], null);
               await refreshEnvironments();
               if (result.status === "error") return say(errorText(t, result.error));
               // Cancelled too late, the variable stays: to take it away would be to write the file

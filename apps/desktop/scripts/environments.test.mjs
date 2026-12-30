@@ -1,7 +1,7 @@
 // What the page asks the core to save of an environment (src/environments.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { asWritten, chosenOf, formOf, isKept, problemOf, savedOf, tunnelsOf, typesOf, withFile, withoutVariable, withVariable } from "../src/environments.ts";
+import { asWritten, chosenOf, formOf, isKept, problemOf, savedOf, tunnelsOf, typesOf, withCertificate, withFile, withoutVariable, withVariable } from "../src/environments.ts";
 
 const SAYS = {
   name: "Shop",
@@ -19,7 +19,7 @@ const SAYS = {
 };
 
 test("a form with no change says what the file says", () => {
-  assert.deepEqual(savedOf(formOf(SAYS), SAYS), { now: SAYS, typed: [], renamed: [] });
+  assert.deepEqual(savedOf(formOf(SAYS), SAYS), { now: SAYS, typed: [], renamed: [], keyPassword: null });
   for (const hosts of [null, []]) {
     const says = { ...SAYS, hosts };
     assert.deepEqual(savedOf(formOf(says), says).now.hosts, hosts, "nowhere is not anywhere");
@@ -71,8 +71,10 @@ test("an environment has the types and the profiles of the folder that it is in"
 });
 
 test("what a file says of its certificates goes on as it says it", () => {
-  const none = { authorities: [], clientCertificate: null, clientKey: null, verify: null };
-  for (const tls of [none, { ...none, verify: true }, { ...none, verify: false }, { authorities: ["a.pem", "b.pem"], clientCertificate: "c.pem", clientKey: "k.pem", verify: null }]) {
+  const none = { authorities: [], clientCertificate: null, clientKey: null, clientKeyPassword: null, verify: null };
+  const client = { ...none, authorities: ["a.pem", "b.pem"], clientCertificate: "c.pem", clientKey: "k.pem" };
+  const passwords = ["keychain", "prompt", "env:PASSWORD"].map((clientKeyPassword) => ({ ...client, clientKeyPassword }));
+  for (const tls of [none, { ...none, verify: true }, { ...none, verify: false }, client, ...passwords]) {
     const says = { ...SAYS, tls };
     assert.deepEqual(savedOf(formOf(says), says).now, says);
   }
@@ -80,6 +82,45 @@ test("what a file says of its certificates goes on as it says it", () => {
   const open = { ...SAYS, tls: { ...none, verify: false } };
   assert.equal(savedOf({ ...formOf(open), unverified: false }, open).now.tls, null);
   assert.equal(savedOf({ ...formOf(SAYS), unverified: true }, SAYS).now.tls.verify, false);
+});
+
+test("the password of a client key is never in what the file says", () => {
+  const tls = { authorities: [], clientCertificate: "c.pfx", clientKey: "c.pfx", clientKeyPassword: null, verify: null };
+  const says = { ...SAYS, tls };
+  const typed = (place, change = {}) => {
+    const form = formOf(says);
+    return { ...form, keyPassword: { ...form.keyPassword, place, secret: "hunter2", ...change } };
+  };
+  const kept = savedOf(typed("keychain"), says);
+  assert.equal(kept.keyPassword, "hunter2");
+  assert.equal(kept.now.tls.clientKeyPassword, "keychain");
+  assert.ok(!JSON.stringify(kept.now).includes("hunter2"));
+  // It was typed, and then another place was chosen; or there is no certificate any more.
+  assert.equal(savedOf(typed("prompt"), says).keyPassword, null);
+  assert.equal(savedOf(typed("prompt"), says).now.tls.clientKeyPassword, null, "nothing was said, and nothing is");
+  const elsewhere = savedOf(typed("reference", { value: " env:PASSWORD " }), says);
+  assert.deepEqual([elsewhere.keyPassword, elsewhere.now.tls.clientKeyPassword], [null, "env:PASSWORD"]);
+  const without = savedOf({ ...typed("keychain"), clientCertificate: "", clientKey: " " }, says);
+  assert.deepEqual([without.keyPassword, without.now.tls], [null, null]);
+  // What is in the keychain is as it was until something is typed.
+  const said = { ...SAYS, tls: { ...tls, clientKeyPassword: "keychain" } };
+  assert.ok(isKept(formOf(said).keyPassword));
+  assert.equal(savedOf(formOf(said), said).keyPassword, null);
+});
+
+test("a chosen .pfx is the certificate and its key", () => {
+  const none = { clientCertificate: "", clientKey: "" };
+  assert.deepEqual(withCertificate(none, "C:/me.PFX"), { clientCertificate: "C:/me.PFX", clientKey: "C:/me.PFX" });
+  assert.deepEqual(withCertificate({ clientCertificate: "a.pem", clientKey: "b.pem" }, "me.p12"), { clientCertificate: "me.p12", clientKey: "me.p12" });
+  assert.deepEqual(withCertificate(none, "me.pem"), { clientCertificate: "me.pem" });
+});
+
+test("the key of a .pfx goes with it when another certificate is chosen", () => {
+  assert.deepEqual(withCertificate({ clientCertificate: "me.pfx", clientKey: " me.pfx" }, "new.pem"), { clientCertificate: "new.pem", clientKey: "" });
+  // It is of nobody else: a key apart stays, and so does the one of the same file.
+  assert.deepEqual(withCertificate({ clientCertificate: "me.pfx", clientKey: "me.key" }, "new.pem"), { clientCertificate: "new.pem" });
+  assert.deepEqual(withCertificate({ clientCertificate: "", clientKey: "me.pfx" }, "new.pem"), { clientCertificate: "new.pem" });
+  assert.deepEqual(withCertificate({ clientCertificate: "both.pem", clientKey: "both.pem" }, "both.pem"), { clientCertificate: "both.pem" });
 });
 
 test("a chosen file is named so that nothing of its path is a variable", () => {

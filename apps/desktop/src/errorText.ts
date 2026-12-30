@@ -133,6 +133,7 @@ function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string
     case "notVariableName":
     case "sameButCase":
     case "notValue":
+    case "notSecret":
     case "notReplaced":
     case "notHost":
     case "noFile":
@@ -200,7 +201,7 @@ function secretProblemText(t: Say, problem: SecretProblemItem): string {
 }
 
 /** Why a certificate or a key is not used. */
-function tlsFileProblemText(t: Say, problem: TlsFileProblemItem): string {
+function tlsFileProblemText(t: Say, problem: Exclude<TlsFileProblemItem, { kind: "passwordNotRead" }>): string {
   switch (problem.kind) {
     case "unreadable":
       return t("tlsFile.unreadable", { detail: problem.detail });
@@ -211,7 +212,10 @@ function tlsFileProblemText(t: Say, problem: TlsFileProblemItem): string {
     case "outside":
     case "noCertificate":
     case "noKey":
-    case "keyWithPassword":
+    case "wrongPassword":
+    case "unknownEncryption":
+    case "tooMuchWork":
+    case "badPfx":
     case "anotherKey":
     case "badKey":
     case "badCertificate":
@@ -277,7 +281,9 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
     case "certificateElsewhere":
       return t("inEnvironment.certificateElsewhere", { to: problem.to });
     case "tlsFile":
-      return t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
+      return problem.problem.kind === "passwordNotRead"
+        ? t("inEnvironment.passwordNotRead", { file: problem.file, problem: secretProblemText(t, problem.problem.problem) })
+        : t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
     case "tunnel":
       return t("inEnvironment.tunnel", { name: problem.name, problem: tunnelProblemText(t, problem.problem) });
     case "notHost":

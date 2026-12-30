@@ -499,13 +499,11 @@ fn a_file_that_cannot_be_used_says_why_and_nothing_of_itself() {
     let (_, another) = Authority::new().client();
     let hidden = key.lines().nth(1).unwrap().to_owned();
     let broken = key.replace(&hidden, &hidden[..hidden.len() - 8]);
-    let locked = key.replace("PRIVATE KEY", "ENCRYPTED PRIVATE KEY");
     for (file, text) in [
         ("c.pem", &certificate),
         ("k.pem", &key),
         ("another.pem", &another),
         ("broken.pem", &broken),
-        ("locked.pem", &locked),
     ] {
         made.write(&format!("personal/environments/{file}"), text);
     }
@@ -514,7 +512,6 @@ fn a_file_that_cannot_be_used_says_why_and_nothing_of_itself() {
         ("../environments", "k.pem", Problem::NotAFile),
         ("k.pem", "k.pem", Problem::NoCertificate),
         ("c.pem", "c.pem", Problem::NoKey),
-        ("c.pem", "locked.pem", Problem::KeyWithPassword),
         (
             "c.pem",
             "another.pem",

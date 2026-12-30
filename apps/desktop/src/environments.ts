@@ -69,6 +69,8 @@ export type EnvironmentForm = {
   readonly authorities: string;
   readonly clientCertificate: string;
   readonly clientKey: string;
+  /** Where the password of that key is: never in the file, so never a text. */
+  readonly keyPassword: VariableRow;
   readonly unverified: boolean;
   readonly variables: readonly VariableRow[];
   readonly nextRow: number;
@@ -99,6 +101,8 @@ export function formOf(says: EnvironmentSaysItem): EnvironmentForm {
     authorities: (says.tls?.authorities ?? []).join("\n"),
     clientCertificate: says.tls?.clientCertificate ?? "",
     clientKey: says.tls?.clientKey ?? "",
+    // With nothing said, it is asked for each time that the file has one.
+    keyPassword: rowOf(0, "", { kind: "secret", value: says.tls?.clientKeyPassword ?? "prompt" }),
     unverified: says.tls?.verify === false,
     variables,
     nextRow: variables.length,
@@ -159,6 +163,14 @@ function valueOf({ place, value }: VariableRow): ValueItem {
 /** A path that was chosen, as the file of a client certificate is written: `$` starts a variable. */
 export const asWritten = (path: string) => path.replaceAll("$", "$$$$");
 
+/** With the file of a client certificate. A `.pfx` has its key too, and takes it away when another file comes in its place. */
+export function withCertificate(was: Pick<EnvironmentForm, "clientCertificate" | "clientKey">, file: string): Partial<EnvironmentForm> {
+  if (/\.(pfx|p12)$/i.test(file)) return { clientCertificate: file, clientKey: file };
+  const key = orNull(was.clientKey);
+  const goes = key !== null && key === orNull(was.clientCertificate) && key !== file;
+  return goes ? { clientCertificate: file, clientKey: "" } : { clientCertificate: file };
+}
+
 /** With one more file, in its line. */
 export const withFile = (files: string, file: string) => (files.trim() === "" ? file : `${files.trimEnd()}\n${file}`);
 
@@ -168,19 +180,39 @@ const linesOf = (text: string) =>
     .map((line) => line.trim())
     .filter((line) => line !== "");
 
-const isEmpty = ({ authorities, clientCertificate, clientKey, verify }: TlsItem) => authorities.length === 0 && clientCertificate === null && clientKey === null && verify === null;
+const isEmpty = ({ authorities, clientCertificate, clientKey, clientKeyPassword, verify }: TlsItem) =>
+  authorities.length === 0 && clientCertificate === null && clientKey === null && clientKeyPassword === null && verify === null;
+
+/** Whether there is a file that can have a password. */
+export const hasClient = ({ clientCertificate, clientKey }: EnvironmentForm) => orNull(clientCertificate) !== null || orNull(clientKey) !== null;
+
+/** Where the password is, as its file says it; one that it does not say goes on so. */
+function keyPasswordOf(form: EnvironmentForm, was: TlsItem | null): string | null {
+  if (!hasClient(form)) return null;
+  const isSaid = (was?.clientKeyPassword ?? null) !== null;
+  return form.keyPassword.place === "prompt" && !isSaid ? null : valueOf(form.keyPassword).value;
+}
 
 /** With nothing in it there is none, unless its file has it so. */
 function tlsOf(form: EnvironmentForm, was: TlsItem | null): TlsItem | null {
   const said = was?.verify === false ? null : (was?.verify ?? null);
-  const now: TlsItem = { authorities: linesOf(form.authorities), clientCertificate: orNull(form.clientCertificate), clientKey: orNull(form.clientKey), verify: form.unverified ? false : said };
+  const now: TlsItem = {
+    authorities: linesOf(form.authorities),
+    clientCertificate: orNull(form.clientCertificate),
+    clientKey: orNull(form.clientKey),
+    clientKeyPassword: keyPasswordOf(form, was),
+    verify: form.unverified ? false : said,
+  };
   return isEmpty(now) && (was === null || !isEmpty(was)) ? null : now;
 }
 
 const orNull = (text: string) => (text.trim() === "" ? null : text.trim());
 
 /** What the core is asked to save, over what the file said (`was`). */
-export function savedOf(form: EnvironmentForm, was: EnvironmentSaysItem): { readonly now: EnvironmentSaysItem; readonly typed: NewSecretItem[]; readonly renamed: RenamedVariableItem[] } {
+export function savedOf(
+  form: EnvironmentForm,
+  was: EnvironmentSaysItem,
+): { readonly now: EnvironmentSaysItem; readonly typed: NewSecretItem[]; readonly renamed: RenamedVariableItem[]; /** What was typed for the keychain. */ readonly keyPassword: string | null } {
   const rows = form.variables.filter(isWritten).map((row) => ({ ...row, name: row.name.trim() }));
   const inKeychain = rows.filter(({ place }) => place === "keychain");
   return {
@@ -195,5 +227,6 @@ export function savedOf(form: EnvironmentForm, was: EnvironmentSaysItem): { read
     },
     typed: inKeychain.filter(({ secret }) => secret !== "").map(({ name, secret }) => ({ name, secret })),
     renamed: inKeychain.flatMap(({ name, kept }) => (kept === null || kept === name ? [] : [{ from: kept, to: name }])),
+    keyPassword: hasClient(form) && form.keyPassword.place === "keychain" && form.keyPassword.secret !== "" ? form.keyPassword.secret : null,
   };
 }

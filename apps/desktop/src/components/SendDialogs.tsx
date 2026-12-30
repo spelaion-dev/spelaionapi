@@ -52,8 +52,8 @@ function SecretsDialog({ ask, onAnswer }: { ask: Extract<SendAsk, { kind: "secre
       }}
       onCancel={() => onAnswer({ kind: "no" })}
     >
-      {ask.asked.map(({ name, canBeKept }, at) => (
-        <SecretField key={name} label={name} focus={at === 0} canBeKept={canBeKept} typed={of(name)} onChange={(change) => write(name, change)} />
+      {ask.asked.map(({ name, of: what, canBeKept }, at) => (
+        <SecretField key={name} label={what === "clientKey" ? t("ask.keyPassword", { file: name }) : name} focus={at === 0} canBeKept={canBeKept} typed={of(name)} onChange={(change) => write(name, change)} />
       ))}
     </FormDialog>
   );
