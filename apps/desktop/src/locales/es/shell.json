@@ -1388,7 +1388,7 @@
     "notWhole": "en el entorno de un equipo se nombra con su ruta completa",
     "notThere": "el archivo no está",
     "notAFile": "no es un archivo, o es demasiado grande para ser un certificado",
-    "outside": "está fuera de los entornos del equipo",
+    "outside": "un enlace lo saca de la carpeta del equipo",
     "unreadable": "no se ha podido leer: {{detail}}",
     "noCertificate": "no tiene ningún certificado, ni como PEM ni en un .pfx",
     "noKey": "no tiene ninguna clave privada, ni como PEM ni en un .pfx",

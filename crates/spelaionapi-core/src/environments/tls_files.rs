@@ -46,7 +46,7 @@ pub enum TlsFileProblem {
     NotThere,
     #[error("it is not a file, or it is too large to be a certificate")]
     NotAFile,
-    #[error("it is outside the team's environments")]
+    #[error("a link takes it out of the team's folder")]
     Outside,
     #[error("it cannot be read: {detail}")]
     Unreadable { detail: String },
@@ -263,20 +263,36 @@ fn authority(
             if !is_beside(file) || link_on_the_way(beside).is_some() {
                 return Err(TlsFileProblem::Outside);
             }
-            // Each link is looked at before it is followed: one can go to another machine.
-            let real = |path: &Path| {
-                let real = real_path(path, folder).map_err(|error| unread(&error))?;
-                real.ok_or(TlsFileProblem::Outside)
-            };
-            // What is opened is where the links end, and not a name that has them.
-            let named = real(&named)?;
-            if named.starts_with(real(beside)?) {
-                Ok(named)
-            } else {
-                Err(TlsFileProblem::Outside)
-            }
+            real_inside(&named, beside, folder)
         }
     }
+}
+
+/// Where `named` really is, which is in `folder`, whatever links it has. `from` is of the team.
+fn real_inside(named: &Path, folder: &Path, from: &Path) -> Result<PathBuf, TlsFileProblem> {
+    // Each link is looked at before it is followed: one can go to another machine.
+    let real = |path: &Path| {
+        let real = real_path(path, from).map_err(|error| unread(&error))?;
+        real.ok_or(TlsFileProblem::Outside)
+    };
+    // What is opened is where the links end, and not a name that has them.
+    let named = real(named)?;
+    if named.starts_with(real(folder)?) {
+        Ok(named)
+    } else {
+        Err(TlsFileProblem::Outside)
+    }
+}
+
+/// Whether the way to `path`, from the top down, gets to `folder`, however it is written. What is
+/// after `folder` is not looked at.
+fn goes_into(path: &Path, folder: &Path) -> bool {
+    let Ok(folder) = folder.canonicalize() else {
+        return false;
+    };
+    let ways: Vec<&Path> = path.ancestors().collect();
+    let is_it = |way: &&Path| way.canonicalize().is_ok_and(|way| way == folder);
+    ways.iter().rev().any(is_it)
 }
 
 /// What is wrong with the authorities that a team's environment names, each by its file.
@@ -297,15 +313,29 @@ pub(super) fn check_authorities(
     files.iter().filter_map(problem).collect()
 }
 
-/// Where `file`, with nothing left to replace, is: from the person's own environment, or whole.
+/// Where `file`, with nothing left to replace, is: from the person's own environment, or whole. One
+/// in the folder that has the team's can have a link that a pull put there, and is read as the
+/// team's own files are.
 pub(super) fn persons_file(
     environment: &OpenEnvironment,
     file: &str,
 ) -> Result<PathBuf, TlsFileProblem> {
     match environment.of() {
         FileOf::Person => Ok(environment.beside().join(file)),
-        FileOf::Team if Path::new(file).is_absolute() => Ok(PathBuf::from(file)),
-        FileOf::Team => Err(TlsFileProblem::NotWhole),
+        FileOf::Team => {
+            let named = PathBuf::from(file);
+            let folder = environment.folder();
+            let folder = folder.parent().unwrap_or(folder);
+            if !named.is_absolute() {
+                Err(TlsFileProblem::NotWhole)
+            } else if link_on_the_way(folder).is_some() {
+                Err(TlsFileProblem::Outside)
+            } else if goes_into(&named, folder) {
+                real_inside(&named, folder, folder)
+            } else {
+                Ok(named)
+            }
+        }
     }
 }
 

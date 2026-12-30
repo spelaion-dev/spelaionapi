@@ -1,12 +1,14 @@
 //! A pull can bring a link in a team's folder, and on Windows one can go to another machine, which
 //! is then offered the person's session. Nothing asks where one goes, before or after a yes.
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use spelaion_files::FileOf;
 use spelaion_files::profiles::{TUNNELS_DIR, find_profiles};
 
 use super::super::secret_values::references_in;
 use super::super::send_guard::can_use;
-use super::super::tls_files::{authority_files, check_authorities};
+use super::super::tls_files::{authority_files, check_authorities, persons_file};
 use super::super::tunnel::{find, profiles_in, read_profiles, team_known_hosts};
 use super::super::types::Types;
 use super::*;
@@ -73,6 +75,94 @@ fn an_authority_that_is_a_link_to_another_machine_is_not_asked_for() {
         panic!("{sent:?}");
     };
     assert_eq!(problem, TlsFileProblem::Outside);
+}
+
+/// Each person names their own certificate, which can be in the folder that has the team's: a pull
+/// can put a link there too, in the place of what git ignores.
+#[test]
+fn a_persons_certificate_in_a_teams_folder_is_read_as_the_teams_own_files() {
+    let person = Person::new();
+    let says = "[tls]\nclient_certificate = \"${user.me}\"\nclient_key = \"${user.me}\"";
+    let folder = in_a_team(&person, "one", says);
+    let at = |path: &str| person.dir.path().join(path);
+    let sent = |path: &Path| {
+        let vars = format!("[vars]\nme = '{}'", path.display());
+        person.write("personal/user.toml", &vars);
+        match seen_and_sent(&folder, &person) {
+            [Ok(()), Ok(())] => Ok(()),
+            [Ok(()), Err(NotSent::TlsFile { problem, .. })] => Err(problem),
+            told => panic!("{told:?}"),
+        }
+    };
+    let key = rcgen::KeyPair::generate().unwrap();
+    let certificate = rcgen::CertificateParams::default().self_signed(&key);
+    let block = |what: &str, bytes: &[u8]| {
+        let bytes = STANDARD.encode(bytes);
+        format!("-----BEGIN {what}-----\n{bytes}\n-----END {what}-----\n")
+    };
+    let pem = block("PRIVATE KEY", &key.serialize_der())
+        + &block("CERTIFICATE", certificate.unwrap().der());
+    let pfx = include_bytes!("../../../tests/fixtures/client-certificates/no-password.pfx");
+    for place in ["one/mine", "one/kept", "away"] {
+        std::fs::create_dir_all(at(place)).unwrap();
+        std::fs::write(at(place).join("me.pem"), &pem).unwrap();
+        std::fs::write(at(place).join("me.pfx"), pfx).unwrap();
+    }
+    link_folder(&at("persons"), &at("away"));
+    link_folder(&at("away/team"), &at("one"));
+    link_folder(&at("one/within"), &at("one/kept"));
+    let names = ["me.pem", "me.pfx"];
+    for name in names {
+        // A link that the person made in a place of their own is followed.
+        for place in [
+            "one/mine",
+            "one/within",
+            "away",
+            "persons",
+            "persons/team/mine",
+        ] {
+            assert_eq!(sent(&at(place).join(name)), Ok(()), "{place}/{name}");
+        }
+        let not_there = at("one/mine").join(format!("no-{name}"));
+        assert_eq!(sent(&not_there), Err(TlsFileProblem::NotThere), "{name}");
+    }
+
+    std::fs::remove_dir_all(at("one/mine")).unwrap();
+    link_folder(&at("one/mine"), &at("away"));
+    for name in names {
+        // By a link of the person's to the team's folder, too.
+        for place in ["one/mine", "persons/team/mine"] {
+            let told = sent(&at(place).join(name));
+            assert_eq!(told, Err(TlsFileProblem::Outside), "{place}/{name}");
+        }
+
+        // Had another machine been asked for it, it would not be there.
+        let link = at("one/kept").join(name);
+        if cfg!(windows) && link_elsewhere(&link) {
+            assert_eq!(sent(&link), Err(TlsFileProblem::Outside), "{name}");
+
+            // Nor is what is there opened, not even to know what it is: a pipe tells.
+            #[cfg(windows)]
+            {
+                let own = person.dir.path().file_name().unwrap().display();
+                let pipe = format!(r"\\.\pipe\spelaion{own}{name}");
+                let runtime = tokio::runtime::Runtime::new().unwrap();
+                let _here = runtime.enter();
+                let pipes = tokio::net::windows::named_pipe::ServerOptions::new();
+                let server = pipes.create(&pipe).unwrap();
+                std::fs::remove_file(&link).unwrap();
+                std::os::windows::fs::symlink_file(&pipe, &link).unwrap();
+                for place in ["one/kept", "persons/team/kept"] {
+                    let told = sent(&at(place).join(name));
+                    assert_eq!(told, Err(TlsFileProblem::Outside), "{place}/{name}");
+                }
+                let opened =
+                    tokio::time::timeout(std::time::Duration::from_millis(50), server.connect());
+                let opened = runtime.block_on(opened);
+                assert!(opened.is_err(), "{name}: somebody opened it");
+            }
+        }
+    }
 }
 
 /// A send compares them with what is trusted before anybody says yes: it would have connected there
@@ -313,6 +403,7 @@ fn a_link_that_is_above_a_teams_folder_is_not_followed() {
     assert!(team_known_hosts(&team).unwrap().is_some());
     assert_eq!(profiles_in(&team, FileOf::Team).len(), 1);
     assert_eq!(authority_files(&open).len(), 1);
+    persons_file(&open, at(ca).to_str().unwrap()).unwrap();
     find(&open, "x").unwrap();
     references_in(&team, FileOf::Team).unwrap();
     Types::of_the_team(&team).unwrap();
@@ -328,6 +419,8 @@ fn a_link_that_is_above_a_teams_folder_is_not_followed() {
     assert_eq!(authority_files(&open), []);
     let told = check_authorities(&team, &team.join("environments"), open.says.tls.as_ref());
     assert_eq!(told, [("ca.pem".to_owned(), TlsFileProblem::Outside)]);
+    let told = persons_file(&open, at(ca).to_str().unwrap());
+    assert_eq!(told, Err(TlsFileProblem::Outside));
     let told = folder.is_taken("e");
     assert!(matches!(told, Err(SaveError::Link { .. })), "{told:?}");
     // As it looks for them before its profiles, `known_hosts` is what it tells.

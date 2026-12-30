@@ -1388,7 +1388,7 @@
     "notWhole": "in a team's environment it is named by its whole path",
     "notThere": "the file is not there",
     "notAFile": "it is not a file, or it is too large to be a certificate",
-    "outside": "it is outside the team's environments",
+    "outside": "a link takes it out of the team's folder",
     "unreadable": "it could not be read: {{detail}}",
     "noCertificate": "there is no certificate in it, as PEM or in a .pfx",
     "noKey": "there is no private key in it, as PEM or in a .pfx",
