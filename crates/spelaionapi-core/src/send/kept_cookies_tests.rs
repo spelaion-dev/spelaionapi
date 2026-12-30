@@ -15,6 +15,8 @@ const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 struct Memory {
     entries: Mutex<HashMap<String, String>>,
     is_gone: Mutex<bool>,
+    /// It deletes nothing, and says so.
+    is_stuck: Mutex<bool>,
 }
 
 impl Keychain for Memory {
@@ -30,8 +32,18 @@ impl Keychain for Memory {
         Ok(())
     }
     fn delete(&self, entry: &str) -> Result<(), KeychainError> {
+        if *self.is_stuck.lock().unwrap() {
+            return Err(stuck());
+        }
         self.entries.lock().unwrap().remove(entry);
         Ok(())
+    }
+}
+
+fn stuck() -> KeychainError {
+    KeychainError::Failed {
+        entry: "api/cookies".into(),
+        message: "it is busy".into(),
     }
 }
 
@@ -154,6 +166,7 @@ fn nothing_is_kept_until_it_is_chosen_and_only_there() {
     app.keep(PROD.into(), now()).unwrap();
     assert_eq!((computer.files().len(), computer.keys()), (1, 1));
     assert!(app.kept(&own(PROD)).on);
+    drop(app);
     let again = computer.app();
     assert_eq!(sent(&again, PROD, now()).as_deref(), Some("sid=1"));
     assert_eq!(sent(&again, TEST, now()), None);
@@ -196,6 +209,7 @@ fn a_file_that_is_not_its_own_does_not_open_and_is_told() {
         assert_eq!(std::fs::read(&test).unwrap(), bytes, "{change}");
         set(&app, TEST, "sid=new", now());
         assert_eq!(app.kept(&own(TEST)).problem, None);
+        drop(app);
         let again = computer.app();
         assert_eq!(sent(&again, TEST, now()).as_deref(), Some("sid=new"));
     }
@@ -236,6 +250,7 @@ fn with_no_keychain_nothing_is_kept_and_what_there_was_is_left_as_it_is() {
     set(&app, PROD, "sid=3", now());
     assert_eq!(std::fs::read(&file).unwrap(), bytes);
     *computer.keychain.is_gone.lock().unwrap() = false;
+    drop(app);
     let again = computer.app();
     assert_eq!(sent(&again, PROD, now()).as_deref(), Some("sid=1"));
 }
@@ -292,6 +307,7 @@ fn turning_it_off_deletes_the_file_and_its_key() {
     assert_eq!(sent(&app, PROD, now() + DAY).as_deref(), Some("sid=1"));
     set(&app, PROD, "sid=3", now());
     assert_eq!(computer.files().len(), 0);
+    drop(app);
     assert_eq!(sent(&computer.app(), PROD, now()), None);
 }
 
@@ -304,6 +320,7 @@ fn deleting_them_all_leaves_the_choice() {
     app.clear(&own(PROD));
     app.save(&own(PROD), now());
     assert_eq!(std::fs::read(&file).unwrap(), b"SpelaionAPI cookies 1\n");
+    drop(app);
     let again = computer.app();
     assert_eq!(sent(&again, PROD, now()), None);
     assert_eq!(
@@ -314,6 +331,7 @@ fn deleting_them_all_leaves_the_choice() {
         }
     );
     set(&again, PROD, "sid=2", now());
+    drop(again);
     assert_eq!(sent(&computer.app(), PROD, now()).as_deref(), Some("sid=2"));
 }
 
@@ -330,4 +348,97 @@ fn the_file_of_an_environment_that_is_not_opened_again_loses_them() {
     computer.app().forget_old(now() + 31 * DAY);
     assert_eq!(std::fs::read(&old).unwrap(), b"SpelaionAPI cookies 1\n");
     assert_eq!(std::fs::read(&new).unwrap(), was);
+}
+
+/// Two that wrote them would each lose the other's, or keep again what was turned off.
+#[test]
+fn another_window_neither_uses_nor_writes_what_one_has() {
+    let computer = Computer::new();
+    let file = computer.with_one(PROD, "sid=1");
+    let first = computer.app();
+    assert_eq!(sent(&first, PROD, now()).as_deref(), Some("sid=1"));
+    let was = std::fs::read(&file).unwrap();
+
+    let second = computer.app();
+    let in_use = Kept {
+        on: true,
+        problem: Some(KeptProblem::InUse),
+    };
+    assert_eq!(sent(&second, PROD, now()), None);
+    assert_eq!(second.kept(&own(PROD)), in_use);
+    set(&second, PROD, "sid=2", now());
+    second.save(&own(PROD), now());
+    second.forget_old(SystemTime::now() + 365 * DAY);
+    assert_eq!(second.keep(PROD.into(), now()), Err(KeptProblem::InUse));
+    assert_eq!(second.keep(TEST.into(), now()), Err(KeptProblem::InUse));
+    assert_eq!(second.keep_no_more(PROD), Err(KeptProblem::InUse));
+    // There is nothing of this one to delete.
+    second.keep_no_more(TEST).unwrap();
+    assert_eq!(std::fs::read(&file).unwrap(), was);
+    assert_eq!((computer.files().len(), computer.keys()), (1, 1));
+
+    // What the first turns off stays off, whatever the second has.
+    first.keep_no_more(PROD).unwrap();
+    set(&second, PROD, "sid=3", now());
+    second.save(&own(PROD), now());
+    assert_eq!((computer.files().len(), computer.keys()), (0, 0));
+    drop((first, second));
+    let again = computer.app();
+    assert_eq!(sent(&again, PROD, now()), None);
+    assert_eq!(again.kept(&own(PROD)), Kept::default());
+    again.keep(PROD.into(), now()).unwrap();
+}
+
+#[test]
+fn while_its_key_is_there_it_is_not_said_to_be_off() {
+    for is_gone in [true, false] {
+        let computer = Computer::new();
+        computer.with_one(PROD, "sid=1");
+        let keychain = &computer.keychain;
+        // One that had opened it, and one that had not.
+        for is_opened in [true, false] {
+            let app = computer.app();
+            if is_opened {
+                assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=1"));
+            }
+            let (switch, why) = if is_gone {
+                (&keychain.is_gone, KeychainError::Unavailable)
+            } else {
+                (&keychain.is_stuck, stuck())
+            };
+            *switch.lock().unwrap() = true;
+            for _ in 0..2 {
+                let told = app.keep_no_more(PROD);
+                assert_eq!(told, Err(KeptProblem::Keychain(why.clone())));
+                assert_eq!((computer.files().len(), computer.keys()), (1, 1));
+            }
+            *switch.lock().unwrap() = false;
+            assert!(!is_opened || app.kept(&own(PROD)).on);
+        }
+        let app = computer.app();
+        app.keep_no_more(PROD).unwrap();
+        assert_eq!((computer.files().len(), computer.keys()), (0, 0));
+    }
+}
+
+#[test]
+fn a_file_that_cannot_be_deleted_has_no_key_and_is_told_each_time() {
+    let computer = Computer::new();
+    let file = computer.with_one(PROD, "sid=1");
+    let app = computer.app();
+    assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=1"));
+    std::fs::remove_file(&file).unwrap();
+    std::fs::create_dir(&file).unwrap();
+    for _ in 0..2 {
+        let told = app.keep_no_more(PROD);
+        assert!(matches!(told, Err(KeptProblem::NotDeleted(_))), "{told:?}");
+        assert_eq!(computer.keys(), 0);
+    }
+    // Nor is another key made for it.
+    set(&app, PROD, "sid=2", now());
+    app.save(&own(PROD), now());
+    assert_eq!(computer.keys(), 0);
+    std::fs::remove_dir(&file).unwrap();
+    app.keep_no_more(PROD).unwrap();
+    assert_eq!(app.kept(&own(PROD)), Kept::default());
 }

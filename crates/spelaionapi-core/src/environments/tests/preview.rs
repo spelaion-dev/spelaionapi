@@ -997,6 +997,17 @@ async fn a_session_that_is_kept_goes_with_the_next_send_and_is_seen_before() {
     }
     assert!(is_written());
 
+    // Closed once what was writing them ends: another that is open would not read them.
+    drop(client);
+    let lock = std::fs::File::open(person.personal().join("api/cookies.lock")).unwrap();
+    for _ in 0..100 {
+        if lock.try_lock().is_ok() {
+            break;
+        }
+        tokio::time::sleep(std::time::Duration::from_millis(50)).await;
+    }
+    drop(lock);
+
     let shown = person.unsent(get(&address)).preview(&app(), &untouched());
     let cookie = header_of(&shown.unwrap(), "Cookie").0;
     assert_eq!(cookie, "sid=<?>; lang=<?>");

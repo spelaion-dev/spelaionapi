@@ -838,6 +838,11 @@ pub enum SendProblemItem {
         #[specta(type = Number)]
         seconds: f64,
     },
+    /// It was asked for the key of the cookies that are kept.
+    KeychainSilent {
+        #[specta(type = Number)]
+        seconds: f64,
+    },
     Internal,
 }
 
@@ -910,6 +915,9 @@ impl From<&SendProblem> for SendProblemItem {
             SendProblem::TooLong => Self::TooLong,
             SendProblem::TimedOut { limit, after } => Self::TimedOut {
                 limit: limit.into(),
+                seconds: after.as_secs_f64(),
+            },
+            SendProblem::KeychainSilent { after } => Self::KeychainSilent {
                 seconds: after.as_secs_f64(),
             },
             SendProblem::Internal => Self::Internal,

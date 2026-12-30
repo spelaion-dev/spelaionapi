@@ -143,14 +143,26 @@ impl Shared {
             .flatten()
     }
 
-    /// Once the ones that were kept are read.
-    async fn cookies_opened(&self, environment: &Option<String>) {
+    /// Once the ones that were kept are read, which can wait for the keychain for as long as it
+    /// takes: `within` holds here too.
+    async fn cookies_opened(
+        &self,
+        environment: &Option<String>,
+        within: Option<Deadline>,
+        lifecycle: &Lifecycle,
+    ) -> Result<(), SendError> {
         if self.cookies.is_to_be_opened(environment) {
             let (cookies, environment) = (self.cookies.clone(), environment.clone());
             let opening = move || cookies.open(&environment, SystemTime::now());
             // With no thread for it they are not read, and it is sent without them.
-            let _ = tokio::task::spawn_blocking(opening).await;
+            let opening = tokio::task::spawn_blocking(opening);
+            if let Err(Passed(deadline)) = Deadline::hold(within, lifecycle, opening).await {
+                let after = deadline.after;
+                let problem = SendProblem::KeychainSilent { after };
+                return Err(SendError::new(lifecycle.phase(), problem).unsent());
+            }
         }
+        Ok(())
     }
 
     /// Nobody waits for it: the send goes on.
@@ -563,7 +575,9 @@ async fn answer_to(
     let within = to_connect(limit, whole, lifecycle);
     let route = way::find(terms, outgoing, within, lifecycle).await?;
     let key = Key::of(outgoing, terms, route);
-    shared.cookies_opened(&key.environment).await;
+    shared
+        .cookies_opened(&key.environment, within, lifecycle)
+        .await?;
     let cookie = shared.cookie_for(&key.environment, outgoing);
     if let Some(cookie) = &cookie {
         secrets.note_cookies(cookie);

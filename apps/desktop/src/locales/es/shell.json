@@ -524,6 +524,7 @@
       "connect": "El servidor no ha aceptado la conexión en {{seconds}} s.",
       "whole": "La respuesta no ha llegado entera en {{seconds}} s."
     },
+    "keychainSilent": "El llavero del sistema no ha dado la clave de las cookies conservadas en {{seconds}} s. Puede que esté esperando a que lo desbloquees.",
     "internal": "Error interno al enviar.",
     "fileCut": "El archivo {{file}} se ha acortado mientras se enviaba.",
     "fileUnread": "El resto del archivo {{file}} no se ha podido leer.",
@@ -1375,6 +1376,7 @@
     "untilHelpKept": "Vacío: hasta que pasen 30 días sin usarse. Como mucho, 400 días.",
     "kept": {
       "noPlace": "No hay carpeta personal donde conservar las cookies.",
+      "inUse": "Las tiene otra ventana abierta de SpelaionAPI. Para usarlas aquí, o para cambiar si se conservan, cierra las dos y abre una.",
       "notOpened": "Lo que se había conservado de ellas no se ha podido abrir, así que ninguna de esas se usa. Las próximas que ponga un servidor se vuelven a conservar.",
       "keychain": "No se conservan: {{problem}}",
       "notRead": "El archivo donde se conservan no se ha podido leer, así que no se usan: {{detail}}.",

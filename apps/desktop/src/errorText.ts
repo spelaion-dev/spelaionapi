@@ -148,6 +148,7 @@ function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string
 export function keptProblemText(t: Say, problem: KeptProblemItem): string {
   switch (problem.kind) {
     case "noPlace":
+    case "inUse":
     case "notOpened":
       return t(`cookies.kept.${problem.kind}`);
     case "keychain":
@@ -695,6 +696,8 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t("send.tooLong"), detail: null };
     case "timedOut":
       return { text: t(`send.timedOut.${problem.limit}`, { seconds: problem.seconds }), detail: null };
+    case "keychainSilent":
+      return { text: t("send.keychainSilent", { seconds: problem.seconds }), detail: null };
     case "internal":
       return { text: t("send.internal"), detail: null };
     default: {

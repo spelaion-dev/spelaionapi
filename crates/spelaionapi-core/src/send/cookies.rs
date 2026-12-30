@@ -234,11 +234,11 @@ impl Cookies {
         let Some(files) = &self.files else {
             return Ok(());
         };
-        let done = files.turn_off(environment);
+        files.turn_off(environment)?;
         let mut jars = self.jars();
         jars.looked.insert(environment.to_owned());
         jars.kept.remove(environment);
-        done
+        Ok(())
     }
 
     pub fn forget_old(&self, now: SystemTime) {

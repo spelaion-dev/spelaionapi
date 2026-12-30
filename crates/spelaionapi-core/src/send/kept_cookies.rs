@@ -3,9 +3,10 @@
 //! Only bytes and files are here: which cookies there are, `cookies.rs` says.
 
 use std::collections::HashMap;
+use std::fs::TryLockError;
 use std::io;
 use std::path::PathBuf;
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
 use std::time::{Duration, SystemTime};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
@@ -28,6 +29,10 @@ pub(super) const UNUSED: Duration = Duration::from_secs(30 * 24 * 60 * 60);
 pub enum KeptProblem {
     #[error("there is no folder to keep the cookies in")]
     NoPlace,
+    /// Another program that is running has the files: two that wrote them would each lose the
+    /// other's, or keep again what the person turned off.
+    #[error("another window of SpelaionAPI has the cookies that are kept")]
+    InUse,
     #[error("{0}")]
     Keychain(KeychainError),
     /// Its key is gone, or it is not the file that was written.
@@ -79,6 +84,9 @@ pub struct Kept {
 pub(super) struct Files {
     folder: PathBuf,
     keychain: Arc<dyn Keychain>,
+    /// Tried once, the first time that a file is needed. Locked until this goes, or the program
+    /// ends however it ends.
+    claim: OnceLock<Result<std::fs::File, KeptProblem>>,
     /// By the name of the file. Each has its own lock: one that waits stops no other.
     all: Mutex<HashMap<String, Arc<Mutex<File>>>>,
 }
@@ -92,8 +100,32 @@ impl Files {
         Self {
             folder,
             keychain,
+            claim: OnceLock::new(),
             all: Mutex::default(),
         }
+    }
+
+    /// Whether the files are of this program. With no claim none is read nor written.
+    fn claimed(&self) -> Result<(), KeptProblem> {
+        let claim = self.claim.get_or_init(|| {
+            let not_read = |error: io::Error| KeptProblem::NotRead(error.to_string());
+            let file = self.folder.with_extension("lock");
+            if let Some(folder) = file.parent() {
+                std::fs::create_dir_all(folder).map_err(not_read)?;
+            }
+            let claim = std::fs::File::options()
+                .create(true)
+                .truncate(false)
+                .write(true)
+                .open(file)
+                .map_err(not_read)?;
+            match claim.try_lock() {
+                Ok(()) => Ok(claim),
+                Err(TryLockError::WouldBlock) => Err(KeptProblem::InUse),
+                Err(TryLockError::Error(error)) => Err(not_read(error)),
+            }
+        });
+        claim.as_ref().map(|_| ()).map_err(Clone::clone)
     }
 
     fn of(&self, environment: &str) -> Arc<Mutex<File>> {
@@ -128,7 +160,21 @@ impl Files {
         found(!matches!(*file, File::Off), text);
     }
 
+    fn is_there(&self, environment: &str) -> bool {
+        let looked = std::fs::symlink_metadata(self.path(environment));
+        !looked.is_err_and(|error| error.kind() == io::ErrorKind::NotFound)
+    }
+
     fn read(&self, environment: &str) -> (File, Option<Vec<u8>>) {
+        if let Err(problem) = self.claimed() {
+            let is_there = self.is_there(environment);
+            let file = if is_there {
+                File::Closed(problem)
+            } else {
+                File::Off
+            };
+            return (file, None);
+        }
         let written = match std::fs::read(self.path(environment)) {
             Ok(written) => written,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return (File::Off, None),
@@ -174,6 +220,7 @@ impl Files {
             File::On { .. } => return Ok(()),
             File::Closed(problem) => return Err(problem.clone()),
         }
+        self.claimed()?;
         let key = self.new_key(environment)?;
         let written = match text() {
             None => self.write(environment, START),
@@ -191,26 +238,35 @@ impl Files {
         Ok(())
     }
 
-    /// Deletes the file of an environment, and then its key. What it had is no longer there even if
-    /// the key could not be deleted.
+    /// Deletes the key of an environment, and then its file: without it nobody opens what is left.
+    /// While the key cannot be deleted all is as it was, for it to be told again the next time.
     pub fn turn_off(&self, environment: &str) -> Result<(), KeptProblem> {
         let file = self.of(environment);
         let mut file = locked(&file);
-        let path = self.path(environment);
-        match std::fs::remove_file(path) {
+        let was_on = matches!(*file, File::On { .. } | File::Closed(_));
+        // There may be none, and never have been: its keychain is not asked for anything.
+        if !was_on && !self.is_there(environment) {
+            *file = File::Off;
+            return Ok(());
+        }
+        self.claimed()?;
+        // `forget` takes having no keychain for having forgotten.
+        if !self.keychain.available() {
+            return Err(KeychainError::Unavailable.into());
+        }
+        forget(self.keychain.as_ref(), &entry(environment), &[])?;
+        match std::fs::remove_file(self.path(environment)) {
             Ok(()) => {}
-            // There may be none, and never have been: its keychain is not asked for anything.
-            Err(error) if error.kind() == io::ErrorKind::NotFound => {
-                let was_on = matches!(*file, File::On { .. } | File::Closed(_));
-                *file = File::Off;
-                if !was_on {
-                    return Ok(());
-                }
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => {
+                let problem = KeptProblem::NotDeleted(error.to_string());
+                // Nothing is written there again.
+                *file = File::Closed(problem.clone());
+                return Err(problem);
             }
-            Err(error) => return Err(KeptProblem::NotDeleted(error.to_string())),
         }
         *file = File::Off;
-        Ok(forget(self.keychain.as_ref(), &entry(environment), &[])?)
+        Ok(())
     }
 
     /// Writes what `text` gives, which is asked for once nobody else can write. Only where they are
@@ -263,6 +319,10 @@ impl Files {
     /// Takes the cookies out of the files that nobody wrote for so long that all of them are over:
     /// no environment may ever be opened again. That they are kept stays said.
     pub fn forget_old(&self, now: SystemTime) {
+        // Who has them does it.
+        if self.claimed().is_err() {
+            return;
+        }
         // One that cannot be looked at is over all the same when it is opened.
         let files = std::fs::read_dir(&self.folder).into_iter().flatten();
         for file in files.flatten() {

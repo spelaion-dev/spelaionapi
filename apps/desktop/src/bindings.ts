@@ -1734,12 +1734,16 @@ export type KeptItem_Serialize = {
 export type KeptProblemItem = KeptProblemItem_Serialize | KeptProblemItem_Deserialize;
 
 /**  Why the cookies of an environment are not kept, or the ones that were are not there. */
-export type KeptProblemItem_Deserialize = { kind: "noPlace" } | { kind: "keychain"; problem: SecretProblemItem_Deserialize } | 
+export type KeptProblemItem_Deserialize = { kind: "noPlace" } | 
+/**  Another window of the app has them. */
+{ kind: "inUse" } | { kind: "keychain"; problem: SecretProblemItem_Deserialize } | 
 /**  Its key is gone, or it is not the file that was written. */
 { kind: "notOpened" } | { kind: "notRead"; detail: string } | { kind: "notWritten"; detail: string } | { kind: "notDeleted"; detail: string };
 
 /**  Why the cookies of an environment are not kept, or the ones that were are not there. */
-export type KeptProblemItem_Serialize = { kind: "noPlace" } | { kind: "keychain"; problem: SecretProblemItem_Serialize } | 
+export type KeptProblemItem_Serialize = { kind: "noPlace" } | 
+/**  Another window of the app has them. */
+{ kind: "inUse" } | { kind: "keychain"; problem: SecretProblemItem_Serialize } | 
 /**  Its key is gone, or it is not the file that was written. */
 { kind: "notOpened" } | { kind: "notRead"; detail: string } | { kind: "notWritten"; detail: string } | { kind: "notDeleted"; detail: string };
 
@@ -2649,7 +2653,9 @@ hop?: number | null; host: string; problem: RouteProblemItem } |
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
 /**  To be decoded it takes more memory than it can. */
-{ kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
+{ kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | 
+/**  It was asked for the key of the cookies that are kept. */
+{ kind: "keychainSilent"; seconds: number } | { kind: "internal" };
 
 /**  What failed. `detail` is what the system or a library said. */
 export type SendProblemItem_Serialize = { kind: "nameNotFound"; host: string; detail: string } | { kind: "notReached"; host: string; port: number; reason: UnreachedItem; detail: string } | 
@@ -2666,7 +2672,9 @@ hop: number | null; host: string; problem: RouteProblemItem } |
 /**  A file of the body got shorter while it was sent. */
 { kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
 /**  To be decoded it takes more memory than it can. */
-{ kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | { kind: "internal" };
+{ kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | 
+/**  It was asked for the key of the cookies that are kept. */
+{ kind: "keychainSilent"; seconds: number } | { kind: "internal" };
 
 /**  Where a send is: the core's own state, whole each time. */
 export type SendStateItem = SendStateItem_Serialize | SendStateItem_Deserialize;

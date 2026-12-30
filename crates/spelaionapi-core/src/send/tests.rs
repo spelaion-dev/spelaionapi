@@ -7,6 +7,7 @@ use rustls::client::danger::{HandshakeSignatureValid, ServerCertVerified, Server
 use rustls::pki_types::{CertificateDer, PrivateKeyDer, ServerName, UnixTime};
 use rustls::{DigitallySignedStruct, Error, ServerConfig, SignatureScheme};
 use spelaion_files::Secret;
+use spelaion_files::keychain::KeychainError;
 use tokio::net::TcpListener;
 
 use super::tls::TlsConfigs;
@@ -298,4 +299,100 @@ async fn what_a_proxy_is_told_is_known_though_its_connection_never_opens() {
     let mut known = KnownSecrets::default();
     secrets.add_to(&mut known);
     assert_eq!(known.out_of("no proxied-by-me here"), "no *** here");
+}
+
+/// A keychain with a key, which gives it only while it is not held.
+#[derive(Default)]
+struct Slow {
+    key: Mutex<Option<Secret>>,
+    is_held: Mutex<bool>,
+    changed: Condvar,
+}
+
+impl Slow {
+    fn hold(&self, is_held: bool) {
+        *self.is_held.lock().unwrap() = is_held;
+        self.changed.notify_all();
+    }
+}
+
+impl Keychain for Slow {
+    fn available(&self) -> bool {
+        true
+    }
+    fn get(&self, _: &str) -> Result<Option<Secret>, KeychainError> {
+        let is_held = self.is_held.lock().unwrap();
+        let (_now, waited) = (self.changed)
+            .wait_timeout_while(is_held, AT_MOST, |is_held| *is_held)
+            .unwrap();
+        assert!(!waited.timed_out(), "the send waited for it");
+        Ok(self.key.lock().unwrap().clone())
+    }
+    fn set(&self, _: &str, secret: &Secret) -> Result<(), KeychainError> {
+        *self.key.lock().unwrap() = Some(secret.clone());
+        Ok(())
+    }
+    fn delete(&self, _: &str) -> Result<(), KeychainError> {
+        Ok(())
+    }
+}
+
+/// Whichever of the limits is the first: it says the keychain, and the server is asked for nothing.
+#[tokio::test]
+async fn a_slow_keychain_is_within_the_limits_of_a_send() {
+    let person = tempfile::tempdir().unwrap();
+    let keychain = Arc::new(Slow::default());
+    let own = Some("prod".to_owned());
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let address = format!("http://{}/", listener.local_addr().unwrap());
+    let outgoing = || Outgoing::new("GET", &address, &[], "").unwrap();
+    let opened = || Client::keeping_cookies(person.path(), keychain.clone());
+
+    let before = opened();
+    before.keep_cookies("prod".into()).unwrap();
+    let cookies = &before.shared.cookies;
+    let set = [b"sid=1".as_slice()].into_iter();
+    assert!(cookies.take(&own, &outgoing(), set, SystemTime::now()));
+    cookies.save(&own, SystemTime::now());
+    drop(before);
+
+    let (short, long) = (Duration::from_millis(200), Duration::from_secs(20));
+    let client = opened();
+    keychain.hold(true);
+    for (connect, whole) in [(long, Some(short)), (short, None), (short, Some(long))] {
+        let terms = Terms {
+            environment: own.clone(),
+            limits: Limits { connect, whole },
+            ..Terms::default()
+        };
+        let state = client.send(outgoing(), terms).ended().await;
+        let SendState::Failed(failure) = state else {
+            panic!("{state:?}");
+        };
+        let problem = SendProblem::KeychainSilent { after: short };
+        assert_eq!(failure.error.problem, problem);
+        assert_eq!(failure.error.arrival, Arrival::No);
+    }
+    let nobody = tokio::time::timeout(short, listener.accept()).await;
+    assert!(nobody.is_err());
+
+    // It answers at last: the next send has them.
+    keychain.hold(false);
+    let mut sending = client.send(
+        outgoing(),
+        Terms {
+            environment: own.clone(),
+            ..Terms::default()
+        },
+    );
+    let (server, _) = listener.accept().await.unwrap();
+    let mut asked = Vec::new();
+    while !asked.ends_with(b"\r\n\r\n") {
+        server.readable().await.unwrap();
+        // It may have nothing yet.
+        let _ = server.try_read_buf(&mut asked);
+    }
+    let asked = String::from_utf8(asked).unwrap().to_lowercase();
+    assert!(asked.contains("cookie: sid=1"), "{asked}");
+    sending.cancel();
 }
