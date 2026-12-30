@@ -2,7 +2,7 @@ import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fileProblemText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
-import { keyOf, requestCount, type Row, rowsOf, spotNext, type Tree, type TreeView, wordsOf } from "../tree";
+import { choosing, chosenIn, chosenKeys, keyOf, requestCount, type Row, rowsOf, spotNext, type Tree, type TreeView, withAllTo, withOther, wordsOf } from "../tree";
 import { EmptyState } from "./EmptyState";
 import { Icon, type IconName } from "./Icons";
 import { Menu, type MenuItem } from "./Menu";
@@ -36,6 +36,8 @@ export function RequestsPanel({
   const { filter, open, selected } = view;
   const words = useMemo(() => wordsOf(filter), [filter]);
   const rows = useMemo(() => (tree === null ? [] : rowsOf(tree, open, words)), [tree, open, words]);
+  const chosen = useMemo(() => chosenKeys(view), [view]);
+  const items = useMemo(() => (tree === null ? [] : chosenIn(tree, view)), [tree, view]);
   const node = selected === null ? undefined : tree?.nodes.get(keyOf(selected));
 
   const onToggle = (folder: string, toOpen: boolean) =>
@@ -45,12 +47,14 @@ export function RequestsPanel({
       else next.delete(folder);
       return { ...now, open: next };
     });
+  /** What a filter hides is no longer chosen with the others. */
+  const onFilter = (to: string) => onView((now) => ({ ...choosing(now, now.passing || now.selected === null ? [] : [now.selected]), filter: to }));
   const onFilterKey = (event: KeyboardEvent) => {
     // With one of these it is a key of the app: Ctrl+Enter sends.
     if (event.ctrlKey || event.metaKey || event.altKey) return;
     if (event.key === "Escape" && filter !== "") {
       event.preventDefault();
-      onView((now) => ({ ...now, filter: "" }));
+      onFilter("");
     } else if (event.key === "ArrowDown") {
       event.preventDefault();
       list.current?.focus();
@@ -59,11 +63,17 @@ export function RequestsPanel({
       const requests = rows.flatMap((row) => (row.node.kind === "request" ? [row.node] : []));
       const target = requests.find(({ id }) => selected?.kind === "request" && id === selected.id) ?? requests[0];
       if (target === undefined) return;
-      onView((now) => ({ ...now, selected: { kind: "request", id: target.id } }));
+      onView((now) => choosing(now, [{ kind: "request", id: target.id }]));
       actions.open(target.id, true);
     }
   };
 
+  /** Whether the menu of a row is of all that is chosen. */
+  const isSeveral = (row: Row) => items.length > 1 && chosen.has(keyOf(row.node));
+  const menuName = (row: Row | null) => {
+    if (row === null) return t("tree.label");
+    return isSeveral(row) ? t("tree.actionsOfAll", { count: items.length }) : t("tree.actions", { name: row.node.name });
+  };
   const menuItems = (row: Row | null): readonly MenuItem[] => {
     const collection: MenuItem = { id: "newCollection", label: t("palette.commands.new_collection"), onSelect: () => actions.newFolder(null) };
     const postman: MenuItem = { id: "importPostman", label: t("palette.commands.import_postman"), onSelect: onImport };
@@ -76,6 +86,23 @@ export function RequestsPanel({
       onSelect: () => actions.sort(inside),
     });
     if (row === null) return [collection, postman, openFolder, alphabetical(null, tree?.ordered === true)];
+    /** What is done with one and with several. */
+    const withAll = (all: typeof items): readonly MenuItem[] => {
+      // What a file that does not load says is not known, so it is not written again.
+      const broken = all.some((one) => tree?.nodes.get(keyOf(one))?.problem !== null);
+      const next = (by: -1 | 1, label: string): MenuItem => {
+        const spot = tree === null || broken ? null : spotNext(tree, all, by);
+        return { id: by < 0 ? "up" : "down", label, disabled: spot === null, onSelect: () => spot && actions.place(all, spot) };
+      };
+      return [
+        { id: "duplicate", label: t("tree.duplicate"), disabled: broken, onSelect: () => actions.duplicate(all) },
+        { id: "move", label: t("tree.move"), onSelect: () => actions.move(all) },
+        next(-1, t("tree.up")),
+        next(1, t("tree.down")),
+      ];
+    };
+    const remove = (all: typeof items): MenuItem => ({ id: "delete", label: t("tree.delete"), separatorBefore: true, danger: true, onSelect: () => actions.remove(all) });
+    if (isSeveral(row)) return [...withAll(items), remove(items)];
     const { kind, id, problem } = row.node;
     if (row.node.kind === "folder" && row.node.team !== null) {
       const away = problem !== null;
@@ -89,12 +116,7 @@ export function RequestsPanel({
       ];
     }
     const item = { kind, id };
-    // What a file that does not load says is not known, so it is not written again.
     const broken = problem !== null;
-    const next = (by: -1 | 1, label: string): MenuItem => {
-      const spot = tree === null || broken ? null : spotNext(tree, item, by);
-      return { id: by < 0 ? "up" : "down", label, disabled: spot === null, onSelect: () => spot && actions.place(item, spot) };
-    };
     const first: readonly MenuItem[] =
       kind === "request"
         ? [{ id: "open", label: t("tree.open"), disabled: broken, onSelect: () => actions.open(id, true) }]
@@ -105,13 +127,10 @@ export function RequestsPanel({
     return [
       ...first,
       { id: "rename", label: t("tree.rename"), separatorBefore: true, disabled: broken, onSelect: () => actions.rename(item) },
-      { id: "duplicate", label: t("tree.duplicate"), disabled: broken, onSelect: () => actions.duplicate(item) },
-      { id: "move", label: t("tree.move"), onSelect: () => actions.move(item) },
-      next(-1, t("tree.up")),
-      next(1, t("tree.down")),
+      ...withAll([item]),
       ...(row.node.kind === "folder" ? [alphabetical(id, row.node.ordered)] : []),
       ...(kind === "folder" ? [{ id: "copyK6", label: t("tree.copyK6"), onSelect: () => actions.copyK6(id) }] : []),
-      { id: "delete", label: t("tree.delete"), separatorBefore: true, danger: true, onSelect: () => actions.remove(item) },
+      remove([item]),
     ];
   };
 
@@ -155,22 +174,26 @@ export function RequestsPanel({
               value={filter}
               onChange={(event) => {
                 const { value } = event.target;
-                onView((now) => ({ ...now, filter: value }));
+                onFilter(value);
               }}
               onKeyDown={onFilterKey}
             />
           </div>
           <p className="tree-count" role="status">
-            {words.length > 0 && t("tree.found", { count: requestCount(rows), total: tree.count })}
+            {[words.length > 0 && t("tree.found", { count: requestCount(rows), total: tree.count }), items.length > 1 && t("tree.chosen", { count: items.length })].filter(Boolean).join(" · ")}
           </p>
           <RequestTree
             handle={list}
             tree={tree}
             rows={rows}
             selected={selected}
+            chosen={chosen}
+            items={items}
             filtering={words.length > 0}
             actions={actions}
-            onSelect={(item) => onView((now) => ({ ...now, selected: item }))}
+            onSelect={(item) => onView((now) => choosing(now, [item]))}
+            onSelectTo={(item) => onView((now) => withAllTo(now, rows, item))}
+            onSelectAlso={(item) => onView((now) => withOther(now, item))}
             onToggle={onToggle}
             onMenu={(row, x, y) => setMenu({ row, x, y })}
           />
@@ -193,7 +216,7 @@ export function RequestsPanel({
         </div>
       )}
       {menu && (
-        <Menu x={menu.x} y={menu.y} label={menu.row === null ? t("tree.label") : t("tree.actions", { name: menu.row.node.name })} items={menuItems(menu.row)} onClose={() => setMenu(null)} />
+        <Menu x={menu.x} y={menu.y} label={menuName(menu.row)} items={menuItems(menu.row)} onClose={() => setMenu(null)} />
       )}
     </aside>
   );

@@ -1,7 +1,7 @@
-import { type KeyboardEvent, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
+import { type KeyboardEvent, type MouseEvent, type Ref, useEffect, useImperativeHandle, useLayoutEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { TreeItemItem } from "../bindings";
-import { canGoIn, inSight, isTeam, keyOf, movedTo, parentIndex, type Row, sameItem, type Spot, spotBeside, spotNext, type Tree } from "../tree";
+import { canGoIn, inSight, keyOf, movedTo, parentIndex, type Row, sameItem, type Spot, spotBeside, spotNext, type Tree } from "../tree";
 import { Icon } from "./Icons";
 
 /** How far the pointer moves before a press on a row becomes a drag, in CSS pixels. */
@@ -15,15 +15,15 @@ export type TreeActions = {
   /** Asks for its name; `null` for a collection. */
   readonly newFolder: (inside: string | null) => void;
   readonly rename: (item: TreeItemItem) => void;
-  readonly duplicate: (item: TreeItemItem) => void;
+  readonly duplicate: (items: readonly TreeItemItem[]) => void;
   /** Asks where. */
-  readonly move: (item: TreeItemItem) => void;
-  readonly moveTo: (item: TreeItemItem, inside: string | null) => void;
-  /** Puts it in a place of the order that the team chooses. */
-  readonly place: (item: TreeItemItem, spot: Spot) => void;
+  readonly move: (items: readonly TreeItemItem[]) => void;
+  readonly moveTo: (items: readonly TreeItemItem[], inside: string | null) => void;
+  /** Puts them, together, in a place of the order that the team chooses. */
+  readonly place: (items: readonly TreeItemItem[], spot: Spot) => void;
   /** Asks, and puts back in alphabetical order what is in a folder; with `null`, the collections. */
   readonly sort: (inside: string | null) => void;
-  readonly remove: (item: TreeItemItem) => void;
+  readonly remove: (items: readonly TreeItemItem[]) => void;
   /** Shows all its requests as a script for k6. */
   readonly copyK6: (folder: string) => void;
   readonly openFolder: () => void;
@@ -40,7 +40,7 @@ type Target =
   | { readonly kind: "beside"; readonly row: string; readonly after: boolean; readonly spot: Spot };
 
 type Drag = {
-  readonly item: TreeItemItem;
+  readonly items: readonly TreeItemItem[];
   readonly x: number;
   readonly y: number;
   readonly moving: boolean;
@@ -51,18 +51,18 @@ type Drag = {
 /** The part of a folder's row, at each end, that is beside it and not in it. */
 const EDGE = 0.25;
 
-/** Where `item` goes when it is left at `y` of `row`: 0 is its top and 1 its bottom. */
-function targetOn(tree: Tree, item: TreeItemItem, row: Row, y: number): Target | null {
+/** Where `items` go when they are left at `y` of `row`: 0 is its top and 1 its bottom. */
+function targetOn(tree: Tree, items: readonly TreeItemItem[], row: Row, y: number): Target | null {
   const { node } = row;
   const isFolder = node.kind === "folder";
   const edge = isFolder ? EDGE : 0.5;
   // Under an open folder is what is in it.
   const after = y >= 1 - edge && row.open !== true;
   if (after || y < edge) {
-    const spot = spotBeside(tree, item, node, after);
+    const spot = spotBeside(tree, items, node, after);
     if (spot !== null) return { kind: "beside", row: keyOf(node), after, spot };
   }
-  return isFolder && canGoIn(item, node.id) ? { kind: "in", inside: node.id } : null;
+  return isFolder && canGoIn(items, node.id) ? { kind: "in", inside: node.id } : null;
 }
 
 const sameTarget = (one: Target | null, other: Target | null) => JSON.stringify(one) === JSON.stringify(other);
@@ -73,25 +73,40 @@ const elementId = (item: TreeItemItem) => `tree-${keyOf(item)}`;
 /** The rows of the tree of requests: one tab stop, where the arrows move the selection. A click
  *  opens a folder or a request, Enter and a double click also take the focus to it, F2 gives it
  *  another name and Delete deletes it; dragging it to a folder moves it, and between two
- *  rows gives it that place, as Alt and the arrows do. Only the rows in sight are in the page. */
+ *  rows gives it that place, as Alt and the arrows do. Shift chooses all to where it goes, with a
+ *  click or an arrow, and Ctrl and a click one more; what is done is done with them all. Only the
+ *  rows in sight are in the page. */
 export function RequestTree({
   tree,
   rows,
   selected,
+  chosen,
+  items,
   filtering,
   actions,
   onSelect,
+  onSelectTo,
+  onSelectAlso,
   onToggle,
   onMenu,
   handle,
 }: {
   tree: Tree;
   rows: readonly Row[];
+  /** Where the keys are. */
   selected: TreeItemItem | null;
+  /** The keys of all that is chosen. */
+  chosen: ReadonlySet<string>;
+  /** What is done with what is chosen is done with these. */
+  items: readonly TreeItemItem[];
   /** Every folder is open then, and none can be closed. */
   filtering: boolean;
   actions: TreeActions;
   onSelect: (item: TreeItemItem) => void;
+  /** Chooses all the rows to that one. */
+  onSelectTo: (item: TreeItemItem) => void;
+  /** Chooses it with the others, or no longer. */
+  onSelectAlso: (item: TreeItemItem) => void;
   onToggle: (folder: string, open: boolean) => void;
   /** The menu of a row; with `null`, of the tree itself. */
   onMenu: (row: Row | null, x: number, y: number) => void;
@@ -102,6 +117,8 @@ export function RequestTree({
   useImperativeHandle(handle, () => list.current as HTMLUListElement);
   const [sight, setSight] = useState({ top: 0, height: 0, rowH: 0 });
   const [drag, setDrag] = useState<Drag | null>(null);
+  /** What a click gives the focus to is what it chooses. */
+  const pressed = useRef(false);
 
   useLayoutEffect(() => {
     const element = list.current;
@@ -136,14 +153,14 @@ export function RequestTree({
       let target: Target | null = null;
       if (under && row !== undefined) {
         const box = under.getBoundingClientRect();
-        target = targetOn(tree, drag.item, row, (event.clientY - box.top) / box.height);
-      } else if (under && canGoIn(drag.item, null)) target = { kind: "in", inside: null };
+        target = targetOn(tree, drag.items, row, (event.clientY - box.top) / box.height);
+      } else if (under && canGoIn(drag.items, null)) target = { kind: "in", inside: null };
       if (moving !== drag.moving || !sameTarget(target, drag.target)) setDrag({ ...drag, moving, target });
     };
     const onUp = () => {
       const { target } = drag;
-      if (drag.moving && target?.kind === "in") actions.moveTo(drag.item, target.inside);
-      else if (drag.moving && target?.kind === "beside") actions.place(drag.item, target.spot);
+      if (drag.moving && target?.kind === "in") actions.moveTo(drag.items, target.inside);
+      else if (drag.moving && target?.kind === "beside") actions.place(drag.items, target.spot);
       setDrag(null);
     };
     const stop = () => setDrag(null);
@@ -171,9 +188,10 @@ export function RequestTree({
     const { key } = event;
     if (event.altKey && !event.ctrlKey && !event.metaKey && !event.shiftKey && (key === "ArrowUp" || key === "ArrowDown")) {
       event.preventDefault();
-      const spot = current === undefined || current.node.problem !== null ? null : spotNext(tree, itemOf(current), key === "ArrowUp" ? -1 : 1);
+      const isBroken = items.some((item) => tree.nodes.get(keyOf(item))?.problem !== null);
+      const spot = isBroken ? null : spotNext(tree, items, key === "ArrowUp" ? -1 : 1);
       // One that is held down would ask again before the first one is done.
-      if (current !== undefined && spot !== null && !event.repeat) actions.place(itemOf(current), spot);
+      if (current !== undefined && spot !== null && !event.repeat) actions.place(items, spot);
       return;
     }
     if (event.ctrlKey || event.metaKey || event.altKey) return;
@@ -181,7 +199,8 @@ export function RequestTree({
     const to = rows[movedTo(key, index, rows.length, page) ?? -1];
     if (to !== undefined) {
       event.preventDefault();
-      onSelect(itemOf(to));
+      if (event.shiftKey) onSelectTo(itemOf(to));
+      else onSelect(itemOf(to));
       return;
     }
     if (current === undefined) return;
@@ -210,17 +229,23 @@ export function RequestTree({
         return;
       case "F2":
         event.preventDefault();
-        if (!isTeam(item.id)) actions.rename(item);
+        if (items.length === 1 && items[0] !== undefined) actions.rename(items[0]);
         return;
       case "Delete":
         event.preventDefault();
-        if (!isTeam(item.id)) actions.remove(item);
+        if (items.length > 0) actions.remove(items);
+        return;
+      case "Escape":
+        if (chosen.size < 2 && chosen.has(keyOf(item))) return;
+        event.preventDefault();
+        onSelect(item);
         return;
       case "ContextMenu":
       case "F10": {
         if (key === "F10" && !event.shiftKey) return;
         event.preventDefault();
         const box = document.getElementById(elementId(item))?.getBoundingClientRect();
+        if (!chosen.has(keyOf(item))) onSelect(item);
         onMenu(current, box ? box.left + box.width / 2 : 0, box?.bottom ?? 0);
         return;
       }
@@ -236,17 +261,28 @@ export function RequestTree({
       className="request-tree"
       role="tree"
       aria-label={t("tree.label")}
+      aria-multiselectable
       tabIndex={0}
       aria-activedescendant={current !== undefined && index >= from && index < to ? elementId(itemOf(current)) : undefined}
       data-drop-target={(drag?.target?.kind === "in" && drag.target.inside === null) || undefined}
       data-dragging={drag?.moving || undefined}
+      data-several={chosen.size > 1 || undefined}
+      onPointerDownCapture={() => {
+        pressed.current = true;
+      }}
+      onPointerUp={() => {
+        pressed.current = false;
+      }}
+      onBlur={() => {
+        pressed.current = false;
+      }}
       onScroll={(event) => {
         const top = event.currentTarget.scrollTop;
         setSight((now) => ({ ...now, top }));
       }}
       onKeyDown={onKey}
       onFocus={() => {
-        if (current === undefined && rows[0] !== undefined) onSelect(itemOf(rows[0]));
+        if (!pressed.current && current === undefined && rows[0] !== undefined) onSelect(itemOf(rows[0]));
       }}
       onContextMenu={(event) => {
         event.preventDefault();
@@ -262,24 +298,30 @@ export function RequestTree({
             key={keyOf(item)}
             row={row}
             index={from + n}
-            selected={sameItem(item, selected)}
+            current={sameItem(item, selected)}
+            chosen={chosen.has(keyOf(item))}
             drop={
               target?.kind === "in" && row.node.kind === "folder" && target.inside === row.node.id ? "in"
               : target?.kind === "beside" && target.row === keyOf(item) ? (target.after ? "after" : "before")
               : undefined
             }
-            onPress={() => {
-              onSelect(item);
-              press(row, false);
+            onPress={(event) => {
+              if (event.ctrlKey || event.metaKey) onSelectAlso(item);
+              else if (event.shiftKey) onSelectTo(item);
+              else {
+                onSelect(item);
+                press(row, false);
+              }
             }}
-            onOpen={() => {
+            onOpen={(event) => {
+              if (event.ctrlKey || event.metaKey || event.shiftKey) return;
               if (item.kind === "request") press(row, true);
             }}
             onMenu={(x, y) => {
-              onSelect(item);
+              if (!chosen.has(keyOf(item))) onSelect(item);
               onMenu(row, x, y);
             }}
-            onDragStart={(x, y) => setDrag({ item, x, y, moving: false, target: null })}
+            onDragStart={(x, y) => setDrag({ items: chosen.has(keyOf(item)) ? items : [item], x, y, moving: false, target: null })}
           />
         );
       })}
@@ -291,7 +333,8 @@ export function RequestTree({
 function TreeRow({
   row: { node, depth, open, at, of },
   index,
-  selected,
+  current,
+  chosen,
   drop,
   onPress,
   onOpen,
@@ -301,11 +344,13 @@ function TreeRow({
   row: Row;
   /** Its place among all the rows. */
   index: number;
-  selected: boolean;
+  /** Whether the keys are in it. */
+  current: boolean;
+  chosen: boolean;
   /** What is dragged would go in it, or beside it. */
   drop: "in" | "before" | "after" | undefined;
-  onPress: () => void;
-  onOpen: () => void;
+  onPress: (event: MouseEvent) => void;
+  onOpen: (event: MouseEvent) => void;
   onMenu: (x: number, y: number) => void;
   onDragStart: (x: number, y: number) => void;
 }) {
@@ -321,10 +366,11 @@ function TreeRow({
       aria-level={depth + 1}
       aria-posinset={at}
       aria-setsize={of}
-      aria-selected={selected}
+      aria-selected={chosen}
       aria-expanded={open ?? undefined}
       className="tree-row"
       data-row={index}
+      data-current={current || undefined}
       data-drop={drop}
       title={isFolder ? (node.team ?? node.name) : node.url === "" ? node.name : t("tree.requestTitle", { name: node.name, method: node.method, url: node.url })}
       onClick={onPress}

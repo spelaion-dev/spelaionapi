@@ -42,7 +42,7 @@ import {
 } from "../src/drafts.ts";
 import { isNoTime } from "../src/times.ts";
 import { suggestedName } from "../src/tabNames.ts";
-import { buildTree, canGoIn, folderSelected, inSight, isOrdered, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, wordsOf } from "../src/tree.ts";
+import { buildTree, canGoIn, choosing, chosenIn, chosenKeys, folderSelected, inSight, isOrdered, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, requestsIn, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, withAllTo, withOther, wordsOf } from "../src/tree.ts";
 
 const folder = (id, name = id.split("/").at(-1)) => ({ id, name, problem: null });
 const request = (id, name, url = "/x", method = "GET") => ({ id, name, says: { kind: "loaded", method, url } });
@@ -83,36 +83,141 @@ test("a place is beside another, and never where it already is", () => {
   const [orders, empty] = [item("folder", "shop/orders"), item("folder", "shop/empty")];
   const [asFolder, ping] = [item("request", "shop/orders"), item("request", "shop/ping")];
   // In the shop: orders, empty, the request called as a folder, ping.
-  assert.deepEqual(spotBeside(shop, ping, orders, false), { inside: "shop", before: orders });
-  assert.deepEqual(spotBeside(shop, ping, orders, true), { inside: "shop", before: empty });
-  assert.deepEqual(spotBeside(shop, orders, ping, true), { inside: "shop", before: null });
-  assert.equal(spotBeside(shop, ping, asFolder, true), null, "it is there");
-  assert.equal(spotBeside(shop, asFolder, ping, false), null, "it is there");
-  assert.equal(spotBeside(shop, ping, ping, false), null);
-  assert.deepEqual(spotBeside(shop, ping, item("request", "users/list"), true), { inside: "users", before: null }, "of another folder");
-  assert.equal(spotBeside(shop, ping, item("folder", "users"), false), null, "a request is in a collection");
-  assert.equal(spotBeside(shop, item("folder", "shop"), ping, false), null, "nothing goes inside itself");
+  assert.deepEqual(spotBeside(shop, [ping], orders, false), { inside: "shop", before: orders });
+  assert.deepEqual(spotBeside(shop, [ping], orders, true), { inside: "shop", before: empty });
+  assert.deepEqual(spotBeside(shop, [orders], ping, true), { inside: "shop", before: null });
+  assert.equal(spotBeside(shop, [ping], asFolder, true), null, "it is there");
+  assert.equal(spotBeside(shop, [asFolder], ping, false), null, "it is there");
+  assert.equal(spotBeside(shop, [ping], ping, false), null);
+  assert.deepEqual(spotBeside(shop, [ping], item("request", "users/list"), true), { inside: "users", before: null }, "of another folder");
+  assert.equal(spotBeside(shop, [ping], item("folder", "users"), false), null, "a request is in a collection");
+  assert.equal(spotBeside(shop, [item("folder", "shop")], ping, false), null, "nothing goes inside itself");
 
-  assert.deepEqual(spotNext(shop, ping, -1), { inside: "shop", before: asFolder });
-  assert.deepEqual(spotNext(shop, empty, 1), { inside: "shop", before: ping });
-  assert.deepEqual(spotNext(shop, asFolder, 1), { inside: "shop", before: null });
-  assert.equal(spotNext(shop, ping, 1), null);
-  assert.equal(spotNext(shop, orders, -1), null);
-  assert.equal(spotNext(shop, item("request", "shop/gone"), 1), null);
+  assert.deepEqual(spotNext(shop, [ping], -1), { inside: "shop", before: asFolder });
+  assert.deepEqual(spotNext(shop, [empty], 1), { inside: "shop", before: ping });
+  assert.deepEqual(spotNext(shop, [asFolder], 1), { inside: "shop", before: null });
+  assert.equal(spotNext(shop, [ping], 1), null);
+  assert.equal(spotNext(shop, [orders], -1), null);
+  assert.equal(spotNext(shop, [item("request", "shop/gone")], 1), null);
+});
+
+test("several go together to one place, in their order", () => {
+  const item = (id) => ({ kind: "request", id: `s/${id}` });
+  const five = tree([folder("s"), folder("s/x"), folder("t")], ["a", "b", "c", "d", "e"].map((id) => request(`s/${id}`, id)));
+  // x, a, b, c, d, e.
+  const [b, c, d] = ["b", "c", "d"].map(item);
+  assert.deepEqual(spotNext(five, [b, c], -1), { inside: "s", before: item("a") });
+  assert.deepEqual(spotNext(five, [b, c], 1), { inside: "s", before: item("e") });
+  assert.deepEqual(spotNext(five, [c, d], 1), { inside: "s", before: null });
+  assert.equal(spotNext(five, [d, item("e")], 1), null);
+  // Those that are apart are put together.
+  assert.deepEqual(spotNext(five, [item("a"), c], 1), { inside: "s", before: item("e") });
+  assert.deepEqual(spotBeside(five, [item("a"), c], b, false), { inside: "s", before: b });
+  assert.deepEqual(spotBeside(five, [b, d], c, true), { inside: "s", before: item("e") });
+  assert.equal(spotBeside(five, [b, c], item("a"), true), null, "they are there");
+  assert.equal(spotBeside(five, [b, c], c, true), null, "beside one of them");
+  assert.equal(spotNext(five, [b, item("gone")], 1), null);
+  assert.equal(spotNext(five, [], 1), null);
+  assert.equal(spotNext(five, [{ kind: "folder", id: "t" }, b], 1), null, "each is in another folder");
+  assert.ok(canGoIn([b, { kind: "folder", id: "s/x" }], "t") && !canGoIn([b, { kind: "folder", id: "s/x" }], "s/x"));
+  assert.ok(!canGoIn([b, { kind: "folder", id: "s/x" }], null), "a request is in a collection");
+  assert.ok(!canGoIn([b, c], "s") && !canGoIn([], "s"));
+});
+
+test("Shift chooses all to a row, Ctrl one more or one less, and what is in a chosen folder counts once", () => {
+  const request = (id) => ({ kind: "request", id });
+  const orders = { kind: "folder", id: "shop/orders" };
+  const rows = rowsOf(shop, new Set(["shop", "shop/orders"]), []);
+  // Shop: Orders with Search in it, Empty, the request called as a folder, Ping; Users.
+  const keys = (view) => [...chosenKeys(view)].sort();
+  const search = rows[2].node;
+  let view = withAllTo(choosing(NO_VIEW, [orders]), rows, request("shop/orders"));
+  assert.deepEqual(keys(view), ["folder:shop/empty", "folder:shop/orders", keyOf(search), "request:shop/orders"].sort());
+  assert.deepEqual(view.selected, request("shop/orders"));
+  assert.deepEqual(chosenIn(shop, view), [orders, { kind: "folder", id: "shop/empty" }, request("shop/orders")]);
+  view = withAllTo(view, rows, { kind: "folder", id: "shop" });
+  assert.deepEqual(keys(view), ["folder:shop"], "from where it started, to the other side: neither is whole, and the last one is alone");
+  assert.deepEqual(chosenIn(shop, view), [{ kind: "folder", id: "shop" }]);
+
+  view = withOther(withOther(choosing(NO_VIEW, [request("shop/ping")]), orders), request("shop/orders"));
+  assert.deepEqual(chosenIn(shop, view), [orders, request("shop/orders"), request("shop/ping")], "in the order of the tree");
+  view = withOther(view, request("shop/orders"));
+  assert.deepEqual(keys(view), ["folder:shop/orders", "request:shop/ping"]);
+  view = withOther(view, orders);
+  assert.deepEqual([view.selected, view.also], [request("shop/ping"), []]);
+  assert.equal(withOther(view, request("shop/ping")), view, "one stays");
+  assert.deepEqual(withAllTo(NO_VIEW, rows, orders).also, []);
+
+  // They follow what is moved, and what is gone is not there.
+  view = viewAfter(withOther(choosing(NO_VIEW, [request("shop/ping")]), search), orders, "users/orders");
+  assert.deepEqual(keys(view), ["request:shop/ping", keyOf(search).replace("shop/", "users/")]);
+  assert.deepEqual(chosenIn(shop, view), [request("shop/ping")]);
+  assert.deepEqual(chosenIn(shop, NO_VIEW), []);
+});
+
+test("Shift takes no folder that has something out of what is taken, and none with a filter", () => {
+  const item = (kind, id) => ({ kind, id });
+  const some = tree(
+    ["a", "b", "b/in", "c"].map((id) => folder(id)),
+    ["a/old 1", "a/new 1", "b/old 2", "b/new 2", "b/in/new 3", "c/old 3", "c/new 4"].map((id) => request(id, id.split("/").at(-1))),
+  );
+  const old = ["a/old 1", "b/old 2", "c/old 3"].map((id) => item("request", id));
+  const filtered = { ...NO_VIEW, filter: "old" };
+  const found = rowsOf(some, new Set(), wordsOf("old"));
+  let view = withAllTo(choosing(filtered, [old[0]]), found, old[2]);
+  assert.deepEqual(chosenIn(some, view), old, "only what is in sight");
+  assert.equal(requestsIn(some, chosenIn(some, view)), 3);
+  assert.deepEqual([...chosenKeys(view)].sort(), old.map(keyOf).sort(), "and it is what is marked");
+
+  // The keys go through a folder, that is not chosen, and on from it.
+  view = withAllTo(choosing(filtered, [old[0]]), found, item("folder", "b"));
+  assert.deepEqual([view.selected, chosenIn(some, view)], [item("folder", "b"), [old[0]]]);
+  assert.ok(!chosenKeys(view).has("folder:b"));
+  assert.deepEqual(chosenIn(some, withAllTo(view, found, old[1])), [old[0], old[1]]);
+  assert.deepEqual(chosenIn(some, withOther(view, old[2])), [old[0], old[2]], "nor with one more");
+  assert.deepEqual(chosenIn(some, withOther(view, item("folder", "b"))), [old[0], item("folder", "b")], "until it is asked for");
+  assert.deepEqual(chosenIn(some, choosing(view, [item("folder", "b")])), [item("folder", "b")]);
+
+  // With no filter: b has in, with new 3, and then old 2 and new 2.
+  const open = rowsOf(some, new Set(["a", "b", "b/in"]), []);
+  const from = choosing(NO_VIEW, [item("request", "a/new 1")]);
+  view = withAllTo(from, open, item("request", "b/old 2"));
+  assert.deepEqual(chosenIn(some, view), [item("request", "a/new 1"), item("folder", "b/in"), item("request", "b/old 2")], "b is not whole, and in is");
+  view = withAllTo(from, open, item("request", "b/new 2"));
+  assert.deepEqual(chosenIn(some, view), [item("request", "a/new 1"), item("folder", "b")], "to its last one");
+  assert.equal(requestsIn(some, chosenIn(some, view)), 4);
+  view = withAllTo(from, open, item("folder", "c"));
+  assert.deepEqual(chosenIn(some, view), [item("request", "a/new 1"), item("folder", "b"), item("folder", "c")], "one that is closed");
+  view = withAllTo(from, open, item("folder", "b"));
+  assert.deepEqual([view.selected, chosenIn(some, view)], [item("folder", "b"), [item("request", "a/new 1")]]);
+});
+
+test("a whole folder of a team is not chosen with others", () => {
+  const item = (id) => ({ kind: "folder", id });
+  const both = tree([folder("a"), folder("/ab"), folder("/ab/c")], []);
+  const rows = rowsOf(both, new Set(["/ab"]), []);
+  const view = withAllTo(choosing(NO_VIEW, [item("a")]), rows, item("/ab/c"));
+  assert.deepEqual(chosenIn(both, view), [item("a"), item("/ab/c")]);
+  assert.ok(!chosenKeys(view).has("folder:/ab"));
+  const alone = choosing(NO_VIEW, [item("/ab")]);
+  assert.ok(chosenKeys(alone).has("folder:/ab"));
+  assert.deepEqual(chosenIn(both, alone), []);
+  assert.deepEqual([...chosenKeys(withOther(alone, item("a")))], ["folder:a"]);
+  assert.equal(withOther(view, item("/ab")), view);
 });
 
 test("a whole folder of a team has no place among the collections, and what is in it stays in it", () => {
   const item = (id) => ({ kind: "folder", id });
   const both = tree([folder("a"), folder("b"), folder("/ab"), folder("/ab/c"), folder("/ab/d")], []);
-  assert.deepEqual(spotBeside(both, item("a"), item("b"), true), { inside: null, before: null });
-  assert.equal(spotNext(both, item("b"), 1), null, "under it is a team's folder");
-  assert.equal(spotNext(both, item("/ab"), -1), null);
-  assert.equal(spotBeside(both, item("a"), item("/ab"), false), null);
-  assert.equal(spotBeside(both, item("a"), item("/ab/c"), false), null);
-  assert.equal(spotBeside(both, item("b"), item("/ab"), true), null, "nor under it");
-  assert.equal(spotBeside(both, item("/ab/c"), item("/ab"), false), null, "nor what is in it");
-  assert.equal(spotBeside(both, item("b"), item("b"), true), null, "nothing goes beside itself");
-  assert.deepEqual(spotNext(both, item("/ab/d"), -1), { inside: "/ab", before: item("/ab/c") });
+  assert.deepEqual(spotBeside(both, [item("a")], item("b"), true), { inside: null, before: null });
+  assert.equal(spotNext(both, [item("b")], 1), null, "under it is a team's folder");
+  assert.equal(spotNext(both, [item("/ab")], -1), null);
+  assert.equal(spotBeside(both, [item("a")], item("/ab"), false), null);
+  assert.equal(spotBeside(both, [item("a")], item("/ab/c"), false), null);
+  assert.equal(spotBeside(both, [item("b")], item("/ab"), true), null, "nor under it");
+  assert.equal(spotBeside(both, [item("/ab/c")], item("/ab"), false), null, "nor what is in it");
+  assert.equal(spotBeside(both, [item("b")], item("b"), true), null, "nothing goes beside itself");
+  assert.deepEqual(spotNext(both, [item("/ab/d")], -1), { inside: "/ab", before: item("/ab/c") });
 });
 
 test("a folder is ordered when somebody chose its order, and the collections when they did", () => {
@@ -187,23 +292,23 @@ test("only the rows in sight are drawn", () => {
 test("a request goes in a folder, and a folder never inside itself", () => {
   const ping = { kind: "request", id: "shop/ping" };
   const orders = { kind: "folder", id: "shop/orders" };
-  assert.ok(canGoIn(ping, "users") && canGoIn(ping, "shop/orders"));
-  assert.ok(!canGoIn(ping, "shop") && !canGoIn(ping, null));
-  assert.ok(canGoIn(orders, null) && canGoIn(orders, "users"));
-  assert.ok(!canGoIn(orders, "shop") && !canGoIn(orders, "shop/orders") && !canGoIn(orders, "shop/orders/deep"));
-  assert.ok(canGoIn({ kind: "folder", id: "shop/o" }, "shop/orders"), "a name that starts the same is another folder");
-  assert.ok(!canGoIn({ kind: "folder", id: "shop" }, null));
+  assert.ok(canGoIn([ping], "users") && canGoIn([ping], "shop/orders"));
+  assert.ok(!canGoIn([ping], "shop") && !canGoIn([ping], null));
+  assert.ok(canGoIn([orders], null) && canGoIn([orders], "users"));
+  assert.ok(!canGoIn([orders], "shop") && !canGoIn([orders], "shop/orders") && !canGoIn([orders], "shop/orders/deep"));
+  assert.ok(canGoIn([{ kind: "folder", id: "shop/o" }], "shop/orders"), "a name that starts the same is another folder");
+  assert.ok(!canGoIn([{ kind: "folder", id: "shop" }], null));
   // What a team shares stays in its folder, and what is the person's out of it.
   const theirs = { kind: "request", id: "/ab/shop/r" };
   const inner = { kind: "folder", id: "/ab/shop/orders" };
-  assert.ok(canGoIn(theirs, "/ab/users") && canGoIn(inner, "/ab"));
-  assert.ok(!canGoIn(theirs, "/ab") && !canGoIn(theirs, "users") && !canGoIn(theirs, "/cd/users"));
-  assert.ok(!canGoIn(inner, null) && !canGoIn(orders, "/ab") && !canGoIn(ping, "/ab/shop"));
-  assert.ok(!canGoIn({ kind: "folder", id: "/ab" }, null) && !canGoIn({ kind: "folder", id: "/ab" }, "/cd"));
+  assert.ok(canGoIn([theirs], "/ab/users") && canGoIn([inner], "/ab"));
+  assert.ok(!canGoIn([theirs], "/ab") && !canGoIn([theirs], "users") && !canGoIn([theirs], "/cd/users"));
+  assert.ok(!canGoIn([inner], null) && !canGoIn([orders], "/ab") && !canGoIn([ping], "/ab/shop"));
+  assert.ok(!canGoIn([{ kind: "folder", id: "/ab" }], null) && !canGoIn([{ kind: "folder", id: "/ab" }], "/cd"));
 });
 
 test("what is renamed or moved goes on being selected, and open", () => {
-  const view = { selected: { kind: "request", id: "shop/orders/search" }, open: new Set(["shop", "shop/orders", "shopping"]), filter: "" };
+  const view = { ...NO_VIEW, selected: { kind: "request", id: "shop/orders/search" }, open: new Set(["shop", "shop/orders", "shopping"]), filter: "" };
   const after = viewAfter(view, { kind: "folder", id: "shop" }, "store");
   assert.deepEqual(after.selected, { kind: "request", id: "store/orders/search" });
   assert.deepEqual([...after.open], ["store", "store/orders", "shopping"]);

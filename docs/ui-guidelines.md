@@ -122,6 +122,12 @@ request after its method.
 - **The filter** looks for every word in the name, the method, the address and the folders above,
   shows what it finds inside its folders, and says how many there are. It takes less than a frame
   with 2,000 requests: only the rows in sight are in the page.
+- **Several are chosen** with Shift and a click or an arrow, or one by one with Ctrl (or Cmd) and a
+  click, and are moved, put in order, duplicated or deleted together; Escape leaves one. Over the tree
+  it says how many they are. What is in a chosen folder goes with it and counts once. Shift
+  takes a folder only when nothing of it is left out, and none with a filter, that may hide a part
+  of it. Deleting them asks once, with how many requests go in all. They are done one after another: when one cannot be, the rest stay chosen, and it says
+  which were done. A team's whole folder is not one of them.
 - **What does not load** stays in its place and says so. What is wrong with a file is said over the
   tree.
 - **Moving** is a dialog with the folders where it can go; dragging is a shortcut to it.

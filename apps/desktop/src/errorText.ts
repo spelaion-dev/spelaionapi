@@ -30,6 +30,13 @@ import type {
 
 type Say = TFunction<"shell">;
 
+/** Several names in a sentence: the first ones, and how many more there are. */
+export function namesInText(t: Say, names: readonly string[]): string {
+  const most = 10;
+  const first = names.slice(0, most).map((name) => t("tree.quoted", { name })).join(", ");
+  return names.length > most ? t("tree.andMore", { names: first, count: names.length - most }) : first;
+}
+
 export function settingProblemText(t: Say, problem: SettingProblemItem): string {
   switch (problem.kind) {
     case "interfaceSize":

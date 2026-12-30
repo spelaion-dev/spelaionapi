@@ -607,7 +607,96 @@ const steps = [
       await page.waitForNoDialog();
       await page.waitForTree(["Shop", "  Orders", "    First one", "  cancel", "  create", "  log-in"]);
       expect(says("create") === was, `the file is not as it was: ${says("create")}`);
-      for (const name of ["cancel", "create", "log-in"]) rmSync(join(apis, `shop/${name}.toml`));
+    },
+  ],
+  [
+    "several requests are chosen, and are put in order, duplicated, moved and deleted together",
+    async () => {
+      const { tree, dialog, palette } = texts.en;
+      const row = (name) => `[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === ${JSON.stringify(name)})`;
+      const chosen = (names) =>
+        page.waitFor(`${names.join(", ")} chosen, and how many said`, `JSON.stringify([...document.querySelectorAll('[role=treeitem][aria-selected=true] .tree-name')].map((one) => one.textContent)) === ${JSON.stringify(JSON.stringify(names))} && document.querySelector('.tree-count').textContent === ${JSON.stringify(names.length > 1 ? tree.chosen.replace("{{count}}", names.length) : "")}`);
+      const run = async (command) => {
+        await page.press("P", { ctrl: true, shift: true });
+        await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), command);
+        await page.press("Enter");
+      };
+      await driver.evaluate(`document.querySelector('.request-tree').focus()`);
+      await page.press("End");
+      await page.press("ArrowUp", { shift: true });
+      await chosen(["create", "log-in"]);
+      await page.accessible("several requests chosen");
+      await page.shot("22-several-light");
+      await page.press("ArrowUp", { alt: true });
+      await page.waitForTree(["Shop", "  Orders", "    First one", "  create", "  log-in", "  cancel"]);
+      await chosen(["create", "log-in"]);
+
+      // One that is gone: the first is done, and it says so.
+      const gone = readFileSync(join(apis, "shop/log-in.toml"), "utf8");
+      rmSync(join(apis, "shop/log-in.toml"));
+      await run(palette.commands.duplicate_item);
+      const said = tree.someDone.replace("{{names}}", tree.quoted.replace("{{name}}", "create")).replace("{{count}}", 1);
+      await page.waitFor("what was done and what was not", `document.querySelector('.sidebar-problem')?.textContent.includes(${JSON.stringify(said)})`);
+      await page.waitForTree(["Shop", "  Orders", "    First one", "  create", "  create (copy)", "  cancel"]);
+      writeFileSync(join(apis, "shop/log-in.toml"), gone);
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "  create", "  create (copy)", "  log-in", "  cancel"]);
+
+      // Apart from each other, with the mouse, and all dragged to a folder.
+      const tabs = await driver.evaluate("document.querySelectorAll('.tab').length");
+      await driver.evaluate(`(() => {
+        const click = (row) => row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        click(${row("cancel")});
+        click(${row("create")});
+      })()`);
+      await chosen(["create", "log-in", "cancel"]);
+      expect((await driver.evaluate("document.querySelectorAll('.tab').length")) === tabs, "choosing several opened one");
+      await driver.evaluate(`(() => {
+        const at = (row) => { const box = row.getBoundingClientRect(); return { bubbles: true, button: 0, clientX: box.left + box.width / 2, clientY: box.top + box.height / 2 }; };
+        const [from, to] = [${row("cancel")}, ${row("Orders")}];
+        from.dispatchEvent(new PointerEvent('pointerdown', at(from)));
+        return new Promise((done) => setTimeout(() => {
+          window.dispatchEvent(new PointerEvent('pointermove', at(to)));
+          setTimeout(() => { window.dispatchEvent(new PointerEvent('pointerup', at(to))); done(true); }, 100);
+        }, 100));
+      })()`);
+      // Where nobody chose an order they are in the alphabetical one.
+      await page.waitForTree(["Shop", "  Orders", "    cancel", "    create", "    First one", "    log-in", "  create (copy)"]);
+      await chosen(["cancel", "create", "log-in"]);
+
+      await run(palette.commands.delete_item);
+      await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 3));
+      await page.accessible("the question before deleting several");
+      await page.shot("22-several-delete-light");
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "  create (copy)"]);
+      for (const name of ["cancel", "create", "log-in"]) expect(!existsSync(join(apis, `shop/orders/${name}.toml`)), `${name} is still there`);
+
+      // With a filter Shift goes through the folders and takes none: it may hide a part of them.
+      const marked = (names, said) =>
+        page.waitFor(`${names.join(", ")} chosen: ${said}`, `JSON.stringify([...document.querySelectorAll('[role=treeitem][aria-selected=true] .tree-name')].map((one) => one.textContent)) === ${JSON.stringify(JSON.stringify(names))} && document.querySelector('.tree-count').textContent.endsWith(${JSON.stringify(said)})`);
+      const two = tree.chosen.replace("{{count}}", 2);
+      await page.replaceIn(".tree-filter-field", "e");
+      await page.press("ArrowDown");
+      await page.press("End");
+      await page.press("Home", { shift: true });
+      await marked(["First one", "create (copy)"], two);
+      await page.replaceIn(".tree-filter-field", "");
+      await driver.evaluate(`document.querySelector('.request-tree').focus()`);
+
+      // With none, a folder is taken when all that it has is, and the question says how many go.
+      await page.press("End");
+      await page.press("ArrowUp", { shift: true });
+      await page.press("ArrowUp", { shift: true });
+      await marked(["Orders", "First one", "create (copy)"], two);
+      await page.press("Delete");
+      await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 2));
+      const all = tree.deleteAllFolders.split(". ").find((one) => one.includes("{{count}}")).replace("{{count}}", 2);
+      expect(await driver.evaluate(`document.querySelector('dialog[open]').textContent.includes(${JSON.stringify(all)})`), "the question does not say how many requests are deleted");
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      rmSync(join(apis, "shop/create-copy.toml"));
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one"]);
     },

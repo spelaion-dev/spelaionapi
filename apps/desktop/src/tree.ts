@@ -48,13 +48,20 @@ export type Tree = {
 
 /** How the page shows the tree. */
 export type TreeView = {
+  /** Where the keys are, and what is opened. */
   readonly selected: TreeItemItem | null;
+  /** Whether that one is not chosen: a folder that Shift goes through and does not take whole. */
+  readonly passing: boolean;
+  /** The others that are chosen with it. */
+  readonly also: readonly TreeItemItem[];
+  /** The one that Shift chooses from. */
+  readonly from: TreeItemItem | null;
   /** The ids of the folders that are open. */
   readonly open: ReadonlySet<string>;
   readonly filter: string;
 };
 
-export const NO_VIEW: TreeView = { selected: null, open: new Set(), filter: "" };
+export const NO_VIEW: TreeView = { selected: null, passing: false, also: [], from: null, open: new Set(), filter: "" };
 
 /** One name for an item: a request and a folder may have the same id. */
 export function keyOf({ kind, id }: TreeItemItem): string {
@@ -204,19 +211,101 @@ export function movedTo(key: string, index: number, count: number, page: number)
   }
 }
 
-/** With `item` selected and in sight: every folder above it open, and no filter that hides it. */
-export function revealed(view: TreeView, item: TreeItemItem): TreeView {
+/** With `items` chosen and no other; the keys stay where they are when it is one of them. */
+export function choosing(view: TreeView, items: readonly TreeItemItem[]): TreeView {
+  const selected = items.find((one) => sameItem(one, view.selected)) ?? items[0] ?? null;
+  return { ...view, selected, passing: false, also: items.filter((one) => one !== selected), from: selected };
+}
+
+/** With `items` chosen and in sight: every folder above them open, and no filter that hides them. */
+export function revealedAll(view: TreeView, items: readonly TreeItemItem[]): TreeView {
   const open = new Set(view.open);
-  for (let above = parentOf(item.id); above !== null; above = parentOf(above)) open.add(above);
-  return { selected: item, open, filter: "" };
+  for (const { id } of items) for (let above = parentOf(id); above !== null; above = parentOf(above)) open.add(above);
+  return { ...choosing(view, items), open, filter: "" };
+}
+
+/** The same with one. */
+export function revealed(view: TreeView, item: TreeItemItem): TreeView {
+  return revealedAll(view, [item]);
+}
+
+/** What is chosen. A whole folder of a team is chosen only alone: nothing that is done with several
+ *  is done with it. */
+function allChosen({ selected, passing, also }: TreeView): readonly TreeItemItem[] {
+  const all = selected === null || passing ? also : [selected, ...also];
+  return also.length === 0 ? all : all.filter(({ id }) => !isTeam(id));
+}
+
+/** The keys of what is chosen. */
+export function chosenKeys(view: TreeView): ReadonlySet<string> {
+  return new Set(allChosen(view).map(keyOf));
+}
+
+/** What is done with what is chosen is done with these, in the order of the tree: what is in a
+ *  folder that is chosen too goes with it. */
+export function chosenIn(tree: Tree, view: TreeView): readonly TreeItemItem[] {
+  const keys = chosenKeys(view);
+  const found: TreeItemItem[] = [];
+  const walk = (nodes: readonly Node[]) => {
+    for (const node of nodes) {
+      if (keys.has(keyOf(node)) && !isTeam(node.id)) found.push({ kind: node.kind, id: node.id });
+      else if (node.kind === "folder") walk(node.inside);
+    }
+  };
+  walk(tree.collections);
+  return found;
+}
+
+/** How many requests `items` are, with all that is in the folders among them, seen or not. */
+export function requestsIn(tree: Tree, items: readonly TreeItemItem[]): number {
+  const count = (node: Node | undefined): number => {
+    if (node === undefined) return 0;
+    return node.kind === "request" ? 1 : node.inside.reduce((all, one) => all + count(one), 0);
+  };
+  return items.reduce((all, item) => all + count(tree.nodes.get(keyOf(item))), 0);
+}
+
+/** With `item` chosen too, or no longer when it was. */
+export function withOther(view: TreeView, item: TreeItemItem): TreeView {
+  if (isTeam(item.id)) return view;
+  const keys = chosenKeys(view);
+  const all = allChosen(view).filter(({ id }) => !isTeam(id));
+  if (!keys.has(keyOf(item))) return { ...view, selected: item, passing: false, also: all, from: item };
+  const rest = all.filter((one) => !sameItem(one, item));
+  return rest.length === 0 ? view : choosing(view, rest);
+}
+
+/** With every row chosen from the one where that started to `item`, where the keys are then. What is
+ *  done with a folder is done with all that it has, so one is taken only when nothing of it is left
+ *  out: it is closed, or every row in it is taken too. None is with a filter, that may hide a part
+ *  of it. With nothing to take, `item` is chosen alone. */
+export function withAllTo(view: TreeView, rows: readonly Row[], item: TreeItemItem): TreeView {
+  const at = (one: TreeItemItem | null) => rows.findIndex(({ node }) => sameItem(node, one));
+  const to = at(item);
+  const began = at(view.from) < 0 ? at(view.selected) : at(view.from);
+  const from = began < 0 ? to : began;
+  const filtering = wordsOf(view.filter).length > 0;
+  const end = Math.max(from, to) + 1;
+  // The row after those taken is in every folder that is not whole.
+  const next = rows[end]?.node.id ?? "";
+  const between = rows
+    .slice(Math.min(from, to), end)
+    .filter(({ node, open }) => node.kind === "request" || (!filtering && (open !== true || !next.startsWith(`${node.id}/`))))
+    .map(({ node: { kind, id } }) => ({ kind, id }));
+  const first = rows[from]?.node ?? item;
+  const start = { kind: first.kind, id: first.id };
+  if (between.every(({ id }) => isTeam(id))) return { ...choosing(view, [item]), from: start };
+  return { ...view, selected: item, passing: !between.some((one) => sameItem(one, item)), also: between.filter((one) => !sameItem(one, item)), from: start };
 }
 
 /** Once `item` has another id, `to`. */
 export function viewAfter(view: TreeView, item: TreeItemItem, to: string): TreeView {
-  const { selected } = view;
+  const after = (one: TreeItemItem): TreeItemItem => ({ ...one, id: idAfter(item, one.kind, one.id, to) });
   return {
     ...view,
-    selected: selected && { ...selected, id: idAfter(item, selected.kind, selected.id, to) },
+    selected: view.selected && after(view.selected),
+    also: view.also.map(after),
+    from: view.from && after(view.from),
     open: new Set([...view.open].map((id) => idAfter(item, "folder", id, to))),
   };
 }
@@ -235,10 +324,10 @@ export function namesTo(tree: Tree, id: string): readonly string[] {
   return names;
 }
 
-/** Whether `item` can go in the folder `inside`; `null` is out of them all, where only a folder
- *  can be. Nothing leaves a team's folder, nor comes into it. */
-export function canGoIn(item: TreeItemItem, inside: string | null): boolean {
-  return inside !== parentOf(item.id) && canBeIn(item, inside);
+/** Whether `items` can go in the folder `inside`, where they are not all yet; `null` is out of them
+ *  all, where only a folder can be. Nothing leaves a team's folder, nor comes into it. */
+export function canGoIn(items: readonly TreeItemItem[], inside: string | null): boolean {
+  return items.some(({ id }) => inside !== parentOf(id)) && items.every((item) => canBeIn(item, inside));
 }
 
 /** The same, where the one that it is in counts too. */
@@ -251,33 +340,44 @@ function canBeIn(item: TreeItemItem, inside: string | null): boolean {
 /** A place among what is in the folder `inside`: before `before`, or with `null` the last one. */
 export type Spot = { readonly inside: string | null; readonly before: TreeItemItem | null };
 
-/** The place at `at` of what is in `inside`, counted without `item`; `null` when it cannot go
- *  there, or is there. */
-function spotAt(tree: Tree, item: TreeItemItem, inside: string | null, at: (others: readonly Node[]) => number): Spot | null {
-  if (!canBeIn(item, inside)) return null;
+/** What has a place in the folder `inside`. A whole folder of a team is no collection of the
+ *  person's. */
+function placesIn(tree: Tree, inside: string | null): readonly Node[] {
   const folder = inside === null ? undefined : tree.nodes.get(keyOf({ kind: "folder", id: inside }));
-  // A whole folder of a team is no collection of the person's.
-  const all: readonly Node[] = folder?.kind === "folder" ? folder.inside : tree.collections.filter(({ id }) => !isTeam(id));
-  const others = all.filter((one) => !sameItem(one, item));
+  return folder?.kind === "folder" ? folder.inside : tree.collections.filter(({ id }) => !isTeam(id));
+}
+
+/** The place at `at` of what is in `inside`, counted without `items`, which are together there in
+ *  their order; `null` when they cannot go there, or are there. */
+function spotAt(tree: Tree, items: readonly TreeItemItem[], inside: string | null, at: (others: readonly Node[]) => number): Spot | null {
+  if (items.length === 0 || !items.every((item) => canBeIn(item, inside))) return null;
+  const all = placesIn(tree, inside);
+  const own = new Set(items.map(keyOf));
+  const others = all.filter((one) => !own.has(keyOf(one)));
   const place = at(others);
-  if (place < 0 || place > others.length || all.findIndex((one) => sameItem(one, item)) === place) return null;
+  if (place < 0 || place > others.length) return null;
+  const then = [...others.slice(0, place), ...items, ...others.slice(place)];
+  if (then.length === all.length && all.every((one, n) => sameItem(one, then[n] ?? null))) return null;
   const before = others[place];
   return { inside, before: before === undefined ? null : { kind: before.kind, id: before.id } };
 }
 
 /** The place just before `other`, or just `after` it. */
-export function spotBeside(tree: Tree, item: TreeItemItem, other: TreeItemItem, after: boolean): Spot | null {
-  if (isTeam(other.id) || sameItem(item, other)) return null;
-  return spotAt(tree, item, parentOf(other.id), (others) => others.findIndex((one) => sameItem(one, other)) + (after ? 1 : 0));
+export function spotBeside(tree: Tree, items: readonly TreeItemItem[], other: TreeItemItem, after: boolean): Spot | null {
+  if (isTeam(other.id) || items.some((item) => sameItem(item, other))) return null;
+  return spotAt(tree, items, parentOf(other.id), (others) => others.findIndex((one) => sameItem(one, other)) + (after ? 1 : 0));
 }
 
-/** The place one up (`-1`) or one down (`1`) from where `item` is. */
-export function spotNext(tree: Tree, item: TreeItemItem, by: -1 | 1): Spot | null {
-  const inside = parentOf(item.id);
-  const parent = inside === null ? undefined : tree.nodes.get(keyOf({ kind: "folder", id: inside }));
-  const all: readonly Node[] = parent?.kind === "folder" ? parent.inside : tree.collections;
-  const now = all.findIndex((one) => sameItem(one, item));
-  return now < 0 ? null : spotAt(tree, item, inside, () => now + by);
+/** The place one up (`-1`) from the first of `items`, or one down (`1`) from the last one; `null`
+ *  when they are not all in the same folder. */
+export function spotNext(tree: Tree, items: readonly TreeItemItem[], by: -1 | 1): Spot | null {
+  const inside = parentOf(items[0]?.id ?? "");
+  const all = placesIn(tree, inside);
+  const own = new Set(items.map(keyOf));
+  const at = all.flatMap((one, n) => (own.has(keyOf(one)) ? [n] : []));
+  const [first, last] = [at[0], at.at(-1)];
+  if (first === undefined || last === undefined || at.length !== items.length) return null;
+  return spotAt(tree, items, inside, () => (by < 0 ? first - 1 : last - items.length + 2));
 }
 
 /** Whether somebody chose the order of what is in `inside`; with `null`, of the person's
