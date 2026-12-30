@@ -11,8 +11,10 @@ mod program;
 mod tests;
 mod toml;
 
-use std::io;
+use std::ffi::OsStr;
+use std::io::{self, Write};
 use std::path::{Path, PathBuf};
+use std::time::Duration;
 
 use spelaion_files::atomic::{self, NewFileMode};
 
@@ -217,6 +219,9 @@ pub enum ClientFileError {
     /// There is no program for it to start.
     #[error("the program spelaionapi was not found")]
     NoProgram,
+    /// Its folder is not there: it is not installed, or it was never opened.
+    #[error("the folder where the client keeps the file is not there")]
+    NoFolder,
     #[error("the file changed while it was being written")]
     Changed,
     #[error("the file cannot be written: {0}")]
@@ -229,6 +234,10 @@ pub enum Setup {
     /// Its file does not say it, or there is no file.
     NotThere,
     Ready,
+    /// It has our entry as it has to be, and the person turned it off in the client.
+    TurnedOff,
+    /// The client does not have its own folder: it is not installed, or it was never opened.
+    NoClient,
     /// It has our entry, and starts something else: a program that moved, perhaps.
     Different,
     /// Its file is left alone.
@@ -241,19 +250,26 @@ pub fn setup_of(client: McpClient, file: &Path, program: &Program) -> Setup {
         Ok(text) => text.unwrap_or_default(),
         Err(error) => return Setup::Unusable(error),
     };
+    if !has_folder(file) {
+        return Setup::NoClient;
+    }
     match read_entry(client, body_of(&text).1) {
         Ok(None) => Setup::NotThere,
+        Ok(Some(entry)) if entry.starts(program) && entry.is_off => Setup::TurnedOff,
         Ok(Some(entry)) if entry.starts(program) => Setup::Ready,
         Ok(Some(_)) => Setup::Different,
         Err(error) => Setup::Unusable(error),
     }
 }
 
-/// Makes the client whose file is `file` start `program`. It makes the file if it is not there.
-/// Waits for the disk.
+/// Makes the client whose file is `file` start `program`. It makes the file if it is not there, but
+/// not the client's folder. Waits for the disk.
 pub fn set_up(client: McpClient, file: &Path, program: &Program) -> Result<(), ClientFileError> {
     if !program.is_found {
         return Err(ClientFileError::NoProgram);
+    }
+    if !has_folder(file) {
+        return Err(ClientFileError::NoFolder);
     }
     let before = read(file)?;
     let (mark, body) = body_of(before.as_deref().unwrap_or_default());
@@ -274,14 +290,60 @@ pub fn set_up(client: McpClient, file: &Path, program: &Program) -> Result<(), C
     }
     let after = format!("{mark}{changed}");
     let not_written = |error: io::Error| ClientFileError::NotWritten(error.to_string());
-    if let Some(folder) = file.parent() {
-        std::fs::create_dir_all(folder).map_err(not_written)?;
+    // Replacing it would go over that, but on Windows.
+    if std::fs::metadata(file).is_ok_and(|file| file.permissions().readonly()) {
+        return Err(not_written(io::ErrorKind::PermissionDenied.into()));
     }
-    // Some of these programs write their file at any time.
-    if read(file)? != before {
-        return Err(ClientFileError::Changed);
+    delete_leftovers(file);
+    // Some of these programs write their file at any time. It is looked at when the new one is
+    // whole: between that and its change of name there is still an instant, which cannot be closed,
+    // as none of them says that it is writing.
+    let mut has_changed = false;
+    let replaced = atomic::replace_with(file, NewFileMode::OwnerOnly, |new| {
+        new.write_all(after.as_bytes())?;
+        new.sync_all()?;
+        has_changed = !read(file).is_ok_and(|now| now == before);
+        if has_changed {
+            return Err(io::Error::other("it changed"));
+        }
+        Ok(())
+    });
+    match replaced {
+        Err(_) if has_changed => Err(ClientFileError::Changed),
+        replaced => replaced.map_err(not_written),
     }
-    atomic::replace(file, after.as_bytes(), NewFileMode::OwnerOnly).map_err(not_written)
+}
+
+fn has_folder(file: &Path) -> bool {
+    file.parent().is_some_and(Path::is_dir)
+}
+
+/// Deletes the new files that were left half written beside `file`, by an app that ended in the
+/// middle: they have all that it says. A recent one may be of an app that is writing now.
+fn delete_leftovers(file: &Path) {
+    const RECENT: Duration = Duration::from_secs(60 * 60);
+    // They are beside what a link points to.
+    let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
+    let (Some(folder), Some(name)) = (file.parent(), file.file_name().and_then(OsStr::to_str))
+    else {
+        return;
+    };
+    let start = format!(".{name}.");
+    for one in std::fs::read_dir(folder).into_iter().flatten().flatten() {
+        let is_ours = one.file_name().to_str().is_some_and(|name| {
+            let number = name
+                .strip_prefix(&start)
+                .and_then(|name| name.strip_suffix(".spelaion-tmp"));
+            number.is_some_and(|number| number.chars().all(|c| c == '-' || c.is_ascii_digit()))
+        });
+        let is_old = || {
+            let written = one.metadata().and_then(|one| one.modified()).ok();
+            written.is_some_and(|at| at.elapsed().is_ok_and(|since| since > RECENT))
+        };
+        if is_ours && is_old() {
+            let _ = std::fs::remove_file(one.path());
+        }
+    }
 }
 
 /// What starts the server that an entry says, if it says it as it has to.
@@ -289,6 +351,7 @@ pub fn set_up(client: McpClient, file: &Path, program: &Program) -> Result<(), C
 struct Entry {
     command: Option<String>,
     args: Option<Vec<String>>,
+    is_off: bool,
 }
 
 impl Entry {

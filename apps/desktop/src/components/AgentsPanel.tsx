@@ -34,6 +34,14 @@ export function AgentsPanel({
   const again = useRef<HTMLButtonElement>(null);
   const list = useRef<HTMLDivElement>(null);
   const isRead = calls !== null || error !== null;
+  /** Whether it was already read when its command was run: then it is read again. */
+  const wasRead = useRef(isRead);
+  useEffect(() => {
+    if (asked !== 0 && wasRead.current) refresh();
+  }, [asked, refresh]);
+  useEffect(() => {
+    wasRead.current = isRead;
+  }, [isRead]);
   // The list may be read after the command was run.
   useEffect(() => {
     if (asked === 0 || !isRead) return;
@@ -113,7 +121,7 @@ export function AgentsPanel({
           onClick={() => toggle(call.id)}
         >
           <span className="history-request">
-            <span className="tree-name">{call.request ?? call.tool}</span>
+            <span className="tree-name">{call.request?.trim() ? call.request : call.tool}</span>
           </span>
           <span className="history-detail">
             <span className="history-outcome" data-tone={tone}>

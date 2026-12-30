@@ -23,6 +23,7 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
+use spelaion_files::is_hidden_char;
 use spelaion_files::secret_reading::SecretSources;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -134,15 +135,24 @@ pub enum Refused {
     /// Nor told.
     #[error("it was done, and what came of it is not told, because it could not be recorded. {0}")]
     NotAudited(AuditError),
+    /// Something of this program, before anything was sent.
     #[error("something went wrong in SpelaionAPI")]
     Broken,
+    /// And after it.
+    #[error(
+        "what came of sending it cannot be told: something went wrong in SpelaionAPI. The server may \
+         have received the request"
+    )]
+    NotTold,
 }
 
 impl Refused {
     fn end(&self) -> CallEnd {
         let detail = self.to_string();
         match self {
-            Self::Failed(_) | Self::Stopped(_) | Self::Cancelled => CallEnd::Failed { detail },
+            Self::Failed(_) | Self::Stopped(_) | Self::Cancelled | Self::NotTold => {
+                CallEnd::Failed { detail }
+            }
             Self::NotAllowed
             | Self::Access(_)
             | Self::Request(_)
@@ -557,11 +567,11 @@ fn shown(text: &str) -> String {
     shortened(text, MOST_SHOWN)
 }
 
-/// The first `most` letters of `text`, in one line.
+/// The first `most` letters of `text`, in one line, without what is not seen or turns it around.
 fn shortened(text: &str, most: usize) -> String {
     let one_line = |letter: char| if letter.is_control() { ' ' } else { letter };
-    let mut letters = text.chars();
-    let mut short: String = letters.by_ref().take(most).map(one_line).collect();
+    let mut letters = text.chars().map(one_line).filter(|c| !is_hidden_char(*c));
+    let mut short: String = letters.by_ref().take(most).collect();
     if letters.next().is_some() {
         short.push('…');
     }

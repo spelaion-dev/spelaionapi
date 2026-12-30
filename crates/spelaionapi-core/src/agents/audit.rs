@@ -8,7 +8,7 @@ use std::path::Path;
 use std::sync::{Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, SystemTime, UNIX_EPOCH};
 
-use rusqlite::{Connection, params};
+use rusqlite::{Connection, OpenFlags, params};
 
 use super::shortened;
 use crate::history::make_private;
@@ -17,6 +17,8 @@ use crate::history::make_private;
 pub const AUDIT_FILE: &str = "api/audit.db";
 /// Goes up with each change of the tables.
 const VERSION: i64 = 1;
+/// For another program that is writing in it.
+const WAIT: Duration = Duration::from_secs(5);
 /// The letters kept of each text that an agent says.
 const MOST_SAID: usize = 300;
 /// And of why something was not done.
@@ -114,7 +116,7 @@ impl Audit {
         make_private(&file)?;
         let mut database = Connection::open(&file)?;
         // Another agent's server may be writing.
-        database.busy_timeout(Duration::from_secs(5))?;
+        database.busy_timeout(WAIT)?;
         let change =
             database.transaction_with_behavior(rusqlite::TransactionBehavior::Immediate)?;
         match change.pragma_query_value(None, "user_version", |row| row.get(0))? {
@@ -172,50 +174,76 @@ impl Audit {
 
     /// The last ones first, up to `count`, from the one before `before`.
     pub fn list(&self, before: Option<i64>, count: u32) -> Result<Vec<Call>, AuditError> {
-        let database = self.database();
-        let mut query = database.prepare(
-            "select id, calls.at_ms, client, tool, request, environment, outcome, status, detail
-             from calls left join endings on call = id
-             where id < ?1 order by id desc limit ?2",
-        )?;
-        let mut rows = query.query(params![before.unwrap_or(i64::MAX), count])?;
-        let mut calls = Vec::new();
-        while let Some(row) = rows.next()? {
-            let outcome: Option<String> = row.get(6)?;
-            let status: Option<u16> = row.get(7)?;
-            let detail: Option<String> = row.get(8)?;
-            let detail = detail.unwrap_or_default();
-            let end = match (outcome.as_deref(), status) {
-                (None, _) => None,
-                (Some("listed"), None) => Some(CallEnd::Listed),
-                (Some("answered"), Some(status)) => Some(CallEnd::Answered { status }),
-                (Some("failed"), None) => Some(CallEnd::Failed { detail }),
-                (Some("refused"), None) => Some(CallEnd::Refused { detail }),
-                (Some(_), _) => return Err(AuditError::Unreadable),
-            };
-            calls.push(Call {
-                id: row.get(0)?,
-                at: row.get(1)?,
-                asked: Asked {
-                    client: row.get(2)?,
-                    tool: row.get(3)?,
-                    request: row.get(4)?,
-                    environment: row.get(5)?,
-                },
-                end,
-            });
-        }
-        Ok(calls)
+        listed(&self.database(), before, count)
     }
 }
 
-/// What agents asked for in the folder `personal`, as [`Audit::list`] says it. It makes no audit if
-/// no agent has asked for anything.
+fn listed(database: &Connection, before: Option<i64>, count: u32) -> Result<Vec<Call>, AuditError> {
+    let mut query = database.prepare(
+        "select id, calls.at_ms, client, tool, request, environment, outcome, status, detail
+         from calls left join endings on call = id
+         where id < ?1 order by id desc limit ?2",
+    )?;
+    let mut rows = query.query(params![before.unwrap_or(i64::MAX), count])?;
+    let mut calls = Vec::new();
+    while let Some(row) = rows.next()? {
+        let outcome: Option<String> = row.get(6)?;
+        let status: Option<u16> = row.get(7)?;
+        let detail: Option<String> = row.get(8)?;
+        let detail = detail.unwrap_or_default();
+        let end = match (outcome.as_deref(), status) {
+            (None, _) => None,
+            (Some("listed"), None) => Some(CallEnd::Listed),
+            (Some("answered"), Some(status)) => Some(CallEnd::Answered { status }),
+            (Some("failed"), None) => Some(CallEnd::Failed { detail }),
+            (Some("refused"), None) => Some(CallEnd::Refused { detail }),
+            (Some(_), _) => return Err(AuditError::Unreadable),
+        };
+        calls.push(Call {
+            id: row.get(0)?,
+            at: row.get(1)?,
+            asked: Asked {
+                client: row.get(2)?,
+                tool: row.get(3)?,
+                request: row.get(4)?,
+                environment: row.get(5)?,
+            },
+            end,
+        });
+    }
+    Ok(calls)
+}
+
+/// What agents asked for in the folder `personal`, as [`Audit::list`] says it. It writes nothing: no
+/// audit is made if no agent has asked for anything, and one that cannot be written is read.
 pub fn calls(personal: &Path, before: Option<i64>, count: u32) -> Result<Vec<Call>, AuditError> {
-    if !personal.join(AUDIT_FILE).try_exists()? {
+    let file = personal.join(AUDIT_FILE);
+    if !file.try_exists()? {
         return Ok(Vec::new());
     }
-    Audit::open(personal)?.list(before, count)
+    match only_read(&file, before, count) {
+        // An agent's server was cut while it wrote, and what it left has to be put right first.
+        Err(AuditError::Database(error))
+            if error.sqlite_error_code() == Some(rusqlite::ErrorCode::ReadOnly) =>
+        {
+            Audit::open(personal)?.list(before, count)
+        }
+        read => read,
+    }
+}
+
+fn only_read(file: &Path, before: Option<i64>, count: u32) -> Result<Vec<Call>, AuditError> {
+    let flags = OpenFlags::SQLITE_OPEN_READ_ONLY | OpenFlags::SQLITE_OPEN_NO_MUTEX;
+    let database = Connection::open_with_flags(file, flags)?;
+    // An agent's server may be writing.
+    database.busy_timeout(WAIT)?;
+    match database.pragma_query_value(None, "user_version", |row| row.get(0))? {
+        // It is being made.
+        0 => Ok(Vec::new()),
+        VERSION => listed(&database, before, count),
+        newer if newer > VERSION => Err(AuditError::Newer),
+        _ => Err(AuditError::Unreadable),
+    }
 }
 
 fn now() -> i64 {
@@ -234,7 +262,7 @@ mod tests {
         let personal = tempfile::tempdir().unwrap();
         let audit = Audit::open(personal.path()).unwrap();
         let asked = Asked {
-            client: "one\n\u{1b}[2J".into(),
+            client: "one\n\u{1b}[2J\u{202e}\u{200b}".into(),
             tool: "x".repeat(5000),
             ..Asked::default()
         };
@@ -282,6 +310,58 @@ mod tests {
         let older = calls(personal.path(), Some(last[1].id), 2).unwrap();
         assert_eq!(older.len(), 1);
         assert_eq!(older[0].asked.tool, "one");
+
+        // Nor is it written: one that can only be read is read.
+        drop(audit);
+        let file = personal.path().join(AUDIT_FILE);
+        let usual = std::fs::metadata(&file).unwrap().permissions();
+        let mut only_read = usual.clone();
+        only_read.set_readonly(true);
+        std::fs::set_permissions(&file, only_read).unwrap();
+        let all = calls(personal.path(), None, 9);
+        // Windows does not delete it as it is.
+        std::fs::set_permissions(&file, usual).unwrap();
+        assert_eq!(all.unwrap().len(), 3);
+    }
+
+    #[test]
+    fn what_was_sent_is_never_said_to_be_refused() {
+        use crate::agents::Refused;
+        assert!(matches!(Refused::NotTold.end(), CallEnd::Failed { .. }));
+        assert!(matches!(Refused::Broken.end(), CallEnd::Refused { .. }));
+    }
+
+    #[test]
+    fn one_that_was_cut_while_it_was_written_is_put_right_and_read() {
+        let personal = tempfile::tempdir().unwrap();
+        let audit = Audit::open(personal.path()).unwrap();
+        for _ in 0..200 {
+            let asked = Asked {
+                tool: "x".repeat(MOST_SAID),
+                ..Asked::default()
+            };
+            audit.begin(&asked).unwrap();
+        }
+        // As the disk is in the middle of a change, with a part of it already in the file.
+        let writing = audit.database();
+        writing
+            .execute_batch(
+                "pragma cache_size = 1; begin;
+                 insert into calls (at_ms, client, tool) select at_ms, client, tool from calls",
+            )
+            .unwrap();
+        let cut = tempfile::tempdir().unwrap();
+        std::fs::create_dir(cut.path().join("api")).unwrap();
+        for file in [AUDIT_FILE, "api/audit.db-journal"] {
+            std::fs::copy(personal.path().join(file), cut.path().join(file)).unwrap();
+        }
+        let file = cut.path().join(AUDIT_FILE);
+        assert!(matches!(
+            only_read(&file, None, 1),
+            Err(AuditError::Database(_))
+        ));
+        let all = calls(cut.path(), None, 500).unwrap();
+        assert_eq!(all.len(), 200);
     }
 
     #[test]

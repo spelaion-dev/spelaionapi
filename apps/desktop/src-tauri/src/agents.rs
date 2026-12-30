@@ -173,6 +173,7 @@ pub enum ClientFileProblemItem {
     NotValid { line: u32 },
     Unexpected,
     NoProgram,
+    NoFolder,
     Changed,
     NotWritten { detail: String },
 }
@@ -186,6 +187,7 @@ impl From<ClientFileError> for ClientFileProblemItem {
             },
             ClientFileError::Unexpected => Self::Unexpected,
             ClientFileError::NoProgram => Self::NoProgram,
+            ClientFileError::NoFolder => Self::NoFolder,
             ClientFileError::Changed => Self::Changed,
             ClientFileError::NotWritten(detail) => Self::NotWritten { detail },
         }
@@ -198,6 +200,10 @@ impl From<ClientFileError> for ClientFileProblemItem {
 pub enum SetupItem {
     NotThere,
     Ready,
+    /// The person turned it off in the client.
+    TurnedOff,
+    /// It is not installed, or it was never opened.
+    NoClient,
     /// It has our entry, and starts something else.
     Different,
     /// Its file is left alone.
@@ -211,6 +217,8 @@ impl From<Setup> for SetupItem {
         match setup {
             Setup::NotThere => Self::NotThere,
             Setup::Ready => Self::Ready,
+            Setup::TurnedOff => Self::TurnedOff,
+            Setup::NoClient => Self::NoClient,
             Setup::Different => Self::Different,
             Setup::Unusable(error) => Self::Unusable {
                 problem: error.into(),

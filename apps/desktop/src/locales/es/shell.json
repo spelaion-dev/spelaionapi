@@ -1365,12 +1365,12 @@
   },
   "agents": {
     "label": "Lo que han pedido los agentes",
-    "refresh": "Volver a leerlo",
+    "refresh": "Actualizar",
     "settings": "Configurar un agente",
     "empty": "Ningún agente ha pedido nada",
     "emptyText": "Cada llamada de un agente de IA se escribe aquí antes de contestarle. Un agente no ve nada hasta que dices qué puede usar.",
     "older": "Mostrar anteriores",
-    "listed": "Listado",
+    "listed": "Contestada",
     "failed": "Fallida",
     "refused": "Rechazada",
     "notSaid": "Sin final",
@@ -1378,10 +1378,10 @@
     "tool": "Herramienta",
     "request": "Petición",
     "environment": "Entorno",
-    "client": "Programa, según dice él",
+    "client": "Nombre que da el programa",
     "when": "Cuándo",
     "why": "Motivo",
-    "intro": "Los agentes de IA pueden usar tus peticiones guardadas con spelaionapi mcp, que arranca su propio programa, también con esta aplicación cerrada.",
+    "intro": "Los agentes de IA pueden usar tus peticiones guardadas mediante spelaionapi mcp. Lo arranca el programa del agente, aunque esta aplicación esté cerrada.",
     "access": "No pueden usar nada hasta que digas qué colección y en qué entorno, en este archivo:",
     "file": "Su archivo",
     "add": "Añadir a {{client}}",
@@ -1390,7 +1390,9 @@
       "notThere": "Todavía no arranca SpelaionAPI.",
       "ready": "Arranca SpelaionAPI. Si estaba abierto cuando lo añadiste, vuelve a abrirlo.",
       "different": "Tiene SpelaionAPI, pero lo arranca de otra manera: quizá desde donde estaba antes.",
-      "unusable": "Su archivo se deja como está: {{detail}}. Corrígelo, o añade esto a mano."
+      "turnedOff": "Tiene SpelaionAPI, pero está desactivado. Actívalo en {{client}}.",
+      "noClient": "{{client}} no está en este ordenador, o no se ha abierto nunca. Ábrelo una vez y vuelve aquí.",
+      "unusable": "No se cambia nada: {{detail}}. Corrígelo, o añade esto a mano."
     },
     "onlyOurs": "En su archivo solo se escribe esto. Todo lo demás se queda como está.",
     "noProgram": "El programa spelaionapi no está junto a esta aplicación ni en el PATH, o desaparece al cerrarla, como con un AppImage o, en macOS, hasta que la muevas a Aplicaciones. Instálalo, o escribe su ruta completa en lugar de su nombre.",
@@ -1401,12 +1403,13 @@
     "calls": "Se escriben todas las llamadas, también las que se rechazan.",
     "showCalls": "Mostrar las llamadas",
     "problem": {
-      "unreadable": "no se puede leer ({{detail}})",
-      "notWritten": "no se puede escribir ({{detail}})",
-      "notValid": "su línea {{line}} no está bien escrita",
-      "unexpected": "tiene otra cosa donde van los servidores",
+      "unreadable": "su archivo no se puede leer ({{detail}})",
+      "notWritten": "su archivo no se puede escribir ({{detail}})",
+      "notValid": "la línea {{line}} de su archivo no está bien escrita",
+      "unexpected": "su archivo tiene otra cosa donde van los servidores",
       "noProgram": "no se ha encontrado el programa spelaionapi",
-      "changed": "ha cambiado a la vez, así que inténtalo de nuevo"
+      "noFolder": "no está la carpeta de su archivo",
+      "changed": "su archivo ha cambiado a la vez, así que inténtalo de nuevo"
     },
     "clients": {
       "claudeCode": "Claude Code",

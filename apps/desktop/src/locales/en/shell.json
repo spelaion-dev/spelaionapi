@@ -1390,7 +1390,9 @@
       "notThere": "It does not start SpelaionAPI yet.",
       "ready": "It starts SpelaionAPI. If it was open when you added it, start it again.",
       "different": "It has SpelaionAPI, but starts it in another way: from where it was before, perhaps.",
-      "unusable": "Its file is left as it is: {{detail}}. Put it right, or add this by hand."
+      "turnedOff": "It has SpelaionAPI, but it is turned off. Turn it on in {{client}}.",
+      "noClient": "{{client}} is not on this computer, or it was never opened. Open it once and come back.",
+      "unusable": "Nothing is changed: {{detail}}. Put it right, or add this by hand."
     },
     "onlyOurs": "Only this is written in its file. All the rest of it stays.",
     "noProgram": "The program spelaionapi is not beside this app nor in the PATH, or it goes away when the app closes, as with an AppImage or, on macOS, until you move the app to Applications. Install it, or write its whole path in place of its name.",
@@ -1401,12 +1403,13 @@
     "calls": "Every call is written, also the ones that are refused.",
     "showCalls": "Show the calls",
     "problem": {
-      "unreadable": "it cannot be read ({{detail}})",
-      "notWritten": "it cannot be written ({{detail}})",
-      "notValid": "its line {{line}} is not well written",
-      "unexpected": "it has something else where the servers go",
+      "unreadable": "its file cannot be read ({{detail}})",
+      "notWritten": "its file cannot be written ({{detail}})",
+      "notValid": "line {{line}} of its file is not well written",
+      "unexpected": "its file has something else where the servers go",
       "noProgram": "the program spelaionapi was not found",
-      "changed": "it changed at the same time, so try again"
+      "noFolder": "the folder of its file is not there",
+      "changed": "its file changed at the same time, so try again"
     },
     "clients": {
       "claudeCode": "Claude Code",

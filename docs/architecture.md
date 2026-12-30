@@ -135,11 +135,13 @@ their proxy, which the audit has. Every call waits for its turn when there are t
 is cancelled meanwhile does nothing and leaves it. Then it is in
 `api/audit.db` (`agents/audit.rs`) before it is looked at, and its end before its result is given:
 with no audit nothing is sent, or nothing is told.
-The app only reads it (`apps/desktop/src-tauri/src/agents.rs`).
+The app opens it only to read (`apps/desktop/src-tauri/src/agents.rs`), unless a server was cut while
+it wrote: then what it left is put right first, as the server would do.
 
 The programs that run agents have the command that starts the server in files of their own, which hold
 their keys too. `mcp_clients` writes our entry in them, when the person asks for it, and looks again
-at all the rest before it saves: it has to say the same. No error quotes one of those files.
+at all the rest before it saves: it has to say the same. No error quotes one of those files. It does
+not make the folder of a program that is not there, nor write a file that can only be read.
 
 ### A response that is a stream
 A stream of events, or of a JSON on each line, is read while it comes (`body/events`): the list of

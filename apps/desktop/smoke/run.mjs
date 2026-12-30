@@ -2114,7 +2114,8 @@ const steps = [
       audit.exec("commit");
       audit.close();
       const rows = "document.querySelectorAll('.history-row')";
-      await page.clickButton(agents.refresh, { label: true });
+      // The window comes back to the front, as after going to the agent's program.
+      await driver.evaluate("void window.dispatchEvent(new Event('focus'))");
       await page.waitFor("the last hundred", `${rows}.length === 100 && ${rows}[0].textContent.includes('shop/orders/last')`);
       const shown = await driver.evaluate(`[...${rows}].slice(0, 5).map((row) => row.textContent)`);
       for (const [at, text] of [agents.notSaid, agents.refused, agents.failed, "404", agents.listed].entries()) expect(shown[at].includes(text), `the call ${at} says ${shown[at]}`);
@@ -2123,8 +2124,13 @@ const steps = [
       await page.clickButton(agents.older);
       await page.waitFor("all of them", `${rows}.length === ${MANY_CALLS + 5} && ![...document.querySelectorAll('button')].some((b) => b.textContent === ${JSON.stringify(agents.older)})`);
       // From the keyboard: its command goes to the first one, and Enter opens it in its place.
+      const again = new DatabaseSync(join(personal, "api/audit.db"));
+      again.exec("pragma busy_timeout = 5000");
+      again.prepare("insert into calls (at_ms, client, tool, request) values (?, 'claude-code 2.1', 'send_request', '')").run(now);
+      again.close();
       await page.press("Y", { ctrl: true, shift: true });
-      await page.waitFor("the focus in the first one", `document.activeElement === ${rows}[0]`);
+      await page.waitFor("the new one, over all the others", `${rows}.length === ${MANY_CALLS + 6} && ${rows}[0].textContent.includes('send_request')`);
+      await page.waitFor("the focus in the one that was the first", `document.activeElement === ${rows}[1]`);
       await page.press("ArrowDown");
       await page.press("Enter");
       await page.waitFor("why it was refused, as text", `document.querySelector('.call-details')?.textContent.includes('for an agent <b>now</b>') && document.activeElement.ariaExpanded === 'true'`);
@@ -2133,9 +2139,15 @@ const steps = [
       // Its button in the panel opens the settings.
       await page.clickButton(agents.settings, { label: true });
       await page.waitForDialog(agents.intro);
-      await page.waitForDialog(agents.setup.notThere);
+      await page.waitForDialog(agents.setup.noClient.replace("{{client}}", agents.clients.claudeCode));
       const claude = join(clientsHome, ".claude.json");
       expect(!existsSync(clientsHome), "looking at the programs wrote something");
+      expect(!(await driver.evaluate(`document.querySelector('dialog[open]').textContent`)).includes(agents.add.replace("{{client}}", agents.clients.claudeCode)), "it can be added to a program that is not there");
+      mkdirSync(clientsHome);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      await page.clickButton(agents.settings, { label: true });
+      await page.waitForDialog(agents.setup.notThere);
       await inBoth("the settings of the agents", "80-settings-agents");
       const written = await driver.evaluate(`document.querySelector('dialog[open] textarea').value`);
       expect(JSON.parse(written).mcpServers.spelaionapi.args[0] === "mcp", `what is added is\n${written}`);

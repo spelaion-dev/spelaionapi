@@ -29,6 +29,7 @@ pub(super) fn entry(body: &str) -> Result<Option<Entry>, ClientFileError> {
             let args = args.iter().map(|arg| arg.as_str().map(str::to_owned));
             args.collect()
         }),
+        is_off: entry.get("enabled").and_then(Read::as_bool) == Some(false),
     }))
 }
 
