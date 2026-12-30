@@ -336,6 +336,11 @@ impl History {
     /// at once and before each part, as the person can choose another time meanwhile: with `None`
     /// nothing more goes. Who asks while this is being done takes its place once its part ends, as
     /// it may be for another time, and goes on from there.
+    ///
+    /// If another time is chosen and then the one of before, both between two parts, and a send
+    /// ends in the middle, both stop: that send took the place and its time is not chosen any
+    /// more. What is too old goes with the next one who asks. To give the place back, those who
+    /// wait would have to be woken at each part, which is more than such a chance is worth.
     pub fn delete_old(&self, since: impl Fn() -> Option<i64>) -> Result<OldSends, HistoryError> {
         let asked = || {
             self.asked_old

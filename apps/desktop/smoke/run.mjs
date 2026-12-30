@@ -1287,14 +1287,12 @@ const steps = [
       };
       // Makes it, does `meanwhile` while the app has not answered to `command`, and lets it go on.
       // It ends once the page has the answer, however long that takes, and has done what it does
-      // with it at once: `asked` has what it asked the app for by then.
+      // with it at once.
       const whileHeld = async (command, meanwhile) => {
         await driver.evaluate(`void (() => {
           const real = window.realFetch = window.fetch;
           window.isHeld = window.isAnswered = false;
-          window.asked = [];
           window.fetch = async (...asked) => {
-            window.asked.push(String(asked[0]));
             if (window.isHeld || !String(asked[0]).includes('${command}')) return real.apply(window, asked);
             window.isHeld = true;
             await new Promise((go) => { window.letGo = go; });
@@ -1332,10 +1330,19 @@ const steps = [
       // A `$` alone would start a variable of the computer.
       expect(readFileSync(file, "utf8").includes('zzz = "red $$5"'), "the variable was not made");
       // Before it is saved, nothing is made, and there is nothing to say.
+      await driver.evaluate(`void (() => {
+        const real = window.unwatchedFetch = window.fetch;
+        window.saved = [];
+        window.fetch = (...asked) => {
+          if (String(asked[0]).includes('save_environment')) window.saved.push(String(asked[1]?.body));
+          return real.apply(window, asked);
+        };
+      })()`);
+      const isSaved = (name) => driver.evaluate(`window.saved.some((one) => one.includes(${JSON.stringify(name)}))`);
+      const isNotMade = async () => expect(!(await isSaved("yyy")) && !readFileSync(file, "utf8").includes("yyy"), "a variable was made after it was cancelled");
       await makeVariable("yyy");
       await whileHeld("open_environment", cancel);
-      const isSaved = await driver.evaluate("window.asked.some((one) => one.includes('save_environment'))");
-      expect(!isSaved && !readFileSync(file, "utf8").includes("yyy"), "a variable was made after it was cancelled");
+      await isNotMade();
       await holds(third, "red $5 team");
       expect(!(await driver.evaluate("document.querySelector('.notice') !== null")), "something is said of what was cancelled before it was made");
       // The text changes under the dialog: it is not written over, and the dialog says so.
@@ -1344,6 +1351,11 @@ const steps = [
         await driver.evaluate(`(() => { const field = ${front(third)}; Object.getOwnPropertyDescriptor(HTMLInputElement.prototype, 'value').set.call(field, 'blue team'); field.dispatchEvent(new Event('input', { bubbles: true })); })()`);
       });
       await page.waitFor("that the variable was not written", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes(${JSON.stringify(lost("xxx"))})`);
+      // This one was made later and the same way, and it is saved. So the one that was cancelled
+      // would be too by now, however long the app waits before it saves one.
+      expect(await isSaved("xxx"), "what is saved is not seen, so nothing was tried");
+      await isNotMade();
+      await driver.evaluate("void (window.fetch = window.unwatchedFetch)");
       await cancel();
       await holds(third, "blue team");
       await page.replace(third, "red $5 team");

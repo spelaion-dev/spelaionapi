@@ -509,6 +509,54 @@ fn who_asks_by_a_time_that_is_not_chosen_any_more_takes_it_over_from_nobody() {
     assert!(history.list(None, 1).unwrap().is_empty());
 }
 
+/// Otherwise another could be chosen between the two, and one with the time before would stop the
+/// one who has it.
+#[test]
+fn nobody_asks_between_looking_at_the_time_and_having_a_turn() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    many_in(dir.path(), 5);
+    let looked = AtomicUsize::new(0);
+    let since = || {
+        if looked.fetch_add(1, Ordering::Relaxed) == 0 {
+            assert!(history.asked_old.try_lock().is_err());
+        }
+        Some(10_001)
+    };
+    assert_eq!(history.delete_old(since).unwrap(), OldSends::Deleted);
+}
+
+/// Another SpelaionAPI that waits for the file only looks now and then.
+#[test]
+fn between_two_parts_the_file_is_let_go_for_as_long_as_it_was_held() {
+    const HELD: Duration = Duration::from_millis(300);
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    many_in(dir.path(), 2 * PART);
+    // The first part takes that long at least, however quick the disk is.
+    let held = Arc::new(Mutex::new(None));
+    let hook = {
+        let held = held.clone();
+        move |_, _: &str, _: &str, _| {
+            held.lock().unwrap().get_or_insert_with(|| {
+                std::thread::sleep(HELD);
+                Instant::now()
+            });
+        }
+    };
+    history.database().update_hook(Some(hook)).unwrap();
+    let let_go = Mutex::new(None);
+    let since = || {
+        if let Some(held) = *held.lock().unwrap() {
+            let_go.lock().unwrap().get_or_insert(held.elapsed());
+        }
+        Some(10_001)
+    };
+    assert_eq!(history.delete_old(since).unwrap(), OldSends::Deleted);
+    let let_go = let_go.into_inner().unwrap().unwrap();
+    assert!(let_go >= HELD, "it was let go for {let_go:?}");
+}
+
 /// Sends that end one after another take it over from each other, each after a part.
 #[test]
 fn who_takes_the_deletion_over_goes_on_from_where_it_was() {
