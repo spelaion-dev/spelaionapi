@@ -1708,7 +1708,7 @@ const steps = [
     },
   ],
   [
-    "redirects are followed and shown, with no credential for another server, and cookies are seen and deleted",
+    "redirects are followed and shown, with no credential for another server, and cookies are seen, written and deleted",
     async () => {
       const { request, answer, cookies, palette, dialog, rows } = texts.en;
       const headerOf = (sent, name) => sent.headers.find((_, at) => sent.headers[at - 1]?.toLowerCase() === name && at % 2 === 1);
@@ -1759,8 +1759,40 @@ const steps = [
       await page.clickButton(cookies.deleteOf.replace("{{name}}", "sid"), { label: true });
       await page.waitFor("no cookies", `document.querySelector('dialog[open] .dialog-text')?.textContent === ${JSON.stringify(cookies.empty)}`);
       await page.waitFor("the focus still in the dialog", `document.activeElement?.closest('dialog[open]') !== null`);
+
+      // One is written by hand, from what was pasted, and it is changed.
+      const { hostname } = new URL(server.address);
+      await page.clickButton(cookies.add);
+      await page.waitForDialog(cookies.addTitle);
+      await page.replaceIn(await page.field(cookies.paste), "not a cookie");
+      await page.clickButton(cookies.fill);
+      await page.waitForDialog(cookies.problem.notSetCookie);
+      await page.replaceIn(await page.field(cookies.paste), "Set-Cookie: hand=first; Path=/; HttpOnly");
+      await page.clickButton(cookies.fill);
+      await page.replaceIn(await page.field(cookies.host), `http://${hostname}`);
+      await page.accessible("the form of a cookie");
+      await page.shot("46-cookie-form-light");
+      await page.clickButton(cookies.save);
+      await page.waitForDialog(cookies.problem.notDomain);
+      await page.replaceIn(await page.field(cookies.host), hostname);
+      await page.clickButton(cookies.save);
+      await page.waitFor("the cookie by hand", `${listed}.includes('hand')`);
+      expect(!(await driver.evaluate(listed)).includes("first"), "the value of a cookie is seen before it is asked for");
+      await page.replaceIn(`dialog[open] [aria-label=${JSON.stringify(cookies.filter)}]`, "nobody");
+      await page.waitForDialog(cookies.noneFound);
+      await page.replaceIn(`dialog[open] [aria-label=${JSON.stringify(cookies.filter)}]`, "HAN");
+      await page.waitFor("the one that is found", `${listed}.includes('hand')`);
+      await page.clickButton(cookies.editOf.replace("{{name}}", "hand"), { label: true });
+      await page.waitForDialog(cookies.editTitle.replace("{{name}}", "hand"));
+      await page.replaceIn(await page.field(rows.value), "second");
+      await page.clickButton(cookies.save);
+      await page.waitFor("the list again", `${listed}.includes('hand')`);
       await page.clickButton(dialog.close);
       await page.waitForNoDialog();
+      await page.sendTo(`${server.address}/echo`);
+      await page.waitForAnswer("200 OK");
+      const byHand = await echoed();
+      expect(headerOf(byHand, "cookie") === "hand=second", `the server was sent ${JSON.stringify(byHand)}`);
       await loseTab();
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
     },

@@ -258,6 +258,10 @@ export const commands = {
 	listCookies: (environment: string | null) => typedError<CookieItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_cookies", { environment })),
 	/**  What one of them is worth; `null` when it is not there any more. */
 	readCookie: (environment: string | null, id: number) => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("read_cookie", { environment, id })),
+	/**  What a pasted `Set-Cookie` says. Nothing is kept: it is looked at first. */
+	readSetCookie: (text: string) => typedError<CookieWrittenItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("read_set_cookie", { text })),
+	/**  Keeps a new one, or changes the one of that number. */
+	writeCookie: (environment: string | null, id: number | null, cookie: CookieWrittenItem_Deserialize) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("write_cookie", { environment, id, cookie })),
 	deleteCookie: (environment: string | null, id: number) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_cookie", { environment, id })),
 	/**  Deletes the ones of that environment, and no other's. */
 	clearCookies: (environment: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("clear_cookies", { environment })),
@@ -812,6 +816,8 @@ review: number } |
 { kind: "audit"; problem: HistoryProblemItem } | 
 /**  The file of a program that runs an agent is as it was. */
 { kind: "clientFile"; problem: ClientFileProblemItem } | 
+/**  A cookie that the person wrote is not kept. The others are as they were. */
+{ kind: "cookie"; problem: CookieProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */
@@ -914,6 +920,8 @@ review: number } |
 { kind: "audit"; problem: HistoryProblemItem } | 
 /**  The file of a program that runs an agent is as it was. */
 { kind: "clientFile"; problem: ClientFileProblemItem } | 
+/**  A cookie that the person wrote is not kept. The others are as they were. */
+{ kind: "cookie"; problem: CookieProblemItem } | 
 /**  What was pasted is no cURL command that a request can be made of. */
 { kind: "notCurl"; problem: NotCurlItem } | 
 /**  A file is not one that can be imported. Nothing was written. */
@@ -980,6 +988,38 @@ export type CookieItem_Serialize = {
 	andBelow: boolean,
 	path: string,
 	/**  Whether it goes only by HTTPS, or to this machine. */
+	secure: boolean,
+	httpOnly: boolean,
+	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	expires: number | null,
+};
+
+/**  Why a cookie is not kept. */
+export type CookieProblemItem = { kind: "notSetCookie" } | { kind: "notName" } | { kind: "notValue" } | { kind: "tooLong" } | { kind: "notDomain" } | { kind: "ofOthers" } | { kind: "notPath" } | { kind: "securePrefix" } | { kind: "hostPrefix" } | { kind: "over" } | { kind: "repeated" } | { kind: "gone" };
+
+/**  A cookie as the person writes it. It has no `Debug`: its value may be a session. */
+export type CookieWrittenItem = CookieWrittenItem_Serialize | CookieWrittenItem_Deserialize;
+
+/**  A cookie as the person writes it. It has no `Debug`: its value may be a session. */
+export type CookieWrittenItem_Deserialize = {
+	name: string,
+	value: string,
+	domain: string,
+	andBelow: boolean,
+	path: string,
+	secure: boolean,
+	httpOnly: boolean,
+	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */
+	expires?: number | null,
+};
+
+/**  A cookie as the person writes it. It has no `Debug`: its value may be a session. */
+export type CookieWrittenItem_Serialize = {
+	name: string,
+	value: string,
+	domain: string,
+	andBelow: boolean,
+	path: string,
 	secure: boolean,
 	httpOnly: boolean,
 	/**  In milliseconds since 1970; `null` when it lasts until the app closes. */

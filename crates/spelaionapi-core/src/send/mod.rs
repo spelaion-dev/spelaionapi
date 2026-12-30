@@ -57,7 +57,7 @@ use tls::TlsConfigs;
 
 pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{boundary, files_of, sent_parts, written_form};
-pub use cookies::CookieShown;
+pub use cookies::{CookieProblem, CookieShown, CookieWritten};
 pub use draft::{Draft, DraftProblem};
 pub(crate) use draft::{Made, Uses, address_with, as_it_reads};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
@@ -190,6 +190,17 @@ impl Client {
     /// What one of them is worth. `None` when it is not there any more.
     pub fn cookie_value(&self, environment: Option<String>, id: u32) -> Option<String> {
         self.shared.cookies.value(&environment, id)
+    }
+
+    /// Keeps one that the person wrote, or changes the one that has that number.
+    pub fn write_cookie(
+        &self,
+        environment: Option<String>,
+        id: Option<u32>,
+        cookie: CookieWritten,
+    ) -> Result<(), CookieProblem> {
+        let now = SystemTime::now();
+        self.shared.cookies.write(&environment, id, cookie, now)
     }
 
     pub fn delete_cookie(&self, environment: Option<String>, id: u32) {

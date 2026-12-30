@@ -52,6 +52,52 @@ pub struct CookieShown {
     pub expires: Option<SystemTime>,
 }
 
+/// A cookie as the person writes it. It has no `Debug`: its value may be a session.
+#[derive(Clone, PartialEq, Eq)]
+pub struct CookieWritten {
+    pub name: String,
+    pub value: String,
+    /// The host that it goes to. Empty in a pasted `Set-Cookie` that names none.
+    pub domain: String,
+    pub and_below: bool,
+    pub path: String,
+    pub secure: bool,
+    pub http_only: bool,
+    /// `None`: until the app ends.
+    pub expires: Option<SystemTime>,
+}
+
+/// Why a cookie that the person writes is not kept. None says its value.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CookieProblem {
+    #[error("what was pasted is not a `Set-Cookie`")]
+    NotSetCookie,
+    #[error("the name of a cookie is not empty, and has no `=`, `;` or line break")]
+    NotName,
+    #[error("the value of a cookie has no `;` or line break")]
+    NotValue,
+    #[error("the name and the value of a cookie have {LONGEST} bytes at most")]
+    TooLong,
+    #[error("a cookie goes to a host, as `api.example.com`")]
+    NotDomain,
+    #[error("what is below that host is of others")]
+    OfOthers,
+    #[error("the path of a cookie starts with `/`, and has no `;` or line break")]
+    NotPath,
+    #[error("a name that starts with `__Secure-` is of a cookie that goes only by HTTPS")]
+    SecurePrefix,
+    #[error(
+        "a name that starts with `__Host-` is of a cookie of one host, for all of its paths, that goes only by HTTPS"
+    )]
+    HostPrefix,
+    #[error("it would be over already")]
+    Over,
+    #[error("there is one with that name, host and path")]
+    Repeated,
+    #[error("it is not there any more")]
+    Gone,
+}
+
 #[derive(Default)]
 struct Jars {
     last: u32,
@@ -129,6 +175,36 @@ impl Cookies {
             .map(|cookie| cookie.value.clone())
     }
 
+    /// Keeps what the person wrote: a new one, or in the place of `id`. One is never written over
+    /// another by its name alone.
+    pub fn write(
+        &self,
+        environment: &Option<String>,
+        id: Option<u32>,
+        written: CookieWritten,
+        now: SystemTime,
+    ) -> Result<(), CookieProblem> {
+        let mut cookie = written.checked(now)?;
+        let mut jars = self.jars();
+        jars.last = jars.last.wrapping_add(1);
+        // Also when it is changed: whoever has the old number does not get the new value.
+        cookie.id = jars.last;
+        let jar = jars.by_environment.entry(environment.clone()).or_default();
+        jar.retain(|own| !own.is_over(now));
+        let is_another = |own: &Cookie| Some(own.id) != id && own.is_same(&cookie);
+        if jar.iter().any(is_another) {
+            return Err(CookieProblem::Repeated);
+        }
+        match id {
+            None => add(jar, cookie),
+            Some(id) => {
+                let own = jar.iter_mut().find(|own| own.id == id);
+                *own.ok_or(CookieProblem::Gone)? = cookie;
+            }
+        }
+        Ok(())
+    }
+
     pub fn delete(&self, environment: &Option<String>, id: u32) {
         if let Some(jar) = self.jars().by_environment.get_mut(environment) {
             jar.retain(|cookie| cookie.id != id);
@@ -137,6 +213,104 @@ impl Cookies {
 
     pub fn clear(&self, environment: &Option<String>) {
         self.jars().by_environment.remove(environment);
+    }
+}
+
+impl CookieWritten {
+    /// What a pasted `Set-Cookie` says, with its name or without it, to be looked at before it is
+    /// kept. Only an answer says which host it is of when it names none.
+    pub fn pasted(text: &str, now: SystemTime) -> Result<Self, CookieProblem> {
+        let text = text.trim();
+        let said = match text.split_once(':') {
+            Some((name, rest)) if name.trim_end().eq_ignore_ascii_case("set-cookie") => rest,
+            _ => text,
+        };
+        let said = Said::read(said, now).ok_or(CookieProblem::NotSetCookie)?;
+        let domain = said.domain.strip_prefix('.').unwrap_or(&said.domain);
+        let is_name = matches!(Host::parse(domain), Ok(Host::Domain(_)));
+        Ok(Self {
+            name: said.name,
+            value: said.value,
+            and_below: is_name,
+            domain: domain.to_owned(),
+            path: said.path.unwrap_or_else(|| "/".to_owned()),
+            secure: said.secure,
+            http_only: said.http_only,
+            expires: said.expires,
+        })
+    }
+
+    /// The same as is asked of a server, but for where it comes from: the person says it.
+    fn checked(self, now: SystemTime) -> Result<Cookie, CookieProblem> {
+        let has =
+            |text: &str, some: &[char]| text.contains(some) || text.contains(char::is_control);
+        let name = self.name.trim().to_owned();
+        let value = self.value.trim().to_owned();
+        let path = self.path.trim().to_owned();
+        if name.is_empty() || has(&name, &['=', ';']) {
+            return Err(CookieProblem::NotName);
+        }
+        if has(&value, &[';']) {
+            return Err(CookieProblem::NotValue);
+        }
+        if name.len() + value.len() > LONGEST {
+            return Err(CookieProblem::TooLong);
+        }
+        let domain = Host::parse(self.domain.trim()).map_err(|_| CookieProblem::NotDomain)?;
+        // An address may have others, as the braces of a variable, and here none is replaced.
+        let is_of_a_name = |c: char| c.is_ascii_alphanumeric() || matches!(c, '.' | '-' | '_');
+        if matches!(&domain, Host::Domain(name) if !name.chars().all(is_of_a_name)) {
+            return Err(CookieProblem::NotDomain);
+        }
+        if self.and_below && !has_own_below(&domain) {
+            return Err(CookieProblem::OfOthers);
+        }
+        if !path.starts_with('/') || has(&path, &[';']) {
+            return Err(CookieProblem::NotPath);
+        }
+        let host_only = !self.and_below;
+        if let Some(problem) = broken_promise(&name, self.secure, host_only && path == "/") {
+            return Err(problem);
+        }
+        let furthest = now.checked_add(LONGEST_LIFE);
+        let cookie = Cookie {
+            id: 0,
+            name,
+            value,
+            domain,
+            host_only,
+            path,
+            secure: self.secure,
+            http_only: self.http_only,
+            expires: self
+                .expires
+                .map(|end| furthest.map_or(end, |most| end.min(most))),
+        };
+        if cookie.is_over(now) {
+            return Err(CookieProblem::Over);
+        }
+        Ok(cookie)
+    }
+}
+
+/// Whether what is below `domain` is of who has it: `co.uk` is of nobody, and an address has
+/// nothing below.
+fn has_own_below(domain: &Host<String>) -> bool {
+    match domain {
+        Host::Domain(name) => psl::domain_str(name).is_some(),
+        Host::Ipv4(_) | Host::Ipv6(_) => false,
+    }
+}
+
+/// What a name promises and its cookie does not keep.
+fn broken_promise(name: &str, secure: bool, is_of_the_host: bool) -> Option<CookieProblem> {
+    let lower = name.to_ascii_lowercase();
+    if lower.starts_with("__secure-") && !secure {
+        Some(CookieProblem::SecurePrefix)
+    } else if lower.starts_with("__host-") && !(secure && is_of_the_host) {
+        Some(CookieProblem::HostPrefix)
+    } else {
+        None
     }
 }
 
@@ -250,58 +424,93 @@ fn put(jar: &mut Vec<Cookie>, cookie: Cookie, at: &Place, now: SystemTime) {
         None if cookie.is_over(now) => {}
         // It keeps its place among the others.
         Some(was) => jar[was] = cookie,
-        None => {
-            let domain = cookie.domain.clone();
-            jar.push(cookie);
-            let of_it = |own: &Cookie| own.domain == domain;
-            if jar.iter().filter(|own| of_it(own)).count() > MOST_OF_A_DOMAIN
-                && let Some(first) = jar.iter().position(of_it)
-            {
-                jar.remove(first);
-            }
-            if jar.len() > MOST {
-                jar.remove(0);
+        None => add(jar, cookie),
+    }
+}
+
+/// One that is not there. When there are too many, the oldest goes.
+fn add(jar: &mut Vec<Cookie>, cookie: Cookie) {
+    let domain = cookie.domain.clone();
+    jar.push(cookie);
+    let of_it = |own: &Cookie| own.domain == domain;
+    if jar.iter().filter(|own| of_it(own)).count() > MOST_OF_A_DOMAIN
+        && let Some(first) = jar.iter().position(of_it)
+    {
+        jar.remove(first);
+    }
+    if jar.len() > MOST {
+        jar.remove(0);
+    }
+}
+
+/// What the text of a `Set-Cookie` says, whoever it is of.
+struct Said {
+    name: String,
+    value: String,
+    /// Empty when it names none.
+    domain: String,
+    names_domain: bool,
+    /// `None` when it names none, or one that is not a path.
+    path: Option<String>,
+    secure: bool,
+    http_only: bool,
+    expires: Option<SystemTime>,
+}
+
+impl Said {
+    /// `None`: it is not one.
+    fn read(text: &str, now: SystemTime) -> Option<Self> {
+        if text.chars().any(|c| c.is_control() && c != '\t') {
+            return None;
+        }
+        let mut parts = text.split(';');
+        let trimmed = |text: &str| text.trim_matches([' ', '\t']).to_owned();
+        let (name, value) = parts.next()?.split_once('=')?;
+        let (name, value) = (trimmed(name), trimmed(value));
+        if name.is_empty() || name.len() + value.len() > LONGEST {
+            return None;
+        }
+        let mut said = Self {
+            name,
+            value,
+            domain: String::new(),
+            names_domain: text.to_ascii_lowercase().contains("domain="),
+            path: None,
+            secure: false,
+            http_only: false,
+            expires: None,
+        };
+        let mut max_age = None;
+        // Of one that is said twice, the last.
+        for part in parts {
+            let (what, says) = part.split_once('=').unwrap_or((part, ""));
+            let says = trimmed(says);
+            match &*trimmed(what).to_ascii_lowercase() {
+                "domain" => said.domain = says,
+                "path" => said.path = Some(says).filter(|path| path.starts_with('/')),
+                "max-age" => max_age = seconds(&says).or(max_age),
+                "expires" => said.expires = date(&says).or(said.expires),
+                "secure" => said.secure = true,
+                "httponly" => said.http_only = true,
+                _ => {}
             }
         }
+        let furthest = now.checked_add(LONGEST_LIFE);
+        let end = match max_age {
+            Some(0) => Some(UNIX_EPOCH),
+            Some(seconds) => now.checked_add(Duration::from_secs(seconds)).or(furthest),
+            None => said.expires,
+        };
+        said.expires = end.map(|end| furthest.map_or(end, |most| end.min(most)));
+        Some(said)
     }
 }
 
 /// What a `Set-Cookie` of an answer from `at` says. `None`: it cannot be set from there, or it is
 /// not one.
 fn read(text: &[u8], at: &Place, now: SystemTime) -> Option<Cookie> {
-    let text = std::str::from_utf8(text).ok()?;
-    if text.chars().any(|c| c.is_control() && c != '\t') {
-        return None;
-    }
-    let mut parts = text.split(';');
-    let trimmed = |text: &str| text.trim_matches([' ', '\t']).to_owned();
-    let (name, value) = parts.next()?.split_once('=')?;
-    let (name, value) = (trimmed(name), trimmed(value));
-    if name.is_empty() || name.len() + value.len() > LONGEST {
-        return None;
-    }
-
-    let mut domain = String::new();
-    let mut path = None;
-    let mut max_age = None;
-    let mut expires = None;
-    let (mut secure, mut http_only) = (false, false);
-    // Of one that is said twice, the last.
-    for part in parts {
-        let (what, says) = part.split_once('=').unwrap_or((part, ""));
-        let says = trimmed(says);
-        match &*trimmed(what).to_ascii_lowercase() {
-            "domain" => domain = says,
-            "path" => path = Some(says).filter(|path| path.starts_with('/')),
-            "max-age" => max_age = seconds(&says).or(max_age),
-            "expires" => expires = date(&says).or(expires),
-            "secure" => secure = true,
-            "httponly" => http_only = true,
-            _ => {}
-        }
-    }
-
-    let domain = domain.strip_prefix('.').unwrap_or(&domain);
+    let said = Said::read(std::str::from_utf8(text).ok()?, now)?;
+    let domain = said.domain.strip_prefix('.').unwrap_or(&said.domain);
     let (domain, host_only) = if domain.is_empty() {
         (at.host.clone(), true)
     } else {
@@ -309,47 +518,31 @@ fn read(text: &[u8], at: &Place, now: SystemTime) -> Option<Cookie> {
         if !is_in(&at.host, &domain) {
             return None;
         }
-        match &domain {
-            // `co.uk` is of nobody: one for all of it would go to strangers.
-            Host::Domain(name) if psl::domain_str(name).is_none() => {
-                if domain != at.host {
-                    return None;
-                }
-                (domain, true)
-            }
-            Host::Domain(_) => (domain, false),
-            Host::Ipv4(_) | Host::Ipv6(_) => (domain, true),
+        let is_for_below = has_own_below(&domain);
+        // One for all of `co.uk` would go to strangers.
+        if !is_for_below && domain != at.host {
+            return None;
         }
+        (domain, !is_for_below)
     };
-    if secure && !at.private {
+    if said.secure && !at.private {
         return None;
     }
     // A name that promises something is not taken without it.
-    let lower = name.to_ascii_lowercase();
-    let is_of_the_host = secure && host_only && path.as_deref() == Some("/");
-    let has_no_domain = !text.to_ascii_lowercase().contains("domain=");
-    if (lower.starts_with("__secure-") && !secure)
-        || (lower.starts_with("__host-") && !(is_of_the_host && has_no_domain))
-    {
+    let is_of_the_host = host_only && said.path.as_deref() == Some("/") && !said.names_domain;
+    if broken_promise(&said.name, said.secure, is_of_the_host).is_some() {
         return None;
     }
-
-    let furthest = now.checked_add(LONGEST_LIFE);
-    let end = match max_age {
-        Some(0) => Some(UNIX_EPOCH),
-        Some(seconds) => now.checked_add(Duration::from_secs(seconds)).or(furthest),
-        None => expires,
-    };
     Some(Cookie {
         id: 0,
-        name,
-        value,
+        name: said.name,
+        value: said.value,
         domain,
         host_only,
-        path: path.unwrap_or_else(|| at.folder()),
-        secure,
-        http_only,
-        expires: end.map(|end| furthest.map_or(end, |most| end.min(most))),
+        path: said.path.unwrap_or_else(|| at.folder()),
+        secure: said.secure,
+        http_only: said.http_only,
+        expires: said.expires,
     })
 }
 
@@ -709,6 +902,183 @@ mod tests {
         assert_eq!(sent_in(&cookies, None, at), "b=2; a=4; c=3");
         set_in(&cookies, None, at, "a=; Path=/; Max-Age=0");
         assert_eq!(sent_in(&cookies, None, at), "b=2; c=3");
+    }
+
+    fn written(text: &str) -> CookieWritten {
+        CookieWritten::pasted(text, now()).unwrap()
+    }
+
+    fn of(domain: &str) -> CookieWritten {
+        CookieWritten {
+            domain: domain.into(),
+            ..written("a=1")
+        }
+    }
+
+    #[test]
+    fn what_is_pasted_is_read_as_a_server_says_it() {
+        let read = written(
+            " Set-Cookie: sid=a=b; Domain=.Shop.test; Path=/v1; Secure; HttpOnly; Max-Age=60 ",
+        );
+        assert!(
+            read == CookieWritten {
+                name: "sid".into(),
+                value: "a=b".into(),
+                domain: "Shop.test".into(),
+                and_below: true,
+                path: "/v1".into(),
+                secure: true,
+                http_only: true,
+                expires: Some(now() + Duration::from_secs(60)),
+            }
+        );
+        // It names no host: the person has to say it.
+        let bare = written("a=1");
+        assert!(bare.domain.is_empty() && !bare.and_below && bare.path == "/");
+        let kept = Cookies::default().write(&None, None, bare, now());
+        assert_eq!(kept, Err(CookieProblem::NotDomain));
+        assert!(!written("a=1; Domain=127.0.0.1").and_below);
+        // A name with a colon is no header.
+        assert!(written("a:b=1").name == "a:b");
+        for text in ["", "a", "=1", "Cookie", "Set-Cookie:", "a=1\nb=2"] {
+            let read = CookieWritten::pasted(text, now());
+            assert_eq!(read.err(), Some(CookieProblem::NotSetCookie), "{text}");
+        }
+    }
+
+    #[test]
+    fn one_that_is_written_goes_where_it_says_and_nowhere_else() {
+        let cookies = Cookies::default();
+        let one = Some("one".to_owned());
+        cookies.write(&one, None, of("API.test"), now()).unwrap();
+        assert_eq!(sent_in(&cookies, Some("one"), "http://api.test/x"), "a=1");
+        for address in ["http://eu.api.test/", "http://test/", "http://other.test/"] {
+            assert_eq!(sent_in(&cookies, Some("one"), address), "", "{address}");
+        }
+        assert_eq!(sent_in(&cookies, None, "http://api.test/"), "");
+
+        let secure = CookieWritten {
+            secure: true,
+            and_below: true,
+            ..of("shop.test")
+        };
+        cookies.write(&None, None, secure, now()).unwrap();
+        assert_eq!(sent_in(&cookies, None, "https://eu.shop.test/"), "a=1");
+        assert_eq!(sent_in(&cookies, None, "http://eu.shop.test/"), "");
+    }
+
+    #[test]
+    fn what_cannot_be_a_cookie_is_not_kept() {
+        let past = now() - Duration::from_secs(1);
+        let with = |change: &dyn Fn(&mut CookieWritten)| {
+            let mut cookie = of("a.test");
+            change(&mut cookie);
+            cookie
+        };
+        let cookies = Cookies::default();
+        for (cookie, problem) in [
+            (with(&|c| c.name = " ".into()), CookieProblem::NotName),
+            (with(&|c| c.name = "a=b".into()), CookieProblem::NotName),
+            (with(&|c| c.name = "a;b".into()), CookieProblem::NotName),
+            // Neither another cookie nor another header goes inside one.
+            (
+                with(&|c| c.value = "1; b=2".into()),
+                CookieProblem::NotValue,
+            ),
+            (
+                with(&|c| c.value = "1\r\nX: 2".into()),
+                CookieProblem::NotValue,
+            ),
+            (
+                with(&|c| c.value = "x".repeat(LONGEST)),
+                CookieProblem::TooLong,
+            ),
+            (of(""), CookieProblem::NotDomain),
+            (of("a.test:80"), CookieProblem::NotDomain),
+            (of("https://a.test"), CookieProblem::NotDomain),
+            (of("{{host}}"), CookieProblem::NotDomain),
+            (
+                with(&|c| (c.domain, c.and_below) = ("co.uk".into(), true)),
+                CookieProblem::OfOthers,
+            ),
+            (
+                with(&|c| (c.domain, c.and_below) = ("127.0.0.1".into(), true)),
+                CookieProblem::OfOthers,
+            ),
+            (with(&|c| c.path = "x".into()), CookieProblem::NotPath),
+            (with(&|c| c.path = "/;x".into()), CookieProblem::NotPath),
+            (
+                with(&|c| c.name = "__Secure-a".into()),
+                CookieProblem::SecurePrefix,
+            ),
+            (
+                with(&|c| c.name = "__host-a".into()),
+                CookieProblem::HostPrefix,
+            ),
+            (
+                with(&|c| (c.name, c.secure, c.and_below) = ("__Host-a".into(), true, true)),
+                CookieProblem::HostPrefix,
+            ),
+            (with(&|c| c.expires = Some(past)), CookieProblem::Over),
+        ] {
+            let name = cookie.name.clone();
+            let kept = cookies.write(&None, None, cookie, now());
+            assert_eq!(kept, Err(problem), "{name}");
+        }
+        assert!(cookies.shown(&None, now()).is_empty());
+        // None lasts longer than one of a server.
+        let long = with(&|c| c.expires = Some(now() + 2 * LONGEST_LIFE));
+        cookies.write(&None, None, long, now()).unwrap();
+        let end = cookies.shown(&None, now())[0].expires;
+        assert_eq!(end, Some(now() + LONGEST_LIFE));
+    }
+
+    #[test]
+    fn one_is_changed_in_its_place_and_over_no_other() {
+        let cookies = Cookies::default();
+        let at = "http://a.test/";
+        for text in ["a=1", "b=2"] {
+            set_in(&cookies, None, at, text);
+        }
+        let id_of = |name: &str| {
+            let all = cookies.shown(&None, now());
+            all.iter().find(|one| one.name == name).unwrap().id
+        };
+        let named = |name: &str, value: &str| CookieWritten {
+            name: name.into(),
+            value: value.into(),
+            ..of("a.test")
+        };
+        let id = id_of("a");
+        let changed = named("a", "3");
+        cookies
+            .write(&None, Some(id), changed.clone(), now())
+            .unwrap();
+        assert_eq!(sent_in(&cookies, None, at), "a=3; b=2");
+        assert_eq!(cookies.value(&None, id), None);
+
+        let to_write = |id, cookie| cookies.write(&None, id, cookie, now());
+        assert_eq!(
+            to_write(None, named("b", "4")),
+            Err(CookieProblem::Repeated)
+        );
+        assert_eq!(
+            to_write(Some(id_of("a")), named("b", "4")),
+            Err(CookieProblem::Repeated)
+        );
+        // Its number changed, or it is of another environment.
+        assert_eq!(
+            to_write(Some(id), changed.clone()),
+            Err(CookieProblem::Repeated)
+        );
+        assert_eq!(
+            to_write(Some(id), named("c", "4")),
+            Err(CookieProblem::Gone)
+        );
+        let other = Some("other".to_owned());
+        let elsewhere = cookies.write(&other, Some(id_of("a")), changed, now());
+        assert_eq!(elsewhere, Err(CookieProblem::Gone));
+        assert_eq!(sent_in(&cookies, None, at), "a=3; b=2");
     }
 
     #[test]

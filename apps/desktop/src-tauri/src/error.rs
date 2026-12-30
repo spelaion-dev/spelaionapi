@@ -6,6 +6,7 @@ use serde::Serialize;
 
 use crate::agents::ClientFileProblemItem;
 use crate::answers::{NotFormattedItem, NotShownItem, SearchProblemItem};
+use crate::cookies::CookieProblemItem;
 use crate::curl::NotCurlItem;
 use crate::environments::{NotInEnvironmentItem, SecretProblemItem};
 use crate::folders::FolderProblemItem;
@@ -110,6 +111,9 @@ pub enum CommandError {
     /// The file of a program that runs an agent is as it was.
     #[error("the client is not set up: {problem:?}")]
     ClientFile { problem: ClientFileProblemItem },
+    /// A cookie that the person wrote is not kept. The others are as they were.
+    #[error("the cookie is not kept: {problem:?}")]
+    Cookie { problem: CookieProblemItem },
     /// What was pasted is no cURL command that a request can be made of.
     #[error("it is no cURL command: {problem:?}")]
     NotCurl { problem: NotCurlItem },
