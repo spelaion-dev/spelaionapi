@@ -76,6 +76,8 @@ export function CopyK6Dialog({
         return errorText(t, why.error);
       case "secret":
         return t("k6.secret", { names: why.names.join(", ") });
+      case "madeUp":
+        return t("k6.madeUp", { name: why.name });
     }
   };
   const isWrong = timesText !== "" && times === null;

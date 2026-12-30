@@ -4,15 +4,17 @@
 
 mod chance;
 mod invented;
+mod javascript;
 mod lists;
 mod moment;
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use crate::collections::{
     Auth, Body, Content, Row, encoded_in_path, start_of_address, with_made_up,
 };
 use chance::Chance;
+pub(crate) use javascript::{RANDOM_INT, RANDOM_STRING, has_label, in_javascript};
 use moment::Moment;
 
 /// The longest that `$randomString` is.
@@ -38,6 +40,8 @@ pub(crate) struct MadeUp {
     labelled: BTreeMap<String, String>,
     /// What goes in the place of each one, when it is only to be seen.
     instead: Option<String>,
+    /// All that was made up, as it is written, in no order that says anything.
+    asked: BTreeSet<String>,
 }
 
 impl MadeUp {
@@ -60,6 +64,7 @@ impl MadeUp {
             chance: Chance::new(),
             labelled: BTreeMap::new(),
             instead: None,
+            asked: BTreeSet::new(),
         }
     }
 
@@ -67,24 +72,20 @@ impl MadeUp {
     /// called so, or its options are wrong.
     pub fn one(&mut self, written: &str) -> Option<String> {
         let worth = self.worth(written)?;
+        self.asked.insert(written.to_owned());
         Some(self.instead.clone().unwrap_or(worth))
+    }
+
+    /// What was made up, as it is written, with its `$`.
+    pub fn asked(self) -> BTreeSet<String> {
+        self.asked
     }
 
     fn worth(&mut self, written: &str) -> Option<String> {
         if let Some(worth) = self.labelled.get(written) {
             return Some(worth.clone());
         }
-        let (called, options) = match written.split_once(':') {
-            Some((called, options)) => (called, Some(options)),
-            None => (written, None),
-        };
-        let (name, label) = match called.split_once('.') {
-            Some((name, label)) => (name, Some(label)),
-            None => (called, None),
-        };
-        if label.is_some_and(|label| label.is_empty() || label.contains('+')) {
-            return None;
-        }
+        let (name, label, options) = read(written)?;
         let worth = self.made(name, options)?;
         if label.is_some() {
             self.labelled.insert(written.to_owned(), worth.clone());
@@ -195,6 +196,20 @@ impl MadeUp {
     }
 }
 
+/// The name of `written`, its label and its options. `None`: it is not written as one.
+fn read(written: &str) -> Option<(&str, Option<&str>, Option<&str>)> {
+    let (called, options) = match written.split_once(':') {
+        Some((called, options)) => (called, Some(options)),
+        None => (written, None),
+    };
+    let (name, label) = match called.split_once('.') {
+        Some((name, label)) => (name, Some(label)),
+        None => (called, None),
+    };
+    let is_wrong = label.is_some_and(|label| label.is_empty() || label.contains('+'));
+    (!is_wrong).then_some((name, label, options))
+}
+
 fn digits(text: &str) -> Option<&str> {
     let is_right = !text.is_empty() && text.bytes().all(|byte| byte.is_ascii_digit());
     is_right.then_some(text)
@@ -240,8 +255,6 @@ pub fn examples() -> Vec<Example> {
 
 #[cfg(test)]
 mod tests {
-    use std::collections::BTreeSet;
-
     use super::*;
 
     /// 2026-12-29T01:50:07.042Z

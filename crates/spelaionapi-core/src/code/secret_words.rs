@@ -148,6 +148,8 @@ enum Of {
     Variable(String),
     /// One that was written there.
     Written(Secret),
+    /// None: what is made up each time, which goes through all that a secret does.
+    MadeUp,
 }
 
 /// The secrets of all the requests of a program, by what they say: where one has a secret and
@@ -325,7 +327,22 @@ impl SecretWords {
 
     /// What the person has to give to the program, by its name there.
     pub fn names(&self) -> Vec<String> {
-        self.asked.iter().map(|asked| asked.name.clone()).collect()
+        let secrets = self.asked.iter().filter(|asked| match asked.of {
+            Of::Variable(_) | Of::Written(_) => true,
+            Of::MadeUp => false,
+        });
+        secrets.map(|asked| asked.name.clone()).collect()
+    }
+
+    /// A variable for what `javascript`, which gives a text, makes up. It is no secret.
+    pub fn made_up(&mut self, javascript: String) -> String {
+        self.asked.push(Asked {
+            name: javascript,
+            called: String::new(),
+            of: Of::MadeUp,
+            is_sure: false,
+        });
+        format!("{{{{{}.{}}}}}", self.start, self.asked.len() - 1)
     }
 
     /// The word of the variable `name`.
@@ -805,7 +822,7 @@ fn written_in(each: &mut [Parts]) -> Vec<Written> {
     }
     let one = |asked: Asked| match asked.of {
         Of::Written(says) => Some((asked.called, says, asked.is_sure)),
-        Of::Variable(_) => None,
+        Of::Variable(_) | Of::MadeUp => None,
     };
     words.asked.into_iter().filter_map(one).collect()
 }
@@ -1057,7 +1074,9 @@ fn has_variables(parts: &Parts) -> bool {
 }
 
 /// Each thing that `parts` has, alone: what is wrong with one does not hide the others.
-fn one_by_one(parts: Parts) -> Vec<Parts> {
+fn one_by_one(mut parts: Parts) -> Vec<Parts> {
+    // Nothing is known of what is made up, as of a variable that nothing gives.
+    parts.made_up(|_| "{{made-up.when-sent}}".to_owned());
     let nothing = || Parts {
         address: String::new(),
         path: BTreeMap::new(),

@@ -17,6 +17,7 @@ use crate::environments::{
     NotSent, OpenEnvironment, RequestOf, SavedRequest, Unsent, WithWords, texts_in,
 };
 use crate::folders::{Folders, Placed};
+use crate::made_up::{RANDOM_INT, RANDOM_STRING, has_label, in_javascript};
 use crate::problem::FileProblem;
 use crate::proxy::PersonsProxy;
 use crate::send::{Draft, DraftProblem, Parts, boundary};
@@ -54,6 +55,10 @@ pub enum NotWritten {
     /// It is not known how to take it out.
     #[error("{} may be a secret, and cannot be left to the environment", names.join(", "))]
     Secret { names: Vec<String> },
+    /// The app makes it up in each send, and the script would always send the same one. With its
+    /// `$`.
+    #[error("each send makes up `{{{{{name}}}}}`, and the script cannot")]
+    MadeUp { name: String },
 }
 
 impl From<NotSent> for NotWritten {
@@ -217,13 +222,15 @@ pub fn copy_as_k6(folder: OfFolder, runs: Runs, sources: &SecretSources) -> Scri
     for OfScript { name, unsent } in requests {
         // One that is not in it asks for nothing.
         let mut own = words.clone();
-        let written = unsent
-            .map_err(NotWritten::DoesNotLoad)
-            .and_then(|unsent| wanted(unsent, &mut own, sources));
+        let written = unsent.map_err(NotWritten::DoesNotLoad).and_then(|unsent| {
+            let making = Making::new(script.requests + 1);
+            wanted(unsent, making, &mut own, sources)
+        });
         match written {
             Err(why) => script.left_out.push((name, why)),
-            Ok((to, wanted)) => {
+            Ok((to, wanted, making)) => {
                 words = own;
+                sends.push_str(&making.lines);
                 sends.push_str(&send(&name, &wanted, &mut words, &mut files));
                 script.requests += 1;
                 if !script.servers.contains(&to) {
@@ -270,18 +277,71 @@ fn parts_of(unsent: &Unsent) -> Parts {
     }
 }
 
+/// What one request of the script makes up each time that it is sent.
+struct Making {
+    /// Of all of them.
+    number: usize,
+    /// What goes before it is sent: when it is, and what is the same in all of it.
+    lines: String,
+    has_moment: bool,
+    /// By what is written.
+    labelled: BTreeMap<String, String>,
+}
+
+impl Making {
+    fn new(number: usize) -> Self {
+        Self {
+            number,
+            lines: String::new(),
+            has_moment: false,
+            labelled: BTreeMap::new(),
+        }
+    }
+
+    /// A text in JavaScript that is what `written` is worth.
+    fn one(&mut self, written: &str) -> Option<String> {
+        if let Some(name) = self.labelled.get(written) {
+            return Some(name.clone());
+        }
+        let now = format!("now{}", self.number);
+        let made = in_javascript(written, &now)?;
+        // The time is read once for each send.
+        if !self.has_moment && made.contains(&now) {
+            self.has_moment = true;
+            self.lines
+                .push_str(&format!("  const {now} = Date.now();\n"));
+        }
+        if !has_label(written) {
+            return Some(made);
+        }
+        let name = format!("made{}_{}", self.number, self.labelled.len() + 1);
+        self.lines.push_str(&format!("  const {name} = {made};\n"));
+        self.labelled.insert(written.to_owned(), name.clone());
+        Some(name)
+    }
+}
+
 /// What `unsent` sends and who to, with a word in the place of each secret.
 fn wanted(
     unsent: Unsent,
+    mut making: Making,
     words: &mut SecretWords,
     sources: &SecretSources,
-) -> Result<(String, Wanted), NotWritten> {
+) -> Result<(String, Wanted, Making), NotWritten> {
     let WithWords {
         to,
         draft,
         given,
         values,
+        made_up,
     } = unsent.with_words(|name| words.variable(name), sources)?;
+    let mut variables = BTreeMap::new();
+    for name in made_up {
+        let Some(made) = making.one(&name) else {
+            return Err(NotWritten::MadeUp { name });
+        };
+        variables.insert(name, words.made_up(made));
+    }
     let whole = draft.whole(given, |value| values.has_secret_in(value))?;
     let mut parts = Parts {
         address: whole.address(),
@@ -290,6 +350,10 @@ fn wanted(
         auth: whole.given.auth,
         body: draft.body.clone(),
     };
+    parts.made_up(|name| {
+        let variable = variables.get(name).cloned();
+        variable.unwrap_or_else(|| format!("{{{{{name}}}}}"))
+    });
     words.take_out(&mut parts);
     let used = used_as_secrets(&parts, |name| values.told(name), &words.known().variables)?;
     let used: BTreeMap<String, String> = used
@@ -326,7 +390,7 @@ fn wanted(
         beside: whole.given.beside,
         hidden: Vec::new(),
     };
-    Ok((to, Wanted::new(&draft.method, &resolved)?))
+    Ok((to, Wanted::new(&draft.method, &resolved)?, making))
 }
 
 /// The files that the script opens, once each: k6 only opens them before it starts.
@@ -506,6 +570,11 @@ fn whole(
     }
     if has_bytes {
         code.push_str(BYTES);
+    }
+    for (call, function) in [("randomInt(", RANDOM_INT), ("randomString(", RANDOM_STRING)] {
+        if sends.contains(call) {
+            code.push_str(function);
+        }
     }
     code.push_str(&format!("\nexport default function () {{\n{sends}}}\n"));
     code
@@ -692,6 +761,154 @@ export default function () {
         let names = ["first", "second", "third", "fourth", "fifth"];
         let places = names.map(|name| text.find(&format!("a.test/{name}")).unwrap());
         assert!(places.is_sorted(), "{text}");
+    }
+
+    fn header(name: &str, value: &str) -> Draft {
+        Draft {
+            method: "GET".into(),
+            address: "https://a.test/x".into(),
+            headers: vec![Row::new(name, value)],
+            ..Draft::default()
+        }
+    }
+
+    fn of(drafts: Vec<Draft>) -> Script {
+        let requests = drafts.into_iter().map(of_draft).collect();
+        copy_as_k6(alone(requests), RUNS, &SecretSources::system())
+    }
+
+    /// One written in the script would be the same in all that it sends.
+    #[test]
+    fn what_is_made_up_is_made_up_each_time() {
+        let text =
+            "{\n \"id\": \"{{$guid.a}}\", \"n\": {{$randomInt:1:6}},\n \"at\": \"{{$date:+2d}}\"}";
+        let post = Draft {
+            method: "POST".into(),
+            address: "https://a.test/{{$guid.a}}/{id}?at={{$isoTimestamp}}&token={{$date:+2d}}"
+                .into(),
+            path: [("id".to_owned(), "a/{{$randomString:3}}".to_owned())].into(),
+            headers: vec![Row::new("X-Id", "a {{$guid}} {{$guid.a}}")],
+            auth: Some(Auth::Basic {
+                username: "ana".into(),
+                password: "{{$guid.b}}".into(),
+            }),
+            body: Some(Body::Json(Content::Text {
+                text: text.into(),
+                variables: true,
+            })),
+            ..Draft::default()
+        };
+        let form = Draft {
+            headers: vec![],
+            body: Some(Body::Form {
+                fields: vec![Row::new("at", "{{$isoTimestamp}} {{$guid.a}}")],
+            }),
+            ..header("a", "")
+        };
+        // As it is written: it has no variables.
+        let as_it_is = Draft {
+            body: Some(Body::Text(Content::Text {
+                text: "{{$guid}}".into(),
+                variables: false,
+            })),
+            ..form.clone()
+        };
+        let script = of(vec![post, form, as_it_is]);
+        assert_eq!(script.left_out, []);
+        assert_eq!(script.asked, Vec::<String>::new());
+        let (_, sends) = script.text.split_once("export default ").unwrap();
+        let expected = r#"function () {
+  const now1 = Date.now();
+  const made1_1 = crypto.randomUUID();
+  const made1_2 = crypto.randomUUID();
+  http.request("POST", "https://a.test/" + encodeURIComponent(made1_1) + "/a%2F" + encodeURIComponent(randomString(3)) + "?at=" + encodeURIComponent(new Date(now1).toISOString()) + "&token=" + encodeURIComponent(new Date(now1 + 172800000).toISOString().slice(0, 10)), [
+    "{",
+    ' "id": "' + made1_1 + '", "n": ' + randomInt(1, 6) + ",",
+    ' "at": "' + new Date(now1 + 172800000).toISOString().slice(0, 10) + '"}',
+  ].join("\n"), {
+    headers: {
+      "Content-Type": "application/json",
+      "X-Id": "a " + crypto.randomUUID() + " " + made1_1,
+      "Authorization": "Basic " + b64encode("ana:" + made1_2),
+    },
+    tags: { name: "One" },
+  });
+  const made2_1 = crypto.randomUUID();
+  const now2 = Date.now();
+  http.request("GET", "https://a.test/x", "at=" + encodeURIComponent(new Date(now2).toISOString()).replace(/%20/g, "+").replace(/[!'()~]/g, escape) + "+" + encodeURIComponent(made2_1).replace(/%20/g, "+").replace(/[!'()~]/g, escape), {
+    headers: {
+      "Content-Type": "application/x-www-form-urlencoded",
+    },
+    tags: { name: "One" },
+  });
+  http.request("GET", "https://a.test/x", "{{$guid}}", {
+    headers: {
+      "Content-Type": "text/plain; charset=utf-8",
+    },
+    tags: { name: "One" },
+  });
+}
+"#;
+        assert_eq!(sends, expected, "{sends}");
+        assert!(script.text.contains(RANDOM_INT) && script.text.contains(RANDOM_STRING));
+    }
+
+    #[test]
+    fn what_the_script_cannot_make_up_is_left_out_and_told() {
+        for (value, name) in [
+            ("a {{$randomEmail}}", "$randomEmail"),
+            ("{{$guid}} {{$randomCity.sent}}", "$randomCity.sent"),
+            (
+                "{{$randomInt:0:9007199254740992}}",
+                "$randomInt:0:9007199254740992",
+            ),
+        ] {
+            let script = of(vec![header("X-A", value)]);
+            let expected = NotWritten::MadeUp { name: name.into() };
+            assert_eq!(script.left_out, [("One".to_owned(), expected)], "{value}");
+            assert_eq!(script.text, "");
+        }
+        // What no send makes up is told as a send does, and one that is turned off is not sent.
+        let left_out = of(vec![header("X-A", "{{$randomCity}} {{$nothing}}")]).left_out;
+        assert!(
+            matches!(&left_out[..], [(_, NotWritten::NotSent(_))]),
+            "{left_out:?}"
+        );
+        let mut off = header("X-A", "{{$randomCity}}");
+        off.headers[0].enabled = false;
+        assert_eq!(of(vec![off]).left_out, []);
+    }
+
+    /// Whether the script can make it up or not, and in what is only saved too.
+    #[test]
+    fn a_secret_beside_what_is_made_up_is_taken_out_of_the_others() {
+        let personal = tempfile::tempdir().unwrap();
+        for made_up in ["$guid", "$randomCity", "$nothing"] {
+            let request = |name: &str, value: &str| {
+                format!(
+                    "schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.test/x\"\n\
+                     headers = [{{ name = \"{name}\", value = \"{value}\" }}]\n"
+                )
+            };
+            let secret = request("X-Api-Key", &format!("{{{{plain}}}} {{{{{made_up}}}}}"));
+            let environment = "schema_version = 1\n[variables]\nplain = \"hunter2xyz\"\n";
+            write(
+                personal.path(),
+                &[
+                    ("apis/a/b.toml", &secret),
+                    ("apis/a/c.toml", &request("X-Other", "a-{{plain}}")),
+                    ("apis/a/d.toml", &request("X-Written", "a-hunter2xyz")),
+                    ("environments/live.toml", environment),
+                ],
+            );
+            let script = script(personal.path(), "a", Some("live"));
+            assert!(script.requests >= 2, "{made_up}: {:?}", script.left_out);
+            assert!(
+                !script.text.contains("hunter2xyz"),
+                "{made_up}: {}",
+                script.text
+            );
+        }
     }
 
     #[test]

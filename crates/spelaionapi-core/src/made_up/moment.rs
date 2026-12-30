@@ -11,6 +11,24 @@ const DAY: i64 = 24 * 60 * 60 * SECOND;
 const FIRST: i64 = -62_167_219_200_000;
 const LAST: i64 = 253_402_300_799_999;
 
+/// How many milliseconds `by` says: `+2d`, `-90m`.
+pub(super) fn moved_by(by: &str) -> Option<i64> {
+    let (sign, rest) = match by.strip_prefix('+') {
+        Some(rest) => (1, rest),
+        None => (-1, by.strip_prefix('-')?),
+    };
+    let unit = match rest.chars().last()? {
+        's' => SECOND,
+        'm' => 60 * SECOND,
+        'h' => 60 * 60 * SECOND,
+        'd' => DAY,
+        'w' => 7 * DAY,
+        _ => return None,
+    };
+    let many: i64 = super::digits(&rest[..rest.len() - 1])?.parse().ok()?;
+    many.checked_mul(unit)?.checked_mul(sign)
+}
+
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(super) struct Moment {
     /// Since 1970.
@@ -38,21 +56,7 @@ impl Moment {
 
     /// Moved as `by` says: `+2d`, `-90m`.
     pub fn moved(self, by: &str) -> Option<Self> {
-        let (sign, rest) = match by.strip_prefix('+') {
-            Some(rest) => (1, rest),
-            None => (-1, by.strip_prefix('-')?),
-        };
-        let unit = match rest.chars().last()? {
-            's' => SECOND,
-            'm' => 60 * SECOND,
-            'h' => 60 * 60 * SECOND,
-            'd' => DAY,
-            'w' => 7 * DAY,
-            _ => return None,
-        };
-        let many: i64 = super::digits(&rest[..rest.len() - 1])?.parse().ok()?;
-        let by = many.checked_mul(unit)?.checked_mul(sign)?;
-        let millis = self.millis.checked_add(by)?;
+        let millis = self.millis.checked_add(moved_by(by)?)?;
         (FIRST..=LAST).contains(&millis).then_some(Self { millis })
     }
 

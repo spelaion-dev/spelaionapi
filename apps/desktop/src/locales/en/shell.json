@@ -1000,6 +1000,7 @@
     "leftOut": "These requests are not in it:",
     "leftOutOne": "{{name}}: {{why}}",
     "secret": "{{names}} may be a secret, and it could not be taken out.",
+    "madeUp": "“{{name}}” is made up by the app in each send, and the script cannot make it up.",
     "notInIt": {
       "tunnel": "k6 does not go through the environment's network profile.",
       "tls": "k6 does not use the environment's certificates, nor what it says of verifying the server."

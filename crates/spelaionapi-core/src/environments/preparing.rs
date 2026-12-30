@@ -2,7 +2,7 @@
 //! what it is allowed is checked (`send_guard`); and a guarded environment asks. Each step has
 //! all that the next one needs, so that what is sent is what was looked at.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 use std::sync::Arc;
 
@@ -286,7 +286,10 @@ impl Unsent {
         if let (Some(given), Some(vetted)) = (&mut self.given, &vetted) {
             given.vetted(vetted.clone());
         }
-        let mut uses = self.draft.uses(self.given.clone())?;
+        // As a send does, once what is trusted was looked at. What each one will be is not known.
+        let mut making = MadeUp::as_word("made-up");
+        let sent = self.made_up(&mut making);
+        let mut uses = sent.draft.uses(sent.given.clone())?;
         if let Some(problem) = uses.wrong.take() {
             return Err(problem.into());
         }
@@ -295,18 +298,16 @@ impl Unsent {
             Some(environment) => {
                 let values = values_with_words(environment, &uses, word, sources);
                 let values = values.map_err(NotSent::of_a_value)?;
-                send_guard::check_places(&self.draft, &uses, &values)?;
+                send_guard::check_places(&sent.draft, &uses, &values)?;
                 // Which server it goes to is told, so a text that may be a secret cannot say it.
                 let told = |name: &str| values.told(name);
-                if let Some(name) = self.draft.unknown_in_server(&uses, told) {
+                if let Some(name) = sent.draft.unknown_in_server(&uses, told) {
                     return Err(NotSent::SecretInHost { name });
                 }
                 values
             }
         };
-        let made = self
-            .draft
-            .outgoing_with(self.given.clone(), &values, For::Sending)?;
+        let made = (sent.draft).outgoing_with(sent.given, &values, For::Sending)?;
         if let Some(environment) = &self.environment {
             check_hosts(environment, &values, &made.outgoing, sources)?;
         }
@@ -315,6 +316,7 @@ impl Unsent {
             draft: self.draft,
             given: self.given,
             values,
+            made_up: making.asked(),
         })
     }
 
@@ -464,6 +466,8 @@ pub(crate) struct WithWords {
     pub draft: Draft,
     pub given: Option<Inherited>,
     pub values: Values,
+    /// What each send makes up in it, as `$guid`. It is still written there.
+    pub made_up: BTreeSet<String>,
 }
 
 fn redirects(follows: bool, trace: &Trace, asks: Asks) -> Redirects {

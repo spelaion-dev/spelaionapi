@@ -19,9 +19,19 @@ use crate::problems::FileProblemItem;
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(tag = "kind", rename_all = "camelCase")]
 pub enum NotWrittenItem {
-    DoesNotLoad { problem: FileProblemItem },
-    NotSent { error: CommandError },
-    Secret { names: Vec<String> },
+    DoesNotLoad {
+        problem: FileProblemItem,
+    },
+    NotSent {
+        error: CommandError,
+    },
+    Secret {
+        names: Vec<String>,
+    },
+    /// With its `$`.
+    MadeUp {
+        name: String,
+    },
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -94,6 +104,7 @@ pub async fn copy_as_k6(
                     error: error.into(),
                 },
                 NotWritten::Secret { names } => NotWrittenItem::Secret { names },
+                NotWritten::MadeUp { name } => NotWrittenItem::MadeUp { name },
             };
             left_out.push(LeftOutOfScriptItem { name, why });
         }

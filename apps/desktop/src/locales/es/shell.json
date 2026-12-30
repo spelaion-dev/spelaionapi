@@ -1000,6 +1000,7 @@
     "leftOut": "No lleva estas peticiones:",
     "leftOutOne": "{{name}}: {{why}}",
     "secret": "{{names}} puede ser un secreto, y no se ha podido quitar.",
+    "madeUp": "«{{name}}» lo inventa la app en cada envío, y el script no puede inventarlo.",
     "notInIt": {
       "tunnel": "k6 no pasa por el perfil de red del entorno.",
       "tls": "k6 no usa los certificados del entorno, ni lo que dice de comprobar el servidor."
