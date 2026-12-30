@@ -2890,6 +2890,18 @@ const steps = [
       expect(all.every((one) => others.includes(one)), `the dialog says\n${others}`);
       expect(!others.includes("hunter") && !others.includes("steal"), "the dialog shows a secret or a script");
       expect(!existsSync(join(apis, "smoke-stock")), "reading wrote a file");
+      // With an OpenAPI too: what is chosen of it, and where the secrets of the others go.
+      await fillFiles([openapiFile(), ...otherFiles()]);
+      await page.clickButton(postman.read);
+      await page.waitForDialog(postman.otherFiles);
+      const together = await driver.evaluate("document.querySelector('dialog[open]').textContent");
+      const each = ["Smoke stock", "Smoke mail", "Smoke gym", "Smoke library", "Smoke pets", "models.yaml", postman.secretsGo];
+      expect(each.every((one) => together.includes(one)), `the dialog says\n${together}`);
+      expect(!together.includes("hunter"), "the dialog shows a secret");
+      await page.accessible("what an OpenAPI and the other programs have");
+      await page.shot("85-import-together-light");
+      await page.clickButton(postman.back);
+      await page.waitForDialog(postman.files);
       await fillFiles(files);
       await page.clickButton(postman.read);
       await page.waitForDialog(postman.leftOut);
