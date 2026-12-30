@@ -15,12 +15,16 @@ use super::model::Tls;
 use super::preparing::NotSent;
 use super::reading::{EnvironmentProblem, InvalidEnvironment};
 use super::secret_values::{AskedSecret, check_reference};
-use crate::collections::{body_file_stays_inside, link_on_the_way, real_path};
+use crate::collections::{
+    body_file_stays_inside, link_on_the_way, real_path, with_its_first_link_followed,
+};
 use crate::send::{CertificateDer, DraftProblem, IdentityProblem, TlsSettings};
 use crate::trust::{Vetted, file_item};
 
 /// Far more than the certificates of one side take.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
+/// On the way to a file of the person's. As many as Linux follows.
+const MOST_LINKS: usize = 40;
 
 /// Where an environment names a file of its `[tls]`.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
@@ -284,15 +288,27 @@ fn real_inside(named: &Path, folder: &Path, from: &Path) -> Result<PathBuf, TlsF
     }
 }
 
-/// Whether the way to `path`, from the top down, gets to `folder`, however it is written. What is
-/// after `folder` is not looked at.
-fn goes_into(path: &Path, folder: &Path) -> bool {
-    let Ok(folder) = folder.canonicalize() else {
-        return false;
-    };
-    let ways: Vec<&Path> = path.ancestors().collect();
-    let is_it = |way: &&Path| way.canonicalize().is_ok_and(|way| way == folder);
-    ways.iter().rev().any(is_it)
+/// Where `named`, a file of the person's, is. Each link on the way is looked at on its own: one that
+/// is in the repository of `folder`, which has the team's, can be a pull's and takes nothing out of
+/// it; any other is the person's, and is followed.
+fn persons_own(named: &Path, folder: &Path) -> Result<PathBuf, TlsFileProblem> {
+    let failed = |error: io::Error| unread(&error);
+    let has_git = |at: &&Path| std::fs::symlink_metadata(at.join(".git")).is_ok();
+    let repository = folder.ancestors().find(has_git).unwrap_or(folder);
+    let real = repository.canonicalize().map_err(failed)?;
+    let mut path = std::path::absolute(named).map_err(failed)?;
+    for _ in 0..=MOST_LINKS {
+        let Some(link) = link_on_the_way(&path) else {
+            return Ok(path);
+        };
+        let beside = link.parent().unwrap_or(&link).canonicalize();
+        if beside.map_err(failed)?.starts_with(&real) {
+            return real_inside(&path, repository, repository);
+        }
+        let next = with_its_first_link_followed(&path).map_err(failed)?;
+        path = std::path::absolute(next.unwrap_or(path)).map_err(failed)?;
+    }
+    Err(failed(io::Error::other("it goes through too many links")))
 }
 
 /// What is wrong with the authorities that a team's environment names, each by its file.
@@ -313,9 +329,7 @@ pub(super) fn check_authorities(
     files.iter().filter_map(problem).collect()
 }
 
-/// Where `file`, with nothing left to replace, is: from the person's own environment, or whole. One
-/// in the folder that has the team's can have a link that a pull put there, and is read as the
-/// team's own files are.
+/// Where `file`, with nothing left to replace, is: from the person's own environment, or whole.
 pub(super) fn persons_file(
     environment: &OpenEnvironment,
     file: &str,
@@ -330,10 +344,8 @@ pub(super) fn persons_file(
                 Err(TlsFileProblem::NotWhole)
             } else if link_on_the_way(folder).is_some() {
                 Err(TlsFileProblem::Outside)
-            } else if goes_into(&named, folder) {
-                real_inside(&named, folder, folder)
             } else {
-                Ok(named)
+                persons_own(&named, folder)
             }
         }
     }
