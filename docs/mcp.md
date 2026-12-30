@@ -36,6 +36,8 @@ own_environment = true
 - `folder` is the whole path of the repository. It has to be open in the app. A link that is inside a
   repository is not followed to find it: write where the folder really is. One in a folder that has
   no `.git`, nor is in one that has it, is followed, also to another computer.
+  In a network folder, a junction that goes out of what is shared is not followed, nor is a disk
+  that is mounted there.
 - The environment needs `hosts`: with none, an agent sends nothing in it.
 - The file is read again at every call, so a change counts at once. One that does not load gives
   nothing to anybody, and each call says why.
