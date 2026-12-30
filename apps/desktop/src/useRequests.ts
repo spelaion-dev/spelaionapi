@@ -2,8 +2,8 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type NamedFileItem, type RelocatedItem_Serialize as RelocatedItem, type TreeItemItem, type WhereItem } from "./bindings";
 import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, type Place, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
-import { errorText } from "./errorText";
-import { buildTree, idAfter, keyOf, NO_VIEW, parentOf, revealed, type Spot, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
+import { errorText, namesInText } from "./errorText";
+import { buildTree, choosing, idAfter, keyOf, NO_VIEW, parentOf, revealed, revealedAll, type Spot, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
 import { filesRead } from "./useInherited";
 import type { TabsState } from "./useTabs";
 
@@ -13,6 +13,9 @@ export type NotSaved = { readonly tab: number; readonly reason: string };
 /** Whether a tab was saved. `"changed"`: its file is not what the tab read, and the person has
  *  to say whether to write over it. */
 export type SaveOutcome = "saved" | "changed" | "failed";
+
+/** What was done with an item: which one it is now, and what could not be saved then. */
+type Done = { readonly now: TreeItemItem; readonly problem: CommandError | null };
 
 /** The saved requests: their tree, as their files are, and what the person does with them. The
  *  files are read again after each change, and when the window comes back to the front: somebody
@@ -27,10 +30,11 @@ export function useRequests({ now, change }: TabsState) {
   words.current = t;
   const reading = useRef({ turn: 0, first: true });
   /** The requests on their way to a tab, and the tabs on their way to a file. */
-  const busy = useRef({ opening: new Set<string>(), saving: new Set<number>() });
+  const busy = useRef({ opening: new Set<string>(), saving: new Set<number>(), several: false });
 
-  const failed = (what: "read" | "open" | "duplicate" | "move" | "moveWhole" | "sort" | "delete" | "close", error: CommandError, name = "") =>
-    setProblem(words.current(`tree.failed.${what}`, { name, detail: errorText(words.current, error) }));
+  const failure = (what: "read" | "open" | "duplicate" | "move" | "moveWhole" | "renameWhole" | "sort" | "delete" | "close", error: CommandError, name = "") =>
+    words.current(`tree.failed.${what}`, { name, detail: errorText(words.current, error) });
+  const failed = (...what: Parameters<typeof failure>) => setProblem(failure(...what));
 
   const refresh = useCallback(async () => {
     const turn = (reading.current.turn += 1);
@@ -69,7 +73,8 @@ export function useRequests({ now, change }: TabsState) {
     return () => window.removeEventListener("focus", onFocus);
   }, [refresh]);
 
-  const nameOf = (request: string) => tree?.nodes.get(keyOf({ kind: "request", id: request }))?.name ?? request;
+  const nameOfItem = (item: TreeItemItem) => tree?.nodes.get(keyOf(item))?.name ?? item.id;
+  const nameOf = (request: string) => nameOfItem({ kind: "request", id: request });
 
   /** Shows a saved request in a tab, in front; says whether it could. */
   const open = async (request: string): Promise<boolean> => {
@@ -188,18 +193,49 @@ export function useRequests({ now, change }: TabsState) {
     await refresh();
   };
 
-  /** Goes on with what has another place or name, and says in the panel what was not saved then. */
-  const follow = (item: TreeItemItem, name: string, now: RelocatedItem, files: readonly NamedFileItem[]) => {
+  /** Goes on with what has another place or name. */
+  const follow = (item: TreeItemItem, now: RelocatedItem, files: readonly NamedFileItem[]) => {
     change((tabs) => relocated(tabs, item, now, files));
     setView((view) => viewAfter(view, item, now.id));
-    if (now.problem !== null) failed("moveWhole", now.problem, name);
+  };
+
+  type Outcome = { readonly status: "ok"; readonly data: Done } | { readonly status: "error"; readonly error: CommandError };
+  /** Does `act` with each of `items`, one after another, until one cannot be; says in the panel why,
+   *  and which ones were done. Those that were not are chosen then, and `after` shows the rest. */
+  const each = async (what: "duplicate" | "move" | "delete", items: readonly TreeItemItem[], act: (item: TreeItemItem) => Promise<Outcome>, after: (view: TreeView, now: readonly TreeItemItem[]) => TreeView) => {
+    // What the tree says is not so until it is read again.
+    if (busy.current.several) return;
+    busy.current.several = true;
+    setProblem(null);
+    const done: TreeItemItem[] = [];
+    const problems: string[] = [];
+    for (const item of items) {
+      const result = await act(item);
+      if (result.status === "error") {
+        problems.push(failure(what, result.error, nameOfItem(item)));
+        break;
+      }
+      done.push(result.data.now);
+      if (result.data.problem !== null) problems.push(failure("moveWhole", result.data.problem, nameOfItem(item)));
+    }
+    const rest = items.slice(done.length);
+    if (rest.length === 0) setView((view) => after(view, done));
+    else if (items.length > 1) {
+      const names = namesInText(words.current, items.slice(0, done.length).map(nameOfItem));
+      problems.push(done.length === 0 ? words.current("tree.noneDone", { count: rest.length }) : words.current("tree.someDone", { names, count: rest.length }));
+      setView((view) => choosing(view, rest));
+    }
+    if (problems.length > 0) setProblem(problems.join(" "));
+    await refresh();
+    busy.current.several = false;
   };
 
   const rename = async (item: TreeItemItem, name: string): Promise<string | null> => {
     const files = namedFiles(now());
     const result = await commands.renameItem(item, name, files);
     if (result.status === "error") return done(result);
-    follow(item, name, result.data, files);
+    follow(item, result.data, files);
+    if (result.data.problem !== null) failed("renameWhole", result.data.problem, name);
     return done({ status: "ok", data: { ...item, id: result.data.id } });
   };
 
@@ -207,21 +243,28 @@ export function useRequests({ now, change }: TabsState) {
     const files = namedFiles(now());
     const result = await commands.moveItem(item, inside, files);
     if (result.status === "error") return done(result);
-    follow(item, name, result.data, files);
+    follow(item, result.data, files);
+    if (result.data.problem !== null) failed("moveWhole", result.data.problem, name);
     return done({ status: "ok", data: { ...item, id: result.data.id } });
   };
 
-  /** Puts it in a place among those of a folder, and says in the panel why it could not. */
-  const place = async (item: TreeItemItem, name: string, { inside, before }: Spot) => {
-    setProblem(null);
-    const files = namedFiles(now());
-    const result = await commands.placeItem(item, inside, before, files);
-    if (result.status === "ok") {
-      follow(item, name, result.data, files);
-      setView((view) => revealed(view, { ...item, id: result.data.id }));
-    } else failed("move", result.error, name);
-    await refresh();
+  /** Moves each with `act`, in their order, and says in the panel why one could not be. */
+  const moveEach = (items: readonly TreeItemItem[], act: (item: TreeItemItem, files: NamedFileItem[]) => ReturnType<typeof commands.moveItem>) => {
+    const moveOne = async (item: TreeItemItem): Promise<Outcome> => {
+      const files = namedFiles(now());
+      const result = await act(item, files);
+      if (result.status === "error") return result;
+      follow(item, result.data, files);
+      return { status: "ok", data: { now: { ...item, id: result.data.id }, problem: result.data.problem } };
+    };
+    return each("move", items, moveOne, revealedAll);
   };
+
+  /** Puts them, together, in a place among those of a folder. */
+  const place = (items: readonly TreeItemItem[], { inside, before }: Spot) => moveEach(items, (item, files) => commands.placeItem(item, inside, before, files));
+
+  /** Moves them to a folder. */
+  const moveTo = (items: readonly TreeItemItem[], inside: string | null) => moveEach(items, (item, files) => commands.moveItem(item, inside, files));
 
   /** What is in the folder `inside` is in alphabetical order again; with `null`, the collections. */
   const sort = async (inside: string | null) => {
@@ -231,26 +274,26 @@ export function useRequests({ now, change }: TabsState) {
     await refresh();
   };
 
-  const duplicate = async (item: TreeItemItem, name: string) => {
-    setProblem(null);
-    const result = await commands.duplicateItem(item, words.current("tree.copyName", { name }));
-    if (result.status === "error") failed("duplicate", result.error, name);
-    else await done({ status: "ok", data: { ...item, id: result.data } });
+  const duplicate = (items: readonly TreeItemItem[]) => {
+    const copy = async (item: TreeItemItem): Promise<Outcome> => {
+      const result = await commands.duplicateItem(item, words.current("tree.copyName", { name: nameOfItem(item) }));
+      return result.status === "error" ? result : { status: "ok", data: { now: { ...item, id: result.data }, problem: null } };
+    };
+    return each("duplicate", items, copy, revealedAll);
   };
 
-  /** Deletes it, and closes its tabs that have nothing else. */
-  const remove = async (item: TreeItemItem, name: string) => {
-    setProblem(null);
-    const result = await commands.deleteItem(item);
-    if (result.status === "error") failed("delete", result.error, name);
-    else {
+  /** Deletes them, and closes their tabs that have nothing else. */
+  const remove = (items: readonly TreeItemItem[]) => {
+    const removeOne = async (item: TreeItemItem): Promise<Outcome> => {
+      const result = await commands.deleteItem(item);
+      if (result.status === "error") return result;
       const gone = "\u0000";
       const isOf = (request: string) => idAfter(item, "request", request, gone).startsWith(gone);
       change((tabs) => closed(tabs, tabs.tabs.filter((tab) => tab.place.kind === "saved" && isOf(tab.place.request) && !isChanged(tab)).map(({ id }) => id)));
-      const parent = parentOf(item.id);
-      setView((view) => ({ ...view, selected: parent === null ? null : { kind: "folder", id: parent } }));
-    }
-    await refresh();
+      return { status: "ok", data: { now: item, problem: null } };
+    };
+    const parent = parentOf(items[0]?.id ?? "");
+    return each("delete", items, removeOne, (view) => choosing(view, parent === null ? [] : [{ kind: "folder", id: parent }]));
   };
 
   /** Shows the team's folder `id`, open. */
@@ -270,18 +313,11 @@ export function useRequests({ now, change }: TabsState) {
     else {
       const isOf = ({ place }: { readonly place: Place }) => place.kind === "saved" && teamOf(place.request) === id;
       change((tabs) => closed(tabs, tabs.tabs.filter((tab) => isOf(tab) && !isChanged(tab)).map((tab) => tab.id)));
-      setView((view) => ({ ...view, selected: null }));
+      setView((view) => choosing(view, []));
     }
     await refresh();
     return result.status === "ok";
   };
 
-  /** Moves it where it was left, and says in the panel why it could not. */
-  const drop = async (item: TreeItemItem, name: string, inside: string | null) => {
-    setProblem(null);
-    const detail = await move(item, name, inside);
-    if (detail !== null) setProblem(words.current("tree.failed.move", { name, detail }));
-  };
-
-  return { tree, view, setView, problem, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, drop, place, sort, duplicate, remove, showFolder, closeFolder };
+  return { tree, view, setView, problem, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, moveTo, place, sort, duplicate, remove, showFolder, closeFolder };
 }

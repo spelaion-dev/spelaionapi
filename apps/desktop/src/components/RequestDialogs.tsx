@@ -108,23 +108,23 @@ function FolderOptions({ tree, able = () => true }: { tree: Tree; able?: (id: st
 /** No folder has an empty id: out of them all, or a new collection. */
 const NONE = "";
 
-/** "Move to…": with the keyboard, what dragging it to a folder does. */
-export function MoveDialog({ tree, item, name, onMove, onCancel }: { tree: Tree; item: TreeItemItem; name: string; onMove: Act<[inside: string | null]>; onCancel: () => void }) {
+/** "Move to…": with the keyboard, what dragging `items` to a folder does. */
+export function MoveDialog({ tree, items, title, onMove, onCancel }: { tree: Tree; items: readonly TreeItemItem[]; title: string; onMove: Act<[inside: string | null]>; onCancel: () => void }) {
   const { t } = useTranslation("shell");
   const id = useId();
-  const [inside, setInside] = useState(parentOf(item.id) ?? NONE);
+  const [inside, setInside] = useState(parentOf(items[0]?.id ?? "") ?? NONE);
   const target = inside === NONE ? null : inside;
   return (
-    <FormDialog title={t("tree.moveTitle", { name })} confirm={t("tree.moveConfirm")} ready={canGoIn(item, target)} onConfirm={() => onMove(target)} onCancel={onCancel}>
+    <FormDialog title={title} confirm={t("tree.moveConfirm")} ready={canGoIn(items, target)} onConfirm={() => onMove(target)} onCancel={onCancel}>
       <div className="field">
         <label htmlFor={id}>{t("dialog.folder")}</label>
         <select id={id} className="input" data-autofocus value={inside} onChange={(event) => setInside(event.target.value)}>
-          {item.kind === "folder" && (
-            <option value={NONE} disabled={!canGoIn(item, null)}>
+          {items.every(({ kind }) => kind === "folder") && (
+            <option value={NONE} disabled={!canGoIn(items, null)}>
               {t("tree.outside")}
             </option>
           )}
-          <FolderOptions tree={tree} able={(one) => canGoIn(item, one)} />
+          <FolderOptions tree={tree} able={(one) => canGoIn(items, one)} />
         </select>
       </div>
     </FormDialog>

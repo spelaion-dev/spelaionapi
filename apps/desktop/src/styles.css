@@ -1169,6 +1169,11 @@ summary:focus-visible {
 .tree-row[aria-selected="true"] {
   background: var(--accent-soft);
 }
+/* Where the keys are, when it is not the only one that is chosen. */
+.request-tree[data-several]:focus-visible > .tree-row[data-current] {
+  outline: var(--focus-ring) solid var(--accent);
+  outline-offset: calc(-1 * var(--focus-ring));
+}
 /* On the soft fill, --muted text would fall under 4.5:1. */
 .tree-row[aria-selected="true"] > .tree-method {
   color: var(--fg);
@@ -1215,7 +1220,7 @@ summary:focus-visible {
   display: none;
 }
 .tree-row:hover > .row-action,
-.tree-row[aria-selected="true"] > .row-action {
+.tree-row[data-current] > .row-action {
   display: inline-flex;
 }
 .sidebar-problems {

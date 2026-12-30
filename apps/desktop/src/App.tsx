@@ -35,7 +35,7 @@ import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, changeOf, cycled, type Draft, draftItem, duplicated, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, openTabItems, pasted, pinned, restored, unsaved, type Written } from "./drafts";
 import { asWritten, savedOf, tunnelsOf, typesOf } from "./environments";
 import { canCompare, missingIn } from "./environmentView";
-import { errorText, historyProblemText } from "./errorText";
+import { errorText, historyProblemText, namesInText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isInFolder, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, tabNumber, type TeamCommand, type TreeCommand } from "./keymap";
 import { keepFocus } from "./keptFocus";
@@ -45,7 +45,7 @@ import { AGENTS, HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./s
 import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
 import { chooseTheme } from "./theme";
-import { folderSelected, isOrdered, isTeam, keyOf, revealed, spotNext, teamOf } from "./tree";
+import { chosenIn, folderSelected, isOrdered, isTeam, keyOf, requestsIn, revealed, spotNext, teamOf } from "./tree";
 import { type Offer, offered, type UpdateState } from "./updates";
 import { useAutoSave } from "./useAutoSave";
 import { useClosedTabs } from "./useClosedTabs";
@@ -106,7 +106,9 @@ type Open =
   | { readonly kind: "folder"; readonly inside: string | null }
   /** Back to the alphabetical order, of a folder; with `null`, of the collections. */
   | { readonly kind: "sort"; readonly inside: string | null; readonly name: string | null }
-  | { readonly kind: "rename" | "move" | "delete"; readonly item: TreeItemItem; readonly name: string };
+  | { readonly kind: "rename"; readonly item: TreeItemItem; readonly name: string }
+  /** What is chosen in the tree: never none. */
+  | { readonly kind: "move" | "delete"; readonly items: readonly TreeItemItem[] };
 
 const NO_CHANGES: readonly ChangedItem[] = [];
 const NO_ENVIRONMENTS: readonly EnvironmentItem[] = [];
@@ -288,7 +290,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const allTabs = tabs.tabs.map((tab) => tab.id);
   /** Where what is selected in the tree would go, one up or one down. */
   const spotOf = (id: "move_item_up" | "move_item_down") =>
-    requests.tree === null || selected === null ? null : spotNext(requests.tree, selected, id === "move_item_up" ? -1 : 1);
+    requests.tree === null ? null : spotNext(requests.tree, items, id === "move_item_up" ? -1 : 1);
   const hasOrder = (inside: string | null) => requests.tree !== null && isOrdered(requests.tree, inside);
   const unavailable = (id: CommandId): string | null => {
     if ((id === "edit_environment" || id === "duplicate_environment") && (chosenEnvironment === null || chosenEnvironment.problem !== null)) return t("palette.noEnvironment");
@@ -301,7 +303,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     if (id === "reopen_tab" && !closedTabs.canReopen) return t("palette.notNow");
     if (id === "save_all" && unsaved(tabs, allTabs, changed).length === 0) return t("palette.notNow");
     if (isTreeCommand(id) && selected === null) return t("palette.unselected");
-    if (isTreeCommand(id) && !isInFolder(id) && selected !== null && isTeam(selected.id)) return t("palette.notNow");
+    if (isTreeCommand(id) && !isInFolder(id) && items.length === 0) return t("palette.notNow");
+    if (id === "rename_item" && items.length > 1) return t("palette.onlyOne");
     if ((id === "move_item_up" || id === "move_item_down") && spotOf(id) === null) return t("palette.notNow");
     if (id === "sort_folder" && !hasOrder(folderSelected(requests.view))) return t("palette.notNow");
     if (id === "sort_collections" && !hasOrder(null)) return t("palette.notNow");
@@ -389,6 +392,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   // What the commands of the tree act on: what is selected there, while it is there.
   const { selected: chosen } = requests.view;
   const selected = chosen === null ? null : (requests.tree?.nodes.get(keyOf(chosen)) ?? null);
+  const items = requests.tree === null ? [] : chosenIn(requests.tree, requests.view);
   const teamSelected = selected === null ? null : teamOf(selected.id);
   const nameOf = (item: TreeItemItem) => requests.tree?.nodes.get(keyOf(item))?.name ?? item.id;
   const actions: TreeActions = {
@@ -404,12 +408,12 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     },
     newFolder: (inside) => setDialog({ kind: "folder", inside }),
     rename: (item) => setDialog({ kind: "rename", item, name: nameOf(item) }),
-    duplicate: (item) => void requests.duplicate(item, nameOf(item)),
-    move: (item) => setDialog({ kind: "move", item, name: nameOf(item) }),
-    moveTo: (item, inside) => void requests.drop(item, nameOf(item), inside),
-    place: (item, spot) => void requests.place(item, nameOf(item), spot),
+    duplicate: (all) => void requests.duplicate(all),
+    move: (all) => setDialog({ kind: "move", items: all }),
+    moveTo: (all, inside) => void requests.moveTo(all, inside),
+    place: (all, spot) => void requests.place(all, spot),
     sort: (inside) => setDialog({ kind: "sort", inside, name: inside === null ? null : nameOf({ kind: "folder", id: inside }) }),
-    remove: (item) => setDialog({ kind: "delete", item, name: nameOf(item) }),
+    remove: (all) => setDialog({ kind: "delete", items: all }),
     copyK6: (folder) => {
       // Nothing goes in one that is not there, and never in another or in none.
       if (environments !== null && environments.chosen.kind !== "gone") setDialog({ kind: "copyK6", folder, name: nameOf({ kind: "folder", id: folder }), environment: chosenEnvironment });
@@ -516,27 +520,29 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       }
     }
   };
-  const runInTree = (id: TreeCommand, item: TreeItemItem) => {
+  const runInTree = (id: TreeCommand) => {
+    const [item] = items;
+    if (item === undefined && !isInFolder(id)) return;
     switch (id) {
       case "new_folder":
         return actions.newFolder(folderSelected(requests.view));
       case "rename_item":
-        return actions.rename(item);
+        return item === undefined || items.length > 1 ? undefined : actions.rename(item);
       case "duplicate_item":
-        return actions.duplicate(item);
+        return actions.duplicate(items);
       case "move_item":
-        return actions.move(item);
+        return actions.move(items);
       case "move_item_up":
       case "move_item_down": {
         const spot = spotOf(id);
-        return spot === null ? undefined : actions.place(item, spot);
+        return spot === null ? undefined : actions.place(items, spot);
       }
       case "sort_folder": {
         const inside = folderSelected(requests.view);
         return hasOrder(inside) ? actions.sort(inside) : undefined;
       }
       case "delete_item":
-        return actions.remove(item);
+        return actions.remove(items);
       default: {
         const unknown: never = id;
         return unknown;
@@ -646,7 +652,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "move_item_down":
       case "delete_item":
       case "sort_folder":
-        if (selected !== null && (isInFolder(id) || !isTeam(selected.id))) runInTree(id, { kind: selected.kind, id: selected.id });
+        if (selected !== null) runInTree(id);
         return;
       case "sort_collections":
         if (hasOrder(null)) actions.sort(null);
@@ -1239,10 +1245,14 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         );
       }
       case "move": {
-        const { item, name } = dialog;
+        const { items: all } = dialog;
         const { tree } = requests;
-        if (tree === null) return null;
-        return <MoveDialog tree={tree} item={item} name={name} onMove={(inside) => andClose(requests.move(item, name, inside))} onCancel={() => setDialog(null)} />;
+        const [item] = all;
+        if (tree === null || item === undefined) return null;
+        // With several, some may be done: why the others are not is said in the panel.
+        const moveAll = (inside: string | null) => (all.length === 1 ? andClose(requests.move(item, nameOf(item), inside)) : andClose(requests.moveTo(all, inside).then(() => null)));
+        const title = all.length === 1 ? t("tree.moveTitle", { name: nameOf(item) }) : t("tree.moveAllTitle", { count: all.length });
+        return <MoveDialog tree={tree} items={all} title={title} onMove={moveAll} onCancel={() => setDialog(null)} />;
       }
       case "sort": {
         const { inside, name } = dialog;
@@ -1261,16 +1271,21 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         );
       }
       case "delete": {
-        const { item, name } = dialog;
+        const { items: all } = dialog;
+        const [item] = all;
+        if (item === undefined) return null;
+        const one = item.kind === "folder" ? "tree.deleteFolder" : "tree.deleteRequest";
+        // A folder may have some that are not in sight.
+        const count = requests.tree === null ? 0 : requestsIn(requests.tree, all);
         return (
           <ConfirmDialog
-            title={t("tree.deleteTitle", { name })}
-            text={t(item.kind === "folder" ? "tree.deleteFolder" : "tree.deleteRequest")}
+            title={all.length === 1 ? t("tree.deleteTitle", { name: nameOf(item) }) : t("tree.deleteAllTitle", { count: all.length })}
+            text={all.length === 1 ? t(one, { count }) : t(all.some(({ kind }) => kind === "folder") ? "tree.deleteAllFolders" : "tree.deleteAllRequests", { names: namesInText(t, all.map(nameOf)), count })}
             confirm={t("tree.delete")}
             cancel={t("dialog.cancel")}
             onConfirm={() => {
               setDialog(null);
-              void requests.remove(item, name);
+              void requests.remove(all);
             }}
             onCancel={() => setDialog(null)}
           />
