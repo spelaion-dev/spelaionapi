@@ -1,9 +1,10 @@
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { whenText } from "../amounts";
-import { type CommandError_Serialize as CommandError, commands, type CookieItem, type CookieWrittenItem } from "../bindings";
+import { type CommandError_Serialize as CommandError, commands, type CookieItem, type CookieWrittenItem, type KeptItem_Serialize as KeptItem } from "../bindings";
 import { cookieForm, cookiesWith, NEW_COOKIE } from "../cookieForm";
-import { errorText } from "../errorText";
+import { errorText, keptProblemText } from "../errorText";
+import { ConfirmDialog } from "./ConfirmDialog";
 import { CookieDialog } from "./CookieDialog";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
@@ -15,11 +16,19 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
   const [cookies, setCookies] = useState<readonly CookieItem[] | null>(null);
   const [values, setValues] = useState<ReadonlyMap<number, string>>(new Map());
   const [error, setError] = useState<CommandError | null>(null);
+  const [kept, setKept] = useState<KeptItem | null>(null);
+  /** The environment asks before they are kept. */
+  const [isAsked, setIsAsked] = useState(false);
+  const keepId = useId();
 
   const read = useCallback(async () => {
     const result = await commands.listCookies(environment);
     if (result.status === "ok") setCookies(result.data);
     else setError(result.error);
+    if (environment === null) return;
+    const now = await commands.cookiesKept(environment);
+    if (now.status === "ok") setKept(now.data);
+    else setError(now.error);
   }, [environment]);
   useEffect(() => void read(), [read]);
   const [filter, setFilter] = useState("");
@@ -53,17 +62,51 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
     setError(result.status === "error" ? result.error : null);
     await read();
   };
+  const keep = async (saidYes: boolean) => {
+    if (environment === null) return;
+    const result = await commands.keepCookies(environment, saidYes);
+    setError(result.status === "error" ? result.error : null);
+    setIsAsked(result.status === "ok" && result.data === "asks");
+    await read();
+  };
   const isEmpty = cookies !== null && cookies.length === 0;
   const listed = cookiesWith(cookies ?? [], filter);
+  const areKept = kept?.on === true;
+  if (isAsked) {
+    return <ConfirmDialog title={t("cookies.keepTitle", { name })} text={t("cookies.keepText")} confirm={t("cookies.keepConfirm")} cancel={t("dialog.cancel")} onConfirm={() => void keep(true)} onCancel={() => setIsAsked(false)} />;
+  }
   if (writing !== null) {
-    return <CookieDialog first={writing.first} isNew={writing.id === null} onSave={save} onCancel={() => setWriting(null)} />;
+    return <CookieDialog first={writing.first} isNew={writing.id === null} areKept={areKept} onSave={save} onCancel={() => setWriting(null)} />;
   }
   return (
-    <Dialog title={name === null ? t("cookies.titleOfNone") : t("cookies.title", { name })} description={t(name === null ? "cookies.helpOfNone" : "cookies.help")} size="lg" onCancel={onClose}>
+    <Dialog title={name === null ? t("cookies.titleOfNone") : t("cookies.title", { name })} description={t(name === null ? "cookies.helpOfNone" : areKept ? "cookies.helpKept" : "cookies.help")} size="lg" onCancel={onClose}>
       {error !== null && (
         <p className="field-error" role="alert">
           {errorText(t, error)}
         </p>
+      )}
+      {environment !== null && kept !== null && (
+        <div className="field">
+          <div className="check-field">
+            <input
+              id={keepId}
+              type="checkbox"
+              className="checkbox"
+              checked={kept.on}
+              aria-describedby={`${keepId}-help`}
+              onChange={(event) => void (event.target.checked ? keep(false) : change(commands.keepCookiesNoMore(environment)))}
+            />
+            <label htmlFor={keepId}>{t("cookies.keep")}</label>
+          </div>
+          <p id={`${keepId}-help`} className="field-help">
+            {t("cookies.keepHelp")}
+          </p>
+          {kept.problem !== null && (
+            <p className="field-error" role="alert">
+              {keptProblemText(t, kept.problem)}
+            </p>
+          )}
+        </div>
       )}
       {isEmpty && <p className="dialog-text">{t("cookies.empty")}</p>}
       {cookies !== null && !isEmpty && (
@@ -117,7 +160,7 @@ export function CookiesDialog({ environment, name, onClose }: { environment: str
                   {cookie.secure && <p className="field-help">{t("cookies.secure")}</p>}
                   {cookie.httpOnly && <p className="field-help">{t("cookies.httpOnly")}</p>}
                 </td>
-                <td className="rows-fixed">{cookie.expires == null ? t("cookies.untilClosed") : whenText(cookie.expires, i18n.language)}</td>
+                <td className="rows-fixed">{cookie.expires == null ? t(areKept ? "cookies.untilUnused" : "cookies.untilClosed") : whenText(cookie.expires, i18n.language)}</td>
                 <td className="rows-tool">
                   <button type="button" className="icon-button" aria-label={t("cookies.editOf", { name: cookie.name })} title={t("cookies.edit")} onClick={() => void edit(cookie)}>
                     <Icon name="edit" />

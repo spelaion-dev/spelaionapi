@@ -51,7 +51,7 @@ pub(crate) use secret_values::Values;
 pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
 pub(crate) use send_guard::covers;
 pub(crate) use send_guard::is_read;
-pub use send_guard::{Question, Why};
+pub use send_guard::{Keeping, Question, Why};
 pub use tls_files::TlsFileProblem;
 pub use tunnel::TunnelProblem;
 pub(crate) use tunnel::{KNOWN_HOSTS_FILE, TeamsTunnel, team_known_hosts, team_profiles};

@@ -164,6 +164,8 @@ impl Unsent {
             check_hosts(environment, &known, &sent.outgoing, sources)?;
         }
         let environment = self.environment.as_ref().map(|own| own.key());
+        // The ones that were kept would go too. Of what is read for them, nothing is told.
+        client.open_cookies(&environment);
         let cookies = client.cookies_for(&environment, &sent.outgoing);
 
         // And with nothing that may be a secret either.

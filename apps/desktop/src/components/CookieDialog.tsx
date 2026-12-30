@@ -9,11 +9,14 @@ import { FormDialog } from "./RequestDialogs";
 export function CookieDialog({
   first,
   isNew,
+  areKept,
   onSave,
   onCancel,
 }: {
   first: CookieWrittenItem;
   isNew: boolean;
+  /** After closing the app. */
+  areKept: boolean;
   /** Says why it could not, in words; `null` when it is done. */
   onSave: (cookie: CookieWrittenItem) => Promise<string | null>;
   onCancel: () => void;
@@ -110,7 +113,7 @@ export function CookieDialog({
         <label htmlFor={`${id}-until`}>{t("cookies.untilField")}</label>
         <input id={`${id}-until`} type="datetime-local" step={1} className="input" aria-describedby={`${id}-until-help`} value={dateField(form.expires)} onChange={(event) => change({ expires: dateOf(event.target.value) })} />
         <p id={`${id}-until-help`} className="field-help">
-          {t("cookies.untilHelp")}
+          {t(areKept ? "cookies.untilHelpKept" : "cookies.untilHelp")}
         </p>
       </div>
     </FormDialog>

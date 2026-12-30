@@ -82,7 +82,7 @@ such as the one of the [release](releasing.md) in a folder of the `PATH`. By han
 - **It goes by your proxy,** as what you send in the app does: the system's, or the one of your
   settings. If they do not load, nothing is sent. On Linux, it may first have to
   [look for your session](#on-linux-your-session).
-- **No cookie** goes from one call to another, nor comes from the app.
+- **No cookie** goes from one call to another, nor comes from the app, nor from what it keeps.
 
 ## On Linux: your session
 What an agent's program starts may be given almost nothing. Codex gives `HOME`, `PATH` and little

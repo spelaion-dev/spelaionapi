@@ -1,0 +1,333 @@
+//! What is kept of the cookies after closing the app, and what someone would try with its files.
+
+use std::path::Path;
+
+use spelaion_files::Secret;
+use spelaion_files::keychain::KeychainError;
+
+use super::*;
+
+const PROD: &str = "/home/ana/.config/spelaion/prod";
+const TEST: &str = "/home/ana/.config/spelaion/test";
+const DAY: Duration = Duration::from_secs(24 * 60 * 60);
+
+#[derive(Default)]
+struct Memory {
+    entries: Mutex<HashMap<String, String>>,
+    is_gone: Mutex<bool>,
+}
+
+impl Keychain for Memory {
+    fn available(&self) -> bool {
+        !*self.is_gone.lock().unwrap()
+    }
+    fn get(&self, entry: &str) -> Result<Option<Secret>, KeychainError> {
+        Ok(self.entries.lock().unwrap().get(entry).map(Secret::new))
+    }
+    fn set(&self, entry: &str, secret: &Secret) -> Result<(), KeychainError> {
+        let secret = secret.expose().to_owned();
+        self.entries.lock().unwrap().insert(entry.into(), secret);
+        Ok(())
+    }
+    fn delete(&self, entry: &str) -> Result<(), KeychainError> {
+        self.entries.lock().unwrap().remove(entry);
+        Ok(())
+    }
+}
+
+/// A computer, where the app is opened and closed.
+struct Computer {
+    dir: tempfile::TempDir,
+    keychain: Arc<Memory>,
+}
+
+fn now() -> SystemTime {
+    UNIX_EPOCH + Duration::from_secs(1_800_000_000)
+}
+
+fn to(address: &str) -> Outgoing {
+    Outgoing::new("GET", address, &[], "").unwrap()
+}
+
+fn own(environment: &str) -> Option<String> {
+    Some(environment.to_owned())
+}
+
+impl Computer {
+    fn new() -> Self {
+        Self {
+            dir: tempfile::tempdir().unwrap(),
+            keychain: Arc::default(),
+        }
+    }
+
+    fn folder(&self) -> PathBuf {
+        self.dir.path().join("cookies")
+    }
+
+    fn app(&self) -> Cookies {
+        Cookies::kept_in(self.folder(), self.keychain.clone())
+    }
+
+    fn files(&self) -> Vec<PathBuf> {
+        let all = std::fs::read_dir(self.folder()).into_iter().flatten();
+        all.map(|file| file.unwrap().path()).collect()
+    }
+
+    fn keys(&self) -> usize {
+        self.keychain.entries.lock().unwrap().len()
+    }
+
+    /// Opens the app, keeps one of `environment`, and closes it. Where it was written.
+    fn with_one(&self, environment: &str, cookie: &str) -> PathBuf {
+        let before = self.files();
+        let app = self.app();
+        app.keep(environment.into(), now()).unwrap();
+        set(&app, environment, cookie, now());
+        let mut new = self.files();
+        new.retain(|file| !before.contains(file));
+        new.pop().unwrap()
+    }
+}
+
+/// As a send does with an answer.
+fn set(app: &Cookies, environment: &str, cookie: &str, at: SystemTime) {
+    let (environment, asked) = (own(environment), to("https://api.test/"));
+    app.open(&environment, at);
+    let all = [cookie.as_bytes()].into_iter();
+    if app.take(&environment, &asked, all, at) {
+        app.save(&environment, at);
+    }
+}
+
+/// As a send does before it goes.
+fn sent(app: &Cookies, environment: &str, at: SystemTime) -> Option<String> {
+    let (environment, asked) = (own(environment), to("https://api.test/"));
+    app.open(&environment, at);
+    let header = app.header_for(&environment, &asked, at);
+    if app.use_for(&environment, &asked, at) {
+        app.save(&environment, at);
+    }
+    header
+}
+
+fn has(file: &Path, text: &str) -> bool {
+    let bytes = std::fs::read(file).unwrap();
+    bytes.windows(text.len()).any(|own| own == text.as_bytes())
+}
+
+#[test]
+fn a_session_goes_on_after_closing_the_app_and_its_file_says_nothing() {
+    let computer = Computer::new();
+    let file = computer.with_one(PROD, "sid=hunter2; Path=/; Secure");
+    for text in ["hunter2", "sid", "api.test", "prod", "ana"] {
+        assert!(!has(&file, text), "{text}");
+        let name = file.file_name().unwrap().to_string_lossy();
+        assert!(!name.contains(text), "{name}");
+    }
+    let keys = computer.keychain.entries.lock().unwrap().clone();
+    for (entry, key) in &keys {
+        assert!(!entry.contains("prod"), "{entry}");
+        assert!(!has(&file, key));
+    }
+
+    let again = computer.app();
+    assert_eq!(sent(&again, PROD, now()).as_deref(), Some("sid=hunter2"));
+    assert_eq!(sent(&again, TEST, now()), None);
+    let shown = &again.shown(&own(PROD), now())[0];
+    assert_eq!(
+        (shown.secure, shown.and_below, shown.expires),
+        (true, false, None)
+    );
+}
+
+#[test]
+fn nothing_is_kept_until_it_is_chosen_and_only_there() {
+    let computer = Computer::new();
+    let app = computer.app();
+    set(&app, PROD, "sid=1", now());
+    set(&app, TEST, "sid=2", now());
+    assert_eq!(app.kept(&own(PROD)), Kept::default());
+    assert_eq!((computer.files().len(), computer.keys()), (0, 0));
+
+    // The ones that there are go too.
+    app.keep(PROD.into(), now()).unwrap();
+    assert_eq!((computer.files().len(), computer.keys()), (1, 1));
+    assert!(app.kept(&own(PROD)).on);
+    let again = computer.app();
+    assert_eq!(sent(&again, PROD, now()).as_deref(), Some("sid=1"));
+    assert_eq!(sent(&again, TEST, now()), None);
+    // Who is not the app does not see them.
+    let other = Cookies::default();
+    assert_eq!(sent(&other, PROD, now()), None);
+}
+
+#[test]
+fn a_file_that_is_not_its_own_does_not_open_and_is_told() {
+    let not_opened = Kept {
+        on: true,
+        problem: Some(KeptProblem::NotOpened),
+    };
+    // The one of another environment, one with a byte that changed, and one that was cut.
+    for change in 0..3 {
+        let computer = Computer::new();
+        let prod = computer.with_one(PROD, "sid=of-prod");
+        let test = computer.with_one(TEST, "sid=of-test");
+        let mut bytes = std::fs::read(&prod).unwrap();
+        match change {
+            0 => {}
+            1 => {
+                bytes = std::fs::read(&test).unwrap();
+                *bytes.last_mut().unwrap() ^= 1;
+            }
+            _ => {
+                bytes = std::fs::read(&test).unwrap();
+                bytes.truncate(30);
+            }
+        }
+        std::fs::write(&test, &bytes).unwrap();
+        let app = computer.app();
+        assert_eq!(sent(&app, TEST, now()), None, "{change}");
+        assert_eq!(app.kept(&own(TEST)), not_opened, "{change}");
+        assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=of-prod"));
+        // It is written over only by something new.
+        app.clear(&own(TEST));
+        app.save(&own(TEST), now());
+        assert_eq!(std::fs::read(&test).unwrap(), bytes, "{change}");
+        set(&app, TEST, "sid=new", now());
+        assert_eq!(app.kept(&own(TEST)).problem, None);
+        let again = computer.app();
+        assert_eq!(sent(&again, TEST, now()).as_deref(), Some("sid=new"));
+    }
+}
+
+/// Even with the key of the other: what the file is of is in what is authenticated.
+#[test]
+fn nor_with_the_key_that_it_was_written_with() {
+    let computer = Computer::new();
+    let prod = computer.with_one(PROD, "sid=of-prod");
+    let of_prod = computer.keychain.entries.lock().unwrap().clone();
+    let test = computer.with_one(TEST, "sid=of-test");
+    let key = of_prod.values().next().unwrap();
+    for entry in computer.keychain.entries.lock().unwrap().values_mut() {
+        entry.clone_from(key);
+    }
+    std::fs::copy(&prod, &test).unwrap();
+    let app = computer.app();
+    assert_eq!(sent(&app, TEST, now()), None);
+    assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=of-prod"));
+}
+
+#[test]
+fn with_no_keychain_nothing_is_kept_and_what_there_was_is_left_as_it_is() {
+    let computer = Computer::new();
+    let none = KeptProblem::Keychain(KeychainError::Unavailable);
+    let file = computer.with_one(PROD, "sid=1");
+    let bytes = std::fs::read(&file).unwrap();
+    *computer.keychain.is_gone.lock().unwrap() = true;
+    let app = computer.app();
+    assert_eq!(app.keep(TEST.into(), now()), Err(none.clone()));
+    assert!(!app.kept(&own(TEST)).on);
+    set(&app, TEST, "sid=2", now());
+    assert_eq!(computer.files().len(), 1);
+
+    assert_eq!(sent(&app, PROD, now()), None);
+    assert_eq!(app.kept(&own(PROD)).problem, Some(none));
+    set(&app, PROD, "sid=3", now());
+    assert_eq!(std::fs::read(&file).unwrap(), bytes);
+    *computer.keychain.is_gone.lock().unwrap() = false;
+    let again = computer.app();
+    assert_eq!(sent(&again, PROD, now()).as_deref(), Some("sid=1"));
+}
+
+#[test]
+fn one_that_nobody_uses_for_thirty_days_is_over() {
+    let computer = Computer::new();
+    computer.with_one(PROD, "sid=1");
+    // Each use counts from there, though it is written once a day.
+    let mut at = now();
+    for days in [1, 20, 29] {
+        at += days * DAY;
+        assert_eq!(sent(&computer.app(), PROD, at).as_deref(), Some("sid=1"));
+    }
+    assert_eq!(sent(&computer.app(), PROD, at + 30 * DAY), None);
+
+    // Nor after its own end.
+    set(&computer.app(), PROD, "short=1; Max-Age=60", at);
+    let app = computer.app();
+    assert_eq!(
+        sent(&app, PROD, at + Duration::from_secs(61)).as_deref(),
+        Some("sid=1")
+    );
+}
+
+#[test]
+fn a_send_writes_the_file_once_a_day_at_most() {
+    let computer = Computer::new();
+    let file = computer.with_one(PROD, "sid=1");
+    let app = computer.app();
+    let was = std::fs::read(&file).unwrap();
+    sent(&app, PROD, now() + DAY / 2);
+    assert_eq!(std::fs::read(&file).unwrap(), was);
+    sent(&app, PROD, now() + DAY);
+    let first = std::fs::read(&file).unwrap();
+    assert_ne!(first, was);
+    // The same text is never written twice in the same way.
+    app.save(&own(PROD), now() + DAY);
+    assert_ne!(std::fs::read(&file).unwrap(), first);
+}
+
+#[test]
+fn turning_it_off_deletes_the_file_and_its_key() {
+    let computer = Computer::new();
+    computer.with_one(PROD, "sid=1");
+    computer.with_one(TEST, "sid=2");
+    let app = computer.app();
+    assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=1"));
+    app.keep_no_more(PROD).unwrap();
+    // Also of one that nobody opened.
+    app.keep_no_more(TEST).unwrap();
+    assert_eq!((computer.files().len(), computer.keys()), (0, 0));
+    // They go on until it closes, and what comes later is not kept.
+    assert_eq!(sent(&app, PROD, now() + DAY).as_deref(), Some("sid=1"));
+    set(&app, PROD, "sid=3", now());
+    assert_eq!(computer.files().len(), 0);
+    assert_eq!(sent(&computer.app(), PROD, now()), None);
+}
+
+#[test]
+fn deleting_them_all_leaves_the_choice() {
+    let computer = Computer::new();
+    let file = computer.with_one(PROD, "sid=1");
+    let app = computer.app();
+    app.open(&own(PROD), now());
+    app.clear(&own(PROD));
+    app.save(&own(PROD), now());
+    assert_eq!(std::fs::read(&file).unwrap(), b"SpelaionAPI cookies 1\n");
+    let again = computer.app();
+    assert_eq!(sent(&again, PROD, now()), None);
+    assert_eq!(
+        again.kept(&own(PROD)),
+        Kept {
+            on: true,
+            problem: None
+        }
+    );
+    set(&again, PROD, "sid=2", now());
+    assert_eq!(sent(&computer.app(), PROD, now()).as_deref(), Some("sid=2"));
+}
+
+#[test]
+fn the_file_of_an_environment_that_is_not_opened_again_loses_them() {
+    let computer = Computer::new();
+    let old = computer.with_one(PROD, "sid=1");
+    let new = computer.with_one(TEST, "sid=2");
+    let file = std::fs::File::options().write(true).open(&old).unwrap();
+    file.set_modified(now()).unwrap();
+    let file = std::fs::File::options().write(true).open(&new).unwrap();
+    file.set_modified(now() + 5 * DAY).unwrap();
+    let was = std::fs::read(&new).unwrap();
+    computer.app().forget_old(now() + 31 * DAY);
+    assert_eq!(std::fs::read(&old).unwrap(), b"SpelaionAPI cookies 1\n");
+    assert_eq!(std::fs::read(&new).unwrap(), was);
+}

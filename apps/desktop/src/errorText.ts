@@ -10,6 +10,7 @@ import type {
   EnvironmentProblemItem,
   FileProblemItem_Serialize as FileProblemItem,
   HistoryProblemItem,
+  KeptProblemItem_Serialize as KeptProblemItem,
   NotFormattedItem,
   NotInEnvironmentItem_Serialize as NotInEnvironmentItem,
   NotPostmanItem,
@@ -143,6 +144,21 @@ function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string
 }
 
 /** Why a secret was not read, or not kept. */
+/** Why the cookies of an environment are not kept, or the ones that were are not there. */
+export function keptProblemText(t: Say, problem: KeptProblemItem): string {
+  switch (problem.kind) {
+    case "noPlace":
+    case "notOpened":
+      return t(`cookies.kept.${problem.kind}`);
+    case "keychain":
+      return t("cookies.kept.keychain", { problem: secretProblemText(t, problem.problem) });
+    case "notRead":
+    case "notWritten":
+    case "notDeleted":
+      return t(`cookies.kept.${problem.kind}`, { detail: problem.detail });
+  }
+}
+
 function secretProblemText(t: Say, problem: SecretProblemItem): string {
   switch (problem.kind) {
     case "noKeychain":
@@ -740,6 +756,8 @@ export function errorText(t: Say, error: CommandError): string {
       return historyProblemText(t, error.problem);
     case "cookie":
       return t(`cookies.problem.${error.problem.kind}`);
+    case "cookiesNotKept":
+      return keptProblemText(t, error.problem);
     case "clientFile":
       return clientFileProblemText(t, error.problem);
     case "notCurl":
