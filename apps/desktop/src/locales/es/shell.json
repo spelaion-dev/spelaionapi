@@ -305,6 +305,13 @@
     "colonInUser": "El usuario lleva «:», que es lo que lo separa de la contraseña. No se ha enviado nada.",
     "noKeyName": "La clave de API no tiene nombre: escríbelo en Autenticación. No se ha enviado nada.",
     "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada.",
+    "notForAws": {
+      "accessKey": "La clave de acceso de la firma de AWS está vacía, o tiene un espacio, «/» o «,». No se ha enviado nada.",
+      "secretKey": "La clave secreta de la firma de AWS está vacía, o tiene un espacio o un salto de línea delante o detrás. No se ha enviado nada.",
+      "sessionToken": "El token de sesión de la firma de AWS tiene un espacio u otro carácter que no puede tener. No se ha enviado nada.",
+      "region": "La región de la firma de AWS está vacía, o no es una como eu-west-1. No se ha enviado nada.",
+      "service": "El servicio de la firma de AWS está vacío, o no es uno como s3. No se ha enviado nada."
+    },
     "noTime": "Uno de los tiempos de Opciones no es un número entero de segundos, 1 como mínimo. No se ha enviado nada."
   },
   "notSaved": {
@@ -541,6 +548,7 @@
     "internal": "Error interno al enviar.",
     "fileCut": "El archivo {{file}} se ha acortado mientras se enviaba.",
     "fileUnread": "El resto del archivo {{file}} no se ha podido leer.",
+    "bodyChanged": "Un archivo del cuerpo ha cambiado después de firmar la petición. Vuelve a enviarla.",
     "notReachedFromRoute": "El perfil de red se ha abierto, pero desde su último paso no se llega a «{{host}}», puerto {{port}}.",
     "route": {
       "proxy": "El proxy «{{host}}»",
@@ -1272,7 +1280,8 @@
       "none": "Ninguna",
       "basic": "Basic",
       "bearer": "Bearer",
-      "apiKey": "Clave de API"
+      "apiKey": "Clave de API",
+      "aws": "Firma de AWS"
     },
     "username": "Usuario",
     "password": "Contraseña",
@@ -1282,6 +1291,12 @@
     "place": "Dónde se envía",
     "inHeader": "En una cabecera",
     "inQuery": "En la consulta",
+    "accessKey": "Clave de acceso",
+    "secretKey": "Clave secreta",
+    "sessionToken": "Token de sesión (opcional)",
+    "region": "Región",
+    "service": "Servicio",
+    "awsHelp": "La región y el servicio como los llama AWS: por ejemplo eu-west-1 y s3, o execute-api para una API Gateway. La petición se firma al enviarla, y la clave secreta no se envía nunca.",
     "secretHelp": "Una petición solo se guarda con una variable aquí, como {{example}}: el secreto va en un entorno. Lo que se escribe se envía, y no se conserva.",
     "noneHelp": "Nada dice quién la envía, digan lo que digan sus carpetas.",
     "noFolder": "Esta petición no está en ninguna carpeta: nada dice quién la envía.",

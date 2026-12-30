@@ -305,6 +305,13 @@
     "colonInUser": "The user has a “:”, which is what separates it from the password. Nothing was sent.",
     "noKeyName": "The API key has no name: write it in Authentication. Nothing was sent.",
     "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
+    "notForAws": {
+      "accessKey": "The access key of the AWS signature is empty, or has a space, “/” or “,”. Nothing was sent.",
+      "secretKey": "The secret key of the AWS signature is empty, or has a space or a new line around it. Nothing was sent.",
+      "sessionToken": "The session token of the AWS signature has a space or another character that it cannot have. Nothing was sent.",
+      "region": "The region of the AWS signature is empty, or is not one such as eu-west-1. Nothing was sent.",
+      "service": "The service of the AWS signature is empty, or is not one such as s3. Nothing was sent."
+    },
     "noTime": "One of the times in Options is not a whole number of seconds, at least 1. Nothing was sent."
   },
   "notSaved": {
@@ -541,6 +548,7 @@
     "internal": "Internal error while sending.",
     "fileCut": "The file {{file}} got shorter while it was sent.",
     "fileUnread": "The rest of the file {{file}} could not be read.",
+    "bodyChanged": "A file of the body changed after the request was signed. Send it again.",
     "notReachedFromRoute": "The network profile was opened, and from its last step “{{host}}”, port {{port}}, cannot be reached.",
     "route": {
       "proxy": "The proxy “{{host}}”",
@@ -1272,7 +1280,8 @@
       "none": "None",
       "basic": "Basic",
       "bearer": "Bearer",
-      "apiKey": "API key"
+      "apiKey": "API key",
+      "aws": "AWS signature"
     },
     "username": "User",
     "password": "Password",
@@ -1282,6 +1291,12 @@
     "place": "Where it is sent",
     "inHeader": "In a header",
     "inQuery": "In the query",
+    "accessKey": "Access key",
+    "secretKey": "Secret key",
+    "sessionToken": "Session token (optional)",
+    "region": "Region",
+    "service": "Service",
+    "awsHelp": "The region and the service as AWS names them, such as eu-west-1 and s3, or execute-api for an API Gateway. The request is signed when it is sent, and the secret key is never sent.",
     "secretHelp": "A request is saved only with a variable here, such as {{example}}: the secret goes in an environment. What is typed is sent, and is not kept.",
     "noneHelp": "Nothing says who sends it, whatever its folders say.",
     "noFolder": "This request is in no folder: nothing says who sends it.",

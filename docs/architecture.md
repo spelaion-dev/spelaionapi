@@ -123,6 +123,8 @@ What a team shares is looked at whole by `check`, which reads the repository and
 It keeps the open tabs in `api/open-tabs.toml` of the personal folder (`open_tabs`), without what may be secret (`open_tabs/redacted.rs`) and for one running app at a time.
 Tabs that the page cannot even draw are put aside, in `api/open-tabs.old.toml`, so the app always opens.
 Who sends a request (`send/auth_secret.rs`) is written last, so what a folder gives goes only to its own server.
+What signs a request (`send/signing`) does it over what is sent, once the way to its server is open: a file of a body is read once to know its hash and again to be sent, a piece at a time, and the send ends if it is not the same.
+A signature is a secret as long as it lasts, so it is noted before it is sent and hidden from what is kept and told, and one that is copied has none; a redirect is signed again for the same server, and never for another.
 
 What was sent is kept in `api/history.db` (`history`), in SQLite: `history/redacted.rs` hides what looks to be secret and every secret that was sent, in each way that `known_secrets.rs` knows to write it, before anything reaches the database; how much is kept has a limit, and the answers can be left out.
 

@@ -60,7 +60,7 @@ pub enum Defaults {
     None,
     Loaded {
         file: PathBuf,
-        says: FolderDefaults,
+        says: Box<FolderDefaults>,
     },
     /// It does not load: nothing below it is sent.
     Broken(FileProblem),
@@ -79,7 +79,7 @@ pub struct RequestEntry {
 impl Defaults {
     fn says(self) -> Option<FolderDefaults> {
         match self {
-            Self::Loaded { says, .. } => Some(says),
+            Self::Loaded { says, .. } => Some(*says),
             Self::None | Self::Broken(_) => None,
         }
     }
@@ -708,7 +708,10 @@ fn defaults_in(folder: &Path, of: FileOf) -> Defaults {
 
 fn defaults(file: PathBuf, of: FileOf) -> Defaults {
     match read(&file, of).and_then(|text| parse_defaults(&file, &text)) {
-        Ok(says) => Defaults::Loaded { file, says },
+        Ok(says) => {
+            let says = Box::new(says);
+            Defaults::Loaded { file, says }
+        }
         Err(problem) => Defaults::Broken(problem),
     }
 }

@@ -208,6 +208,8 @@ fn follow(
         target,
         headers: kept,
         body,
+        // For the new address, by the keys that were for this server.
+        signs: from.signs.clone().filter(|_| !elsewhere),
     };
     if only.as_ref().is_some_and(|only| !only.allow(&outgoing)) {
         return Err(NotFollowed::NotInHosts);

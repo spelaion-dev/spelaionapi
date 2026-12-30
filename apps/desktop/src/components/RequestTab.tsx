@@ -123,6 +123,7 @@ function isOfAddress(error: CommandError): boolean {
     case "colonInUser":
     case "noKeyName":
     case "keyInHeader":
+    case "notForAws":
     case "bodyFile":
     case "typeOfParts":
     case "noTime":

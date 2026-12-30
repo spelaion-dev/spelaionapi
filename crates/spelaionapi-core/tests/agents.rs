@@ -489,6 +489,49 @@ async fn what_a_person_is_not_shown_is_not_told_to_an_agent() {
     assert!(told_whole.is_empty(), "{}", told_whole.join("\n"));
 }
 
+/// Neither the keys, nor the signature, with which the same could be sent again for some minutes:
+/// also when the server says all of it back, as AWS does.
+#[tokio::test]
+async fn an_agent_is_not_told_what_signs_a_request() {
+    let server = server(|mut talk| async move {
+        while let Some(head) = talk.head().await {
+            let all = head.join("\n");
+            let bytes: Vec<String> = all.bytes().map(|byte| format!("{byte:02x}")).collect();
+            let signature = all.split("Signature=").nth(1).unwrap();
+            let signature = signature.split_whitespace().next().unwrap();
+            assert_eq!(signature.len(), 64);
+            // The last one alone, and each one in capitals.
+            let said = format!("{all}\n{}\nit was {signature}\n", bytes.join(" "));
+            talk.answer(&format!("{said}{}", said.to_uppercase())).await;
+        }
+    })
+    .await;
+    let person = Person::new(&server);
+    person.write(
+        "apis/shop/_folder.toml",
+        "base_url = \"{{base}}\"\n[auth]\ntype = \"aws\"\naccess_key = \"{{token}}\"\n\
+         secret_key = \"{{token}}\"\nsession_token = \"{{token}}\"\nregion = \"eu-west-1\"\n\
+         service = \"s3\"",
+    );
+    person.write("apis/shop/a.toml", "method = \"GET\"\nurl = \"/a\"");
+    let answered = person.send("shop/a", "dev").await.unwrap();
+    assert_eq!(server.seen.times("/a"), 1);
+    let body = answered.body.clone().unwrap().to_lowercase();
+    assert_eq!(body.matches("it was ***").count(), 2, "{body}");
+    let is_hex = |text: &str| text.bytes().all(|byte| byte.is_ascii_hexdigit());
+    for word in body.split(|c: char| !c.is_ascii_alphanumeric()) {
+        // Only the hash of the body, which is empty and says nothing.
+        let is_of_nothing = word.starts_with("e3b0c442");
+        assert!(word.len() < 64 || !is_hex(word) || is_of_nothing, "{body}");
+    }
+    let bytes: Vec<String> = SECRET.bytes().map(|byte| format!("{byte:02x}")).collect();
+    let told = format!("{answered:?}").to_lowercase();
+    for secret in [SECRET.to_owned(), bytes.join(" ")] {
+        assert!(!told.contains(&secret), "{told}");
+    }
+    person.assert_no_secret_kept();
+}
+
 /// What there is and is not allowed is told as what there is not.
 #[tokio::test]
 async fn another_environment_or_collection_is_as_one_that_is_not_there() {

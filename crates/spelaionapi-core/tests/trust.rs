@@ -312,6 +312,44 @@ fn what_changed_after_it_was_trusted_is_not_sent() {
     }
 }
 
+/// With whose keys a request is signed, for which service and in which region.
+#[test]
+fn a_change_in_what_signs_is_seen() {
+    let team = Team::new();
+    team.write(
+        SHOP,
+        "base_url = \"{{base}}\"\n[auth]\ntype = \"aws\"\naccess_key = \"{{token}}\"\n\
+         secret_key = \"{{token}}\"\nregion = \"eu-west-1\"\nservice = \"s3\"",
+    );
+    team.trust();
+    ready(team.send());
+    for (from, to, is_told) in [
+        (
+            "\"eu-west-1\"",
+            "\"us-east-1\"",
+            "auth.region: \"eu-west-1\" -> \"us-east-1\"",
+        ),
+        ("\"s3\"", "\"iam\"", "auth.service: \"s3\" -> \"iam\""),
+        (
+            "secret_key = \"{{token}}\"",
+            "secret_key = \"{{base}}\"",
+            "auth.secret_key: \"{{token}}\" -> \"{{base}}\"",
+        ),
+        (
+            "region",
+            "session_token = \"{{token}}\"\nregion",
+            "auth.session_token: - -> \"{{token}}\"",
+        ),
+    ] {
+        let was = std::fs::read_to_string(team.at(SHOP)).unwrap();
+        team.pull(SHOP, from, to);
+        assert_eq!(team.refused(), [SHOP], "{to}");
+        assert_eq!(told(&team.review()), [format!("{SHOP} {is_told}")]);
+        team.write_whole(SHOP, &was);
+        ready(team.send());
+    }
+}
+
 #[test]
 fn what_is_new_above_a_request_or_is_gone_is_a_change_too() {
     let team = Team::trusted();

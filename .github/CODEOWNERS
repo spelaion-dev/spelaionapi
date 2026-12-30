@@ -43,6 +43,9 @@
 /crates/**/*tls*            @petilolz @frglez
 /crates/**/idle.rs          @petilolz @frglez
 
+# What signs a request: with whose key, and what of it is told.
+/crates/spelaionapi-core/src/send/signing/  @petilolz @frglez
+
 # The way to a server through SSH: whose keys are taken, and where a password goes.
 /crates/**/*route*          @petilolz @frglez
 

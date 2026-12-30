@@ -336,6 +336,15 @@ pub enum AuthItem {
         value: String,
         place: KeyPlaceItem,
     },
+    #[serde(rename_all = "camelCase")]
+    Aws {
+        access_key: String,
+        secret_key: String,
+        /// Only some keys have one.
+        session_token: Option<String>,
+        region: String,
+        service: String,
+    },
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Type)]
@@ -708,6 +717,19 @@ impl From<&Auth> for AuthItem {
                     ApiKeyPlace::Query => KeyPlaceItem::Query,
                 },
             },
+            Auth::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            } => Self::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            },
         }
     }
 }
@@ -725,6 +747,19 @@ impl From<AuthItem> for Auth {
                     KeyPlaceItem::Header => ApiKeyPlace::Header,
                     KeyPlaceItem::Query => ApiKeyPlace::Query,
                 },
+            },
+            AuthItem::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            } => Self::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
             },
         }
     }

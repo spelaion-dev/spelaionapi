@@ -391,6 +391,7 @@ enum AuthKind {
     Basic,
     Bearer,
     ApiKey,
+    Aws,
 }
 
 #[derive(Deserialize)]
@@ -403,6 +404,11 @@ struct RawAuth {
     name: Option<String>,
     value: Option<String>,
     r#in: Option<ApiKeyPlace>,
+    access_key: Option<String>,
+    secret_key: Option<String>,
+    session_token: Option<String>,
+    region: Option<String>,
+    service: Option<String>,
 }
 
 impl RawAuth {
@@ -415,6 +421,11 @@ impl RawAuth {
         fields.has("name", self.name.is_some());
         fields.has("value", self.value.is_some());
         fields.has("in", self.r#in.is_some());
+        fields.has("access_key", self.access_key.is_some());
+        fields.has("secret_key", self.secret_key.is_some());
+        fields.has("session_token", self.session_token.is_some());
+        fields.has("region", self.region.is_some());
+        fields.has("service", self.service.is_some());
         Ok(match self.r#type {
             AuthKind::None => {
                 fields.only(&[])?;
@@ -439,6 +450,22 @@ impl RawAuth {
                     name: need(&at, "name", self.name)?,
                     value: need(&at, "value", self.value)?,
                     place: need(&at, "in", self.r#in)?,
+                }
+            }
+            AuthKind::Aws => {
+                fields.only(&[
+                    "access_key",
+                    "secret_key",
+                    "session_token",
+                    "region",
+                    "service",
+                ])?;
+                Auth::Aws {
+                    access_key: need(&at, "access_key", self.access_key)?,
+                    secret_key: need(&at, "secret_key", self.secret_key)?,
+                    session_token: self.session_token,
+                    region: need(&at, "region", self.region)?,
+                    service: need(&at, "service", self.service)?,
                 }
             }
         })
@@ -829,6 +856,19 @@ fn check_auth(auth: &Auth) -> Checked<()> {
                 ApiKeyPlace::Query => check_name(&at, name)?,
             }
             secret("value", value)
+        }
+        Auth::Aws {
+            access_key,
+            secret_key,
+            session_token,
+            region: _,
+            service: _,
+        } => {
+            secret("access_key", access_key)?;
+            secret("secret_key", secret_key)?;
+            session_token
+                .as_ref()
+                .map_or(Ok(()), |token| secret("session_token", token))
         }
     }
 }

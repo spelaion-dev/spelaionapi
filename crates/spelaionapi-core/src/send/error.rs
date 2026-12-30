@@ -74,6 +74,9 @@ pub enum SendProblem {
     FileCut { file: PathBuf },
     #[error("the rest of {} could not be read: {detail}", file.display())]
     FileUnread { file: PathBuf, detail: String },
+    /// The server would have refused it: the signature was of what the file had before.
+    #[error("a file of the body changed after the request was signed")]
+    BodyChanged,
     #[error("the connection was lost: {detail}")]
     Lost { detail: String },
     #[error("what answered does not speak HTTP: {detail}")]
@@ -176,6 +179,7 @@ impl SendProblem {
             | Self::Tls { .. }
             | Self::FileCut { .. }
             | Self::FileUnread { .. }
+            | Self::BodyChanged
             | Self::Lost { .. }
             | Self::NotHttp { .. }
             | Self::HeadersTooLarge
@@ -230,7 +234,8 @@ impl SendProblem {
                 change(detail);
             }
             Self::NeedsMemory { encoding } => change(encoding),
-            Self::HeadersTooLarge
+            Self::BodyChanged
+            | Self::HeadersTooLarge
             | Self::TooLong
             | Self::TimedOut { .. }
             | Self::KeychainSilent { .. }

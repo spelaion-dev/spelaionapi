@@ -3,7 +3,7 @@
 use std::collections::BTreeSet;
 use std::fmt;
 use std::ops::Range;
-use std::sync::LazyLock;
+use std::sync::{Arc, LazyLock};
 
 use hyper::header::{
     ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
@@ -16,6 +16,7 @@ use regex::Regex;
 use url::{Host, Position, Url, form_urlencoded};
 
 use super::payload::Payload;
+use super::signing::AwsKeys;
 
 /// What a send without a `User-Agent` of its own says.
 const OUR_NAME: &str = concat!("SpelaionAPI/", env!("CARGO_PKG_VERSION"));
@@ -55,6 +56,8 @@ pub struct Outgoing {
     /// Without `Host`.
     pub(super) headers: HeaderMap,
     pub(super) body: Payload,
+    /// What signs it, each time that it is sent. It is for its server and for no other.
+    pub(super) signs: Option<Arc<AwsKeys>>,
 }
 
 impl fmt::Debug for Outgoing {
@@ -119,6 +122,7 @@ impl Outgoing {
             target,
             headers: sent,
             body,
+            signs: None,
         })
     }
 
@@ -168,6 +172,13 @@ impl Outgoing {
             let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
             (name.as_str().to_owned(), value)
         })
+    }
+
+    /// The headers that it is signed with, which are not among those, with `later` in the place of
+    /// what is not known until it is sent.
+    pub(crate) fn signed_headers(&self, later: &str) -> Vec<(String, String)> {
+        let signs = self.signs.as_ref();
+        signs.map_or_else(Vec::new, |keys| keys.shown(self, later))
     }
 
     /// What its `Host` says.

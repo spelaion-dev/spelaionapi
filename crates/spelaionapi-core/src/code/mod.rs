@@ -404,6 +404,34 @@ mod tests {
         }
     }
 
+    /// A signature is made when it is sent: neither it nor what makes it is copied.
+    #[test]
+    fn what_signs_a_request_is_never_copied() {
+        let mut draft = draft();
+        draft.headers.clear();
+        draft.auth = Some(Auth::Aws {
+            access_key: "hunter2-access".into(),
+            secret_key: "hunter2-secret".into(),
+            session_token: Some("hunter2-token".into()),
+            region: "eu-west-1".into(),
+            service: "s3".into(),
+        });
+        for language in ALL {
+            for secrets in [Secrets::Hidden, Secrets::Shown] {
+                let code = code(&draft, language, secrets);
+                for key in ["hunter2-access", "hunter2-secret", "hunter2-token"] {
+                    assert!(!code.text.contains(key), "{}", code.text);
+                }
+                assert!(
+                    code.text.contains("AWS4-HMAC-SHA256 HIDDEN"),
+                    "{}",
+                    code.text
+                );
+                assert!(code.hidden.iter().any(|name| name == "Authorization"));
+            }
+        }
+    }
+
     #[test]
     fn what_a_send_refuses_is_not_copied_either() {
         let refused = |change: &dyn Fn(&mut Draft)| {

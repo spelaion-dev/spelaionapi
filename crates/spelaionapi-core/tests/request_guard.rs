@@ -108,6 +108,10 @@ fn a_teams_request_with_a_file_outside_does_not_load() {
     }
 }
 
+fn aws(keys: &str) -> String {
+    format!("type = \"aws\"\n{keys}\nregion = \"eu-west-1\"\nservice = \"s3\"")
+}
+
 #[test]
 fn a_secret_written_in_a_file_is_refused_and_not_repeated() {
     let secret = "s3cr3t";
@@ -131,6 +135,25 @@ fn a_secret_written_in_a_file_is_refused_and_not_repeated() {
             (
                 format!("type = \"api_key\"\nvalue = \"{value}\"\nname = \"k\"\nin = \"query\""),
                 "auth.value",
+            ),
+            (
+                aws(&format!(
+                    "access_key = \"{value}\"\nsecret_key = \"{{{{s}}}}\""
+                )),
+                "auth.access_key",
+            ),
+            (
+                aws(&format!(
+                    "secret_key = \"{value}\"\naccess_key = \"{{{{a}}}}\""
+                )),
+                "auth.secret_key",
+            ),
+            (
+                aws(&format!(
+                    "session_token = \"{value}\"\naccess_key = \"{{{{a}}}}\"\n\
+                     secret_key = \"{{{{s}}}}\""
+                )),
+                "auth.session_token",
             ),
         ] {
             // Whoever wrote it: a personal folder may be in git too.

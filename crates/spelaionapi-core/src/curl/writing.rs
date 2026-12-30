@@ -265,6 +265,28 @@ mod tests {
         }
     }
 
+    /// A signature is made when it is sent: neither it nor what makes it is copied.
+    #[test]
+    fn what_signs_a_request_is_never_copied() {
+        let mut draft = draft("GET", "https://a.test/?page=1");
+        draft.auth = Some(Auth::Aws {
+            access_key: "hunter2-access".into(),
+            secret_key: "hunter2-secret".into(),
+            session_token: Some("hunter2-token".into()),
+            region: "eu-west-1".into(),
+            service: "s3".into(),
+        });
+        for shell in Shell::ALL {
+            for secrets in [Secrets::Hidden, Secrets::Shown] {
+                let copied = copied(&draft, shell, secrets);
+                assert!(!copied.text.contains("hunter2"), "{}", copied.text);
+                assert_eq!(copied.hidden, ["Authorization"]);
+                let row = Row::new("Authorization", "AWS4-HMAC-SHA256 HIDDEN");
+                assert!(again(&copied).headers == [row], "{}", copied.text);
+            }
+        }
+    }
+
     #[test]
     fn a_secret_is_hidden_wherever_it_is() {
         const TOKEN: &str = "ghp_hunter20123456789abcd";

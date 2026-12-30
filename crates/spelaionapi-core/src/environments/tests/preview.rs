@@ -161,6 +161,16 @@ fn typed(text: &str) -> Content {
     }
 }
 
+fn aws(access: &str, secret: &str, session: Option<&str>) -> Auth {
+    Auth::Aws {
+        access_key: access.into(),
+        secret_key: secret.into(),
+        session_token: session.map(Into::into),
+        region: "eu-west-1".into(),
+        service: "s3".into(),
+    }
+}
+
 #[tokio::test]
 async fn what_is_shown_is_what_arrives() {
     let listener = TcpListener::bind("127.0.0.1:0").unwrap();
@@ -276,6 +286,15 @@ async fn what_is_shown_is_what_arrives() {
             ),
             vec![Row::new("X-Id", "{{$guid.a}}")],
         ),
+        Draft {
+            auth: Some(aws("{{api_key}}", "{{password}}", Some("{{password}}"))),
+            headers: vec![Row::new("Cookie", "b=2"), Row::new("X-Amz-Acl", "private")],
+            ..post("/x?b=2&a=1", Body::Text(typed("{{id}}")))
+        },
+        Draft {
+            auth: Some(aws("literal", "typed-secret", None)),
+            ..get("/x")
+        },
     ];
     let worth = [("password", SECRET), ("api_key", "k3y")];
     let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
@@ -285,7 +304,15 @@ async fn what_is_shown_is_what_arrives() {
         unsent.given = Some(files.given_in("c").unwrap());
         let shown = unsent.clone().preview(&client, &untouched()).unwrap();
         let said = format!("{shown:?}");
-        for secret in [SECRET, "k3y", "c00kie", "typed there", "12+34", "literal"] {
+        for secret in [
+            SECRET,
+            "k3y",
+            "c00kie",
+            "typed there",
+            "12+34",
+            "literal",
+            "typed-secret",
+        ] {
             assert!(!said.contains(secret), "{number}: {secret} in {said}");
         }
 
@@ -510,6 +537,27 @@ fn what_may_be_a_secret_is_not_shown() {
     };
     assert_eq!(auth(key("t0ps3cret")), "<?>");
     assert_eq!(auth(key("{{plain}}")), "<plain>");
+    for (access, session, told, token) in [
+        ("{{plain}}", Some("{{api_token}}"), "<plain>", "<api_token>"),
+        ("t0ps3cret", Some("t0ps3cret"), "<?>", "<?>"),
+    ] {
+        let shown = show(Draft {
+            auth: Some(aws(access, "t0ps3cret", session)),
+            ..get("https://a.test")
+        });
+        let value = |name| header_of(&shown, name).0;
+        assert_eq!(
+            value("Authorization"),
+            format!(
+                "AWS4-HMAC-SHA256 Credential={told}/<when sent>/eu-west-1/s3/aws4_request, \
+                 SignedHeaders=host;x-amz-content-sha256;x-amz-date;x-amz-security-token, \
+                 Signature=<when sent>"
+            )
+        );
+        assert_eq!(value("X-Amz-Security-Token"), token);
+        assert_eq!(value("X-Amz-Date"), "<when sent>");
+        assert_eq!(value("X-Amz-Content-Sha256"), "<when sent>");
+    }
 
     let path = Draft {
         path: BTreeMap::from([

@@ -24,6 +24,9 @@ const HIDDEN: &str = "zzhiddenzz";
 /// own name, so that what may be a secret is looked for around it as around any other.
 const MADE_UP: &str = "zzmadeupzz";
 
+/// In the place of what is only known when it is sent, as a signature.
+const WHEN_SENT: &str = "zzwhensentzz";
+
 /// What a request would be sent as. It has no secret, nor what may be one.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct Preview {
@@ -89,7 +92,10 @@ impl Words {
     /// written in a request, `{{name}}`, and leaves them.
     fn pieces(&self, text: &str, hide: impl FnOnce(&str) -> String) -> Vec<Piece> {
         let mut text = text.to_owned();
-        let mut marks = vec![(HIDDEN.to_owned(), Piece::Hidden)];
+        let mut marks = vec![
+            (HIDDEN.to_owned(), Piece::Hidden),
+            (WHEN_SENT.to_owned(), Piece::WhenSent),
+        ];
         if let Some(boundary) = &self.boundary {
             marks.push((boundary.clone(), Piece::WhenSent));
         }
@@ -279,6 +285,17 @@ fn used_as_secrets(draft: &Draft, whole: &Whole) -> BTreeSet<String> {
         Auth::Bearer { token: secret } | Auth::ApiKey { value: secret, .. } => {
             add("token", Some(secret));
         }
+        Auth::Aws {
+            access_key,
+            secret_key,
+            session_token,
+            region: _,
+            service: _,
+        } => {
+            for secret in [access_key, secret_key].into_iter().chain(session_token) {
+                add("token", Some(secret));
+            }
+        }
     }
     found
 }
@@ -378,6 +395,11 @@ fn headers(
             _ => words.pieces(&value, |text| Hiding::new(HIDDEN).value(&name, text)),
         };
         all.push(shown(&name, value, from));
+    }
+    for (name, value) in made.outgoing.signed_headers(WHEN_SENT) {
+        // The keys that made it have nothing left that may be a secret.
+        let value = words.pieces(&value, |text| text.to_owned());
+        all.push(shown(&name, value, from(&name)));
     }
     if !cookies.is_empty() {
         let mut value = Vec::new();

@@ -202,8 +202,8 @@ fn is_no(value: &bool) -> bool {
 /// A `{{name}}` somewhere in a value, for the schemas: what `has_variable` finds.
 const VARIABLE: &str = r"\{\{[A-Za-z0-9_.-]+\}\}";
 
-/// How a request says who sends it. A `token`, a `password` and an API key's `value` hold a
-/// variable: the secret itself is written only in an environment.
+/// How a request says who sends it. A `token`, a `password`, an API key's `value` and the keys that
+/// it is signed with hold a variable: the secret itself is written only in an environment.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 #[serde(tag = "type", rename_all = "snake_case", deny_unknown_fields)]
 pub enum Auth {
@@ -229,13 +229,34 @@ pub enum Auth {
         #[serde(rename = "in")]
         place: ApiKeyPlace,
     },
+    /// Signature Version 4 of AWS, made over what is sent, when it is.
+    Aws {
+        /// Holds a variable, such as `{{aws_access_key}}`.
+        #[schemars(regex(pattern = VARIABLE))]
+        access_key: String,
+        /// Holds a variable, such as `{{aws_secret_key}}`. It signs, and is never sent.
+        #[schemars(regex(pattern = VARIABLE))]
+        secret_key: String,
+        /// Of keys that last for a while. Holds a variable, such as `{{aws_session_token}}`: one
+        /// that is worth nothing sends none.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        #[schemars(regex(pattern = VARIABLE))]
+        session_token: Option<String>,
+        /// Such as `eu-west-1`.
+        region: String,
+        /// As AWS calls it to sign: `s3`, or `execute-api` for an API Gateway.
+        service: String,
+    },
 }
+
+/// What a signature for AWS is sent with, besides `Authorization` and the session's token.
+const WITH_THE_SIGNATURE: [&str; 2] = ["x-amz-date", "x-amz-content-sha256"];
 
 impl Auth {
     /// The header that it is sent in; `None` when it is in none.
     pub fn header(&self) -> Option<&str> {
         match self {
-            Self::Basic { .. } | Self::Bearer { .. } => Some("Authorization"),
+            Self::Basic { .. } | Self::Bearer { .. } | Self::Aws { .. } => Some("Authorization"),
             Self::ApiKey {
                 name,
                 place: ApiKeyPlace::Header,
@@ -253,7 +274,7 @@ impl Auth {
     pub(crate) fn credential_name(&self) -> Option<&str> {
         match self {
             Self::None => None,
-            Self::Basic { .. } | Self::Bearer { .. } => self.header(),
+            Self::Basic { .. } | Self::Bearer { .. } | Self::Aws { .. } => self.header(),
             Self::ApiKey { name, .. } => Some(name),
         }
     }
@@ -261,9 +282,15 @@ impl Auth {
     /// Whether `header` says who sends the request too: only one of the two can.
     pub fn is_said_by(&self, header: &str) -> bool {
         let own = self.header();
-        *self != Self::None
-            && (header.eq_ignore_ascii_case("authorization")
-                || own.is_some_and(|own| own.eq_ignore_ascii_case(header)))
+        let is = |name: &str| name.eq_ignore_ascii_case(header);
+        let goes_with_it = match self {
+            Self::None | Self::Basic { .. } | Self::Bearer { .. } | Self::ApiKey { .. } => false,
+            Self::Aws { session_token, .. } => {
+                WITH_THE_SIGNATURE.into_iter().any(is)
+                    || (session_token.is_some() && is("x-amz-security-token"))
+            }
+        };
+        *self != Self::None && (is("authorization") || own.is_some_and(is) || goes_with_it)
     }
 }
 

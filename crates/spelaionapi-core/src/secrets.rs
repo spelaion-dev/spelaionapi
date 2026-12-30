@@ -1307,6 +1307,19 @@ impl Hiding {
                 *value = self.key(name, value);
                 *name = self.name(name, name);
             }
+            Auth::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region: _,
+                service: _,
+            } => {
+                *access_key = self.key("access_key", access_key);
+                *secret_key = self.key("secret_key", secret_key);
+                if let Some(token) = session_token {
+                    *token = self.key("session_token", token);
+                }
+            }
         }
     }
 
