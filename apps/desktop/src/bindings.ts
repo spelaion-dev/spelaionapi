@@ -1935,10 +1935,14 @@ export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kin
 export type NotWrittenItem = NotWrittenItem_Serialize | NotWrittenItem_Deserialize;
 
 /**  Why a request is not in the script. */
-export type NotWrittenItem_Deserialize = { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "notSent"; error: CommandError_Deserialize } | { kind: "secret"; names: string[] };
+export type NotWrittenItem_Deserialize = { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "notSent"; error: CommandError_Deserialize } | { kind: "secret"; names: string[] } | 
+/**  With its `$`. */
+{ kind: "madeUp"; name: string };
 
 /**  Why a request is not in the script. */
-export type NotWrittenItem_Serialize = { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "notSent"; error: CommandError_Serialize } | { kind: "secret"; names: string[] };
+export type NotWrittenItem_Serialize = { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "notSent"; error: CommandError_Serialize } | { kind: "secret"; names: string[] } | 
+/**  With its `$`. */
+{ kind: "madeUp"; name: string };
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 

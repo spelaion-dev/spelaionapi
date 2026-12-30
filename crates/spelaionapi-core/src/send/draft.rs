@@ -10,8 +10,8 @@ use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Inherited, NotReplaced, Options, PathProblem, Request, Row,
-    Together, encoded_in_path, fill_path, replace_in_address, replaced, start_of_address,
+    Auth, Body, BodyFileProblem, Content, Inherited, NotReplaced, Options, PathProblem, Request,
+    Row, Together, encoded_in_path, fill_path, replace_in_address, replaced, start_of_address,
     variable_names, with_made_up,
 };
 use crate::environments::Values;
@@ -484,6 +484,50 @@ pub(crate) struct Filled {
 }
 
 impl Parts {
+    /// With what `make` gives in the place of each `{{$name}}`, wherever one can be.
+    pub fn made_up(&mut self, mut make: impl FnMut(&str) -> String) {
+        let mut one = |text: &mut String| *text = with_made_up(text, |name| Some(make(name)));
+        one(&mut self.address);
+        self.path.values_mut().for_each(&mut one);
+        let of_headers = self.headers.iter_mut();
+        of_headers
+            .filter_map(|row| row.value.as_mut())
+            .for_each(&mut one);
+        match &mut self.auth {
+            Auth::None => {}
+            Auth::Basic { username, password } => {
+                one(username);
+                one(password);
+            }
+            Auth::Bearer { token } => one(token),
+            Auth::ApiKey { value, .. } => one(value),
+        }
+        match &mut self.body {
+            Some(Body::Json(content) | Body::Xml(content) | Body::Text(content)) => match content {
+                Content::Text {
+                    text,
+                    variables: true,
+                } => one(text),
+                Content::Text {
+                    variables: false, ..
+                } => {}
+                Content::File { file } => one(file),
+            },
+            Some(Body::Form { fields }) => {
+                let values = fields.iter_mut().filter_map(|row| row.value.as_mut());
+                values.for_each(&mut one);
+            }
+            Some(Body::Multipart { parts }) => {
+                for part in parts {
+                    let all = [&mut part.value, &mut part.file, &mut part.content_type];
+                    all.into_iter().flatten().for_each(&mut one);
+                }
+            }
+            Some(Body::File { file }) => one(file),
+            None => {}
+        }
+    }
+
     /// The same with what `worth` gives for each variable; the ones that it does not know stay.
     pub fn with(&self, worth: impl Fn(&str) -> Option<String>) -> Result<Self, DraftProblem> {
         let kept = |name: &str| Some(worth(name).unwrap_or_else(|| format!("{{{{{name}}}}}")));

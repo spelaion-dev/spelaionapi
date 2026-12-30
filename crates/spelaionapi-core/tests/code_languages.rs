@@ -1129,6 +1129,67 @@ fn k6_sends_a_collection_as_many_times_as_it_is_told() {
     }
 }
 
+/// What the app makes up in each send, the script does too: another one each time, and the same one
+/// where it has a label.
+#[test]
+fn k6_makes_up_another_one_each_time() {
+    let dir = tempfile::tempdir().unwrap();
+    let (port, arrived) = server();
+    let says = "{{$guid.a}}|{{$guid}}|{{$timestamp}}|{{$date:+2d}}|{{$randomInt:-3:3}}|{{$randomString:40}}";
+    let request = OfScript {
+        name: "one".into(),
+        unsent: Ok(Unsent {
+            draft: Draft {
+                method: "POST".into(),
+                address: format!(
+                    "http://127.0.0.1:{port}/{{{{$guid.a}}}}?at={{{{$isoTimestamp}}}}"
+                ),
+                body: Some(Body::Text(Content::Text {
+                    text: says.into(),
+                    variables: true,
+                })),
+                ..Draft::default()
+            },
+            given: None,
+            environment: None,
+            request: RequestOf::New,
+            proxy: PersonsProxy::directly(),
+            trusted: None,
+        }),
+    };
+    let runs = Runs {
+        times: 20,
+        seconds: 60,
+    };
+    let script = copy_as_k6(alone(vec![request]), runs, &SecretSources::system());
+    assert_eq!(script.left_out, []);
+    if run_by_k6(&script, &[], dir.path()).is_none() {
+        return;
+    }
+    let arrived: Vec<Arrived> = arrived.try_iter().collect();
+    assert_eq!(arrived.len(), 20, "{}", script.text);
+    let mut seen = std::collections::BTreeSet::new();
+    for one in &arrived {
+        let body = String::from_utf8(one.body.clone()).unwrap();
+        let words: Vec<&str> = body.split('|').collect();
+        let [same, other, seconds, day, number, letters] = words[..] else {
+            panic!("{body}");
+        };
+        // `POST /9b2f…?at=2026-12-30T17%3A02%3A09.123Z HTTP/1.1`
+        let target = one.first.split(' ').nth(1).unwrap();
+        let (path, at) = target.split_once("?at=").unwrap();
+        assert_eq!(path, format!("/{same}"));
+        assert_eq!((at.len(), &at[at.len() - 1..]), (28, "Z"), "{at}");
+        assert_eq!((same.len(), other.len()), (36, 36), "{body}");
+        assert!(seconds.parse::<u64>().unwrap() > 1_700_000_000, "{body}");
+        assert_eq!((day.len(), &day[4..5]), (10, "-"), "{body}");
+        assert!((-3..=3).contains(&number.parse::<i32>().unwrap()), "{body}");
+        assert_eq!(letters.len(), 40, "{body}");
+        seen.extend([same, other, letters].map(str::to_owned));
+    }
+    assert_eq!(seen.len(), 60, "one is made up twice: {seen:?}");
+}
+
 /// k6 does not start without a secret that the script asks for: nothing is sent with an empty one.
 #[test]
 fn k6_sends_nothing_without_its_secrets() {
