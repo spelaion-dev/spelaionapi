@@ -22,6 +22,10 @@ pub struct Request {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Where it goes among the folders and the requests beside it, the lowest first. What has none
+    /// goes after them, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
     /// `GET`, `POST` or any other word. Never a variable.
     pub method: String,
     /// After the folder's `base_url` when it starts with `/`; otherwise, the whole address. It
@@ -54,6 +58,7 @@ impl Request {
             schema_version: REQUEST_SCHEMA_VERSION,
             name: None,
             description: None,
+            order: None,
             method: method.into(),
             url: url.into(),
             query: Vec::new(),
@@ -79,6 +84,10 @@ pub struct FolderDefaults {
     pub name: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub description: Option<String>,
+    /// Where it goes among the folders and the requests beside it, the lowest first. What has none
+    /// goes after them, by name.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub order: Option<i64>,
     /// The whole address that a request's `url` goes after. The nearest folder's wins.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub base_url: Option<String>,
@@ -98,6 +107,7 @@ impl Default for FolderDefaults {
             schema_version: REQUEST_SCHEMA_VERSION,
             name: None,
             description: None,
+            order: None,
             base_url: None,
             headers: Vec::new(),
             auth: None,

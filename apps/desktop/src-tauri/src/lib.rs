@@ -91,6 +91,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::create_folder,
             requests::rename_item,
             requests::move_item,
+            requests::place_item,
+            requests::sort_folder,
             requests::duplicate_item,
             requests::delete_item,
             requests::choose_body_file,

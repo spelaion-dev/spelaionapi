@@ -34,11 +34,15 @@ export type CommandId =
   | "show_cookies"
   | "filter_requests"
   | "new_collection"
+  | "sort_collections"
   | "new_folder"
   | "rename_item"
   | "duplicate_item"
   | "move_item"
+  | "move_item_up"
+  | "move_item_down"
   | "delete_item"
+  | "sort_folder"
   | "open_folder"
   | "review_folder"
   | "stop_trusting"
@@ -101,7 +105,11 @@ export const COMMANDS: readonly CommandSpec[] = [
   { id: "rename_item", keys: "" },
   { id: "duplicate_item", keys: "" },
   { id: "move_item", keys: "" },
+  { id: "move_item_up", keys: "" },
+  { id: "move_item_down", keys: "" },
   { id: "delete_item", keys: "" },
+  { id: "sort_folder", keys: "" },
+  { id: "sort_collections", keys: "" },
   { id: "open_folder", keys: "" },
   { id: "review_folder", keys: "" },
   { id: "stop_trusting", keys: "" },
@@ -275,10 +283,16 @@ export function isVariableCommand(id: CommandId): id is VariableCommand {
 }
 
 /** A command of what is selected in the tree of requests. */
-export type TreeCommand = "new_folder" | "rename_item" | "duplicate_item" | "move_item" | "delete_item";
+export type TreeCommand = "new_folder" | "rename_item" | "duplicate_item" | "move_item" | "move_item_up" | "move_item_down" | "delete_item" | "sort_folder";
 
 export function isTreeCommand(id: CommandId): id is TreeCommand {
-  return id === "new_folder" || id === "rename_item" || id === "duplicate_item" || id === "move_item" || id === "delete_item";
+  return isInFolder(id) || id === "rename_item" || id === "duplicate_item" || id === "move_item" || id === "move_item_up" || id === "move_item_down" || id === "delete_item";
+}
+
+/** The ones that act on the folder that is selected, or that what is selected is in: a whole one of
+ *  a team too. */
+export function isInFolder(id: CommandId): id is "new_folder" | "sort_folder" {
+  return id === "new_folder" || id === "sort_folder";
 }
 
 /** The commands that act on the team's folder that what is selected in the tree is in. */
@@ -350,7 +364,11 @@ export function needsTab(id: CommandId): boolean {
     case "rename_item":
     case "duplicate_item":
     case "move_item":
+    case "move_item_up":
+    case "move_item_down":
     case "delete_item":
+    case "sort_folder":
+    case "sort_collections":
     case "show_history":
     case "clear_history":
     case "show_agents":

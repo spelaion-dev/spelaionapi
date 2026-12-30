@@ -1,6 +1,6 @@
 # ADR-010: The order of the tree, and running a folder in it
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @frglez)
 - **Date:** 2026-12-29
 - **Work items:** API-129 (the order) and API-108 (the run)
 - **Changes:** ADR-002, with a field more in a request and in a folder, and decides its "An order

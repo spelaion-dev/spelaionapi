@@ -184,6 +184,16 @@ export const commands = {
 	renameItem: (item: TreeItemItem, name: string, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("rename_item", { item, name, named })),
 	/**  With `inside` null, a folder becomes a collection. `named` has the files of the open tabs. */
 	moveItem: (item: TreeItemItem, inside: string | null, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("move_item", { item, inside, named })),
+	/**
+	 *  Puts it in the folder `inside` before `before`, or the last one with null. With `inside` null,
+	 *  among the person's collections. `named` has the files of the open tabs.
+	 */
+	placeItem: (item: TreeItemItem, inside: string | null, before: TreeItemItem | null, named: NamedFileItem[]) => typedError<RelocatedItem, CommandError_Serialize>(__TAURI_INVOKE("place_item", { item, inside, before, named })),
+	/**
+	 *  What is in the folder `inside` is in alphabetical order again; with null, the person's
+	 *  collections.
+	 */
+	sortFolder: (inside: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("sort_folder", { inside })),
 	duplicateItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("duplicate_item", { item, name })),
 	/**  Deletes a request, or a folder with all that is in it. The page asks first. */
 	deleteItem: (item: TreeItemItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
@@ -1349,6 +1359,10 @@ export type FolderItem_Deserialize = {
 	 */
 	id: string,
 	name: string,
+	/**  Its place among the folders and the requests beside it. */
+	at: number,
+	/**  Whether somebody chose the order of what is in it. */
+	ordered: boolean,
 	/**  Where it is, when it is a whole folder of a team. */
 	team?: string | null,
 	/**  Its `_folder.toml` does not load. */
@@ -1362,6 +1376,10 @@ export type FolderItem_Serialize = {
 	 */
 	id: string,
 	name: string,
+	/**  Its place among the folders and the requests beside it. */
+	at: number,
+	/**  Whether somebody chose the order of what is in it. */
+	ordered: boolean,
 	/**  Where it is, when it is a whole folder of a team. */
 	team: string | null,
 	/**  Its `_folder.toml` does not load. */
@@ -2201,6 +2219,8 @@ export type RequestItem_Deserialize = {
 	/**  `shop/orders/search`. */
 	id: string,
 	name: string,
+	/**  Its place among the folders and the requests beside it. */
+	at: number,
 	says: SaysItem_Deserialize,
 };
 
@@ -2208,6 +2228,8 @@ export type RequestItem_Serialize = {
 	/**  `shop/orders/search`. */
 	id: string,
 	name: string,
+	/**  Its place among the folders and the requests beside it. */
+	at: number,
 	says: SaysItem_Serialize,
 };
 
@@ -2864,6 +2886,8 @@ export type TreeState_Deserialize = {
 	requests: RequestItem_Deserialize[],
 	/**  What is of no request and of no folder. */
 	problems: FileProblemItem_Deserialize[],
+	/**  Whether somebody chose the order of the person's collections. */
+	ordered: boolean,
 	/**  The open requests whose file no longer says what their tab was given. */
 	changed: ChangedItem_Deserialize[],
 };
@@ -2874,6 +2898,8 @@ export type TreeState_Serialize = {
 	requests: RequestItem_Serialize[],
 	/**  What is of no request and of no folder. */
 	problems: FileProblemItem_Serialize[],
+	/**  Whether somebody chose the order of the person's collections. */
+	ordered: boolean,
 	/**  The open requests whose file no longer says what their tab was given. */
 	changed: ChangedItem_Serialize[],
 };

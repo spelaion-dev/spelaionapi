@@ -73,9 +73,10 @@ impl Import {
             environments.save(&id, &was, &now, &kept, &[], keychain)?;
         }
         for collection in &self.collections {
-            let id = requests.create_folder(None, &collection.name)?;
+            let says = collection.says.clone();
+            let id = requests.create_folder_that(None, &collection.name, says)?;
             written.collections.push(id.clone());
-            write_folder(requests, &id, collection)?;
+            write_inside(requests, &id, collection)?;
         }
         Ok(())
     }
@@ -109,22 +110,19 @@ fn says(
     (now, kept)
 }
 
-fn write_folder(
+/// What is in `folder`, whose file is already there.
+fn write_inside(
     requests: &CollectionsFolder,
     id: &str,
     folder: &NewFolder,
 ) -> Result<(), SaveError> {
-    if let Some(was) = requests.read_folder(id)? {
-        let mut now = folder.says.clone();
-        now.name.clone_from(&was.name);
-        requests.save_folder(id, Some(&was), &now)?;
-    }
     for NewRequest { name, says } in &folder.requests {
         requests.create_request(id, name, says, None)?;
     }
     for inside in &folder.folders {
-        let own = requests.create_folder(Some(id), &inside.name)?;
-        write_folder(requests, &own, inside)?;
+        let says = inside.says.clone();
+        let own = requests.create_folder_that(Some(id), &inside.name, says)?;
+        write_inside(requests, &own, inside)?;
     }
     Ok(())
 }

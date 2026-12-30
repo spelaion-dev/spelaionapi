@@ -201,6 +201,8 @@ pub struct TreeState {
     pub requests: Vec<RequestItem>,
     /// What is of no request and of no folder.
     pub problems: Vec<FileProblemItem>,
+    /// Whether somebody chose the order of the person's collections.
+    pub ordered: bool,
     /// The open requests whose file no longer says what their tab was given.
     pub changed: Vec<ChangedItem>,
 }
@@ -241,6 +243,10 @@ pub struct FolderItem {
     /// id, which starts with `/`.
     pub id: String,
     pub name: String,
+    /// Its place among the folders and the requests beside it.
+    pub at: u32,
+    /// Whether somebody chose the order of what is in it.
+    pub ordered: bool,
     /// Where it is, when it is a whole folder of a team.
     pub team: Option<String>,
     /// Its `_folder.toml` does not load.
@@ -253,6 +259,8 @@ pub struct RequestItem {
     /// `shop/orders/search`.
     pub id: String,
     pub name: String,
+    /// Its place among the folders and the requests beside it.
+    pub at: u32,
     pub says: SaysItem,
 }
 
@@ -795,25 +803,30 @@ impl EditedItem {
     }
 }
 
-/// `of` is the team's folder that it is in.
-fn add(folder: &Folder, of: Option<&TeamFolder>, tree: &mut TreeState) {
+/// `of` is the team's folder that it is in, and `at` its place there.
+fn add(folder: &Folder, at: u32, of: Option<&TeamFolder>, tree: &mut TreeState) {
     let id = |own: &str| of.map_or_else(|| own.to_owned(), |team| team.id_of(own));
     tree.folders.push(FolderItem {
         id: id(&folder.id),
         name: folder.name().to_owned(),
+        at,
+        ordered: folder.has_order(),
         team: None,
         problem: match &folder.defaults {
             Defaults::None | Defaults::Loaded { .. } => None,
             Defaults::Broken(problem) => Some(problem.into()),
         },
     });
+    let places: HashMap<TreeItem, u32> = folder.in_order().into_iter().zip(0..).collect();
+    let place = |item: TreeItem| places.get(&item).copied().unwrap_or(u32::MAX);
     for inner in &folder.folders {
-        add(inner, of, tree);
+        add(inner, place(TreeItem::Folder(inner.id.clone())), of, tree);
     }
     tree.requests
         .extend(folder.requests.iter().map(|request| RequestItem {
             id: id(&request.id),
             name: request.name().to_owned(),
+            at: place(TreeItem::Request(request.id.clone())),
             says: match &request.content {
                 Ok(says) => SaysItem::Loaded {
                     method: says.method.clone(),
@@ -853,24 +866,29 @@ pub async fn list_requests(
             folders: Vec::new(),
             requests: Vec::new(),
             problems: Vec::new(),
+            ordered: all.own.has_order(),
             changed: shown.into_iter().filter_map(changed).collect(),
         };
         let mut problems: Vec<FileProblemItem> =
             all.problem.iter().map(FileProblemItem::from).collect();
         problems.extend(all.own.problems.iter().map(FileProblemItem::from));
-        for collection in &all.own.collections {
-            add(collection, None, &mut tree);
+        // The person's collections, and then the teams' folders.
+        let mut at = 0..;
+        for (collection, at) in all.own.collections.iter().zip(&mut at) {
+            add(collection, at, None, &mut tree);
         }
-        for (team, requests) in &all.teams {
+        for ((team, requests), at) in all.teams.iter().zip(at) {
             tree.folders.push(FolderItem {
                 id: team.id(),
                 name: team.name(),
+                at,
+                ordered: requests.has_order(),
                 team: Some(place(team.path())),
                 problem: team.problem().as_ref().map(FileProblemItem::from),
             });
             problems.extend(requests.problems.iter().map(FileProblemItem::from));
-            for collection in &requests.collections {
-                add(collection, Some(team), &mut tree);
+            for (collection, at) in requests.collections.iter().zip(0..) {
+                add(collection, at, Some(team), &mut tree);
             }
         }
         tree.problems = problems;
@@ -1110,16 +1128,15 @@ pub async fn create_folder(
     .await
 }
 
-/// Does what gives `item` another id, and goes on knowing the open requests by theirs. One whose
-/// file said what its tab was given still does: what changed in it is ours. Says how the tabs
-/// name their files `named` from then on, as the saved requests do.
-fn relocated(
+/// Does what writes the files of requests that may be open, and goes on knowing these by the ids
+/// that `after` says they have then. One whose file said what its tab was given still does: what
+/// changed in it is ours.
+fn in_step<T>(
     files: &Folders,
     known: &mut Known,
-    item: &TreeItem,
-    named: Vec<NamedFileItem>,
-    act: impl FnOnce() -> Result<String, SaveError>,
-) -> CmdResult<RelocatedItem> {
+    act: impl FnOnce() -> Result<T, SaveError>,
+    after: impl Fn(&T, &str) -> String,
+) -> CmdResult<T> {
     let now = |id: &str| files.read_request(id).ok().flatten();
     let before: Vec<(String, Vec<Read>, bool)> = std::mem::take(&mut known.requests)
         .into_iter()
@@ -1130,15 +1147,26 @@ fn relocated(
         })
         .collect();
     let result = act();
-    let to = result.as_deref().unwrap_or(item.id());
     for (id, mut reads, in_step) in before {
-        let id = item.id_after(&id, to);
+        let id = result.as_ref().map_or(id.clone(), |done| after(done, &id));
         if in_step && let (Some(says), Some(read)) = (now(&id), reads.last_mut()) {
             read.says = says;
         }
         known.requests.insert(id, reads);
     }
-    let id = result?;
+    Ok(result?)
+}
+
+/// Does what gives `item` another id. Says how the tabs name their files `named` from then on, as
+/// the saved requests do.
+fn relocated(
+    files: &Folders,
+    known: &mut Known,
+    item: &TreeItem,
+    named: Vec<NamedFileItem>,
+    act: impl FnOnce() -> Result<String, SaveError>,
+) -> CmdResult<RelocatedItem> {
+    let id = in_step(files, known, act, |to, id| item.id_after(id, to))?;
     let files = named
         .into_iter()
         .map(|NamedFileItem { from, file }| item.body_file_after(&file, &from.into(), &id))
@@ -1186,6 +1214,39 @@ pub async fn move_item(
         })?;
         paths_follow(|id| Some(item.id_after(id, &moved.id)));
         Ok(moved)
+    })
+    .await
+}
+
+/// Puts it in the folder `inside` before `before`, or the last one with null. With `inside` null,
+/// among the person's collections. `named` has the files of the open tabs.
+#[command]
+pub async fn place_item(
+    item: TreeItemItem,
+    inside: Option<String>,
+    before: Option<TreeItemItem>,
+    named: Vec<NamedFileItem>,
+    requests: State<'_, Requests>,
+) -> CmdResult<RelocatedItem> {
+    on_files(&requests, move |files, known| {
+        let item = item.into();
+        let before = before.map(TreeItem::from);
+        let moved = relocated(files, known, &item, named, || {
+            files.place(&item, inside.as_deref(), before.as_ref())
+        })?;
+        paths_follow(|id| Some(item.id_after(id, &moved.id)));
+        Ok(moved)
+    })
+    .await
+}
+
+/// What is in the folder `inside` is in alphabetical order again; with null, the person's
+/// collections.
+#[command]
+pub async fn sort_folder(inside: Option<String>, requests: State<'_, Requests>) -> CmdResult<()> {
+    on_files(&requests, move |files, known| {
+        let act = || files.alphabetical(inside.as_deref());
+        in_step(files, known, act, |(), id| id.to_owned())
     })
     .await
 }
@@ -1756,5 +1817,36 @@ mod tests {
             is_changed(person.save(&changed, "PUT", false)),
             "what somebody else changed still is"
         );
+    }
+
+    #[test]
+    fn an_order_does_not_count_as_a_change_of_the_open_requests() {
+        let mut person = Person::new();
+        for id in ["c/a", "c/b"] {
+            person.write(id, "GET");
+        }
+        let (a, b) = (person.open("c/a"), person.open("c/b"));
+        let Person { files, known, .. } = &mut person;
+        let (first, last) = (
+            TreeItem::Request("c/a".into()),
+            TreeItem::Request("c/b".into()),
+        );
+        let placed = relocated(files, known, &last, Vec::new(), || {
+            files.place(&last, Some("c"), Some(&first))
+        });
+        assert!(placed.is_ok());
+        let a = person.save(&a, "PUT", false).unwrap_or_else(|_| panic!());
+        let b = person.save(&b, "PUT", false).unwrap_or_else(|_| panic!());
+        let order =
+            |person: &Person, id: &str| person.files.read_request(id).unwrap().unwrap().order;
+        assert_eq!(order(&person, "c/b"), Some(100), "saving it lost its place");
+        assert_eq!(order(&person, "c/a"), Some(200), "saving it lost its place");
+
+        let Person { files, known, .. } = &mut person;
+        let act = || files.alphabetical(Some("c"));
+        assert!(in_step(files, known, act, |(), id| id.to_owned()).is_ok());
+        assert!(person.save(&a, "GET", false).is_ok());
+        assert!(person.save(&b, "GET", false).is_ok());
+        assert_eq!(order(&person, "c/b"), None);
     }
 }

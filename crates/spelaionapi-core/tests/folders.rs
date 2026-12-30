@@ -604,3 +604,31 @@ fn naming_a_profile_from_the_app_does_not_trust_what_it_says() {
     let items: Vec<_> = review.items().iter().map(|one| one.item()).collect();
     assert_eq!(items, ["tunnels/office.toml"]);
 }
+
+#[test]
+fn an_order_is_of_one_of_the_open_folders() {
+    let person = Person::new();
+    let one = person.open("one");
+    let two = person.open("two");
+    let folders = person.folders();
+    let team = one.id_of("c");
+    let get = Request::new("GET", "https://a.test");
+    let new = folders.create_request(&team, "z", &get, None, &mut []);
+    let (z, r) = (TreeItem::Request(new.unwrap()), one.id_of("c/r"));
+    let r = TreeItem::Request(r);
+    assert_eq!(folders.place(&z, Some(&team), Some(&r)).unwrap(), z.id());
+    let order = |id: &str| folders.read_request(id).unwrap().unwrap().order;
+    assert_eq!((order(z.id()), order(r.id())), (Some(100), Some(200)));
+
+    for (inside, before) in [
+        ("c".to_owned(), None),
+        (two.id_of("c"), None),
+        (team.clone(), Some(TreeItem::Request("c/r".into()))),
+    ] {
+        let error = folders.place(&z, Some(&inside), before.as_ref());
+        assert!(matches!(error, Err(SaveError::AnotherFolder)), "{error:?}");
+    }
+    assert_eq!((order("c/r"), order(&two.id_of("c/r"))), (None, None));
+    folders.alphabetical(Some(&team)).unwrap();
+    assert_eq!((order(z.id()), order(r.id())), (None, None));
+}

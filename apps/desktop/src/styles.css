@@ -1129,6 +1129,7 @@ summary:focus-visible {
 }
 /* A row is inset from the panel's edges, so its hover and its selection never touch them. */
 .tree-row {
+  position: relative;
   display: flex;
   align-items: center;
   gap: var(--space-sm);
@@ -1153,9 +1154,24 @@ summary:focus-visible {
 .tree-row[aria-selected="true"] > .tree-method {
   color: var(--fg);
 }
-.tree-row[data-drop-target] {
+.tree-row[data-drop="in"] {
   outline: var(--focus-ring) solid var(--accent);
   outline-offset: calc(-1 * var(--focus-ring));
+}
+/* A line where it would go, between two rows. */
+.tree-row:is([data-drop="before"], [data-drop="after"])::after {
+  position: absolute;
+  right: 0;
+  left: calc(var(--space-xs) + var(--depth, 0) * var(--tree-indent));
+  height: var(--focus-ring);
+  background: var(--accent);
+  content: "";
+}
+.tree-row[data-drop="before"]::after {
+  top: 0;
+}
+.tree-row[data-drop="after"]::after {
+  bottom: 0;
 }
 .tree-method {
   display: flex;

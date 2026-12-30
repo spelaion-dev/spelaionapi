@@ -89,13 +89,21 @@ impl Reader {
             folders: Vec::new(),
             requests: Vec::new(),
         };
-        for item in list(says, "item") {
+        for (item, order) in list(says, "item").iter().zip((1..).map(|n: i64| n * 100)) {
+            // Another program's are read by kind and by name, which is nobody's order.
+            let order = (!self.has_more).then_some(order);
             // As Postman tells them: a request may have no request yet.
             if item.get("item").is_some_and(Value::is_array) {
-                let inside = self.folder(item, item.get("name"), item.get("description"), place);
+                let mut inside =
+                    self.folder(item, item.get("name"), item.get("description"), place);
+                inside.says.order = order;
                 folder.folders.push(inside);
             } else {
-                folder.requests.extend(self.request(item, place));
+                let request = self.request(item, place);
+                folder.requests.extend(request.map(|mut request| {
+                    request.says.order = order;
+                    request
+                }));
             }
         }
         place.pop();

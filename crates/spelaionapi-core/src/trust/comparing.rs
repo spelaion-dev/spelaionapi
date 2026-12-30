@@ -282,6 +282,20 @@ impl Comparing {
         if let Some(address) = says.and_then(|says| says.base_url.as_ref()) {
             self.sends_to(&item, address);
         }
+        // One that gives nothing, with an order or a name, is as if it was not there: unless it
+        // was trusted with something, which is gone.
+        let is_kept = |kept: &KeptFolder| kept.items.contains_key(&item);
+        let gives = |says: &&FolderDefaults| {
+            let for_people = FolderDefaults {
+                schema_version: says.schema_version,
+                name: says.name.clone(),
+                description: says.description.clone(),
+                order: says.order,
+                ..FolderDefaults::default()
+            };
+            **says != for_people || self.kept.as_ref().is_some_and(is_kept)
+        };
+        let says = says.filter(gives);
         self.says(item, says)
     }
 

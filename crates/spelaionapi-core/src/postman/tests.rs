@@ -9,7 +9,7 @@ use spelaion_files::secret_reading::SecretSources;
 
 use super::secret_places::description;
 use super::*;
-use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Request};
+use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Folder, Request};
 use crate::environments::{Environment, EnvironmentsFolder, Ready, RequestOf, Step, Unsent, Value};
 use crate::importing::tests::Arrived;
 use crate::proxy::PersonsProxy;
@@ -273,6 +273,25 @@ fn a_collection_arrives_with_its_folders_and_what_they_say() {
             },
         ]
     );
+}
+
+#[test]
+fn a_collection_keeps_its_order() {
+    let person = Person::new();
+    let request = |name: &str| json!({ "name": name, "request": "https://a.example" });
+    let items = json!([request("Log in"), { "name": "Orders", "item": [request("Z"), request("A")] }, request("Create")]);
+    let mut says = shop();
+    says["item"] = items;
+    person.write(&read(&[says]), SecretsGo::Nowhere);
+    let all = person.all();
+    let shop = &all.collections[0];
+    let ids = |folder: &Folder| -> Vec<String> {
+        let items = folder.in_order().into_iter();
+        items.map(|item| item.id().to_owned()).collect()
+    };
+    assert_eq!(ids(shop), ["shop/log-in", "shop/orders", "shop/create"]);
+    assert_eq!(ids(&shop.folders[0]), ["shop/orders/z", "shop/orders/a"]);
+    assert_eq!(shop.folders[0].order(), Some(200));
 }
 
 #[test]

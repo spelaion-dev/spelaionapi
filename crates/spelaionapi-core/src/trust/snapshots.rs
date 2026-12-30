@@ -25,8 +25,9 @@ const SHOWN: &str = "<shown>";
 const DIGEST: &str = "<digest>";
 /// What is hidden where it is kept, and not from who reads it: nothing that is kept has this.
 const WHOLE: &str = "<whole>";
-/// In a request, a folder and an environment they are for people, and decide nothing (ADR-002).
-pub(super) const FOR_PEOPLE: [&str; 2] = ["name", "description"];
+/// In a request, a folder and an environment they are for people, and change nothing of what is sent
+/// (ADR-002, and ADR-010 for the order).
+pub(super) const FOR_PEOPLE: [&str; 3] = ["name", "description", "order"];
 
 /// Who a snapshot is for.
 #[derive(Clone, Copy)]

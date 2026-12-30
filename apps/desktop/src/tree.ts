@@ -11,7 +11,9 @@ export type Folder = {
   /** Where it is, when it is a whole folder of a team, with its collections in it. */
   readonly team: string | null;
   readonly problem: FileProblemItem | null;
-  /** Its folders, then its requests. */
+  /** Whether somebody chose the order of what is in it. */
+  readonly ordered: boolean;
+  /** Its folders and its requests, in their order. */
   readonly inside: readonly Node[];
   /** What a filter looks in: its name and those of the folders above it, lower case. */
   readonly text: string;
@@ -32,6 +34,8 @@ export type Node = Folder | Request;
 
 export type Tree = {
   readonly collections: readonly Folder[];
+  /** Whether somebody chose the order of the person's collections. */
+  readonly ordered: boolean;
   /** Every folder, each before those inside it. */
   readonly folders: readonly Folder[];
   readonly nodes: ReadonlyMap<string, Node>;
@@ -90,26 +94,32 @@ export function buildTree(state: TreeState): Tree {
   const folders = new Map<string, Building>();
   const collections: Building[] = [];
   const nodes = new Map<string, Node>();
+  const places = new Map<Node, number>();
   const above = (id: string) => {
     const parent = parentOf(id);
     return parent === null ? undefined : folders.get(parent);
   };
-  for (const { id, name, team, problem } of state.folders) {
+  for (const { id, name, at, ordered, team, problem } of state.folders) {
     const parent = above(id);
-    const folder: Building = { kind: "folder", id, name, team, problem, inside: [], text: `${parent?.text ?? ""} ${name.toLowerCase()}` };
+    const folder: Building = { kind: "folder", id, name, team, problem, ordered, inside: [], text: `${parent?.text ?? ""} ${name.toLowerCase()}` };
     folders.set(id, folder);
     nodes.set(keyOf(folder), folder);
+    places.set(folder, at);
     (parent?.inside ?? collections).push(folder);
   }
-  for (const { id, name, says } of state.requests) {
+  for (const { id, name, at, says } of state.requests) {
     const parent = above(id);
     const { method, url } = says.kind === "loaded" ? says : { method: "", url: "" };
     const text = `${parent?.text ?? ""} ${name} ${method} ${url}`.toLowerCase();
     const request: Request = { kind: "request", id, name, problem: says.kind === "broken" ? says.problem : null, method, url, text };
     nodes.set(keyOf(request), request);
+    places.set(request, at);
     parent?.inside.push(request);
   }
-  return { collections, folders: [...folders.values()], nodes, count: state.requests.length, problems: state.problems, changed: state.changed };
+  const inOrder = (one: Node, other: Node) => (places.get(one) ?? 0) - (places.get(other) ?? 0);
+  for (const { inside } of folders.values()) inside.sort(inOrder);
+  collections.sort(inOrder);
+  return { collections, ordered: state.ordered, folders: [...folders.values()], nodes, count: state.requests.length, problems: state.problems, changed: state.changed };
 }
 
 /** A row on screen, and its place among those in the same folder. */
@@ -228,9 +238,54 @@ export function namesTo(tree: Tree, id: string): readonly string[] {
 /** Whether `item` can go in the folder `inside`; `null` is out of them all, where only a folder
  *  can be. Nothing leaves a team's folder, nor comes into it. */
 export function canGoIn(item: TreeItemItem, inside: string | null): boolean {
-  if (inside === parentOf(item.id) || isTeam(item.id) || teamOf(inside ?? "") !== teamOf(item.id)) return false;
+  return inside !== parentOf(item.id) && canBeIn(item, inside);
+}
+
+/** The same, where the one that it is in counts too. */
+function canBeIn(item: TreeItemItem, inside: string | null): boolean {
+  if (isTeam(item.id) || teamOf(inside ?? "") !== teamOf(item.id)) return false;
   if (item.kind === "request") return inside !== null && !isTeam(inside);
   return inside === null || (inside !== item.id && !inside.startsWith(`${item.id}/`));
+}
+
+/** A place among what is in the folder `inside`: before `before`, or with `null` the last one. */
+export type Spot = { readonly inside: string | null; readonly before: TreeItemItem | null };
+
+/** The place at `at` of what is in `inside`, counted without `item`; `null` when it cannot go
+ *  there, or is there. */
+function spotAt(tree: Tree, item: TreeItemItem, inside: string | null, at: (others: readonly Node[]) => number): Spot | null {
+  if (!canBeIn(item, inside)) return null;
+  const folder = inside === null ? undefined : tree.nodes.get(keyOf({ kind: "folder", id: inside }));
+  // A whole folder of a team is no collection of the person's.
+  const all: readonly Node[] = folder?.kind === "folder" ? folder.inside : tree.collections.filter(({ id }) => !isTeam(id));
+  const others = all.filter((one) => !sameItem(one, item));
+  const place = at(others);
+  if (place < 0 || place > others.length || all.findIndex((one) => sameItem(one, item)) === place) return null;
+  const before = others[place];
+  return { inside, before: before === undefined ? null : { kind: before.kind, id: before.id } };
+}
+
+/** The place just before `other`, or just `after` it. */
+export function spotBeside(tree: Tree, item: TreeItemItem, other: TreeItemItem, after: boolean): Spot | null {
+  if (isTeam(other.id) || sameItem(item, other)) return null;
+  return spotAt(tree, item, parentOf(other.id), (others) => others.findIndex((one) => sameItem(one, other)) + (after ? 1 : 0));
+}
+
+/** The place one up (`-1`) or one down (`1`) from where `item` is. */
+export function spotNext(tree: Tree, item: TreeItemItem, by: -1 | 1): Spot | null {
+  const inside = parentOf(item.id);
+  const parent = inside === null ? undefined : tree.nodes.get(keyOf({ kind: "folder", id: inside }));
+  const all: readonly Node[] = parent?.kind === "folder" ? parent.inside : tree.collections;
+  const now = all.findIndex((one) => sameItem(one, item));
+  return now < 0 ? null : spotAt(tree, item, inside, () => now + by);
+}
+
+/** Whether somebody chose the order of what is in `inside`; with `null`, of the person's
+ *  collections. */
+export function isOrdered(tree: Tree, inside: string | null): boolean {
+  if (inside === null) return tree.ordered;
+  const folder = tree.nodes.get(keyOf({ kind: "folder", id: inside }));
+  return folder?.kind === "folder" && folder.ordered;
 }
 
 /** The rows to draw of `count`, `rowH` tall each: those in sight and `more` at each side. */

@@ -2050,6 +2050,21 @@ fn link_folder(link: &Path, to: &Path) {
     }
 }
 
+/// Though it goes nowhere: a team's link is not followed to see whether something is there.
+#[test]
+fn a_teams_link_in_the_place_of_what_a_folder_says_is_refused() {
+    let team = Team::example();
+    let file = team.path("shop/orders/_folder.toml");
+    let _ = std::fs::remove_file(&file);
+    assert!(team.folder().given_in("shop/orders").is_ok());
+    link_folder(&file, &team.path("nowhere"));
+    let refused = team.folder().given_in("shop/orders").map(|_| ());
+    assert!(
+        matches!(refused, Err(ResolveError::Folder(_))),
+        "{refused:?}"
+    );
+}
+
 #[test]
 fn nothing_behind_a_link_is_moved_copied_nor_deleted() {
     let team = Team::example();
@@ -2090,4 +2105,197 @@ fn nothing_behind_a_link_is_moved_copied_nor_deleted() {
     assert!(!team.path("copy/linked").exists());
     folder.delete(&a_folder("shop")).unwrap();
     assert_eq!(ids(&outside), before);
+}
+
+// The order that a team chooses (ADR-010).
+
+/// What is in `folder`, in its order, without its path. Folders end in `/`.
+fn inside(team: &Team, folder: &str) -> Vec<String> {
+    let all = team.load();
+    let mut found = None;
+    let mut looked: Vec<&Folder> = all.collections.iter().collect();
+    while let Some(one) = looked.pop() {
+        looked.extend(&one.folders);
+        if one.id == folder {
+            found = Some(one);
+        }
+    }
+    let own = |id: String| id.rsplit('/').next().unwrap().to_owned();
+    let items = found.unwrap().in_order().into_iter();
+    items
+        .map(|item| match item {
+            TreeItem::Request(id) => own(id),
+            TreeItem::Folder(id) => format!("{}/", own(id)),
+        })
+        .collect()
+}
+
+/// `c`, with the requests `a`, `b` and `d` and the folder `x`, which has none of its own.
+fn unordered() -> Team {
+    let team = Team::empty();
+    for file in ["c/a.toml", "c/b.toml", "c/d.toml", "c/x/in.toml"] {
+        team.write(file, &format!("# mine\n{GET}"));
+    }
+    assert_eq!(inside(&team, "c"), ["x/", "a", "b", "d"]);
+    team
+}
+
+fn texts(team: &Team) -> Vec<String> {
+    ["a", "b", "d"]
+        .map(|own| team.read(&format!("c/{own}.toml")))
+        .to_vec()
+}
+
+#[test]
+fn folders_and_requests_are_in_one_sequence_by_their_number() {
+    let team = Team::empty();
+    let with = |order: &str| GET.replacen('\n', &format!("\n{order}\n"), 1);
+    team.write("c/last.toml", &with("order = 300"));
+    team.write("c/Same.toml", &with("order = 100"));
+    team.write("c/first.toml", &with("order = -5"));
+    team.write("c/none.toml", GET);
+    team.write("c/broken.toml", "nothing");
+    team.write("c/plain/r.toml", GET);
+    team.write("c/also/_folder.toml", "schema_version = 1\norder = 100\n");
+    team.write("c/middle/_folder.toml", "schema_version = 1\norder = 200\n");
+    assert_eq!(
+        inside(&team, "c"),
+        [
+            "first", "also/", "Same", "middle/", "last", "plain/", "broken", "none"
+        ]
+    );
+    let problem = problem_of(&with("order = 1.5")).unwrap();
+    assert_eq!(problem.line, Some(2), "{problem}");
+}
+
+#[test]
+fn the_first_that_is_moved_numbers_its_folder_and_the_next_only_itself() {
+    let team = unordered();
+    let folder = team.folder();
+    let (d, a, x) = (a_request("c/d"), a_request("c/a"), a_folder("c/x"));
+    // Where it already was: nobody chose anything.
+    folder.place(&d, Some("c"), None).unwrap();
+    folder
+        .place(&a, Some("c"), Some(&a_request("c/b")))
+        .unwrap();
+    assert!(!team.load().collections[0].has_order());
+
+    assert_eq!(folder.place(&d, Some("c"), Some(&a)).unwrap(), "c/d");
+    assert_eq!(inside(&team, "c"), ["x/", "d", "a", "b"]);
+    assert!(team.load().collections[0].has_order());
+    let was = texts(&team);
+    let (gone, added) = diff(&format!("# mine\n{GET}"), &was[2]);
+    assert_eq!((gone.len(), added), (0, vec!["order = 200".to_owned()]));
+
+    folder
+        .place(&x, Some("c"), Some(&a_request("c/b")))
+        .unwrap();
+    assert_eq!(inside(&team, "c"), ["d", "a", "x/", "b"]);
+    assert_eq!(texts(&team), was, "a file of another changed");
+    assert!(team.read("c/x/_folder.toml").contains("order = 350"));
+
+    folder.alphabetical(Some("c")).unwrap();
+    assert_eq!(inside(&team, "c"), ["x/", "a", "b", "d"]);
+    assert_eq!(team.read("c/d.toml"), format!("# mine\n{GET}"));
+    assert!(!team.load().collections[0].has_order());
+}
+
+#[test]
+fn collections_have_an_order_too() {
+    let team = Team::empty();
+    for id in ["a", "b", "c"] {
+        team.write(&format!("{id}/r.toml"), GET);
+    }
+    let folder = team.folder();
+    folder
+        .place(&a_folder("c"), None, Some(&a_folder("a")))
+        .unwrap();
+    assert_eq!(names(&team.load().collections), ["c", "a", "b"]);
+    assert!(team.load().has_order());
+    let error = folder.place(&a_request("a/r"), None, None).unwrap_err();
+    assert!(matches!(error, SaveError::NotInCollection), "{error}");
+    folder.alphabetical(None).unwrap();
+    assert_eq!(names(&team.load().collections), ["a", "b", "c"]);
+}
+
+#[test]
+fn what_is_new_goes_last_where_there_is_an_order_and_has_none_where_there_is_not() {
+    let team = unordered();
+    let folder = team.folder();
+    let get = Request::new("GET", "https://a.example");
+    folder.create_request("c", "0", &get, None).unwrap();
+    assert_eq!(team.request("c/0").order, None);
+    folder.delete(&a_request("c/0")).unwrap();
+
+    folder
+        .place(&a_request("c/d"), Some("c"), Some(&a_folder("c/x")))
+        .unwrap();
+    folder.create_request("c", "0", &get, None).unwrap();
+    folder.create_folder(Some("c"), "00").unwrap();
+    assert_eq!(inside(&team, "c"), ["d", "x/", "a", "b", "0", "00/"]);
+    // A copy is just after what it is of, and what is moved here is the last one.
+    folder.duplicate(&a_request("c/a"), "zz").unwrap();
+    folder.move_to(&a_request("c/x/in"), Some("c")).unwrap();
+    let all = ["d", "x/", "a", "zz", "b", "0", "00/", "in"];
+    assert_eq!(inside(&team, "c"), all);
+    // A number is of its folder: it is not one where nobody chose.
+    folder.move_to(&a_request("c/a"), Some("c/00")).unwrap();
+    assert_eq!(team.request("c/00/a").order, None);
+    // Moved to a place of another folder.
+    let before = a_request("c/zz");
+    let id = folder
+        .place(&a_request("c/00/a"), Some("c"), Some(&before))
+        .unwrap();
+    assert_eq!(id, "c/a");
+    assert_eq!(inside(&team, "c"), all);
+}
+
+#[test]
+fn what_does_not_load_is_not_written_by_an_order() {
+    let team = unordered();
+    team.write("c/broken.toml", "nothing");
+    let folder = team.folder();
+    folder
+        .place(&a_request("c/d"), Some("c"), Some(&a_request("c/a")))
+        .unwrap();
+    assert_eq!(inside(&team, "c"), ["x/", "d", "a", "b", "broken"]);
+    let was = texts(&team);
+    let error = folder.place(&a_request("c/broken"), Some("c"), Some(&a_request("c/a")));
+    assert!(matches!(error, Err(SaveError::DoesNotLoad(_))), "{error:?}");
+    assert_eq!(
+        (team.read("c/broken.toml").as_str(), texts(&team)),
+        ("nothing", was)
+    );
+    // It can go to another folder all the same.
+    let id = folder.place(
+        &a_request("c/broken"),
+        Some("c/x"),
+        Some(&a_request("c/x/in")),
+    );
+    assert_eq!(id.unwrap(), "c/x/broken");
+    // One that is not there any more says where nothing goes.
+    let gone = folder.place(&a_request("c/d"), Some("c"), Some(&a_request("c/gone")));
+    assert!(matches!(gone, Err(SaveError::Changed { .. })), "{gone:?}");
+}
+
+#[test]
+fn two_people_who_add_a_request_each_touch_no_file_of_the_other() {
+    let get = Request::new("GET", "https://a.example");
+    let start = || {
+        let team = unordered();
+        let (d, x) = (a_request("c/d"), a_folder("c/x"));
+        team.folder().place(&d, Some("c"), Some(&x)).unwrap();
+        team
+    };
+    let (one, other) = (start(), start());
+    let was = texts(&one);
+    one.folder().create_request("c", "Pay", &get, None).unwrap();
+    other
+        .folder()
+        .create_request("c", "Create", &get, None)
+        .unwrap();
+    assert_eq!((texts(&one), texts(&other)), (was.clone(), was));
+    // What git does with both.
+    one.write("c/create.toml", &other.read("c/create.toml"));
+    assert_eq!(inside(&one, "c"), ["d", "x/", "a", "b", "create", "pay"]);
 }

@@ -552,6 +552,51 @@ const steps = [
     },
   ],
   [
+    "requests are put in the order that the team wants, and back in alphabetical order",
+    async () => {
+      const { tree, dialog, palette } = texts.en;
+      const row = (name) => `[...document.querySelectorAll('[role=treeitem]')].find((row) => row.querySelector('.tree-name').textContent === ${JSON.stringify(name)})`;
+      const says = (name) => readFileSync(join(apis, `shop/${name}.toml`), "utf8");
+      for (const name of ["cancel", "create", "log-in"]) writeFileSync(join(apis, `shop/${name}.toml`), `# mine\nschema_version = 1\nmethod = "GET"\nurl = "/${name}"\n`);
+      const was = says("create");
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "  cancel", "  create", "  log-in"]);
+      // To the upper edge of the folder: before it, and not in it.
+      const line = await driver.evaluate(`(() => {
+        const at = (row, part) => { const box = row.getBoundingClientRect(); return { bubbles: true, button: 0, clientX: box.left + box.width / 2, clientY: box.top + box.height * part }; };
+        const [from, to] = [${row("log-in")}, ${row("Orders")}];
+        from.dispatchEvent(new PointerEvent('pointerdown', at(from, 0.5)));
+        return new Promise((done) => setTimeout(() => {
+          window.dispatchEvent(new PointerEvent('pointermove', at(to, 0.1)));
+          setTimeout(() => { const line = to.dataset.drop; window.dispatchEvent(new PointerEvent('pointerup', at(to, 0.1))); done(line); }, 100);
+        }, 100));
+      })()`);
+      expect(line === "before", `the row said that it would go ${line}`);
+      await page.waitForTree(["Shop", "  log-in", "  Orders", "    First one", "  cancel", "  create"]);
+      expect(says("log-in").includes("order = 100"), `the file does not say its place: ${says("log-in")}`);
+      const cancel = says("cancel");
+      // From the keyboard: only its own file changes.
+      await driver.evaluate(`(() => { document.querySelector('.request-tree').focus(); })()`);
+      await page.press("End");
+      await page.press("ArrowUp", { alt: true });
+      await page.waitForTree(["Shop", "  log-in", "  Orders", "    First one", "  create", "  cancel"]);
+      expect(says("cancel") === cancel, "moving one wrote the file of another");
+      expect(await driver.evaluate(`${row("create")}.getAttribute('aria-selected') === 'true' && document.activeElement.matches('.request-tree')`), "what was moved is not selected in the tree");
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.sort_folder);
+      await page.press("Enter");
+      await page.waitForDialog(tree.sortTitle.replace("{{name}}", "Shop"));
+      await page.waitFor("the focus in what changes nothing", `document.activeElement?.textContent === ${JSON.stringify(dialog.cancel)}`);
+      await page.clickButton(tree.sortConfirm);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "  cancel", "  create", "  log-in"]);
+      expect(says("create") === was, `the file is not as it was: ${says("create")}`);
+      for (const name of ["cancel", "create", "log-in"]) rmSync(join(apis, `shop/${name}.toml`));
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
+    },
+  ],
+  [
     "2,000 requests are filtered within one frame",
     async () => {
       for (let folder = 0; folder < 40; folder += 1) {

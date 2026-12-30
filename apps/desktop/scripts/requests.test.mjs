@@ -42,7 +42,7 @@ import {
 } from "../src/drafts.ts";
 import { isNoTime } from "../src/times.ts";
 import { suggestedName } from "../src/tabNames.ts";
-import { buildTree, canGoIn, folderSelected, inSight, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, revealed, rowsOf, teamOf, viewAfter, wordsOf } from "../src/tree.ts";
+import { buildTree, canGoIn, folderSelected, inSight, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, wordsOf } from "../src/tree.ts";
 
 const folder = (id, name = id.split("/").at(-1)) => ({ id, name, problem: null });
 const request = (id, name, url = "/x", method = "GET") => ({ id, name, says: { kind: "loaded", method, url } });
@@ -67,6 +67,49 @@ test("a folder shows what is in it when it is open, its folders first", () => {
     "Users",
   ]);
   assert.deepEqual(shownRows(rowsOf(shop, new Set(["shop/orders"]), [])), ["Shop", "Users"], "open inside one that is closed");
+});
+
+test("what is in a folder is in the order of the core, its folders and its requests together", () => {
+  const at = (item, at) => ({ ...item, at });
+  const mixed = tree(
+    [at(folder("b"), 1), at(folder("b/x"), 1), at(folder("a"), 0)],
+    [at(request("b/z", "z"), 0), at(request("b/y", "y"), 2)],
+  );
+  assert.deepEqual(shownRows(rowsOf(mixed, new Set(["b"]), [])), ["a", "b", "  z", "  x", "  y"]);
+});
+
+test("a place is beside another, and never where it already is", () => {
+  const item = (kind, id) => ({ kind, id });
+  const [orders, empty] = [item("folder", "shop/orders"), item("folder", "shop/empty")];
+  const [asFolder, ping] = [item("request", "shop/orders"), item("request", "shop/ping")];
+  // In the shop: orders, empty, the request called as a folder, ping.
+  assert.deepEqual(spotBeside(shop, ping, orders, false), { inside: "shop", before: orders });
+  assert.deepEqual(spotBeside(shop, ping, orders, true), { inside: "shop", before: empty });
+  assert.deepEqual(spotBeside(shop, orders, ping, true), { inside: "shop", before: null });
+  assert.equal(spotBeside(shop, ping, asFolder, true), null, "it is there");
+  assert.equal(spotBeside(shop, asFolder, ping, false), null, "it is there");
+  assert.equal(spotBeside(shop, ping, ping, false), null);
+  assert.deepEqual(spotBeside(shop, ping, item("request", "users/list"), true), { inside: "users", before: null }, "of another folder");
+  assert.equal(spotBeside(shop, ping, item("folder", "users"), false), null, "a request is in a collection");
+  assert.equal(spotBeside(shop, item("folder", "shop"), ping, false), null, "nothing goes inside itself");
+
+  assert.deepEqual(spotNext(shop, ping, -1), { inside: "shop", before: asFolder });
+  assert.deepEqual(spotNext(shop, empty, 1), { inside: "shop", before: ping });
+  assert.deepEqual(spotNext(shop, asFolder, 1), { inside: "shop", before: null });
+  assert.equal(spotNext(shop, ping, 1), null);
+  assert.equal(spotNext(shop, orders, -1), null);
+  assert.equal(spotNext(shop, item("request", "shop/gone"), 1), null);
+});
+
+test("a whole folder of a team has no place among the collections, and what is in it stays in it", () => {
+  const item = (id) => ({ kind: "folder", id });
+  const both = tree([folder("a"), folder("b"), folder("/ab"), folder("/ab/c"), folder("/ab/d")], []);
+  assert.deepEqual(spotBeside(both, item("a"), item("b"), true), { inside: null, before: null });
+  assert.equal(spotNext(both, item("b"), 1), null, "under it is a team's folder");
+  assert.equal(spotNext(both, item("/ab"), -1), null);
+  assert.equal(spotBeside(both, item("a"), item("/ab"), false), null);
+  assert.equal(spotBeside(both, item("a"), item("/ab/c"), false), null);
+  assert.deepEqual(spotNext(both, item("/ab/d"), -1), { inside: "/ab", before: item("/ab/c") });
 });
 
 test("a filter shows what has every word, in its folders", () => {
