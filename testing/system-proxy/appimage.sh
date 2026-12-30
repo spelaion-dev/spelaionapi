@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Checks that the app reads the system's proxy from inside its AppImage, which carries a GLib of its
-# own and not the system's: the cases of run.sh, in GNOME and in KDE. In GNOME also as the command
-# line that is beside the app, when it is not the AppImage that starts it.
+# own and not the system's: the cases of run.sh, in GNOME, in one of the desktops that keep their
+# settings where GNOME does, and in KDE. In GNOME also as the command line that is beside the app,
+# when it is not the AppImage that starts it.
 #
 #   bash testing/system-proxy/appimage.sh SpelaionAPI_0.1.0_amd64.AppImage
 #
@@ -46,8 +47,9 @@ round() {
   XDG_CURRENT_DESKTOP=$1 ASK=$2 dbus-run-session -- bash /repository/testing/system-proxy/run.sh
   echo "::endgroup::"
 }
-# This one asks nobody: the service that answers for the desktop is not there yet.
+# These ask nobody: the service that answers for the desktop is not there yet.
 round GNOME "$carried/AppRun"
+round UKUI "$carried/AppRun"
 apt-get -o Acquire::Retries=5 install -y -qq --no-install-recommends xdg-desktop-portal > /dev/null
 round GNOME "$PWD/by-hand"
 round KDE "$carried/AppRun"

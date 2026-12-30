@@ -3,12 +3,12 @@
 
 use serde::{Deserialize, Serialize};
 
-use super::error::{SendError, SendProblem};
+use super::error::{Limit, SendError, SendProblem};
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Outgoing;
 use super::route::Route;
-use super::{Deadline, Terms};
-use crate::proxy::{Found, ProxyFor, ProxySource, ProxyTerms, ProxyType};
+use super::{Deadline, Passed, Terms};
+use crate::proxy::{Found, ProxyFor, ProxyProblem, ProxySource, ProxyTerms, ProxyType};
 
 /// Which way a request went.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -75,7 +75,18 @@ async fn by_proxy(
     let proxy = proxy.clone();
     let asking = tokio::task::spawn_blocking(move || proxy.ask_system(&to));
     let found = Deadline::hold(within, lifecycle, asking).await;
-    let found = found.map_err(|passed| passed.error(Phase::Route))?;
+    let found = found.map_err(|passed| {
+        let Passed(Deadline { limit, after, .. }) = passed;
+        match limit {
+            // Of the server it would say that it does not take the connection, and nobody has called
+            // it yet.
+            Limit::Connect => {
+                let detail = format!("it did not say it in {after:?}");
+                failed(SendProblem::Proxy(ProxyProblem::NotRead { detail }))
+            }
+            Limit::Whole => passed.error(Phase::Route),
+        }
+    })?;
     lifecycle.looked();
     found
         // It panicked.

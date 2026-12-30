@@ -1,48 +1,73 @@
-//! GLib's answer for one server: the settings of the desktop that there is, with the exceptions.
-//! GNOME's automatic file is run by a service of its own (`glib-pacrunner`).
+//! What the settings of the desktop say for one server, with the exceptions. Never "directly" when
+//! they are there and cannot be read.
 //!
-//! An AppImage carries the GLib of the machine that built it, which says "directly" of the
-//! settings that it cannot read: those of any desktop but GNOME and, in a program that was not
-//! started by the AppImage, GNOME's too. There the desktop's own service is asked instead
-//! (`org.freedesktop.portal.ProxyResolver`), which is for the apps that carry their libraries and
-//! answers with the system's GLib. When it does not, that is an error, never "directly".
+//! Most desktops keep them where GNOME does, and only GNOME is known for it: the GLib of a system
+//! may read those of Cinnamon, MATE and Pantheon, or not, and never those of Budgie, Unity, UKUI and
+//! Deepin. So for all of them it is GNOME's own reader, which GLib brings, that is asked, by its
+//! name. An automatic file is run by a service of its own (`glib-pacrunner`).
 //!
-//! What the system's GLib does not read is still "directly", as in every app that asks it:
-//! - The settings of Cinnamon, MATE and Pantheon with a libproxy that only knows GNOME's and KDE's
-//!   (Ubuntu 24.04, Debian 13), and those of Budgie, Unity, UKUI and Deepin with any.
-//! - A SOCKS proxy alone, in any desktop but GNOME.
-//! - An automatic file that cannot be downloaded.
+//! KDE has its own, and what the system's GLib says of them is what every app is told. An AppImage
+//! carries the GLib of the machine that built it, which does not know them and says "directly".
+//! There the desktop's own service is asked (`org.freedesktop.portal.ProxyResolver`), which is for
+//! the apps that carry their libraries and answers with the system's GLib. It is asked too by a
+//! program of an AppImage that was started by itself, which does not find GNOME's reader. When it
+//! does not answer, that is an error.
 //!
-//! And in an AppImage alone, in a desktop with no settings for it, SUSE's `/etc/sysconfig/proxy`.
+//! Out of the desktop's settings there may be SUSE's `/etc/sysconfig/proxy`, which the system's GLib
+//! reads, and so that service, but not an AppImage's: there the service is asked when that file says
+//! that there is a proxy.
+//!
+//! What is still "directly", as in every app that asks GLib:
+//! - With an empty `XDG_CURRENT_DESKTOP`, the settings of any desktop: which one it is is not known.
+//!   The MCP server looks for it before (`session.rs`).
+//! - The settings of a session that keeps them in a place of its own (`XDG_CONFIG_HOME`,
+//!   `DCONF_PROFILE`), for a program that was not given it.
+//! - KDE's where the system's GLib does not read them (Ubuntu 22.04), and in it a SOCKS proxy alone.
+//! - GNOME's with an address that cannot be read, as a host with a port in it: GLib complains and goes
+//!   on without it. What it complains of has the password, and is not written (`attend`).
+//! - An automatic file that cannot be downloaded, or that nobody runs: in Ubuntu 22.04 it takes
+//!   `libproxy1-plugin-webkit`, which may not be there.
+//! - Budgie's, Unity's, UKUI's and Deepin's, and those of Cinnamon, MATE and Pantheon with a GLib that
+//!   does not read them, for a program of an AppImage that was started by itself.
 
-use std::path::{Path, PathBuf};
+use std::io::ErrorKind;
+use std::path::Path;
 use std::sync::Once;
 
 use gio::glib;
-use gio::glib::prelude::{StaticVariantType, ToVariant};
-use gio::prelude::ProxyResolverExt;
+use gio::glib::prelude::{Cast, ObjectExt, StaticVariantType, ToVariant};
+use gio::prelude::{ProxyResolverExt, SettingsExt};
 use spelaionapi_core::proxy::{ProxyFor, SystemProxyError};
 
 /// More than the 25 seconds that GLib gives to who runs an automatic file, and less than the 30
 /// that a request has to connect, which are already counting: so that what comes is the reason.
 const LIMIT_MS: i32 = 27_000;
 
-/// The desktops where a person can set a proxy, by a part of what their sessions call themselves.
-/// In any other there is nothing of the desktop's to ask for.
-const WITH_A_PROXY: [&str; 9] = [
-    // libproxy, which is who reads them for GLib, looks for these names.
-    "GNOME", "KDE", "Cinnamon", "MATE", "Pantheon",
-    // Their settings are GNOME's, but neither GLib nor libproxy looks at them there.
-    "Budgie", "Unity", "UKUI", "DDE",
+/// The desktops that keep the proxy in GNOME's settings, by a part of what their sessions call
+/// themselves. A session may have several names: `ubuntu:GNOME`.
+const LIKE_GNOME: [&str; 9] = [
+    "GNOME", "Cinnamon", "MATE", "Pantheon", "Budgie", "Unity", "UKUI",
+    // The older Deepin and the newer one.
+    "Deepin", "DDE",
 ];
+
+/// Where SUSE's settings say it for the whole machine.
+const OF_SUSE: &str = "/etc/sysconfig/proxy";
 
 pub fn proxies(to: &ProxyFor) -> Result<Vec<String>, SystemProxyError> {
     let desktop = std::env::var_os("XDG_CURRENT_DESKTOP").unwrap_or_default();
     let desktop = desktop.to_string_lossy();
-    if Glib::of_this_program().is_enough(&desktop) {
-        return ask_glib(to).map_err(|error| not_read(error.message()));
+    // One that cannot be found is taken for an AppImage's: the desktop knows as much.
+    let is_carried = std::env::current_exe().map_or(true, |program| is_of_an_app_image(&program));
+    match place(&desktop, is_carried, Gnomes::now) {
+        Place::Gnomes(reader) => ask_glib(&reader, to),
+        Place::Desktop => heard(&desktop, ask_desktop(to)),
+        Place::Somebody => ask_somebody(&desktop, &gio::ProxyResolver::default(), to),
+        Place::Machine if is_carried && says_one(Path::new(OF_SUSE)) => {
+            heard("the desktop", ask_desktop(to))
+        }
+        Place::Machine => ask_glib(&gio::ProxyResolver::default(), to),
     }
-    heard(&desktop, ask_desktop(to))
 }
 
 /// Has GLib know when the settings change, for as long as the program is open. It is told, and only
@@ -69,6 +94,100 @@ pub fn attend() {
     });
 }
 
+/// Who knows the proxy.
+#[derive(Debug, PartialEq, Eq)]
+enum Place {
+    /// GNOME's settings, through their reader.
+    Gnomes(gio::ProxyResolver),
+    /// The desktop's own service, and nobody else.
+    Desktop,
+    /// Whatever GLib finds, which has to be somebody: the settings say that there is one.
+    Somebody,
+    /// Whatever GLib finds: KDE's settings, or what the machine has out of any desktop.
+    Machine,
+}
+
+/// The one for `desktop`, in a program that carries a GLib of its own or has the system's.
+fn place(desktop: &str, is_carried: bool, gnomes: impl FnOnce() -> Gnomes) -> Place {
+    if LIKE_GNOME.iter().any(|name| desktop.contains(name)) {
+        match gnomes() {
+            Gnomes::Say(reader) => Place::Gnomes(reader),
+            Gnomes::SayNone => Place::Machine,
+            Gnomes::NobodyKnows | Gnomes::NotRead if is_carried => Place::Desktop,
+            Gnomes::NobodyKnows => Place::Somebody,
+            Gnomes::NotRead => Place::Machine,
+        }
+    } else if is_carried && desktop.contains("KDE") {
+        Place::Desktop
+    } else {
+        Place::Machine
+    }
+}
+
+/// GNOME's settings of the proxy.
+#[derive(Debug)]
+enum Gnomes {
+    /// They say to go by one, and this knows which.
+    Say(gio::ProxyResolver),
+    /// They say to go by one, and this program's GLib lacks who knows which.
+    NobodyKnows,
+    SayNone,
+    /// This program's GLib lacks what they are read with.
+    NotRead,
+}
+
+impl Gnomes {
+    /// As they are now, with a reader of its own.
+    fn now() -> Self {
+        const SCHEMA: &str = "org.gnome.system.proxy";
+        // GLib ends the program that asks for a schema that is not there.
+        let has_schema = gio::SettingsSchemaSource::default()
+            .is_some_and(|all| all.lookup(SCHEMA, true).is_some());
+        // A desktop keeps them in dconf. With nobody to read it, GLib has others of its own, in memory
+        // or in a file, that nobody wrote: they say that there is no proxy.
+        let is_the_desktops = match gio::SettingsBackend::default().type_().name() {
+            "DConfSettingsBackend" => true,
+            // Who starts programs may say that the file is where they are kept.
+            "GKeyfileSettingsBackend" => {
+                std::env::var_os("GSETTINGS_BACKEND").is_some_and(|said| said == "keyfile")
+            }
+            _ => false,
+        };
+        if !has_schema || !is_the_desktops {
+            return Self::NotRead;
+        }
+        if gio::Settings::new(SCHEMA).string("mode") == "none" {
+            return Self::SayNone;
+        }
+        reader("gnome").map_or(Self::NobodyKnows, Self::Say)
+    }
+}
+
+/// The one that GLib calls `name`, made for who asks.
+fn reader(name: &str) -> Option<gio::ProxyResolver> {
+    let all = gio::IOExtensionPoint::lookup("gio-proxy-resolver")?;
+    let reader = all.extension_by_name(name)?;
+    glib::Object::with_type(reader.type_()).downcast().ok()
+}
+
+/// Whether SUSE's file says that there is one, as who reads it for GLib understands it (`libproxy`):
+/// `PROXY_ENABLED="yes"`. It is there with "no" in every one of its machines.
+fn says_one(file: &Path) -> bool {
+    let text = match std::fs::read(file) {
+        Ok(text) => text,
+        // One that cannot be read may say it.
+        Err(error) => return error.kind() != ErrorKind::NotFound,
+    };
+    let text = String::from_utf8_lossy(&text);
+    let mut said = text
+        .lines()
+        .filter_map(|line| line.strip_prefix("PROXY_ENABLED="));
+    said.next_back().is_some_and(|said| {
+        let said = said.replace(['"', '\'', ' '], "").to_ascii_lowercase();
+        said.starts_with("yes")
+    })
+}
+
 /// What `desktop` said. It says "directly" with a word, so nothing at all is not that.
 fn heard(
     desktop: &str,
@@ -88,63 +207,32 @@ fn not_read(why: &str) -> SystemProxyError {
     SystemProxyError::NotRead(why.to_owned())
 }
 
-/// Whose GLib a program has, which is what it can read.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
-enum Glib {
-    /// The system's, with all that the system has for it.
-    System,
-    /// An AppImage's, which was told where its modules are.
-    AppImage,
-    /// An AppImage's, which was not: something else started the program.
-    AppImageAlone,
-}
-
-impl Glib {
-    fn of_this_program() -> Self {
-        let modules = std::env::var_os("GIO_MODULE_DIR").map(PathBuf::from);
-        // One that cannot be found is taken for an AppImage's: the desktop knows as much.
-        std::env::current_exe().map_or(Self::AppImageAlone, |program| {
-            Self::of(&program, modules.as_deref())
-        })
-    }
-
-    /// The one of `program`, which was told to look for modules in `modules`.
-    fn of(program: &Path, modules: Option<&Path>) -> Self {
-        let Some(folder) = app_image(program) else {
-            return Self::System;
-        };
-        // Whatever another AppImage starts was told where that one has its own.
-        let modules = modules.and_then(|modules| modules.canonicalize().ok());
-        if modules.is_some_and(|modules| modules.starts_with(folder)) {
-            Self::AppImage
-        } else {
-            Self::AppImageAlone
-        }
-    }
-
-    /// Whether what it says in `desktop` is all that there is to know. A session may call itself
-    /// by several names: `ubuntu:GNOME`.
-    fn is_enough(self, desktop: &str) -> bool {
-        let has_a_proxy = WITH_A_PROXY.iter().any(|name| desktop.contains(name));
-        match self {
-            Self::System => true,
-            Self::AppImage => !has_a_proxy || desktop.contains("GNOME"),
-            Self::AppImageAlone => !has_a_proxy,
-        }
-    }
-}
-
-/// The folder of the AppImage, open or taken apart, that `program` is in, by the `AppRun` that
-/// each one has at its top. Not by `APPDIR`: whatever an AppImage starts has it, also a program of
-/// the system, and one that was started by hand does not.
-fn app_image(program: &Path) -> Option<&Path> {
+/// Whether `program` is in an AppImage, open or taken apart, by the `AppRun` that each one has at its
+/// top. Not by `APPDIR`: whatever an AppImage starts has it, also a program of the system, and one
+/// that was started by hand does not.
+fn is_of_an_app_image(program: &Path) -> bool {
     // <folder>/usr/bin/<program>
-    let folder = program.ancestors().nth(3)?;
-    folder.join("AppRun").exists().then_some(folder)
+    let folder = program.ancestors().nth(3);
+    folder.is_some_and(|folder| folder.join("AppRun").exists())
 }
 
-fn ask_glib(to: &ProxyFor) -> Result<Vec<String>, glib::Error> {
-    let says = gio::ProxyResolver::default().lookup(&to.url(), gio::Cancellable::NONE)?;
+/// Of settings that say to go by a proxy. Who GLib has when it has nobody (`dummy`) says "directly" of
+/// every server.
+fn ask_somebody(
+    desktop: &str,
+    who: &gio::ProxyResolver,
+    to: &ProxyFor,
+) -> Result<Vec<String>, SystemProxyError> {
+    if reader("dummy").is_some_and(|nobody| nobody.type_() == who.type_()) {
+        let why = format!("{desktop} says that there is one, and GLib has nobody to say which");
+        return Err(not_read(&why));
+    }
+    ask_glib(who, to)
+}
+
+fn ask_glib(who: &gio::ProxyResolver, to: &ProxyFor) -> Result<Vec<String>, SystemProxyError> {
+    let says = who.lookup(&to.url(), gio::Cancellable::NONE);
+    let says = says.map_err(|error| not_read(error.message()))?;
     Ok(says.into_iter().map(Into::into).collect())
 }
 
@@ -168,39 +256,91 @@ fn ask_desktop(to: &ProxyFor) -> Result<Vec<String>, glib::Error> {
 mod tests {
     use super::*;
 
+    /// As the sessions of the desktops with GNOME's settings call themselves.
+    const LIKE_IT: [&str; 12] = [
+        "GNOME",
+        "ubuntu:GNOME",
+        "GNOME-Classic:GNOME",
+        "X-Cinnamon",
+        "MATE",
+        "Pantheon",
+        "Budgie",
+        "Budgie:GNOME",
+        "Unity:Unity7:ubuntu",
+        "UKUI",
+        "Deepin",
+        "DDE",
+    ];
+
     #[test]
-    fn the_glib_of_an_app_image_is_enough_only_for_gnome() {
-        for desktop in [
-            "GNOME",
-            "ubuntu:GNOME",
-            "GNOME-Classic:GNOME",
-            "Budgie:GNOME",
-        ] {
-            assert!(Glib::AppImage.is_enough(desktop), "{desktop}");
-            assert!(!Glib::AppImageAlone.is_enough(desktop), "{desktop}");
-        }
-        // As their sessions call themselves.
-        for desktop in [
-            "KDE",
-            "X-Cinnamon",
-            "MATE",
-            "Pantheon",
-            "Budgie",
-            "Unity:Unity7:ubuntu",
-            "UKUI",
-            "DDE",
-        ] {
-            assert!(!Glib::AppImage.is_enough(desktop), "{desktop}");
-            assert!(!Glib::AppImageAlone.is_enough(desktop), "{desktop}");
-            assert!(Glib::System.is_enough(desktop), "{desktop}");
+    fn gnomes_settings_are_read_in_each_desktop_that_keeps_them_there() {
+        let reader = gio::ProxyResolver::default();
+        for desktop in LIKE_IT {
+            for is_carried in [true, false] {
+                let says = place(desktop, is_carried, || Gnomes::Say(reader.clone()));
+                assert_eq!(says, Place::Gnomes(reader.clone()), "{desktop}");
+                let says = place(desktop, is_carried, || Gnomes::SayNone);
+                assert_eq!(says, Place::Machine, "{desktop}");
+            }
+            // The one that GLib brings may not be there, and in an AppImage that is no answer.
+            assert_eq!(place(desktop, true, || Gnomes::NotRead), Place::Desktop);
+            assert_eq!(place(desktop, false, || Gnomes::NotRead), Place::Machine);
+            assert_eq!(place(desktop, true, || Gnomes::NobodyKnows), Place::Desktop);
+            let says = place(desktop, false, || Gnomes::NobodyKnows);
+            assert_eq!(says, Place::Somebody);
         }
     }
 
     #[test]
-    fn a_desktop_where_no_proxy_can_be_set_needs_nobody_to_answer() {
-        for desktop in ["XFCE", "LXQt", "sway", "i3", "Hyprland", ""] {
-            for glib in [Glib::System, Glib::AppImage, Glib::AppImageAlone] {
-                assert!(glib.is_enough(desktop), "{glib:?} in {desktop:?}");
+    fn settings_that_say_a_proxy_are_never_directly_for_lack_of_who_reads_them() {
+        // It has GLib look for them.
+        let _ = gio::ProxyResolver::default();
+        let nobody = reader("dummy").unwrap();
+        let to = ProxyFor::read("https://api.test/").unwrap();
+        assert_eq!(ask_glib(&nobody, &to), Ok(vec!["direct://".to_owned()]));
+        let says = ask_somebody("GNOME", &nobody, &to);
+        assert!(matches!(says, Err(SystemProxyError::NotRead(_))));
+        let somebody = gio::SimpleProxyResolver::new(Some("http://a.test:1"), ["only.test"]);
+        let says = ask_somebody("GNOME", &somebody, &to);
+        assert_eq!(says, Ok(vec!["http://a.test:1".to_owned()]));
+    }
+
+    #[test]
+    fn suses_file_counts_when_it_says_that_there_is_one() {
+        let place = tempfile::tempdir().unwrap();
+        let file = place.path().join("proxy");
+        assert!(!says_one(&file));
+        for (text, says) in [
+            ("", false),
+            (
+                "PROXY_ENABLED=\"no\"\nHTTP_PROXY=\"http://a.test:1\"\n",
+                false,
+            ),
+            (
+                "# PROXY_ENABLED=\"yes\"\nHTTP_PROXY=\"http://a.test:1\"\n",
+                false,
+            ),
+            ("HTTP_PROXY=\"\"\nPROXY_ENABLED=\"yes\"\n", true),
+            ("PROXY_ENABLED=yes\r\n", true),
+            ("PROXY_ENABLED=\"Yes\"", true),
+            ("PROXY_ENABLED=\"yes\"\nPROXY_ENABLED=\"no\"\n", false),
+        ] {
+            std::fs::write(&file, text).unwrap();
+            assert_eq!(says_one(&file), says, "{text}");
+        }
+        // A folder cannot be read as one.
+        assert!(says_one(place.path()));
+    }
+
+    #[test]
+    fn gnomes_settings_are_not_looked_at_in_another_desktop() {
+        let never = || panic!("they are of another desktop");
+        assert_eq!(place("KDE", true, never), Place::Desktop);
+        assert_eq!(place("KDE", false, never), Place::Machine);
+        for desktop in ["XFCE", "LXQt", "sway", "i3", "Hyprland", "COSMIC", ""] {
+            for is_carried in [true, false] {
+                let says = place(desktop, is_carried, never);
+                assert_eq!(says, Place::Machine, "{desktop}");
             }
         }
     }
@@ -216,32 +356,17 @@ mod tests {
     }
 
     #[test]
-    fn a_program_has_the_glib_of_the_app_image_that_it_is_in() {
+    fn a_program_is_of_the_app_image_that_it_is_in() {
         let place = tempfile::tempdir().unwrap();
-        let place = place.path().canonicalize().unwrap();
-        let folder = place.join("ours");
+        let folder = place.path().join("ours");
+        std::fs::create_dir_all(folder.join("usr/bin")).unwrap();
         let program = folder.join("usr/bin/spelaionapi");
-        let modules = folder.join("usr/lib/gio/modules");
-        let of_another = place.join("another/usr/lib/gio/modules");
-        std::fs::create_dir_all(&modules).unwrap();
-        std::fs::create_dir_all(&of_another).unwrap();
-        assert_eq!(Glib::of(&program, Some(&modules)), Glib::System);
-
+        assert!(!is_of_an_app_image(&program));
         std::fs::write(folder.join("AppRun"), "").unwrap();
-        assert_eq!(Glib::of(&program, Some(&modules)), Glib::AppImage);
-        assert_eq!(Glib::of(&program, None), Glib::AppImageAlone);
-        // Started by another AppImage, whose modules it was told of.
-        assert_eq!(Glib::of(&program, Some(&of_another)), Glib::AppImageAlone);
-        let around = folder.join("../another/usr/lib/gio/modules");
-        assert_eq!(Glib::of(&program, Some(&around)), Glib::AppImageAlone);
-        assert_eq!(
-            Glib::of(&program, Some(&folder.join("none"))),
-            Glib::AppImageAlone
-        );
-
-        // What an AppImage starts of the system has the system's.
+        assert!(is_of_an_app_image(&program));
+        // What an AppImage starts of the system is the system's.
         for program in ["/usr/bin/spelaionapi", "spelaionapi"] {
-            assert_eq!(Glib::of(Path::new(program), Some(&modules)), Glib::System);
+            assert!(!is_of_an_app_image(Path::new(program)));
         }
     }
 }

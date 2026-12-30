@@ -1152,7 +1152,7 @@ async fn nothing_goes_directly_when_the_proxy_fails() {
 }
 
 #[tokio::test]
-async fn a_system_that_takes_for_ever_is_of_the_limit_to_connect() {
+async fn a_system_that_takes_for_ever_is_waited_for_as_a_connection_and_is_not_the_server() {
     let mut person = Person::with(ProxyType::Http, 1, "");
     person.change(SettingChange::ProxyMode(ProxyMode::System));
     person.system = Arc::new(System {
@@ -1174,10 +1174,8 @@ async fn a_system_that_takes_for_ever_is_of_the_limit_to_connect() {
         since.elapsed()
     );
     assert_eq!(failure.error.phase, Phase::Route);
-    assert!(matches!(
-        failure.error.problem,
-        SendProblem::TimedOut { .. }
-    ));
+    let detail = "it did not say it in 1s".to_owned();
+    assert_eq!(problem(&failure), &ProxyProblem::NotRead { detail });
     assert_eq!(
         *person.system.asked.lock().unwrap(),
         ["http://inside.test/"]

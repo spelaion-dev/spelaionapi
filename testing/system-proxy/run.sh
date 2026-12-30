@@ -6,8 +6,9 @@
 # It CHANGES THE SETTINGS OF THE MACHINE, so it only runs on a runner of GitHub's own, which is
 # thrown away. One on somebody's machine is a runner of CI too.
 # On Linux it goes inside `dbus-run-session`, with the settings of the desktop that
-# `XDG_CURRENT_DESKTOP` says: GNOME's or KDE's. In KDE it is asked as an AppImage's programs are,
-# which do not read its settings themselves and have to ask the desktop.
+# `XDG_CURRENT_DESKTOP` says: KDE's, or GNOME's, which are those of any other that it is given. In KDE
+# it is asked as an AppImage's programs are, which do not read its settings themselves and have to
+# ask the desktop.
 #
 # `ASK` is the crate's test already built, or what starts it (appimage.sh). With nothing, cargo
 # builds it.
@@ -30,7 +31,10 @@ PAC
 python=$(command -v python3 || command -v python)
 "$python" -m http.server 8765 --bind 127.0.0.1 --directory "$folder" > /dev/null 2>&1 &
 server=$!
-trap 'kill "$server" 2> /dev/null || true' EXIT
+# SUSE's file, which would be there for whatever is checked next.
+suse=/etc/sysconfig/proxy
+as_root() { if [ "$(id -u)" = 0 ]; then "$@"; else sudo "$@"; fi; }
+trap 'kill "$server" 2> /dev/null || true; [ ! -e "$suse" ] || as_root rm "$suse"' EXIT
 pac=http://127.0.0.1:8765/proxy.pac
 for _ in $(seq 50); do
   curl -q -sf --noproxy '*' "$pac" > /dev/null && break
@@ -220,4 +224,26 @@ if [ "${XDG_CURRENT_DESKTOP:-}" = KDE ]; then
   XDG_CURRENT_DESKTOP=XFCE DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere \
     check "Nobody to ask, where there is nothing to know" "https://api.test/ direct://"
   set_none
+
+  # SUSE's file is of the whole machine, in any desktop. The GLib of an AppImage does not read it,
+  # and the service does. That looks for the file when it starts, so there is another one for each
+  # check.
+  as_root mkdir -p "${suse%/*}"
+  suse_says() {
+    printf '%s\n' "PROXY_ENABLED=\"$1\"" 'HTTP_PROXY="http://plain.test:3128"' \
+      'HTTPS_PROXY="http://secure.test:3129"' 'NO_PROXY="only.test"' |
+      as_root tee "$suse" > /dev/null
+  }
+  # Every one of its machines has it, with a proxy or not. Without one, nobody is asked.
+  suse_says no
+  XDG_CURRENT_DESKTOP=XFCE DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere \
+    check "SUSE's file, which says none" "https://api.test/ direct://"
+  suse_says yes
+  XDG_CURRENT_DESKTOP=XFCE DBUS_SESSION_BUS_ADDRESS=unix:path=/nowhere \
+    check "SUSE's file, and nobody to ask" "https://api.test/ error"
+  ask=(dbus-run-session -- "${ask[@]}")
+  XDG_CURRENT_DESKTOP=XFCE check "SUSE's file" "
+    https://api.test/ http://secure.test:3129
+    http://api.test/ http://plain.test:3128
+    https://only.test/ direct://"
 fi
