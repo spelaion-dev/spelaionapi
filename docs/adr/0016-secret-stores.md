@@ -1,7 +1,7 @@
 # ADR-016: Secrets from a company's secret store
 
-- **Status:** Proposed. It also needs a yes for SpelaionDB and SpelaionSSH, whose references these
-  are
+- **Status:** Proposed. @petilolz said yes on 2026-12-30, for SpelaionDB and SpelaionSSH too, whose
+  references these are. It waits for @frglez
 - **Date:** 2026-12-29
 - **Work item:** API-96
 - **Changes:** ADR-001 and ADR-002, with one more secret reference and one more shared file. The

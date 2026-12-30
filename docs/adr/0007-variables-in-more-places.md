@@ -1,6 +1,6 @@
 # ADR-007: Variables of a folder, of the person and of another environment
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work item:** API-93
 - **Changes:** ADR-002, "Variables" and "An environment", and decides its "Variables of a

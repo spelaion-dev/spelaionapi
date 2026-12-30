@@ -1,6 +1,6 @@
 # ADR-015: Documentation is the `description`, in Markdown
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work item:** API-124
 - **Builds on:** ADR-002, which has `description` in a request, a folder and an environment. No

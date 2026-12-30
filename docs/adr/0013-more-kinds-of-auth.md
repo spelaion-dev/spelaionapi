@@ -1,6 +1,6 @@
 # ADR-013: More ways to say who sends a request
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work items:** API-77 (Digest), API-78 (AWS), API-79 (JWT), API-80 (NTLM), API-81 (OAuth 1.0),
   API-82 (WSSE, EdgeGrid, Hawk and ASAP)

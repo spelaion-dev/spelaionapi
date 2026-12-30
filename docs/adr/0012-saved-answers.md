@@ -1,6 +1,6 @@
 # ADR-012: Answers saved as examples of a request
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work item:** API-103
 - **Builds on:** ADR-002, in where files are and what is read

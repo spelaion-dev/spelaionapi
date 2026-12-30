@@ -1,6 +1,6 @@
 # ADR-014: Digest and NTLM: a request that goes again when the server asks who sends it
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work items:** API-77 (Digest) and API-80 (NTLM)
 - **Changes:** ADR-003, "Connections kept, and never a second send", and the rule of `AGENTS.md`

@@ -1,6 +1,6 @@
 # ADR-017: A collection remembers its OpenAPI
 
-- **Status:** Proposed
+- **Status:** Accepted (2026-12-30, by @petilolz)
 - **Date:** 2026-12-29
 - **Work item:** API-120
 - **Changes:** ADR-002, with an `[openapi]` table in a collection and in a request. The rest of
