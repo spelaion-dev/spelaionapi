@@ -417,6 +417,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.noKeyName");
     case "keyInHeader":
       return t("draft.keyInHeader", { name: problem.name });
+    case "notForAws":
+      return t(`draft.notForAws.${problem.field}`);
     case "bodyFile":
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":
@@ -682,6 +684,8 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t("send.fileCut", { file: problem.file }), detail: null };
     case "fileUnread":
       return { text: t("send.fileUnread", { file: problem.file }), detail: problem.detail };
+    case "bodyChanged":
+      return { text: t("send.bodyChanged"), detail: null };
     case "lost":
       return { text: t("send.lost"), detail: problem.detail };
     case "notHttp":

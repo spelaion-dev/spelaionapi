@@ -92,7 +92,11 @@ impl<'a> Reader<'a> {
                 Auth::ApiKey { name, value, place } if !auth.is_said_by(&name) => {
                     more.push((place, Row::new(name, value)));
                 }
-                Auth::ApiKey { .. } | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::None => {
+                Auth::ApiKey { .. }
+                | Auth::Basic { .. }
+                | Auth::Bearer { .. }
+                | Auth::Aws { .. }
+                | Auth::None => {
                     let what = What::SecondCredential(short(&for_people(name)));
                     self.leave_out(place, what)?;
                 }

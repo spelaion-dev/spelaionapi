@@ -97,7 +97,7 @@ async fn tunnel(
         return Err(internal());
     };
     let to = with_port(&server.name(), port);
-    let (nothing, _) = Upload::new(Payload::default());
+    let (nothing, _) = Upload::new(Payload::default(), None);
     let mut request = Request::connect(&to)
         .header(HOST, &to)
         .body(nothing)

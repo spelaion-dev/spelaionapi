@@ -3,12 +3,14 @@
 use std::collections::BTreeMap;
 use std::fmt;
 use std::path::PathBuf;
+use std::sync::Arc;
 use std::time::Duration;
 
 use super::Limits;
 use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
+use super::signing::AwsField;
 use crate::collections::{
     Auth, Body, BodyFileProblem, Content, FolderDefaults, Inherited, NotReplaced, Options,
     PathProblem, Request, Row, Together, encoded_in_path, fill_path, replace_in_address, replaced,
@@ -83,6 +85,8 @@ pub enum DraftProblem {
     /// It would say which server the request is for, and not who sends it.
     #[error("an API key cannot be in the header `{name}`")]
     KeyInHeader { name: String },
+    #[error("the `{field}` that AWS is told is empty, or has what it cannot have")]
+    NotForAws { field: AwsField },
     #[error("the file {file} is not sent: {problem}")]
     BodyFile {
         /// As the request names it.
@@ -111,6 +115,17 @@ fn texts_of(auth: &Auth) -> Vec<&String> {
         Auth::Basic { username, password } => vec![username, password],
         Auth::Bearer { token } => vec![token],
         Auth::ApiKey { name, value, .. } => vec![name, value],
+        Auth::Aws {
+            access_key,
+            secret_key,
+            session_token,
+            region,
+            service,
+        } => [access_key, secret_key]
+            .into_iter()
+            .chain(session_token)
+            .chain([region, service])
+            .collect(),
     }
 }
 
@@ -397,6 +412,7 @@ impl Draft {
         }
 
         let mut in_query = String::new();
+        let mut signs = None;
         match auth::written(&given.auth, |value| Ok(replaced(value, worth)?))? {
             None => {}
             Some(auth::Written::Header { name, value }) => {
@@ -404,6 +420,7 @@ impl Draft {
                 from.push(HeaderFrom::Auth(given.auth_file));
             }
             Some(auth::Written::Parameter { pair }) => in_query = pair,
+            Some(auth::Written::Signs(keys)) => signs = Some((Arc::new(keys), given.auth_file)),
         }
 
         let mut in_path = BTreeMap::new();
@@ -440,8 +457,13 @@ impl Draft {
             )
             .unzip();
         let from = headers.iter().map(|(name, _)| name.clone()).zip(from);
-        let from = from.collect();
-        let outgoing = Outgoing::new(&self.method, &address, &headers, written.payload)?;
+        let mut from: Vec<_> = from.collect();
+        let mut outgoing = Outgoing::new(&self.method, &address, &headers, written.payload)?;
+        if let Some((keys, file)) = signs {
+            let by = |name| (name, HeaderFrom::Auth(file.clone()));
+            from.extend(keys.header_names().map(by));
+            outgoing.signs = Some(keys);
+        }
         // `{{a}}//b.test` goes to `b.test` when `a` is `https:`, and a review takes it for a path.
         if !outgoing.is_for_server_of(&start) {
             return Err(DraftProblem::ServerInPath);
@@ -1065,10 +1087,94 @@ mod tests {
         }
     }
 
+    fn aws(change: impl FnOnce(&mut [String; 5])) -> Auth {
+        let mut all = ["AKID", "s3cr/et+", "tok/en==", "eu-west-1", "s3"].map(str::to_owned);
+        change(&mut all);
+        let [access_key, secret_key, token, region, service] = all;
+        Auth::Aws {
+            access_key,
+            secret_key,
+            session_token: Some(token),
+            region,
+            service,
+        }
+    }
+
+    #[test]
+    fn a_signature_is_not_made_with_what_would_say_something_else() {
+        let fields = [
+            AwsField::AccessKey,
+            AwsField::SecretKey,
+            AwsField::SessionToken,
+            AwsField::Region,
+            AwsField::Service,
+        ];
+        let told = |at: usize, value: &str| {
+            let auth = aws(|all| all[at] = value.to_owned());
+            with_auth("http://a", auth).outgoing().map(|_| ())
+        };
+        for (at, field) in fields.into_iter().enumerate() {
+            let expected = Err(DraftProblem::NotForAws { field });
+            for value in ["hunter2\r\nX-Evil: 1", "hunter2\n"] {
+                let told = told(at, value);
+                let is_trimmed = at > 2 && value.trim() == "hunter2";
+                let expected = if is_trimmed { Ok(()) } else { expected.clone() };
+                assert_eq!(told, expected, "{field}");
+                assert!(!format!("{told:?}").contains("hunter2"));
+            }
+            // Only the token of a session can be none.
+            let expected = if at == 2 { Ok(()) } else { expected };
+            assert_eq!(told(at, ""), expected, "{field}");
+        }
+        for (at, value) in [
+            (
+                0,
+                "AKID/20150830/eu-west-1/s3/aws4_request, SignedHeaders=host",
+            ),
+            (0, "a b"),
+            (0, "AKID/20150830"),
+            (0, "AKID,SignedHeaders=host"),
+            (3, "eu/s3"),
+            (4, "s3, Signature=0"),
+            (4, "{{service}}"),
+        ] {
+            assert!(told(at, value).is_err(), "{value}");
+        }
+    }
+
+    #[test]
+    fn a_signature_is_alone_in_its_headers() {
+        let mut both = with_auth("http://a", aws(|_| {}));
+        for name in [
+            "authorization",
+            "X-Amz-Date",
+            "x-amz-content-sha256",
+            "X-Amz-Security-Token",
+        ] {
+            both.headers = vec![Row::new(name, "y")];
+            assert_eq!(refused(&both), DraftProblem::TwoCredentials, "{name}");
+            both.headers = vec![off(name, "y")];
+            assert!(both.outgoing().is_ok(), "it is not sent");
+        }
+        // With no session it is as any other header, and is signed as it.
+        both.headers = vec![Row::new("X-Amz-Security-Token", "y")];
+        let Some(Auth::Aws { session_token, .. }) = &mut both.auth else {
+            panic!("it is another");
+        };
+        *session_token = None;
+        let shown = both.outgoing().unwrap().signed_headers("later");
+        let (_, authorization) = shown.last().unwrap();
+        assert!(
+            authorization.contains(";x-amz-security-token,"),
+            "{authorization}"
+        );
+    }
+
     #[test]
     fn the_authentication_of_a_folder_goes_only_to_its_server() {
         let base = "base_url = \"https://api.test/v1\"";
         for auth in [
+            r#"{ type = "aws", access_key = "{{p}}", secret_key = "{{p}}", region = "r", service = "s3" }"#,
             r#"{ type = "basic", username = "a", password = "{{p}}" }"#,
             r#"{ type = "bearer", token = "{{p}}" }"#,
             r#"{ type = "api_key", name = "X-Team", value = "{{p}}", in = "header" }"#,

@@ -55,6 +55,18 @@ export function AuthSection({ auth, folder, onChange }: { auth: DraftAuth; folde
             {help}
           </>
         );
+      case "aws":
+        return (
+          <>
+            <SecretField id={`${id}-access`} label={t("auth.accessKey")} called="aws_access_key" value={auth.accessKey} onChange={(accessKey) => onChange({ accessKey })} />
+            <SecretField id={`${id}-secret`} label={t("auth.secretKey")} called="aws_secret_key" value={auth.secretKey} onChange={(secretKey) => onChange({ secretKey })} />
+            <SecretField id={`${id}-session`} label={t("auth.sessionToken")} called="aws_session_token" value={auth.sessionToken} onChange={(sessionToken) => onChange({ sessionToken })} />
+            <TextField id={`${id}-region`} label={t("auth.region")} called="aws_region" value={auth.region} onChange={(region) => onChange({ region })} />
+            <TextField id={`${id}-service`} label={t("auth.service")} called="aws_service" value={auth.service} onChange={(service) => onChange({ service })} />
+            <p className="field-help">{t("auth.awsHelp")}</p>
+            {help}
+          </>
+        );
       default: {
         const unknown: never = auth.kind;
         return unknown;

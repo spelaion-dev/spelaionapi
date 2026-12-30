@@ -146,7 +146,7 @@ fn the_example_of_the_decision_loads_whole() {
         panic!("{:?}", shop.defaults)
     };
     assert_eq!(
-        *says,
+        **says,
         FolderDefaults {
             name: Some("Shop".into()),
             base_url: Some("{{base_url}}".into()),
@@ -591,6 +591,18 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
         ),
         ("[auth]\ntoken = \"{{a}}\"\n", missing("type"), 4),
         (
+            "[auth]\ntype = \"aws\"\naccess_key = \"{{a}}\"\nsecret_key = \"{{a}}\"\n\
+             service = \"s3\"\n",
+            missing("region"),
+            4,
+        ),
+        (
+            "[auth]\ntype = \"aws\"\naccess_key = \"{{a}}\"\nsecret_key = \"{{a}}\"\n\
+             service = \"s3\"\nregion = \"r\"\nprofile = \"work\"\n",
+            unknown("profile"),
+            10,
+        ),
+        (
             "[body]\ntype = \"form\"\ntext = \"a\"\n",
             unknown("text"),
             6,
@@ -622,7 +634,7 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
     assert_eq!(
         *other.reason,
         ProblemReason::UnknownValue {
-            expected: ["none", "basic", "bearer", "api_key"]
+            expected: ["none", "basic", "bearer", "api_key", "aws"]
                 .map(String::from)
                 .into()
         }

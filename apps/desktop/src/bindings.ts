@@ -148,7 +148,7 @@ export const commands = {
 	 *  How the folder `folder` says who sends its requests, and which file does; `null` when none
 	 *  says it.
 	 */
-	inheritedAuth: (folder: string) => typedError<InheritedAuthItem | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_auth", { folder })),
+	inheritedAuth: (folder: string) => typedError<InheritedAuthItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_auth", { folder })),
 	/**
 	 *  Whether the folder `folder` says that redirects are followed, and which file does; `null` when
 	 *  none says it.
@@ -503,9 +503,21 @@ export type AskedSendItem_Serialize = {
 };
 
 /**  How a request says who sends it. It may hold a secret: it has no `Debug`. */
-export type AuthItem = 
+export type AuthItem = AuthItem_Serialize | AuthItem_Deserialize;
+
+/**  How a request says who sends it. It may hold a secret: it has no `Debug`. */
+export type AuthItem_Deserialize = 
 /**  It says nothing, whatever its folders say. */
-{ type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem };
+{ type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem } | { type: "aws"; accessKey: string; secretKey: string; 
+/**  Only some keys have one. */
+sessionToken?: string | null; region: string; service: string };
+
+/**  How a request says who sends it. It may hold a secret: it has no `Debug`. */
+export type AuthItem_Serialize = 
+/**  It says nothing, whatever its folders say. */
+{ type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem } | { type: "aws"; accessKey: string; secretKey: string; 
+/**  Only some keys have one. */
+sessionToken: string | null; region: string; service: string };
 
 /**  What came of saving a tab on its own. */
 export type AutoSavedItem = AutoSavedItem_Serialize | AutoSavedItem_Deserialize;
@@ -525,6 +537,8 @@ export type AutoSavedItem_Serialize = { kind: "saved"; opened: OpenedItem_Serial
  *  saves it.
  */
 { kind: "mayBeSecret"; names: string[] };
+
+export type AwsFieldItem = "accessKey" | "secretKey" | "sessionToken" | "region" | "service";
 
 /**  What the same request sent before and after one. */
 export type BesideItem = BesideItem_Serialize | BesideItem_Deserialize;
@@ -1121,7 +1135,7 @@ export type DraftItem_Deserialize = {
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
 	/**  `null`: its folder's. */
-	auth?: AuthItem | null,
+	auth?: AuthItem_Deserialize | null,
 	body: BodyItem_Deserialize,
 	/**  `null`: what its folder says. */
 	followRedirects?: boolean | null,
@@ -1143,7 +1157,7 @@ export type DraftItem_Serialize = {
 	path: { [key in string]: string },
 	headers: HeaderRowItem[],
 	/**  `null`: its folder's. */
-	auth: AuthItem | null,
+	auth: AuthItem_Serialize | null,
 	body: BodyItem_Serialize,
 	/**  `null`: what its folder says. */
 	followRedirects: boolean | null,
@@ -1158,6 +1172,8 @@ export type DraftItem_Serialize = {
 
 /**  Why a draft is not sent. */
 export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "notMadeUp"; name: string } | { kind: "madeUpHere"; name: string } | { kind: "tooMuchMadeUp" } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "serverInPath" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
+/**  A field that AWS cannot be told. */
+{ kind: "notForAws"; field: AwsFieldItem } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
 /**  What is typed for how long it may take is no time. */
@@ -1181,7 +1197,7 @@ export type EditedItem_Deserialize = {
 	path: { [key in string]: string },
 	headers: RowItem_Deserialize[],
 	/**  `null`: its folder's. */
-	auth?: AuthItem | null,
+	auth?: AuthItem_Deserialize | null,
 	body: BodyItem_Deserialize,
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects?: boolean | null,
@@ -1197,7 +1213,7 @@ export type EditedItem_Serialize = {
 	path: { [key in string]: string },
 	headers: RowItem_Serialize[],
 	/**  `null`: its folder's. */
-	auth: AuthItem | null,
+	auth: AuthItem_Serialize | null,
 	body: BodyItem_Serialize,
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects: boolean | null,
@@ -1665,8 +1681,18 @@ export type ImportedItem = {
 };
 
 /**  Who says how a request that says nothing is sent. */
-export type InheritedAuthItem = {
-	auth: AuthItem,
+export type InheritedAuthItem = InheritedAuthItem_Serialize | InheritedAuthItem_Deserialize;
+
+/**  Who says how a request that says nothing is sent. */
+export type InheritedAuthItem_Deserialize = {
+	auth: AuthItem_Deserialize,
+	/**  The folder's file. */
+	file: string,
+};
+
+/**  Who says how a request that says nothing is sent. */
+export type InheritedAuthItem_Serialize = {
+	auth: AuthItem_Serialize,
 	/**  The folder's file. */
 	file: string,
 };
@@ -2043,7 +2069,7 @@ export type PastItem_Deserialize = {
 	address: string,
 	path: { [key in string]: string },
 	headers: RowItem_Deserialize[],
-	auth?: AuthItem | null,
+	auth?: AuthItem_Deserialize | null,
 	body: BodyItem_Deserialize,
 	/**  `null`: what its folder says. */
 	followRedirects?: boolean | null,
@@ -2067,7 +2093,7 @@ export type PastItem_Serialize = {
 	address: string,
 	path: { [key in string]: string },
 	headers: RowItem_Serialize[],
-	auth: AuthItem | null,
+	auth: AuthItem_Serialize | null,
 	body: BodyItem_Serialize,
 	/**  `null`: what its folder says. */
 	followRedirects: boolean | null,
@@ -2714,7 +2740,9 @@ hop?: number | null; host: string; problem: RouteProblemItem } |
 /**  The person's proxy did not get to the server. */
 { kind: "notReachedFromProxy"; proxy: string; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
 /**  A file of the body got shorter while it was sent. */
-{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
+{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | 
+/**  A file of the body was written once the request was signed. */
+{ kind: "bodyChanged" } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
 /**  To be decoded it takes more memory than it can. */
 { kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | 
 /**  It was asked for the key of the cookies that are kept. */
@@ -2733,7 +2761,9 @@ hop: number | null; host: string; problem: RouteProblemItem } |
 /**  The person's proxy did not get to the server. */
 { kind: "notReachedFromProxy"; proxy: string; host: string; port: number; detail: string } | { kind: "tls"; host: string; reason: TlsProblemItem; detail: string } | 
 /**  A file of the body got shorter while it was sent. */
-{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
+{ kind: "fileCut"; file: string } | { kind: "fileUnread"; file: string; detail: string } | 
+/**  A file of the body was written once the request was signed. */
+{ kind: "bodyChanged" } | { kind: "lost"; detail: string } | { kind: "notHttp"; detail: string } | { kind: "headersTooLarge" } | { kind: "notDecoded"; encoding: string; detail: string } | 
 /**  To be decoded it takes more memory than it can. */
 { kind: "needsMemory"; encoding: string } | { kind: "notKept"; detail: string } | { kind: "tooLong" } | { kind: "timedOut"; limit: LimitItem; seconds: number } | 
 /**  It was asked for the key of the cookies that are kept. */

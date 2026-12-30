@@ -1634,6 +1634,25 @@ const steps = [
       await page.waitFor("the way to where it is", `document.querySelector('.variable-card button')?.textContent === ${JSON.stringify(variables.editEnvironment)}`);
       await page.press("Escape");
 
+      // A signature has several: each one that is a secret is seen by its variable alone.
+      const kind = `[aria-label="${auth.kind}"]`;
+      const signs = (at) => `.request-auth .field:nth-of-type(${at}) input`;
+      await chooseIn(kind, "aws");
+      for (const [at, text] of ["{{token}}", "typed-by-hand", "{{token}}", "eu-west-1", "s3"].entries()) {
+        await type(signs(at + 1), text);
+        if (text.startsWith("{{")) await page.press("Escape");
+        await holds(signs(at + 1), text);
+      }
+      await page.waitFor("only what is typed hidden", `[...document.querySelectorAll('.tab-panel:not([hidden]) .request-auth .field input')].map((one) => one.type).join() === 'text,password,text,text,text'`);
+      for (const theme of ["dark", "light"]) {
+        await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        await page.accessible(`what signs a request, in the ${theme} theme`);
+        await page.shot(`90-auth-aws-${theme}`);
+      }
+      // Another type keeps what was written for it.
+      await chooseIn(kind, "bearer");
+      await holds(".request-auth .field input", "{{token}}");
+
       // The parameters, and the body.
       await page.choose(request.sections, "parameters");
       await type(rowField(rows.parameter.nameOf, 1), "page");

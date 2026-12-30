@@ -19,7 +19,7 @@ use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::{
-    Answer, Arrival, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
+    Answer, Arrival, AwsField, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
     OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep,
     SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
 };
@@ -479,6 +479,10 @@ pub enum DraftProblemItem {
     KeyInHeader {
         name: String,
     },
+    /// A field that AWS cannot be told.
+    NotForAws {
+        field: AwsFieldItem,
+    },
     /// A file of the body, as the request names it.
     BodyFile {
         file: String,
@@ -549,6 +553,9 @@ impl From<DraftProblem> for DraftProblemItem {
             DraftProblem::ColonInUser => Self::ColonInUser,
             DraftProblem::NoKeyName => Self::NoKeyName,
             DraftProblem::KeyInHeader { name } => Self::KeyInHeader { name },
+            DraftProblem::NotForAws { field } => Self::NotForAws {
+                field: field.into(),
+            },
             DraftProblem::BodyFile { file, problem } => Self::BodyFile {
                 file,
                 problem: problem.into(),
@@ -559,6 +566,28 @@ impl From<DraftProblem> for DraftProblemItem {
                 name,
                 file: file.display().to_string(),
             },
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum AwsFieldItem {
+    AccessKey,
+    SecretKey,
+    SessionToken,
+    Region,
+    Service,
+}
+
+impl From<AwsField> for AwsFieldItem {
+    fn from(field: AwsField) -> Self {
+        match field {
+            AwsField::AccessKey => Self::AccessKey,
+            AwsField::SecretKey => Self::SecretKey,
+            AwsField::SessionToken => Self::SessionToken,
+            AwsField::Region => Self::Region,
+            AwsField::Service => Self::Service,
         }
     }
 }
@@ -816,6 +845,8 @@ pub enum SendProblemItem {
         file: String,
         detail: String,
     },
+    /// A file of the body was written once the request was signed.
+    BodyChanged,
     Lost {
         detail: String,
     },
@@ -908,6 +939,7 @@ impl From<&SendProblem> for SendProblemItem {
                 file: file.display().to_string(),
                 detail,
             },
+            SendProblem::BodyChanged => Self::BodyChanged,
             SendProblem::Lost { detail } => Self::Lost { detail },
             SendProblem::NotHttp { detail } => Self::NotHttp { detail },
             SendProblem::HeadersTooLarge => Self::HeadersTooLarge,

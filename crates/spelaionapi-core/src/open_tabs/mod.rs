@@ -648,6 +648,13 @@ mod tests {
         let bearer = |token: &str| Auth::Bearer {
             token: token.into(),
         };
+        let aws = |access: &str, secret: &str| Auth::Aws {
+            access_key: access.into(),
+            secret_key: secret.into(),
+            session_token: Some("{{t}}".into()),
+            region: "eu-west-1".into(),
+            service: "s3".into(),
+        };
         for (auth, kept, named) in [
             (basic("hunter2"), basic(""), true),
             (basic("{{password}}"), basic("{{password}}"), false),
@@ -663,6 +670,9 @@ mod tests {
                 key("", ApiKeyPlace::Query),
                 true,
             ),
+            (aws("{{a}}", "hunter2"), aws("{{a}}", ""), true),
+            (aws("hunter2", "{{s}}"), aws("", "{{s}}"), true),
+            (aws("{{a}}", "{{s}}"), aws("{{a}}", "{{s}}"), false),
         ] {
             let edited = Edited {
                 auth: Some(auth),

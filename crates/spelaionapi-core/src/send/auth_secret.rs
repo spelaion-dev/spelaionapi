@@ -1,6 +1,7 @@
 //! How a request says who sends it: basic, bearer or an API key, written in what is sent once
-//! their variables are replaced. No problem here says a value: it may be the secret. Kept apart so
-//! that a change here needs a person (`.github/CODEOWNERS`).
+//! their variables are replaced, or the keys that it is signed with when it is sent (`signing`).
+//! No problem here says a value: it may be the secret. Kept apart so that a change here needs a
+//! person (`.github/CODEOWNERS`).
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -9,6 +10,7 @@ use url::form_urlencoded;
 
 use super::draft::DraftProblem;
 use super::outgoing::OutgoingProblem;
+use super::signing::AwsKeys;
 use crate::collections::{ApiKeyPlace, Auth, Together};
 
 /// Where the authentication goes. It holds the secret: it has no `Debug`.
@@ -21,6 +23,8 @@ pub(super) enum Written {
     Parameter {
         pair: String,
     },
+    /// Nothing is written yet: it is made of all that is sent.
+    Signs(AwsKeys),
 }
 
 /// Whether what goes together says who sends it once, and in a place that says that and nothing
@@ -99,6 +103,23 @@ pub(super) fn written(
                 }
             }
         }
+        Auth::Aws {
+            access_key,
+            secret_key,
+            session_token,
+            region,
+            service,
+        } => {
+            let keys = AwsKeys::new(
+                replace(access_key)?,
+                replace(secret_key)?,
+                session_token.as_deref().map(&replace).transpose()?,
+                &replace(region)?,
+                &replace(service)?,
+            );
+            let not_signed = |field| DraftProblem::NotForAws { field };
+            Ok(Some(Written::Signs(keys.map_err(not_signed)?)))
+        }
     }
 }
 
@@ -124,6 +145,33 @@ pub(crate) fn secrets_of(
         }
         Auth::Bearer { token } => vec![of_the_header(replace(token)?)],
         Auth::ApiKey { name, value, .. } => vec![(name.trim().to_owned(), replace(value)?)],
+        Auth::Aws {
+            access_key,
+            secret_key,
+            session_token,
+            region: _,
+            service: _,
+        } => {
+            let access_key = replace(access_key)?;
+            let token = session_token.as_deref().map(&replace).transpose()?;
+            let token = token.unwrap_or_default();
+            // A server of AWS that refuses a signature answers with all that it was made of, and
+            // with the bytes of it too: `41 4b 49 44`.
+            let bytes = |text: &str| {
+                let bytes: Vec<String> = text.bytes().map(|b| format!("{b:02x}")).collect();
+                bytes.join(" ")
+            };
+            let of_the_token = |secret: String| ("X-Amz-Security-Token".to_owned(), secret);
+            vec![
+                of_the_header(bytes(&access_key)),
+                of_the_header(bytes(&access_key).to_uppercase()),
+                of_the_header(access_key),
+                of_the_header(replace(secret_key)?),
+                of_the_token(bytes(&token)),
+                of_the_token(bytes(&token).to_uppercase()),
+                of_the_token(token),
+            ]
+        }
     })
 }
 

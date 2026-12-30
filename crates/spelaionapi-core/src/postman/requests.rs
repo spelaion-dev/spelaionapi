@@ -662,6 +662,17 @@ fn texts_of_auth(auth: Option<&Auth>) -> Vec<&str> {
         Some(Auth::Basic { username, password }) => vec![username, password],
         Some(Auth::Bearer { token }) => vec![token],
         Some(Auth::ApiKey { value, .. }) => vec![value],
+        Some(Auth::Aws {
+            access_key,
+            secret_key,
+            session_token,
+            region,
+            service,
+        }) => [access_key, secret_key, region, service]
+            .into_iter()
+            .chain(session_token)
+            .map(String::as_str)
+            .collect(),
         Some(Auth::None) | None => Vec::new(),
     }
 }

@@ -85,6 +85,7 @@ pub(crate) fn resolve(
     }
     address = with_path(&address, &path)?;
     let mut user = None;
+    let mut is_signed = false;
     match given.auth {
         Auth::None => {}
         Auth::Basic { username, password } => user = Some((username, password)),
@@ -105,6 +106,7 @@ pub(crate) fn resolve(
                 }
             }
         }
+        Auth::Aws { .. } => is_signed = true,
     }
     let mut body = draft.body.clone();
     if secrets == Secrets::Hidden {
@@ -122,6 +124,13 @@ pub(crate) fn resolve(
         if let Some(body) = &mut body {
             hiding.body(body);
         }
+    }
+    if is_signed {
+        // A signature is made as it is sent, and lasts for some minutes. Neither it nor its keys
+        // are ever copied, whatever was asked for: a command would sign nothing with them.
+        let name = "Authorization".to_owned();
+        headers.push(Row::new(&*name, format!("AWS4-HMAC-SHA256 {HIDDEN}")));
+        hiding.hidden.push(name);
     }
     Ok(Resolved {
         address,

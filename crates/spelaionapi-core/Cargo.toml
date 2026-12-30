@@ -49,6 +49,9 @@ uppsala = { workspace = true }
 url = { workspace = true }
 
 [dev-dependencies]
+# The tests' own server for AWS makes each signature again with AWS's code, and not with ours.
+aws-credential-types = { version = "1", features = ["hardcoded-credentials"] }
+aws-sigv4 = "1.8"
 # What `tempfile` takes its names from: a test has to know which one comes next.
 fastrand = "2"
 # The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.

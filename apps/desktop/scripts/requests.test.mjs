@@ -302,6 +302,8 @@ const AUTHS = [
   { type: "basic", username: "ana", password: "{{password}}" },
   { type: "bearer", token: "{{token}}" },
   { type: "apiKey", name: "X-Key", value: "{{key}}", place: "query" },
+  { type: "aws", accessKey: "{{access}}", secretKey: "{{secret}}", sessionToken: null, region: "eu-west-1", service: "s3" },
+  { type: "aws", accessKey: "{{access}}", secretKey: "{{secret}}", sessionToken: "{{session}}", region: "eu-west-1", service: "s3" },
 ];
 
 test("an authentication of any type is what its file says until it is edited", () => {
@@ -327,7 +329,7 @@ test("changing the type of authentication keeps what was written for the others"
 
 test("a new request with a credential of any type is not closed without asking", () => {
   const [blank] = opened(NO_TABS).tabs;
-  for (const name of ["username", "password", "token", "keyName", "keyValue"]) {
+  for (const name of ["username", "password", "token", "keyName", "keyValue", "accessKey", "secretKey", "sessionToken", "region", "service"]) {
     assert.ok(isChanged({ ...blank, auth: { ...blank.auth, [name]: "a" } }), name);
   }
 });

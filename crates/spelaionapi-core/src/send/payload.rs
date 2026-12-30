@@ -3,6 +3,7 @@
 
 use std::collections::VecDeque;
 use std::fs::File;
+use std::future::poll_fn;
 use std::io;
 use std::path::PathBuf;
 use std::pin::Pin;
@@ -12,9 +13,11 @@ use std::time::Instant;
 
 use bytes::Bytes;
 use hyper::body::{Body, Frame, SizeHint};
+use sha2::{Digest as _, Sha256};
 use tokio::io::{AsyncRead, ReadBuf};
 
 use super::error::SendProblem;
+use super::signing::BodyHash;
 
 /// hyper asks for a piece only when it has room for it. In one piece a body of any size would
 /// count as sent at once, and its time as the server's.
@@ -119,6 +122,18 @@ impl Payload {
         written
     }
 
+    /// What it is signed by. It is read in pieces, as it is sent.
+    pub(super) async fn hash(&self) -> Result<BodyHash, SendProblem> {
+        let (mut upload, _) = Upload::new(self.clone(), None);
+        let mut hash = Sha256::new();
+        while let Some(piece) = poll_fn(|cx| upload.poll_piece(cx)).await {
+            hash.update(&piece?);
+            // A long one leaves its place to whoever cancels it.
+            tokio::task::yield_now().await;
+        }
+        Ok(hash.finalize().into())
+    }
+
     /// What it has, in order, with no file read.
     pub(crate) fn shown(&self) -> Vec<BodyShown> {
         let one = |stretch: &Stretch| match stretch {
@@ -174,7 +189,21 @@ pub(super) struct Upload {
     reading: Option<Reading>,
     /// Bytes not handed over yet.
     left: u64,
+    signed: Option<Signed>,
     told: Arc<Told>,
+}
+
+/// What a body was signed as, and what has gone of it.
+struct Signed {
+    as_was: BodyHash,
+    so_far: Sha256,
+}
+
+impl Signed {
+    /// Whether what has gone is the whole of what was signed.
+    fn is_all(&self) -> bool {
+        BodyHash::from(self.so_far.clone().finalize()) == self.as_was
+    }
 }
 
 struct Reading {
@@ -212,7 +241,8 @@ impl Sent {
 pub(super) struct NotRead(SendProblem);
 
 impl Upload {
-    pub fn new(payload: Payload) -> (Self, Sent) {
+    /// `signed` is the hash that it was signed by, if it was: anything else does not go whole.
+    pub fn new(payload: Payload, signed: Option<BodyHash>) -> (Self, Sent) {
         let told = Arc::new(Told::default());
         let left = payload.len();
         // hyper asks an empty body for nothing: it has been sent already.
@@ -223,6 +253,10 @@ impl Upload {
             next: payload.stretches.into(),
             reading: None,
             left,
+            signed: signed.map(|as_was| Signed {
+                as_was,
+                so_far: Sha256::new(),
+            }),
             told: told.clone(),
         };
         (upload, Sent(told))
@@ -315,15 +349,28 @@ impl Body for Upload {
         mut self: Pin<&mut Self>,
         cx: &mut Context<'_>,
     ) -> Poll<Option<Result<Frame<Bytes>, NotRead>>> {
-        let piece = match ready!(self.poll_piece(cx)) {
+        let mut piece = match ready!(self.poll_piece(cx)) {
             None => return Poll::Ready(None),
-            Some(Ok(piece)) => piece,
-            Some(Err(problem)) => {
+            Some(piece) => piece,
+        };
+        let left = piece
+            .as_ref()
+            .map_or(self.left, |piece| self.left - piece.len() as u64);
+        if let (Ok(some), Some(signed)) = (&piece, &mut self.signed) {
+            signed.so_far.update(some);
+            // The server is left without the last piece: it never takes it for a whole one.
+            if left == 0 && !signed.is_all() {
+                piece = Err(SendProblem::BodyChanged);
+            }
+        }
+        let piece = match piece {
+            Ok(piece) => piece,
+            Err(problem) => {
                 let _ = self.told.failed.set(problem.clone());
                 return Poll::Ready(Some(Err(NotRead(problem))));
             }
         };
-        self.left -= piece.len() as u64;
+        self.left = left;
         if self.left == 0 {
             let _ = self.told.ended.set(Instant::now());
         }
@@ -341,8 +388,7 @@ impl Body for Upload {
 
 #[cfg(test)]
 mod tests {
-    use std::future::poll_fn;
-    use std::io::Write as _;
+    use std::io::{Seek as _, SeekFrom, Write as _};
 
     use super::*;
 
@@ -371,9 +417,9 @@ mod tests {
     async fn a_body_goes_whole_in_pieces_and_says_how_long_it_is() {
         let text = b"0123456789".repeat(20_000);
         let (_file, payload) = opened(&text);
-        // Twice, as when a connection gives a request back.
-        for _ in 0..2 {
-            let (mut upload, sent) = Upload::new(payload.clone());
+        // Twice, as when a connection gives a request back. A signed one goes as any other.
+        for signed in [None, Some(payload.hash().await.unwrap())] {
+            let (mut upload, sent) = Upload::new(payload.clone(), signed);
             let mut whole = Vec::new();
             assert_eq!(upload.size_hint().exact(), Some(200_011));
             while let Some(piece) = next(&mut upload).await {
@@ -394,7 +440,8 @@ mod tests {
         let mut empty = Payload::default();
         empty.push("");
         for payload in [Payload::default(), empty] {
-            let (mut upload, sent) = Upload::new(payload);
+            assert_eq!(payload.hash().await, Ok(Sha256::digest("").into()));
+            let (mut upload, sent) = Upload::new(payload, None);
             assert!(sent.at().is_some() && upload.is_end_stream());
             assert!(next(&mut upload).await.is_none());
         }
@@ -405,7 +452,7 @@ mod tests {
         let text = vec![b'x'; 3 * PIECE];
         let (mut file, payload) = opened(&text);
         file.write_all(&text).unwrap();
-        let (mut upload, _) = Upload::new(payload.clone());
+        let (mut upload, _) = Upload::new(payload.clone(), None);
         let mut len = 0;
         while let Some(piece) = next(&mut upload).await {
             len += piece.unwrap().len();
@@ -413,7 +460,11 @@ mod tests {
         assert_eq!(len, "before".len() + text.len() + "after".len());
 
         file.as_file().set_len(PIECE as u64).unwrap();
-        let (mut upload, sent) = Upload::new(payload);
+        let cut = SendProblem::FileCut {
+            file: file.path().to_path_buf(),
+        };
+        assert_eq!(payload.hash().await, Err(cut));
+        let (mut upload, sent) = Upload::new(payload, None);
         let problem = loop {
             match next(&mut upload).await.unwrap() {
                 Ok(piece) => assert_ne!(piece, "after", "as if nothing was missing"),
@@ -424,5 +475,32 @@ mod tests {
         assert_eq!(problem, SendProblem::FileCut { file });
         assert_eq!(sent.problem(), Some(problem));
         assert!(sent.at().is_none());
+    }
+
+    /// What was read to sign it is what is sent: a file that is written meanwhile does not go
+    /// whole, though it has as much as it had.
+    #[tokio::test]
+    async fn a_file_that_changes_once_it_is_signed_ends_the_send() {
+        let text = vec![b'x'; 3 * PIECE];
+        let (mut file, payload) = opened(&text);
+        let hash = payload.hash().await.unwrap();
+        let whole = [b"before", &text[..], b"after"].concat();
+        assert_eq!(hash, BodyHash::from(Sha256::digest(&whole)));
+
+        file.seek(SeekFrom::Start(PIECE as u64)).unwrap();
+        file.write_all(b"y").unwrap();
+        file.flush().unwrap();
+        let (mut upload, sent) = Upload::new(payload, Some(hash));
+        let mut len = 0;
+        let problem = loop {
+            match next(&mut upload).await.unwrap() {
+                Ok(piece) => len += piece.len(),
+                Err(problem) => break problem,
+            }
+        };
+        assert_eq!(problem, SendProblem::BodyChanged);
+        assert_eq!(sent.problem(), Some(problem));
+        assert!(sent.at().is_none());
+        assert_eq!(len, whole.len() - "after".len());
     }
 }

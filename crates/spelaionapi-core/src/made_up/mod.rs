@@ -170,6 +170,17 @@ impl MadeUp {
             }
             Auth::Bearer { token } => self.in_line(token),
             Auth::ApiKey { value, .. } => self.in_line(value),
+            Auth::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            } => {
+                let keys = [access_key, secret_key].into_iter().chain(session_token);
+                keys.chain([region, service])
+                    .for_each(|value| self.in_line(value));
+            }
         }
     }
 

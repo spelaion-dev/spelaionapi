@@ -109,7 +109,7 @@
       ]
     },
     "Auth": {
-      "description": "How a request says who sends it. A `token`, a `password` and an API key's `value` hold a\nvariable: the secret itself is written only in an environment.",
+      "description": "How a request says who sends it. A `token`, a `password`, an API key's `value` and the keys that\nit is signed with hold a variable: the secret itself is written only in an environment.",
       "oneOf": [
         {
           "description": "With nothing, even if a folder says how.",
@@ -193,6 +193,50 @@
             "name",
             "value",
             "in"
+          ]
+        },
+        {
+          "description": "Signature Version 4 of AWS, made over what is sent, when it is.",
+          "type": "object",
+          "properties": {
+            "access_key": {
+              "description": "Holds a variable, such as `{{aws_access_key}}`.",
+              "type": "string",
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
+            },
+            "region": {
+              "description": "Such as `eu-west-1`.",
+              "type": "string"
+            },
+            "secret_key": {
+              "description": "Holds a variable, such as `{{aws_secret_key}}`. It signs, and is never sent.",
+              "type": "string",
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
+            },
+            "service": {
+              "description": "As AWS calls it to sign: `s3`, or `execute-api` for an API Gateway.",
+              "type": "string"
+            },
+            "session_token": {
+              "description": "Of keys that last for a while. Holds a variable, such as `{{aws_session_token}}`: one\nthat is worth nothing sends none.",
+              "type": [
+                "string",
+                "null"
+              ],
+              "pattern": "\\{\\{[A-Za-z0-9_.-]+\\}\\}"
+            },
+            "type": {
+              "type": "string",
+              "const": "aws"
+            }
+          },
+          "additionalProperties": false,
+          "required": [
+            "type",
+            "access_key",
+            "secret_key",
+            "region",
+            "service"
           ]
         }
       ]

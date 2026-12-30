@@ -115,6 +115,18 @@ impl Inside {
                 };
                 self.add(part, named(part, &name, Some(&value)));
             }
+            Auth::Aws {
+                access_key,
+                secret_key,
+                session_token,
+                region,
+                service,
+            } => {
+                let keys = [access_key, secret_key].into_iter().chain(session_token);
+                for text in keys.chain([region, service]) {
+                    self.add(Part::Auth, text);
+                }
+            }
         }
     }
 }

@@ -1,9 +1,9 @@
-//! The secrets of a send that are known only once it is on its way: the cookies that go with it, and
-//! the passwords that the proxy and the SSH servers that it goes by are told. Kept apart so that a
-//! change here needs a person (`.github/CODEOWNERS`).
+//! The secrets of a send that are known only once it is on its way: the cookies that go with it, what
+//! it is signed with, and the passwords that the proxy and the SSH servers that it goes by are told.
+//! Kept apart so that a change here needs a person (`.github/CODEOWNERS`).
 //!
-//! What comes back may have the cookies, and the proxy's password, since a proxy can answer in the
-//! server's place. Whoever keeps or shows any of it takes them out first, and asks for them then:
+//! What comes back may have the cookies and the signature, and the proxy's password, since a proxy
+//! can answer in the server's place. Whoever keeps or shows any of it takes them out first, and asks for them then:
 //! more may have gone since (`add_to`). An SSH server only carries what others say, so its password
 //! is looked for just in what it says itself, as the way fails (`out_of`): an answer has it by
 //! chance alone, as `admin`.
@@ -28,6 +28,8 @@ pub(crate) struct SentSecrets(Arc<Mutex<Vec<Sent>>>);
 enum Sent {
     /// As their `Cookie` header had them.
     Cookies(String),
+    /// What was made for this request alone, as a signature.
+    Whole(String),
     /// What a proxy is told of who goes by it.
     Proxy { user: String, password: Secret },
     /// What an SSH server is told to let the person in.
@@ -49,6 +51,10 @@ impl SentSecrets {
 
     pub(super) fn note_cookies(&self, cookies: &str) {
         self.all().push(Sent::Cookies(cookies.to_owned()));
+    }
+
+    pub(super) fn note_whole(&self, secret: &str) {
+        self.all().push(Sent::Whole(secret.to_owned()));
     }
 
     pub(super) fn note_proxy(&self, user: &str, password: &Secret) {
@@ -81,6 +87,7 @@ impl SentSecrets {
         for sent in self.all().iter() {
             match sent {
                 Sent::Cookies(cookies) => known.add_written("", cookies),
+                Sent::Whole(secret) => known.add("", secret),
                 Sent::Proxy { user, password } => known.add_basic(user, password.expose()),
                 Sent::Hop(_) => {}
                 Sent::Way(way) => way.add_to(known),
@@ -94,7 +101,7 @@ impl SentSecrets {
             match sent {
                 Sent::Hop(password) => known.add("", password.expose()),
                 Sent::Way(way) => way.add_hops_to(known),
-                Sent::Cookies(_) | Sent::Proxy { .. } => {}
+                Sent::Cookies(_) | Sent::Whole(_) | Sent::Proxy { .. } => {}
             }
         }
     }
@@ -125,6 +132,7 @@ impl SentSecrets {
             // A proxy that says in which ways it is told who goes by it has been told nothing.
             SendProblem::Proxy(_)
             | SendProblem::FileCut { .. }
+            | SendProblem::BodyChanged
             | SendProblem::HeadersTooLarge
             | SendProblem::NeedsMemory { .. }
             | SendProblem::TooLong
@@ -175,6 +183,8 @@ mod tests {
         sent.note_cookies("sid=c00kie-of-mine");
         let without_cookie = "***, proxied-by-me, bWU6cHJveGllZC1ieS1tZQ==, h0p-of-mine";
         assert_eq!(out_of(said), without_cookie);
+        sent.note_whole("s1gned-by-me");
+        assert_eq!(out_of("Signature=s1gned-by-me"), "Signature=***");
         // The way is noted before it is told anything.
         let way = SentSecrets::default();
         sent.note_way(&way);
