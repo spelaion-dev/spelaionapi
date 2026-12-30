@@ -155,16 +155,23 @@ pub(super) async fn send(ready: Ready, limits: AgentLimits) -> Result<Answered, 
     }
     let state = sending.ended().await;
     let told = blocking(move || told(trace, &state, unverified, stopped, limits));
-    told.await.map_err(|_| Refused::NotTold)?
+    once_sent(told.await.ok().flatten())
 }
 
+/// What is told of a send that was made. `None`: something of this program failed after it. It is
+/// never told as refused, which says that nothing was sent.
+fn once_sent(told: Option<Result<Answered, Refused>>) -> Result<Answered, Refused> {
+    told.unwrap_or(Err(Refused::NotTold))
+}
+
+/// `None`: it cannot be told.
 fn told(
     mut trace: Trace,
     state: &SendState,
     unverified: bool,
     stopped: Option<Stopped>,
     limits: AgentLimits,
-) -> Result<Answered, Refused> {
+) -> Option<Result<Answered, Refused>> {
     // The history does not keep why a stream was cut.
     let stopped = stopped.or_else(|| is_too_long(state).then_some(Stopped::TooBig));
     // An answer that points somewhere gives keys too, and the last one repeats them.
@@ -173,9 +180,8 @@ fn told(
     }
     let is_encoded = matches!(state, SendState::Done(answer)
         if answer.head.is_still_encoded() || is_in_pieces(answer, limits.body));
-    let told = trace.told(state).map_err(|_| Refused::NotTold)?;
-    let (state, kept) = told.ok_or(Refused::NotTold)?;
-    match state {
+    let (state, kept) = trace.told(state).ok()??;
+    let refused = match state {
         SendState::Done(answer) => {
             let (body, body_told) = if is_encoded {
                 (None, BodyTold::Encoded)
@@ -199,7 +205,7 @@ fn told(
                 some.push((name.clone(), value));
             }
             let took = answer.timings.total_after(&answer.hops);
-            Ok(Answered {
+            return Some(Ok(Answered {
                 address: shortened(&without_keys(trace.address()), MOST_ADDRESS),
                 status: *status,
                 reason: shortened(reason, MOST_ADDRESS),
@@ -221,19 +227,20 @@ fn told(
                 server_not_verified: unverified,
                 stopped,
                 milliseconds: u64::try_from(took.as_millis()).unwrap_or(u64::MAX),
-            })
+            }));
         }
-        SendState::Failed(failure) => Err(match stopped {
+        SendState::Failed(failure) => match stopped {
             Some(why) => Refused::Stopped(why),
             None => Refused::Failed(Box::new(failure.error.clone())),
-        }),
-        SendState::Cancelled => Err(stopped.map_or(Refused::NotTold, Refused::Stopped)),
+        },
+        SendState::Cancelled => Refused::Stopped(stopped?),
         SendState::Preparing
         | SendState::Connecting { .. }
         | SendState::Asking(_)
         | SendState::Waiting
-        | SendState::Downloading { .. } => Err(Refused::NotTold),
-    }
+        | SendState::Downloading { .. } => return None,
+    };
+    Some(Err(refused))
 }
 
 /// Whether the start of its body, up to `most` bytes, still has the pieces of `aws-chunked`, each
@@ -313,29 +320,25 @@ fn is_too_long(state: &SendState) -> bool {
     error.problem == SendProblem::TooLong
 }
 
-/// The start of the body that the history would keep, up to `most` bytes.
-fn body_of(
-    answer: &Answer,
-    kept: BodyKept,
-    most: usize,
-) -> Result<(Option<String>, BodyTold), Refused> {
+/// The start of the body that the history would keep, up to `most` bytes. `None`: it cannot be read.
+fn body_of(answer: &Answer, kept: BodyKept, most: usize) -> Option<(Option<String>, BodyTold)> {
     let told = match kept {
         BodyKept::Whole => BodyTold::Whole,
         BodyKept::Start => BodyTold::Start,
         // It was asked for with its responses, and nothing makes room here.
         BodyKept::NotText | BodyKept::TurnedOff | BodyKept::MadeRoom => {
-            return Ok((None, BodyTold::NotText));
+            return Some((None, BodyTold::NotText));
         }
-        BodyKept::MayHaveSecret => return Ok((None, BodyTold::MayHaveSecret)),
+        BodyKept::MayHaveSecret => return Some((None, BodyTold::MayHaveSecret)),
     };
-    let mut bytes = answer.body.bytes(0, most).map_err(|_| Refused::NotTold)?;
+    let mut bytes = answer.body.bytes(0, most).ok()?;
     let is_cut = answer.body.len() > bytes.len() as u64;
     // The end can be in the middle of a character.
     if let Err(error) = std::str::from_utf8(&bytes) {
         bytes.truncate(error.valid_up_to());
     }
-    let text = String::from_utf8(bytes).map_err(|_| Refused::NotTold)?;
-    Ok((Some(text), if is_cut { BodyTold::Start } else { told }))
+    let text = String::from_utf8(bytes).ok()?;
+    Some((Some(text), if is_cut { BodyTold::Start } else { told }))
 }
 
 fn why_not_followed(why: NotFollowed) -> &'static str {
@@ -347,5 +350,43 @@ fn why_not_followed(why: NotFollowed) -> &'static str {
         NotFollowed::SecretElsewhere => "a secret would go to another server",
         NotFollowed::Asks => "the person would have to be asked",
         NotFollowed::NotInHosts => "its server is not in the environment's `hosts`",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use spelaion_files::secret_reading::SecretSources;
+
+    use super::*;
+    use crate::agents::CallEnd;
+    use crate::environments::{RequestOf, Step, Unsent};
+    use crate::proxy::PersonsProxy;
+    use crate::send::Draft;
+
+    #[test]
+    fn a_send_that_cannot_be_told_is_not_said_to_be_refused() {
+        for state in [SendState::Waiting, SendState::Cancelled] {
+            let unsent = Unsent {
+                draft: Draft {
+                    method: "GET".into(),
+                    address: "http://a".into(),
+                    ..Draft::default()
+                },
+                given: None,
+                environment: None,
+                request: RequestOf::New,
+                proxy: PersonsProxy::directly(),
+                trusted: None,
+            };
+            let trace = match unsent.prepare(&SecretSources::system()).unwrap() {
+                Step::Ready(ready) => ready.into_trace(),
+                other => panic!("{other:?}"),
+            };
+            let told = told(trace, &state, false, None, AgentLimits::default());
+            assert!(told.is_none(), "{told:?}");
+            // Refused says that nothing was sent.
+            let end = once_sent(told).unwrap_err().end();
+            assert!(matches!(end, CallEnd::Failed { .. }), "{end:?}");
+        }
     }
 }

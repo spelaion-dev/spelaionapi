@@ -1,6 +1,6 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import { type CallItem, type CommandError_Serialize as CommandError, commands } from "./bindings";
-import { type CallsPage, readAgain } from "./calls";
+import { type CallsPage, type CallsReader, callsReader } from "./calls";
 
 export type CallsState = {
   /** `null` until they are read. The last one first. */
@@ -19,38 +19,26 @@ export type CallsState = {
 export function useCalls(): CallsState {
   const [page, setPage] = useState<CallsPage<CallItem> | null>(null);
   const [error, setError] = useState<CommandError | null>(null);
-  /** Counts what is asked, so that an answer that comes late changes nothing. */
-  const asked = useRef(0);
-  const read = useCallback(async (before: number | null) => {
-    asked.current += 1;
-    const turn = asked.current;
-    const result = await commands.listCalls(before);
-    if (turn !== asked.current) return;
-    if (result.status === "error") {
-      setError(result.error);
-      return;
-    }
-    setError(null);
-    const { calls, more } = result.data;
-    setPage((now) => (before === null || now === null ? readAgain({ calls, more }, now) : { calls: [...now.calls, ...calls], more }));
-  }, []);
+  const reader = useRef<CallsReader | null>(null);
   useEffect(() => {
-    const refresh = () => void read(null);
-    refresh();
-    window.addEventListener("focus", refresh);
-    return () => {
-      window.removeEventListener("focus", refresh);
-      asked.current += 1;
+    const show = (next: CallsPage<CallItem>) => {
+      setError(null);
+      setPage(next);
     };
-  }, [read]);
-  const last = page?.calls[page.calls.length - 1];
+    const own = callsReader(commands.listCalls, show, setError);
+    reader.current = own;
+    own.refresh();
+    window.addEventListener("focus", own.refresh);
+    return () => {
+      window.removeEventListener("focus", own.refresh);
+      own.stop();
+    };
+  }, []);
   return {
     calls: page?.calls ?? null,
     more: page?.more ?? false,
     error,
-    refresh: useCallback(() => void read(null), [read]),
-    older: () => {
-      if (last !== undefined) void read(last.id);
-    },
+    refresh: useCallback(() => reader.current?.refresh(), []),
+    older: useCallback(() => reader.current?.older(), []),
   };
 }

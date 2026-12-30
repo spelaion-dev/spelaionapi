@@ -23,7 +23,6 @@ use std::sync::{Arc, Mutex, PoisonError};
 use std::time::Duration;
 
 use serde::Serialize;
-use spelaion_files::is_hidden_char;
 use spelaion_files::secret_reading::SecretSources;
 use tokio::sync::Semaphore;
 use tokio::time::Instant;
@@ -40,6 +39,7 @@ use crate::secrets::Hiding;
 use crate::send::{Draft, SendError, address_with};
 use crate::settings::load_settings;
 use crate::trust::TrustedFolders;
+use crate::unseen::is_unseen;
 use access::Access;
 use keys::without_keys;
 use places::Places;
@@ -569,8 +569,9 @@ fn shown(text: &str) -> String {
 
 /// The first `most` letters of `text`, in one line, without what is not seen or turns it around.
 fn shortened(text: &str, most: usize) -> String {
-    let one_line = |letter: char| if letter.is_control() { ' ' } else { letter };
-    let mut letters = text.chars().map(one_line).filter(|c| !is_hidden_char(*c));
+    let ends_line = |c: char| c.is_control() || matches!(c, '\u{2028}' | '\u{2029}');
+    let one_line = |letter: char| if ends_line(letter) { ' ' } else { letter };
+    let mut letters = text.chars().map(one_line).filter(|c| !is_unseen(*c));
     let mut short: String = letters.by_ref().take(most).collect();
     if letters.next().is_some() {
         short.push('…');

@@ -290,6 +290,43 @@ mod tests {
     }
 
     #[test]
+    fn what_is_not_seen_is_not_kept_of_what_an_agent_says() {
+        let personal = tempfile::tempdir().unwrap();
+        let audit = Audit::open(personal.path()).unwrap();
+        for (said, kept) in [
+            ("a\u{61c}b", "ab"),
+            ("a\u{ad}b\u{2060}c", "abc"),
+            ("a\u{2028}b\u{2029}c\nd", "a b c d"),
+            ("a\u{e0001}\u{e0041}\u{e007f}b", "ab"),
+            ("a\u{200b}\u{202e}\u{feff}b", "ab"),
+            ("a\u{3164}\u{fe0f}\u{2800}b", "ab"),
+            ("ñ 漢 👍 é", "ñ 漢 👍 é"),
+        ] {
+            let text = || said.to_owned();
+            let asked = Asked {
+                client: text(),
+                tool: text(),
+                request: Some(text()),
+                environment: Some(text()),
+            };
+            let id = audit.begin(&asked).unwrap();
+            audit.end(id, &CallEnd::Refused { detail: text() }).unwrap();
+            let call = audit.list(None, 1).unwrap().remove(0);
+            let text = || kept.to_owned();
+            assert_eq!(
+                call.asked,
+                Asked {
+                    client: text(),
+                    tool: text(),
+                    request: Some(text()),
+                    environment: Some(text()),
+                }
+            );
+            assert_eq!(call.end, Some(CallEnd::Refused { detail: text() }));
+        }
+    }
+
+    #[test]
     fn reading_what_was_asked_makes_no_audit() {
         let personal = tempfile::tempdir().unwrap();
         assert_eq!(calls(personal.path(), None, 9).unwrap(), []);

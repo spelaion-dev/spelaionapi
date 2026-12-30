@@ -12,6 +12,7 @@ mod tests;
 mod toml;
 
 use std::ffi::OsStr;
+use std::fs::{File, TryLockError};
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
 use std::time::Duration;
@@ -244,8 +245,11 @@ pub enum Setup {
     Unusable(ClientFileError),
 }
 
-/// Whether the client whose file is `file` starts `program`. Waits for the disk.
+/// Whether the client whose file is `file` starts `program`. What an app that ended in the middle of
+/// writing it left beside it is deleted: nobody may ask for it to be written again. Waits for the
+/// disk.
 pub fn setup_of(client: McpClient, file: &Path, program: &Program) -> Setup {
+    delete_leftovers(file);
     let text = match read(file) {
         Ok(text) => text.unwrap_or_default(),
         Err(error) => return Setup::Unusable(error),
@@ -265,6 +269,8 @@ pub fn setup_of(client: McpClient, file: &Path, program: &Program) -> Setup {
 /// Makes the client whose file is `file` start `program`. It makes the file if it is not there, but
 /// not the client's folder. Waits for the disk.
 pub fn set_up(client: McpClient, file: &Path, program: &Program) -> Result<(), ClientFileError> {
+    // Before anything that ends this: our entry may be right already.
+    delete_leftovers(file);
     if !program.is_found {
         return Err(ClientFileError::NoProgram);
     }
@@ -289,20 +295,34 @@ pub fn set_up(client: McpClient, file: &Path, program: &Program) -> Result<(), C
         return Err(ClientFileError::Unexpected);
     }
     let after = format!("{mark}{changed}");
+    replace(file, before.as_deref(), &after, || {})
+}
+
+/// Puts `after` in the place of what `file` said, `before`. `once_whole` is what happens when the new
+/// file is whole and is not in its place yet: only the tests have something to do there.
+fn replace(
+    file: &Path,
+    before: Option<&str>,
+    after: &str,
+    once_whole: impl FnOnce(),
+) -> Result<(), ClientFileError> {
     let not_written = |error: io::Error| ClientFileError::NotWritten(error.to_string());
     // Replacing it would go over that, but on Windows.
     if std::fs::metadata(file).is_ok_and(|file| file.permissions().readonly()) {
         return Err(not_written(io::ErrorKind::PermissionDenied.into()));
     }
-    delete_leftovers(file);
     // Some of these programs write their file at any time. It is looked at when the new one is
     // whole: between that and its change of name there is still an instant, which cannot be closed,
     // as none of them says that it is writing.
     let mut has_changed = false;
     let replaced = atomic::replace_with(file, NewFileMode::OwnerOnly, |new| {
+        // Another app sees by it that this one is not a leftover. The system takes it off when this
+        // program ends, however it ends. Where there are no locks, only its age says it.
+        let _ = new.try_lock();
         new.write_all(after.as_bytes())?;
         new.sync_all()?;
-        has_changed = !read(file).is_ok_and(|now| now == before);
+        once_whole();
+        has_changed = !read(file).is_ok_and(|now| now.as_deref() == before);
         if has_changed {
             return Err(io::Error::other("it changed"));
         }
@@ -319,9 +339,11 @@ fn has_folder(file: &Path) -> bool {
 }
 
 /// Deletes the new files that were left half written beside `file`, by an app that ended in the
-/// middle: they have all that it says. A recent one may be of an app that is writing now.
+/// middle: they have all that it says. The ones that are being written now stay.
 fn delete_leftovers(file: &Path) {
     const RECENT: Duration = Duration::from_secs(60 * 60);
+    // This app has not ended.
+    let of_this_app = format!("{}-", std::process::id());
     // They are beside what a link points to.
     let file = file.canonicalize().unwrap_or_else(|_| file.to_path_buf());
     let (Some(folder), Some(name)) = (file.parent(), file.file_name().and_then(OsStr::to_str))
@@ -334,13 +356,22 @@ fn delete_leftovers(file: &Path) {
             let number = name
                 .strip_prefix(&start)
                 .and_then(|name| name.strip_suffix(".spelaion-tmp"));
-            number.is_some_and(|number| number.chars().all(|c| c == '-' || c.is_ascii_digit()))
+            number.is_some_and(|number| {
+                !number.starts_with(&of_this_app)
+                    && number.chars().all(|c| c == '-' || c.is_ascii_digit())
+            })
         });
+        let is_file = || one.file_type().is_ok_and(|kind| kind.is_file());
         let is_old = || {
             let written = one.metadata().and_then(|one| one.modified()).ok();
             written.is_some_and(|at| at.elapsed().is_ok_and(|since| since > RECENT))
         };
-        if is_ours && is_old() {
+        let is_left = || match File::open(one.path()).map(|one| one.try_lock()) {
+            Ok(Ok(())) => true,
+            Ok(Err(TryLockError::WouldBlock)) => false,
+            Ok(Err(TryLockError::Error(_))) | Err(_) => is_old(),
+        };
+        if is_ours && is_file() && is_left() {
             let _ = std::fs::remove_file(one.path());
         }
     }
