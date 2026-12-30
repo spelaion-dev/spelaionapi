@@ -197,6 +197,14 @@ jobs:
             xdg-desktop-portal
           dbus-run-session -- bash testing/system-proxy/run.sh
           XDG_CURRENT_DESKTOP=KDE dbus-run-session -- bash testing/system-proxy/run.sh
+      # In the runner's own session, with its systemd, its settings and a keychain. The program is the
+      # one that was built for its tests.
+      - name: An agent's server, which is started with almost nothing (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get -o Acquire::Retries=5 install -y --no-install-recommends dbus-user-session \
+            dconf-gsettings-backend dconf-service gnome-keyring libsecret-tools
+          python3 testing/system-proxy/agents.py target/debug/spelaionapi
       # Its library says `test = false`, so `--workspace` skips them: named, they run. Nobody has
       # tried them on macOS.
       - name: The desktop app's own tests (Linux and Windows)

@@ -64,6 +64,8 @@ fn main() -> ExitCode {
 }
 
 fn mcp() -> ExitCode {
+    // Before anything else: it may start this program again.
+    let system = spelaionapi_mcp::system();
     let runtime = match tokio::runtime::Runtime::new() {
         Ok(runtime) => runtime,
         Err(error) => {
@@ -71,7 +73,7 @@ fn mcp() -> ExitCode {
             return ExitCode::FAILURE;
         }
     };
-    let ended = runtime.block_on(spelaionapi_mcp::serve_stdio());
+    let ended = runtime.block_on(spelaionapi_mcp::serve_stdio(system));
     // With its client gone there is nobody to wait for: what is on its way is dropped.
     runtime.shutdown_background();
     match ended {

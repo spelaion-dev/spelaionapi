@@ -17,7 +17,7 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | Where | What |
 |---|---|
 | `crates/spelaionapi-core` | The core: everything the adapters share, with requests and folders as files. See [below](#the-core). |
-| `crates/spelaionapi-mcp` | The MCP server ([`mcp.md`](mcp.md)): two tools, `list_requests` and `send_request`, over what the core's `agents` says. It decides nothing: it reads the arguments, refuses the ones that it does not know, which go to the audit too, and marks each result as data. |
+| `crates/spelaionapi-mcp` | The MCP server ([`mcp.md`](mcp.md)): two tools, `list_requests` and `send_request`, over what the core's `agents` says. It decides nothing: it reads the arguments, refuses the ones that it does not know, which go to the audit too, and marks each result as data. On Linux it is started again with what it lacks of the person's session (`session.rs`), which has nothing of this product. |
 | `crates/spelaionapi-system-proxy` | Which proxy the system says for a server, for the core to go by. It only reads. On Linux it is GLib that knows the desktop's settings; an AppImage carries another, which only knows GNOME's, so in the other desktops that have them their own service is asked, and no answer is an error. Windows and GLib run the automatic file (PAC) in their own services; macOS does only through an interface that needs `unsafe`, so there it is told that there is one and it is not run. No script is ever run in this process. |
 | `schema` | The JSON Schemas of those files, for editors. Generated from the core's types: a test fails when they are not up to date, and says how to write them. |
 | `apps/cli` | The `spelaionapi` command. Today, `--version` and `check`, which looks at a repository's `.spelaion/` for its CI or a pre-commit hook: it writes each problem as `file:line:column: error: …` and ends with 0 when the folder is well, 1 when it is not (with `--strict`, for a warning too) and 2 when it could not look; and `mcp`, which attends one agent's program on standard input and output, where nothing else is written. |
@@ -25,7 +25,7 @@ agent asks into a call to the core, and shows what it answers. The core never de
 | `apps/desktop/src-tauri` | The app itself, in Tauri 2. See [below](#the-app). |
 | `apps/desktop/macros` | `#[command]`: a Tauri command that answers with an error when it panics, instead of never. |
 | `testing/docker` | The servers tests run against: HTTP, HTTPS and a route of two bastions. Its README says what each is for. |
-| `testing/system-proxy` | The script that sets the proxy of GitHub's own runners in each way that a person can, and checks what the app reads. It refuses to run anywhere else. Another does the same from inside the AppImage of a release. |
+| `testing/system-proxy` | The script that sets the proxy of GitHub's own runners in each way that a person can, and checks what the app reads. It refuses to run anywhere else. Another does the same from inside the AppImage of a release, and another starts `spelaionapi mcp` as an agent's program does, with almost nothing, and looks at which way its requests go. |
 | `spikes` | Throwaway code behind an ADR's evidence. Each is its own Cargo workspace: the product never depends on one, and CI does not build them. |
 
 What would be sent can be seen before it is (`environments/preview.rs` in the core): the same code

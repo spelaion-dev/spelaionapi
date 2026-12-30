@@ -2,6 +2,9 @@
 //! sends one as it is saved. What it may do, and what it is told, is decided in the core
 //! (`spelaionapi_core::agents`): here is only how it is said in MCP.
 
+#[cfg(target_os = "linux")]
+mod session;
+
 use std::borrow::Cow;
 use std::path::Path;
 use std::sync::Arc;
@@ -18,6 +21,8 @@ use serde::{Deserialize, Serialize};
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::agents::{AgentLimits, Agents, Asked, AuditError, ListRequests, Refusal};
 use spelaionapi_core::proxy::SystemProxy;
+#[cfg(target_os = "linux")]
+use spelaionapi_core::proxy::{ProxyFor, SystemProxyError};
 use spelaionapi_system_proxy::System;
 
 /// What goes with each result: whoever wrote what is in it is not the person.
@@ -250,14 +255,42 @@ fn tools() -> Vec<Tool> {
     ]
 }
 
+/// Who says the system's proxy to a server that begins. It is the first thing for its program to do: on
+/// Linux it may start again, with what it was not given of the person's session.
+pub fn system() -> Arc<dyn SystemProxy> {
+    #[cfg(target_os = "linux")]
+    if let Err(problem) = session::join() {
+        use std::io::Write as _;
+        // With nobody who reads it, it goes on too.
+        let _ = writeln!(std::io::stderr(), "spelaionapi mcp: {problem}");
+        return Arc::new(NotJoined(problem));
+    }
+    Arc::new(System)
+}
+
+/// The system of a person whose session is there and did not say what it has. It may have a proxy, so
+/// what would go by it is not sent. The agent is told so, and the audit has why.
+#[cfg(target_os = "linux")]
+struct NotJoined(session::NotJoined);
+
+#[cfg(target_os = "linux")]
+impl SystemProxy for NotJoined {
+    fn proxies(&self, _: &ProxyFor) -> Result<Vec<String>, SystemProxyError> {
+        let why = format!("{}, and it is asked only when this server starts", self.0);
+        Err(SystemProxyError::NotRead(why))
+    }
+}
+
 /// `spelaionapi mcp`: attends one client on standard input and output, over the person's own
-/// folder.
-pub async fn serve_stdio() -> Result<(), McpError> {
+/// folder. The proxy is what `system` says.
+pub async fn serve_stdio(system: Arc<dyn SystemProxy>) -> Result<(), McpError> {
     let personal = spelaionapi_core::personal_folder().ok_or(McpError::NoPersonalFolder)?;
+    #[cfg(target_os = "linux")]
+    spelaionapi_system_proxy::attend();
     McpServer::open(
         &personal,
         SecretSources::system(),
-        Arc::new(System),
+        system,
         AgentLimits::default(),
     )?
     .serve(rmcp::transport::stdio())
