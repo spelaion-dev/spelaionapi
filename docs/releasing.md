@@ -110,10 +110,19 @@ builds are given no secret, and the key is only in a job of its own, `sign`:
   `update-key-check.yml`, with the digest that GitHub shows for that file.
 - Another job checks each signature against the public key of the repository.
 
+The builds start from nothing too. CI keeps in `main` what the dependencies compile to
+(`caches.yml`), and nobody signs a cache: whoever read a bad one would build with it. So
+`cache-mode: none` in `release.yml` has GitHub give a release no way to read them.
+
+The first time that `main` gets `caches.yml`, run it by hand right after the merge: Actions, Caches,
+"Run workflow", on `main`. From that moment the pushes to `dev` save no cache for Linux or Windows,
+and its schedule can take four hours or more to start: until then nobody would save them.
+
 `apps/desktop/scripts/signing-workflows.test.mjs` fails when any other job of any workflow has a
-secret or an environment, when the one that signs runs something else, and when the rules of the
-environment are not checked first. What this does not stop is a package that puts something of its
-own in the program: what gets into it is looked at when the dependencies change (`deny.toml`).
+secret or an environment, when the one that signs runs something else, when the rules of the
+environment are not checked first, and when a release can read a cache. What this does not stop is
+a package that puts something of its own in the program: what gets into it is looked at when the
+dependencies change (`deny.toml`).
 
 ## Signing by Windows and by Apple
 

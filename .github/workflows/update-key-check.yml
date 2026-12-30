@@ -14,6 +14,9 @@ on:
 # Nothing by default: each job says what it needs.
 permissions: {}
 
+# As in release.yml: nothing that another run left.
+cache-mode: none
+
 jobs:
   rules:
     name: The signing environment waits for a person

@@ -10,6 +10,9 @@ inputs:
   keep:
     description: "Whether they are kept for the next runs, and taken from the ones before."
     default: "true"
+  save:
+    description: "Whether this run saves them too, when it is not a push."
+    default: "false"
 runs:
   using: composite
   steps:
@@ -34,8 +37,8 @@ runs:
         PACKAGES: ${{ inputs.packages }}
         FOLDER: ${{ runner.temp }}/system-packages/${{ steps.plan.outputs.names }}
       run: bash "$GITHUB_ACTION_PATH/packages.sh" install "$FOLDER" $PACKAGES
-    # As the other caches: saved only by pushes to `dev` and `main`, and read by the rest.
-    - if: inputs.keep == 'true' && github.event_name == 'push' && steps.kept.outputs.cache-hit != 'true'
+    # Saved only by pushes to `dev` and `main` and by caches.yml, and read by the rest.
+    - if: inputs.keep == 'true' && (github.event_name == 'push' || inputs.save == 'true') && steps.kept.outputs.cache-hit != 'true'
       uses: actions/cache/save@55cc8345863c7cc4c66a329aec7e433d2d1c52a9 # v6.1.0
       with:
         path: ${{ runner.temp }}/system-packages/${{ steps.plan.outputs.names }}
