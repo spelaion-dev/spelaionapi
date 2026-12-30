@@ -10,7 +10,7 @@ use super::bodies::{Kind, as_fields, of_a_form};
 use super::documents::{At, decoded};
 use super::node::{Fields, Node};
 use super::reader::{Reader, Says, TooMuch, has_secret, short};
-use super::samples::{LARGEST, Samples, said_by};
+use super::samples::{LARGEST, Samples, kind, said_by};
 use crate::collections::{Request, Row, is_variable_name};
 use crate::postman::{What, for_people};
 use crate::secrets::Said;
@@ -447,20 +447,30 @@ impl<'a> Reader<'a> {
         };
         let schema = one.get("schema").or_else(|| media?.get("schema"));
         let mut samples = Samples::new(self.documents, false, LARGEST);
+        let mut has_one = false;
         let mut value = match one.get("example").or_else(|| media?.get("example")) {
             Some(own) => samples.copy(own.node),
             None => None,
         };
         if value.is_none() {
             let of_media = media.and_then(|media| media.fields("examples").next());
-            let examples = one.fields("examples").next().or(of_media);
-            if let Some((_, example)) = examples
+            let own = one.fields("examples").next();
+            if let Some((_, example)) = own.or(of_media)
                 && let Some(example) = self.follow(example, place)?
             {
                 value = match said_by(example, false) {
                     Some((value, is_written)) => match samples.copy(value) {
-                        Some(Node::Text(text)) if is_written && media.is_none() => {
-                            as_a_value(one, &text)
+                        // The one of its type is without the name.
+                        Some(Node::Text(text)) if is_written && own.is_some() => {
+                            let value = as_a_value(one, &text);
+                            match &value {
+                                Some(Node::Text(text)) if media.is_none() => {
+                                    has_one = self.has_one_together(one, text, place)?;
+                                }
+                                Some(_) => {}
+                                None => self.leave_part(place, "serializedValue")?,
+                            }
+                            value
                         }
                         value => value,
                     },
@@ -480,6 +490,7 @@ impl<'a> Reader<'a> {
             Some(schema) => self.by_schema(value, schema, name, place)?,
             None => (value, false, BTreeSet::new()),
         };
+        is_secret |= has_one;
         // What is sent as a JSON is one text.
         let value = match value {
             Some(value @ (Node::List(_) | Node::Fields(_))) if media.is_some() => {
@@ -490,6 +501,43 @@ impl<'a> Reader<'a> {
             value => value,
         };
         Ok((value, is_secret, names))
+    }
+
+    /// Whether there is a secret in `text`, the value of the parameter `one` as it is sent, when it
+    /// is an object whose fields and values are one after another: `R,100,G,200`.
+    fn has_one_together(
+        &mut self,
+        one: At<'a>,
+        text: &str,
+        place: &[String],
+    ) -> Result<bool, TooMuch> {
+        let name = one.text("name").unwrap_or_default();
+        let style = Style::of(one, one.text("in") == Some("query"));
+        if style.explodes {
+            return Ok(false);
+        }
+        let schema = match one.get("schema") {
+            Some(schema) => self.follow(schema, place)?,
+            None => None,
+        };
+        if schema.and_then(kind).is_some_and(|kind| kind != "object") {
+            return Ok(false);
+        }
+        // Where it is in a path, it can start with `.`, or with `;` and its name.
+        let text = text.trim_start_matches(['.', ';']);
+        let own = text.strip_prefix(name);
+        let text = own.and_then(|own| own.strip_prefix('=')).unwrap_or(text);
+        let mut samples = Samples::new(self.documents, false, LARGEST);
+        let mut pieces = text.split(style.between);
+        while let (Some(field), Some(value)) = (pieces.next(), pieces.next()) {
+            let pair = Node::Fields(Fields::from_iter([(field.to_owned(), Node::text(value))]));
+            let is_known = schema.is_none_or(|schema| samples.mark(&pair, schema, name));
+            if !is_known || !samples.secret.is_empty() || self.has_secret(name, &pair, true) {
+                return Ok(true);
+            }
+        }
+        self.spend(samples.taken())?;
+        Ok(false)
     }
 
     /// `value`, called `name`, or the one that `schema` has as an example, whether it is a secret
@@ -594,24 +642,43 @@ struct Described<'a> {
     required: HashSet<&'a str>,
 }
 
-/// The value that is in `text`, the parameter `one` as it is sent.
+/// The value that is in `text`, the parameter `one` as it is sent. `None`: it is not known which
+/// one it is.
 fn as_a_value(one: At<'_>, text: &str) -> Option<Node> {
+    let name = one.text("name").unwrap_or_default();
+    let is_whole = one.get("content").is_some();
     match one.text("in").unwrap_or_default() {
+        // A JSON that somebody wrote as it is.
+        "query" if is_whole && text.trim_start().starts_with(['{', '[']) => Some(Node::text(text)),
         "query" => {
             // `a=1&a=2`, or `x=1&y=2` when each field is there by its name.
             let mut fields = of_a_form(text);
-            let own = one.text("name").unwrap_or_default();
-            match fields.shift_remove(own) {
+            let style = Style::of(one, true);
+            match fields.shift_remove(name) {
+                Some(Node::List(_)) if is_whole => None,
                 Some(value) if fields.is_empty() => Some(value),
                 Some(_) => None,
-                None => Style::of(one, true)
-                    .explodes
-                    .then_some(Node::Fields(fields)),
+                None if is_whole => None,
+                None if style.is_deep => of_each_field(name, fields),
+                None => style.explodes.then_some(Node::Fields(fields)),
             }
         }
         "path" => Some(Node::Text(decoded(text))),
         _ => Some(Node::text(text)),
     }
+}
+
+/// What is in `fields`, each called `name[field]`.
+fn of_each_field(name: &str, fields: Fields) -> Option<Node> {
+    let one = |(called, value): (String, Node)| {
+        let own = called.strip_prefix(name)?.strip_prefix('[')?;
+        let own = own.strip_suffix(']')?;
+        // Neither a field in a field nor a list has a way of its own to be written so.
+        let is_one = !own.contains(['[', ']']) && matches!(value, Node::Text(_));
+        is_one.then(|| (own.to_owned(), value))
+    };
+    let fields: Option<Fields> = fields.into_iter().map(one).collect();
+    fields.map(Node::Fields)
 }
 
 #[cfg(test)]

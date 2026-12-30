@@ -640,8 +640,15 @@ fn a_header_that_would_be_two_is_left_out() {
 /// Reads five thousand paths, each as `path` says, which is what one thing of `more` says again.
 #[track_caller]
 fn is_refused_soon(path: &str, more: &str) {
+    is_refused_soon_with(path, more, "");
+}
+
+/// The same, with what else the document says.
+#[track_caller]
+fn is_refused_soon_with(path: &str, more: &str, other: &str) {
     let all: Vec<String> = (0..5_000).map(|n| format!("  /a{n}: {path}")).collect();
-    let says = parsed(&api(&all.join("\n"), &format!("components: {{ {more} }}")));
+    let more = format!("components: {{ {more} }}\n{other}");
+    let says = parsed(&api(&all.join("\n"), &more));
     let says = says.unwrap_or_else(|error| panic!("{error}"));
     let started = std::time::Instant::now();
     let read = read(says, None, &Choices::default());
