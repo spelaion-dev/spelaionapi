@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use url::form_urlencoded;
 
-use crate::graphql::{may_have_mutation, operations};
+use crate::graphql::{may_have_mutation, operations, starts_mutation};
 use crate::send::{BodyShown, Outgoing};
 
 /// The documents that `outgoing` asks a server to run and that have a mutation, or may have one:
@@ -29,6 +29,7 @@ pub(super) fn mutations(outgoing: &Outgoing) -> BTreeSet<String> {
     let kind: String = kinds
         .map(|(_, value)| value.to_ascii_lowercase() + " ")
         .collect();
+    let is_known = !has_other_letters(&kind) && !body.contains('\0') && !is_encoded(outgoing);
 
     let address = outgoing.address();
     let query = address.split_once('?').map_or("", |(_, query)| query);
@@ -36,17 +37,32 @@ pub(super) fn mutations(outgoing: &Outgoing) -> BTreeSet<String> {
     if kind.contains("application/x-www-form-urlencoded") {
         documents.extend(documents_in(&body));
     }
-    let asked = serde_json::from_str::<Asked>(body.trim_start_matches('\u{feff}'));
-    let is_read = asked.is_ok() && !has_other_letters(&kind);
-    documents.extend(asked.map(|asked| asked.0).unwrap_or_default());
+    // There can be several, one after another.
+    let all = serde_json::Deserializer::from_str(body.trim_start_matches('\u{feff}'));
+    let asked: Result<Vec<Asked>, _> = all.into_iter().collect();
+    let is_read = asked.is_ok();
+    documents.extend(asked.unwrap_or_default().into_iter().flat_map(|one| one.0));
     if kind.contains("graphql") {
         documents.push(body.clone());
     }
     documents.retain(|document| may_have_mutation(document));
-    if !is_read && may_hide_mutation(&body, &kind) {
+    let may_hide_one = match is_known {
+        true => !is_read && may_hide_mutation(&body, &kind),
+        false => !body.trim().is_empty(),
+    };
+    if may_hide_one {
         documents.push(body);
     }
     documents.into_iter().collect()
+}
+
+/// Whether the body says that it is compressed, or written in another way: what it has is not
+/// known.
+fn is_encoded(outgoing: &Outgoing) -> bool {
+    let mut headers = outgoing.sent_headers();
+    headers.any(|(name, value)| {
+        name == "content-encoding" && !value.trim().eq_ignore_ascii_case("identity")
+    })
 }
 
 /// The documents of the parameters `list`: what is after the `?` of an address, or a form.
@@ -70,9 +86,39 @@ fn documents_in(list: &str) -> Vec<String> {
 fn may_hide_mutation(body: &str, kind: &str) -> bool {
     let start = body.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
     let has_documents = start.starts_with(['{', '[', '/']) || kind.contains("multipart/");
-    // A letter can be written as its number.
-    let may_say = body.contains("mutation") || body.contains("\\u");
-    (has_documents && may_say) || (has_other_letters(kind) && !start.is_empty())
+    has_documents && (starts_mutation(body) || starts_mutation(&unescaped(body)))
+}
+
+/// `text` with what its strings say, for who reads them as JSON does or with less care.
+fn unescaped(text: &str) -> String {
+    let mut whole = String::with_capacity(text.len());
+    let mut rest = text;
+    while let Some(at) = rest.find('\\') {
+        whole.push_str(&rest[..at]);
+        let mut letters = rest[at + 1..].chars();
+        let sign = letters.next();
+        rest = letters.as_str();
+        match sign {
+            Some(sign @ ('u' | 'x')) => {
+                let len = if sign == 'u' { 4 } else { 2 };
+                let number = rest.get(..len);
+                match number.and_then(|number| u32::from_str_radix(number, 16).ok()) {
+                    Some(number) => {
+                        // Half of a letter is none of those of the word.
+                        whole.push(char::from_u32(number).unwrap_or(char::REPLACEMENT_CHARACTER));
+                        rest = &rest[len..];
+                    }
+                    None => whole.push(sign),
+                }
+            }
+            Some('b' | 'f' | 'n' | 'r' | 't' | 'v' | '0') => whole.push(' '),
+            // The string goes on in the next line.
+            Some('\r') => rest = rest.strip_prefix('\n').unwrap_or(rest),
+            Some('\n' | '\u{2028}' | '\u{2029}') | None => {}
+            Some(letter) => whole.push(letter),
+        }
+    }
+    whole + rest
 }
 
 /// Whether a server is told to read the letters of a body in another way than they are written:
@@ -222,7 +268,17 @@ mod tests {
             (
                 "http://a/",
                 "application/json",
+                r#"{"Query": "mutation { a }"}"#,
+            ),
+            (
+                "http://a/",
+                "application/json",
                 r#"[{"query": "{a}"}, {"query": "mutation { a }"}]"#,
+            ),
+            (
+                "http://a/",
+                "application/json",
+                "{\"query\": \"{a}\"}\n{\"query\": \"mutation { a }\"}\n",
             ),
             (
                 "http://a/",
@@ -281,7 +337,11 @@ mod tests {
         let deep = format!("{}{}", "[".repeat(200), "]".repeat(200));
         for body in [
             r#"{"query": "mutation { a }",}"#,
-            r#"{"query": "mutation { a }"} {}"#,
+            r#"{"query": "mutation { a }"} {},"#,
+            r##"{"query": "# b\nmutation\n{ a }",}"##,
+            r#"{"query": "mut\x61tion { a }",}"#,
+            "{\"query\": \"mut\\\nation { a }\"}",
+            "{\"query\": \"mut\\\r\nation { a }\"}",
             "{'query': 'mutation { a }'}",
             "{query: \"mutation { a }\"}",
             "// a comment\n{\"query\": \"mutation { a }\"}",
@@ -315,6 +375,10 @@ mod tests {
         for body in [
             "",
             "{",
+            r"{\",
+            r"{\u",
+            "{'query': '\\u00f1 \\ud800 \\u{6d} { a }'}",
+            "{'query': 'level{type=\"mutation\"}'}",
             "{'query': '{ a }'}",
             "a mutation { a }",
             "<mutation/>",
@@ -324,9 +388,59 @@ mod tests {
         }
     }
 
+    /// A server is told to read in another way what is written here, or it can find it out.
+    #[test]
+    fn a_body_that_is_not_known_may_hide_a_mutation() {
+        let spaced: String =
+            r#"{"query": "mutation { a }"}"#.chars().flat_map(|letter| [letter, '\0']).collect();
+        for (encoding, body, is_known) in [
+            ("identity", spaced.as_str(), false),
+            ("identity", "{\"a\": 1}\0", false),
+            ("deflate", "anything", false),
+            ("identity, gzip", "{}", false),
+            ("", "{}", false),
+            (" Identity ", "{}", true),
+            ("deflate", "", true),
+        ] {
+            for method in ["GET", "POST"] {
+                let headers = [("Content-Encoding".to_owned(), encoding.to_owned())];
+                let sent = Outgoing::new(method, "http://a/", &headers, body.to_owned()).unwrap();
+                let found = mutations(&sent);
+                assert_eq!(found.is_empty(), is_known, "{encoding} {body:?}");
+                assert!(!has_mutation(&found), "{encoding} {body:?}");
+            }
+        }
+    }
+
     #[test]
     fn what_is_no_mutation_is_not_told_as_one() {
         for (address, kind, body) in [
+            (
+                "http://a/api/v1/query?query=graphql_mutation_seconds_count{env=\"prod\"}",
+                "",
+                "",
+            ),
+            (
+                "http://a/loki/api/v1/query?query={app=\"api\"} |= \"mutation\"",
+                "",
+                "",
+            ),
+            (
+                "http://a/sparql",
+                "application/x-www-form-urlencoded",
+                "query=SELECT ?m WHERE { ?g wdt:mutation ?m }",
+            ),
+            (
+                "http://a/_msearch",
+                "application/x-ndjson",
+                "{}\n{\"query\": {\"match\": {\"a\": \"mutation a\\u00f1o\"}}}\n\
+                 {\"index\": \"b\"}\n{\"query\": {\"match_all\": {}}}\n",
+            ),
+            (
+                "http://a/",
+                "application/json",
+                r#"{"query": "level{type=\"mutation\"}"}"#,
+            ),
             ("http://a/mutation{a}", "", ""),
             ("http://a/?query=mutation testing&page=2", "", ""),
             ("http://a/?query={mutation}", "", ""),

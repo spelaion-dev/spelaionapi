@@ -1941,6 +1941,28 @@ fn what_moves_goes_on_naming_its_body_file() {
 }
 
 #[test]
+fn what_moves_goes_on_naming_the_file_of_its_query() {
+    let team = Team::example();
+    let folder = team.folder();
+    team.write("shop/orders/a.graphql", "{ a }");
+    let body = "[body]\ntype = \"graphql\"\nfile = \"orders/a.graphql\"\n";
+    team.write("shop/ask.toml", &format!("{GET}{body}"));
+    let named = |id: &str| match team.request(id).body {
+        Some(Body::Graphql(GraphQl {
+            document: GraphQlDocument::File { file },
+            ..
+        })) => file,
+        other => panic!("{other:?}"),
+    };
+    folder.rename(&a_folder("shop/orders"), "Sales").unwrap();
+    assert_eq!(named("shop/ask"), "sales/a.graphql");
+    let id = folder
+        .move_to(&a_request("shop/ask"), Some("shop/sales"))
+        .unwrap();
+    assert_eq!(named(&id), "a.graphql");
+}
+
+#[test]
 fn what_moves_takes_a_name_that_is_free_and_never_goes_inside_itself() {
     let team = Team::example();
     let folder = team.folder();

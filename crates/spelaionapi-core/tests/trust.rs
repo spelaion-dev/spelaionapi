@@ -13,7 +13,8 @@ use spelaion_files::FileOf;
 use spelaion_files::profiles::parse_profile;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{
-    Body, CollectionsFolder, Content, Edited, FolderDefaults, Part, Request, Times, TreeItem,
+    Body, CollectionsFolder, Content, Edited, FolderDefaults, GraphQl, GraphQlDocument, Part,
+    Request, Times, TreeItem,
 };
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, ProfileSays, Ready, RequestOf, SavedRequest, SecretsInCopy, Step,
@@ -528,6 +529,39 @@ fn what_is_written_in_a_tab_is_sent_and_the_file_it_names_is_reviewed() {
     // The bytes that are sent are compared, and not only their number.
     team.write_whole("apis/shop/orders/other.json", "[8]");
     assert_eq!(items(&refusal(unsent.prepare(&sources()))).len(), 1);
+}
+
+#[test]
+fn the_file_of_a_graphql_document_is_looked_at() {
+    const DOCUMENT: &str = "apis/shop/orders/import.graphql";
+    let team = Team::trusted();
+    team.pull(REQUEST, "\"json\"", "\"graphql\"");
+    team.pull(REQUEST, "import.json", "import.graphql");
+    team.write_whole(DOCUMENT, "{ a }");
+    let both = [DOCUMENT, REQUEST].map(str::to_owned).to_vec();
+    let mut told = team.refused();
+    told.sort();
+    assert_eq!(told, both);
+    team.trust();
+    ready(team.send());
+    // As long as it was.
+    team.write_whole(DOCUMENT, "{ b }");
+    assert_eq!(team.refused(), [DOCUMENT]);
+    team.remove(DOCUMENT);
+    assert!(team.send().is_err());
+    // One that is only named in a tab.
+    let team = Team::trusted();
+    team.write_whole(DOCUMENT, "{ a }");
+    let mut unsent = team.unsent();
+    unsent.draft.body = Some(Body::Graphql(GraphQl {
+        document: GraphQlDocument::File {
+            file: "import.graphql".into(),
+        },
+        query_variables: None,
+        operation: None,
+        variables: true,
+    }));
+    assert_eq!(items(&refusal(unsent.prepare(&sources()))), [DOCUMENT]);
 }
 
 #[test]

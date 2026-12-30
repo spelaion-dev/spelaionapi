@@ -11,13 +11,36 @@ pub(crate) struct Operations {
     pub has_mutation: bool,
 }
 
+/// The word cannot be written in any other way.
+const MUTATION: &str = "mutation";
+
 /// Whether a server that is given `document` could run a mutation: it has one, whichever is the
-/// operation to run, or it says `mutation` and does not read as a document.
+/// operation to run, or it does not read as a document and starts one somewhere.
 pub(crate) fn may_have_mutation(document: &str) -> bool {
-    // The word cannot be written in any other way, and what is asked for goes in a `{`.
-    document.contains("mutation")
-        && document.contains('{')
-        && operations(document).is_none_or(|all| all.has_mutation)
+    document.contains(MUTATION)
+        && operations(document).map_or_else(|| starts_mutation(document), |all| all.has_mutation)
+}
+
+/// Whether `text`, which is not read as a document, has the start of a mutation: the word, alone,
+/// and what goes after it, with a name or not. What is sought in another kind of server, as a
+/// metric that is called so, is none.
+pub(crate) fn starts_mutation(text: &str) -> bool {
+    let is_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
+    // More than what is a space there: not every server says the same.
+    let is_space = |c: char| c.is_whitespace() || c.is_control() || matches!(c, ',' | '\u{feff}');
+    text.match_indices(MUTATION).any(|(at, word)| {
+        let after = &text[at + word.len()..];
+        if text[..at].ends_with(is_of_name) || after.starts_with(is_of_name) {
+            return false;
+        }
+        let name = after.trim_start_matches(is_space);
+        let after = name.trim_start_matches(is_of_name);
+        let after = after.trim_start_matches(is_space);
+        // Where a comment ends is not the same for everybody.
+        [name, after]
+            .iter()
+            .any(|rest| rest.starts_with(['(', '@', '{', '#']))
+    })
 }
 
 /// The operations of `document`. `None`: a server would not run it, or could read it in another
@@ -280,6 +303,8 @@ mod tests {
             "# query\nmutation { a }",
             "query A { a } mutation B { b }",
             "query A { a }mutation B { b }",
+            "mutation B { b } query A { a }",
+            "mutation B { b } fragment F on T { a } subscription A { a }",
             "fragment F on T { a } mutation { ...F }",
             "{ a(b: \"\\\"\") } mutation { a }",
             "{ a(b: \"\"\"\\\"\"\"\"\"\") } mutation { a }",
@@ -311,9 +336,34 @@ mod tests {
             "{ a }; mutation { a }",
             "{ a }\u{a0}mutation { a }",
             "{ a }\0mutation { a }",
-            "schema { mutation: M }",
+            "{ a }; mutation A($b: Int) { a }",
+            "{ a }; mutation,A\n@b { a }",
+            "{ a }; mutation # b\n { a }",
+            "{ a }; mutation A # b\n { a }",
+            "{ a }; mutation\u{a0}{ a }",
+            "{ a }; mutation\0{ a }",
+            "{ a }; mutation: 1, mutation { a }",
+            "\u{e9}mutation { a }",
         ] {
             assert!(may_have_mutation(document), "{document:?}");
+        }
+    }
+
+    /// Other servers have a `query` too.
+    #[test]
+    fn what_is_sought_in_another_server_is_no_mutation() {
+        for query in [
+            "graphql_mutation_duration_seconds_count{env=\"prod\"}",
+            "sum(rate(apollo_requests_total{type=\"mutation\"}[5m]))",
+            "{app=\"api\"} |= \"mutation\"",
+            "SELECT ?m WHERE { ?g wdt:mutation ?m }",
+            "mutations{a=\"b\"}",
+            "mutation_count{a=\"b\"}",
+            "schema { mutation: M }",
+            "level: {error} mutation",
+        ] {
+            assert_eq!(operations(query), None, "{query}");
+            assert!(!may_have_mutation(query), "{query}");
         }
     }
 

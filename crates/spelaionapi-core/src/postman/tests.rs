@@ -1448,6 +1448,13 @@ fn a_graphql_body_is_one_here_too() {
     );
     assert_eq!(import.left_out, []);
 
+    // A field that is called as a secret is, with another name, is none.
+    let short = "{ users { id key: name } }";
+    let (says, import) = asked(json!({ "query": short }));
+    let query = short.to_owned();
+    assert_eq!(says.document, GraphQlDocument::Query { query });
+    assert!(import.environments.is_empty());
+
     // What is not a name of an operation is not taken for one.
     let (says, import) = asked(json!({ "query": "{ a }", "operationName": "{{which}}" }));
     assert_eq!((says.query_variables, says.operation), (None, None));
@@ -1455,6 +1462,29 @@ fn a_graphql_body_is_one_here_too() {
     // A `{{` that starts no variable goes as it is.
     let (says, _) = asked(json!({ "query": "{ a(b: \"{{\") }", "variables": "" }));
     assert!(!says.variables);
+}
+
+/// Only the query says that it is one.
+#[test]
+fn a_secret_in_a_plain_variable_of_a_query_goes_to_the_keychain() {
+    let given = json!({ "p": SECRET, "who": "ana" }).to_string();
+    let (request, import) = one(json!({ "url": "http://a", "method": "POST", "body": {
+        "mode": "graphql", "graphql": {
+            "query": "mutation($p: String!, $who: ID) { login(password: $p, who: $who) }",
+            "variables": given,
+    } } }));
+    let Some(Body::Graphql(says)) = request.body else {
+        panic!("{:?}", request.body);
+    };
+    let given: Json = serde_json::from_str(&says.query_variables.unwrap()).unwrap();
+    assert_eq!(given, json!({ "p": "{{p}}", "who": "ana" }));
+    let person = Person::new();
+    person.write(&import, SecretsGo::ToTheKeychain);
+    for (_, text) in person.files() {
+        assert!(!text.contains(SECRET), "{text}");
+    }
+    let entries = person.keychain.entries.lock().unwrap();
+    assert_eq!(entries.values().filter(|one| *one == SECRET).count(), 1);
 }
 
 #[test]

@@ -73,6 +73,16 @@ static GRAPHQL: LazyLock<Regex> = LazyLock::new(|| {
     .expect("a regular expression")
 });
 
+/// The same, when it is known that it should be one: in its shortest form it says nothing before
+/// what it asks for, and it can be half written.
+static QUERY: LazyLock<Regex> = LazyLock::new(|| {
+    Regex::new(concat!(
+        r"^(?:[\s,\x{feff}]|#[^\n]*\n)*",
+        r"(?:\{|(?:query|mutation|subscription|fragment)\b)",
+    ))
+    .expect("a regular expression")
+});
+
 /// A tag, with whether it closes, its name and its attributes. What is in a `CDATA` or in a
 /// comment is no tag.
 static MARKUP: LazyLock<Regex> = LazyLock::new(|| {
@@ -421,6 +431,18 @@ fn found_at(text: &str, depth: usize, said: &Said) -> (Vec<Found>, bool) {
     }
 }
 
+/// The same, of what is written where a GraphQL document goes. If it does not start as one, it is
+/// read as any other text.
+fn found_in_query(text: &str, said: &Said) -> (Vec<Found>, bool) {
+    let start = start_of(text);
+    if !start.contains('{') || !QUERY.is_match(start) || is_json(start) {
+        return found_at(text, 0, said);
+    }
+    let mut found = in_brackets(text, Notation::GraphQl, 0, said, &mut Vec::new());
+    found.extend(by_shape(text));
+    (in_order(found), true)
+}
+
 /// What makes secret a text that is a value inside another one, which is inside `depth` more: a
 /// JSON in a string of a JSON, or a GraphQL document. It is the only way from one text to the
 /// next, so all of them end at `DEEPEST`.
@@ -515,6 +537,8 @@ fn in_brackets(
     // The last variable that a GraphQL one has: its type can have brackets before what it is worth.
     let mut variable: Option<Name> = None;
     let mut has_value = false;
+    // Where the last line that is of no GraphQL document ends.
+    let mut pasted = 0;
     let mut at = 0;
     while let Some(byte) = bytes.get(at) {
         if let Some(end) = variable_at(text, at) {
@@ -562,11 +586,7 @@ fn in_brackets(
             b'!' | b'=' | b'|' | b'&' if is_graphql => at += 1,
             b'#' if is_graphql => {
                 let end = end_of_line(text, at);
-                let inside = in_text(&text[at..end], said);
-                found.extend(inside.into_iter().map(|one| Found {
-                    at: at + one.at.start..at + one.at.end,
-                    ..one
-                }));
+                found.extend(in_text_at(text, at..end, said));
                 at = end;
             }
             b':' => at += 1,
@@ -581,8 +601,25 @@ fn in_brackets(
                 let place = at..end;
                 at = end;
                 let secret_key = key.as_ref().filter(|key| key.is_secret);
-                let next = bytes[end..].iter().find(|b| !b.is_ascii_whitespace());
-                if next == Some(&b':') && (has_value || secret_key.is_none()) {
+                let next = (end..bytes.len()).find(|at| !bytes[*at].is_ascii_whitespace());
+                if is_graphql
+                    && place.start >= pasted
+                    && matches!(holds, None | Some(Holds::Fields))
+                    && let Some(sign) = next
+                    && match bytes[sign] {
+                        b'=' => true,
+                        b':' => {
+                            let after = &text[sign + 1..];
+                            holds.is_none() || is_quoted || !is_a_field(&says, after)
+                        }
+                        _ => false,
+                    }
+                {
+                    pasted = end_of_line(text, place.start);
+                    found.extend(in_text_at(text, place.start..pasted, said));
+                }
+                let next = next.map(|at| bytes[at]);
+                if next == Some(b':') && (has_value || secret_key.is_none()) {
                     if SHAPES.is_match(&says) {
                         let name = String::new();
                         found.push(Found {
@@ -653,7 +690,44 @@ fn in_brackets(
             }
         }
     }
-    found
+    // What was pasted is read as both.
+    in_order(found)
+}
+
+/// Whether `name:` and what goes `after` it can be a field of a GraphQL document with another name,
+/// as in `key: name`. What was pasted among them, as a header with its credential, is none.
+fn is_a_field(name: &str, after: &str) -> bool {
+    const SPACES: [char; 2] = [' ', '\t'];
+    const NO_FIELDS: [&str; 3] = ["basic", "bearer", "digest"];
+    let is_letter = |byte: &u8| byte.is_ascii_alphanumeric() || *byte == b'_';
+    let is_name = |word: &str| {
+        word.bytes().all(|byte| is_letter(&byte)) && !word.starts_with(|c: char| c.is_ascii_digit())
+    };
+    let is_end = |rest: &str| {
+        rest.is_empty()
+            || rest.starts_with("...")
+            || rest.starts_with(|c: char| c.is_whitespace() || "(){}@,#".contains(c))
+    };
+    let after = after.trim_start_matches(SPACES);
+    let mut end = 0;
+    loop {
+        if let Some(next) = variable_at(after, end) {
+            end = next;
+        } else if after.as_bytes().get(end).is_some_and(is_letter) {
+            end += 1;
+        } else {
+            break;
+        }
+    }
+    let (word, rest) = after.split_at(end);
+    if !is_name(name) || word.starts_with(|c: char| c.is_ascii_digit()) || !is_end(rest) {
+        return false;
+    }
+    let is_before_credential = is_scheme(word)
+        && (name.eq_ignore_ascii_case("authorization")
+            || NO_FIELDS.contains(&word.to_lowercase().as_str()));
+    let rest = rest.trim_start_matches(SPACES);
+    !is_before_credential || (is_end(rest) && !rest.starts_with("{{"))
 }
 
 /// The string that starts at `at`: where it ends and what it says. One with `"` may be half
@@ -859,6 +933,17 @@ fn said_in(
 /// a password can have spaces, commas and quotes.
 fn in_text(text: &str, said: &Said) -> Vec<Found> {
     after_names(text, Reading::Text, said)
+}
+
+/// The same, of a part of `text`.
+fn in_text_at(text: &str, part: Range<usize>, said: &Said) -> impl Iterator<Item = Found> {
+    let from = part.start;
+    in_text(&text[part], said)
+        .into_iter()
+        .map(move |one| Found {
+            at: from + one.at.start..from + one.at.end,
+            ..one
+        })
 }
 
 /// How what is after a name is read.
@@ -1126,6 +1211,15 @@ pub(crate) fn places_in_body(text: &str) -> Vec<Found> {
 /// The same, with the names that are `said` too.
 pub(crate) fn places_in_body_with(text: &str, said: &Said) -> Vec<Found> {
     let mut found = places_in_text_with(text, said);
+    if !is_document(text) {
+        found.extend(who_sends_with_password(text, Kind::Any));
+    }
+    in_order(found)
+}
+
+/// The same, of what is written where a GraphQL document goes.
+pub(crate) fn places_in_query_with(text: &str, said: &Said) -> Vec<Found> {
+    let mut found = found_in_query(text, said).0;
     if !is_document(text) {
         found.extend(who_sends_with_password(text, Kind::Any));
     }
@@ -1523,7 +1617,11 @@ impl Hiding {
 
     /// The same, with the names that are `said` too.
     fn text_with(&mut self, text: &str, said: &Said) -> String {
-        let (found, with_quotes) = found_at(text, 0, said);
+        self.without_all(text, found_at(text, 0, said))
+    }
+
+    /// `text` without what was found in it.
+    fn without_all(&mut self, text: &str, (found, with_quotes): (Vec<Found>, bool)) -> String {
         self.told_all(text, &found);
         let is_quoted = |found: &Found| text[found.at.clone()].starts_with(['"', '\'']);
         if with_quotes && found.iter().any(is_quoted) {
@@ -1571,7 +1669,7 @@ impl Hiding {
                 let mut said = Said::default();
                 if let GraphQlDocument::Query { query } = document {
                     said.add_of_graphql(query);
-                    *query = self.text_with(query, &said);
+                    *query = self.without_all(query, found_in_query(query, &said));
                 }
                 if let Some(text) = query_variables {
                     *text = self.text_with(text, &said);
@@ -2742,6 +2840,118 @@ pub(crate) mod tests {
         }
     }
 
+    /// A field can be called as a secret is, and be given another name: neither is a value.
+    #[test]
+    fn a_graphql_document_is_read_as_one_however_it_starts() {
+        const TOKEN: &str = "ghp_0123456789abcdefghij";
+        let told = |query: &str| {
+            let mut body = Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query {
+                    query: query.into(),
+                },
+                query_variables: None,
+                operation: None,
+                variables: true,
+            });
+            Hiding::new("HIDDEN").body(&mut body);
+            match body {
+                Body::Graphql(GraphQl {
+                    document: GraphQlDocument::Query { query },
+                    ..
+                }) => query,
+                other => panic!("{other:?}"),
+            }
+        };
+        for query in [
+            "{ users { id key: name } }",
+            "{ viewer { apiTokens(first: 10) { nodes { id token: name } } } }",
+            "# who\n{ users { id key: name } }",
+            "\u{feff}, { users { id key: name } }",
+            "{{start}} { users { id key: name } }",
+            "query { users { id key: name } }",
+            "query Users { users { ...F } } fragment F on User { id key: name }",
+            "fragment F on User { id key: name } { users { ...F } }",
+            // Half written.
+            "{ users { id key: name",
+            "{ users { id } } query Next { users { key: name",
+            "{ users { id } } query Next($token: String",
+            "{ users { id key: ",
+            "query",
+            // Each way to write what goes after another name.
+            "{ users { key:name, token: key(first: 1) secret: a{ b } password: b@skip(if: $c) } }",
+            "{ users { key: {{field}} id token: session id secret: token...F } }",
+            "{ users { authorization: token { id } token: bearer } }",
+        ] {
+            assert_eq!(told(query), query);
+        }
+        for (query, now) in [
+            (
+                "{ user(password: \"x\") { id key: name } }".to_owned(),
+                "{ user(password: \"HIDDEN\") { id key: name } }",
+            ),
+            // What is pasted there is not of it.
+            (
+                "{ a }\nAuthorization: Bearer x".to_owned(),
+                "{ a }\nAuthorization: HIDDEN",
+            ),
+            (
+                "query A { a }\ntoken=x".to_owned(),
+                "query A { a }\ntoken=HIDDEN",
+            ),
+            (
+                "Authorization: Bearer x\n{ a }".to_owned(),
+                "Authorization: HIDDEN\n{ a }",
+            ),
+            (format!("{{ a }} {TOKEN}"), "{ a } HIDDEN"),
+            (format!("{{ a {TOKEN} }}"), "{ a HIDDEN }"),
+            (format!("query A {{ {TOKEN} }}"), "query A { HIDDEN }"),
+            ("{\"token\": \"x\"}".to_owned(), "{\"token\": \"HIDDEN\"}"),
+        ] {
+            assert_eq!(told(&query), now, "{query}");
+        }
+        // Wherever it is pasted.
+        for pasted in [
+            "Authorization: Bearer hunter2",
+            "authorization: bearer hunter2",
+            "Authorization: Token hunter2",
+            "Authorization: Bearer {{start}}hunter2",
+            "Authorization: hunter2.abc",
+            "Proxy-Authorization: hunter2",
+            "X-Api-Key: hunter2",
+            "Cookie: session=hunter2",
+            "password=hunter2",
+            "token = hunter2",
+            "password: \"hunter2\"",
+            "\"password\": hunter2",
+            "'password': 'hunter2'",
+            "password: 0hunter2",
+            "password: hunter2!",
+            "user=ana&password=hunter2",
+            "https://ana:hunter2@a.example/x",
+            "https://a.example/x?token=hunter2",
+            "GET /x?token=hunter2",
+            "curl -H \"Authorization: Bearer hunter2\" a.example",
+            "eyJhunter2hunter2.eyJhbGciOi.c2ln",
+            "ghp_hunter2hunter2hunter2",
+            "-----BEGIN PRIVATE KEY-----\nhunter2\n-----END PRIVATE KEY-----",
+        ] {
+            for query in [
+                format!("{{ a }}\n{pasted}"),
+                format!("{pasted}\n{{ a }}"),
+                format!("{{ a }}\n{pasted}\n{{ b }}"),
+                format!("{{\n  a\n  {pasted}\n  b\n}}"),
+                format!("{{\n  a\n  {pasted}"),
+                format!("{{ a {pasted} }}"),
+                format!("query A($n: Int) {{\n  a(n: $n) {{\n    {pasted}\n    b\n  }}\n}}"),
+                format!("query A {{ a }}\n\n{pasted}\n"),
+                format!("fragment F on A {{ a }}\n{pasted}\nquery B {{ ...F }}"),
+            ] {
+                let now = told(&query);
+                assert!(!now.contains("hunter2"), "{query}\n\n{now}");
+            }
+        }
+    }
+
     #[test]
     fn a_secret_that_is_the_name_of_something_is_hidden() {
         const TOKEN: &str = "ghp_0123456789abcdefghij";
@@ -3022,6 +3232,9 @@ pub(crate) mod tests {
                 let found = in_order(places_in_value(named, &text));
                 assert!(replaced(&text, &found, "").len() <= text.len(), "{text}");
             }
+            let query = format!("{{ a {text}");
+            let found = places_in_query_with(&query, &NONE);
+            assert!(replaced(&query, &found, "").len() <= query.len(), "{query}");
             let mut hiding = Hiding::new("~");
             hiding.text(&text);
             hiding.address(&text);

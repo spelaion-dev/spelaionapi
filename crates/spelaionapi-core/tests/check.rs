@@ -269,6 +269,11 @@ fn what_a_file_names_has_to_be_there() {
     for (file, text, says) in [
         ("apis/shop/a.toml", body("gone.bin"), "not there"),
         (
+            "apis/shop/a.toml",
+            body("gone.graphql").replace("\"file\"", "\"graphql\""),
+            "not there",
+        ),
+        (
             "environments/e.toml",
             "tunnel = \"gone\"".into(),
             "tunnels/gone.toml",
@@ -339,6 +344,16 @@ fn a_file_of_a_body_is_looked_at_as_its_text_is() {
         made.raw("apis/shop/login.json", "{\"password\": \"{{password}}\"}");
         assert_eq!(made.check().findings, []);
     }
+    let made = Repository::good();
+    made.file("apis/shop/a.toml", &request("graphql", "login.graphql"));
+    let login = "mutation { login(password: \"hunter2\") { id } }";
+    made.raw("apis/shop/login.graphql", login);
+    let found = made.check().findings;
+    assert_eq!(found.len(), 1, "{found:#?}");
+    assert!(found[0].file.ends_with("login.graphql") && found[0].message.contains("`password`"));
+    let login = "mutation($p: String!) { login(password: $p) { id } }";
+    made.raw("apis/shop/login.graphql", login);
+    assert_eq!(made.check().findings, []);
     let made = Repository::good();
     let utf_16: Vec<u8> = "x".encode_utf16().flat_map(|_| [0xFF, 0xD8]).collect();
     std::fs::write(made.dir.path().join(".spelaion/apis/shop/a.bin"), utf_16).unwrap();

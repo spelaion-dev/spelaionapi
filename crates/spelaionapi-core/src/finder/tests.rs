@@ -379,7 +379,15 @@ fn what_looks_to_be_secret_is_neither_found_nor_shown() {
             "schema_version = 1\nmethod = \"POST\"\nurl = \"http://a\"\n[body]\ntype = \"graphql\"\nquery = 'mutation Enter($p: String) {{ login(password: $p, pin: \"{SECRET}\") }}'\nquery_variables = '{{\"password\": \"{SECRET}\", \"thread\": 1}}'\noperation = \"Enter\"\n"
         ),
     );
-    for text in ["login", "thread"] {
+    person.write(
+        "me/apis/shop/asks_file.toml",
+        "schema_version = 1\nmethod = \"POST\"\nurl = \"http://a\"\n[body]\ntype = \"graphql\"\nfile = \"orders.graphql\"\n",
+    );
+    person.write(
+        "me/apis/shop/orders.graphql",
+        &format!("mutation {{ leave(pin: \"{SECRET}\", of: \"{TOKEN}\") }}"),
+    );
+    for text in ["login", "thread", "leave"] {
         assert_eq!(person.inside(text).len(), 1, "{text}");
     }
 

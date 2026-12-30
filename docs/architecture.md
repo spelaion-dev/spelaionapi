@@ -85,7 +85,8 @@ That document is somebody else's too: how much it may say has a limit, aliases a
 
 An environment (`environments`) says what each variable is worth, where its secrets are read (`secret_values.rs`) and to which hosts they may go (`hosts_guard.rs`), and its type says what is asked before a send (`send_guard.rs`): the request that is asked about is inside the question, so no adapter has it without a yes.
 A GraphQL mutation is asked about by any method (`graphql_guard.rs`): it is looked for in what is about to be sent, with its variables and its file in it, wherever a server would read a document: a body of any type, a form or the address.
-What cannot be read for sure counts as one, except to say it: by a method that writes the question is there anyway, and says only what is known.
+What does not read as a document counts as one if a mutation starts anywhere in it, so that what is asked of another kind of server is none; and so does a body whose letters are not known, because it is compressed or in another charset.
+That is not said to be one: by a method that writes the question is there anyway, and says only what is known. What a file has is not read, but for a document: a body of another type that is in one, whole or in a part, is not looked at.
 A copy of one is made in its own folder (`folder/duplicating.rs`), with its secrets only if the person says so, and is trusted only if that one is. Without them it has no comment nor description that may tell one, and it is not made while the keychain does not say that it keeps nothing for one of its name; several are seen beside each other (`folder/side_by_side.rs`) with whether each secret is there, and no program is started to know it.
 It also says which authorities are trusted, which client certificate is shown and whether the servers are verified (`tls_files.rs`), and a send says for itself that its server is not.
 

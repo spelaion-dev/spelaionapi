@@ -15,8 +15,8 @@ use super::variables::{Names, named_in};
 use super::{NewVariable, Worth, text_of};
 use crate::collections::{around_variables, variable_names, variables_in};
 use crate::secrets::{
-    DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_text_with,
-    places_in_value_with, places_in_variable, replaced,
+    DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_query_with,
+    places_in_text_with, places_in_value_with, places_in_variable, replaced,
 };
 
 /// What a file has in the place of a credential. The variables that are there are a secret whether
@@ -224,8 +224,18 @@ impl TakenOut {
 
     /// A body, whatever it is.
     pub fn text(&mut self, names: &mut Names, text: &str) -> String {
+        self.places(names, text, places_in_body_with)
+    }
+
+    /// `text` with a variable in each of the places that `look` finds.
+    fn places(
+        &mut self,
+        names: &mut Names,
+        text: &str,
+        look: fn(&str, &Said) -> Vec<Found>,
+    ) -> String {
         let said = &self.said;
-        let look = |text: &str| places_in_body_with(text, said);
+        let look = |text: &str| look(text, said);
         let (left, found) = (left_to(text, look, said), look(text));
         self.named.extend(left);
         self.cut(names, text, found, 0)
@@ -241,7 +251,8 @@ impl TakenOut {
     ) -> (String, String) {
         let before = self.said.clone();
         self.said.add_of_graphql(document);
-        let written = (self.text(names, document), self.text(names, variables));
+        let document = self.places(names, document, places_in_query_with);
+        let written = (document, self.text(names, variables));
         self.said = before;
         written
     }

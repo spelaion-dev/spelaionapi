@@ -1808,6 +1808,10 @@ async fn a_graphql_mutation_is_not_sent_by_any_method() {
             "[body]\ntype = \"graphql\"\noperation = \"A\"\nquery = \"query A { a } mutation B { b }\"",
             "query = [{ name = \"query\", value = \"mutation{a}\" }]",
             "[body]\ntype = \"json\"\ntext = '{\"query\": \"mutation { a }\"}'",
+            // It is not known what it has.
+            "[body]\ntype = \"json\"\ntext = \"{\\u0000\\\"\\u0000}\\u0000\"",
+            "headers = [{ name = \"Content-Encoding\", value = \"deflate\" }]\n\
+             [body]\ntype = \"text\"\ntext = \"a\"",
         ] {
             says("GET", body);
             let why = not_for_agent(person.send("shop/ask", "dev").await);
@@ -1822,11 +1826,16 @@ async fn a_graphql_mutation_is_not_sent_by_any_method() {
     let method = Writing::Post;
     assert_eq!(why, NotForAgent::Writes { method });
     assert_eq!(server.seen.connections(), 0);
-    // One that reads is, and an answer does not lead it to one that does not.
+    // What is sought in another kind of server is no mutation.
+    let metric = "query = [{ name = \"query\", value = 'graphql_mutation_count{env=\"prod\"}' }]";
+    says("GET", metric);
+    let answered = person.send("shop/ask", "dev").await.unwrap();
+    assert_eq!((answered.status, answered.followed.len()), (302, 0));
+    // One that reads is sent, and an answer does not lead it to one that does not.
     says("GET", "[body]\ntype = \"graphql\"\nquery = \"{ a }\"");
     let answered = person.send("shop/ask", "dev").await.unwrap();
     assert_eq!((answered.status, answered.followed.len()), (302, 0));
-    assert_eq!(server.seen.times("GET "), 1);
+    assert_eq!(server.seen.times("GET "), 2);
 }
 
 /// Where the other method is, a request can have anything, such as a variable that is a secret.
