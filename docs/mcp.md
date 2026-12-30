@@ -33,7 +33,9 @@ own_environment = true
 
 - Each `[[access]]` is **one collection in one environment**. `collection` is the name of its folder
   in `apis/`, and `environment` that of its file in `environments/`, with no extension.
-- `folder` is the whole path of the repository. It has to be open in the app.
+- `folder` is the whole path of the repository. It has to be open in the app. A link that is inside a
+  repository is not followed to find it: write where the folder really is. One in a folder that has
+  no `.git`, nor is in one that has it, is followed, also to another computer.
 - The environment needs `hosts`: with none, an agent sends nothing in it.
 - The file is read again at every call, so a change counts at once. One that does not load gives
   nothing to anybody, and each call says why.

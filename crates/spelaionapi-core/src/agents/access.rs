@@ -8,6 +8,7 @@ use std::path::{Path, PathBuf};
 use serde::Deserialize;
 use spelaion_files::keychain_names::FolderRoot;
 
+use crate::collections::{is_link, real_path_by_own_links};
 use crate::folders::{Folders, Placed, TeamFolder, team_folder_in};
 use crate::problem::{FileProblem, ProblemReason};
 
@@ -107,12 +108,12 @@ impl Access {
 }
 
 impl Entry {
-    /// `None`: it is of a folder that is not open.
+    /// `None`: it is of a folder that is not open, or that is not the one that was written.
     fn granted(self, teams: &[TeamFolder]) -> Option<Granted> {
         let team = match &self.folder {
             None => None,
             Some(folder) if folder.is_absolute() => {
-                let root = FolderRoot::of(&team_folder_in(folder)).ok()?;
+                let root = FolderRoot::of(&really_in(folder)?).ok()?;
                 let root = Path::new(root.as_str());
                 Some(teams.iter().find(|team| team.path() == root)?)
             }
@@ -131,4 +132,13 @@ impl Entry {
             },
         })
     }
+}
+
+/// The team's folder of the repository in `written`, or that it is. What the person lets agents use
+/// is of that one: `None` when a pull can have made it another one, with a link.
+fn really_in(written: &Path) -> Option<PathBuf> {
+    let folder = team_folder_in(written);
+    let repository = real_path_by_own_links(folder.parent()?).ok()??;
+    let folder = repository.join(folder.file_name()?);
+    (!is_link(&folder)).then_some(folder)
 }

@@ -805,6 +805,107 @@ async fn a_link_that_a_pull_brings_takes_nothing_to_an_agent() {
     assert_eq!(person.send(&orders, &dev).await.unwrap().status, 200);
 }
 
+/// What the person lets agents use is of the folder that they wrote, whatever a pull puts there.
+#[tokio::test]
+async fn what_is_let_in_a_folder_is_never_of_another_one() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    let at = |path: &str| person.dir.path().join(path);
+    let folders = Folders::new(&person.personal());
+    let trusted = TrustedFolders::new(&person.personal());
+    let make = |repository: &str| {
+        let team = at(repository).join(".spelaion");
+        person.write_in(
+            &team,
+            "apis/shop/orders.toml",
+            "method = \"GET\"\nurl = \"{{base}}/x\"",
+        );
+        let theirs = says_of_environment(&server, "");
+        person.write_in(&team, "environments/dev.toml", &theirs);
+        let open = folders.open(&at(repository)).unwrap();
+        trusted.trust(&trusted.review(&team).unwrap()).unwrap();
+        (open.id_of("shop/orders"), open.id_of("dev"))
+    };
+    let lets = |folder: &Path| {
+        person.access(&format!(
+            "[[access]]\nfolder = '{}'\ncollection = \"shop\"\nenvironment = \"dev\"",
+            folder.display()
+        ));
+    };
+    let unlink = |link: &Path| {
+        #[cfg(unix)]
+        std::fs::remove_file(link).unwrap();
+        #[cfg(windows)]
+        std::fs::remove_dir(link).unwrap();
+    };
+    // Whole repositories, one that has its teams' folders below, and one that is not open.
+    for repository in ["repo", "many", "another"] {
+        std::fs::create_dir_all(at(repository).join(".git")).unwrap();
+    }
+    let (own, below) = (make("repo"), make("many/shop"));
+    let another = make("another");
+    let closed = make("closed");
+    folders.close(&closed.0).unwrap();
+    let away = at("away");
+
+    for (written, linked, ids) in [
+        ("repo", "repo/.spelaion", &own),
+        ("repo/.spelaion", "repo/.spelaion", &own),
+        ("many/shop", "many/shop/.spelaion", &below),
+        ("many/shop", "many/shop", &below),
+        ("many/shop/.spelaion", "many/shop", &below),
+    ] {
+        lets(&at(written));
+        assert_eq!(
+            person.ids().await,
+            std::slice::from_ref(&ids.0),
+            "{written}"
+        );
+        assert_eq!(person.send(&ids.0, &ids.1).await.unwrap().status, 200);
+        let sent = server.seen.connections();
+        let linked = at(linked);
+        std::fs::rename(&linked, &away).unwrap();
+        for to in ["another", "closed"] {
+            let to = match linked.ends_with(".spelaion") {
+                true => at(to).join(".spelaion"),
+                false => at(to),
+            };
+            link_folder(&linked, &to);
+            let case = format!("{written}: {} -> {}", linked.display(), to.display());
+            assert_eq!(person.ids().await, [""; 0], "{case}");
+            for (request, environment) in [ids, &another, &closed] {
+                let told = person.send(request, environment).await;
+                assert!(matches!(told, Err(Refused::NotAllowed)), "{case}: {told:?}");
+            }
+            assert_eq!(server.seen.connections(), sent, "{case}");
+            unlink(&linked);
+        }
+        std::fs::rename(&away, &linked).unwrap();
+        assert_eq!(
+            person.ids().await,
+            std::slice::from_ref(&ids.0),
+            "{written}"
+        );
+    }
+
+    // The person's own links are in no repository.
+    link_folder(&at("mine"), &at("many"));
+    for written in ["mine/shop", "mine/shop/.spelaion"] {
+        lets(&at(written));
+        assert_eq!(
+            person.ids().await,
+            std::slice::from_ref(&below.0),
+            "{written}"
+        );
+        assert_eq!(person.send(&below.0, &below.1).await.unwrap().status, 200);
+    }
+    // One that a pull brings is still one behind them.
+    std::fs::rename(at("many/shop"), &away).unwrap();
+    link_folder(&at("many/shop"), &at("another"));
+    assert_eq!(person.ids().await, [""; 0]);
+    unlink(&at("many/shop"));
+}
+
 #[tokio::test]
 async fn a_file_that_does_not_load_gives_nothing_and_a_change_counts_at_once() {
     let server = echo().await;

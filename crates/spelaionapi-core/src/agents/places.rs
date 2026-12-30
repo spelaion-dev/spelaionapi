@@ -3,6 +3,7 @@
 
 use std::path::{Path, PathBuf};
 
+use crate::collections::real_path;
 use crate::folders::Folders;
 
 /// The folders whose path is not told, and what is said instead. The longest first.
@@ -28,7 +29,8 @@ impl Places {
             if path.parent().is_none() {
                 continue;
             }
-            let real = path.canonicalize().ok();
+            // A pull can bring a link to another machine, which is asked for nothing.
+            let real = real_path(&path, &path).ok().flatten();
             for path in [Some(path), real].into_iter().flatten() {
                 let path = path.display().to_string();
                 let path = as_compared(&path.replace(LONG_PATH, ""));
@@ -101,8 +103,59 @@ mod tests {
         if cfg!(windows) {
             assert_eq!(places.out_of("c:/users/ana/x.toml"), "~/x.toml");
         }
+        // Where it really is, too: that is how the system names it.
+        let dir = tempfile::tempdir().unwrap();
+        let (link, really) = (dir.path().join("link"), dir.path().join("really"));
+        std::fs::create_dir(&really).unwrap();
+        #[cfg(unix)]
+        std::os::unix::fs::symlink(&really, &link).unwrap();
+        #[cfg(windows)]
+        {
+            let mut made = std::process::Command::new("cmd");
+            let made = made.args(["/C", "mklink", "/J"]).args([&link, &really]);
+            assert!(made.output().unwrap().status.success());
+        }
+        let places = Places::new(vec![(link.clone(), "~")]);
+        let really = really.canonicalize().unwrap();
+        for path in [link, really] {
+            let file = path.join("x.toml").display().to_string();
+            assert_eq!(
+                places.out_of(&file).replace('\\', "/"),
+                "~/x.toml",
+                "{file}"
+            );
+        }
         // Everything is in it.
         let root = Places::new(vec![("/".into(), "~")]);
         assert_eq!(root.out_of("/a/b"), "/a/b");
+    }
+
+    /// A pull can bring a link to another machine, here `\\localhost`: where it goes is not asked,
+    /// so what it is there is not known.
+    #[cfg(windows)]
+    #[test]
+    fn another_machine_is_not_asked_where_a_path_is() {
+        let (done, wait) = std::sync::mpsc::channel();
+        std::thread::spawn(move || {
+            let dir = tempfile::tempdir().unwrap();
+            let whole = dir.path().canonicalize().unwrap().display().to_string();
+            let (disk, rest) = whole.trim_start_matches(LONG_PATH).split_at(2);
+            let shared = PathBuf::from(format!(r"\\localhost\{}${rest}", &disk[..1]));
+            let link = dir.path().join("link");
+            let linked = std::os::windows::fs::symlink_dir(&shared, &link);
+            // Only an administrator can use it, and only who may make links can make one: GitHub's
+            // runners are both.
+            if !shared.is_dir() || linked.is_err() {
+                assert!(std::env::var_os("CI").is_none(), "{linked:?}");
+                println!("NOT TESTED: a link to another machine cannot be made here");
+                return done.send(()).unwrap();
+            }
+            let really = link.canonicalize().unwrap().display().to_string();
+            let places = Places::new(vec![(link, "~")]);
+            assert!(!places.out_of(&really).contains('~'), "{really}");
+            done.send(()).unwrap();
+        });
+        let limit = std::time::Duration::from_secs(60);
+        wait.recv_timeout(limit).expect("it failed, or took long");
     }
 }
