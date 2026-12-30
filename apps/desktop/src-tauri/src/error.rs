@@ -14,6 +14,7 @@ use crate::history::HistoryProblemItem;
 use crate::paths::PathProblemItem;
 use crate::postman::NotPostmanItem;
 use crate::problems::{FileProblemItem, SettingProblemItem};
+use crate::profiles::UsedByItem;
 use crate::requests::SaveProblemItem;
 use crate::sends::DraftProblemItem;
 use crate::tables::NoTableItem;
@@ -99,6 +100,9 @@ pub enum CommandError {
     /// Nor is it deleted.
     #[error("the environment's secrets were not deleted: {problem:?}")]
     SecretsNotForgotten { problem: SecretProblemItem },
+    /// The network profile is not deleted: these environments go through it.
+    #[error("environments go through the network profile {name}")]
+    ProfileInUse { name: String, by: Vec<UsedByItem> },
     /// Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent.
     #[error("nothing was asked")]
     NotAsked,

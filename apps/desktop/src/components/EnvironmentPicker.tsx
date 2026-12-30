@@ -19,6 +19,7 @@ export type EnvironmentActions = {
   readonly compare: () => void;
   /** Shows the cookies of the one that is chosen. */
   readonly cookies: () => void;
+  readonly networkProfiles: () => void;
 };
 
 const asks = (type: EnvironmentTypeItem) => type.asksBeforeEverySend || type.asksBeforeChanges;
@@ -91,6 +92,7 @@ export function EnvironmentPicker({ environments, button, actions }: { environme
     { id: "new", label: t("environment.new"), separatorBefore: one === null || one.problem !== null, onSelect: actions.create },
     ...(canCompare(state) ? [{ id: "compare", label: t("environment.compare"), onSelect: actions.compare }] : []),
     ...(chosen.kind === "gone" ? [] : [{ id: "cookies", label: t("cookies.open"), separatorBefore: true, onSelect: actions.cookies }]),
+    { id: "network-profiles", label: t("networkProfiles.manage"), separatorBefore: chosen.kind === "gone", onSelect: actions.networkProfiles },
   ];
   const summary = one === null ? undefined : describe(one);
   const label = t("environment.label", { name: summary === undefined ? name : t("environment.withType", { name, type: summary }) });

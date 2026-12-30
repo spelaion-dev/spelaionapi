@@ -267,6 +267,25 @@ pub(super) struct Usable {
     hop_passwords: Vec<Password>,
 }
 
+/// The way that a profile says, when this app can go through all of it.
+pub(super) fn way_here(says: &ProfileFile, of: FileOf) -> Result<ProfileWay, TunnelProblem> {
+    if of == FileOf::Team
+        && let Some(field) = says.programs().into_iter().next()
+    {
+        return Err(TunnelProblem::RunsAProgram { field });
+    }
+    let way = says.way_to_open().map_err(|before| TunnelProblem::Before {
+        program: before.program,
+    })?;
+    if way.ssm.is_some() {
+        return Err(TunnelProblem::Ssm);
+    }
+    if way.kubernetes.is_some() {
+        return Err(TunnelProblem::Kubernetes);
+    }
+    Ok(way)
+}
+
 /// Whether all of it can be done, before any secret is read for it.
 pub(super) fn usable(
     named: Named,
@@ -275,22 +294,7 @@ pub(super) fn usable(
 ) -> Result<Usable, NotSent> {
     let name = named.name.clone();
     let refused = not_sent(&name);
-    if named.of == FileOf::Team
-        && let Some(field) = named.says.programs().into_iter().next()
-    {
-        return Err(refused(TunnelProblem::RunsAProgram { field }));
-    }
-    let mut way = named.says.way_to_open().map_err(|before| {
-        refused(TunnelProblem::Before {
-            program: before.program,
-        })
-    })?;
-    if way.ssm.is_some() {
-        return Err(refused(TunnelProblem::Ssm));
-    }
-    if way.kubernetes.is_some() {
-        return Err(refused(TunnelProblem::Kubernetes));
-    }
+    let mut way = way_here(&named.says, named.of).map_err(&refused)?;
     let mut texts = texts_mut(&mut way);
     let user = persons_variables(environment, texts.iter().map(|(_, text)| &**text))?;
     for (field, text) in &mut texts {
@@ -373,11 +377,29 @@ fn texts_mut(way: &mut ProfileWay) -> Vec<(String, &mut String)> {
 /// Where a key is: from the person's own folder, or whole. It would be looked for wherever the
 /// app was started.
 fn whole(file: &str) -> Option<PathBuf> {
-    let home = || std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" });
     match file.strip_prefix("~/").or_else(|| file.strip_prefix("~\\")) {
-        Some(rest) => Some(PathBuf::from(home()?).join(rest)),
+        Some(rest) => Some(home()?.join(rest)),
         None => Some(PathBuf::from(file)).filter(|path| path.is_absolute()),
     }
+}
+
+fn home() -> Option<PathBuf> {
+    std::env::var_os(if cfg!(windows) { "USERPROFILE" } else { "HOME" }).map(PathBuf::from)
+}
+
+/// How a file that was chosen is written in a profile: from the person's own folder when it is in
+/// it, which is right in their other computers too, or whole.
+pub fn from_home(file: &Path) -> String {
+    let below = home().and_then(|home| Some(file.strip_prefix(home).ok()?.to_path_buf()));
+    let written = match below {
+        Some(below) => {
+            let parts = below.iter().map(|part| part.to_string_lossy());
+            format!("~/{}", parts.collect::<Vec<_>>().join("/"))
+        }
+        None => file.display().to_string(),
+    };
+    // A `$` of its own is not a variable.
+    written.replace('$', "$$")
 }
 
 impl Usable {

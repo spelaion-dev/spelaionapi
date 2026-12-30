@@ -11,8 +11,9 @@ use std::io;
 use std::path::Path;
 
 use serde::Serialize;
+use spelaion_files::profiles::ProfileFile;
 
-use super::comparing::{environment_item, folder_item, request_item};
+use super::comparing::{environment_item, folder_item, request_item, tunnel_item};
 use super::kept::{KeptFolder, TrustedFolders, root_of};
 use super::snapshots::{Contents, FOR_PEOPLE, For, snapshot};
 use crate::collections::{FolderDefaults, Request, TreeItem};
@@ -51,9 +52,21 @@ impl TrustedFolders {
     /// `item` said `was` and says `now`, which the person wrote. With `None` it was not there, and
     /// all of it is theirs; unless they trusted one there, and it is gone.
     fn wrote<T: Serialize>(&self, folder: &Path, item: &str, was: Option<&T>, now: &T) {
+        self.wrote_all_but(&FOR_PEOPLE, folder, item, was, now);
+    }
+
+    /// The same, of one that is compared by all of its fields but `skip`.
+    fn wrote_all_but<T: Serialize>(
+        &self,
+        skip: &[&str],
+        folder: &Path,
+        item: &str,
+        was: Option<&T>,
+        now: &T,
+    ) {
         self.follow(folder, |root, kept| {
             let place = format!("{root}\n{item}");
-            let says = |says: &T| snapshot(says, &FOR_PEOPLE, &place, For::Keeping);
+            let says = |says: &T| snapshot(says, skip, &place, For::Keeping);
             let is_theirs = match was {
                 None => !kept.items.contains_key(item),
                 Some(was) => {
@@ -161,6 +174,22 @@ impl TrustedFolders {
                 .retain(|name, _| new_name(name, item, "").is_none());
             kept.files
                 .retain(|name, _| new_name(name, item, "").is_none());
+        });
+    }
+
+    pub(crate) fn wrote_profile(
+        &self,
+        folder: &Path,
+        name: &str,
+        was: Option<&ProfileFile>,
+        now: &ProfileFile,
+    ) {
+        self.wrote_all_but(&[], folder, &tunnel_item(name), was, now);
+    }
+
+    pub(crate) fn deleted_profile(&self, folder: &Path, name: &str) {
+        self.follow(folder, |_, kept| {
+            kept.items.remove(&tunnel_item(name));
         });
     }
 

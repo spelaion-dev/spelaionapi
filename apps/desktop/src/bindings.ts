@@ -287,6 +287,23 @@ export const commands = {
 	 *  go with it. Sends nothing and reads no secret.
 	 */
 	previewRequest: (draft: DraftItem_Deserialize) => typedError<PreviewItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("preview_request", { draft })),
+	/**  The person's own profiles, and then those of each team's folder. */
+	listNetworkProfiles: () => typedError<ProfilesFolderItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_network_profiles")),
+	openNetworkProfile: (id: string) => typedError<OpenProfileItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("open_network_profile", { id })),
+	/**
+	 *  Makes one in the team's folder `inside`, or with `null` one of the person's, and answers with
+	 *  its id. The passwords that are typed go to the keychain.
+	 */
+	createNetworkProfile: (inside: string | null, name: string, says: ProfileSaysItem_Deserialize, passwords: NewPasswordItem_Deserialize[]) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("create_network_profile", { inside, name, says, passwords })),
+	/**  Makes the profile `id` say `says`, if its file is still the one of `revision`. */
+	saveNetworkProfile: (id: string, revision: string, says: ProfileSaysItem_Deserialize, passwords: NewPasswordItem_Deserialize[]) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("save_network_profile", { id, revision, says, passwords })),
+	/**  Deletes one that no environment goes through, and the passwords that are only its own. */
+	deleteNetworkProfile: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_network_profile", { id })),
+	/**
+	 *  Asks the person for the file of a private key, in the system's own dialog, and says where it is
+	 *  as it goes in a profile. `null` when they closed the dialog. Nothing of it is read.
+	 */
+	chooseKeyFile: () => typedError<string | null, CommandError_Serialize>(__TAURI_INVOKE("choose_key_file")),
 	/**  The cookies of an environment; with `null`, the ones of what is sent in none. */
 	listCookies: (environment: string | null) => typedError<CookieItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("list_cookies", { environment })),
 	/**  What one of them is worth; `null` when it is not there any more. */
@@ -506,6 +523,8 @@ export type AskedSendItem_Serialize = {
 export type AuthItem = 
 /**  It says nothing, whatever its folders say. */
 { type: "none" } | { type: "basic"; username: string; password: string } | { type: "bearer"; token: string } | { type: "apiKey"; name: string; value: string; place: KeyPlaceItem };
+
+export type AuthMethodItem = "agent" | "key" | "password" | "keyboardInteractive";
 
 /**  What came of saving a tab on its own. */
 export type AutoSavedItem = AutoSavedItem_Serialize | AutoSavedItem_Deserialize;
@@ -855,6 +874,8 @@ review: number } |
 { kind: "secretsNotKept"; problem: SecretProblemItem_Deserialize } | 
 /**  Nor is it deleted. */
 { kind: "secretsNotForgotten"; problem: SecretProblemItem_Deserialize } | 
+/**  The network profile is not deleted: these environments go through it. */
+{ kind: "profileInUse"; name: string; by: UsedByItem_Deserialize[] } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -961,6 +982,8 @@ review: number } |
 { kind: "secretsNotKept"; problem: SecretProblemItem_Serialize } | 
 /**  Nor is it deleted. */
 { kind: "secretsNotForgotten"; problem: SecretProblemItem_Serialize } | 
+/**  The network profile is not deleted: these environments go through it. */
+{ kind: "profileInUse"; name: string; by: UsedByItem_Serialize[] } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -1290,7 +1313,7 @@ export type EnvironmentItem_Serialize = {
 };
 
 /**  What an environment's file says that it cannot. */
-export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "sameButCase" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "noFile" } | { kind: "fileNotBeside" } | { kind: "notEachPersons" } | { kind: "halfIdentity" } | { kind: "unverified" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" };
+export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "sameButCase" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "noFile" } | { kind: "fileNotBeside" } | { kind: "notEachPersons" } | { kind: "halfIdentity" } | { kind: "unverified" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" } | { kind: "blank" } | { kind: "notPort" } | { kind: "runsAProgram" };
 
 /**
  *  What an environment's file says. A text of it may be a secret that the person wrote there: it
@@ -1840,6 +1863,58 @@ export type NamedFileItem = {
 	file: string,
 };
 
+/**  A profile in the list of them. */
+export type NetworkProfileItem = NetworkProfileItem_Serialize | NetworkProfileItem_Deserialize;
+
+/**  A profile in the list of them. */
+export type NetworkProfileItem_Deserialize = {
+	id: string,
+	/**  Its path under `tunnels/`, with no extension. */
+	name: string,
+	/**  Where its proxy is. */
+	proxy?: string | null,
+	/**  The servers that it goes through, in order. */
+	hops: string[],
+	/**  Its file does not load: it is not edited, nor deleted. */
+	problem?: FileProblemItem_Deserialize | null,
+	/**  Why nothing is sent through it here, when its file alone says so. */
+	notUsed?: TunnelProblemItem_Deserialize | null,
+	usedBy: UsedByItem_Deserialize[],
+};
+
+/**  A profile in the list of them. */
+export type NetworkProfileItem_Serialize = {
+	id: string,
+	/**  Its path under `tunnels/`, with no extension. */
+	name: string,
+	/**  Where its proxy is. */
+	proxy: string | null,
+	/**  The servers that it goes through, in order. */
+	hops: string[],
+	/**  Its file does not load: it is not edited, nor deleted. */
+	problem: FileProblemItem_Serialize | null,
+	/**  Why nothing is sent through it here, when its file alone says so. */
+	notUsed: TunnelProblemItem_Serialize | null,
+	usedBy: UsedByItem_Serialize[],
+};
+
+/**  A password that the person typed. It has no `Debug`. */
+export type NewPasswordItem = NewPasswordItem_Serialize | NewPasswordItem_Deserialize;
+
+/**  A password that the person typed. It has no `Debug`. */
+export type NewPasswordItem_Deserialize = {
+	/**  The place of its hop, from 0; `null` for the proxy's. */
+	hop?: number | null,
+	secret: string,
+};
+
+/**  A password that the person typed. It has no `Debug`. */
+export type NewPasswordItem_Serialize = {
+	/**  The place of its hop, from 0; `null` for the proxy's. */
+	hop: number | null,
+	secret: string,
+};
+
 /**  The secret that the person typed for a variable. It has no `Debug`. */
 export type NewSecretItem = {
 	name: string,
@@ -1950,6 +2025,25 @@ export type OpenPlaceItem_Deserialize = { kind: "new"; number: number; folder?: 
 
 export type OpenPlaceItem_Serialize = { kind: "new"; number: number; folder: string | null } | { kind: "saved"; shown: ShownItem };
 
+/**  A profile, to be edited. */
+export type OpenProfileItem = OpenProfileItem_Serialize | OpenProfileItem_Deserialize;
+
+/**  A profile, to be edited. */
+export type OpenProfileItem_Deserialize = {
+	says: ProfileSaysItem_Deserialize,
+	other: OtherWaysItem_Deserialize,
+	/**  Which text it was read from: it is saved over that one, and over no other. */
+	revision: string,
+};
+
+/**  A profile, to be edited. */
+export type OpenProfileItem_Serialize = {
+	says: ProfileSaysItem_Serialize,
+	other: OtherWaysItem_Serialize,
+	/**  Which text it was read from: it is saved over that one, and over no other. */
+	revision: string,
+};
+
 /**  A tab to be kept. */
 export type OpenTabItem = OpenTabItem_Serialize | OpenTabItem_Deserialize;
 
@@ -2014,6 +2108,25 @@ export type OpenedItem_Serialize = {
 	/**  The headers and parameters whose credential is in the file as text. */
 	credentials: string[],
 	edited: EditedItem_Serialize,
+};
+
+/**  What of a profile is only read here: it stays as it is. */
+export type OtherWaysItem = OtherWaysItem_Serialize | OtherWaysItem_Deserialize;
+
+/**  What of a profile is only read here: it stays as it is. */
+export type OtherWaysItem_Deserialize = {
+	/**  The program that runs before it opens. */
+	before?: string | null,
+	ssm: boolean,
+	kubernetes: boolean,
+};
+
+/**  What of a profile is only read here: it stays as it is. */
+export type OtherWaysItem_Serialize = {
+	/**  The program that runs before it opens. */
+	before: string | null,
+	ssm: boolean,
+	kubernetes: boolean,
 };
 
 /**  How a send ended, in a line. */
@@ -2290,6 +2403,113 @@ export type ProblemReasonItem_Serialize = { kind: "couldNotRead"; detail: string
 { kind: "environment"; field: string | null; problem: EnvironmentProblemItem } | 
 /**  Of a file that the products share, in the words of the crate that reads it. */
 { kind: "shared"; detail: string };
+
+export type ProfileHopItem = ProfileHopItem_Serialize | ProfileHopItem_Deserialize;
+
+export type ProfileHopItem_Deserialize = {
+	host: string,
+	port?: number | null,
+	user: string,
+	auth: AuthMethodItem[],
+	identityFile?: string | null,
+	/**  Where it is, never the password. */
+	password?: string | null,
+	command?: string | null,
+};
+
+export type ProfileHopItem_Serialize = {
+	host: string,
+	port: number | null,
+	user: string,
+	auth: AuthMethodItem[],
+	identityFile: string | null,
+	/**  Where it is, never the password. */
+	password: string | null,
+	command: string | null,
+};
+
+/**  What the window changes of a profile. */
+export type ProfileSaysItem = ProfileSaysItem_Serialize | ProfileSaysItem_Deserialize;
+
+/**  What the window changes of a profile. */
+export type ProfileSaysItem_Deserialize = {
+	connectTimeout?: number | null,
+	keepaliveInterval?: number | null,
+	keepaliveCount?: number | null,
+	proxy?: ProxyItem_Deserialize | null,
+	hops: ProfileHopItem_Deserialize[],
+};
+
+/**  What the window changes of a profile. */
+export type ProfileSaysItem_Serialize = {
+	connectTimeout: number | null,
+	keepaliveInterval: number | null,
+	keepaliveCount: number | null,
+	proxy: ProxyItem_Serialize | null,
+	hops: ProfileHopItem_Serialize[],
+};
+
+/**  The profiles of a folder. */
+export type ProfilesFolderItem = ProfilesFolderItem_Serialize | ProfilesFolderItem_Deserialize;
+
+/**  The profiles of a folder. */
+export type ProfilesFolderItem_Deserialize = {
+	/**  The id and the name of the team's folder; `null` for the person's own. */
+	team?: ProfilesTeamItem | null,
+	/**  By name. */
+	profiles: NetworkProfileItem_Deserialize[],
+	/**  What is of none of them. */
+	problems: FileProblemItem_Deserialize[],
+};
+
+/**  The profiles of a folder. */
+export type ProfilesFolderItem_Serialize = {
+	/**  The id and the name of the team's folder; `null` for the person's own. */
+	team: ProfilesTeamItem | null,
+	/**  By name. */
+	profiles: NetworkProfileItem_Serialize[],
+	/**  What is of none of them. */
+	problems: FileProblemItem_Serialize[],
+};
+
+export type ProfilesTeamItem = {
+	id: string,
+	name: string,
+};
+
+/**
+ *  It has no `Debug`, nor has a hop: the text of a password may be one that the person wrote by
+ *  mistake where its reference goes.
+ */
+export type ProxyItem = ProxyItem_Serialize | ProxyItem_Deserialize;
+
+/**
+ *  It has no `Debug`, nor has a hop: the text of a password may be one that the person wrote by
+ *  mistake where its reference goes.
+ */
+export type ProxyItem_Deserialize = {
+	kind: ProxyKindItem,
+	host: string,
+	port: number,
+	user?: string | null,
+	/**  Where it is, never the password. */
+	password?: string | null,
+};
+
+/**
+ *  It has no `Debug`, nor has a hop: the text of a password may be one that the person wrote by
+ *  mistake where its reference goes.
+ */
+export type ProxyItem_Serialize = {
+	kind: ProxyKindItem,
+	host: string,
+	port: number,
+	user: string | null,
+	/**  Where it is, never the password. */
+	password: string | null,
+};
+
+export type ProxyKindItem = "socks5" | "socks4" | "http";
 
 export type ProxyModeItem = "system" | "own" | "none";
 
@@ -3186,6 +3406,23 @@ export type UpdateProgress_Serialize = {
 	received: number,
 	/**  Its size, when the server says it. */
 	total: number | null,
+};
+
+/**  An environment that goes through a profile. */
+export type UsedByItem = UsedByItem_Serialize | UsedByItem_Deserialize;
+
+/**  An environment that goes through a profile. */
+export type UsedByItem_Deserialize = {
+	environment: string,
+	/**  The name of its team's folder; `null` for one of the person's. */
+	team?: string | null,
+};
+
+/**  An environment that goes through a profile. */
+export type UsedByItem_Serialize = {
+	environment: string,
+	/**  The name of its team's folder; `null` for one of the person's. */
+	team: string | null,
 };
 
 export type UsedVariableItem = UsedVariableItem_Serialize | UsedVariableItem_Deserialize;

@@ -19,6 +19,7 @@ import type { EnvironmentActions } from "./components/EnvironmentPicker";
 import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { MakeVariableDialog } from "./components/MakeVariableDialog";
+import { NetworkProfilesDialog } from "./components/NetworkProfilesDialog";
 import { PostmanDialog } from "./components/PostmanDialog";
 import { MoveDialog, NameDialog, SaveDialog } from "./components/RequestDialogs";
 import { RequestsPanel } from "./components/RequestsPanel";
@@ -99,6 +100,7 @@ type Open =
   /** `secrets`: the variables whose secret a copy could take with it. */
   | { readonly kind: "duplicateEnvironment"; readonly id: string; readonly name: string; readonly secrets: readonly string[] }
   | { readonly kind: "compareEnvironments" }
+  | { readonly kind: "networkProfiles" }
   /** A text of a request, to be a variable of the environment `id`. */
   | { readonly kind: "makeVariable"; readonly selected: Selected; readonly environment: EnvironmentItem }
   | { readonly kind: "deleteEnvironment"; readonly id: string; readonly name: string }
@@ -281,6 +283,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       duplicate: (id) => void duplicateOne.current(id),
       compare: () => setDialog({ kind: "compareEnvironments" }),
       cookies: () => cookies.current(),
+      networkProfiles: () => setDialog({ kind: "networkProfiles" }),
     }),
     [chooseEnvironment],
   );
@@ -629,6 +632,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         return;
       case "show_cookies":
         environmentActions.cookies();
+        return;
+      case "network_profiles":
+        environmentActions.networkProfiles();
         return;
       case "filter_requests":
         // The panel is there before this ends: what is typed next goes to the filter.
@@ -1193,6 +1199,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       }
       case "cookies":
         return <CookiesDialog environment={dialog.id} name={dialog.name} onClose={() => setDialog(null)} />;
+      case "networkProfiles":
+        return <NetworkProfilesDialog onChanged={() => void refreshEnvironments()} onClose={() => setDialog(null)} />;
       case "deleteEnvironment": {
         const { id, name } = dialog;
         return (

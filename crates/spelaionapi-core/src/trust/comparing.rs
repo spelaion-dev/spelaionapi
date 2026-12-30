@@ -111,7 +111,7 @@ fn type_item(id: &str) -> String {
     format!("{CONNECTION_TYPES_FILE}: {id}")
 }
 
-fn tunnel_item(name: &str) -> String {
+pub(super) fn tunnel_item(name: &str) -> String {
     format!("{TUNNELS_DIR}/{name}.toml")
 }
 

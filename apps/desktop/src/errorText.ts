@@ -135,6 +135,9 @@ function environmentProblemText(t: Say, problem: EnvironmentProblemItem): string
     case "reservedFile":
     case "nameNotText":
     case "link":
+    case "blank":
+    case "notPort":
+    case "runsAProgram":
       return t(`problems.${problem.kind}`);
     default: {
       const unknown: never = problem;
@@ -213,7 +216,7 @@ function tlsFileProblemText(t: Say, problem: TlsFileProblemItem): string {
 }
 
 /** Why a network profile is not gone through. */
-function tunnelProblemText(t: Say, problem: TunnelProblemItem): string {
+export function tunnelProblemText(t: Say, problem: TunnelProblemItem): string {
   switch (problem.kind) {
     case "notThere":
     case "ssm":
@@ -715,6 +718,12 @@ export function sendErrorText(t: Say, error: SendErrorItem): { readonly text: st
   return { text: `${text} ${t(`send.arrival.${error.arrival}`)}`, detail };
 }
 
+/** Of a network profile, whose passwords are not the secrets of an environment. */
+export function profileErrorText(t: Say, error: CommandError): string {
+  if (error.kind !== "secretsNotKept" && error.kind !== "secretsNotForgotten") return errorText(t, error);
+  return t(`networkProfiles.${error.kind}`, { problem: secretProblemText(t, error.problem) });
+}
+
 export function errorText(t: Say, error: CommandError): string {
   switch (error.kind) {
     case "internal":
@@ -747,6 +756,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("environment.secretsNotKept", { problem: secretProblemText(t, error.problem) });
     case "secretsNotForgotten":
       return t("environment.secretsNotForgotten", { problem: secretProblemText(t, error.problem) });
+    case "profileInUse":
+      return t("networkProfiles.inUse", { name: error.name, environments: error.by.map(({ environment, team }) => (team === null ? environment : t("networkProfiles.ofTeam", { name: environment, team }))).join(", ") });
     case "notTrusted":
       return t("inEnvironment.notTrusted", { folder: error.folder });
     case "trust":
