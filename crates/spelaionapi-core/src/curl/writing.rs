@@ -99,6 +99,8 @@ fn with_body(body: &Body, beside: Option<&Beside>) -> (Option<&'static str>, Vec
         }
         // With nothing after its colon it is not sent.
         Body::File { file } => (Some(""), of_a_file(file)),
+        // `resolve` gives it as the JSON or the address that it is sent as.
+        Body::Graphql(_) => (None, Vec::new()),
     }
 }
 
@@ -135,8 +137,9 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder};
+    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, GraphQl, GraphQlDocument};
     use crate::curl::{Pasted, read_curl};
+    use crate::graphql::GraphQlProblem;
 
     fn draft(method: &str, address: &str) -> Draft {
         Draft {
@@ -374,6 +377,72 @@ mod tests {
         let written = "'note=R%26D+{{year}}+100%25%3Dx&b=%7B%7B+no'";
         assert!(copied.text.contains(written), "{}", copied.text);
         assert!(again(&copied).body == draft.body);
+    }
+
+    #[test]
+    fn what_a_graphql_server_is_asked_is_copied_as_it_is_sent() {
+        let query = "query A($a: Int) { a(b: \"it's {{b}} &\", c: $a) }";
+        let variables = "{\"a\": {{a}}, \"password\": \"hunter2\", \"pin\": 9071}";
+        let asked = |method: &str, document: GraphQlDocument| Draft {
+            body: Some(Body::Graphql(GraphQl {
+                document,
+                query_variables: Some(variables.into()),
+                operation: Some("A".into()),
+                variables: true,
+            })),
+            ..draft(method, "https://a.test/g?x=1")
+        };
+        let here = || GraphQlDocument::Query {
+            query: query.into(),
+        };
+        for shell in Shell::ALL {
+            let shown = copied(&asked("POST", here()), shell, Secrets::Shown);
+            let sent = format!(
+                "{{\"query\":{},\"variables\":{variables},\"operationName\":\"A\"}}",
+                serde_json::Value::from(query)
+            );
+            assert!(again(&shown).body == Some(Body::Json(text(&sent))));
+
+            let shown = copied(&asked("GET", here()), shell, Secrets::Shown);
+            let pasted = again(&shown);
+            assert!(pasted.body.is_none());
+            let start = "https://a.test/g?x=1&query=query%20A%28%24a";
+            assert!(pasted.address.starts_with(start), "{}", pasted.address);
+            for left in ["{{b}}", "{{a}}", "&variables=", "&operationName=A"] {
+                assert!(pasted.address.contains(left), "{}", pasted.address);
+            }
+            for method in ["GET", "POST"] {
+                let hidden = copied(&asked(method, here()), shell, Secrets::Hidden);
+                for secret in ["hunter2", "9071"] {
+                    assert!(!hidden.text.contains(secret), "{}", hidden.text);
+                }
+                assert_eq!(hidden.hidden, ["password", "pin"]);
+            }
+        }
+        // A variable can have a fragment.
+        let query = "{{fields}}\nquery One { a { ...F } }".to_owned();
+        let mut draft = asked("POST", GraphQlDocument::Query { query });
+        if let Some(Body::Graphql(says)) = &mut draft.body {
+            says.operation = None;
+        }
+        let shown = copied(&draft, Shell::Bash, Secrets::Shown);
+        assert!(shown.text.contains("{{fields}}"), "{}", shown.text);
+        // What is no variable there is none in the command.
+        let mut draft = asked("GET", here());
+        if let Some(Body::Graphql(says)) = &mut draft.body {
+            says.variables = false;
+            says.query_variables = None;
+        }
+        let shown = copied(&draft, Shell::Bash, Secrets::Shown);
+        assert!(shown.text.contains("%7B%7Bb%7D%7D"), "{}", shown.text);
+        // What a file has is not in a command.
+        let file = || "a.graphql".to_owned();
+        let draft = asked("POST", GraphQlDocument::File { file: file() });
+        let refused = copy_as_curl(&draft, None, Shell::Bash, Secrets::Hidden);
+        assert_eq!(
+            refused.map(|_| ()).unwrap_err(),
+            DraftProblem::GraphQl(GraphQlProblem::CopiedFromFile { file: file() })
+        );
     }
 
     #[test]

@@ -14,8 +14,8 @@ use serde::{Deserialize, Serialize};
 use specta::Type;
 use spelaionapi_core::auto_save::{self, AutoSaved};
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, Inherited, Part, Request,
-    ResolveError, Resolved, Row, SaveError, Times, TreeItem,
+    ApiKeyPlace, Auth, Body, Content, Defaults, Edited, Folder, GraphQl, GraphQlDocument,
+    Inherited, Part, Request, ResolveError, Resolved, Row, SaveError, Times, TreeItem,
 };
 use spelaionapi_core::folders::{Folders, Placed, TeamFolder};
 use spelaionapi_core::literal_credentials;
@@ -418,6 +418,19 @@ pub enum BodyItem {
     File {
         file: String,
     },
+    /// What a GraphQL server is asked.
+    #[serde(rename_all = "camelCase")]
+    Graphql {
+        /// The document, when no file has it.
+        query: String,
+        file: Option<String>,
+        /// A JSON; empty for none.
+        query_variables: String,
+        /// Empty when it is not said.
+        operation: String,
+        /// `false`: a `{{` in the document and in its variables is no variable.
+        variables: bool,
+    },
 }
 
 /// A part of a body in parts: a value, or a file.
@@ -654,6 +667,24 @@ impl From<&Body> for BodyItem {
                 parts: parts.iter().map(BodyPartItem::from).collect(),
             },
             Body::File { file } => Self::File { file: file.clone() },
+            Body::Graphql(GraphQl {
+                document,
+                query_variables,
+                operation,
+                variables,
+            }) => {
+                let (query, file) = match document {
+                    GraphQlDocument::Query { query } => (query.clone(), None),
+                    GraphQlDocument::File { file } => (String::new(), Some(file.clone())),
+                };
+                Self::Graphql {
+                    query,
+                    file,
+                    query_variables: query_variables.clone().unwrap_or_default(),
+                    operation: operation.clone().unwrap_or_default(),
+                    variables: *variables,
+                }
+            }
         }
     }
 }
@@ -680,6 +711,24 @@ impl From<BodyItem> for Option<Body> {
                 parts: parts.into_iter().map(Part::from).collect(),
             },
             BodyItem::File { file } => Body::File { file },
+            BodyItem::Graphql {
+                query,
+                file,
+                query_variables,
+                operation,
+                variables,
+            } => {
+                let written = |text: String| (!text.trim().is_empty()).then_some(text);
+                Body::Graphql(GraphQl {
+                    document: match file {
+                        Some(file) => GraphQlDocument::File { file },
+                        None => GraphQlDocument::Query { query },
+                    },
+                    query_variables: written(query_variables),
+                    operation: written(operation),
+                    variables,
+                })
+            }
         })
     }
 }

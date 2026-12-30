@@ -11,7 +11,7 @@ use spelaion_files::secret_reading::SecretSources;
 use super::redacted::MOST_BODY;
 use super::store::{FIND, PART, PART_BODIES, TAKEN};
 use super::*;
-use crate::collections::{self, Content, Row};
+use crate::collections::{self, Content, GraphQl, GraphQlDocument, Row};
 use crate::environments::{RequestOf, Step, Unsent};
 use crate::proxy::PersonsProxy;
 use crate::send::{Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, Timings};
@@ -196,6 +196,44 @@ fn a_long_body_is_cut_where_no_secret_is_left_in_half() {
     }
     let long = "x".repeat(MOST_BODY + 1);
     assert_eq!(kept_of(&answered(long.as_bytes())).1, BodyKept::Start);
+}
+
+#[test]
+fn what_a_graphql_server_was_asked_is_kept_without_its_secrets() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    let asked = |query: &str, variables: &str| {
+        collections::Body::Graphql(GraphQl {
+            document: GraphQlDocument::Query {
+                query: query.into(),
+            },
+            query_variables: Some(variables.into()),
+            operation: Some("A".into()),
+            variables: true,
+        })
+    };
+    // In the address and in the body: the secret is the one of a header too.
+    let query = "query A($p: String) { a(password: $p, b: \"hunter2\", c: 1) }";
+    let body = asked(query, "{\"p\": \"another-one\", \"d\": 2}");
+    let trace = trace_with("http://a/g", Some(body));
+    history.keep(&trace, &answered(b"ok"), true).unwrap();
+    let past = history.past(1).unwrap().unwrap();
+    let Some(collections::Body::Graphql(kept)) = past.request.body else {
+        panic!("{:?}", past.request.body);
+    };
+    let said = format!("{kept:?}");
+    for secret in ["hunter2", "another-one"] {
+        assert!(!said.contains(secret), "{said}");
+    }
+    let GraphQlDocument::Query { query } = kept.document else {
+        panic!("{said}");
+    };
+    assert!(query.starts_with("query A($p: String) { a(password: $p, b: "));
+    assert!(kept.query_variables.unwrap().ends_with("\"d\": 2}"));
+    assert_eq!(kept.operation.as_deref(), Some("A"));
+    let file = std::fs::read(dir.path().join("api/history.db")).unwrap_or_default();
+    let has = |text: &str| file.windows(text.len()).any(|one| one == text.as_bytes());
+    assert!(!has("another-one") && !has("hunter2"));
 }
 
 #[test]

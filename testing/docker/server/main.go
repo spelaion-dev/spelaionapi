@@ -1,6 +1,6 @@
 // The HTTP server of the test environment. It misbehaves on request: slow, cut and redirected
-// responses, each at a path of its own (testing/docker/README.md lists them). Standard library
-// only.
+// responses, each at a path of its own (testing/docker/README.md lists them). Only what answers
+// GraphQL (graphql.go) is not of the standard library.
 //
 // A request with `?id=NAME` is counted under that name when it arrives, before anything is
 // answered, and `/seen/NAME` says how many arrived: that is how a test proves that a request was
@@ -161,6 +161,7 @@ func routes() http.Handler {
 	})
 	mux.HandleFunc("/redirect/{status}", redirect)
 	mux.HandleFunc("/compressed/{encoding}", compressed)
+	mux.HandleFunc("/graphql", graphQL())
 	mux.HandleFunc("/lines/{bytes}", func(w http.ResponseWriter, r *http.Request) {
 		size, ok := number(w, r.PathValue("bytes"))
 		if !ok {

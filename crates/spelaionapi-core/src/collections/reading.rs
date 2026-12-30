@@ -11,8 +11,8 @@ use toml_edit::{Document, Item, TableLike};
 
 use super::guard::{body_file_stays_inside, is_by_variable};
 use super::model::{
-    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
-    REQUEST_SCHEMA_VERSION, Request, Row,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, GraphQl,
+    GraphQlDocument, Options, Part, REQUEST_SCHEMA_VERSION, Request, Row,
 };
 use super::path::{PathPiece, path_pieces};
 use super::template::{Piece, has_made_up, is_variable_name, pieces};
@@ -481,6 +481,7 @@ enum BodyKind {
     Form,
     Multipart,
     File,
+    Graphql,
 }
 
 #[derive(Deserialize)]
@@ -492,6 +493,9 @@ struct RawBody {
     variables: Option<bool>,
     fields: Option<Vec<Row>>,
     parts: Option<Vec<Part>>,
+    query: Option<String>,
+    query_variables: Option<String>,
+    operation: Option<String>,
 }
 
 impl RawBody {
@@ -503,6 +507,9 @@ impl RawBody {
         fields.has("variables", self.variables.is_some());
         fields.has("fields", self.fields.is_some());
         fields.has("parts", self.parts.is_some());
+        fields.has("query", self.query.is_some());
+        fields.has("query_variables", self.query_variables.is_some());
+        fields.has("operation", self.operation.is_some());
         let content: fn(Content) -> Body = match self.r#type {
             BodyKind::Json => Body::Json,
             BodyKind::Xml => Body::Xml,
@@ -525,28 +532,62 @@ impl RawBody {
                     file: need(&at, "file", self.file)?,
                 });
             }
+            BodyKind::Graphql => {
+                fields.only(&["query", "file", "query_variables", "operation", "variables"])?;
+                let document = match one_of(&at, ("query", self.query), self.file)? {
+                    Written::Here(query) => GraphQlDocument::Query { query },
+                    Written::InFile(file) => GraphQlDocument::File { file },
+                };
+                return Ok(Body::Graphql(GraphQl {
+                    document,
+                    query_variables: self.query_variables.as_deref().map(with_lf),
+                    operation: self.operation,
+                    variables: self.variables.unwrap_or(true),
+                }));
+            }
         };
         fields.only(&["text", "file", "variables"])?;
-        let (first, second) = ("text", "file");
-        Ok(content(match (self.text, self.file) {
-            // Also what is written as `\r\n` in a string: a body is sent with LF.
-            (Some(text), None) => Content::Text {
-                text: with_lf(&text),
-                variables: self.variables.unwrap_or(true),
+        Ok(content(
+            match one_of(&at, ("text", self.text), self.file)? {
+                Written::Here(text) => Content::Text {
+                    text,
+                    variables: self.variables.unwrap_or(true),
+                },
+                // A body file has no variables to turn off.
+                Written::InFile(_) if self.variables.is_some() => {
+                    return Err(Wrong::unknown(&at, "variables"));
+                }
+                Written::InFile(file) => Content::File { file },
             },
-            // A body file has no variables to turn off.
-            (None, Some(_)) if self.variables.is_some() => {
-                return Err(Wrong::unknown(&at, "variables"));
-            }
-            (None, Some(file)) => Content::File { file },
-            (Some(_), Some(_)) => {
-                let problem = RequestProblem::Both { first, second };
-                return Err(Wrong::new(at.key(second), problem));
-            }
-            (None, None) => {
-                return Err(Wrong::new(at, RequestProblem::Neither { first, second }));
-            }
-        }))
+        ))
+    }
+}
+
+/// Where a text of a body is.
+enum Written {
+    /// With LF line ends, also what is written as `\r\n` in a string: it is sent so.
+    Here(String),
+    InFile(String),
+}
+
+/// The text `here`, by the name of its field, or a `file`: one of them, and only one.
+fn one_of(
+    at: &Place,
+    (first, here): (&'static str, Option<String>),
+    file: Option<String>,
+) -> Checked<Written> {
+    let second = "file";
+    match (here, file) {
+        (Some(text), None) => Ok(Written::Here(with_lf(&text))),
+        (None, Some(file)) => Ok(Written::InFile(file)),
+        (Some(_), Some(_)) => {
+            let problem = RequestProblem::Both { first, second };
+            Err(Wrong::new(at.key(second), problem))
+        }
+        (None, None) => {
+            let problem = RequestProblem::Neither { first, second };
+            Err(Wrong::new(at.clone(), problem))
+        }
     }
 }
 
@@ -804,6 +845,10 @@ fn path_names<'a>(at: &Place, url: &'a str) -> Checked<BTreeSet<&'a str>> {
 }
 
 fn check_name(row: &Place, name: &str) -> Checked<()> {
+    check_name_at(row.key("name"), name)
+}
+
+fn check_name_at(at: Place, name: &str) -> Checked<()> {
     let problem = if name.is_empty() {
         RequestProblem::EmptyName
     } else if name.contains("{{") {
@@ -811,7 +856,7 @@ fn check_name(row: &Place, name: &str) -> Checked<()> {
     } else {
         return Ok(());
     };
-    Err(Wrong::new(row.key("name"), problem))
+    Err(Wrong::new(at, problem))
 }
 
 fn check_headers(headers: &[Row]) -> Checked<()> {
@@ -890,6 +935,20 @@ fn check_body(body: &Body, whose: Whose<'_>) -> Checked<()> {
                 check_value(&at, row)?;
             }
             Ok(())
+        }
+        Body::Graphql(GraphQl {
+            document,
+            query_variables: _,
+            operation,
+            variables: _,
+        }) => {
+            if let GraphQlDocument::File { file } = document {
+                check_file(at.key("file"), file, whose)?;
+            }
+            match operation {
+                Some(name) => check_name_at(at.key("operation"), name),
+                None => Ok(()),
+            }
         }
         Body::Multipart { parts } => {
             let (first, second) = ("value", "file");

@@ -12,11 +12,12 @@ use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use super::signing::AwsField;
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Content, FolderDefaults, Inherited, NotReplaced, Options,
-    PathProblem, Request, Row, Together, encoded_in_path, fill_path, replace_in_address, replaced,
-    start_of_address, variable_names, with_made_up,
+    Auth, Body, BodyFileProblem, Content, FolderDefaults, GraphQl, GraphQlDocument, Inherited,
+    NotReplaced, Options, PathProblem, Request, Row, Together, encoded_in_path, fill_path,
+    replace_in_address, replaced, start_of_address, variable_names, with_made_up,
 };
 use crate::environments::Values;
+use crate::graphql::GraphQlProblem;
 use crate::made_up::{self, MadeUp};
 use crate::trust::FileNow;
 
@@ -97,6 +98,8 @@ pub enum DraftProblem {
         "with a body in parts, `Content-Type` is written with them: it says what separates them"
     )]
     TypeOfParts,
+    #[error(transparent)]
+    GraphQl(#[from] GraphQlProblem),
     /// It is not sent there: an inherited secret stays with its folder's `base_url` (ADR-002).
     #[error("`{name}` is given by {} for its own `base_url`, and the address or its `Host` is of another server", file.display())]
     CredentialElsewhere { name: String, file: PathBuf },
@@ -427,8 +430,7 @@ impl Draft {
         for (name, value) in &self.path {
             in_path.insert(name.clone(), replaced(value, worth)?);
         }
-        let address =
-            fill_path(&path, &in_path)? + &with_parameter(&as_it_reads(&query), &in_query);
+        let path = fill_path(&path, &in_path)?;
 
         let is_type = |name: &str| name.eq_ignore_ascii_case("content-type");
         let given_type = headers.iter().find(|(name, _)| is_type(name));
@@ -437,9 +439,12 @@ impl Draft {
             Some(body) => {
                 let given_type = given_type.map(|(_, value)| value.as_str());
                 let body = content::with_values(body, worth)?;
-                content::write(&body, given.beside.as_ref(), given_type, made_for)?
+                let beside = given.beside.as_ref();
+                content::write(&body, &self.method, beside, given_type, made_for)?
             }
         };
+        let query = with_parameter(&as_it_reads(&query), &written.in_address);
+        let address = path + &with_parameter(&query, &in_query);
         // A header says what the body is, unless it is in parts: then it lacks what separates
         // them.
         let in_parts = matches!(self.body, Some(Body::Multipart { .. }));
@@ -568,6 +573,22 @@ impl Parts {
                 }
             }
             Some(Body::File { file }) => one(file),
+            Some(Body::Graphql(GraphQl {
+                document,
+                query_variables,
+                operation: _,
+                variables,
+            })) => {
+                match document {
+                    GraphQlDocument::Query { query } if *variables => one(query),
+                    GraphQlDocument::Query { .. } => {}
+                    GraphQlDocument::File { file } => one(file),
+                }
+                query_variables
+                    .iter_mut()
+                    .filter(|_| *variables)
+                    .for_each(&mut one);
+            }
             None => {}
         }
     }
@@ -1351,6 +1372,41 @@ mod tests {
             *variables = false;
         }
         assert_eq!(draft.outgoing().unwrap().body.read(), b"{{ this }}");
+    }
+
+    #[test]
+    fn what_a_graphql_server_is_asked_goes_beside_the_rest_of_the_address() {
+        let asked = |method: &str, address: &str| Draft {
+            method: method.into(),
+            body: Some(Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query {
+                    query: "{ a(b: \"{{b}}\") }".into(),
+                },
+                query_variables: Some("{\"n\": {{n}}}".into()),
+                operation: None,
+                variables: true,
+            })),
+            ..draft(address)
+        };
+        let name = "b".to_owned();
+        let sent = asked("GET", "https://a.test/g");
+        assert_eq!(refused(&sent), DraftProblem::Variable { name });
+        for (address, before) in [("https://a.test/g", ""), ("https://a.test/g?x=1#y", "x=1&")] {
+            let mut own = asked("GET", address);
+            let Some(Body::Graphql(says)) = &mut own.body else {
+                panic!("it has no body");
+            };
+            says.variables = false;
+            says.query_variables = None;
+            let sent = own.outgoing().unwrap();
+            let encoded = "query=%7B%20a%28b%3A%20%22%7B%7Bb%7D%7D%22%29%20%7D";
+            assert_eq!(
+                sent.address(),
+                format!("https://a.test/g?{before}{encoded}")
+            );
+            assert_eq!(sent.body_text(), "");
+            assert!(sent.sent_headers().all(|(name, _)| name != "content-type"));
+        }
     }
 
     #[test]

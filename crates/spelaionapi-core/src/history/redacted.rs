@@ -11,8 +11,8 @@ use spelaion_files::FileOf;
 
 use crate::body::Body as AnswerBody;
 use crate::collections::{
-    Auth, Body, Content, Part, Row, around_variables, has_made_up, has_mistyped, replaced,
-    variable_names,
+    Auth, Body, Content, GraphQl, GraphQlDocument, Part, Row, around_variables, has_made_up,
+    has_mistyped, replaced, variable_names,
 };
 use crate::environments::{Unsent, Values};
 use crate::folders::id_in_team;
@@ -145,6 +145,20 @@ impl KeptRequest {
                 }
             }
             Some(Body::File { file }) => change(file),
+            Some(Body::Graphql(GraphQl {
+                document,
+                query_variables,
+                operation,
+                variables: _,
+            })) => {
+                match document {
+                    GraphQlDocument::Query { query: text }
+                    | GraphQlDocument::File { file: text } => change(text),
+                }
+                for text in [query_variables, operation] {
+                    text.iter_mut().for_each(&mut *change);
+                }
+            }
         }
     }
 }

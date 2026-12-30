@@ -1710,6 +1710,33 @@ summary:focus-visible {
   flex: 1;
   min-height: 0;
 }
+/* A GraphQL document, or its file, and its variables below it. */
+.request-graphql {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+.request-graphql > .request-editor:first-child {
+  flex: 2;
+}
+.request-graphql > .request-file {
+  flex: none;
+}
+.request-graphql-bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--space-md);
+  padding: var(--space-sm) var(--space-lg);
+  border-block: var(--hairline) solid var(--line);
+}
+.request-graphql-bar label {
+  display: flex;
+  align-items: center;
+  gap: var(--space-md);
+}
 /* A table of names and values (`RowsTable`, and an answer's headers): lines, no boxes. A field
    fills its cell and shows its frame only with the focus. */
 .rows {

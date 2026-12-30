@@ -893,7 +893,7 @@ fn a_body_is_sent_as_it_was() {
         (
             "graphql",
             json!({ "query": "query A { a }", "variables": "{\"b\": 1}", "operationName": "A" }),
-            "content-type: application/json\n{\n  \"query\": \"query A { a }\",\n  \"variables\": {\"b\": 1},\n  \"operationName\": \"A\"\n}",
+            "content-type: application/json\n{\"query\":\"query A { a }\",\"variables\":{\"b\": 1},\"operationName\":\"A\"}",
         ),
         (
             "application/x-www-form-urlencoded",

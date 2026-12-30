@@ -12,7 +12,7 @@ use spelaion_files::secret_programs::{ProgramFailure, Programs};
 use spelaion_files::secret_reading::SecretSources;
 
 use super::*;
-use crate::collections::{Body, CollectionsFolder, Content, Part, Row};
+use crate::collections::{Body, CollectionsFolder, Content, GraphQl, GraphQlDocument, Part, Row};
 use crate::problem::ProblemReason;
 use crate::proxy::PersonsProxy;
 use crate::send::{Draft, DraftProblem};
@@ -881,6 +881,95 @@ fn a_read_that_says_it_is_something_else_is_asked_about() {
         let asked = person.asks(with_header("https://a.test", name, value));
         assert_eq!(asked, None, "{name}: {value}");
     }
+}
+
+fn asked(method: &str, document: GraphQlDocument) -> Draft {
+    Draft {
+        method: method.into(),
+        body: Some(Body::Graphql(GraphQl {
+            document,
+            query_variables: None,
+            operation: None,
+            variables: true,
+        })),
+        ..get("https://a.test/graphql")
+    }
+}
+
+#[test]
+fn a_graphql_mutation_is_asked_about_by_any_method_and_wherever_it_is() {
+    let person = Person::with(&format!(
+        "{GUARDED}\nm = \"mutation\"\nq = \"query\"\nwhole = \"mutation {{ a }}\"\nstart = \"muta\""
+    ));
+    let query = |query: &str| GraphQlDocument::Query {
+        query: query.into(),
+    };
+    for text in [
+        "mutation { a }",
+        "mutation A($b: Int) { a(b: $b) }",
+        "# a query\nmutation{a}",
+        "\u{feff},, mutation { a }",
+        "query A { a } mutation B { b }",
+        "fragment F on Mutation { a } mutation { ...F }",
+        // What the variables are worth is what is sent.
+        "{{m}} { a }",
+        "{{whole}}",
+        "{{start}}tion { a }",
+    ] {
+        for method in ["GET", "HEAD", "POST", "PUT"] {
+            // One that has two needs to be told which one runs.
+            let mut draft = asked(method, query(text));
+            if let Some(Body::Graphql(says)) = &mut draft.body
+                && text.contains("query A")
+            {
+                says.operation = Some("A".into());
+            }
+            assert_eq!(person.asks(draft), Some(Why::Mutation), "{method} {text}");
+        }
+    }
+    // In a file, which has no variables.
+    let file = person.dir.path().join("a.graphql");
+    let named = || GraphQlDocument::File {
+        file: file.to_str().unwrap().to_owned(),
+    };
+    std::fs::write(&file, "mutation { a }").unwrap();
+    assert_eq!(person.asks(asked("GET", named())), Some(Why::Mutation));
+    assert_eq!(person.asks(asked("POST", named())), Some(Why::Mutation));
+    std::fs::write(&file, "query { a }").unwrap();
+    assert_eq!(person.asks(asked("GET", named())), None);
+    assert_eq!(person.asks(asked("POST", named())), Some(Why::Changes));
+
+    // A query is asked about as any other request.
+    for text in ["{ a }", "query mutation { a }", "{{q}} { mutation }"] {
+        assert_eq!(person.asks(asked("GET", query(text))), None, "{text}");
+        let by_post = person.asks(asked("POST", query(text)));
+        assert_eq!(by_post, Some(Why::Changes), "{text}");
+    }
+    // Written by hand, with no body of this type.
+    for address in [
+        "https://a.test/?query=mutation{a}",
+        "https://a.test/?query={{whole}}",
+        "https://a.test/?a=1&%71uery=%6Dutation%7Ba%7D",
+    ] {
+        assert_eq!(person.asks(get(address)), Some(Why::Mutation), "{address}");
+    }
+    for text in [
+        "{\"query\": \"{{whole}}\"}",
+        "[{\"query\": \"{ a }\"}, {\"query\": \"{{m}} { a }\"}]",
+    ] {
+        let content = Content::Text {
+            text: text.into(),
+            variables: true,
+        };
+        let mut draft = get("https://a.test/");
+        draft.body = Some(Body::Json(content));
+        assert_eq!(person.asks(draft.clone()), Some(Why::Mutation), "{text}");
+        draft.method = "POST".into();
+        assert_eq!(person.asks(draft), Some(Why::Mutation), "{text}");
+    }
+    // Where nothing is asked about, neither is this.
+    person.environment("e", "env = \"dev\"");
+    assert_eq!(person.asks(asked("POST", query("mutation { a }"))), None);
 }
 
 #[test]

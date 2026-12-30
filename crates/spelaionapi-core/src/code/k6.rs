@@ -11,7 +11,7 @@ use super::saved_secrets::Saved;
 use super::secret_words::{Kind, SecretWords, known_in_all, used_as_secrets};
 use super::text::{Quotes, quoted};
 use super::wanted::{Sent, Stretch, Value, Wanted, is, stretches_with};
-use crate::collections::{Auth, Folder, RequestEntry, ResolveError, TreeItem};
+use crate::collections::{Auth, Body, Folder, RequestEntry, ResolveError, TreeItem};
 use crate::copied::Resolved;
 use crate::environments::{
     NotSent, OpenEnvironment, RequestOf, SavedRequest, Unsent, WithWords, texts_in,
@@ -62,6 +62,8 @@ pub enum NotWritten {
     /// Also each time, with the moment in it: an old one is worth nothing.
     #[error("each send signs it for AWS, and k6 does not")]
     SignedForAws,
+    #[error("its body is GraphQL, which is not written in a script")]
+    GraphQl,
 }
 
 impl From<NotSent> for NotWritten {
@@ -336,6 +338,11 @@ fn wanted(
         Auth::Aws { .. } => return Err(NotWritten::SignedForAws),
         Auth::None | Auth::Basic { .. } | Auth::Bearer { .. } | Auth::ApiKey { .. } => {}
     }
+    // What a secret says would be written there twice as a string: in the document, and in the JSON
+    // that has it. A word says it of one.
+    if let Some(Body::Graphql(_)) = &unsent.draft.body {
+        return Err(NotWritten::GraphQl);
+    }
     let WithWords {
         to,
         draft,
@@ -595,7 +602,9 @@ mod tests {
     use std::path::Path;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, Body, Content, Part, Row};
+    use crate::collections::{
+        ApiKeyPlace, Auth, Body, Content, GraphQl, GraphQlDocument, Part, Row,
+    };
     use crate::environments::EnvironmentsFolder;
     use crate::real_folder::real_folder;
 
@@ -1237,6 +1246,46 @@ export default function () {
                 }
                 assert!(script.text.contains("page=2"), "{}", script.text);
             }
+        }
+    }
+
+    /// It is told, and what is secret in it is not in the others.
+    #[test]
+    fn a_graphql_request_is_left_out_and_its_secrets_are_known() {
+        let variables = r#"{"p": "hunter2xyz", "who": "ana"}"#;
+        for (query, variables) in [
+            ("mutation { login(password: \"hunter2xyz\") }", None),
+            ("mutation { login(password: \"\"\"hunter2xyz\"\"\") }", None),
+            (
+                "{ users { id key: name } }",
+                Some(r#"{"password": "hunter2xyz"}"#),
+            ),
+            (
+                "mutation($p: String) { login(password: $p) }",
+                Some(variables),
+            ),
+        ] {
+            let asked = Draft {
+                method: "POST".into(),
+                body: Some(Body::Graphql(GraphQl {
+                    document: GraphQlDocument::Query {
+                        query: query.into(),
+                    },
+                    query_variables: variables.map(str::to_owned),
+                    operation: None,
+                    variables: true,
+                })),
+                ..header("X-A", "1")
+            };
+            let script = of(vec![asked, header("X-Note", "it was hunter2xyz, for ana")]);
+            assert_eq!(
+                script.left_out,
+                [("One".to_owned(), NotWritten::GraphQl)],
+                "{query}"
+            );
+            assert_eq!(script.requests, 1);
+            assert!(!script.text.contains("hunter"), "{query}\n{}", script.text);
+            assert!(script.text.contains("for ana"), "{}", script.text);
         }
     }
 

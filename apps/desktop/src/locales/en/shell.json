@@ -166,10 +166,17 @@
       "json": "JSON",
       "xml": "XML",
       "text": "Text",
+      "graphql": "GraphQL",
       "form": "Form",
       "multipart": "Form with files",
       "file": "File",
       "none": "None"
+    },
+    "graphql": {
+      "query": "GraphQL query",
+      "variables": "Variables of the query, as JSON",
+      "operation": "Operation",
+      "operationHelp": "If it has several"
     },
     "noBody": "The request goes with no body. What was written is kept.",
     "notSaved": "It was not saved. {{detail}}",
@@ -304,6 +311,15 @@
       "unreadable": "The file “{{file}}” of the body cannot be read: {{detail}}. Nothing was sent."
     },
     "typeOfParts": "The header “Content-Type” says another type, or what separates the parts of the body: leave it out, and it is written with them.",
+    "graphql": {
+      "variablesNotObject": "The variables of the query are one JSON object, between { and }. Nothing was sent.",
+      "noOperation": "The query has several operations: write in Operation which one to run. Nothing was sent.",
+      "noSuchOperation": "The query has no operation “{{name}}”. Nothing was sent.",
+      "notText": "The file “{{file}}” of the body is not text, and a GraphQL query is. Nothing was sent.",
+      "tooLarge": "The file “{{file}}” of the body is too large for a GraphQL query. Nothing was sent.",
+      "tooLongForAddress": "The query is too long to go in the address: send it by POST. Nothing was sent.",
+      "copiedFromFile": "The query is in the file “{{file}}”, and what is copied cannot have it: write it in the request."
+    },
     "notTrusted": "Something of the team's folder is new or has changed since you trusted it. Review it before you send this.",
     "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent.",
     "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
@@ -1034,6 +1050,7 @@
     "secret": "{{names}} may be a secret, and it could not be taken out.",
     "madeUp": "“{{name}}” is made up by the app in each send, and the script cannot make it up.",
     "signedForAws": "It is signed for AWS in each send, and k6 does not sign it.",
+    "graphQl": "Its body is GraphQL, which is not written in a script.",
     "notInIt": {
       "tunnel": "k6 does not go through the environment's network profile.",
       "tls": "k6 does not use the environment's certificates, nor what it says of verifying the server."
@@ -1231,7 +1248,8 @@
     "why": {
       "everySend": "This environment asks before every request. This one is {{method}}, to {{to}}.",
       "changes": "{{method}} to {{to}} may change what is there.",
-      "anotherMethod": "It goes to {{to}} as {{method}}, but it tells the server to take it as another method: it may change what is there."
+      "anotherMethod": "It goes to {{to}} as {{method}}, but it tells the server to take it as another method: it may change what is there.",
+      "mutation": "It goes to {{to}} by {{method}} with a GraphQL mutation, which may change what is there."
     },
     "goOn": "Continue",
     "again": "That was not the passphrase.",

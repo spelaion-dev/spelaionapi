@@ -20,6 +20,7 @@
 mod active;
 mod agent_guard;
 mod folder;
+mod graphql_guard;
 mod hosts_guard;
 mod model;
 mod preparing;

@@ -10,7 +10,7 @@ use spelaion_files::FileOf;
 use super::Target;
 use crate::collections::{
     ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Defaults, Folder,
-    FolderDefaults, Request, Row,
+    FolderDefaults, GraphQlDocument, Request, Row,
 };
 use crate::folders::All;
 use crate::known_secrets::HIDDEN;
@@ -270,6 +270,16 @@ impl Reader {
                 }
             }
             Body::File { file } => self.file(inside, file, folder, files),
+            Body::Graphql(says) => {
+                match &says.document {
+                    GraphQlDocument::Query { query } => inside.add(Part::Body, query.clone()),
+                    GraphQlDocument::File { file } => self.file(inside, file, folder, files),
+                }
+                for text in [&says.query_variables, &says.operation] {
+                    text.iter()
+                        .for_each(|text| inside.add(Part::Body, text.clone()));
+                }
+            }
         }
     }
 

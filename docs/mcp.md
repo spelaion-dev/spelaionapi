@@ -66,7 +66,8 @@ such as the one of the [release](releasing.md) in a folder of the `PATH`. By han
 
 ## What stops it
 - **Only what reads is sent:** `GET`, `HEAD` and `OPTIONS`, and not one with a header or a parameter
-  that asks for another method, nor with a field of a form that does. The method is looked at before
+  that asks for another method, nor with a field of a form that does. Neither is one with a GraphQL
+  mutation, or what may be one, by any of them. The method is looked at before
   any secret is read. There is no option for the others. The refusal says which one it was only if it
   is `POST`, `PUT`, `PATCH` or `DELETE`: any other text in its place may be a secret.
 - **Only to the environment's `hosts`,** also with no secret, also what its `Host` header says, and

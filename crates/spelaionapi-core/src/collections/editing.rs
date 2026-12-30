@@ -8,7 +8,7 @@ use std::path::{Path, PathBuf};
 
 use spelaion_files::atomic;
 
-use super::model::{Body, Content, FolderDefaults, Request};
+use super::model::{Body, Content, FolderDefaults, GraphQl, GraphQlDocument, Request};
 use super::ordering::put_back;
 use super::reading::is_reserved;
 use super::saving::SaveError;
@@ -582,7 +582,11 @@ pub(crate) fn body_files(request: &mut Request) -> Vec<&mut String> {
             Body::Json(Content::File { file })
             | Body::Xml(Content::File { file })
             | Body::Text(Content::File { file })
-            | Body::File { file },
+            | Body::File { file }
+            | Body::Graphql(GraphQl {
+                document: GraphQlDocument::File { file },
+                ..
+            }),
         ) => vec![file],
         Some(Body::Multipart { parts }) => parts
             .iter_mut()
@@ -592,7 +596,11 @@ pub(crate) fn body_files(request: &mut Request) -> Vec<&mut String> {
             Body::Json(Content::Text { .. })
             | Body::Xml(Content::Text { .. })
             | Body::Text(Content::Text { .. })
-            | Body::Form { .. },
+            | Body::Form { .. }
+            | Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query { .. },
+                ..
+            }),
         )
         | None => Vec::new(),
     }

@@ -1924,6 +1924,66 @@ const steps = [
     },
   ],
   [
+    "a GraphQL query is written with its variables, sent by POST and by GET, and is there again",
+    async () => {
+      const { request, draft } = texts.en;
+      const front = (selector) => `document.querySelector(${JSON.stringify(`.tab-panel:not([hidden]) ${selector}`)})`;
+      const editor = (label) => `.cm-content[aria-label=${JSON.stringify(label)}]`;
+      // Whole: an editor closes a bracket that is typed. The clipboard is not touched.
+      const put = async (label, text) => {
+        await driver.evaluate(`${front(editor(label))}.focus()`);
+        await page.press("A", { ctrl: true });
+        await driver.evaluate(`(() => { const data = new DataTransfer(); data.setData('text/plain', ${JSON.stringify(text)});
+          ${front(editor(label))}.dispatchEvent(new ClipboardEvent('paste', { clipboardData: data, bubbles: true, cancelable: true })); })()`);
+      };
+      const query = "query Order($id: ID!, $status: Status = OPEN) {\n  # Who asked for it\n  order(id: $id) {\n    customer\n    lines(first: 10, status: $status) { units }\n  }\n}";
+      const variables = '{\n  "id": "42"\n}';
+
+      await page.press("T", { ctrl: true });
+      await chooseIn(".request-method", "POST");
+      await page.choose(request.sections, "body");
+      await chooseIn(".request-kind", "graphql");
+      await put(request.graphql.query, query);
+      await put(request.graphql.variables, variables);
+      await page.replace(".request-graphql-bar input", "Order");
+      await page.accessible("a GraphQL query");
+      await page.shot("91-graphql-light");
+      await driver.evaluate(`document.documentElement.dataset.theme = 'dark'`);
+      await page.accessible("a GraphQL query, in the dark theme");
+      await page.shot("91-graphql-dark");
+      await driver.evaluate(`document.documentElement.dataset.theme = 'light'`);
+
+      await page.sendTo(`${server.address}/echo`);
+      await page.waitForAnswer("200 OK");
+      const sent = await echoed();
+      const asked = JSON.parse(sent.body);
+      expect(asked.query === query && asked.variables.id === "42" && asked.operationName === "Order", `the query did not arrive as it was written: ${sent.body}`);
+      await chooseIn(".request-method", "GET");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      const { url, body } = await echoed();
+      const parameters = new URL(url, server.address).searchParams;
+      expect(body === "" && parameters.get("query") === query && parameters.get("operationName") === "Order", `by GET it was not in the address: ${url}`);
+
+      // Variables that are not an object are said before anything is sent.
+      const before = server.asked("/echo");
+      await put(request.graphql.variables, "[1]");
+      await page.sendByCommand();
+      await page.waitFor("why it was not sent", `${front(".request-refused")}?.textContent === ${JSON.stringify(draft.graphql.variablesNotObject)}`);
+      expect(server.asked("/echo") === before, "it was sent with variables that no server takes");
+
+      // In a file, what is written here waits.
+      await page.choose(request.bodyFrom, "file");
+      await page.waitFor("where its file is", `${front(".request-graphql .file-field-name")}`);
+      await page.accessible("a GraphQL query in a file");
+      await page.shot("92-graphql-file-light");
+      await page.choose(request.bodyFrom, "here");
+      await page.waitFor("the query again", `[...document.querySelectorAll('.tab-panel:not([hidden]) ${editor(request.graphql.query)} .cm-line')].map((line) => line.textContent).join('\\n') === ${JSON.stringify(query)}`);
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
     "a network profile is made, a request goes through it, its password is asked for, and an error says which step failed",
     async () => {
       const { ask, dialog, environment, answer, networkProfiles, palette, send } = texts.en;

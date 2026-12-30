@@ -96,7 +96,10 @@ impl Saved {
                     part.enabled = true;
                 }
             }
-            Some(Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. }) | None => {}
+            Some(
+                Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. } | Body::Graphql(_),
+            )
+            | None => {}
         }
         self.parts.push(Parts {
             address: says.url.clone(),

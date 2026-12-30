@@ -23,8 +23,8 @@ use spelaion_files::types::CONNECTION_TYPES_FILE;
 use spelaion_files::vars;
 
 use crate::collections::{
-    Body, Collections, CollectionsFolder, Content, Defaults, Folder, Request, ResolveError,
-    is_link, is_reserved, variable_names, works_everywhere,
+    Body, Collections, CollectionsFolder, Content, Defaults, Folder, GraphQlDocument, Request,
+    ResolveError, is_link, is_reserved, variable_names, works_everywhere,
 };
 use crate::environments::{Environment, EnvironmentsFolder};
 use crate::made_up::MadeUp;
@@ -282,7 +282,7 @@ impl Check {
         };
         let is_text = matches!(
             &request.body,
-            Some(Body::Json(_) | Body::Xml(_) | Body::Text(_))
+            Some(Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::Graphql(_))
         );
         let named = match &request.body {
             Some(Body::Json(content) | Body::Xml(content) | Body::Text(content)) => one(content),
@@ -291,6 +291,10 @@ impl Check {
                 sent.filter_map(|part| part.file.clone()).collect()
             }
             Some(Body::File { file }) => vec![file.clone()],
+            Some(Body::Graphql(says)) => match &says.document {
+                GraphQlDocument::File { file } => vec![file.clone()],
+                GraphQlDocument::Query { .. } => Vec::new(),
+            },
             Some(Body::Form { .. }) | None => Vec::new(),
         };
         for file in named {

@@ -17,6 +17,7 @@ pub mod drawer;
 pub mod environments;
 pub mod finder;
 pub mod folders;
+pub mod graphql;
 pub mod history;
 mod hoppscotch;
 pub mod importing;

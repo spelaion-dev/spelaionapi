@@ -2,7 +2,7 @@
 //! to get around what it cannot be in (ADR-008).
 
 use super::*;
-use crate::collections::Auth;
+use crate::collections::{Auth, GraphQl, GraphQlDocument};
 
 fn not_made_up(name: &str) -> NotSent {
     NotSent::Draft(DraftProblem::NotMadeUp { name: name.into() })
@@ -17,6 +17,21 @@ fn json(text: &str) -> Draft {
         method: "POST".into(),
         body: Some(Body::Json(Content::Text {
             text: text.into(),
+            variables: true,
+        })),
+        ..get("https://a.test")
+    }
+}
+
+fn graphql(query: &str, given: &str) -> Draft {
+    Draft {
+        method: "POST".into(),
+        body: Some(Body::Graphql(GraphQl {
+            document: GraphQlDocument::Query {
+                query: query.into(),
+            },
+            query_variables: Some(given.into()),
+            operation: None,
             variables: true,
         })),
         ..get("https://a.test")
@@ -192,6 +207,51 @@ fn neither_a_file_nor_a_name_nor_a_method_is_made_up() {
     let mut draft = get("https://a.test");
     draft.method = "{{$randomVerb}}".into();
     person.refused(draft);
+}
+
+#[test]
+fn a_graphql_query_and_its_variables_have_what_is_made_up() {
+    let person = Person::with("");
+    let query = "query($id: ID!, $n: Int) { a(id: $id, n: $n, of: \"{{$guid.a}}\") }";
+    let given = "{\"id\": \"{{$guid.a}}\", \"n\": {{$randomInt:7:7}}, \
+        \"text\": \"{{$randomLoremParagraphs}}\"}";
+    let body = person.sent(graphql(query, given)).outgoing().body_text();
+    let body: serde_json::Value = serde_json::from_str(&body).unwrap();
+    let id = body["variables"]["id"].as_str().unwrap();
+    assert_eq!(id.len(), 36);
+    assert_eq!(body["query"], query.replace("{{$guid.a}}", id));
+    assert_eq!(body["variables"]["n"], 7);
+    let text = body["variables"]["text"].as_str().unwrap();
+    assert_eq!(text.lines().count(), 3);
+
+    for (query, given) in [
+        ("{ a(b: {{$nothing}}) }", "{}"),
+        ("{ a }", "{\"b\": {{$nothing}}}"),
+    ] {
+        assert_eq!(
+            person.refused(graphql(query, given)),
+            not_made_up("$nothing")
+        );
+    }
+}
+
+#[test]
+fn a_mutation_with_something_made_up_is_asked_about() {
+    let person = Person::with(GUARDED);
+    for query in [
+        "mutation { a(id: \"{{$guid}}\") }",
+        "query A { a(id: {{$randomInt}}) } mutation B { b }",
+        "{ a(id: {{$randomInt}}) } # {{$randomFullName}}\nmutation B { b }",
+    ] {
+        for method in ["GET", "POST"] {
+            let mut draft = graphql(query, "{}");
+            draft.method = method.into();
+            if let Some(Body::Graphql(says)) = &mut draft.body {
+                says.operation = query.contains(" B ").then(|| "B".to_owned());
+            }
+            assert_eq!(person.asks(draft), Some(Why::Mutation), "{method} {query}");
+        }
+    }
 }
 
 #[test]

@@ -18,7 +18,9 @@ use regex::Regex;
 
 use url::form_urlencoded;
 
-use crate::collections::{Auth, Body, Content, Piece, Row, pieces, variables_in};
+use crate::collections::{
+    Auth, Body, Content, GraphQl, GraphQlDocument, Piece, Row, pieces, variables_in,
+};
 
 pub(crate) use address::{Kind, server_in, server_read_in, user_read_in};
 
@@ -176,6 +178,16 @@ impl Said {
 
     pub fn remove(&mut self, name: &str) {
         self.0.remove(&name.to_lowercase());
+    }
+
+    /// The variables of a GraphQL `document` that it gives to something whose name says that it
+    /// is a secret: `$p`, in `login(password: $p)` or in `login(tokens: [$p])`.
+    pub fn add_of_graphql(&mut self, document: &str) {
+        let mut given = Vec::new();
+        in_brackets(document, Notation::GraphQl, 0, &NONE, &mut given);
+        for name in given {
+            self.insert(&name);
+        }
     }
 }
 
@@ -389,14 +401,19 @@ fn found_in(text: &str) -> (Vec<Found>, bool) {
 fn found_at(text: &str, depth: usize, said: &Said) -> (Vec<Found>, bool) {
     let start = start_of(text);
     if GRAPHQL.is_match(start) {
-        (in_brackets(text, Notation::GraphQl, depth, said), true)
+        let given = &mut Vec::new();
+        (
+            in_brackets(text, Notation::GraphQl, depth, said, given),
+            true,
+        )
     } else if start.starts_with(['{', '[']) && !is_json(start) {
         // A log, an INI file or what a program prints of itself start so too.
-        let mut found = in_brackets(text, Notation::Json, depth, said);
+        let mut found = in_brackets(text, Notation::Json, depth, said, &mut Vec::new());
         found.extend(in_text(text, said));
         (in_order(found), true)
     } else if start.starts_with(['{', '[']) || is_one_string(start) {
-        (in_brackets(text, Notation::Json, depth, said), true)
+        let given = &mut Vec::new();
+        (in_brackets(text, Notation::Json, depth, said, given), true)
     } else if start.starts_with('<') {
         (in_xml(text, depth, said), false)
     } else {
@@ -479,8 +496,15 @@ fn name_to_tell(name: &str) -> String {
 }
 
 /// In a JSON or a GraphQL text, inside `depth` others. Each place is a whole value, with its
-/// quotes when it has them.
-fn in_brackets(text: &str, notation: Notation, depth: usize, said: &Said) -> Vec<Found> {
+/// quotes when it has them. The variables that a GraphQL one gives to what is a secret go in
+/// `given`.
+fn in_brackets(
+    text: &str,
+    notation: Notation,
+    depth: usize,
+    said: &Said,
+    given: &mut Vec<String>,
+) -> Vec<Found> {
     let bytes = text.as_bytes();
     let is_graphql = notation == Notation::GraphQl;
     let mut found = Vec::new();
@@ -488,6 +512,8 @@ fn in_brackets(text: &str, notation: Notation, depth: usize, said: &Said) -> Vec
     let mut open: Vec<(Option<Arc<str>>, Holds)> = Vec::new();
     // Until the next comma or the next name: a value without quotes can have several words.
     let mut key: Option<Name> = None;
+    // The last variable that a GraphQL one has: its type can have brackets before what it is worth.
+    let mut variable: Option<Name> = None;
     let mut has_value = false;
     let mut at = 0;
     while let Some(byte) = bytes.get(at) {
@@ -518,7 +544,10 @@ fn in_brackets(text: &str, notation: Notation, depth: usize, said: &Said) -> Vec
             }
             b'}' | b']' => {
                 open.pop();
-                key = None;
+                key = match open.last() {
+                    Some((_, Holds::Variables)) => variable.clone(),
+                    Some((_, Holds::Fields | Holds::Values)) | None => None,
+                };
                 at += 1;
             }
             b')' if is_graphql => {
@@ -562,14 +591,27 @@ fn in_brackets(text: &str, notation: Notation, depth: usize, said: &Said) -> Vec
                             is_around: false,
                         });
                     }
-                    key = Some(Name::new(&says, said));
+                    let mut name = Name::new(&says, said);
+                    if is_graphql && let Some(own) = says.strip_prefix('$') {
+                        name.is_secret |= is_one(own, said);
+                        variable = Some(name.clone());
+                    }
+                    key = Some(name);
                     has_value = false;
                     continue;
                 }
                 if is_graphql && !is_quoted {
                     let is_name = says.starts_with(|c: char| c.is_alphabetic() || c == '_');
+                    let above = open.last().and_then(|(secret, _)| secret.as_ref());
                     match holds {
-                        _ if says.starts_with('$') => continue,
+                        _ if let Some(own) = says.strip_prefix('$') => {
+                            if holds != Some(Holds::Variables)
+                                && (secret_key.is_some() || above.is_some())
+                            {
+                                given.push(own.to_owned());
+                            }
+                            continue;
+                        }
                         // What a variable is worth when nobody says it goes after its type.
                         Some(Holds::Variables) if is_name => continue,
                         Some(Holds::Fields) | None if is_name => {
@@ -1476,7 +1518,12 @@ impl Hiding {
     }
 
     pub fn text(&mut self, text: &str) -> String {
-        let (found, with_quotes) = found_in(text);
+        self.text_with(text, &NONE)
+    }
+
+    /// The same, with the names that are `said` too.
+    fn text_with(&mut self, text: &str, said: &Said) -> String {
+        let (found, with_quotes) = found_at(text, 0, said);
         self.told_all(text, &found);
         let is_quoted = |found: &Found| text[found.at.clone()].starts_with(['"', '\'']);
         if with_quotes && found.iter().any(is_quoted) {
@@ -1515,6 +1562,21 @@ impl Hiding {
                 }
             }
             Body::File { .. } => {}
+            Body::Graphql(GraphQl {
+                document,
+                query_variables,
+                operation: _,
+                variables: _,
+            }) => {
+                let mut said = Said::default();
+                if let GraphQlDocument::Query { query } = document {
+                    said.add_of_graphql(query);
+                    *query = self.text_with(query, &said);
+                }
+                if let Some(text) = query_variables {
+                    *text = self.text_with(text, &said);
+                }
+            }
         }
     }
 }
@@ -1602,7 +1664,7 @@ pub(crate) mod tests {
     }
 
     fn in_json(text: &str) -> Vec<Found> {
-        in_brackets(text, Notation::Json, 0, &NONE)
+        in_brackets(text, Notation::Json, 0, &NONE, &mut Vec::new())
     }
 
     #[test]
@@ -2633,6 +2695,53 @@ pub(crate) mod tests {
         assert_eq!(body, Body::Multipart { parts });
         assert_eq!(hiding.hidden, ["password", "secret"]);
     }
+
+    #[test]
+    fn a_graphql_body_is_told_without_its_secrets() {
+        let asked = |query: &str, variables: &str| {
+            Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query {
+                    query: query.into(),
+                },
+                query_variables: Some(variables.into()),
+                operation: None,
+                variables: true,
+            })
+        };
+        for (query, variables, query_now, variables_now) in [
+            (
+                "mutation { login(user: \"ana\", password: \"x y\") { id } }",
+                "{\"password\": \"z\", \"n\": 1}",
+                "mutation { login(user: \"ana\", password: \"HIDDEN\") { id } }",
+                "{\"password\": \"HIDDEN\", \"n\": 1}",
+            ),
+            // One with a plain name that is given to a secret.
+            (
+                "mutation($p: String, $n: Int) { login(password: $p, n: $n) }",
+                "{\"p\": \"x y\", \"n\": 1}",
+                "mutation($p: String, $n: Int) { login(password: $p, n: $n) }",
+                "{\"p\": \"HIDDEN\", \"n\": 1}",
+            ),
+            (
+                "mutation($a: ID, $b: ID, $n: Int) { login(tokens: [$a], by: {secret: {is: $b}}, n: $n) }",
+                "{\"a\": \"x\", \"b\": \"y\", \"n\": 1}",
+                "mutation($a: ID, $b: ID, $n: Int) { login(tokens: [$a], by: {secret: {is: $b}}, n: $n) }",
+                "{\"a\": \"HIDDEN\", \"b\": \"HIDDEN\", \"n\": 1}",
+            ),
+            // What it is worth when nobody says it.
+            (
+                "mutation($p: String! = \"x y\", $l: [ID!]! = [\"z\"], $n: [Int] = [1]) { login(password: $p, tokens: $l, n: $n) }",
+                "{}",
+                "mutation($p: String! = \"HIDDEN\", $l: [ID!]! = [\"HIDDEN\"], $n: [Int] = [1]) { login(password: $p, tokens: $l, n: $n) }",
+                "{}",
+            ),
+        ] {
+            let mut body = asked(query, variables);
+            Hiding::new("HIDDEN").body(&mut body);
+            assert_eq!(body, asked(query_now, variables_now));
+        }
+    }
+
     #[test]
     fn a_secret_that_is_the_name_of_something_is_hidden() {
         const TOKEN: &str = "ghp_0123456789abcdefghij";

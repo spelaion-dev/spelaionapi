@@ -1782,6 +1782,53 @@ async fn another_method_is_looked_for_in_a_body_and_after_a_redirect() {
     assert_eq!(server.seen.times("GET "), 1);
 }
 
+/// Its method says that it reads.
+#[tokio::test]
+async fn a_graphql_mutation_is_not_sent_by_any_method() {
+    let server = server(|mut talk| async move {
+        while talk.head().await.is_some() {
+            talk.write(
+                "HTTP/1.1 302 Found\r\nLocation: /x?query=mutation%7Ba%7D\r\nContent-Length: 0\r\n\r\n",
+            )
+            .await;
+        }
+    })
+    .await;
+    let person = Person::new(&server);
+    person.write("apis/shop/m.graphql", "mutation { a }");
+    let says = |method: &str, body: &str| {
+        let text = format!("method = \"{method}\"\nurl = \"/g\"\n{body}\n");
+        person.write("apis/shop/ask.toml", &text);
+    };
+    for more in ["", "env = \"prod\""] {
+        person.environment("dev", &server, more);
+        for body in [
+            "[body]\ntype = \"graphql\"\nquery = \"mutation { a }\"",
+            "[body]\ntype = \"graphql\"\nfile = \"m.graphql\"",
+            "[body]\ntype = \"graphql\"\noperation = \"A\"\nquery = \"query A { a } mutation B { b }\"",
+            "query = [{ name = \"query\", value = \"mutation{a}\" }]",
+            "[body]\ntype = \"json\"\ntext = '{\"query\": \"mutation { a }\"}'",
+        ] {
+            says("GET", body);
+            let why = not_for_agent(person.send("shop/ask", "dev").await);
+            let method = Writing::Mutation;
+            assert_eq!(why, NotForAgent::Writes { method }, "{more} {body}");
+        }
+    }
+    person.environment("dev", &server, "");
+    // By a method that writes, not even a query.
+    says("POST", "[body]\ntype = \"graphql\"\nquery = \"{ a }\"");
+    let why = not_for_agent(person.send("shop/ask", "dev").await);
+    let method = Writing::Post;
+    assert_eq!(why, NotForAgent::Writes { method });
+    assert_eq!(server.seen.connections(), 0);
+    // One that reads is, and an answer does not lead it to one that does not.
+    says("GET", "[body]\ntype = \"graphql\"\nquery = \"{ a }\"");
+    let answered = person.send("shop/ask", "dev").await.unwrap();
+    assert_eq!((answered.status, answered.followed.len()), (302, 0));
+    assert_eq!(server.seen.times("GET "), 1);
+}
+
 /// Where the other method is, a request can have anything, such as a variable that is a secret.
 #[tokio::test]
 async fn a_secret_where_another_method_would_be_is_not_told() {

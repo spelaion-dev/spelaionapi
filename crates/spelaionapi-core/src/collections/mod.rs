@@ -40,8 +40,8 @@ pub use inherit::{
     FolderOrigin, Inherited, Origin, ResolveError, Resolved, ResolvedOptions, ResolvedRequest,
 };
 pub use model::{
-    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
-    REQUEST_SCHEMA_VERSION, Request, Row,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, GraphQl,
+    GraphQlDocument, Options, Part, REQUEST_SCHEMA_VERSION, Request, Row,
 };
 pub use path::PathProblem;
 pub(crate) use path::{NotReplaced, encoded_in_path, fill_path, replace_in_address};

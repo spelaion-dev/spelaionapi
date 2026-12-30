@@ -80,6 +80,8 @@ export function CopyK6Dialog({
         return t("k6.madeUp", { name: why.name });
       case "signedForAws":
         return t("k6.signedForAws");
+      case "graphQl":
+        return t("k6.graphQl");
     }
   };
   const isWrong = timesText !== "" && times === null;

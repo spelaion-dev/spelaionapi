@@ -151,7 +151,7 @@ fn a_collection_sends_what_it_sent() {
         format!(
             "POST https://api.shop.example/graphql\nauthorization: Bearer {SECRET}\n\
              content-type: application/json\nx-tenant: acme-pro\nx-trace: of-all\n\
-             {{\n  \"query\": \"query A {{ a }}\",\n  \"variables\": {{\"b\": 1}}\n}}"
+             {{\"query\":\"query A {{ a }}\",\"variables\":{{\"b\": 1}}}}"
         )
     );
     assert_eq!(shop.worth("Staging", "token"), Some(("?".into(), true)));

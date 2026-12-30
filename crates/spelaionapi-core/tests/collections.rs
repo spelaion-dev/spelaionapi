@@ -9,8 +9,8 @@ use std::path::{Path, PathBuf};
 use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Collections, CollectionsFolder, Content,
-    Defaults, Edited, Folder, FolderDefaults, InvalidRequest, Origin, Part, Request,
-    RequestProblem, ResolveError, Row, SaveError, Times, TreeItem,
+    Defaults, Edited, Folder, FolderDefaults, GraphQl, GraphQlDocument, InvalidRequest, Origin,
+    Part, Request, RequestProblem, ResolveError, Row, SaveError, Times, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
 
@@ -436,6 +436,38 @@ fn what_a_request_cannot_say_has_its_place_and_its_line() {
             6,
         ),
         (
+            format!("{get}{url}[body]\ntype = \"graphql\"\noperation = \"A\""),
+            "body",
+            P::Neither {
+                first: "query",
+                second: "file",
+            },
+            4,
+        ),
+        (
+            format!("{get}{url}[body]\ntype = \"graphql\"\nquery = \"\"\nfile = \"a\""),
+            "body.file",
+            P::Both {
+                first: "query",
+                second: "file",
+            },
+            7,
+        ),
+        (
+            format!(
+                "{get}{url}[body]\ntype = \"graphql\"\nquery = \"\"\noperation = \"{{{{a}}}}\""
+            ),
+            "body.operation",
+            P::VariableInName,
+            7,
+        ),
+        (
+            format!("{get}{url}[body]\ntype = \"graphql\"\nquery = \"\"\noperation = \"\""),
+            "body.operation",
+            P::EmptyName,
+            7,
+        ),
+        (
             format!("{get}{url}[body]\ntype = \"json\""),
             "body",
             P::Neither {
@@ -603,6 +635,16 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
             10,
         ),
         (
+            "[body]\ntype = \"graphql\"\nquery = \"\"\ntext = \"\"\n",
+            unknown("text"),
+            7,
+        ),
+        (
+            "[body]\ntype = \"json\"\ntext = \"\"\noperation = \"A\"\n",
+            unknown("operation"),
+            7,
+        ),
+        (
             "[body]\ntype = \"form\"\ntext = \"a\"\n",
             unknown("text"),
             6,
@@ -663,6 +705,8 @@ fn what_a_request_can_say_loads() {
         "url = \"/\"\nauth = { type = \"basic\", username = \"\", password = \"x{{p}}\" }",
         "url = \"/\"\nbody = { type = \"text\", text = \"{{ $\", variables = false }",
         "url = \"/\"\nbody = { type = \"form\", fields = [] }",
+        "url = \"/\"\nbody = { type = \"graphql\", query = \"{ a }\" }",
+        "url = \"/\"\nbody = { type = \"graphql\", file = \"a.graphql\", query_variables = \"{ {{\", operation = \"A\", variables = false }",
         "url = \"/\"\nbody = { type = \"multipart\", parts = [{ name = \"a\", file = \"b/../c\", content_type = \"image/png\" }, { name = \"b\", enabled = false }] }",
         "url = \"/\"\n[capture]\n\"a.b-1\" = { on = \"json\", at = \"$['a b'][0]\", matches = \"\", secret = false, description = \"A\" }\nc = { on = \"xml\", at = \"//a/@b\" }",
         "url = \"/\"\ncapture = {}",
@@ -1468,6 +1512,40 @@ fn a_new_request_is_written_as_the_decision_writes_them() {
     );
 }
 
+#[test]
+fn a_graphql_body_is_written_as_somebody_would() {
+    let team = Team::empty();
+    let mut asked = Request::new("POST", "https://a.example/graphql");
+    asked.body = Some(Body::Graphql(GraphQl {
+        document: GraphQlDocument::Query {
+            query: "query Order($id: ID!) {\n  order(id: $id) { total }\n}\n".into(),
+        },
+        query_variables: Some("{\n  \"id\": \"{{order}}\"\n}\n".into()),
+        operation: Some("Order".into()),
+        variables: true,
+    }));
+    team.folder().save_request("c/r", None, &asked).unwrap();
+    let text = team.read("c/r.toml");
+    let body = "[body]\ntype = \"graphql\"\nquery = '''\nquery Order($id: ID!) {\n  order(id: $id) { total }\n}\n'''\n\
+                query_variables = '''\n{\n  \"id\": \"{{order}}\"\n}\n'''\noperation = \"Order\"\n";
+    assert!(text.ends_with(body), "{text}");
+    assert_eq!(team.request("c/r"), asked);
+    // In a file, the rest stays as it is.
+    team.change("c/r", |request| {
+        let Some(Body::Graphql(says)) = &mut request.body else {
+            panic!("{request:?}");
+        };
+        says.document = GraphQlDocument::File {
+            file: "order.graphql".into(),
+        };
+    })
+    .unwrap();
+    let text = team.read("c/r.toml");
+    assert!(!text.contains("query Order"), "{text}");
+    assert!(text.contains("file = \"order.graphql\"\n"), "{text}");
+    assert!(text.contains("query_variables = '''\n{\n"), "{text}");
+}
+
 /// Every body and every text, however hard to quote, reads back as it was.
 #[test]
 fn every_text_reads_back() {
@@ -1501,6 +1579,12 @@ fn every_text_reads_back() {
             }),
             Body::Text(Content::Text {
                 text: text.into(),
+                variables: false,
+            }),
+            Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query { query: text.into() },
+                query_variables: Some(text.into()),
+                operation: Some("A".into()),
                 variables: false,
             }),
             Body::Form {
@@ -1934,6 +2018,10 @@ fn in_a_tab(request: &Request) -> Edited {
                 part.value = some(&part.value);
             }
         }
+        Some(Body::Graphql(says)) => {
+            says.query_variables =
+                (says.query_variables.take()).filter(|text| !text.trim().is_empty());
+        }
         Some(Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. }) | None => {}
     }
     Edited {
@@ -1964,6 +2052,19 @@ fn a_tab_that_changed_nothing_makes_the_same_request() {
         "shop/parts.toml",
         &format!("{GET}[body]\ntype = \"multipart\"\nparts = {rows}\n"),
     );
+    let graphql = "type = \"graphql\"\nquery_variables = \"{}\"";
+    team.write(
+        "shop/query.toml",
+        &format!("{GET}[body]\n{graphql}\nquery = \"{{ a }}\"\n"),
+    );
+    team.write(
+        "shop/query_file.toml",
+        &format!("{GET}[body]\n{graphql}\nfile = \"a.graphql\"\noperation = \"A\"\n"),
+    );
+    team.write(
+        "shop/query_blank.toml",
+        &format!("{GET}[body]\ntype = \"graphql\"\nquery = \"{{ a }}\"\nquery_variables = \"\"\n"),
+    );
     for id in [
         "shop/orders/search",
         "shop/orders/create",
@@ -1971,6 +2072,9 @@ fn a_tab_that_changed_nothing_makes_the_same_request() {
         "shop/blank",
         "shop/form",
         "shop/parts",
+        "shop/query",
+        "shop/query_file",
+        "shop/query_blank",
     ] {
         let was = team.request(id);
         assert!(in_a_tab(&was).over(Some(&was)) == was, "{id}");

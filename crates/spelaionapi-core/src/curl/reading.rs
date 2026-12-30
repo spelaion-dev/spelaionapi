@@ -451,7 +451,10 @@ impl Asked {
             Some(Body::Json(content) | Body::Xml(content) | Body::Text(content)) => {
                 matches!(content, Content::Text { text, .. } if text.contains("\r\n"))
             }
-            Some(Body::Form { .. } | Body::Multipart { .. } | Body::File { .. }) | None => false,
+            Some(
+                Body::Form { .. } | Body::Multipart { .. } | Body::File { .. } | Body::Graphql(_),
+            )
+            | None => false,
         };
         if ends_as_lf {
             self.leave_out("CRLF", Why::LineEnds);

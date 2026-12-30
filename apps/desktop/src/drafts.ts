@@ -66,9 +66,14 @@ export type DraftBody = {
   readonly kind: BodyKind;
   /** Of a JSON, an XML or a text, when it is not `fromFile`. */
   readonly text: string;
+  /** The document of a GraphQL, when it is not `fromFile`. */
+  readonly query: string;
+  /** Its variables, a JSON, and which of its operations runs; empty when it is not said. */
+  readonly queryVariables: string;
+  readonly operation: string;
   /** Its file can say that a `{{` in it is no variable. */
   readonly variables: boolean;
-  /** Whether a JSON, an XML or a text is what `file` has. */
+  /** Whether a JSON, an XML, a text or the document of a GraphQL is what `file` has. */
   readonly fromFile: boolean;
   /** The body's file, named from the request's folder or by its whole path. */
   readonly file: string;
@@ -76,7 +81,7 @@ export type DraftBody = {
   readonly fields: readonly Row[];
   readonly parts: readonly PartRow[];
 };
-export type BodyKind = TextKindItem | "form" | "multipart" | "file" | "none";
+export type BodyKind = TextKindItem | "graphql" | "form" | "multipart" | "file" | "none";
 
 /** A part of a body in parts. */
 export type PartRow = Row & {
@@ -88,11 +93,16 @@ export type PartRow = Row & {
 };
 
 /** The kinds of body the page offers, in order. */
-export const BODY_KINDS = ["json", "xml", "text", "form", "multipart", "file", "none"] as const satisfies readonly BodyKind[];
+export const BODY_KINDS = ["json", "xml", "text", "graphql", "form", "multipart", "file", "none"] as const satisfies readonly BodyKind[];
 
-/** Whether a body of this kind is a text, which can be in a file. */
+/** Whether a body of this kind is a text, and nothing else. */
 export function isText(kind: BodyKind): kind is TextKindItem {
   return kind === "json" || kind === "xml" || kind === "text";
+}
+
+/** Whether a body of this kind has a text that is written in the request or is in a file. */
+export function canBeInFile(kind: BodyKind): boolean {
+  return isText(kind) || kind === "graphql";
 }
 
 /** Where a tab's request is. */
@@ -145,7 +155,7 @@ export type Tabs = {
 
 export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
-const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
+const NO_BODY: DraftBody = { kind: "json", text: "", query: "", queryVariables: "", operation: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
 const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header", accessKey: "", secretKey: "", sessionToken: "", region: "", service: "" };
 const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", times: NO_TIMES, nextRow: 1 };
 
@@ -167,6 +177,7 @@ export function opened(tabs: Tabs, folder: string | null = null): Tabs {
 /** The files that a body takes from this computer. */
 function filesOf(body: EditedItem["body"]): readonly string[] {
   if (body.type === "file" || body.type === "textFile") return [body.file];
+  if (body.type === "graphql") return body.file === null ? [] : [body.file];
   return body.type === "multipart" ? body.parts.flatMap(({ file }) => (file === null ? [] : [file])) : [];
 }
 
@@ -268,6 +279,10 @@ function writtenBody(body: EditedItem["body"], row: (item: RowItem) => Row, rest
       return { ...rest, kind: "multipart", parts: body.parts.map((part) => ({ ...row(part), isFile: part.file !== null, file: part.file ?? "", contentType: part.contentType ?? "" })) };
     case "file":
       return { ...rest, kind: "file", file: body.file };
+    case "graphql": {
+      const { query, file, queryVariables, operation, variables } = body;
+      return { ...rest, kind: "graphql", queryVariables, operation, variables, ...(file === null ? { query } : { fromFile: true, file }) };
+    }
     default: {
       const unknown: never = body;
       return unknown;
@@ -361,12 +376,13 @@ export function restored(items: readonly RestoredItem[]): Tabs {
 }
 
 /** What is written for the kinds of body that a request does not have now. */
-function otherBodies({ kind, text, variables, fromFile, file, fields, parts }: DraftBody): EditedItem["body"][] {
+function otherBodies({ kind, text, query, queryVariables, operation, variables, fromFile, file, fields, parts }: DraftBody): EditedItem["body"][] {
   const others: EditedItem["body"][] = [];
   if (text !== "" && (fromFile || !isText(kind))) others.push({ type: "text", kind: "json", text, variables });
+  if (query + queryVariables + operation !== "" && (kind !== "graphql" || (fromFile && query !== ""))) others.push({ type: "graphql", query, file: null, queryVariables, operation, variables });
   if (kind !== "form" && fields.some(isWritten)) others.push({ type: "form", fields: fields.filter(isWritten).map(rowItem) });
   if (kind !== "multipart" && parts.some(isWrittenPart)) others.push({ type: "multipart", parts: parts.filter(isWrittenPart).map(partItem) });
-  if (file !== "" && kind !== "file" && !(isText(kind) && fromFile)) others.push(fromFile ? { type: "textFile", kind: "json", file } : { type: "file", file });
+  if (file !== "" && kind !== "file" && !(canBeInFile(kind) && fromFile)) others.push(fromFile ? { type: "textFile", kind: "json", file } : { type: "file", file });
   return others;
 }
 
@@ -437,6 +453,8 @@ function withItemFiles(body: EditedItem["body"], nameOf: (file: string) => strin
     case "file":
     case "textFile":
       return { ...body, file: nameOf(body.file) };
+    case "graphql":
+      return { ...body, file: body.file === null ? null : nameOf(body.file) };
     case "multipart":
       return { ...body, parts: body.parts.map((part) => ({ ...part, file: part.file === null ? null : nameOf(part.file) })) };
     case "none":
@@ -557,7 +575,7 @@ function isWrittenPart(part: PartRow): boolean {
 }
 
 /** Whether a body goes with the request. */
-export function hasBody({ kind, text, fromFile, file, fields, parts }: DraftBody): boolean {
+export function hasBody({ kind, text, query, queryVariables, operation, fromFile, file, fields, parts }: DraftBody): boolean {
   switch (kind) {
     case "none":
       return false;
@@ -565,6 +583,8 @@ export function hasBody({ kind, text, fromFile, file, fields, parts }: DraftBody
     case "xml":
     case "text":
       return fromFile ? file !== "" : text !== "";
+    case "graphql":
+      return (fromFile ? file : query) + queryVariables + operation !== "";
     case "form":
       return fields.some((row) => row.enabled && isWritten(row));
     case "multipart":
@@ -592,7 +612,7 @@ const partItem = (part: PartRow) => ({
   contentType: part.contentType === "" ? null : part.contentType,
 });
 
-function bodyItem({ kind, text, variables, fromFile, file, fields, parts }: DraftBody): EditedItem["body"] {
+function bodyItem({ kind, text, query, queryVariables, operation, variables, fromFile, file, fields, parts }: DraftBody): EditedItem["body"] {
   switch (kind) {
     case "none":
       return { type: "none" };
@@ -600,6 +620,8 @@ function bodyItem({ kind, text, variables, fromFile, file, fields, parts }: Draf
     case "xml":
     case "text":
       return fromFile ? { type: "textFile", kind, file } : { type: "text", kind, text, variables };
+    case "graphql":
+      return { type: "graphql", query: fromFile ? "" : query, file: fromFile ? file : null, queryVariables, operation, variables };
     case "form":
       return { type: "form", fields: fields.filter(isWritten).map(rowItem) };
     case "multipart":
@@ -689,6 +711,8 @@ function isNoBody(body: EditedItem["body"]): boolean {
       return body.fields.length === 0;
     case "multipart":
       return body.parts.length === 0;
+    case "graphql":
+      return (body.file ?? body.query) + body.queryVariables + body.operation === "";
     default: {
       const unknown: never = body;
       return unknown;
@@ -709,11 +733,11 @@ function sameBody(one: EditedItem["body"], other: EditedItem["body"]): boolean {
 export function isChanged(tab: Draft): boolean {
   if (tab.past !== null && tab.place.kind === "new") return !sameRequest(tab, tab.past.was);
   if (tab.place.kind === "new") {
-    const { text, file, fields, parts } = tab.body;
+    const { text, query, queryVariables, operation, file, fields, parts } = tab.body;
     const { username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service } = tab.auth;
     if ([username, password, token, keyName, keyValue, accessKey, secretKey, sessionToken, region, service].some((one) => one !== "")) return true;
     if (tab.times.connect !== "" || tab.times.whole !== "") return true;
-    return tab.redirects !== "inherit" || tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
+    return tab.redirects !== "inherit" || tab.address !== "" || text + query + queryVariables + operation + file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }
   return !sameRequest(tab, tab.place.was);
 }

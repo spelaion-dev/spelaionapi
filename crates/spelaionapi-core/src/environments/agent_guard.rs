@@ -9,6 +9,7 @@ use std::time::Duration;
 use spelaion_files::secret_reading::SecretSources;
 use spelaion_files::vars;
 
+use super::graphql_guard::mutations;
 use super::preparing::{NotSent, Ready, Step, Unsent, persons_variables};
 use super::send_guard::{Why, is_read, other_methods, read_hosts};
 use crate::send::Redirects;
@@ -54,6 +55,9 @@ pub enum Writing {
     Delete,
     #[error("another one")]
     Another,
+    /// Whatever its method is.
+    #[error("a GraphQL mutation")]
+    Mutation,
     /// A field for it has nothing, or a file, which is not read.
     #[error("one that is empty or in a file")]
     NotKnown,
@@ -76,7 +80,7 @@ impl Writing {
         let all = methods.iter().map(|one| Self::of(one));
         let most = all.min_by_key(|one| match one {
             Self::Post | Self::Put | Self::Patch | Self::Delete => 0,
-            Self::Another => 1,
+            Self::Another | Self::Mutation => 1,
             Self::NotKnown => 2,
         });
         most.unwrap_or(Self::NotKnown)
@@ -120,12 +124,19 @@ impl Unsent {
                     Why::AnotherMethod => NotForAgent::Writes {
                         method: Writing::of_all(&question.other_methods()),
                     },
+                    Why::Mutation => NotForAgent::Writes {
+                        method: Writing::Mutation,
+                    },
                 });
             }
         };
         let others = other_methods(ready.outgoing());
         if !others.is_empty() {
             let method = Writing::of_all(&others);
+            return Err(NotForAgent::Writes { method });
+        }
+        if !mutations(ready.outgoing()).is_empty() {
+            let method = Writing::Mutation;
             return Err(NotForAgent::Writes { method });
         }
         let user = persons_variables(&environment, hosts.iter())?;

@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
 
-use super::model::{Auth, Body, Content, Part, Request, Row};
+use super::model::{Auth, Body, Content, GraphQlDocument, Part, Request, Row};
 
 /// What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`.
 #[derive(Clone, PartialEq, Eq)]
@@ -76,6 +76,14 @@ impl Edited {
                 }
             }
         }
+        // Nor the variables of a query that are blank.
+        if let (Some(Body::Graphql(says)), Some(Body::Graphql(was))) = (&mut body, &request.body) {
+            let is_blank = |text: &String| text.trim().is_empty();
+            if says.query_variables.is_none() && was.query_variables.as_ref().is_some_and(is_blank)
+            {
+                says.query_variables.clone_from(&was.query_variables);
+            }
+        }
         request.options.follow_redirects = follow_redirects;
         request.body = body.filter(|body| !is_blank(body) || request.body.as_ref() == Some(body));
         Request {
@@ -135,5 +143,12 @@ fn is_blank(body: &Body) -> bool {
         Body::Form { fields } => fields.is_empty(),
         Body::Multipart { parts } => parts.is_empty(),
         Body::File { file } => file.is_empty(),
+        Body::Graphql(says) => {
+            let is_blank = match &says.document {
+                GraphQlDocument::Query { query } => query.is_empty(),
+                GraphQlDocument::File { file } => file.is_empty(),
+            };
+            is_blank && says.query_variables.is_none() && says.operation.is_none()
+        }
     }
 }

@@ -19,6 +19,7 @@ import { tags } from "@lezer/highlight";
 import { type Ref, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type TextKindItem } from "../bindings";
+import { graphql } from "../editorGraphql";
 import { occurrenceOrigin, selectNextOccurrence } from "../editorOccurrences";
 import { rectangleGesture } from "../editorRectangle";
 import { type EditorBridge, editorVariables, variablesChanged } from "../editorVariables";
@@ -138,12 +139,17 @@ function preferred(preferences: EditorPreferences): Extension {
   ];
 }
 
-function languageOf(kind: TextKindItem): Extension {
+/** What a text is written in. */
+export type EditorLanguage = TextKindItem | "graphql";
+
+function languageOf(kind: EditorLanguage): Extension {
   switch (kind) {
     case "json":
       return json();
     case "xml":
       return xml();
+    case "graphql":
+      return graphql;
     case "text":
       return [];
     default: {
@@ -166,7 +172,7 @@ export function CodeEditor({
 }: {
   /** Its accessible name. */
   label: string;
-  language: TextKindItem;
+  language: EditorLanguage;
   /** Whether a `{{name}}` in it is a variable. */
   takesVariables: boolean;
   initial: string;
@@ -230,7 +236,7 @@ export function CodeEditor({
     layOut: async () => {
       const editor = view.current;
       const { language, takesVariables } = kind.current;
-      if (editor === null || language === "text") return;
+      if (editor === null || language === "text" || language === "graphql") return;
       editor.focus();
       const { doc } = editor.state;
       const text = doc.toString();

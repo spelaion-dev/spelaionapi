@@ -12,7 +12,8 @@ use spelaion_files::secret_reading::SecretSources;
 use super::preparing::{NotSent, Unsent, check_hosts};
 use super::secret_values::{Values, values_without_secrets};
 use super::send_guard;
-use crate::collections::{Auth, Body, Row, variable_names};
+use crate::collections::{Auth, Body, GraphQl, GraphQlDocument, Row, variable_names};
+use crate::graphql::IN_A_FILE;
 use crate::made_up::MadeUp;
 use crate::secrets::{Hiding, is_secret_name};
 use crate::send::{BodyShown, Client, Draft, For, HeaderFrom, Made, Uses, Whole, up_to_path};
@@ -80,6 +81,8 @@ struct Words {
     names: Vec<String>,
     /// What separates the parts of the body: another one in each send.
     boundary: Option<String>,
+    /// Whether the address would have what is in a file, which is not opened.
+    has_document_in_file: bool,
 }
 
 impl Words {
@@ -88,8 +91,29 @@ impl Words {
         at.map_or_else(|| HIDDEN.to_owned(), word)
     }
 
-    /// `text`, once `hide` took out of it what may be secret. It sees the variables as they are
-    /// written in a request, `{{name}}`, and leaves them.
+    /// The word of each variable and of what is made up, how it is while something looks for
+    /// secrets around it, and what it is shown as. It is as variables are written in a request,
+    /// `{{name}}`, which are left.
+    fn marks(&self) -> impl Iterator<Item = (String, String, Piece)> {
+        let one = |(at, name): (usize, &String)| (word(at), Piece::Variable(name.clone()));
+        let names = self.names.iter().enumerate().map(one);
+        let all = names.chain([(MADE_UP.to_owned(), Piece::WhenSent)]);
+        all.map(|(word, shown)| (word.clone(), format!("{{{{{word}}}}}"), shown))
+    }
+
+    fn marked(&self, text: &str) -> String {
+        let mark =
+            |text: String, (word, mark, _): (String, String, Piece)| text.replace(&word, &mark);
+        self.marks().fold(text.to_owned(), mark)
+    }
+
+    fn unmarked(&self, text: &str) -> String {
+        let unmark =
+            |text: String, (word, mark, _): (String, String, Piece)| text.replace(&mark, &word);
+        self.marks().fold(text.to_owned(), unmark)
+    }
+
+    /// `text`, once `hide` took out of it what may be secret. It sees the variables as marks.
     fn pieces(&self, text: &str, hide: impl FnOnce(&str) -> String) -> Vec<Piece> {
         let mut text = text.to_owned();
         let mut marks = vec![
@@ -99,17 +123,14 @@ impl Words {
         if let Some(boundary) = &self.boundary {
             marks.push((boundary.clone(), Piece::WhenSent));
         }
-        for (at, name) in self.names.iter().enumerate() {
-            let (word, mark) = (word(at), format!("{{{{{}}}}}", word(at)));
+        if self.has_document_in_file {
+            marks.push((IN_A_FILE.to_owned(), Piece::WhenSent));
+        }
+        for (word, mark, shown) in self.marks() {
             if text.contains(&word) {
                 text = text.replace(&word, &mark);
-                marks.push((mark, Piece::Variable(name.clone())));
+                marks.push((mark, shown));
             }
-        }
-        if text.contains(MADE_UP) {
-            let mark = format!("{{{{{MADE_UP}}}}}");
-            text = text.replace(MADE_UP, &mark);
-            marks.push((mark, Piece::WhenSent));
         }
         let text = hide(&text);
         // Where each mark is next: a long text can have thousands of one, and none of another.
@@ -161,6 +182,13 @@ impl Unsent {
         let mut words = Words {
             names: uses.names.clone(),
             boundary: None,
+            has_document_in_file: matches!(
+                &self.draft.body,
+                Some(Body::Graphql(GraphQl {
+                    document: GraphQlDocument::File { .. },
+                    ..
+                }))
+            ),
         };
         let values = || match &self.environment {
             None => Ok(Values::default()),
@@ -188,13 +216,18 @@ impl Unsent {
         let shown = self.made_up(&mut MadeUp::as_variable(MADE_UP))?;
         let whole = shown.draft.whole(shown.given.clone(), |_| false)?;
         let told = told(&made_up.draft, &whole, &uses, values()?, &words).and(MADE_UP, MADE_UP);
-        let (draft, whole) = without_secrets(&shown.draft, whole, &told);
+        let (draft, whole) = without_secrets(&shown.draft, whole, &told, &words);
         let auth = whole.given.auth.clone();
         let made = draft.made(whole, &told, For::Seeing)?;
 
         words.boundary = boundary_of(&draft, &made);
         let is_made_up = made_up.draft.body != self.draft.body;
-        let length = length_of(&sent, &known, is_made_up);
+        let length =
+            length_of(&sent, &known, is_made_up).map(|length| match words.has_document_in_file {
+                // It is written in a JSON, where a line or a quote takes more.
+                true => Piece::WhenSent,
+                false => length,
+            });
         let headers = headers(&made, &words, &auth, &told, cookies, length);
         let address = made.outgoing.address();
         let address = words.pieces(&address, |text| Hiding::new(HIDDEN).address(text));
@@ -269,7 +302,10 @@ fn used_as_secrets(draft: &Draft, whole: &Whole) -> BTreeSet<String> {
                 add(&part.name, part.value.as_ref());
             }
         }
-        Some(Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. }) | None => {}
+        Some(
+            Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. } | Body::Graphql(_),
+        )
+        | None => {}
     }
     match &whole.given.auth {
         Auth::None => {}
@@ -302,14 +338,26 @@ fn used_as_secrets(draft: &Draft, whole: &Whole) -> BTreeSet<String> {
 
 /// What goes together with [`HIDDEN`] in the place of what may be a secret and is written there.
 /// Where a credential may go was looked at already, with what it was.
-fn without_secrets(draft: &Draft, mut whole: Whole, told: &Values) -> (Draft, Whole) {
+fn without_secrets(
+    draft: &Draft,
+    mut whole: Whole,
+    told: &Values,
+    words: &Words,
+) -> (Draft, Whole) {
     let mut hiding = Hiding::new(HIDDEN);
     let mut draft = draft.clone();
     for (name, value) in &mut draft.path {
         *value = hiding.value(name, value);
     }
     if let Some(body) = &mut draft.body {
+        // With what its variables are worth: what is said by a name that is in one of them is told
+        // only before it is written in a JSON or in an address, where it is a text.
+        change_query(body, |text| words.marked(&replaced(text, told)));
         hiding.body(body);
+        change_query(body, |text| words.unmarked(text));
+        if let Body::Graphql(says) = body {
+            says.variables = false;
+        }
     }
     hiding.rows(&mut whole.given.headers);
     hiding.auth(&mut whole.given.auth);
@@ -321,6 +369,33 @@ fn without_secrets(draft: &Draft, mut whole: Whole, told: &Values) -> (Draft, Wh
     };
     let address = hiding.address_worth(&whole.address(), worth);
     (draft, whole.at(address))
+}
+
+/// `text` with what each of its variables is worth.
+fn replaced(text: &str, told: &Values) -> String {
+    let worth = crate::collections::replaced(text, |name| told.get(name));
+    // What stops a send was found out already.
+    worth.unwrap_or_else(|_| text.to_owned())
+}
+
+/// What is written of a query where its variables are replaced, as `change` leaves it.
+fn change_query(body: &mut Body, change: impl Fn(&str) -> String) {
+    let Body::Graphql(GraphQl {
+        document,
+        query_variables,
+        operation: _,
+        variables: true,
+    }) = body
+    else {
+        return;
+    };
+    match document {
+        GraphQlDocument::Query { query } => *query = change(query),
+        GraphQlDocument::File { .. } => {}
+    }
+    if let Some(text) = query_variables {
+        *text = change(text);
+    }
 }
 
 fn boundary_of(draft: &Draft, made: &Made) -> Option<String> {
@@ -427,9 +502,9 @@ fn as_written(name: &str) -> String {
 
 fn body(draft: &Draft, made: &Made, words: &Words) -> Vec<BodyPiece> {
     // The names of the parts of a body in parts are not next to their values: each was looked at
-    // by its name.
-    let is_in_parts = matches!(draft.body, Some(Body::Multipart { .. }));
-    let hide = |text: &str| match is_in_parts {
+    // by its name. A query was looked at before it was written in a JSON, where it is one text.
+    let was_looked_at = matches!(draft.body, Some(Body::Multipart { .. } | Body::Graphql(_)));
+    let hide = |text: &str| match was_looked_at {
         true => text.to_owned(),
         false => Hiding::new(HIDDEN).text(text),
     };

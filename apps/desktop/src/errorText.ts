@@ -9,6 +9,7 @@ import type {
   FolderProblemItem_Serialize as FolderProblemItem,
   EnvironmentProblemItem,
   FileProblemItem_Serialize as FileProblemItem,
+  GraphQlProblemItem,
   HistoryProblemItem,
   KeptProblemItem_Serialize as KeptProblemItem,
   NotFormattedItem,
@@ -382,6 +383,26 @@ function bodyFileText(t: Say, file: string, problem: BodyFileProblemItem): strin
   }
 }
 
+/** Why what a GraphQL server is asked is not sent, or not copied. */
+function graphqlProblemText(t: Say, problem: GraphQlProblemItem): string {
+  switch (problem.kind) {
+    case "variablesNotObject":
+    case "noOperation":
+    case "tooLongForAddress":
+      return t(`draft.graphql.${problem.kind}`);
+    case "noSuchOperation":
+      return t("draft.graphql.noSuchOperation", { name: problem.name });
+    case "notText":
+    case "tooLarge":
+    case "copiedFromFile":
+      return t(`draft.graphql.${problem.kind}`, { file: problem.file });
+    default: {
+      const unknown: never = problem;
+      return unknown;
+    }
+  }
+}
+
 /** Why a request cannot be sent as it is written. */
 function draftProblemText(t: Say, problem: DraftProblemItem): string {
   switch (problem.kind) {
@@ -433,6 +454,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":
       return t("draft.typeOfParts");
+    case "graphQl":
+      return graphqlProblemText(t, problem.problem);
     case "notTrusted":
       return t("draft.notTrusted");
     case "noTime":

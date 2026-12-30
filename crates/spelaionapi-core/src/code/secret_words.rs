@@ -16,13 +16,14 @@ use super::k6::NotWritten;
 use super::saved_secrets::Saved;
 use super::text::{Quotes, quoted};
 use crate::collections::{
-    Auth, Body, Content, Row, around_variables, encoded_in_path, variables_in,
+    Auth, Body, Content, GraphQl, GraphQlDocument, Row, around_variables, encoded_in_path,
+    variables_in,
 };
 use crate::environments::Texts;
 use crate::known_secrets::{KnownSecrets, readings};
 use crate::secrets::{
-    Found, Hiding, USER, by_shape, in_address, in_order, is_document, is_scheme, parameters,
-    places_in_text, places_in_value, replaced,
+    Found, Hiding, Said, USER, by_shape, in_address, in_order, is_document, is_scheme, parameters,
+    places_in_text, places_in_text_with, places_in_value, replaced,
 };
 use crate::send::Parts;
 
@@ -664,6 +665,35 @@ impl SecretWords {
                 }
             }
             Body::File { .. } => {}
+            Body::Graphql(GraphQl {
+                document,
+                query_variables,
+                operation: _,
+                variables: _,
+            }) => {
+                let mut said = Said::default();
+                match document {
+                    GraphQlDocument::Query { query } => {
+                        said.add_of_graphql(query);
+                        let mut found = places_in_text_with(query, &said);
+                        for Found { at, .. } in &mut found {
+                            // Of a text of several lines, without all of its quotes.
+                            let whole = &query[at.clone()];
+                            if whole.len() >= 6
+                                && whole.starts_with("\"\"\"")
+                                && whole.ends_with("\"\"\"")
+                            {
+                                *at = at.start + 3..at.end - 3;
+                            }
+                        }
+                        *query = self.cut(query, found, true);
+                    }
+                    GraphQlDocument::File { .. } => {}
+                }
+                if let Some(text) = query_variables {
+                    *text = self.cut(text, places_in_text_with(text, &said), true);
+                }
+            }
         }
     }
 
