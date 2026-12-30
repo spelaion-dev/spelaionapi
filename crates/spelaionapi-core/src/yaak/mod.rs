@@ -17,14 +17,14 @@ mod tests;
 
 use serde_json::Value;
 
-use crate::importing::{Headers, Language, Sequence, Theirs};
+use crate::importing::{Headers, Language, Sequence, Theirs, Wins};
 use crate::postman::NotPostman;
 
 pub(crate) const LANGUAGE: Language = Language {
     pieces: templates::pieces,
     is_asked: |_| false,
     headers: Headers::OfTheNearest,
-    header_wins: false,
+    wins: Wins::Auth,
     path_as_it_is: false,
     sequence: Sequence::Together,
 };

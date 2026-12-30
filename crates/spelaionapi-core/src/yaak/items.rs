@@ -3,9 +3,10 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::rc::Rc;
 
+use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
-use super::templates::json;
+use super::templates::{json, known};
 use crate::importing::{
     Body, Common, Folder, Part, Request, Row, Variable, Variables, Who, Written,
 };
@@ -32,8 +33,8 @@ impl Room {
 /// What a workspace and its folders give to what is in them, and has no place in a folder here.
 #[derive(Clone, Default)]
 pub(super) struct Given {
-    /// The parameters of each one, from the workspace in.
-    parameters: Vec<Rc<Vec<Row>>>,
+    /// The parameters of each one, from the workspace in, with their names as they are known.
+    parameters: Vec<Rc<Vec<(String, Row)>>>,
     follow_redirects: Option<bool>,
     timeout: Option<u64>,
 }
@@ -45,7 +46,8 @@ impl Given {
         now.settle(says);
         let own = rows(says, "urlParameters");
         if !own.is_empty() {
-            now.parameters.push(Rc::new(own));
+            let own = own.into_iter().map(|row| (known(&row.name), row));
+            now.parameters.push(Rc::new(own.collect()));
         }
         now
     }
@@ -61,23 +63,51 @@ impl Given {
         }
     }
 
-    /// The parameters that a request with `own` gets. The nearest one that has a name says it,
-    /// also when it is off there: then none is sent.
-    fn parameters(&self, own: &[Row], room: &mut Room) -> Result<Vec<Row>, NotPostman> {
-        let mut said: BTreeSet<&str> = own.iter().map(|row| row.name.as_str()).collect();
+    /// The parameters that a request to `url` with `own` gets. The nearest one that has a name
+    /// says it, also when it is off there: then none is sent. The address is the nearest of all:
+    /// the key of all is not for a server that has another one written there.
+    fn parameters(&self, own: &[Row], url: &str, room: &mut Room) -> Result<Vec<Row>, NotPostman> {
+        if self.parameters.is_empty() {
+            return Ok(Vec::new());
+        }
+        let mut here = said_in(&known(url));
+        here.extend(own.iter().map(|row| known(&row.name)));
+        let mut said: BTreeSet<&str> = here.iter().map(String::as_str).collect();
         let mut found: Vec<Vec<Row>> = Vec::new();
         for level in self.parameters.iter().rev() {
-            let is_one = |row: &&Row| !row.name.is_empty() && !said.contains(row.name.as_str());
-            let sent: Vec<Row> = level.iter().filter(is_one).cloned().collect();
             let letters = level
                 .iter()
-                .map(|row| row.name.len() + row.value.len() + 64);
+                .map(|(_, row)| row.name.len() + row.value.len() + 64);
             room.takes(letters.sum())?;
-            said.extend(level.iter().map(|row| row.name.as_str()));
-            found.push(sent.into_iter().filter(|row| row.enabled).collect());
+            let sent = level.iter().filter(|(name, row)| {
+                row.enabled && !name.is_empty() && !said.contains(name.as_str())
+            });
+            found.push(sent.map(|(_, row)| row.clone()).collect());
+            said.extend(level.iter().map(|(name, _)| name.as_str()));
         }
         Ok(found.into_iter().rev().flatten().collect())
     }
+}
+
+/// The names that an address says by itself: those of its query, as they are read there, and each
+/// `:name` of its path, which only a parameter of the request itself fills.
+fn said_in(url: &str) -> BTreeSet<String> {
+    let parts = url.split('/').skip(1);
+    let parts = parts.filter_map(|part| part.strip_prefix(':'));
+    let of_path = parts.map(|name| {
+        let end = name.find([':', '?', '#']).unwrap_or(name.len());
+        format!(":{}", &name[..end])
+    });
+    let address = url.split_once('#').map_or(url, |(address, _)| address);
+    let query = address.split_once('?').map(|(_, query)| query);
+    let of_query = query.into_iter().flat_map(|query| query.split('&'));
+    let of_query = of_query.map(|pair| {
+        let name = pair.split_once('=').map_or(pair, |(name, _)| name);
+        let name = name.replace('+', " ");
+        let name = percent_decode_str(&name).decode_utf8();
+        name.unwrap_or_default().into_owned()
+    });
+    of_path.chain(of_query).collect()
 }
 
 /// What `says` says of a setting: a workspace always says something, and all else only when it
@@ -223,8 +253,8 @@ pub(super) fn request(says: &Value, given: &Given, room: &mut Room) -> Result<Re
     let mut settled = given.clone();
     settled.settle(says);
     let mut own = rows(says, "urlParameters");
-    let mut query = given.parameters(&own, room)?;
     let url = with_its_scheme(text(says, "url").trim());
+    let mut query = given.parameters(&own, &url, room)?;
     let (url, path) = in_path(&url, &mut own, &mut common.variables);
     query.append(&mut own);
     let method = text(says, "method");

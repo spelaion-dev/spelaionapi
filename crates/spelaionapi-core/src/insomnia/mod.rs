@@ -21,14 +21,14 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
-use crate::importing::{Folder, Headers, Language, Named, Sequence, Theirs, Variables};
+use crate::importing::{Folder, Headers, Language, Named, Sequence, Theirs, Variables, Wins};
 use crate::postman::{LARGEST, LeftOut, NotPostman, What, name_of};
 
 pub(crate) const LANGUAGE: Language = Language {
     pieces: templates::pieces,
     is_asked: |_| false,
     headers: Headers::All,
-    header_wins: true,
+    wins: Wins::Authorization,
     path_as_it_is: false,
     sequence: Sequence::Together,
 };

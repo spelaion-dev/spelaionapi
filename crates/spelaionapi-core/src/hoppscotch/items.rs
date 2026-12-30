@@ -27,8 +27,7 @@ pub(super) fn folder(says: &Value, environments: &Environments) -> Result<Folder
         requests: requests
             .map(|says| request(says, environments))
             .collect::<Result<_, _>>()?,
-        others: Vec::new(),
-        key: None,
+        ..Folder::default()
     })
 }
 
@@ -44,6 +43,16 @@ fn common(says: &Value, auth: Option<Who>) -> Common {
         left_out,
         ..Common::default()
     }
+}
+
+fn is_graphql(request: &Value) -> bool {
+    request.get("endpoint").is_none() && request.get("query").is_some_and(Value::is_string)
+}
+
+/// Whether a collection is of GraphQL requests: it has none of the others then.
+pub(super) fn has_graphql(collection: &Value) -> bool {
+    list(collection, "requests").iter().any(is_graphql)
+        || list(collection, "folders").iter().any(has_graphql)
 }
 
 /// Whether there is something in it: its editor writes the start of one by itself.
@@ -114,9 +123,7 @@ fn request(says: &Value, environments: &Environments) -> Result<Request, NotPost
     if let Some(answers) = answers.filter(|answers| !answers.is_empty()) {
         common.left_out.push(What::Examples(answers.len()));
     }
-    let endpoint = says.get("endpoint");
-    let is_graphql = endpoint.is_none() && says.get("query").is_some_and(Value::is_string);
-    let (method, body) = if is_graphql {
+    let (method, body) = if is_graphql(says) {
         let body = Body::Graphql {
             query: text(says, "query"),
             variables: text(says, "variables"),
@@ -128,7 +135,7 @@ fn request(says: &Value, environments: &Environments) -> Result<Request, NotPost
         (text(says, "method"), body)
     };
     // The first version has it in two parts.
-    let url = endpoint.map_or_else(
+    let url = says.get("endpoint").map_or_else(
         || format!("{}{}", text(says, "url"), text(says, "path")),
         text_of,
     );

@@ -139,7 +139,9 @@ pub(crate) fn kind_in(says: Value) -> Result<Kind, NotPostman> {
     if says.get("values").is_some_and(Value::is_array) {
         return Ok(Kind::Environment(says));
     }
-    if says.get("requests").is_some_and(Value::is_array) {
+    // Thunder Client's has the list too, with no order apart and its name called in another way.
+    let is_old = says.get("order").is_some() || says.get("name").is_some_and(Value::is_string);
+    if is_old && says.get("requests").is_some_and(Value::is_array) {
         return Err(NotPostman::OldFormat);
     }
     Err(NotPostman::Neither)

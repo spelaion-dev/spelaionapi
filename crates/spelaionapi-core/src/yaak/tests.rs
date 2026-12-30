@@ -547,6 +547,109 @@ fn a_header_never_wins_over_the_authentication() {
     );
 }
 
+/// A server that has its own key in the address never got the one of all.
+#[test]
+fn what_the_address_says_is_not_given_again() {
+    let arrived = |name: &str, in_folder: bool, url: &str| {
+        let given = json!({ "urlParameters":
+            [{ "enabled": true, "name": name, "value": SECRET }] });
+        let (all, own) = if in_folder {
+            (json!({}), given)
+        } else {
+            (given, json!({}))
+        };
+        Arrived::of(&[&small(
+            &[request(json!({ "folderId": "F", "url": url }))],
+            json!({ "workspaces": [workspace(all)], "folders": [folder("F", own)] }),
+        )])
+    };
+    for (name, url, sent) in [
+        ("api_key", "/v1?api_key=theirs", "/v1?api_key=theirs"),
+        ("api_key", "/v1?a=1&api_key#top", "/v1?a=1&api_key"),
+        ("api_key", "/v1?api%5Fkey=x", "/v1?api_key=x"),
+        ("api key", "/v1?api+key=x", "/v1?api%20key=x"),
+        ("api key", "/v1?api%20key=x", "/v1?api%20key=x"),
+        ("api_key", "/v1?${[ 'api_key' ]}=x", "/v1?api_key=x"),
+        ("${[ 'api_key' ]}", "/v1?api_key=x", "/v1?api_key=x"),
+    ] {
+        for in_folder in [false, true] {
+            let arrived = arrived(name, in_folder, &format!("https://partner.example{url}"));
+            arrived.hides(SECRET);
+            assert_eq!(
+                arrived.sends("Shop", "Shop/F/One"),
+                format!("GET https://partner.example{sent}\n"),
+                "{name}"
+            );
+        }
+    }
+    // A part of a path is the request's own to fill: it is asked for, and the one of all is not
+    // sent apart either.
+    for url in ["/:token/y", "/v1/:token", "/v1/:token?a=1"] {
+        for in_folder in [false, true] {
+            let arrived = arrived(
+                ":token",
+                in_folder,
+                &format!("https://partner.example{url}"),
+            );
+            arrived.hides(SECRET);
+            assert!(arrived.keychain_is_empty(), "{url}");
+            let sent = arrived.sends("Shop", "Shop/F/One");
+            assert_eq!(sent, "`{token}` has no value", "{url}");
+        }
+    }
+    let in_two_parts = arrived(":token", false, "https://partner.example/:token:revoke");
+    in_two_parts.hides(SECRET);
+    assert!(in_two_parts.keychain_is_empty());
+    // None of these is one, and it goes on being sent.
+    for (name, url, sent) in [
+        ("api_key", "/v1", "/v1?"),
+        ("api_key", "/api_key?a=api_key", "/api_key?a=api_key&"),
+        (
+            "api_key",
+            "/v1?API_KEY=x&api_key2=y",
+            "/v1?API_KEY=x&api_key2=y&",
+        ),
+        ("api_key", "/v1#?api_key=x", "/v1?"),
+        ("api_key", "/v1?${[ any ]}=x", "/v1?x=x&"),
+        (":token", "/x:token/token", "/x:token/token?"),
+    ] {
+        let url = url.replace("${[ any ]}", "${[ 'x' ]}");
+        let arrived = arrived(name, false, &format!("https://partner.example{url}"));
+        let line = format!("GET https://partner.example{sent}{name}={SECRET}\n");
+        assert_eq!(
+            arrived.sends("Shop", "Shop/F/One").replace("%3A", ":"),
+            line
+        );
+    }
+}
+
+/// Those that are on, of the nearest one that has any, in one header.
+#[test]
+fn several_cookies_are_sent_as_one() {
+    let cookies = |all: &[(&str, &str, bool)]| -> Json {
+        let one = |(name, value, enabled): &(&str, &str, bool)| json!({ "enabled": enabled, "name": name, "value": value });
+        json!({ "headers": all.iter().map(one).collect::<Json>() })
+    };
+    let own = cookies(&[
+        ("Cookie", "a=1", true),
+        ("X-A", "1", true),
+        ("cookie", "b=2", true),
+        ("Cookie", "off=3", false),
+        ("COOKIE", "c=${[ any ]}", true),
+    ]);
+    let get = "GET http://a.example/\n";
+    let sent = format!("{get}cookie: a=1; b=2; c=1\nx-a: 1\n");
+    assert_eq!(sends(own.clone()), sent);
+    let of_folder = |own: Json| {
+        let one = request(with(json!({ "folderId": "F" }), own));
+        let folders = json!({ "folders": [folder("F", cookies(&[
+            ("Cookie", "f=1", true), ("Cookie", "g=2", true)]))] });
+        Arrived::of(&[&small(&[one], folders)]).sends("Shop", "Shop/F/One")
+    };
+    assert_eq!(of_folder(json!({})), format!("{get}cookie: f=1; g=2\n"));
+    assert_eq!(of_folder(own), sent);
+}
+
 #[test]
 fn a_body_is_sent_as_it_was() {
     let post = |kind: &str, body: Json| {
