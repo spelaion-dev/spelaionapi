@@ -1128,6 +1128,10 @@ fn a_folder_that_gives_nothing_is_not_missed() {
     team.remove(ORDERS);
     assert!(team.review().is_as_trusted(), "{:?}", team.review());
 
+    ours(&team).create_folder(Some("shop"), "Gone").unwrap();
+    team.remove("apis/shop/gone/_folder.toml");
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+
     // What the person gives in one is theirs, and what a pull gives is not.
     ours(&team).create_folder(Some("shop"), "New").unwrap();
     let (new, file) = ("shop/new", "apis/shop/new/_folder.toml");

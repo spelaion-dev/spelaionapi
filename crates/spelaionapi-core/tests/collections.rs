@@ -2286,8 +2286,14 @@ fn what_does_not_load_is_not_written_by_an_order() {
 /// The folder `id`, in which nothing can be written while `work` is done.
 fn with_no_writing_in(team: &Team, id: &str, work: impl FnOnce()) {
     team.write(&format!("{id}/_folder.toml"), "schema_version = 1\n");
+    with_no_writing_of(team, &format!("{id}/_folder.toml"), work);
+}
+
+/// The same with one of its files, `file`.
+fn with_no_writing_of(team: &Team, file: &str, work: impl FnOnce()) {
     // What stops it is the file on Windows and the folder elsewhere.
-    let stops = [format!("{id}/_folder.toml"), id.to_owned()].map(|one| team.path(&one));
+    let (id, _) = file.rsplit_once('/').unwrap();
+    let stops = [file, id].map(|one| team.path(one));
     let was = stops
         .each_ref()
         .map(|one| fs::metadata(one).unwrap().permissions());
@@ -2324,6 +2330,47 @@ fn what_was_moved_says_so_when_something_beside_it_gets_no_number() {
         assert!(matches!(error, Err(SaveError::Io { .. })), "{error:?}");
         assert_eq!(texts(&team), was);
         assert!(!team.load().collections[0].has_order());
+    });
+}
+
+/// With only some of the numbers it would be the first one, where nobody asked for it.
+#[test]
+fn what_cannot_be_put_in_its_place_stays_where_it_was() {
+    let team = unordered();
+    let folder = team.folder();
+    with_no_writing_in(&team, "c/x", || {
+        let was = texts(&team);
+        let error = folder.place(&a_request("c/d"), Some("c"), Some(&a_request("c/b")));
+        assert!(matches!(error, Err(SaveError::Io { .. })), "{error:?}");
+        assert_eq!(inside(&team, "c"), ["x/", "a", "b", "d"]);
+        assert_eq!(texts(&team), was);
+    });
+}
+
+#[test]
+fn a_file_that_cannot_be_written_keeps_no_other_from_finding_what_moved() {
+    let team = unordered();
+    team.write("c/x/body.json", "{}");
+    let sends = "schema_version = 1\nmethod = \"POST\"\nurl = \"https://a.example\"\n[body]\ntype = \"json\"\nfile = \"../x/body.json\"\n";
+    for id in ["n", "p", "q"] {
+        team.write(&format!("c/{id}/r.toml"), sends);
+    }
+    // An order in the folder where it goes is of what has to be written too.
+    team.write("c/e/r.toml", &format!("order = 7\n{GET}"));
+    with_no_writing_of(&team, "c/p/r.toml", || {
+        match team.folder().move_to(&a_folder("c/x"), Some("c/e")) {
+            Err(SaveError::MovedOnly { id, problem }) => {
+                assert_eq!(id, "c/e/x");
+                assert!(problem.to_string().contains("r.toml"), "{problem}");
+            }
+            other => panic!("{other:?}"),
+        }
+        assert!(team.read("c/p/r.toml").contains("../x/body.json"));
+        for id in ["n", "q"] {
+            let says = team.read(&format!("c/{id}/r.toml"));
+            assert!(says.contains("../e/x/body.json"), "{id}: {says}");
+        }
+        assert!(team.read("c/e/x/_folder.toml").contains("order = 107"));
     });
 }
 
