@@ -11,7 +11,7 @@ use spelaion_files::{FileOf, is_hidden_char};
 use super::editing::TreeItem;
 use super::guard::{Beside, BodyFileProblem, is_folder, is_link, link_to_all, open_body_file};
 use super::inherit::{Inherited, ResolveError};
-use super::model::{Body, Content, FolderDefaults, Request};
+use super::model::{Body, Content, FolderDefaults, GraphQl, GraphQlDocument, Request};
 use super::reading::{
     RequestProblem, Whose, check_new_defaults, check_new_request, is_reserved, misplaced,
     parse_defaults, parse_request, with_lf,
@@ -537,6 +537,19 @@ fn with_lf_body(mut request: Request) -> Request {
             | Body::Xml(Content::Text { text, .. })
             | Body::Text(Content::Text { text, .. }),
         ) => *text = with_lf(text),
+        Some(Body::Graphql(GraphQl {
+            document,
+            query_variables,
+            operation: _,
+            variables: _,
+        })) => {
+            if let GraphQlDocument::Query { query } = document {
+                *query = with_lf(query);
+            }
+            if let Some(text) = query_variables {
+                *text = with_lf(text);
+            }
+        }
         Some(
             Body::Json(Content::File { .. })
             | Body::Xml(Content::File { .. })

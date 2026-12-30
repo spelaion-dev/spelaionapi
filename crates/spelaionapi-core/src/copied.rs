@@ -7,9 +7,10 @@ use std::collections::BTreeMap;
 use url::{Url, form_urlencoded};
 
 use crate::collections::{
-    ApiKeyPlace, Auth, Beside, Body, Inherited, Row, around_variables, fill_path, is_same_server,
-    variables_in,
+    ApiKeyPlace, Auth, Beside, Body, Content, GraphQl, GraphQlDocument, Inherited, Row,
+    around_variables, encoded_in_path, fill_path, is_same_server, variables_in,
 };
+use crate::graphql::{Besides, GraphQlProblem, goes_in_address};
 use crate::secrets::Hiding;
 use crate::send::{
     Draft, DraftProblem, OutgoingProblem, as_it_reads, read_header, read_method, sent_parts,
@@ -132,6 +133,24 @@ pub(crate) fn resolve(
         headers.push(Row::new(&*name, format!("AWS4-HMAC-SHA256 {HIDDEN}")));
         hiding.hidden.push(name);
     }
+    if let Some(Body::Graphql(says)) = &body {
+        body = match graphql(says, &draft.method)? {
+            GraphQlSent::Nothing => None,
+            GraphQlSent::InAddress(parameters) => {
+                let sign = if address.contains('?') { '&' } else { '?' };
+                address = format!("{address}{sign}{parameters}");
+                if secrets == Secrets::Hidden {
+                    // As in any other parameter: one that has a secret inside is hidden whole.
+                    address = hiding.address(&address);
+                }
+                None
+            }
+            GraphQlSent::AsJson(text) => Some(Body::Json(Content::Text {
+                text,
+                variables: says.variables,
+            })),
+        };
+    }
     Ok(Resolved {
         address,
         user,
@@ -139,6 +158,41 @@ pub(crate) fn resolve(
         body,
         beside: given.beside,
         hidden: hiding.hidden,
+    })
+}
+
+enum GraphQlSent {
+    Nothing,
+    InAddress(String),
+    AsJson(String),
+}
+
+/// What a server is asked as it is sent by `method`, with its variables as they are written.
+fn graphql(says: &GraphQl, method: &str) -> Result<GraphQlSent, DraftProblem> {
+    let besides = Besides::of(says);
+    let document = match &says.document {
+        GraphQlDocument::Query { query } => query.replace("\r\n", "\n"),
+        GraphQlDocument::File { file } => {
+            let file = file.clone();
+            return Err(GraphQlProblem::CopiedFromFile { file }.into());
+        }
+    };
+    if document.trim().is_empty() && besides.is_empty() {
+        return Ok(GraphQlSent::Nothing);
+    }
+    // One of its variables can have a whole operation, or a fragment.
+    if !says.variables || variables_in(&document).0 == 0 {
+        besides.check_operation(&document)?;
+    }
+    Ok(if goes_in_address(method) {
+        // One that is replaced is encoded then.
+        let encode = |value: &str| match says.variables {
+            true => around_variables(value, encoded_in_path),
+            false => encoded_in_path(value),
+        };
+        GraphQlSent::InAddress(besides.in_address(&document, encode)?)
+    } else {
+        GraphQlSent::AsJson(besides.as_json(&document))
     })
 }
 
@@ -151,6 +205,10 @@ fn check(draft: &Draft, address: &str, headers: &[Row]) -> Result<(), DraftProbl
     }
     for row in headers {
         read_header(&row.name, row.value.as_deref().unwrap_or_default())?;
+    }
+    // As it is written: a word that hides a number would not be one.
+    if let Some(Body::Graphql(says)) = &draft.body {
+        Besides::of(says).check_unsent()?;
     }
     if let Some(Body::Multipart { parts }) = &draft.body {
         for says in sent_parts(parts).filter_map(|part| part.content_type.as_ref()) {

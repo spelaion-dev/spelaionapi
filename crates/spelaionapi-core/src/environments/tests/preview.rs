@@ -12,7 +12,7 @@ use regex::Regex;
 
 use super::*;
 use crate::code::{CodeLanguage, OfFolder, OfScript, Runs, Saved, copy_as_code, copy_as_k6};
-use crate::collections::{ApiKeyPlace, Auth};
+use crate::collections::{ApiKeyPlace, Auth, GraphQl, GraphQlDocument};
 use crate::curl::{Secrets, Shell, copy_as_curl};
 use crate::random_texts::random_texts;
 use crate::send::{Client, HeaderFrom, SendState};
@@ -212,6 +212,21 @@ async fn what_is_shown_is_what_arrives() {
         ..Row::new("x-off", "")
     };
     let with = |draft: Draft, headers: Vec<Row>| Draft { headers, ..draft };
+    let graphql = |method: &str| Draft {
+        method: method.into(),
+        ..post(
+            "/g?a=1",
+            Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query {
+                    query: "query A($a: Int) { a(b: \"{{id}}\", password: \"{{password}}\") }"
+                        .into(),
+                },
+                query_variables: Some("{\"a\": 1, \"b\": \"{{id}}\"}".into()),
+                operation: Some("A".into()),
+                variables: true,
+            }),
+        )
+    };
     let in_folder = [
         get("/orders/{{id}}?q={{plain}}&token={{password}}#x"),
         with(
@@ -295,6 +310,8 @@ async fn what_is_shown_is_what_arrives() {
             auth: Some(aws("literal", "typed-secret", None)),
             ..get("/x")
         },
+        graphql("POST"),
+        graphql("GET"),
     ];
     let worth = [("password", SECRET), ("api_key", "k3y")];
     let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
@@ -721,6 +738,89 @@ fn an_address_is_seen_when_it_is_sent_whatever_its_variables_are() {
 
 /// What stops a send is told when it is seen, and says no secret either.
 #[test]
+fn a_graphql_document_is_seen_as_it_is_sent_without_its_secrets_nor_its_file() {
+    let person = Person::with("[variables]\nid = \"7\"\nkey = { secret = \"keychain:shared\" }");
+    let asked = |method: &str, document: GraphQlDocument, variables: &str| Draft {
+        method: method.into(),
+        body: Some(Body::Graphql(GraphQl {
+            document,
+            query_variables: Some(variables.into()),
+            operation: None,
+            variables: true,
+        })),
+        ..get("https://a.test/g")
+    };
+    let query = "mutation($p: String) { login(password: $p, pin: \"t0ps3cret\") }";
+    let query = || GraphQlDocument::Query {
+        query: query.into(),
+    };
+    for method in ["GET", "POST"] {
+        for variables in [
+            "{\"id\": {{id}}, \"password\": \"t0ps3cret\"}",
+            "{\"id\": {{id}}, \"password\": {{key}}}",
+        ] {
+            let shown = preview(&person, asked(method, query(), variables)).unwrap();
+            let said = format!("{shown:?}");
+            assert!(!said.contains("t0ps3cret"), "{method} {variables}: {said}");
+            assert!(!said.contains("zz"), "{method} {variables}: {said}");
+            // In an address, what has a secret is hidden whole.
+            let is_seen = said.contains("login");
+            assert_eq!(is_seen, method == "POST", "{method} {variables}: {said}");
+        }
+    }
+    // Nor what a variable with a plain name is worth, where a secret goes.
+    let person = Person::with("[variables]\nid = \"7\"\nown = \"41ce\"\nn = \"9071\"");
+    let query = "mutation($p: Int) { login(id: {{id}}, password: \"{{own}}\", pin: $p) }";
+    let document = GraphQlDocument::Query {
+        query: query.into(),
+    };
+    let shown = preview(&person, asked("POST", document, "{\"p\": {{n}}}")).unwrap();
+    let said = format!("{shown:?}");
+    assert!(!said.contains("41ce") && !said.contains("9071"), "{said}");
+    assert!(said.contains("login(id: 7, password: "), "{said}");
+    // Nor one that has the name too, or that is all that is said.
+    let person = Person::with(
+        "[variables]\nargs = 'password: \"41ce\"'\nfield = \"password\"\n\
+         whole = '{\"password\": \"41ce\"}'\nkey = { secret = \"keychain:shared\" }",
+    );
+    let login = || GraphQlDocument::Query {
+        query: "mutation { login({{args}}) }".into(),
+    };
+    for method in ["GET", "POST"] {
+        for variables in ["{\"{{field}}\": \"41ce\"}", "{{whole}}", "{{key}}"] {
+            let shown = preview(&person, asked(method, login(), variables)).unwrap();
+            let said = format!("{shown:?}");
+            assert!(!said.contains("41ce"), "{method} {variables}: {said}");
+            assert!(!said.contains("zz"), "{method} {variables}: {said}");
+        }
+    }
+    let person = Person::with("");
+
+    // What a file has is known when it is sent.
+    let file = person.dir.path().join("a.graphql");
+    std::fs::write(&file, "{ t0ps3cret }").unwrap();
+    let length = |shown: &Preview| {
+        let mut all = shown.headers.iter();
+        let own = all.find(|one| one.name == "Content-Length");
+        own.map(|one| one.value.clone())
+    };
+    let document = || GraphQlDocument::File {
+        file: file.to_str().unwrap().to_owned(),
+    };
+    for method in ["GET", "POST"] {
+        let shown = preview(&person, asked(method, document(), "{}")).unwrap();
+        let said = format!("{shown:?}");
+        assert!(!said.contains("t0ps3cret"), "{method}: {said}");
+        assert!(!said.contains("zz"), "{method}: {said}");
+    }
+    let shown = preview(&person, asked("GET", document(), "{}")).unwrap();
+    assert!(shown.address.contains(&Piece::WhenSent), "{shown:?}");
+    let shown = preview(&person, asked("POST", document(), "{}")).unwrap();
+    assert_eq!(files_in(&shown), [Some(13)]);
+    assert_eq!(length(&shown), Some(vec![Piece::WhenSent]));
+}
+
+#[test]
 fn what_would_not_be_sent_is_not_shown_as_if_it_were() {
     let person = Person::with(
         "hosts = [\"api.test\"]\n[variables]\nkey = { secret = \"keychain:shared\" }\n\
@@ -996,6 +1096,27 @@ fn what_is_made_up_is_known_when_it_is_sent() {
         assert_eq!(body_text(&shown), "<when sent>.");
     }
 
+    // In a query, whatever the name of what has it: but not beside what may be a secret.
+    let query = "{ a(password: \"{{$guid}}\", token: \"hunter2 {{$guid}}\") }";
+    let mut asked = draft("{{base}}/");
+    asked.body = Some(Body::Graphql(GraphQl {
+        document: GraphQlDocument::Query {
+            query: query.into(),
+        },
+        query_variables: Some("{\"n\": {{$randomInt}}}".into()),
+        operation: None,
+        variables: true,
+    }));
+    let shown = preview(&person, asked.clone()).unwrap();
+    let query = r#"{ a(password: \"<when sent>\", token: \"<?>\") }"#;
+    let whole = format!("{{\"query\":\"{query}\",\"variables\":{{\"n\": <when sent>}}}}");
+    assert_eq!(body_text(&shown), whole);
+    // In an address, all of what has a secret is hidden.
+    asked.method = "GET".into();
+    let shown = preview(&person, asked).unwrap();
+    let address = "http://a.test/?query=<?>&variables=%7B%22n%22%3A%20<when sent>%7D";
+    assert_eq!(text_of(&shown.address), address);
+
     // What a send refuses is refused here, and named.
     for (address, name) in [
         ("{{base}}/{{$nothing}}", "$nothing"),
@@ -1171,6 +1292,31 @@ fn in_each_place(name: &str, text: &str) -> Vec<Draft> {
         post(TO, Body::Json(typed(&in_json))),
         post(TO, Body::Xml(typed(&format!("<{name}>{text}</{name}>")))),
     ];
+    let in_string = serde_json::Value::from(text).to_string();
+    for (query, variables) in [
+        (text.to_owned(), None),
+        (format!("{{ a({name}: {in_string}) }}"), None),
+        (format!("{{ a {text} }}"), None),
+        ("{ a }".to_owned(), Some(in_json.clone())),
+        (
+            format!("query($p: A) {{ a({name}: $p) }}"),
+            Some(serde_json::json!({ "p": text }).to_string()),
+        ),
+    ] {
+        let asked = Body::Graphql(GraphQl {
+            document: GraphQlDocument::Query { query },
+            query_variables: variables,
+            operation: None,
+            variables: true,
+        });
+        all.extend([
+            Draft {
+                body: Some(asked.clone()),
+                ..get(TO)
+            },
+            post(TO, asked),
+        ]);
+    }
     for place in [ApiKeyPlace::Header, ApiKeyPlace::Query] {
         all.extend([key(name, text, place), key(text, "1", place)]);
     }

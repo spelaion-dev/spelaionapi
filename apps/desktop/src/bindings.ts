@@ -585,14 +585,34 @@ export type BodyItem_Deserialize = { type: "none" } | { type: "text"; kind: Text
 /**  `false`: a `{{` in it is no variable. */
 variables: boolean } | 
 /**  The text is what the file has. */
-{ type: "textFile"; kind: TextKindItem; file: string } | { type: "form"; fields: RowItem_Deserialize[] } | { type: "multipart"; parts: BodyPartItem_Deserialize[] } | { type: "file"; file: string };
+{ type: "textFile"; kind: TextKindItem; file: string } | { type: "form"; fields: RowItem_Deserialize[] } | { type: "multipart"; parts: BodyPartItem_Deserialize[] } | { type: "file"; file: string } | 
+/**  What a GraphQL server is asked. */
+{ type: "graphql"; 
+/**  The document, when no file has it. */
+query: string; file?: string | null; 
+/**  A JSON; empty for none. */
+queryVariables: string; 
+/**  Empty when it is not said. */
+operation: string; 
+/**  `false`: a `{{` in the document and in its variables is no variable. */
+variables: boolean };
 
 /**  A body, of any of its types. A file is named from the request's folder, or by its whole path. */
 export type BodyItem_Serialize = { type: "none" } | { type: "text"; kind: TextKindItem; text: string; 
 /**  `false`: a `{{` in it is no variable. */
 variables: boolean } | 
 /**  The text is what the file has. */
-{ type: "textFile"; kind: TextKindItem; file: string } | { type: "form"; fields: RowItem_Serialize[] } | { type: "multipart"; parts: BodyPartItem_Serialize[] } | { type: "file"; file: string };
+{ type: "textFile"; kind: TextKindItem; file: string } | { type: "form"; fields: RowItem_Serialize[] } | { type: "multipart"; parts: BodyPartItem_Serialize[] } | { type: "file"; file: string } | 
+/**  What a GraphQL server is asked. */
+{ type: "graphql"; 
+/**  The document, when no file has it. */
+query: string; file: string | null; 
+/**  A JSON; empty for none. */
+queryVariables: string; 
+/**  Empty when it is not said. */
+operation: string; 
+/**  `false`: a `{{` in the document and in its variables is no variable. */
+variables: boolean };
 
 /**  How much is kept of an answer's body, or why there is none. */
 export type BodyKeptItem = "whole" | "start" | "notText" | "turnedOff" | "mayHaveSecret" | "madeRoom";
@@ -1221,6 +1241,8 @@ export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | 
 { kind: "notForAws"; field: AwsFieldItem } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
+/**  What a GraphQL server is asked is not whole, or cannot be written. */
+{ kind: "graphQl"; problem: GraphQlProblemItem } | 
 /**  What is typed for how long it may take is no time. */
 { kind: "noTime" } | 
 /**  Something of a team has to be reviewed first. */
@@ -1574,6 +1596,9 @@ export type FoundItem = {
 	column: number,
 	length: number,
 };
+
+/**  Why what a GraphQL server is asked is not sent. A file is as the request names it. */
+export type GraphQlProblemItem = { kind: "variablesNotObject" } | { kind: "noOperation" } | { kind: "noSuchOperation"; name: string } | { kind: "notText"; file: string } | { kind: "tooLarge"; file: string } | { kind: "tooLongForAddress" } | { kind: "copiedFromFile"; file: string };
 
 /**  Who gives a header. A folder is told by its name. */
 export type HeaderFromItem = HeaderFromItem_Serialize | HeaderFromItem_Deserialize;
@@ -2060,12 +2085,12 @@ export type NotWrittenItem = NotWrittenItem_Serialize | NotWrittenItem_Deseriali
 /**  Why a request is not in the script. */
 export type NotWrittenItem_Deserialize = { kind: "doesNotLoad"; problem: FileProblemItem_Deserialize } | { kind: "notSent"; error: CommandError_Deserialize } | { kind: "secret"; names: string[] } | 
 /**  With its `$`. */
-{ kind: "madeUp"; name: string } | { kind: "signedForAws" };
+{ kind: "madeUp"; name: string } | { kind: "signedForAws" } | { kind: "graphQl" };
 
 /**  Why a request is not in the script. */
 export type NotWrittenItem_Serialize = { kind: "doesNotLoad"; problem: FileProblemItem_Serialize } | { kind: "notSent"; error: CommandError_Serialize } | { kind: "secret"; names: string[] } | 
 /**  With its `$`. */
-{ kind: "madeUp"; name: string } | { kind: "signedForAws" };
+{ kind: "madeUp"; name: string } | { kind: "signedForAws" } | { kind: "graphQl" };
 
 export type OpenPlaceItem = OpenPlaceItem_Serialize | OpenPlaceItem_Deserialize;
 
@@ -3524,7 +3549,7 @@ address: string; from: ProxySourceItem };
 export type WhereItem = { kind: "folder"; id: string } | { kind: "newCollection"; name: string };
 
 /**  Why a send is asked about. */
-export type WhyAskItem = "everySend" | "changes" | "anotherMethod";
+export type WhyAskItem = "everySend" | "changes" | "anotherMethod" | "mutation";
 
 export type WhyItem = "unknown" | "notHere" | "unsafe" | "notRun" | "another" | "terminal" | "lineEnds";
 

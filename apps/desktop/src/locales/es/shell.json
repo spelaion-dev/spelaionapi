@@ -166,10 +166,17 @@
       "json": "JSON",
       "xml": "XML",
       "text": "Texto",
+      "graphql": "GraphQL",
       "form": "Formulario",
       "multipart": "Formulario con archivos",
       "file": "Archivo",
       "none": "Ninguno"
+    },
+    "graphql": {
+      "query": "Consulta GraphQL",
+      "variables": "Variables de la consulta, en JSON",
+      "operation": "Operación",
+      "operationHelp": "Si tiene varias"
     },
     "noBody": "La petición va sin cuerpo. Lo que había escrito se conserva.",
     "notSaved": "No se ha guardado. {{detail}}",
@@ -304,6 +311,15 @@
       "unreadable": "El archivo «{{file}}» del cuerpo no se puede leer: {{detail}}. No se ha enviado nada."
     },
     "typeOfParts": "La cabecera «Content-Type» dice otro tipo, o qué separa las partes del cuerpo: quítala, y se escribe con ellas.",
+    "graphql": {
+      "variablesNotObject": "Las variables de la consulta son un solo objeto JSON, entre { y }. No se ha enviado nada.",
+      "noOperation": "La consulta tiene varias operaciones: escribe en Operación cuál se ejecuta. No se ha enviado nada.",
+      "noSuchOperation": "La consulta no tiene la operación «{{name}}». No se ha enviado nada.",
+      "notText": "El archivo «{{file}}» del cuerpo no es texto, y una consulta GraphQL sí. No se ha enviado nada.",
+      "tooLarge": "El archivo «{{file}}» del cuerpo es demasiado grande para una consulta GraphQL. No se ha enviado nada.",
+      "tooLongForAddress": "La consulta es demasiado larga para ir en la dirección: envíala con POST. No se ha enviado nada.",
+      "copiedFromFile": "La consulta está en el archivo «{{file}}», y lo que se copia no puede llevarla: escríbela en la petición."
+    },
     "notTrusted": "Algo de la carpeta del equipo es nuevo o ha cambiado desde que confiaste en ella. Revísalo antes de enviar esto.",
     "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada.",
     "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada.",
@@ -1034,6 +1050,7 @@
     "secret": "{{names}} puede ser un secreto, y no se ha podido quitar.",
     "madeUp": "«{{name}}» lo inventa la app en cada envío, y el script no puede inventarlo.",
     "signedForAws": "Va firmada para AWS en cada envío, y k6 no la firma.",
+    "graphQl": "Su cuerpo es GraphQL, y no se escribe en un script.",
     "notInIt": {
       "tunnel": "k6 no pasa por el perfil de red del entorno.",
       "tls": "k6 no usa los certificados del entorno, ni lo que dice de comprobar el servidor."
@@ -1231,7 +1248,8 @@
     "why": {
       "everySend": "Este entorno pregunta antes de cada petición. Esta es {{method}}, a {{to}}.",
       "changes": "{{method}} a {{to}} puede cambiar lo que hay allí.",
-      "anotherMethod": "Va a {{to}} como {{method}}, pero le dice al servidor que la tome como otro método: puede cambiar lo que hay allí."
+      "anotherMethod": "Va a {{to}} como {{method}}, pero le dice al servidor que la tome como otro método: puede cambiar lo que hay allí.",
+      "mutation": "Va a {{to}} con {{method}} y lleva una mutación de GraphQL, que puede cambiar lo que hay allí."
     },
     "goOn": "Continuar",
     "again": "Esa no era la frase de contraseña.",

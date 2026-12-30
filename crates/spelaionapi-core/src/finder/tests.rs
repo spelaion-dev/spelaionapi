@@ -373,6 +373,15 @@ fn what_looks_to_be_secret_is_neither_found_nor_shown() {
     assert_eq!(person.names("get a.example one", &[]), ["one"]);
     assert_eq!(person.inside("x-needle").len(), 1);
     assert_eq!(person.inside("in_file").len(), 1);
+    person.write(
+        "me/apis/shop/asks.toml",
+        &format!(
+            "schema_version = 1\nmethod = \"POST\"\nurl = \"http://a\"\n[body]\ntype = \"graphql\"\nquery = 'mutation Enter($p: String) {{ login(password: $p, pin: \"{SECRET}\") }}'\nquery_variables = '{{\"password\": \"{SECRET}\", \"thread\": 1}}'\noperation = \"Enter\"\n"
+        ),
+    );
+    for text in ["login", "thread"] {
+        assert_eq!(person.inside(text).len(), 1, "{text}");
+    }
 
     let finder = person.finder();
     for text in [

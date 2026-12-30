@@ -114,6 +114,9 @@ const ROWS: [&[&str]; 4] = [
     &["body", "parts"],
 ];
 
+/// What a body has of several lines, where variables are replaced unless it says otherwise.
+const TEXTS_OF_A_BODY: [&str; 3] = ["text", "query", "query_variables"];
+
 /// Makes the new `file` say `now`, with the comments and the order of `like`, the text of the one
 /// that it is a copy of.
 pub(crate) fn save_copy<T: Serialize + PartialEq>(
@@ -264,10 +267,12 @@ fn fresh_document(value: &impl Serialize) -> Result<DocumentMut, String> {
             lay_out(rows);
         }
     }
-    if let Some(text) = find_mut(&mut fresh, &["body", "text"])
-        && let Some(block) = text.as_str().and_then(as_block)
-    {
-        *text = Item::Value(block);
+    for field in TEXTS_OF_A_BODY {
+        if let Some(text) = find_mut(&mut fresh, &["body", field])
+            && let Some(block) = text.as_str().and_then(as_block)
+        {
+            *text = Item::Value(block);
+        }
     }
     Ok(fresh)
 }
@@ -383,7 +388,7 @@ fn keep_what_need_not_be_written(old: &DocumentMut, fresh: &mut DocumentMut) {
     let explicit = find(old, &["body", "variables"]).and_then(Item::as_bool) == Some(true);
     if explicit
         && let Some(body) = fresh.get_mut("body").and_then(Item::as_table_like_mut)
-        && body.contains_key("text")
+        && TEXTS_OF_A_BODY.iter().any(|field| body.contains_key(field))
         && !body.contains_key("variables")
     {
         body.insert("variables", toml_edit::value(true));

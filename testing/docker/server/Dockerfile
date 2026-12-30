@@ -2,7 +2,7 @@
 FROM golang:1.25-alpine AS build
 RUN apk add --no-cache brotli zstd
 WORKDIR /src
-COPY go.mod main.go ./
+COPY go.mod go.sum *.go ./
 # The same document as it is and in each encoding, made by the reference tools and not by the
 # server: a client's decoder is checked against them.
 RUN mkdir sample \

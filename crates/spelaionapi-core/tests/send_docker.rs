@@ -13,11 +13,12 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use rustls::pki_types::pem::PemObject;
-use serde_json::Value;
+use serde_json::{Value, json};
 use servers::{end, fetch, get, text, until};
+use spelaionapi_core::collections::{Body, GraphQl, GraphQlDocument};
 use spelaionapi_core::send::{
-    Answer, Arrival, CertificateDer, Client, ClientIdentity, Failure, HttpVersion, Outgoing, Phase,
-    PrivateKeyDer, SendProblem, SendState, Terms, TlsProblem, TlsSettings,
+    Answer, Arrival, CertificateDer, Client, ClientIdentity, Draft, Failure, HttpVersion, Outgoing,
+    Phase, PrivateKeyDer, SendProblem, SendState, Terms, TlsProblem, TlsSettings,
 };
 
 const CLEAR: &str = "http://127.0.0.1:24401";
@@ -97,6 +98,71 @@ async fn the_server_reads_what_was_sent_by_each_version() {
         assert_eq!(read["headers"]["X-A"][0], "ñ");
         assert_eq!(read["host"], server.split_once("//").unwrap().1);
     }
+}
+
+/// API-73's "done when": a query and a mutation, with variables.
+#[tokio::test(flavor = "multi_thread")]
+#[ignore = "needs testing/docker"]
+async fn a_graphql_server_answers_what_it_is_asked() {
+    let client = Client::new();
+    let ask = async |method: &str, query: &str, variables: Value, operation: Option<&str>| {
+        let draft = Draft {
+            method: method.into(),
+            address: format!("{SECURE}/graphql"),
+            body: Some(Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query {
+                    query: query.into(),
+                },
+                query_variables: Some(variables.to_string()),
+                operation: operation.map(str::to_owned),
+                variables: true,
+            })),
+            ..Draft::default()
+        };
+        let outgoing = draft.outgoing().unwrap();
+        let state = end(&mut client.send(outgoing, trusted())).await;
+        let SendState::Done(answer) = state else {
+            panic!("{state:?}");
+        };
+        let said = text(&answer);
+        let read = serde_json::from_str::<Value>(&said);
+        (answer.head.status, read.unwrap_or(Value::String(said)))
+    };
+    let two = "query One($id: ID!) { order(id: $id) { customer units } }\n\
+               query All { orders(status: SENT) { id } }";
+    for method in ["GET", "POST"] {
+        let (status, said) = ask(method, two, json!({ "id": "1" }), Some("One")).await;
+        assert_eq!(status, 200, "{method} {said}");
+        let ada = json!({ "data": { "order": { "customer": "Ada", "units": 2 } } });
+        assert_eq!(said, ada, "{method}");
+    }
+    let add = "mutation Add($order: NewOrder!) { addOrder(order: $order) { id units } }";
+    let customer = "Zoë \"the {{first}}\"";
+    let order = json!({ "order": { "customer": customer, "units": 4 } });
+    // Its braces are no variable of an environment: said so, they go as they are.
+    let mut draft = Draft {
+        method: "POST".into(),
+        address: format!("{CLEAR}/graphql"),
+        ..Draft::default()
+    };
+    draft.body = Some(Body::Graphql(GraphQl {
+        document: GraphQlDocument::Query { query: add.into() },
+        query_variables: Some(order.to_string()),
+        operation: None,
+        variables: false,
+    }));
+    let state = end(&mut client.send(draft.outgoing().unwrap(), trusted())).await;
+    let SendState::Done(answer) = state else {
+        panic!("{state:?}");
+    };
+    let said: Value = serde_json::from_str(&text(&answer)).unwrap();
+    assert_eq!(said["data"]["addOrder"]["units"], 4, "{said}");
+    let id = &said["data"]["addOrder"]["id"];
+    let one = "query($id: ID!) { order(id: $id) { customer } }";
+    let (_, said) = ask("POST", one, json!({ "id": id }), None).await;
+    assert_eq!(said["data"]["order"]["customer"], customer, "{said}");
+    let (status, _) = ask("GET", add, json!({ "order": { "customer": "x" } }), None).await;
+    assert_eq!(status, 405, "by GET, the server runs no mutation");
 }
 
 /// API-7's "done when": exactly once, when the connection it goes by dies.

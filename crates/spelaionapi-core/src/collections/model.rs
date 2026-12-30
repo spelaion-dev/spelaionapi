@@ -322,6 +322,39 @@ pub enum Body {
         /// Relative to this file.
         file: String,
     },
+    /// Sent as JSON or, by GET and by HEAD, in the address.
+    Graphql(GraphQl),
+}
+
+/// What a GraphQL server is asked.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct GraphQl {
+    #[serde(flatten)]
+    pub document: GraphQlDocument,
+    /// The variables of the document: one JSON object, written as text.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub query_variables: Option<String>,
+    /// The operation to run. It is needed when the document has more than one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub operation: Option<String>,
+    /// `false`: `{{` in `query` and in `query_variables` is sent as it is.
+    #[serde(default = "yes", skip_serializing_if = "is_yes")]
+    pub variables: bool,
+}
+
+/// A document written here, or a file beside the request.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(untagged)]
+#[schemars(transform = one_of)]
+pub enum GraphQlDocument {
+    Query {
+        /// Sent with LF line ends.
+        query: String,
+    },
+    File {
+        /// Relative to this file, and sent as it is: a `.graphql`.
+        file: String,
+    },
 }
 
 /// A body written here, or a file beside the request.
@@ -342,7 +375,7 @@ pub enum Content {
     },
 }
 
-/// A `text` or a `file`, never both.
+/// What is written here or a `file`, never both.
 fn one_of(schema: &mut Schema) {
     if let Some(any) = schema.remove("anyOf") {
         schema.insert("oneOf".to_owned(), any);

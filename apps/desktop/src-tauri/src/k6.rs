@@ -33,6 +33,7 @@ pub enum NotWrittenItem {
         name: String,
     },
     SignedForAws,
+    GraphQl,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -107,6 +108,7 @@ pub async fn copy_as_k6(
                 NotWritten::Secret { names } => NotWrittenItem::Secret { names },
                 NotWritten::MadeUp { name } => NotWrittenItem::MadeUp { name },
                 NotWritten::SignedForAws => NotWrittenItem::SignedForAws,
+                NotWritten::GraphQl => NotWrittenItem::GraphQl,
             };
             left_out.push(LeftOutOfScriptItem { name, why });
         }

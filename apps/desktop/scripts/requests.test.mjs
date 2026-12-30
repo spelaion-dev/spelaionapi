@@ -428,6 +428,8 @@ const bodies = [
   { type: "form", fields: [row("a", "1", { description: "What" }), row("b", "", { enabled: false })] },
   { type: "multipart", parts: [part("a", { value: "1", contentType: "text/csv" }), part("b", { file: "a b.png", enabled: false })] },
   { type: "file", file: "a.bin" },
+  { type: "graphql", query: "query A { a }", file: null, queryVariables: "", operation: "A", variables: false },
+  { type: "graphql", query: "", file: "a.graphql", queryVariables: "{}", operation: "", variables: true },
 ];
 
 test("a body of any type is what its file says until it is edited", () => {
@@ -456,6 +458,11 @@ test("changing the kind of body keeps what was written for the others", () => {
   assert.ok(isChanged(tabs.tabs[0]));
   tabs = type(tabs, (now) => withoutField(now, now.body.fields[0].id));
   assert.deepEqual(editedItem(tabs.tabs[0]).body.fields.map(({ name, value }) => [name, value]), [["b", "2"]]);
+  tabs = type(kind(tabs, "graphql"), ({ body }) => ({ body: { ...body, query: "{ a }" } }));
+  tabs = type(tabs, ({ body }) => ({ body: { ...body, fromFile: true, file: "a.graphql" } }));
+  assert.equal(editedItem(tabs.tabs[0]).body.file, "a.graphql");
+  tabs = type(tabs, ({ body }) => ({ body: { ...body, fromFile: false } }));
+  assert.equal(editedItem(tabs.tabs[0]).body.query, "{ a }", "what was written here is not lost by a file");
   tabs = type(kind(tabs, "multipart"), (now) => withoutPart(now, before));
   assert.equal(isChanged(tabs.tabs[0]), true, "its file has a form");
   assert.equal(isChanged(kind(open({ body: bodies[0] }), "file").tabs[0]), false, "one with no file is none");
@@ -599,6 +606,7 @@ test("a new request with only a body of any kind is not closed without asking", 
   const isLost = (write) => isChanged(type(opened(NO_TABS), write).tabs[0]);
   assert.equal(isLost(({ body }) => ({ body: { ...body, kind: "multipart", fromFile: true } })), false);
   assert.ok(isLost(({ body }) => ({ body: { ...body, file: "a.bin" } })));
+  for (const written of ["query", "queryVariables", "operation"]) assert.ok(isLost(({ body }) => ({ body: { ...body, [written]: "a" } })), written);
   assert.ok(isLost((now) => withField(now, 1, { name: "a" })));
   assert.ok(isLost((now) => withPart(now, 1, { isFile: true })));
 });
@@ -758,17 +766,18 @@ test("the tabs come back as they were", () => {
   tabs = edited(tabs, 2, (now) => withHeader(now, now.nextRow, { name: "X-A", value: "1", enabled: false }));
   tabs = edited(tabs, 2, (now) => ({ path: { ...now.path, id: "7" } }));
   // Each kind of body has something, and the others keep theirs.
-  tabs = edited(tabs, 2, (now) => ({ body: { ...now.body, text: "{{a}}", variables: false, file: "a.bin" } }));
+  tabs = edited(tabs, 2, (now) => ({ body: { ...now.body, text: "{{a}}", query: "{ a }", queryVariables: "{}", operation: "A", variables: false, file: "a.bin" } }));
   tabs = edited(tabs, 2, (now) => withField(now, now.nextRow, { name: "f", value: "1" }));
   tabs = edited(tabs, 2, (now) => withPart(now, now.nextRow, { name: "p", isFile: true, file: "b.png" }));
-  for (const [kind, fromFile] of [["xml", false], ["text", true], ["form", true], ["multipart", false], ["file", false], ["none", true]]) {
+  for (const [kind, fromFile] of [["xml", false], ["text", true], ["form", true], ["multipart", false], ["file", false], ["none", true], ["graphql", false], ["graphql", true]]) {
     const before = edited(tabs, 2, (now) => ({ body: { ...now.body, kind, fromFile } }));
     const after = again(before);
     assert.equal(after.active, 2);
     assert.deepEqual(after.tabs.map(({ place }) => place), before.tabs.map(({ place }) => place));
     assert.deepEqual(editedItem(after.tabs[1]), editedItem(before.tabs[1]));
-    const { text, variables, file, fields, parts, ...rest } = after.tabs[1].body;
-    assert.deepEqual([text, variables, file, fields.length, parts.length, rest], ["{{a}}", false, "a.bin", 1, 1, { kind, fromFile }]);
+    const { text, query, queryVariables, operation, variables, file, fields, parts, ...rest } = after.tabs[1].body;
+    assert.deepEqual([text, query, queryVariables, operation], ["{{a}}", "{ a }", "{}", "A"]);
+    assert.deepEqual([variables, file, fields.length, parts.length, rest], [false, "a.bin", 1, 1, { kind, fromFile }]);
     // No two rows have the same id.
     const ids = [...after.tabs[1].query, ...after.tabs[1].headers, ...fields, ...parts].map(({ id }) => id);
     assert.equal(new Set(ids).size, ids.length);

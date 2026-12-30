@@ -9,6 +9,7 @@ import {
   type AuthKind,
   BODY_KINDS,
   type BodyKind,
+  canBeInFile,
   type Draft,
   type DraftAuth,
   type DraftBody,
@@ -44,6 +45,7 @@ import { CodeEditor, type EditorHandle, type EditorPreferences } from "./CodeEdi
 import { PastedNotice } from "./CurlDialogs";
 import { type EnvironmentActions, EnvironmentPicker } from "./EnvironmentPicker";
 import { FileField } from "./FileField";
+import { GraphQlBody } from "./GraphQlBody";
 import { OptionsSection } from "./OptionsSection";
 import { HeadersGiven, RequestPreview } from "./RequestPreview";
 import { PartsTable, PathTable, RowsTable } from "./RowsTable";
@@ -126,6 +128,7 @@ function isOfAddress(error: CommandError): boolean {
     case "notForAws":
     case "bodyFile":
     case "typeOfParts":
+    case "graphQl":
     case "noTime":
     case "notTrusted":
     case "credentialElsewhere":
@@ -272,6 +275,7 @@ export const RequestTab = memo(function RequestTab({
   }, [id, refusedFor, onReview]);
   const picker = useRef<HTMLButtonElement>(null);
   const editor = useRef<EditorHandle>(null);
+  const variablesEditor = useRef<EditorHandle>(null);
 
   const item = draftItem(draft, environments?.state.active ?? null);
   const after = view.kind === "sent" ? view.state.kind : view.kind;
@@ -322,7 +326,7 @@ export const RequestTab = memo(function RequestTab({
           setSection("body");
           setAlone((now) => (now === "answer" ? null : now));
         });
-        return void editor.current?.layOut();
+        return void (body.kind === "graphql" ? variablesEditor : editor).current?.layOut();
       case "choose_environment":
         return picker.current?.click();
       case "only_request":
@@ -348,6 +352,7 @@ export const RequestTab = memo(function RequestTab({
       case "save_response":
         return savable(view) !== null;
       case "format_body":
+        if (body.kind === "graphql") return body.queryVariables.trim() !== "";
         return hasEditor && body.kind !== "text" && body.text.trim() !== "";
       case "choose_environment":
         return environments !== null;
@@ -407,6 +412,22 @@ export const RequestTab = memo(function RequestTab({
   );
   const textOf = (kind: RowsKind) => <RowsText key={kind} kind={kind} now={draft} preferences={preferences} onWrite={write} />;
   const moveIn = (kind: RowsKind) => (row: number, to: number) => write((now) => withRowMoved(now, kind, row, to));
+  const bodyFile = (
+    <div className="request-section request-file">
+      <FileField
+        label={t("request.bodyFile")}
+        choose={t("request.chooseFile")}
+        takesVariables
+        value={body.file}
+        describedBy={`body-file-${id}`}
+        onChange={(file) => writeBody({ file })}
+        onChoose={() => void chooseFile((file) => writeBody({ file }))}
+      />
+      <p id={`body-file-${id}`} className="field-help">
+        {t(folderOf(place) === null ? "request.fileWhole" : "request.fileFrom")} {body.kind === "file" && t("request.fileType")}
+      </p>
+    </div>
+  );
   const sendKeys = shownKeys("send_request");
   const wrongAddress = view.kind === "refused" && isOfAddress(view.error);
 
@@ -516,7 +537,7 @@ export const RequestTab = memo(function RequestTab({
               )}
               {section === "body" && (
                 <div className="request-body-kind">
-                  {isText(body.kind) && (
+                  {canBeInFile(body.kind) && (
                     <Segmented
                       label={t("request.bodyFrom")}
                       value={body.fromFile ? "file" : "here"}
@@ -615,21 +636,9 @@ export const RequestTab = memo(function RequestTab({
                 )}
               </div>
             )}
-            {section === "body" && (body.kind === "file" || (isText(body.kind) && body.fromFile)) && (
-              <div className="request-section request-file">
-                <FileField
-                  label={t("request.bodyFile")}
-                  choose={t("request.chooseFile")}
-                  takesVariables
-                  value={body.file}
-                  describedBy={`body-file-${id}`}
-                  onChange={(file) => writeBody({ file })}
-                  onChoose={() => void chooseFile((file) => writeBody({ file }))}
-                />
-                <p id={`body-file-${id}`} className="field-help">
-                  {t(folderOf(place) === null ? "request.fileWhole" : "request.fileFrom")} {body.kind === "file" && t("request.fileType")}
-                </p>
-              </div>
+            {section === "body" && (body.kind === "file" || (isText(body.kind) && body.fromFile)) && bodyFile}
+            {body.kind === "graphql" && (
+              <GraphQlBody key={`graphql-${draft.reading}`} ref={variablesEditor} id={id} hidden={section !== "body"} body={body} file={bodyFile} preferences={preferences} onWrite={writeBody} />
             )}
             <div className="request-editor" hidden={section !== "body" || !hasEditor}>
               <CodeEditor

@@ -340,6 +340,20 @@
             "type",
             "file"
           ]
+        },
+        {
+          "description": "Sent as JSON or, by GET and by HEAD, in the address.",
+          "type": "object",
+          "properties": {
+            "type": {
+              "type": "string",
+              "const": "graphql"
+            }
+          },
+          "$ref": "#/$defs/GraphQl",
+          "required": [
+            "type"
+          ]
         }
       ],
       "unevaluatedProperties": false
@@ -491,6 +505,56 @@
           "properties": {
             "file": {
               "description": "Relative to this file, and sent as it is.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "file"
+          ]
+        }
+      ]
+    },
+    "GraphQl": {
+      "description": "What a GraphQL server is asked.",
+      "type": "object",
+      "properties": {
+        "operation": {
+          "description": "The operation to run. It is needed when the document has more than one.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "query_variables": {
+          "description": "The variables of the document: one JSON object, written as text.",
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "variables": {
+          "description": "`false`: `{{` in `query` and in `query_variables` is sent as it is.",
+          "type": "boolean"
+        }
+      },
+      "oneOf": [
+        {
+          "type": "object",
+          "properties": {
+            "query": {
+              "description": "Sent with LF line ends.",
+              "type": "string"
+            }
+          },
+          "required": [
+            "query"
+          ]
+        },
+        {
+          "type": "object",
+          "properties": {
+            "file": {
+              "description": "Relative to this file, and sent as it is: a `.graphql`.",
               "type": "string"
             }
           },

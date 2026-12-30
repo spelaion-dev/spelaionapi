@@ -231,6 +231,21 @@ impl TakenOut {
         self.cut(names, text, found, 0)
     }
 
+    /// A GraphQL `document` and the `variables` that go with it, a JSON: the ones that it gives to
+    /// what is a secret are too, whatever they are called.
+    pub fn graphql(
+        &mut self,
+        names: &mut Names,
+        document: &str,
+        variables: &str,
+    ) -> (String, String) {
+        let before = self.said.clone();
+        self.said.add_of_graphql(document);
+        let written = (self.text(names, document), self.text(names, variables));
+        self.said = before;
+        written
+    }
+
     /// An address without its query.
     pub fn address(&mut self, names: &mut Names, address: &str) -> String {
         let found = |address: &str| by_shape(address).collect();

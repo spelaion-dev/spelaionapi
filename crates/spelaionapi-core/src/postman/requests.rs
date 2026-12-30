@@ -13,10 +13,11 @@ use super::variables::{Names, server_of};
 use super::work::{AGAIN, Work};
 use super::{LeftOut, NewFolder, NewRequest, What};
 use crate::collections::{
-    ApiKeyPlace, Auth, Body, Content, FolderDefaults, Part, Request, Row, body_file_stays_inside,
-    could_be_a_teams, has_made_up, has_mistyped, is_reserved, split_address, variable_names,
-    with_lf, works_everywhere,
+    ApiKeyPlace, Auth, Body, Content, FolderDefaults, GraphQl, GraphQlDocument, Part, Request, Row,
+    body_file_stays_inside, could_be_a_teams, has_made_up, has_mistyped, is_reserved,
+    split_address, variable_names, with_lf, works_everywhere,
 };
+use crate::graphql;
 use crate::secrets::{Said, is_secret_name};
 
 /// What has been read, and what is known for what is left.
@@ -478,20 +479,13 @@ impl Reader {
                 Some(self.raw(&text, language.as_deref(), request, place))
             }
             "graphql" => {
-                // As Postman sends it. Its variables are a JSON that somebody writes.
                 let part = |name: &str| own.get(name).map(text_of).unwrap_or_default();
-                let mut text = format!("{{\n  \"query\": {}", Value::String(part("query")));
-                let variables = part("variables");
-                if !variables.trim().is_empty() {
-                    text.push_str(&format!(",\n  \"variables\": {}", variables.trim()));
-                }
-                let operation = part("operationName");
-                if !operation.is_empty() {
-                    let name = Value::String(operation);
-                    text.push_str(&format!(",\n  \"operationName\": {name}"));
-                }
-                text.push_str("\n}");
-                Some(Body::Json(self.content(&text, place)))
+                Some(Body::Graphql(self.graphql(
+                    &part("query"),
+                    &part("variables"),
+                    &part("operationName"),
+                    place,
+                )))
             }
             "urlencoded" => {
                 let mut fields = Vec::new();
@@ -559,14 +553,44 @@ impl Reader {
     fn content(&mut self, text: &str, place: &[String]) -> Content {
         let text = self.names.written(&with_lf(text));
         let text = self.taken_out.text(&mut self.names, &text);
-        let has_other_braces = has_mistyped(&text);
-        let is_filled = !variable_names(&text).is_empty() || has_made_up(&text);
-        if has_other_braces && is_filled {
+        Content::Text {
+            variables: self.has_variables(&[&text], place),
+            text,
+        }
+    }
+
+    /// Whether the variables of the texts of a body are replaced: not when all that they have is
+    /// a `{{` that starts none.
+    fn has_variables(&mut self, texts: &[&str], place: &[String]) -> bool {
+        let has_other_braces = texts.iter().any(|text| has_mistyped(text));
+        let is_filled = |text: &&str| !variable_names(text).is_empty() || has_made_up(text);
+        let are_filled = texts.iter().any(is_filled);
+        if has_other_braces && are_filled {
             self.leave_out(place, What::Braces);
         }
-        Content::Text {
-            variables: is_filled || !has_other_braces,
-            text,
+        are_filled || !has_other_braces
+    }
+
+    fn graphql(
+        &mut self,
+        query: &str,
+        variables: &str,
+        operation: &str,
+        place: &[String],
+    ) -> GraphQl {
+        let query = self.names.written(&with_lf(query));
+        let given = self.names.written(&with_lf(variables));
+        let (query, given) = (self.taken_out).graphql(&mut self.names, &query, given.trim());
+        // It is the name of one of the document, which has no variables.
+        let is_name = graphql::is_name(operation.trim());
+        if !is_name && !operation.trim().is_empty() {
+            self.leave_out(place, What::Row("operationName".to_owned()));
+        }
+        GraphQl {
+            variables: self.has_variables(&[&query, &given], place),
+            document: GraphQlDocument::Query { query },
+            query_variables: (!given.is_empty()).then_some(given),
+            operation: is_name.then(|| operation.trim().to_owned()),
         }
     }
 
@@ -663,7 +687,13 @@ impl Reader {
                             .flat_map(|part| [&part.value, &part.content_type]);
                         texts.extend(values.filter_map(|value| value.as_deref()));
                     }
-                    Some(Body::File { .. }) | None => {}
+                    Some(Body::Graphql(own)) if own.variables => {
+                        if let GraphQlDocument::Query { query } = &own.document {
+                            texts.push(query);
+                        }
+                        texts.extend(own.query_variables.as_deref());
+                    }
+                    Some(Body::File { .. } | Body::Graphql(_)) | None => {}
                 }
             }
             used_in(texts, &mut self.used);

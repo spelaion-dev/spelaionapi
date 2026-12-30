@@ -68,6 +68,8 @@ impl Wanted {
                 }
             }
             Some(Body::File { file }) => (Sent::File(whole_path(file, beside)), None),
+            // `resolve` gives it as the JSON or the address that it is sent as.
+            Some(Body::Graphql(_)) => (Sent::Nothing, None),
         };
         let mut headers: Vec<(String, String)> = resolved
             .headers

@@ -67,6 +67,20 @@ impl OpenedFile {
         let len = file.metadata()?.len();
         Ok(Self { path, file, len })
     }
+
+    pub fn len(&self) -> u64 {
+        self.len
+    }
+
+    /// All of it: for what is small, and is not sent as it is.
+    pub fn read(&self) -> io::Result<Vec<u8>> {
+        use std::io::{Read as _, Seek as _};
+        let mut file = &self.file;
+        file.rewind()?;
+        let mut whole = Vec::new();
+        file.take(self.len).read_to_end(&mut whole)?;
+        Ok(whole)
+    }
 }
 
 impl Stretch {

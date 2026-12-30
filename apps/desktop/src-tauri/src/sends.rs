@@ -15,6 +15,7 @@ use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem,
 use spelaionapi_core::environments::{
     NotSent, Question, SecretsAsked, Step, TypedSecret, Unsent, Why,
 };
+use spelaionapi_core::graphql::GraphQlProblem;
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
 use spelaionapi_core::personal_folder;
@@ -489,6 +490,10 @@ pub enum DraftProblemItem {
         problem: BodyFileProblemItem,
     },
     TypeOfParts,
+    /// What a GraphQL server is asked is not whole, or cannot be written.
+    GraphQl {
+        problem: GraphQlProblemItem,
+    },
     /// What is typed for how long it may take is no time.
     NoTime,
     /// Something of a team has to be reviewed first.
@@ -498,6 +503,33 @@ pub enum DraftProblemItem {
         name: String,
         file: String,
     },
+}
+
+/// Why what a GraphQL server is asked is not sent. A file is as the request names it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(tag = "kind", rename_all = "camelCase")]
+pub enum GraphQlProblemItem {
+    VariablesNotObject,
+    NoOperation,
+    NoSuchOperation { name: String },
+    NotText { file: String },
+    TooLarge { file: String },
+    TooLongForAddress,
+    CopiedFromFile { file: String },
+}
+
+impl From<GraphQlProblem> for GraphQlProblemItem {
+    fn from(problem: GraphQlProblem) -> Self {
+        match problem {
+            GraphQlProblem::VariablesNotObject => Self::VariablesNotObject,
+            GraphQlProblem::NoOperation => Self::NoOperation,
+            GraphQlProblem::NoSuchOperation { name } => Self::NoSuchOperation { name },
+            GraphQlProblem::NotText { file } => Self::NotText { file },
+            GraphQlProblem::TooLarge { file } => Self::TooLarge { file },
+            GraphQlProblem::TooLongForAddress => Self::TooLongForAddress,
+            GraphQlProblem::CopiedFromFile { file } => Self::CopiedFromFile { file },
+        }
+    }
 }
 
 /// Why the file of a body is not sent.
@@ -561,6 +593,9 @@ impl From<DraftProblem> for DraftProblemItem {
                 problem: problem.into(),
             },
             DraftProblem::TypeOfParts => Self::TypeOfParts,
+            DraftProblem::GraphQl(problem) => Self::GraphQl {
+                problem: problem.into(),
+            },
             DraftProblem::NotTrusted | DraftProblem::FileNotTrusted(_) => Self::NotTrusted,
             DraftProblem::CredentialElsewhere { name, file } => Self::CredentialElsewhere {
                 name,
@@ -1093,6 +1128,7 @@ pub enum WhyAskItem {
     EverySend,
     Changes,
     AnotherMethod,
+    Mutation,
 }
 
 impl From<Why> for WhyAskItem {
@@ -1101,6 +1137,7 @@ impl From<Why> for WhyAskItem {
             Why::EverySend => Self::EverySend,
             Why::Changes => Self::Changes,
             Why::AnotherMethod => Self::AnotherMethod,
+            Why::Mutation => Self::Mutation,
         }
     }
 }

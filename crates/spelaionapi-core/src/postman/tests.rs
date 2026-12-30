@@ -9,7 +9,9 @@ use spelaion_files::secret_reading::SecretSources;
 
 use super::secret_places::description;
 use super::*;
-use crate::collections::{Auth, Body, Collections, CollectionsFolder, Content, Folder, Request};
+use crate::collections::{
+    Auth, Body, Collections, CollectionsFolder, Content, Folder, GraphQl, GraphQlDocument, Request,
+};
 use crate::environments::{Environment, EnvironmentsFolder, Ready, RequestOf, Step, Unsent, Value};
 use crate::importing::tests::Arrived;
 use crate::proxy::PersonsProxy;
@@ -603,6 +605,21 @@ fn a_body_with_other_braces_and_what_is_made_up_is_told() {
             panic!("{:?}", request.body);
         };
         assert_eq!((&*text, variables), (body, filled));
+        let told = whats(&import).contains(&&What::Braces);
+        assert_eq!(told, is_told, "{body}");
+
+        // The same in the variables of a query.
+        let (request, import) = one(json!({
+            "url": "http://a.example", "method": "POST",
+            "body": { "mode": "graphql", "graphql": { "query": "{ a }", "variables": body } },
+        }));
+        let Some(Body::Graphql(says)) = request.body else {
+            panic!("{:?}", request.body);
+        };
+        assert_eq!(
+            (says.query_variables.as_deref(), says.variables),
+            (Some(body), filled)
+        );
         let told = whats(&import).contains(&&What::Braces);
         assert_eq!(told, is_told, "{body}");
     }
@@ -1368,8 +1385,13 @@ fn only_the_secret_of_a_text_inside_another_is_taken_out() {
         let (request, import) = one(request);
         let person = Person::new();
         person.write(&import, SecretsGo::ToTheKeychain);
-        let Some(Body::Json(Content::Text { text, .. })) = request.body else {
-            panic!("{:?}", request.body);
+        let text = match request.body {
+            Some(Body::Json(Content::Text { text, .. })) => text,
+            Some(Body::Graphql(GraphQl {
+                document: GraphQlDocument::Query { query },
+                ..
+            })) => query,
+            other => panic!("{other:?}"),
         };
         let mut whole = text.clone();
         for variable in &import.environments[0].variables {
@@ -1377,16 +1399,16 @@ fn only_the_secret_of_a_text_inside_another_is_taken_out() {
                 whole = whole.replace(&format!("{{{{{}}}}}", variable.name), secret.expose());
             }
         }
-        (text, serde_json::from_str::<Json>(&whole).unwrap())
+        (text, whole)
     };
     let query = "mutation {\n  login(user: \"ana\", password: \"a \\\"quoted\\\" one\") { id }\n}";
     let (text, whole) = sent(json!({ "url": "http://a", "method": "POST", "body": {
         "mode": "graphql", "graphql": { "query": query } } }));
     assert!(
-        text.contains(r#"login(user: \"ana\", password: \"{{password}}\") { id }"#),
+        text.contains(r#"login(user: "ana", password: "{{password}}") { id }"#),
         "{text}"
     );
-    assert_eq!(whole, json!({ "query": query }));
+    assert_eq!(whole, query);
 
     let deep = json!({ "a": 1, "b": json!({ "c": "d\\e", "password": "p\"\\\n" }).to_string() })
         .to_string();
@@ -1397,7 +1419,42 @@ fn only_the_secret_of_a_text_inside_another_is_taken_out() {
         text.contains("{{password}}") && text.contains("\\\"a\\\":1"),
         "{text}"
     );
-    assert_eq!(whole, says);
+    assert_eq!(serde_json::from_str::<Json>(&whole).unwrap(), says);
+}
+
+#[test]
+fn a_graphql_body_is_one_here_too() {
+    let asked = |graphql: Json| {
+        let request = json!({ "url": "http://a", "method": "POST",
+            "body": { "mode": "graphql", "graphql": graphql } });
+        let (request, import) = one(request);
+        let Some(Body::Graphql(says)) = request.body else {
+            panic!("{:?}", request.body);
+        };
+        (says, import)
+    };
+    let (says, import) = asked(json!({
+        "query": "query A($a: Int) {\r\n  a(b: $a)\r\n}\nquery B { b }",
+        "variables": "{\n  \"a\": {{many}}\n}\n",
+        "operationName": "A",
+    }));
+    let query = "query A($a: Int) {\n  a(b: $a)\n}\nquery B { b }".to_owned();
+    assert_eq!(says.document, GraphQlDocument::Query { query });
+    let variables = says.query_variables.unwrap();
+    assert_eq!(variables.trim_end(), "{\n  \"a\": {{many}}\n}");
+    assert_eq!(
+        (says.operation.as_deref(), says.variables),
+        (Some("A"), true)
+    );
+    assert_eq!(import.left_out, []);
+
+    // What is not a name of an operation is not taken for one.
+    let (says, import) = asked(json!({ "query": "{ a }", "operationName": "{{which}}" }));
+    assert_eq!((says.query_variables, says.operation), (None, None));
+    assert_eq!(whats(&import), [&What::Row("operationName".into())]);
+    // A `{{` that starts no variable goes as it is.
+    let (says, _) = asked(json!({ "query": "{ a(b: \"{{\") }", "variables": "" }));
+    assert!(!says.variables);
 }
 
 #[test]

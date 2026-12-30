@@ -59,6 +59,7 @@ docker compose down
 | `/seen/NAME` | How many requests with `?id=NAME` have reached this server, at any path. A request is counted when it arrives, before it is answered: this is how a test proves that it was sent once |
 | `/redirect/STATUS?to=ADDRESS` | That status (300 to 399) with `Location: ADDRESS`, as it was given |
 | `/compressed/gzip`, `/br`, `/zstd` | The same JSON document in that encoding, whatever the client accepts. `/compressed/identity` is the document itself |
+| `/graphql` | A GraphQL server of orders, by POST with a JSON or by GET with `query`, `variables` and `operationName` in the address: `order(id)` and `orders(status)`, and the mutation `addOrder(order: {customer, units})`, which it refuses by GET. It says its schema to who asks for it |
 | `/lines/BYTES` | That many bytes of text, in numbered lines of 16 bytes: what is at any offset is known without the rest |
 | `/slow/headers?ms=1000` | Nothing for that long, then a response |
 | `/slow/body?ms=1000` | Five lines, with that pause between them |

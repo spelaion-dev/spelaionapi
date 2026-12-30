@@ -8,6 +8,7 @@ use spelaion_files::FileOf;
 use spelaion_files::vars::VariableError;
 
 use super::folder::OpenEnvironment;
+use super::graphql_guard::{has_mutation, mutations};
 use super::hosts_guard::{HostRule, HostRules};
 use super::preparing::{NotSent, Ready, Step};
 use super::secret_values::Values;
@@ -24,6 +25,8 @@ pub enum Why {
     Changes,
     /// It says that it reads, and tells the server to do as if it were another method.
     AnotherMethod,
+    /// It has a GraphQL mutation, whatever its method is.
+    Mutation,
 }
 
 /// A request that is sent only if the person says so. Dropping it sends nothing.
@@ -113,18 +116,25 @@ fn why_to_ask(asks: Asks, outgoing: &Outgoing) -> Option<Why> {
         before_every_send,
     } = asks;
     if before_every_send {
-        Some(Why::EverySend)
-    } else if !before_changes {
-        None
-    } else if !is_read(outgoing.method()) {
-        Some(Why::Changes)
+        return Some(Why::EverySend);
+    }
+    if !before_changes {
+        return None;
+    }
+    let mutations = mutations(outgoing);
+    if !is_read(outgoing.method()) {
+        // It asks anyway: what may be one and is not known is not told as one.
+        let is_one = has_mutation(&mutations);
+        Some(if is_one { Why::Mutation } else { Why::Changes })
+    } else if !other_methods(outgoing).is_empty() {
+        Some(Why::AnotherMethod)
     } else {
-        (!other_methods(outgoing).is_empty()).then_some(Why::AnotherMethod)
+        (!mutations.is_empty()).then_some(Why::Mutation)
     }
 }
 
 /// Whether whoever said yes to `from`, or was not asked, needs no question for `to`, which an
-/// answer to `from` points to. A yes was for a method on a server.
+/// answer to `from` points to. A yes was for a method on a server, and for its mutations.
 pub(crate) fn covers(asks: Asks, from: &Outgoing, to: &Outgoing) -> bool {
     if why_to_ask(asks, to).is_none() {
         return true;
@@ -133,8 +143,10 @@ pub(crate) fn covers(asks: Asks, from: &Outgoing, to: &Outgoing) -> bool {
         return false;
     }
     let (said, says) = (other_methods(from), other_methods(to));
-    let is_plain_read = is_read(to.method()) && says.is_empty();
-    let is_as_it_was = from.method() == to.method() && says.is_subset(&said);
+    let (asked, asks) = (mutations(from), mutations(to));
+    let is_plain_read = is_read(to.method()) && says.is_empty() && asks.is_empty();
+    let is_as_it_was =
+        from.method() == to.method() && says.is_subset(&said) && asks.is_subset(&asked);
     is_plain_read || is_as_it_was
 }
 

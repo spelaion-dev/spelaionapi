@@ -11,7 +11,8 @@ mod moment;
 use std::collections::{BTreeMap, BTreeSet};
 
 use crate::collections::{
-    Auth, Body, Content, Row, encoded_in_path, start_of_address, with_made_up,
+    Auth, Body, Content, GraphQl, GraphQlDocument, Row, encoded_in_path, start_of_address,
+    with_made_up,
 };
 use chance::Chance;
 pub(crate) use javascript::{RANDOM_INT, RANDOM_STRING, has_label, in_javascript};
@@ -194,8 +195,7 @@ impl MadeUp {
                     variables: true,
                 } = content
                 {
-                    let one_line = |made: String| made.replace('\n', "\\n");
-                    *text = with_made_up(text, |written| self.one(written).map(one_line));
+                    self.in_string(text);
                 }
             }
             Body::Xml(content) | Body::Text(content) => {
@@ -219,7 +219,30 @@ impl MadeUp {
                 }
             }
             Body::File { .. } => {}
+            Body::Graphql(GraphQl {
+                document,
+                query_variables,
+                variables: true,
+                ..
+            }) => {
+                // Both have it in a string, where a line is not broken.
+                let query = match document {
+                    GraphQlDocument::Query { query } => Some(query),
+                    GraphQlDocument::File { .. } => None,
+                };
+                for text in query.into_iter().chain(query_variables) {
+                    self.in_string(text);
+                }
+            }
+            Body::Graphql(GraphQl {
+                variables: false, ..
+            }) => {}
         }
+    }
+
+    fn in_string(&mut self, text: &mut String) {
+        let one_line = |made: String| made.replace('\n', "\\n");
+        *text = with_made_up(text, |written| self.one(written).map(one_line));
     }
 
     fn made(&mut self, name: &str, options: Option<&str>) -> Option<String> {

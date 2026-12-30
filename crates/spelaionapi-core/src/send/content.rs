@@ -9,9 +9,10 @@ use super::draft::DraftProblem;
 use super::outgoing::OutgoingProblem;
 use super::payload::{OpenedFile, Payload, SeenFile};
 use crate::collections::{
-    Beside, Body, BodyFileProblem, Content, Part, Row, Unreplaced, open_body_file, replaced,
-    see_body_file, to_be_sent,
+    Beside, Body, BodyFileProblem, Content, GraphQl, GraphQlDocument, Part, Row, Unreplaced,
+    encoded_in_path, open_body_file, replaced, see_body_file, to_be_sent,
 };
+use crate::graphql::{Besides, GraphQlProblem, IN_A_FILE, LARGEST_DOCUMENT, goes_in_address};
 use crate::made_up;
 
 /// What is sent, and what it says it is.
@@ -20,6 +21,8 @@ pub(super) struct Written {
     pub payload: Payload,
     /// `None`: it does not say.
     pub content_type: Option<String>,
+    /// What goes in the query of the address, encoded, and not here.
+    pub in_address: String,
 }
 
 /// The values of `body` where a variable is replaced, and the names of files among them, which
@@ -49,6 +52,20 @@ pub(super) fn values_of(body: &Body) -> BodyValues<'_> {
             }
         }
         Body::File { file } => found.files.push(file),
+        Body::Graphql(GraphQl {
+            document,
+            query_variables,
+            operation: _,
+            variables,
+        }) => {
+            match document {
+                GraphQlDocument::Query { query } => found.texts.extend(variables.then_some(query)),
+                GraphQlDocument::File { file } => found.files.push(file),
+            }
+            found
+                .texts
+                .extend(query_variables.iter().filter(|_| *variables));
+        }
     }
     found
 }
@@ -58,12 +75,13 @@ pub(crate) fn files_of(body: &Body) -> Vec<&String> {
     values_of(body).files
 }
 
-/// The names of the fields and the parts that are sent.
+/// The names of the fields and the parts that are sent, and of the operation that runs.
 fn names_of(body: &Body) -> Vec<&String> {
     match body {
         Body::Json(_) | Body::Xml(_) | Body::Text(_) | Body::File { .. } => Vec::new(),
         Body::Form { fields } => sent(fields).map(|row| &row.name).collect(),
         Body::Multipart { parts } => sent_parts(parts).map(|part| &part.name).collect(),
+        Body::Graphql(says) => says.operation.iter().collect(),
     }
 }
 
@@ -118,6 +136,23 @@ pub(super) fn with_values(
             Body::Multipart { parts: parts? }
         }
         Body::File { file } => Body::File { file: value(file)? },
+        Body::Graphql(says) => {
+            let text = |text: &String| match says.variables {
+                true => value(text),
+                false => Ok(text.clone()),
+            };
+            Body::Graphql(GraphQl {
+                document: match &says.document {
+                    GraphQlDocument::Query { query } => GraphQlDocument::Query {
+                        query: text(query)?,
+                    },
+                    GraphQlDocument::File { file } => GraphQlDocument::File { file: value(file)? },
+                },
+                query_variables: says.query_variables.as_ref().map(text).transpose()?,
+                operation: says.operation.clone(),
+                variables: false,
+            })
+        }
     })
 }
 
@@ -179,6 +214,7 @@ pub(crate) enum For {
 /// is connected. `given_type` is the `Content-Type` that a header says.
 pub(super) fn write(
     body: &Body,
+    method: &str,
     beside: Option<&Beside>,
     given_type: Option<&str>,
     made_for: For,
@@ -195,13 +231,15 @@ pub(super) fn write(
             Ok(form.map_or_else(Written::default, |form| Written {
                 payload: form.into(),
                 content_type: Some("application/x-www-form-urlencoded".into()),
+                ..Written::default()
             }))
         }
         Body::Multipart { parts } => write_parts(parts, beside, given_type, made_for),
         Body::File { file } => Ok(Written {
             payload: of_file(file, beside, made_for)?,
-            content_type: None,
+            ..Written::default()
         }),
+        Body::Graphql(says) => write_graphql(says, method, beside, made_for),
     }
 }
 
@@ -258,7 +296,75 @@ fn write_content(
     Ok(Written {
         payload,
         content_type: Some(content_type.to_owned()),
+        ..Written::default()
     })
+}
+
+/// As JSON or, by a method that has no body, in the address. The document of a file is read whole
+/// and written in it, once it is what is trusted: only then is it known what it asks for.
+fn write_graphql(
+    says: &GraphQl,
+    method: &str,
+    beside: Option<&Beside>,
+    made_for: For,
+) -> Result<Written, DraftProblem> {
+    let besides = Besides::of(says);
+    match made_for {
+        For::Sending => besides.check()?,
+        For::Seeing => besides.check_unsent()?,
+    }
+    let mut seen = Payload::default();
+    let document = match &says.document {
+        GraphQlDocument::Query { query } if query.trim().is_empty() && besides.is_empty() => {
+            return Ok(Written::default());
+        }
+        GraphQlDocument::Query { query } => Some(query.replace("\r\n", "\n")),
+        GraphQlDocument::File { file } => match made_for {
+            For::Sending => Some(document_of(file, beside)?),
+            For::Seeing => {
+                seen = of_file(file, beside, made_for)?;
+                None
+            }
+        },
+    };
+    if let Some(document) = &document {
+        besides.check_operation(document)?;
+    }
+    if goes_in_address(method) {
+        let document = document.as_deref().unwrap_or(IN_A_FILE);
+        return Ok(Written {
+            in_address: besides.in_address(document, encoded_in_path)?,
+            ..Written::default()
+        });
+    }
+    let mut payload = Payload::default();
+    match document {
+        Some(document) => payload.push(besides.as_json(&document)),
+        None => {
+            payload.push("{\"query\":\"");
+            payload.append(seen);
+            payload.push(format!("\"{}", besides.after_document()));
+        }
+    }
+    Ok(Written {
+        payload,
+        content_type: Some("application/json".to_owned()),
+        ..Written::default()
+    })
+}
+
+/// The GraphQL document that is in `file`.
+fn document_of(file: &str, beside: Option<&Beside>) -> Result<String, DraftProblem> {
+    let named = || file.to_owned();
+    let opened = open(file, beside)?;
+    if opened.len() > LARGEST_DOCUMENT {
+        return Err(GraphQlProblem::TooLarge { file: named() }.into());
+    }
+    let bytes = opened
+        .read()
+        .map_err(|error| not_opened(file)((&error).into()))?;
+    let text = String::from_utf8(bytes);
+    text.map_err(|_| GraphQlProblem::NotText { file: named() }.into())
 }
 
 fn write_parts(
@@ -332,6 +438,7 @@ fn write_parts(
     Ok(Written {
         payload,
         content_type: Some(content_type),
+        ..Written::default()
     })
 }
 
@@ -387,7 +494,7 @@ mod tests {
             },
         ];
         let body = Body::Form { fields };
-        let written = write(&body, None, None, For::Sending).unwrap();
+        let written = write(&body, "POST", None, None, For::Sending).unwrap();
         assert_eq!(
             text(&written),
             "a+b=1%262%3D3&%C3%B1=%2B%25%0D%0A&a+b=&none="
@@ -402,7 +509,14 @@ mod tests {
                 .iter()
                 .any(|value| value.contains("{{"))
         );
-        let nothing = write(&Body::Form { fields: vec![] }, None, None, For::Sending).unwrap();
+        let nothing = write(
+            &Body::Form { fields: vec![] },
+            "POST",
+            None,
+            None,
+            For::Sending,
+        )
+        .unwrap();
         assert_eq!((nothing.payload.len(), nothing.content_type), (0, None));
     }
 
@@ -435,7 +549,7 @@ mod tests {
             of_file(None),
             of_file(Some("image/png")),
         ];
-        let written = write(&Body::Multipart { parts }, None, None, For::Sending).unwrap();
+        let written = write(&Body::Multipart { parts }, "POST", None, None, For::Sending).unwrap();
         let said = written.content_type.unwrap();
         let boundary = said.strip_prefix("multipart/form-data; boundary=").unwrap();
         let name = file.file_name().unwrap().to_str().unwrap();
@@ -454,16 +568,100 @@ mod tests {
         assert_eq!(sent, expected);
     }
 
+    fn graphql(document: GraphQlDocument, query_variables: Option<&str>) -> Body {
+        Body::Graphql(GraphQl {
+            document,
+            query_variables: query_variables.map(str::to_owned),
+            operation: None,
+            variables: true,
+        })
+    }
+
+    #[test]
+    fn a_graphql_document_goes_in_the_body_or_in_the_address() {
+        let query = "query A($a: Int) {\r\n  a(b: \"é&\", c: $a)\r\n}".to_owned();
+        let body = graphql(GraphQlDocument::Query { query }, Some("{\"a\": 1}"));
+        for method in ["POST", "PUT", "DELETE", "get"] {
+            let written = write(&body, method, None, None, For::Sending).unwrap();
+            assert_eq!(
+                text(&written),
+                r#"{"query":"query A($a: Int) {\n  a(b: \"é&\", c: $a)\n}","variables":{"a": 1}}"#
+            );
+            assert_eq!(written.content_type.as_deref(), Some("application/json"));
+            assert_eq!(written.in_address, "");
+        }
+        for method in ["GET", "HEAD"] {
+            let written = write(&body, method, None, None, For::Sending).unwrap();
+            assert_eq!((written.payload.len(), written.content_type), (0, None));
+            let read: Vec<(String, String)> =
+                url::form_urlencoded::parse(written.in_address.as_bytes())
+                    .into_owned()
+                    .collect();
+            let expected = [
+                ("query", "query A($a: Int) {\n  a(b: \"é&\", c: $a)\n}"),
+                ("variables", "{\"a\": 1}"),
+            ];
+            assert_eq!(read, expected.map(|(a, b)| (a.to_owned(), b.to_owned())));
+        }
+        // Nothing written is no body.
+        let query = " \n".to_owned();
+        let nothing = graphql(GraphQlDocument::Query { query }, None);
+        for method in ["GET", "POST"] {
+            let written = write(&nothing, method, None, None, For::Sending).unwrap();
+            assert_eq!((written.payload.len(), written.content_type), (0, None));
+            assert_eq!(written.in_address, "");
+        }
+    }
+
+    #[test]
+    fn a_graphql_document_of_a_file_is_written_as_one_that_is_here() {
+        let dir = tempfile::tempdir().unwrap();
+        let named = |name: &str| dir.path().join(name).to_str().unwrap().to_owned();
+        let of = |file: &str| graphql(GraphQlDocument::File { file: file.into() }, None);
+        // What it has is no variable of an environment.
+        std::fs::write(named("a.graphql"), "{ a(b: \"{{c}}\") }\r\n").unwrap();
+        let body = of(&named("a.graphql"));
+        let written = write(&body, "POST", None, None, For::Sending).unwrap();
+        assert_eq!(text(&written), r#"{"query":"{ a(b: \"{{c}}\") }\r\n"}"#);
+        let written = write(&body, "GET", None, None, For::Sending).unwrap();
+        assert!(written.in_address.starts_with("query=%7B%20a"));
+        // To see it, it is not read.
+        let seen = write(&body, "GET", None, None, For::Seeing).unwrap();
+        assert_eq!(seen.in_address, format!("query={IN_A_FILE}"));
+        let seen = write(&body, "POST", None, None, For::Seeing).unwrap();
+        assert_eq!(seen.payload.written(), br#"{"query":""}"#);
+
+        std::fs::write(named("b.graphql"), [0xff, 0xfe, 0]).unwrap();
+        let file = named("b.graphql");
+        let refused = write(&of(&file), "POST", None, None, For::Sending);
+        assert_eq!(
+            refused.map(|_| ()).unwrap_err(),
+            DraftProblem::GraphQl(GraphQlProblem::NotText { file })
+        );
+        let file = named("c.graphql");
+        let long = std::fs::File::create(&file).unwrap();
+        long.set_len(LARGEST_DOCUMENT + 1).unwrap();
+        for method in ["GET", "POST"] {
+            let refused = write(&of(&file), method, None, None, For::Sending);
+            let file = file.clone();
+            assert_eq!(
+                refused.map(|_| ()).unwrap_err(),
+                DraftProblem::GraphQl(GraphQlProblem::TooLarge { file })
+            );
+        }
+    }
+
     #[test]
     fn a_part_cannot_write_another_one() {
         let parts = vec![part("a\"\r\nX-Injected: 1\r\n\r\nx", "v")];
-        let written = write(&Body::Multipart { parts }, None, None, For::Sending).unwrap();
+        let written = write(&Body::Multipart { parts }, "POST", None, None, For::Sending).unwrap();
         assert!(!text(&written).contains("\r\nX-Injected"));
         let typed = off(part("a", "v"), |part| {
             part.content_type = Some("a/b\r\nX-Injected: 1".into());
         });
         let refused = write(
             &Body::Multipart { parts: vec![typed] },
+            "POST",
             None,
             None,
             For::Sending,
@@ -482,7 +680,7 @@ mod tests {
             parts: vec![part("a", "1")],
         };
         let said = |given: &str| {
-            write(&body, None, Some(given), For::Sending).map(|w| w.content_type.unwrap())
+            write(&body, "POST", None, Some(given), For::Sending).map(|w| w.content_type.unwrap())
         };
         for given in ["multipart/form-data", "Multipart/Related; type=\"a/b\"; "] {
             let said = said(given).unwrap();

@@ -464,6 +464,7 @@ async fn what_an_environment_asks_about_is_not_done_by_an_answer() {
         ("/away", found(at(&other, "/"))),
         ("/same", found("/b")),
         ("/delete", found("/b?_method=DELETE")),
+        ("/mutation", found("/b?query=mutation%7Ba%7D")),
     ])
     .await;
     let person = Person::new();
@@ -480,9 +481,11 @@ async fn what_an_environment_asks_about_is_not_done_by_an_answer() {
     let same = person.get(&at(&server, "/same"), Some("every")).await;
     assert_eq!((same.head.status, same.hops.len()), (200, 1));
     let before = here.all().len();
-    let hidden = person.get(&at(&server, "/delete"), Some("changes")).await;
-    assert!(asks(&hidden));
-    assert_eq!(here.all().len(), before + 1);
+    for hidden in ["/delete", "/mutation"] {
+        let hidden = person.get(&at(&server, hidden), Some("changes")).await;
+        assert!(asks(&hidden));
+    }
+    assert_eq!(here.all().len(), before + 2);
 }
 
 #[tokio::test]

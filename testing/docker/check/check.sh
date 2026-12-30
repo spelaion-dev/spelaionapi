@@ -57,6 +57,25 @@ for encoding in gzip br zstd; do
     fail "/compressed/$encoding is not compressed"
 done
 
+asks() { get -H 'Content-Type: application/json' -d "$1" http://web/graphql; }
+equal "a GraphQL query with a variable" Ada "$(asks \
+  '{"query": "query A($id: ID!) { order(id: $id) { customer } }", "variables": {"id": "1"}}' |
+  jq -r .data.order.customer)"
+equal "the same in the address" Ada "$(get -G --data-urlencode 'query=query A($id: ID!) { order(id: $id) { customer } }' \
+  --data-urlencode 'variables={"id": "1"}' --data-urlencode operationName=A http://web/graphql |
+  jq -r .data.order.customer)"
+added=$(asks '{"query": "mutation($o: NewOrder!) { addOrder(order: $o) { id } }", "variables": {"o": {"customer": "Lin", "units": 3}}}' |
+  jq -r .data.addOrder.id)
+equal "a GraphQL mutation adds an order" "Lin 3 OPEN" "$(asks \
+  "{\"query\": \"{ order(id: $added) { customer units status } }\"}" |
+  jq -r '.data.order | "\(.customer) \(.units) \(.status)"')"
+equal "a mutation is refused by GET" 405 "$(curl -q -sS -o /dev/null -w '%{http_code}' -G \
+  --data-urlencode 'query=mutation { addOrder(order: {customer: "x"}) { id } }' http://web/graphql)"
+equal "a field that is not there is told" null "$(asks '{"query": "{ nothing }"}' | jq -r .data)"
+equal "the GraphQL server says its schema" "Mutation NewOrder Order Query Status" "$(asks \
+  '{"query": "{ __schema { types { name } } }"}' | jq -r '[.data.__schema.types[].name
+    | select(startswith("__") or IN("Boolean", "ID", "Int", "String") | not)] | sort | join(" ")')"
+
 equal "a 100 MB body is whole" 100000000 "$(get https://web/lines/100000000 | wc -c)"
 equal "its lines are numbered" 000000000006249 "$(get http://web/lines/100000 | tail -n 1)"
 
