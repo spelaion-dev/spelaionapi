@@ -161,8 +161,8 @@ The programs that run agents have the command that starts the server in files of
 their keys too. `mcp_clients` writes our entry in them, when the person asks for it, and looks again
 at all the rest before it saves: it has to say the same. No error quotes one of those files. It does
 not make the folder of a program that is not there, nor write a file that can only be read. A new file
-is locked while it is written: one that is not, beside theirs and with our name, was left by an app
-that ended in the middle, and is deleted when that program is looked at again.
+beside theirs that no app has open was left by one that ended in the middle, and is deleted when that
+program is looked at again: at once on Windows, and once it is a minute old on macOS and Linux.
 
 ### A response that is a stream
 A stream of events, or of a JSON on each line, is read while it comes (`body/events`): the list of

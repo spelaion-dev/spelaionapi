@@ -298,6 +298,7 @@ mod tests {
             ("a\u{ad}b\u{2060}c", "abc"),
             ("a\u{2028}b\u{2029}c\nd", "a b c d"),
             ("a\u{e0001}\u{e0041}\u{e007f}b", "ab"),
+            ("a\u{1bca0}\u{1bca3}\u{1d173}\u{1d17a}b", "ab"),
             ("a\u{200b}\u{202e}\u{feff}b", "ab"),
             ("a\u{3164}\u{fe0f}\u{2800}b", "ab"),
             ("ñ 漢 👍 é", "ñ 漢 👍 é"),
