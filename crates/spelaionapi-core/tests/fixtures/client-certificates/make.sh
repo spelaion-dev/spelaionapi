@@ -9,6 +9,7 @@
 #   client.pem          the certificate, and the one that signs it, which `ca.pem` signs
 #   NAME.pfx            the certificate, its key and the two that sign it
 #   NAME.key.pem        its key alone
+#   rsa-BITS.p8         a large key, in DER and with no password
 # `windows.pfx` is made by `make-windows.ps1`.
 set -eu
 cd "$(dirname "$0")"
@@ -72,3 +73,7 @@ openssl rsa -traditional -in "$work/rsa.key" -aes128 -passout pass:hunter2 -out 
 # Not read.
 pem pbe-3des pkcs8 -topk8 -v1 PBE-SHA1-3DES
 pem rounds pkcs8 -topk8 -v2 aes-256-cbc -iter 5000000
+# The largest that is read, and one that is not. It takes some minutes.
+for bits in 8192 16384; do
+  openssl genrsa "$bits" | openssl pkcs8 -topk8 -nocrypt -outform DER -out "rsa-$bits.p8"
+done

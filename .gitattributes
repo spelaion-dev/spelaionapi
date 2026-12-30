@@ -4,3 +4,4 @@
 *.png binary
 *.icns binary
 *.pfx binary
+*.p8 binary
