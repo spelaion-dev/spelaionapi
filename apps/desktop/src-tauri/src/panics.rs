@@ -102,6 +102,13 @@ mod tests {
         webview
     }
 
+    /// Where the app's page is. A call from any other address is a remote one, which is refused.
+    const PAGE: &str = if cfg!(windows) {
+        "http://tauri.localhost"
+    } else {
+        "tauri://localhost"
+    };
+
     /// Invokes `command` and waits for its answer, at most 10 seconds.
     fn invoke(
         webview: &tauri::WebviewWindow<MockRuntime>,
@@ -112,7 +119,7 @@ mod tests {
             cmd: command.into(),
             callback: CallbackFn(0),
             error: CallbackFn(1),
-            url: "tauri://localhost".parse().expect("a URL"),
+            url: PAGE.parse().expect("a URL"),
             body: InvokeBody::default(),
             headers: Default::default(),
             invoke_key: INVOKE_KEY.to_string(),

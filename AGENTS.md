@@ -85,7 +85,8 @@ outside the team.
 
 ## Before calling something done
 - `cargo fmt --all --check` and `cargo clippy --workspace --all-targets -- -D warnings`.
-- `cargo test --workspace`. A test that was skipped does **not** count as tested.
+- `cargo test --workspace`, and `cargo test -p spelaionapi-desktop --lib`, which it leaves
+  out. A test that was skipped does **not** count as tested.
 - `cargo deny check` if dependencies change.
 - A change to a security barrier has tests that try to get around it.
 - If something could not be tested, say so in the pull request.

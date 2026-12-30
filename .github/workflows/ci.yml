@@ -197,10 +197,10 @@ jobs:
             xdg-desktop-portal
           dbus-run-session -- bash testing/system-proxy/run.sh
           XDG_CURRENT_DESKTOP=KDE dbus-run-session -- bash testing/system-proxy/run.sh
-      # Its library says `test = false`, because a Tauri test executable does not start on
-      # Windows, so `--workspace` skips them. On Linux it starts: named, they run.
-      - name: The desktop app's own tests (Linux)
-        if: runner.os == 'Linux'
+      # Its library says `test = false`, so `--workspace` skips them: named, they run. Nobody has
+      # tried them on macOS.
+      - name: The desktop app's own tests (Linux and Windows)
+        if: runner.os != 'macOS'
         run: cargo test --locked -p spelaionapi-desktop --lib
       # The page's TypeScript types are generated from Rust: the committed file must be what
       # `npm run bindings` writes now. The output is the same on every system.

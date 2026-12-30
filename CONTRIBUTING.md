@@ -35,6 +35,10 @@ cargo test --workspace
 ```
 
 ```bash
+cargo test -p spelaionapi-desktop --lib
+```
+
+```bash
 cargo deny check
 ```
 
