@@ -279,7 +279,8 @@
     "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada.",
     "colonInUser": "El usuario lleva «:», que es lo que lo separa de la contraseña. No se ha enviado nada.",
     "noKeyName": "La clave de API no tiene nombre: escríbelo en Autenticación. No se ha enviado nada.",
-    "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada."
+    "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada.",
+    "noTime": "Uno de los tiempos de Opciones no es un número entero de segundos, 1 como mínimo. No se ha enviado nada."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
@@ -1254,7 +1255,15 @@
     "redirectsHelp": "A otro servidor no va ninguna credencial, ninguna cabecera tuya ni el cuerpo: solo el método y lo que dice cómo se lee la respuesta.",
     "nothingInherited": "Ninguna carpeta lo dice: se siguen.",
     "inheritedFollow": "Se siguen, como dice {{file}}.",
-    "inheritedStay": "No se siguen, como dice {{file}}."
+    "inheritedStay": "No se siguen, como dice {{file}}.",
+    "times": {
+      "connect": "Tiempo para conectar, en segundos",
+      "whole": "Tiempo total, en segundos"
+    },
+    "noTime": "Un número entero de segundos, 1 como mínimo.",
+    "timeInherited": "{{seconds}} s, como dice {{file}}.",
+    "usualTime": "Ninguna carpeta lo dice: {{seconds}} s.",
+    "noLimit": "Ninguna carpeta lo dice: no hay límite."
   },
   "cookies": {
     "open": "Cookies…",

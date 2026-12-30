@@ -20,7 +20,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { cdp, programs, webdriver } from "./drivers.mjs";
 import { Page } from "./page.mjs";
 import { quickest } from "./rounds.mjs";
-import { ELSEWHERE, EVENTS, forbidden, hostilePage, LINES, MANY, NEEDLE, PICTURE, serve, proxyThatWants, proxyTo, WORDS } from "./server.mjs";
+import { ELSEWHERE, EVENTS, forbidden, hostilePage, LINES, MANY, mute, NEEDLE, PICTURE, serve, proxyThatWants, proxyTo, WORDS } from "./server.mjs";
 
 const windows = process.platform === "win32";
 const root = resolve(import.meta.dirname, "../../..");
@@ -1801,6 +1801,81 @@ const steps = [
       await page.waitForNoDialog();
       await loseTab();
       await page.waitFor("no tab", `!document.querySelector('.tab')`);
+    },
+  ],
+  [
+    "how long a send may take is written in a request, or is what its folder says",
+    async () => {
+      const { request, options, send, draft, answer, problems } = texts.en;
+      const folder = join(apis, "pace/_folder.toml");
+      const start = '# Ours.\nschema_version = 1\nname = "Slow"\nmethod = "GET"\nurl = "/slow"\n\n[options]   # of a tape\n';
+      mkdirSync(join(apis, "pace"), { recursive: true });
+      writeFileSync(folder, `schema_version = 1\nname = "Pace"\nbase_url = "${server.address}"\n[options]\ntimeout = 20\n`);
+      writeFileSync(join(apis, "pace/slow.toml"), `${start}connect_timeout = 9   # seconds\nfollow_redirects = false\n`);
+      await page.comeBack();
+      await page.waitFor("the slow request", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Pace')`);
+      await driver.evaluate(`(() => { const row = (name) => [...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === name);
+        if (row('Slow')) row('Slow').click(); else { row('Pace').click(); setTimeout(() => row('Slow')?.click(), 300); } })()`);
+      await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/slow'`);
+      await page.choose(request.sections, "options");
+
+      const [connect, whole] = [2, 3].map((at) => `.request-auth .field:nth-child(${at})`);
+      const says = (field, text) => page.waitFor(`${field} to say ${text}`, `document.querySelector(${JSON.stringify(`${field} p`)})?.textContent === ${JSON.stringify(text)}`);
+      await page.waitFor("the time that the request says", `document.querySelector('${connect} input').value === '9' && document.querySelector('${connect} p') === null`);
+      await says(whole, options.timeInherited.replace("{{seconds}}", "20").replace("{{file}}", folder));
+      for (const theme of ["light", "dark"]) {
+        await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        await page.accessible(`how long a send may take, in the ${theme} theme`);
+        await page.shot(`83-times-${theme}`);
+      }
+
+      // What is no time is told beside its field: nothing is saved with it, nor sent.
+      const file = written("pace/slow.toml");
+      await page.replace(`${whole} input`, "1.5");
+      await says(whole, options.noTime);
+      for (const theme of ["dark", "light"]) {
+        await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        await page.accessible(`a time that is none, in the ${theme} theme`);
+        await page.shot(`84-no-time-${theme}`);
+      }
+      await page.sendByCommand();
+      await page.waitFor("why it is not sent", `document.querySelector('.tab-panel:not([hidden])').textContent.includes(${JSON.stringify(draft.noTime)})`);
+      await page.press("S", { ctrl: true });
+      const why = request.notSaved.replace("{{detail}}", problems.setting.replace("{{field}}", "options.timeout").replace("{{problem}}", problems.noTime));
+      await page.waitFor("why it is not saved", `document.querySelector('.tab-panel:not([hidden]) .request-notice-error')?.textContent === ${JSON.stringify(why)}`);
+      expect(written("pace/slow.toml") === file && server.asked("/slow") === 0, "a time that is none was saved, or sent");
+
+      // The server takes longer than what is written here, which nobody saved.
+      await page.replace(`${whole} input`, "1");
+      await page.sendByCommand();
+      await page.waitForAnswer(answer.failedIn.wait);
+      await page.waitFor("how long it waited", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes(${JSON.stringify(send.timedOut.whole.replace("{{seconds}}", "1"))})`);
+      expect(server.asked("/slow") === 1, "it was sent again");
+
+      // Saved, the rest of the file is as the person wrote it; without one, it is what is usual.
+      await page.replace(`${connect} input`, "");
+      await says(connect, options.usualTime.replace("{{seconds}}", "30"));
+      await page.press("S", { ctrl: true });
+      const now = await waitForFile("pace/slow.toml", "timeout = 1\n");
+      expect(now === `${start}follow_redirects = false\ntimeout = 1\n`, `it was saved as:\n${now}`);
+      await page.waitFor("nothing left to save", "!document.querySelector('.tab[data-active=true] .tab-changed')");
+
+      // With its folder's, there is time enough.
+      await page.replace(`${whole} input`, "");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+
+      // And one that takes the connection and never says a word in it.
+      const silent = await mute();
+      await page.replace(`${connect} input`, "1");
+      await page.sendTo(`https://${silent.address}/`);
+      await page.waitForAnswer(answer.failedIn.tls);
+      await page.waitFor("how long it tried", `document.querySelector('.tab-panel:not([hidden]) .answer-problem')?.textContent.includes(${JSON.stringify(send.timedOut.connect.replace("{{seconds}}", "1"))})`);
+      silent.close();
+      await loseTab();
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "pace"), { recursive: true });
+      await page.comeBack();
     },
   ],
   [

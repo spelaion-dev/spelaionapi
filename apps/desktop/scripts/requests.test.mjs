@@ -40,6 +40,7 @@ import {
   withoutPart,
   withPart,
 } from "../src/drafts.ts";
+import { isNoTime } from "../src/times.ts";
 import { suggestedName } from "../src/tabNames.ts";
 import { buildTree, canGoIn, folderSelected, inSight, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, revealed, rowsOf, teamOf, viewAfter, wordsOf } from "../src/tree.ts";
 
@@ -173,6 +174,7 @@ const file = {
   auth: null,
   body: { type: "text", kind: "json", text: "{}", variables: false },
   followRedirects: null,
+  times: { connect: null, whole: null },
 };
 const item = (change = {}, version = 1) => ({ id: "shop/search", name: "Search", version, credentials: [], edited: { ...file, ...change } });
 const open = (change) => shown(NO_TABS, item(change));
@@ -288,6 +290,47 @@ test("whether redirects are followed is what the file says until it is edited", 
   assert.ok(isChanged(type(opened(NO_TABS), () => ({ redirects: "stay" })).tabs[0]));
 });
 
+test("the times of a send are what the file says until they are edited", () => {
+  for (const [times, typed] of [
+    [{ connect: null, whole: null }, { connect: "", whole: "" }],
+    [{ connect: 2, whole: null }, { connect: "2", whole: "" }],
+    [{ connect: null, whole: 4_294_967_295 }, { connect: "", whole: "4294967295" }],
+  ]) {
+    const tabs = open({ times });
+    assert.deepEqual(tabs.tabs[0].times, typed);
+    assert.deepEqual(editedItem(tabs.tabs[0]).times, times);
+    assert.deepEqual(draftItem(tabs.tabs[0]).times, times);
+    assert.ok(!isChanged(tabs.tabs[0]));
+    for (const change of [{ connect: "7" }, { whole: "7" }]) assert.ok(isChanged(type(tabs, (now) => ({ times: { ...now.times, ...change } })).tabs[0]));
+  }
+  // Without it, its folder says it again.
+  const [without] = type(open({ times: { connect: 2, whole: 9 } }), (now) => ({ times: { ...now.times, whole: "" } })).tabs;
+  assert.deepEqual(editedItem(without).times, { connect: 2, whole: null });
+  assert.ok(isChanged(without));
+  assert.ok(isChanged(type(opened(NO_TABS), () => ({ times: { connect: "", whole: "5" } })).tabs[0]), "a new request");
+});
+
+test("what is typed and is no time is never taken for another, nor for none", () => {
+  for (const text of ["0", "-1", "1.5", "5a", "5 s", "abc", "4294967296", "1e3"]) {
+    assert.ok(isNoTime(text), text);
+    const [tab] = type(open(), () => ({ times: { connect: text, whole: "" } })).tabs;
+    // The core saves nothing with a zero, and sends nothing with it.
+    assert.deepEqual([editedItem(tab).times.connect, draftItem(tab).times.connect, isChanged(tab)], [0, 0, true], text);
+    assert.equal(tab.times.connect, text, "it stays as it is typed, to be put right");
+  }
+  for (const text of ["", " ", "1", " 30 ", "4294967295"]) assert.ok(!isNoTime(text), text);
+});
+
+test("the times that are written in a tab come back with it", () => {
+  const tabs = type(open(), () => ({ times: { connect: "3", whole: "" } }));
+  const [{ written }] = openTabItems(tabs, []);
+  assert.deepEqual(written.edited.times, { connect: 3, whole: null });
+  const opened = item();
+  const [back] = restored([{ place: { kind: "saved", opened }, active: true, pinned: false, written, missing: [] }]).tabs;
+  assert.deepEqual(back.times, { connect: "3", whole: "" });
+  assert.ok(isChanged(back));
+});
+
 const past = (change = {}) => ({
   id: 7,
   at: 1,
@@ -317,6 +360,8 @@ test("a send of the history opens in a tab of its own, which has nothing to save
   assert.deepEqual({ method, address, path, auth, body }, { method: "POST", address: "https://a.test/{id}?q=1", path: { id: "7" }, auth: AUTHS[2], body: past().body });
   assert.equal(headers[0].name, "X-A");
   assert.equal(draftItem(tab).followRedirects, false);
+  // The history does not say its times: they are its folder's.
+  assert.deepEqual(draftItem(tab).times, { connect: null, whole: null });
   assert.ok(!isChanged(tab));
   assert.ok(isChanged(edited(tabs, 2, () => ({ method: "PUT" })).tabs[1]));
   // The same one again is another tab: the first may have been written in.

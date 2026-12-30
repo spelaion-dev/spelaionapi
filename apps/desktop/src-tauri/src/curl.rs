@@ -152,11 +152,11 @@ pub(crate) async fn with_its_folders(
     requests: &State<'_, Requests>,
 ) -> CmdResult<(Draft, Option<Inherited>)> {
     let Some(folder) = draft.folder.clone() else {
-        return Ok((draft.with(None), None));
+        return Ok((draft.into(), None));
     };
     let shown = draft.saved.clone();
-    let (saved, given) = Requests::to_send(requests, folder, shown).await?;
-    Ok((draft.with(saved), Some(given)))
+    let (_, given) = Requests::to_send(requests, folder, shown).await?;
+    Ok((draft.into(), Some(given)))
 }
 
 /// Whether a copy has its secrets: only when the person `asked` for them.

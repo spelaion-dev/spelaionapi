@@ -121,6 +121,7 @@ function isOfAddress(error: CommandError): boolean {
     case "keyInHeader":
     case "bodyFile":
     case "typeOfParts":
+    case "noTime":
     case "notTrusted":
     case "credentialElsewhere":
       return false;
@@ -565,7 +566,7 @@ export const RequestTab = memo(function RequestTab({
               </div>
             )}
             {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
-            {section === "options" && <OptionsSection redirects={redirects} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} />}
+            {section === "options" && <OptionsSection redirects={redirects} times={draft.times} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} onTimes={(times) => write(() => ({ times }))} />}
             {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
             {section === "body" && notChosen !== null && (
               <p className="field-error request-refused" role="alert">

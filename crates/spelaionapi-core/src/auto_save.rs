@@ -32,7 +32,7 @@ pub fn save(files: &Folders, tab: &OpenTab) -> Result<AutoSaved, SaveError> {
     if !names.is_empty() {
         return Ok(AutoSaved::MayBeSecret(names));
     }
-    let now: Request = written.edited.clone().over(Some(is));
+    let now: Request = tab.times.over(written.edited.clone().over(Some(is)));
     files.save_request(id, Some(is), Some(was), &now)?;
     Ok(AutoSaved::Saved)
 }
@@ -46,7 +46,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::collections::{Auth, Body, Content, Edited, Row};
+    use crate::collections::{Auth, Body, Content, Edited, Row, Times};
     use crate::open_tabs::Written;
 
     type Change = fn(&mut Edited);
@@ -91,6 +91,7 @@ mod tests {
                     edited,
                     others: Vec::new(),
                 }),
+                times: Times::default(),
                 missing: Vec::new(),
             }
         }
@@ -105,6 +106,30 @@ mod tests {
         assert!(says.starts_with("# mine\n") && says.contains("http://a/2"));
         // What was there already and may be secret stays.
         assert!(says.contains("Bearer hunter1"));
+    }
+
+    #[test]
+    fn its_times_go_to_its_file_unless_one_is_none() {
+        let person = Person::new();
+        let with = |connect_timeout, timeout| OpenTab {
+            times: Times {
+                connect_timeout,
+                timeout,
+            },
+            ..person.tab(|_| {})
+        };
+        assert_eq!(
+            save(&person.files, &with(Some(2), Some(9))).unwrap(),
+            AutoSaved::Saved
+        );
+        let says = person.says();
+        assert!(says.starts_with("# mine\n"), "{says}");
+        assert!(says.contains("connect_timeout = 2\ntimeout = 9"), "{says}");
+        let refused = save(&person.files, &with(Some(2), Some(0)));
+        assert!(matches!(refused, Err(SaveError::Invalid(_))));
+        assert_eq!(person.says(), says);
+        save(&person.files, &with(None, Some(9))).unwrap();
+        assert!(!person.says().contains("connect_timeout"));
     }
 
     #[test]

@@ -523,7 +523,7 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
         Ok(Unsent {
             environment: opened(draft.environment.as_deref())?,
             // What the tab was given of its file, for the core to look at.
-            request: match (&draft.saved, says.clone()) {
+            request: match (&draft.saved, says) {
                 (None, _) => RequestOf::New,
                 (Some(shown), Some(says)) => RequestOf::Saved(Box::new(SavedRequest {
                     // Its folder says of which team it is.
@@ -537,7 +537,7 @@ pub(crate) async fn unsent(draft: DraftItem, requests: &State<'_, Requests>) -> 
             },
             proxy: proxy::persons()?,
             trusted: Some(trusted()?),
-            draft: draft.with(says),
+            draft: draft.into(),
             given,
         })
     })

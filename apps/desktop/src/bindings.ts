@@ -155,6 +155,11 @@ export const commands = {
 	 */
 	inheritedRedirects: (folder: string) => typedError<InheritedRedirectsItem | null, CommandError_Serialize>(__TAURI_INVOKE("inherited_redirects", { folder })),
 	/**
+	 *  How long a send of a request in `folder` may take when the request does not say it, and which
+	 *  file does. `null`: it is in no folder.
+	 */
+	inheritedTimes: (folder: string | null) => typedError<InheritedTimesItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("inherited_times", { folder })),
+	/**
 	 *  Saves what a tab has over the request it shows. When its file does not say what the tab was
 	 *  given, it is only written with `over`: the person was asked. What the tab does not show is
 	 *  then the file's.
@@ -1022,9 +1027,10 @@ export type DraftItem_Deserialize = {
 	body: BodyItem_Deserialize,
 	/**  `null`: what its folder says. */
 	followRedirects?: boolean | null,
+	times: TimesItem_Deserialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder?: string | null,
-	/**  The saved request it is, as the tab was given it: its file had the rest, its other options. */
+	/**  The saved request it is, as the tab was given it. */
 	saved?: ShownItem | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment?: string | null,
@@ -1043,9 +1049,10 @@ export type DraftItem_Serialize = {
 	body: BodyItem_Serialize,
 	/**  `null`: what its folder says. */
 	followRedirects: boolean | null,
+	times: TimesItem_Serialize,
 	/**  The folder it is in or will be in, whose values it takes. */
 	folder: string | null,
-	/**  The saved request it is, as the tab was given it: its file had the rest, its other options. */
+	/**  The saved request it is, as the tab was given it. */
 	saved: ShownItem | null,
 	/**  The environment that it is sent in; `null` for none. */
 	environment: string | null,
@@ -1055,6 +1062,8 @@ export type DraftItem_Serialize = {
 export type DraftProblemItem = { kind: "notMethod" } | { kind: "notAddress" } | { kind: "credentialsInAddress" } | { kind: "notHeaderName"; name: string } | { kind: "notHeaderValue"; name: string } | { kind: "headerOfTheBody"; name: string } | { kind: "braces" } | { kind: "noPathValue"; name: string } | { kind: "dotsInPath"; name: string } | { kind: "variable"; name: string } | { kind: "variableInName"; name: string } | { kind: "mistyped" } | { kind: "noBaseUrl" } | { kind: "serverInPath" } | { kind: "twoCredentials" } | { kind: "colonInUser" } | { kind: "noKeyName" } | { kind: "keyInHeader"; name: string } | 
 /**  A file of the body, as the request names it. */
 { kind: "bodyFile"; file: string; problem: BodyFileProblemItem } | { kind: "typeOfParts" } | 
+/**  What is typed for how long it may take is no time. */
+{ kind: "noTime" } | 
 /**  Something of a team has to be reviewed first. */
 { kind: "notTrusted" } | 
 /**  A folder's credential, that `file` gives for another server. */
@@ -1078,6 +1087,7 @@ export type EditedItem_Deserialize = {
 	body: BodyItem_Deserialize,
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects?: boolean | null,
+	times: TimesItem_Deserialize,
 };
 
 /**  What a tab has of a request. It may hold a secret that the person typed: it has no `Debug`. */
@@ -1093,6 +1103,7 @@ export type EditedItem_Serialize = {
 	body: BodyItem_Serialize,
 	/**  Whether redirects are followed. `null`: what its folder says. */
 	followRedirects: boolean | null,
+	times: TimesItem_Serialize,
 };
 
 /**  An environment as it is named where it is chosen, and where it asks. */
@@ -1484,6 +1495,39 @@ export type InheritedRedirectsItem = {
 	follow: boolean,
 	/**  The folder's file. */
 	file: string,
+};
+
+export type InheritedTimeItem = InheritedTimeItem_Serialize | InheritedTimeItem_Deserialize;
+
+export type InheritedTimeItem_Deserialize = 
+/**  A folder gives it. */
+{ kind: "given"; seconds: number; 
+/**  The folder's file. */
+file: string } | 
+/**  No folder does. `null`: there is no limit. */
+{ kind: "usual"; seconds?: number | null };
+
+export type InheritedTimeItem_Serialize = 
+/**  A folder gives it. */
+{ kind: "given"; seconds: number; 
+/**  The folder's file. */
+file: string } | 
+/**  No folder does. `null`: there is no limit. */
+{ kind: "usual"; seconds: number | null };
+
+/**  What each time of a send is when its request does not say it. */
+export type InheritedTimesItem = InheritedTimesItem_Serialize | InheritedTimesItem_Deserialize;
+
+/**  What each time of a send is when its request does not say it. */
+export type InheritedTimesItem_Deserialize = {
+	connect: InheritedTimeItem_Deserialize,
+	whole: InheritedTimeItem_Deserialize,
+};
+
+/**  What each time of a send is when its request does not say it. */
+export type InheritedTimesItem_Serialize = {
+	connect: InheritedTimeItem_Serialize,
+	whole: InheritedTimeItem_Serialize,
 };
 
 export type KeepForItem = "week" | "month" | "year" | "always";
@@ -2632,6 +2676,34 @@ export type TeamTypesItem_Serialize = {
 export type TextKindItem = "json" | "xml" | "text";
 
 export type ThemeItem = "system" | "light" | "dark";
+
+/**
+ *  How long a send may take, in seconds, as a tab has it. `null`: what its folder says. Zero: what
+ *  is typed is no time, so nothing is saved with it, nor sent.
+ */
+export type TimesItem = TimesItem_Serialize | TimesItem_Deserialize;
+
+/**
+ *  How long a send may take, in seconds, as a tab has it. `null`: what its folder says. Zero: what
+ *  is typed is no time, so nothing is saved with it, nor sent.
+ */
+export type TimesItem_Deserialize = {
+	/**  To open the connection. */
+	connect?: number | null,
+	/**  Of the whole send. */
+	whole?: number | null,
+};
+
+/**
+ *  How long a send may take, in seconds, as a tab has it. `null`: what its folder says. Zero: what
+ *  is typed is no time, so nothing is saved with it, nor sent.
+ */
+export type TimesItem_Serialize = {
+	/**  To open the connection. */
+	connect: number | null,
+	/**  Of the whole send. */
+	whole: number | null,
+};
 
 /**  How long a send took. */
 export type TimingsItem = {

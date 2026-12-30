@@ -1,7 +1,9 @@
 //! A request as it is edited in a tab: what the person can change there. The rest of its file (its
-//! name, its other options) stays as it is.
+//! name) stays as it is.
 
 use std::collections::BTreeMap;
+
+use serde::{Deserialize, Serialize};
 
 use super::model::{Auth, Body, Content, Part, Request, Row};
 
@@ -85,6 +87,34 @@ impl Edited {
             auth,
             ..request
         }
+    }
+}
+
+/// How long a send of a tab may take, in seconds, as its request says it. `None`: what its folder
+/// says. It is apart from `Edited`, which is looked through for what may be secret: a number never is.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Times {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub connect_timeout: Option<u32>,
+    /// Of the whole send.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub timeout: Option<u32>,
+}
+
+impl Times {
+    /// What a tab shows of `request`.
+    pub fn of(request: &Request) -> Self {
+        Self {
+            connect_timeout: request.options.connect_timeout,
+            timeout: request.options.timeout,
+        }
+    }
+
+    /// `request` with them, instead of its own.
+    pub fn over(self, mut request: Request) -> Request {
+        request.options.connect_timeout = self.connect_timeout;
+        request.options.timeout = self.timeout;
+        request
     }
 }
 

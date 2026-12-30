@@ -183,15 +183,16 @@ export class Page {
   }
 
   /** Replaces what a field of the request in front says, by its class. It is emptied first:
-   *  WebDriver types after what is there, selected or not. */
+   *  WebDriver types after what is there, selected or not. With no text it is left empty:
+   *  WebDriver refuses to type nothing. */
   async replace(selector, text) {
     const field = await this.inFront(selector);
     await this.empty(field);
-    await this.driver.typeInto(field, text);
+    if (text !== "") await this.driver.typeInto(field, text);
     return field;
   }
 
-  /** The same for a field of the window. With no text it is left empty: WebDriver refuses to type nothing. */
+  /** The same for a field of the window. */
   async replaceIn(selector, text) {
     const field = await this.mark(selector, `document.querySelector(${js(selector)})`);
     await this.empty(field);

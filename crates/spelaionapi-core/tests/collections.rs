@@ -8,7 +8,7 @@ use spelaion_files::FileOf;
 use spelaionapi_core::collections::{
     ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Collections, CollectionsFolder, Content,
     Defaults, Edited, Folder, FolderDefaults, InvalidRequest, Origin, Part, Request,
-    RequestProblem, ResolveError, Row, SaveError, TreeItem,
+    RequestProblem, ResolveError, Row, SaveError, Times, TreeItem,
 };
 use spelaionapi_core::{FileProblem, ProblemReason};
 
@@ -1127,6 +1127,80 @@ timeout = 5
 # Last.
 "#
     );
+}
+
+#[test]
+fn each_time_that_a_folder_gives_says_which_one_gives_it() {
+    let team = Team::empty();
+    let options = |options: &str| format!("schema_version = 1\n[options]\n{options}\n");
+    team.write(
+        "c/_folder.toml",
+        &options("connect_timeout = 5\ntimeout = 60"),
+    );
+    team.write("c/d/_folder.toml", &options("timeout = 7"));
+    team.write("e/r.toml", GET);
+    let folder = team.folder();
+    let times = |id: &str| {
+        let given = folder.given_in(id).unwrap();
+        let said = [given.connect_timeout(), given.timeout()];
+        said.map(|time| time.map(|time| (time.value, time.origin.file().unwrap())))
+    };
+    let (outer, inner) = (team.path("c/_folder.toml"), team.path("c/d/_folder.toml"));
+    assert_eq!(
+        times("c"),
+        [Some((5, outer.clone())), Some((60, outer.clone()))]
+    );
+    assert_eq!(times("c/d"), [Some((5, outer)), Some((7, inner))]);
+    assert_eq!(times("e"), [None, None]);
+}
+
+#[test]
+fn the_times_of_a_tab_change_only_their_own_lines() {
+    let team = Team::empty();
+    let before = "# Ours.\nmethod = 'GET'\nurl    = \"https://a.example\"   # the old one\nschema_version = 1\n\n[options]   # slow\n# It has to read a tape.\ntimeout = 5     # seconds\nfollow_redirects = false\n# Last.\n";
+    team.write("c/r.toml", before);
+    let save = |times: Times| {
+        let was = team.request("c/r");
+        let now = times.over(Edited::of(&was).over(Some(&was)));
+        team.folder().save_request("c/r", Some(&was), &now)
+    };
+    assert_eq!(
+        Times::of(&team.request("c/r")),
+        Times {
+            connect_timeout: None,
+            timeout: Some(5)
+        }
+    );
+    save(Times::of(&team.request("c/r"))).unwrap();
+    assert_eq!(team.read("c/r.toml"), before);
+
+    save(Times {
+        connect_timeout: Some(2),
+        timeout: Some(90),
+    })
+    .unwrap();
+    let both = team.read("c/r.toml");
+    let (removed, added) = diff(before, &both);
+    assert_eq!(removed, ["timeout = 5     # seconds"]);
+    assert_eq!(added, ["timeout = 90     # seconds", "connect_timeout = 2"]);
+
+    // Without either, its folder says it: each goes with what is written of it, and no more.
+    save(Times::default()).unwrap();
+    let neither = team.read("c/r.toml");
+    let (removed, added) = diff(before, &neither);
+    assert!(added.is_empty(), "{added:?}");
+    assert_eq!(
+        removed,
+        ["# It has to read a tape.", "timeout = 5     # seconds"]
+    );
+
+    // Zero is no time, and the file is as it was.
+    let refused = save(Times {
+        connect_timeout: Some(0),
+        timeout: None,
+    });
+    assert!(matches!(refused, Err(SaveError::Invalid(_))), "{refused:?}");
+    assert_eq!(team.read("c/r.toml"), neither);
 }
 
 #[test]

@@ -126,6 +126,7 @@ test("the core is asked to send what is in sight, and nothing that is no longer 
     auth: null,
     body: { type: "text", kind: "xml", text: "<a/>", variables: true },
     followRedirects: null,
+    times: { connect: null, whole: null },
     folder: null,
     saved: null,
     environment: null,

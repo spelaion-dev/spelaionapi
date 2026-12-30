@@ -3,9 +3,23 @@ import { useTranslation } from "react-i18next";
 import { type CommandError_Serialize as CommandError, commands, type InheritedRedirectsItem } from "../bindings";
 import { REDIRECTS, type Redirects } from "../drafts";
 import { errorText } from "../errorText";
+import type { Times } from "../times";
+import { SendTimes } from "./SendTimes";
 
 /** How a request is sent, besides what it has. What each folder says is told by the core. */
-export function OptionsSection({ redirects, folder, onRedirects }: { redirects: Redirects; folder: string | null; onRedirects: (redirects: Redirects) => void }) {
+export function OptionsSection({
+  redirects,
+  times,
+  folder,
+  onRedirects,
+  onTimes,
+}: {
+  redirects: Redirects;
+  times: Times;
+  folder: string | null;
+  onRedirects: (redirects: Redirects) => void;
+  onTimes: (times: Times) => void;
+}) {
   const { t } = useTranslation("shell");
   const id = useId();
   return (
@@ -25,6 +39,7 @@ export function OptionsSection({ redirects, folder, onRedirects }: { redirects: 
             {t("options.redirectsHelp")}
           </p>
         </div>
+        <SendTimes times={times} folder={folder} onTimes={onTimes} />
       </div>
     </div>
   );

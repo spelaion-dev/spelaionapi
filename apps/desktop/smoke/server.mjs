@@ -210,6 +210,28 @@ export async function forbidden() {
   };
 }
 
+/** A server that takes connections and never says a word in them. */
+export async function mute() {
+  const open = new Set();
+  const server = listen((socket) => {
+    open.add(socket);
+    // Whoever connected leaves when it is tired of waiting.
+    socket.on("error", () => {}).on("close", () => open.delete(socket)).resume();
+  });
+  server.listen(0, "127.0.0.1");
+  await once(server, "listening");
+  return {
+    address: `127.0.0.1:${server.address().port}`,
+    close: () => {
+      for (const socket of open) socket.destroy();
+      server.close();
+    },
+  };
+}
+
+/** How long `/slow` takes to answer, in milliseconds. */
+const SLOW_MS = 2_500;
+
 export async function serve() {
   const asked = new Map();
   /** Answers cut by who asked before they ended. */
@@ -253,6 +275,10 @@ export async function serve() {
       case "/hostile-page":
         response.setHeader("content-type", "text/html");
         response.end(hostilePage(new URL(request.url, "http://localhost").searchParams.get("far")));
+        return;
+      case "/slow":
+        await sleep(SLOW_MS);
+        response.end("at last");
         return;
       case "/slow-page":
         response.setHeader("content-type", "text/html");

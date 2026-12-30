@@ -51,7 +51,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::collections::{Edited, Row};
+    use crate::collections::{Edited, Row, Times};
     use crate::open_tabs::{Place, RestoredPlace, Written};
 
     fn tab(url: &str, headers: Vec<Row>) -> OpenTab {
@@ -75,6 +75,7 @@ mod tests {
                 },
                 others: Vec::new(),
             }),
+            times: Times::default(),
             missing: Vec::new(),
         }
     }

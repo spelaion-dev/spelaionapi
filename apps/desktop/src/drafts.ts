@@ -23,6 +23,7 @@ import type {
   TextKindItem,
   TreeItemItem,
 } from "./bindings";
+import { NO_TIMES, type Times, timesItem, writtenTimes } from "./times.ts";
 import { idAfter, keyOf } from "./tree.ts";
 
 /** What is written in a request's tab, as typed. */
@@ -32,6 +33,7 @@ export type Written = Address & {
   readonly auth: DraftAuth;
   readonly body: DraftBody;
   readonly redirects: Redirects;
+  readonly times: Times;
 };
 
 /** Whether redirects are followed. `inherit`: what its folder says. */
@@ -140,7 +142,7 @@ export const NO_TABS: Tabs = { tabs: [], active: null, nextId: 1 };
 
 const NO_BODY: DraftBody = { kind: "json", text: "", variables: true, fromFile: false, file: "", fields: [], parts: [] };
 const NO_AUTH: DraftAuth = { kind: "inherit", username: "", password: "", token: "", keyName: "", keyValue: "", place: "header" };
-const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", nextRow: 1 };
+const BLANK: Written = { method: METHODS[0], address: "", query: [], path: {}, headers: [], auth: NO_AUTH, body: NO_BODY, redirects: "inherit", times: NO_TIMES, nextRow: 1 };
 
 /** The lowest number that no new request has in its name. */
 function freeNumber({ tabs }: Tabs): number {
@@ -171,7 +173,7 @@ export function pasted(tabs: Tabs, item: PastedItem, into: number | null): Tabs 
   const address = withAddress(BLANK, item.address);
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), redirects: "inherit", nextRow };
+  const written: Written = { ...address, method: item.method, headers: item.headers.map(row), auth: NO_AUTH, body: writtenBody(item.body, row), redirects: "inherit", times: NO_TIMES, nextRow };
   const { shell, leftOut, variables } = item;
   const report: PastedReport = { shell, leftOut, variables, files: filesOf(item.body) };
   const says = report.leftOut.length + report.variables.length + report.files.length > 0;
@@ -188,7 +190,8 @@ export function openedAgain(tabs: Tabs, item: PastItem, isThere: (folder: string
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
   const path = Object.fromEntries(Object.entries(item.path).map(([name, value]) => [name, value ?? ""]));
-  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), nextRow };
+  // The history does not say how long it could take.
+  const written: Written = { ...address, path, method: item.method, headers: item.headers.map(row), auth: writtenAuth(item.auth), body: writtenBody(item.body, row), redirects: writtenRedirects(item.followRedirects), times: NO_TIMES, nextRow };
   const past: Past = { id, at, environment, withoutBody, kept, was: editedItem(written) };
   return { ...all, tabs: all.tabs.map((tab) => (tab.id === all.active ? { ...tab, ...written, missing, past } : tab)) };
 }
@@ -209,11 +212,11 @@ export function tabOf(tabs: Tabs, request: string): Draft | undefined {
   return tabs.tabs.find(({ place }) => place.kind === "saved" && place.request === request);
 }
 
-function writtenIn({ method, url, query, path, headers, auth, body, followRedirects }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
+function writtenIn({ method, url, query, path, headers, auth, body, followRedirects, times }: EditedItem, others: readonly EditedItem["body"][] = []): Written {
   const address = addressOf(url, query, Object.fromEntries(Object.entries(path).map(([name, value]) => [name, value ?? ""])));
   let { nextRow } = address;
   const row = ({ name, value, enabled, description }: RowItem): Row => ({ id: nextRow++, name, value: value ?? "", enabled, description });
-  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth), redirects: writtenRedirects(followRedirects) };
+  const written = { ...address, method, headers: headers.map(row), auth: writtenAuth(auth), redirects: writtenRedirects(followRedirects), times: writtenTimes(times) };
   const all = others.reduce<DraftBody>((all, other) => ({ ...writtenBody(other, row, all), kind: all.kind }), writtenBody(body, row));
   return { ...written, body: all, nextRow };
 }
@@ -629,7 +632,7 @@ export function folderOf(place: Place): string | null {
 
 /** What the core is asked to send, and in which environment. */
 export function draftItem(draft: Draft, environment: string | null = null): DraftItem {
-  const { method, address, headers, auth, body, redirects, place } = draft;
+  const { method, address, headers, auth, body, redirects, times, place } = draft;
   return {
     method,
     address,
@@ -638,6 +641,7 @@ export function draftItem(draft: Draft, environment: string | null = null): Draf
     auth: authItem(auth),
     body: bodyItem(body),
     followRedirects: redirectsItem(redirects),
+    times: timesItem(times),
     folder: folderOf(place),
     saved: place.kind === "saved" ? { id: place.request, version: place.version } : null,
     environment,
@@ -654,6 +658,7 @@ export function editedItem(written: Written): EditedItem {
     auth: authItem(written.auth),
     body: bodyItem(written.body),
     followRedirects: redirectsItem(written.redirects),
+    times: timesItem(written.times),
   };
 }
 
@@ -698,6 +703,7 @@ export function isChanged(tab: Draft): boolean {
     const { text, file, fields, parts } = tab.body;
     const { username, password, token, keyName, keyValue } = tab.auth;
     if ([username, password, token, keyName, keyValue].some((one) => one !== "")) return true;
+    if (tab.times.connect !== "" || tab.times.whole !== "") return true;
     return tab.redirects !== "inherit" || tab.address !== "" || text !== "" || file !== "" || [...tab.query, ...tab.headers, ...fields].some(isWritten) || parts.some(isWrittenPart);
   }
   return !sameRequest(tab, tab.place.was);
@@ -710,6 +716,8 @@ function sameRequest(tab: Draft, was: EditedItem): boolean {
     now.method === was.method &&
     now.url === was.url &&
     now.followRedirects === was.followRedirects &&
+    now.times.connect === was.times.connect &&
+    now.times.whole === was.times.whole &&
     names.length === Object.keys(was.path).length &&
     names.every((name) => now.path[name] === was.path[name]) &&
     sameRows(now.query, was.query) &&
