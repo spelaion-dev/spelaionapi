@@ -184,8 +184,9 @@ jobs:
         if: runner.os != 'Linux'
         shell: bash
         run: bash testing/system-proxy/run.sh
-      # GNOME's settings, kept in a file, and the service that runs the automatic one. Then KDE's, as
-      # they are asked for from inside of an AppImage (the real one, in release.yml).
+      # GNOME's settings, kept in a file, and the service that runs the automatic one. The same ones
+      # in a desktop where no GLib knows that they are there. Then KDE's, as they are asked for from
+      # inside of an AppImage (the real one, in release.yml).
       - name: The system's proxy, set in each way (Linux)
         if: runner.os == 'Linux'
         env:
@@ -196,6 +197,7 @@ jobs:
             glib-networking glib-networking-services gsettings-desktop-schemas libglib2.0-bin \
             xdg-desktop-portal
           dbus-run-session -- bash testing/system-proxy/run.sh
+          XDG_CURRENT_DESKTOP=UKUI dbus-run-session -- bash testing/system-proxy/run.sh
           XDG_CURRENT_DESKTOP=KDE dbus-run-session -- bash testing/system-proxy/run.sh
       # In the runner's own session, with its systemd, its settings and a keychain. The program is the
       # one that was built for its tests.

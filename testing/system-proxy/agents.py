@@ -177,6 +177,7 @@ def goes(what, port, given=CODEX, command=None):
         said = one.sends()
         if port is None:
             check(what, not got and "proxy could not be read" in said, said.strip()[-600:])
+            check("  and where to choose one is told", "in Settings, under Proxy" in said, said.strip()[-600:])
             check("  and what can be sent is", "shop/orders" in one.ask("tools/call", {"name": "list_requests", "arguments": {}}))
         else:
             check(what, WHO[port] in said, said.strip()[-600:])
@@ -218,6 +219,12 @@ def the_ways():
         check("The same with an empty desktop", WHO[DESKTOPS] in said, said.strip()[-600:])
     _, new = goes("The same with the desktop alone", DESKTOPS, {**CODEX, "XDG_CURRENT_DESKTOP": "ubuntu:GNOME"})
     check("  and with the rest", {"DBUS_SESSION_BUS_ADDRESS", "XDG_RUNTIME_DIR"} <= new, sorted(new))
+    # The one of an AppImage does not have it, and GLib does not say so.
+    goes("The same with where its settings are", DESKTOPS, {**CODEX, "GSETTINGS_BACKEND": "dconf"})
+
+    if not IS_BY_HAND:
+        session(XDG_CURRENT_DESKTOP="UKUI")
+        goes("In one that keeps its settings where GNOME does, by its proxy", DESKTOPS)
 
     session(XDG_CURRENT_DESKTOP="ubuntu:GNOME", LD_PRELOAD="/nowhere.so", GIO_MODULE_DIR="/nowhere", PATH="/nowhere:/usr/bin:/bin", XDG_RUNTIME_DIR="/nowhere", DBUS_SESSION_BUS_ADDRESS="unixexec:path=/nowhere")
     try:
@@ -412,6 +419,8 @@ if os.environ.get("GITHUB_ACTIONS") != "true" or os.environ.get("RUNNER_ENVIRONM
 run("systemctl", "--user", "daemon-reload")
 PROGRAM = [os.path.abspath(sys.argv[1])]
 IN_AN_APP_IMAGE = any((folder / "AppRun").exists() for folder in pathlib.Path(PROGRAM[0]).parents)
+# Its GLib asks the desktop's service, which does not read all that the AppImage does.
+IS_BY_HAND = IN_AN_APP_IMAGE and not PROGRAM[0].endswith("AppRun")
 # The one of Ubuntu 22.04 does not read its settings, and says "directly".
 KNOWS_KDE = platform.freedesktop_os_release()["VERSION_ID"] != "22.04"
 PERSONAL = pathlib.Path(CODEX["HOME"]) / ".config/spelaion"

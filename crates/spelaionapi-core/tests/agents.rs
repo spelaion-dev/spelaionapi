@@ -1366,6 +1366,24 @@ async fn the_proxy_of_the_person_is_in_the_audit_and_is_not_told() {
     assert!(detail.contains(&port), "{detail}");
 }
 
+/// An agent cannot do it, and has to say to the person where they can.
+#[tokio::test]
+async fn a_proxy_of_the_system_that_is_not_known_says_where_to_choose_one() {
+    let server = echo().await;
+    let mut person = Person::new(&server);
+    person.system = vec!["inside corp test".to_owned()];
+    person.write(
+        "environments/dev.toml",
+        "hosts = [\"api.test\"]\n[variables]\nbase = \"http://api.test\"\n\
+         token = { secret = \"env:TOKEN\" }",
+    );
+    let agents = person.agents();
+    let sent = agents.send(asked("shop/orders", "dev"), never()).await;
+    let said = sent.unwrap_err().to_string();
+    assert!(said.contains("in Settings, under Proxy"), "{said}");
+    assert!(!said.contains("inside corp test"), "{said}");
+}
+
 /// The path of a file has the name of the person.
 #[tokio::test]
 async fn where_the_files_of_the_person_are_is_not_told() {

@@ -145,10 +145,14 @@ pub enum ProxyProblem {
     #[error("the settings say to go through a proxy, and not which one")]
     NoHost,
     #[error(
-        "the system chooses its proxy with an automatic configuration (PAC), which cannot be run here"
+        "the system chooses its proxy with an automatic configuration (PAC), which cannot be run \
+         here: its address can be written in the app, in Settings, under Proxy"
     )]
     Automatic,
-    #[error("the system's proxy could not be read: {detail}")]
+    #[error(
+        "the system's proxy could not be read: {detail}. Whether to go by one can be chosen in the \
+         app, in Settings, under Proxy"
+    )]
     NotRead { detail: String },
     #[error("the system's proxy is of a kind that is not spoken here ({scheme})")]
     NotSpoken { scheme: String },
