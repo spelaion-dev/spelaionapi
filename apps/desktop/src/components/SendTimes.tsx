@@ -1,37 +1,15 @@
-import { useEffect, useId, useState } from "react";
+import { useId } from "react";
 import { useTranslation } from "react-i18next";
-import { type CommandError_Serialize as CommandError, commands, type InheritedTimeItem_Serialize as InheritedTimeItem, type InheritedTimesItem_Serialize as InheritedTimesItem } from "../bindings";
-import { errorText } from "../errorText";
+import type { InheritedTimeItem_Serialize as InheritedTimeItem, InheritedTimesItem_Serialize as InheritedTimesItem } from "../bindings";
 import { isNoTime, SEND_TIMES, type SendTime, type Times } from "../times";
 import { Icon } from "./Icons";
 
-type Said = { readonly kind: "asking" } | { readonly kind: "failed"; readonly error: CommandError } | { readonly kind: "known"; readonly said: InheritedTimesItem };
-
-/** How long a send may take. What it is when the request does not say it is told by the core. */
-export function SendTimes({ times, folder, onTimes }: { times: Times; folder: string | null; onTimes: (times: Times) => void }) {
-  const { t } = useTranslation("shell");
-  const [said, setSaid] = useState<Said>({ kind: "asking" });
-  useEffect(() => {
-    let isLast = true;
-    void commands.inheritedTimes(folder).then((result) => {
-      if (isLast) setSaid(result.status === "ok" ? { kind: "known", said: result.data } : { kind: "failed", error: result.error });
-    });
-    return () => {
-      isLast = false;
-    };
-  }, [folder]);
-  return (
-    <>
-      {SEND_TIMES.map((which) => (
-        <TimeField key={which} which={which} text={times[which]} given={said.kind === "known" ? said.said[which] : null} onText={(text) => onTimes({ ...times, [which]: text })} />
-      ))}
-      {said.kind === "failed" && (
-        <p className="field-error" role="alert">
-          {errorText(t, said.error)}
-        </p>
-      )}
-    </>
-  );
+/** How long a send may take. `given` is what it is when the request does not say it, once it is
+ *  known: the core says it. */
+export function SendTimes({ times, given, onTimes }: { times: Times; given: InheritedTimesItem | null; onTimes: (times: Times) => void }) {
+  return SEND_TIMES.map((which) => (
+    <TimeField key={which} which={which} text={times[which]} given={given?.[which] ?? null} onText={(text) => onTimes({ ...times, [which]: text })} />
+  ));
 }
 
 /** One of the times. `given` is what it is when nothing is typed, once it is known. */

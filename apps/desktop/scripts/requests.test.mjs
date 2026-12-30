@@ -599,11 +599,13 @@ test("the tabs that are pinned are always the first ones", () => {
 });
 
 test("a copy of a tab is a new request beside it, in the same folder", () => {
-  let tabs = opened(edited(shown(NO_TABS, item()), 1, () => ({ method: "PUT" })));
+  const times = { connect: "2", whole: "90" };
+  let tabs = opened(edited(shown(NO_TABS, item()), 1, () => ({ method: "PUT", times })));
   tabs = duplicated(pinned(tabs, 1, true), 1);
   assert.deepEqual([ids(tabs), tabs.active], [[1, 3, 2], 3]);
   const [saved, copy] = tabs.tabs;
   assert.deepEqual(editedItem(copy), editedItem(saved));
+  assert.deepEqual(copy.times, times);
   const folder = saved.place.request.slice(0, saved.place.request.lastIndexOf("/"));
   assert.deepEqual([copy.place, copy.pinned], [{ kind: "new", number: 2, folder }, false]);
   assert.equal(duplicated(tabs, 9), tabs);

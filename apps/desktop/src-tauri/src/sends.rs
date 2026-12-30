@@ -12,7 +12,9 @@ use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::body::{Body, Events};
 use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Row};
-use spelaionapi_core::environments::{NotSent, Question, SecretsAsked, Step, TypedSecret, Why};
+use spelaionapi_core::environments::{
+    NotSent, Question, SecretsAsked, Step, TypedSecret, Unsent, Why,
+};
 use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
 use spelaionapi_core::send::{
@@ -1198,6 +1200,12 @@ async fn next(
     blocking(move || work().map_err(|error| reviews.refused(error))).await
 }
 
+/// What a tab is sent with, or why what is typed in it cannot be sent.
+async fn to_send(draft: DraftItem, requests: &State<'_, Requests>) -> CmdResult<Unsent> {
+    draft.check_times()?;
+    unsent(draft, requests).await
+}
+
 /// Sends what a tab has, once, or answers with what has to be asked first. `send` is its number,
 /// of `new_send`. Its states go by `on_state` as they change, up to the last. It is kept until
 /// `forget_send`.
@@ -1219,11 +1227,7 @@ pub async fn send_request(
         | One::Sent(_)
         | One::Past(_)) => Err(other),
     })?;
-    let unsent = match draft.check_times() {
-        Ok(()) => unsent(draft, &requests).await,
-        Err(error) => Err(error),
-    };
-    let step = match unsent {
+    let step = match to_send(draft, &requests).await {
         // Its secrets are read, and the files of its body are opened.
         Ok(unsent) => next(&reviews, move || unsent.prepare(&SecretSources::system())).await,
         Err(error) => Err(error),
@@ -1314,8 +1318,8 @@ pub async fn forget_send(send: u32, sends: State<'_, Sends>) -> CmdResult<()> {
 
 #[cfg(test)]
 mod tests {
-    use spelaionapi_core::environments::Unsent;
     use spelaionapi_core::proxy::PersonsProxy;
+    use tauri::Manager;
 
     use super::*;
 
@@ -1351,6 +1355,13 @@ mod tests {
         });
         assert_eq!(draft(Some(0), None).check_times(), refused);
         assert_eq!(draft(Some(1), Some(0)).check_times(), refused);
+
+        // And a send asks for it before anything else.
+        let app = tauri::test::mock_app();
+        app.manage(Requests::default());
+        let requests = app.state();
+        let sent = to_send(draft(None, Some(0)), &requests);
+        assert_eq!(tauri::async_runtime::block_on(sent).map(|_| ()), refused);
     }
 
     #[test]

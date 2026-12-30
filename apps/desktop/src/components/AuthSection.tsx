@@ -1,8 +1,9 @@
-import { type ReactNode, useEffect, useId, useState } from "react";
+import { type ReactNode, useId } from "react";
 import { useTranslation } from "react-i18next";
-import { type CommandError_Serialize as CommandError, commands, type InheritedAuthItem } from "../bindings";
+import { commands } from "../bindings";
 import type { DraftAuth } from "../drafts";
 import { errorText } from "../errorText";
+import { useInherited } from "../useInherited";
 import { Segmented } from "./Segmented";
 import { VariableField } from "./VariableField";
 
@@ -67,21 +68,10 @@ export function AuthSection({ auth, folder, onChange }: { auth: DraftAuth; folde
   );
 }
 
-type Said = { readonly kind: "asking" } | { readonly kind: "failed"; readonly error: CommandError } | { readonly kind: "known"; readonly said: InheritedAuthItem | null };
-
 /** How the folders of the request say who sends it, and which one does. */
 function Inherited({ folder }: { folder: string }) {
   const { t } = useTranslation("shell");
-  const [said, setSaid] = useState<Said>({ kind: "asking" });
-  useEffect(() => {
-    let isLast = true;
-    void commands.inheritedAuth(folder).then((result) => {
-      if (isLast) setSaid(result.status === "ok" ? { kind: "known", said: result.data } : { kind: "failed", error: result.error });
-    });
-    return () => {
-      isLast = false;
-    };
-  }, [folder]);
+  const said = useInherited(commands.inheritedAuth, folder);
   switch (said.kind) {
     case "asking":
       return null;
