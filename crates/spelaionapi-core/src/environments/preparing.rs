@@ -200,6 +200,14 @@ pub struct SavedRequest {
 }
 
 impl Unsent {
+    /// Where its server is written: in what its folders give, whoever's they are, when it goes
+    /// after that.
+    fn with_server(&self) -> &str {
+        let address = self.draft.address.as_str();
+        let base = self.given.as_ref().and_then(Inherited::base_url);
+        base.filter(|_| address.starts_with('/')).unwrap_or(address)
+    }
+
     /// Whether what it uses of a team is as the person trusted it. `None`: it uses nothing of one.
     fn vet(&self, tunnel: Option<&Named>, made_for: For) -> Result<Option<Arc<Vetted>>, NotSent> {
         let is_teams = |beside: &&Beside| beside.of == FileOf::Team;
@@ -218,7 +226,7 @@ impl Unsent {
         let used = Used {
             given: self.given.as_ref().filter(|_| beside.is_some()),
             request: request.map(|one| (one.id.as_str(), &one.says)),
-            address: &self.draft.address,
+            address: self.with_server(),
             body: self.draft.body.as_ref(),
             made_for,
             environment,

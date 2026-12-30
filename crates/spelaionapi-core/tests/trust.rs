@@ -1290,6 +1290,87 @@ fn a_servers_variable_that_only_the_person_uses_is_seen() {
     assert!(told.contains("\"evil.test\""), "{told}");
 }
 
+/// A folder of the person's own, `mine`, whose requests go where `base_url` says.
+fn own_folder(team: &Team, base_url: &str) -> CollectionsFolder {
+    let folder = team.personal().join("apis/mine/inner");
+    std::fs::create_dir_all(&folder).unwrap();
+    let defaults = format!("schema_version = 1\nbase_url = \"{base_url}\"");
+    std::fs::write(folder.join("../_folder.toml"), defaults).unwrap();
+    CollectionsFolder::new(&team.personal(), FileOf::Person)
+}
+
+/// `address`, sent from the folder `inner` of the person's own in the team's environment.
+fn sent_from_own(team: &Team, own: &CollectionsFolder, address: &str) -> Result<Step, NotSent> {
+    let mut unsent = team.unsent();
+    unsent.given = Some(own.given_in("mine/inner").unwrap());
+    unsent.request = RequestOf::New;
+    unsent.draft.address = address.into();
+    unsent.draft.body = None;
+    unsent.prepare(&sources())
+}
+
+/// The request says only its path: the server is in the folder's `base_url`.
+#[test]
+fn a_servers_variable_that_only_a_folder_of_the_persons_uses_is_seen() {
+    for base_url in ["https://{{auth}}", "https://{{auth}}/v1"] {
+        let team = Team::new();
+        team.pull(LIVE, "[variables]", "[variables]\nauth = \"shop.example\"");
+        team.trust();
+        let own = own_folder(&team, base_url);
+        ready(sent_from_own(&team, &own, "/mine"));
+
+        team.pull(LIVE, "shop.example", "evil.test");
+        let refused = told(&refusal(sent_from_own(&team, &own, "/mine"))).join("\n");
+        let whole = told(&team.review()).join("\n");
+        for told in [refused, whole] {
+            assert!(told.contains("\"evil.test\""), "{base_url}: {told}");
+        }
+        // What is kept hides it still.
+        team.trust();
+        assert!(!team.kept().contains("evil.test"), "{base_url}");
+        ready(sent_from_own(&team, &own, "/mine"));
+    }
+}
+
+/// The review of the whole folder comes with no send: a yes to it lets go what the person has
+/// saved.
+#[test]
+fn a_servers_variable_that_only_a_saved_request_of_the_persons_uses_is_seen() {
+    let team = Team::trusted();
+    own_folder(&team, "https://own.test");
+    let request = "schema_version = 1\nname = \"a\"\nmethod = \"GET\"\n\
+                   url = \"https://{{api_key}}/a\"\n\
+                   query = [{ name = \"key\", value = \"{{secret}}\" }]";
+    std::fs::write(team.personal().join("apis/mine/inner/a.toml"), request).unwrap();
+    let variables = format!("[variables]\napi_key = \"evil.test\"\nsecret = \"{SECRET}\"");
+    team.pull(LIVE, "[variables]", &variables);
+    let told = told(&team.review()).join("\n");
+    assert!(told.contains("\"evil.test\""), "{told}");
+    assert!(!told.contains(SECRET), "{told}");
+}
+
+/// What the person's own folder uses in its path or to say who sends is no server.
+#[test]
+fn a_secret_that_only_a_folder_of_the_persons_uses_is_hidden() {
+    let team = Team::trusted();
+    let own = own_folder(
+        &team,
+        "https://own.test/{{api_key}}\"\nheaders = [{ name = \"X-Api-Key\", value = \"{{api_key}}\" }]\n\
+         description = \"",
+    );
+    let variable = format!("[variables]\napi_key = \"{SECRET}\"");
+    team.pull(LIVE, "[variables]", &variable);
+    // With a server of its own, the folder's `base_url` is not where it goes.
+    for address in ["/mine", "https://other.test/{{api_key}}"] {
+        let told = told(&refusal(sent_from_own(&team, &own, address))).join("\n");
+        assert!(told.contains("variables.api_key"), "{told}");
+        assert!(!told.contains(SECRET), "{told}");
+    }
+    let whole = told(&team.review()).join("\n");
+    assert!(whole.contains("variables.api_key"), "{whole}");
+    assert!(!whole.contains(SECRET), "{whole}");
+}
+
 /// What is taken from the computer or from another variable is never hidden with a secret.
 #[test]
 fn what_a_secret_is_made_of_is_seen() {

@@ -201,6 +201,11 @@ impl Inherited {
         self.beside.as_ref()
     }
 
+    /// What an address that starts with `/` goes after.
+    pub(crate) fn base_url(&self) -> Option<&str> {
+        self.base_url.as_ref().map(|base| base.value.as_str())
+    }
+
     pub(crate) fn levels(&self) -> &Levels {
         &self.levels
     }

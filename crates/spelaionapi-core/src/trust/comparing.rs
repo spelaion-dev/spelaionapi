@@ -148,8 +148,8 @@ struct Comparing {
     environments: Vec<(String, Environment)>,
 }
 
-/// Whether what is called `name` says a server: a person's own request may use it, and is not
-/// looked at here.
+/// Whether what is called `name` says a server: a request that the person has in a tab and in no
+/// file may use it, and is not looked at in the review of a whole folder.
 fn is_called_as_a_server(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
@@ -268,6 +268,22 @@ impl Comparing {
         for name in variable_names(start_of_address(address)) {
             let items = self.servers.entry(name.to_owned()).or_default();
             items.insert(item.to_owned());
+        }
+    }
+
+    /// What the person has of their own in `folders` can be sent in an environment of the team, so
+    /// its addresses say which of the team's variables are servers. Nothing of it is reviewed.
+    fn sent_by_the_person(&mut self, folders: &[Folder]) {
+        for folder in folders {
+            if let Defaults::Loaded { says, .. } = &folder.defaults
+                && let Some(address) = &says.base_url
+            {
+                self.sends_to("", address);
+            }
+            for says in folder.requests.iter().flat_map(|one| &one.content) {
+                self.sends_to("", &says.url);
+            }
+            self.sent_by_the_person(&folder.folders);
         }
     }
 
@@ -409,7 +425,8 @@ pub(crate) struct Used<'a> {
     pub given: Option<&'a Inherited>,
     /// The saved request that it was, as its file said.
     pub request: Option<(&'a str, &'a Request)>,
-    /// Where the person sends it: a request of their own can go where a team's variable says.
+    /// The address that has the server it goes to, which can be the `base_url` of a folder of the
+    /// person's own: what is theirs can go where a team's variable says.
     pub address: &'a str,
     pub body: Option<&'a Body>,
     pub made_for: For,
@@ -424,7 +441,10 @@ impl TrustedFolders {
     /// not load is not in it: nothing of it can be sent.
     pub fn review(&self, folder: &Path) -> Result<Review, TrustError> {
         let mut comparing = Comparing::new(self, folder)?;
-        // Nothing of the person's is looked at: an environment of a team is what the team says.
+        let own = CollectionsFolder::new(&self.personal, FileOf::Person).load();
+        comparing.sent_by_the_person(&own.collections);
+        // Nothing of the person's is looked at here: an environment of a team is what the team
+        // says.
         let environments = EnvironmentsFolder::team(folder, folder);
         for environment in environments.of_the_team() {
             comparing.environment(&environment)?;
