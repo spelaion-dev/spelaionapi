@@ -250,6 +250,8 @@ pub struct Authority {
     issuer: Issuer<'static, KeyPair>,
     /// Whether its servers want a client certificate, of its own.
     pub asks_who: bool,
+    /// Whose client certificates they take, when not its own.
+    pub clients: Option<CertificateDer<'static>>,
     /// Whether the certificates that it makes are of version 1.
     pub old: bool,
     /// Whether its servers show a certificate whose key they do not have.
@@ -311,6 +313,7 @@ impl Authority {
             certificate,
             issuer,
             asks_who: false,
+            clients: None,
             old: false,
             lies: false,
             only: None,
@@ -369,7 +372,8 @@ impl Authority {
             .unwrap();
         let config = if self.asks_who {
             let mut ours = rustls::RootCertStore::empty();
-            ours.add(self.certificate.clone()).unwrap();
+            let clients = self.clients.as_ref().unwrap_or(&self.certificate);
+            ours.add(clients.clone()).unwrap();
             let verifier = WebPkiClientVerifier::builder_with_provider(Arc::new(ours), provider);
             config.with_client_cert_verifier(verifier.build().unwrap())
         } else {

@@ -1580,6 +1580,68 @@ async fn where_the_files_of_the_person_are_is_not_told() {
     }
 }
 
+/// They can be in another disk or in another computer, whose name is in the path too.
+#[tokio::test]
+async fn where_the_certificates_of_an_environment_are_is_not_told() {
+    let server = echo().await;
+    let person = Person::new(&server);
+    person.request("safe", "");
+    let folder = person.dir.path().join("of ana");
+    std::fs::create_dir(&folder).unwrap();
+    let there = folder.join("anas.pem");
+    std::fs::write(&there, "nothing").unwrap();
+    let (there, disk) = (there.display().to_string(), folder.ancestors().last());
+    let away = disk.unwrap().join("nowhere of ana/anas.pem");
+    let away = away.display().to_string();
+    let port = server.port;
+    for (file, says) in [(&there, "certificate in it"), (&away, "not there")] {
+        for (field, tls) in [
+            (
+                "tls.client_certificate",
+                format!("client_certificate = '{file}'\nclient_key = 'mine.pem'"),
+            ),
+            (
+                "tls.client_key",
+                format!("client_certificate = 'mine.pem'\nclient_key = '{file}'"),
+            ),
+            (
+                "tls.authorities[2]",
+                format!("authorities = ['mine.pem', '{file}']"),
+            ),
+        ] {
+            let says = if field == "tls.client_key" && *file == there {
+                "private key in it"
+            } else {
+                says
+            };
+            std::fs::write(
+                person.personal().join("environments/mine.pem"),
+                Authority::new().pem(),
+            )
+            .unwrap();
+            person.write(
+                "environments/safe.toml",
+                &format!(
+                    "hosts = [\"127.0.0.1:{port}\"]\n[tls]\n{tls}\n[variables]\n\
+                     base = \"https://127.0.0.1:{port}\"\ntoken = \"x\""
+                ),
+            );
+            person.lets("shop", "safe");
+            let agents = person.agents();
+            let sent = agents.send(asked("shop/safe", "safe"), never()).await;
+            let said = sent.unwrap_err().to_string();
+            assert!(said.contains(field) && said.contains(says), "{said}");
+            assert!(!said.contains("ana"), "{said}");
+            // The person can find it.
+            let Some(CallEnd::Refused { detail }) = &person.audit()[0].end else {
+                panic!("{:?}", person.audit());
+            };
+            assert!(detail.contains(file.as_str()), "{detail}");
+        }
+    }
+    assert_eq!(server.seen.connections(), 0);
+}
+
 /// A server that gets a request, never answers it, and says when it was left.
 async fn silent() -> (Server, Arc<AtomicUsize>) {
     let left: Arc<AtomicUsize> = Arc::default();

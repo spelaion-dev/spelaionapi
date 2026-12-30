@@ -8,12 +8,15 @@ repository.workspace = true
 publish.workspace = true
 
 [dependencies]
+aes = { workspace = true }
 ammonia = { workspace = true }
 async-trait = { workspace = true }
 aws-lc-rs = { workspace = true }
 base64 = { workspace = true }
 brotli-decompressor = { workspace = true }
 bytes = { workspace = true }
+cbc = { workspace = true }
+des = { workspace = true }
 flate2 = { workspace = true }
 hyper = { workspace = true }
 hyper-util = { workspace = true }
@@ -23,9 +26,12 @@ imagesize = { workspace = true }
 indexmap = { workspace = true }
 ipnet = { workspace = true }
 jsonpath-rust = { workspace = true }
+md5 = { workspace = true }
 memchr = { workspace = true }
+p12-keystore = { workspace = true }
 percent-encoding = { workspace = true }
 pest = { workspace = true }
+pkcs8 = { workspace = true }
 psl = { workspace = true }
 regex = { workspace = true }
 resvg = { workspace = true }
@@ -48,6 +54,7 @@ toml = { workspace = true }
 toml_edit = { workspace = true }
 uppsala = { workspace = true }
 url = { workspace = true }
+x509-parser = { workspace = true }
 
 [dev-dependencies]
 # The tests' own server for AWS makes each signature again with AWS's code, and not with ours.

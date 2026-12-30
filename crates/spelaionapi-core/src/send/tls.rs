@@ -76,6 +76,11 @@ impl ClientIdentity {
         }
         Ok(Self(Arc::new(Identity { chain, key, signs })))
     }
+
+    #[cfg(test)]
+    pub(crate) fn chain(&self) -> &[CertificateDer<'static>] {
+        &self.0.chain
+    }
 }
 
 impl PartialEq for ClientIdentity {

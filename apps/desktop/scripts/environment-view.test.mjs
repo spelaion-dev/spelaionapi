@@ -60,7 +60,7 @@ test("a row stays where it is while it is written, and what is new is always see
 test("looking and sorting change nothing of what is saved", () => {
   const form = formOf(SAYS);
   seenIn(form, viewOf(form, "item", { by: "place", descending: true }));
-  assert.deepEqual(savedOf(form, SAYS), { now: SAYS, typed: [], renamed: [] });
+  assert.deepEqual(savedOf(form, SAYS), { now: SAYS, typed: [], renamed: [], keyPassword: null });
   assert.deepEqual(Object.keys(savedOf(form, SAYS).now.variables), Object.keys(SAYS.variables));
 });
 

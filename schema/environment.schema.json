@@ -87,7 +87,7 @@
       ]
     },
     "Tls": {
-      "description": "How its servers are verified, and who this side is for them. A file is named by its whole path\nor from the environment's, and has PEM.",
+      "description": "How its servers are verified, and who this side is for them. A file is named by its whole path\nor from the environment's, and has PEM; the client certificate and its key can be in a `.pfx`.",
       "type": "object",
       "properties": {
         "authorities": {
@@ -105,10 +105,21 @@
           ]
         },
         "client_key": {
-          "description": "The file of its private key, without a password. It can be the same one.",
+          "description": "The file of its private key. It can be the same one, and is with a `.pfx`.",
           "type": [
             "string",
             "null"
+          ]
+        },
+        "client_key_password": {
+          "description": "Where the password of that key is, or of the `.pfx`. Without this field, the person is\nasked for it each time that the file has one.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/SecretAt"
+            },
+            {
+              "type": "null"
+            }
           ]
         },
         "verify": {

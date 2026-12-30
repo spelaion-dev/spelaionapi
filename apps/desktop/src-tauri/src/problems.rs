@@ -154,6 +154,7 @@ pub enum EnvironmentProblemItem {
     NotVariableName,
     SameButCase,
     NotValue,
+    NotSecret,
     Reference { problem: ReferenceProblemItem },
     NotReplaced,
     NotHost,
@@ -176,6 +177,7 @@ impl From<&EnvironmentProblem> for EnvironmentProblemItem {
             EnvironmentProblem::NotVariableName => Self::NotVariableName,
             EnvironmentProblem::SameButCase => Self::SameButCase,
             EnvironmentProblem::NotValue => Self::NotValue,
+            EnvironmentProblem::NotSecret => Self::NotSecret,
             EnvironmentProblem::Reference(problem) => Self::Reference {
                 problem: (*problem).into(),
             },

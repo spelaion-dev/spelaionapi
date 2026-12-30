@@ -255,8 +255,9 @@ export const commands = {
 	/**
 	 *  Makes the environment `id` say `now`, if its file still says `was`. The secrets that are typed
 	 *  go to the keychain, and the one of a variable that has another name goes on with it.
+	 *  `key_password` is the one of its client certificate.
 	 */
-	saveEnvironment: (id: string, was: EnvironmentSaysItem_Deserialize, now: EnvironmentSaysItem_Deserialize, typed: NewSecretItem[], renamed: RenamedVariableItem[]) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("save_environment", { id, was, now, typed, renamed })),
+	saveEnvironment: (id: string, was: EnvironmentSaysItem_Deserialize, now: EnvironmentSaysItem_Deserialize, typed: NewSecretItem[], renamed: RenamedVariableItem[], keyPassword: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("save_environment", { id, was, now, typed, renamed, keyPassword })),
 	/**  Deletes an environment, and the secrets that are only its own. Its cookies go with it. */
 	deleteEnvironment: (id: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_environment", { id })),
 	/**
@@ -499,8 +500,9 @@ export type ArrivalItem = "no" | "maybe" | "yes";
 
 /**  A secret that the person has to say before a send. */
 export type AskedSecretItem = {
-	/**  The variable's. */
+	/**  The variable's, or the file's as the environment names it. */
 	name: string,
+	of: SecretOfItem,
 	/**  Whether it can go to the keychain, and not be asked for again. */
 	canBeKept: boolean,
 };
@@ -1373,7 +1375,7 @@ export type EnvironmentItem_Serialize = {
 };
 
 /**  What an environment's file says that it cannot. */
-export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "sameButCase" } | { kind: "notValue" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "noFile" } | { kind: "fileNotBeside" } | { kind: "notEachPersons" } | { kind: "halfIdentity" } | { kind: "unverified" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" } | { kind: "blank" } | { kind: "notPort" } | { kind: "runsAProgram" };
+export type EnvironmentProblemItem = { kind: "notVariableName" } | { kind: "sameButCase" } | { kind: "notValue" } | { kind: "notSecret" } | { kind: "reference"; problem: ReferenceProblemItem } | { kind: "notReplaced" } | { kind: "notHost" } | { kind: "noFile" } | { kind: "fileNotBeside" } | { kind: "notEachPersons" } | { kind: "halfIdentity" } | { kind: "unverified" } | { kind: "reservedFile" } | { kind: "nameNotText" } | { kind: "link" } | { kind: "blank" } | { kind: "notPort" } | { kind: "runsAProgram" };
 
 /**
  *  What an environment's file says. A text of it may be a secret that the person wrote there: it
@@ -2057,7 +2059,7 @@ export type NotInEnvironmentItem_Deserialize =
 /**  What the person trusts could not be read. */
 { kind: "trust"; detail: string } | 
 /**  The network profile that it goes through cannot be used. */
-{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Deserialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Deserialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem_Deserialize } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Why a request is not sent in its environment, when it is not for how it is written. */
 export type NotInEnvironmentItem_Serialize = 
@@ -2068,7 +2070,7 @@ export type NotInEnvironmentItem_Serialize =
 /**  What the person trusts could not be read. */
 { kind: "trust"; detail: string } | 
 /**  The network profile that it goes through cannot be used. */
-{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem } | { kind: "notHost"; host: string } | { kind: "changed" };
+{ kind: "tunnel"; name: string; problem: TunnelProblemItem_Serialize } | { kind: "secretInFileName"; name: string } | { kind: "secretInHost"; name: string } | { kind: "secretElsewhere"; names: string[]; to: string } | { kind: "certificateElsewhere"; to: string } | { kind: "tlsFile"; file: string; problem: TlsFileProblemItem_Serialize } | { kind: "notHost"; host: string } | { kind: "changed" };
 
 /**  Something of the environment that k6 does not send with. */
 export type NotInScriptItem = "tunnel" | "tls";
@@ -2946,6 +2948,11 @@ export type SearchProblemItem = { kind: "empty" } | { kind: "tooLong" };
 /**  Where a search starts from: `after` and `before` have the offset of the match they leave. */
 export type SearchStartItem = { kind: "top" } | { kind: "after"; offset: number } | { kind: "before"; offset: number };
 
+/**  What a secret is of. */
+export type SecretOfItem = "variable" | 
+/**  The file of the client certificate, or the one of its key. */
+"clientKey";
+
 /**  Why a secret was not read or not kept. */
 export type SecretProblemItem = SecretProblemItem_Serialize | SecretProblemItem_Deserialize;
 
@@ -3382,7 +3389,17 @@ export type TimingsItem = {
 };
 
 /**  Why a certificate or a key is not used. */
-export type TlsFileProblemItem = { kind: "noValue" } | { kind: "notWhole" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "unreadable"; detail: string } | { kind: "noCertificate" } | { kind: "noKey" } | { kind: "keyWithPassword" } | { kind: "anotherKey" } | { kind: "badKey" } | { kind: "badCertificate" };
+export type TlsFileProblemItem = TlsFileProblemItem_Serialize | TlsFileProblemItem_Deserialize;
+
+/**  Why a certificate or a key is not used. */
+export type TlsFileProblemItem_Deserialize = { kind: "noValue" } | { kind: "notWhole" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "unreadable"; detail: string } | { kind: "noCertificate" } | { kind: "noKey" } | { kind: "wrongPassword" } | 
+/**  It was not read from where the environment says. */
+{ kind: "passwordNotRead"; problem: SecretProblemItem_Deserialize } | { kind: "unknownEncryption" } | { kind: "tooMuchWork" } | { kind: "badPfx" } | { kind: "anotherKey" } | { kind: "badKey" } | { kind: "badCertificate" };
+
+/**  Why a certificate or a key is not used. */
+export type TlsFileProblemItem_Serialize = { kind: "noValue" } | { kind: "notWhole" } | { kind: "notThere" } | { kind: "notAFile" } | { kind: "outside" } | { kind: "unreadable"; detail: string } | { kind: "noCertificate" } | { kind: "noKey" } | { kind: "wrongPassword" } | 
+/**  It was not read from where the environment says. */
+{ kind: "passwordNotRead"; problem: SecretProblemItem_Serialize } | { kind: "unknownEncryption" } | { kind: "tooMuchWork" } | { kind: "badPfx" } | { kind: "anotherKey" } | { kind: "badKey" } | { kind: "badCertificate" };
 
 /**  The certificates that an environment names, by their files. */
 export type TlsItem = TlsItem_Serialize | TlsItem_Deserialize;
@@ -3392,6 +3409,8 @@ export type TlsItem_Deserialize = {
 	authorities: string[],
 	clientCertificate?: string | null,
 	clientKey?: string | null,
+	/**  Where the password of that key is, as a secret's: never the password. */
+	clientKeyPassword?: string | null,
 	/**  `false`: its servers are not verified. `null`: its file does not say, and they are. */
 	verify?: boolean | null,
 };
@@ -3401,6 +3420,8 @@ export type TlsItem_Serialize = {
 	authorities: string[],
 	clientCertificate: string | null,
 	clientKey: string | null,
+	/**  Where the password of that key is, as a secret's: never the password. */
+	clientKeyPassword: string | null,
 	/**  `false`: its servers are not verified. `null`: its file does not say, and they are. */
 	verify: boolean | null,
 };

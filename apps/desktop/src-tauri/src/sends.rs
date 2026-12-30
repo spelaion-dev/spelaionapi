@@ -13,7 +13,7 @@ use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::body::{Body, Events};
 use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Row};
 use spelaionapi_core::environments::{
-    NotSent, Question, SecretsAsked, Step, TypedSecret, Unsent, Why,
+    NotSent, Question, SecretOf, SecretsAsked, Step, TypedSecret, Unsent, Why,
 };
 use spelaionapi_core::graphql::GraphQlProblem;
 use spelaionapi_core::history::Trace;
@@ -1111,12 +1111,31 @@ impl From<&SendState> for SendStateItem {
     }
 }
 
+/// What a secret is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SecretOfItem {
+    Variable,
+    /// The file of the client certificate, or the one of its key.
+    ClientKey,
+}
+
+impl From<SecretOf> for SecretOfItem {
+    fn from(of: SecretOf) -> Self {
+        match of {
+            SecretOf::Variable => Self::Variable,
+            SecretOf::ClientKey => Self::ClientKey,
+        }
+    }
+}
+
 /// A secret that the person has to say before a send.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
 #[serde(rename_all = "camelCase")]
 pub struct AskedSecretItem {
-    /// The variable's.
+    /// The variable's, or the file's as the environment names it.
     pub name: String,
+    pub of: SecretOfItem,
     /// Whether it can go to the keychain, and not be asked for again.
     pub can_be_kept: bool,
 }
@@ -1249,6 +1268,7 @@ impl Sends {
             Step::AskSecrets(secrets) => {
                 let asked = secrets.asked().iter().map(|asked| AskedSecretItem {
                     name: asked.name.clone(),
+                    of: asked.of.into(),
                     can_be_kept: asked.can_be_kept(),
                 });
                 let next = NextItem::Secrets {

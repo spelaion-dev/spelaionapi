@@ -4,23 +4,35 @@
 use std::io;
 use std::path::{Path, PathBuf};
 
-use rustls::pki_types::pem::{self, PemObject};
+use rustls::pki_types::pem::{self, PemObject as _};
 use spelaion_files::FileOf;
-use spelaion_files::secret_reading::SecretSources;
+use spelaion_files::secret_reading::{SecretError, SecretSources};
 use spelaion_files::vars::{self, Variable};
 
+use super::client_identity::{self, TypedPassword};
 use super::folder::OpenEnvironment;
 use super::model::Tls;
-use super::preparing::{NotSent, persons_variables};
+use super::preparing::NotSent;
 use super::reading::{EnvironmentProblem, InvalidEnvironment};
+use super::secret_values::{AskedSecret, check_reference};
 use crate::collections::{body_file_stays_inside, link_on_the_way, real_path};
-use crate::send::{
-    CertificateDer, ClientIdentity, DraftProblem, IdentityProblem, PrivateKeyDer, TlsSettings,
-};
+use crate::send::{CertificateDer, DraftProblem, IdentityProblem, TlsSettings};
 use crate::trust::{Vetted, file_item};
 
 /// Far more than the certificates of one side take.
 const MOST_BYTES: u64 = 4 * 1024 * 1024;
+
+/// Where an environment names a file of its `[tls]`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum TlsField {
+    /// The first one is 1.
+    #[error("tls.authorities[{0}]")]
+    Authority(usize),
+    #[error("tls.client_certificate")]
+    ClientCertificate,
+    #[error("tls.client_key")]
+    ClientKey,
+}
 
 /// Why a certificate or a key is not used. It says nothing of what is in its file.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -38,12 +50,22 @@ pub enum TlsFileProblem {
     Outside,
     #[error("it cannot be read: {detail}")]
     Unreadable { detail: String },
-    #[error("there is no certificate in it, written as PEM")]
+    #[error("there is no certificate in it, as PEM or in a `.pfx`")]
     NoCertificate,
-    #[error("there is no private key in it, written as PEM")]
+    #[error("there is no private key in it, as PEM or in a `.pfx`")]
     NoKey,
-    #[error("its private key has a password, and this version cannot ask for it")]
-    KeyWithPassword,
+    #[error("the password does not open it")]
+    WrongPassword,
+    /// From where the environment says that it is.
+    #[error("its password was not read: {0}")]
+    PasswordNotRead(SecretError),
+    #[error("it is encrypted in a way that is not read here: too old, too new or not common")]
+    UnknownEncryption,
+    /// It says itself how much.
+    #[error("opening it takes too much work, more than any program gives it")]
+    TooMuchWork,
+    #[error("it is a `.pfx` that is not whole, or is written in a way that is not read here")]
+    BadPfx,
     #[error("{0}")]
     Identity(IdentityProblem),
 }
@@ -85,6 +107,15 @@ pub(super) fn check_tls(tls: &Tls, of: FileOf) -> Result<(), InvalidEnvironment>
         }
         [(_, Some(_)), (_, Some(_))] | [(_, None), (_, None)] => {}
     }
+    if let Some(password) = &tls.client_key_password {
+        let field = "client_key_password";
+        if let Err(problem) = check_reference(&password.secret, of) {
+            return wrong(field, EnvironmentProblem::Reference(problem));
+        }
+        if tls.client_key.is_none() {
+            return wrong(field, EnvironmentProblem::HalfIdentity);
+        }
+    }
     if of == FileOf::Team && tls.is_unverified() {
         return wrong("verify", EnvironmentProblem::Unverified);
     }
@@ -101,9 +132,30 @@ fn is_only(text: &str, found: &[Variable]) -> bool {
     found.len() == 1 && text.starts_with("${") && text.find('}') == Some(text.len() - 1)
 }
 
-fn failed(file: &str) -> impl FnOnce(TlsFileProblem) -> NotSent + use<> {
+/// `field` is the one that names `file`.
+pub(super) fn failed(
+    field: TlsField,
+    file: &str,
+) -> impl FnOnce(TlsFileProblem) -> NotSent + use<> {
     let file = file.to_owned();
-    move |problem| NotSent::TlsFile { file, problem }
+    move |problem| NotSent::TlsFile {
+        field,
+        file,
+        problem,
+    }
+}
+
+impl NotSent {
+    /// As an agent is told it: a file of the environment's `[tls]` by its field, and not by where it
+    /// is, which can be in another disk or in another computer.
+    pub(crate) fn without_paths(&self) -> Self {
+        match self {
+            Self::TlsFile { field, problem, .. } => {
+                failed(*field, &field.to_string())(problem.clone())
+            }
+            other => other.clone(),
+        }
+    }
 }
 
 /// How a team's authority is told from the other files of its folder.
@@ -129,7 +181,8 @@ fn authorities(
     vetted: Option<&Vetted>,
 ) -> Result<Vec<CertificateDer<'static>>, NotSent> {
     let mut authorities = Vec::new();
-    for file in &tls.authorities {
+    for (n, file) in tls.authorities.iter().enumerate() {
+        let failed = || failed(TlsField::Authority(n + 1), file);
         let text = authority(
             environment.folder(),
             &environment.beside(),
@@ -137,14 +190,14 @@ fn authorities(
             file,
         )
         .and_then(|path| read(&path))
-        .map_err(failed(file))?;
+        .map_err(failed())?;
         if environment.of() == FileOf::Team {
             let vetted = vetted.ok_or(DraftProblem::NotTrusted)?;
             vetted
                 .check_bytes(authority_item(file), &text)
                 .map_err(DraftProblem::FileNotTrusted)?;
         }
-        authorities.extend(certificates_in(&text).map_err(failed(file))?);
+        authorities.extend(certificates_in(&text).map_err(failed())?);
     }
     Ok(authorities)
 }
@@ -162,13 +215,15 @@ pub(super) fn tls_after_clear(
     })
 }
 
-/// What `tls` says, with its files read.
+/// What `tls` says, with its files read; or the password of the client certificate, which the
+/// person has to say. `typed` is the one that they already said.
 pub(super) fn tls_settings(
     environment: &OpenEnvironment,
     tls: &Tls,
+    typed: Option<&TypedPassword>,
     sources: &SecretSources,
     vetted: Option<&Vetted>,
-) -> Result<TlsSettings, NotSent> {
+) -> Result<Result<TlsSettings, AskedSecret>, NotSent> {
     // Nobody is asked about a server that is not verified.
     let authorities = if tls.is_unverified() {
         Vec::new()
@@ -177,35 +232,20 @@ pub(super) fn tls_settings(
     };
     let identity = match (&tls.client_certificate, &tls.client_key) {
         (Some(certificate), Some(key)) => {
-            let user = persons_variables(environment, [certificate, key].into_iter())?;
-            let at = |file: &str| {
-                let named = vars::expand(file, &user, sources.environment.as_ref())
-                    .map_err(|_| TlsFileProblem::NoValue)?;
-                persons_file(environment, &named)
-            };
-            let chain = at(certificate)
-                .and_then(|path| certificates(&path))
-                .map_err(failed(certificate))?;
-            let private = at(key)
-                .and_then(|path| private_key(&path))
-                .map_err(failed(key))?;
-            let identity = ClientIdentity::new(chain, private).map_err(|problem| {
-                let file = match problem {
-                    IdentityProblem::AnotherKey | IdentityProblem::BadKey => key,
-                    IdentityProblem::BadCertificate => certificate,
-                };
-                failed(file)(TlsFileProblem::Identity(problem))
-            })?;
-            Some(identity)
+            let read = client_identity::read(environment, tls, [certificate, key], typed, sources);
+            match read? {
+                Ok(identity) => Some(identity),
+                Err(asked) => return Ok(Err(asked)),
+            }
         }
         // A file with only one of them does not load.
         (Some(_) | None, None) | (None, Some(_)) => None,
     };
-    Ok(TlsSettings {
+    Ok(Ok(TlsSettings {
         authorities,
         identity,
         unverified: tls.is_unverified(),
-    })
+    }))
 }
 
 /// Where an authority is. A team's is in its folder, whatever links there are on the way.
@@ -258,7 +298,10 @@ pub(super) fn check_authorities(
 }
 
 /// Where `file`, with nothing left to replace, is: from the person's own environment, or whole.
-fn persons_file(environment: &OpenEnvironment, file: &str) -> Result<PathBuf, TlsFileProblem> {
+pub(super) fn persons_file(
+    environment: &OpenEnvironment,
+    file: &str,
+) -> Result<PathBuf, TlsFileProblem> {
     match environment.of() {
         FileOf::Person => Ok(environment.beside().join(file)),
         FileOf::Team if Path::new(file).is_absolute() => Ok(PathBuf::from(file)),
@@ -276,7 +319,7 @@ fn unread(error: &io::Error) -> TlsFileProblem {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, TlsFileProblem> {
+pub(super) fn read(path: &Path) -> Result<Vec<u8>, TlsFileProblem> {
     // Before opening it: a pipe would wait for somebody to write in it.
     let meta = std::fs::metadata(path).map_err(|error| unread(&error))?;
     if !meta.is_file() || meta.len() > MOST_BYTES {
@@ -289,22 +332,10 @@ fn certificates(path: &Path) -> Result<Vec<CertificateDer<'static>>, TlsFileProb
     certificates_in(&read(path)?)
 }
 
-fn certificates_in(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, TlsFileProblem> {
+pub(super) fn certificates_in(text: &[u8]) -> Result<Vec<CertificateDer<'static>>, TlsFileProblem> {
     let found: Result<Vec<_>, pem::Error> = CertificateDer::pem_slice_iter(text).collect();
     match found {
         Ok(found) if !found.is_empty() => Ok(found),
         Ok(_) | Err(_) => Err(TlsFileProblem::NoCertificate),
     }
-}
-
-fn private_key(path: &Path) -> Result<PrivateKeyDer<'static>, TlsFileProblem> {
-    let text = read(path)?;
-    PrivateKeyDer::from_pem_slice(&text).map_err(|_| {
-        let has = |words: &str| String::from_utf8_lossy(&text).contains(words);
-        if has("BEGIN ENCRYPTED PRIVATE KEY") || has("Proc-Type: 4,ENCRYPTED") {
-            TlsFileProblem::KeyWithPassword
-        } else {
-            TlsFileProblem::NoKey
-        }
-    })
 }

@@ -19,6 +19,8 @@
 
 mod active;
 mod agent_guard;
+mod client_files;
+mod client_identity;
 mod folder;
 mod graphql_guard;
 mod hosts_guard;
@@ -40,9 +42,9 @@ pub use active::{active_environment, set_active_environment};
 pub use agent_guard::{NotForAgent, Writing};
 pub(crate) use folder::UntilItFails;
 pub use folder::{
-    Cell, ChangeError, Column, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment,
-    OpenError, OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles, SecretsInCopy,
-    SecretsToCopy, UsedBy,
+    Cell, ChangeError, Column, EnvironmentEntry, Environments, EnvironmentsFolder, NewSecrets,
+    OpenEnvironment, OpenError, OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles,
+    SecretsInCopy, SecretsToCopy, UsedBy,
 };
 pub(crate) use hosts_guard::HostRules;
 pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
@@ -52,12 +54,12 @@ pub use preparing::{
 };
 pub use preview::{BodyPiece, HeaderShown, Piece, Preview};
 pub use reading::{EnvironmentProblem, InvalidEnvironment};
-pub use secret_values::{AskedSecret, Renamed, Shown, ValueError};
+pub use secret_values::{AskedSecret, Renamed, SecretOf, Shown, ValueError};
 pub(crate) use secret_values::{Texts, Values, texts_in};
 pub(crate) use send_guard::covers;
 pub(crate) use send_guard::is_read;
 pub use send_guard::{Keeping, Question, Why};
-pub use tls_files::TlsFileProblem;
+pub use tls_files::{TlsField, TlsFileProblem};
 pub(crate) use tunnel::{KNOWN_HOSTS_FILE, TeamsTunnel, team_known_hosts, team_profiles};
 pub use tunnel::{TunnelProblem, from_home};
 pub use types::{Asks, EnvironmentType};

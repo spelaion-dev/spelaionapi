@@ -9,8 +9,10 @@ use std::time::Duration;
 use spelaion_files::secret_reading::SecretSources;
 use spelaion_files::vars;
 
+use super::client_identity;
 use super::graphql_guard::mutations;
 use super::preparing::{NotSent, Ready, Step, Unsent, persons_variables};
+use super::secret_values::SecretOf;
 use super::send_guard::{Why, is_read, other_methods, read_hosts};
 use crate::send::Redirects;
 
@@ -34,7 +36,7 @@ pub enum NotForAgent {
     Writes { method: Writing },
     #[error("the person has to type the secret of {}", names.join(", "))]
     AsksSecrets {
-        /// The variables'.
+        /// The variables', and the field of a client certificate's.
         names: Vec<String>,
     },
     #[error("its environment asks the person before every send")]
@@ -110,7 +112,11 @@ impl Unsent {
         let mut ready = match self.prepare(sources)? {
             Step::Ready(ready) => *ready,
             Step::AskSecrets(asked) => {
-                let names = asked.asked().iter().map(|one| one.name.clone());
+                let names = asked.asked().iter().map(|one| match one.of {
+                    SecretOf::Variable => one.name.clone(),
+                    // Where the person has their file is not said.
+                    SecretOf::ClientKey => client_identity::FIELD.to_owned(),
+                });
                 return Err(NotForAgent::AsksSecrets {
                     names: names.collect(),
                 });

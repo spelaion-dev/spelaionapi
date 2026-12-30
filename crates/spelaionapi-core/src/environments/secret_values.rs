@@ -162,8 +162,17 @@ impl Values {
 pub struct AskedSecret {
     /// The variable's.
     pub name: String,
+    pub of: SecretOf,
     /// The entry of the keychain that it can be kept in; `None`: it is asked for each time.
     pub(super) entry: Option<String>,
+}
+
+/// What a secret that is asked for is of.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum SecretOf {
+    Variable,
+    /// The client certificate: it is the password of its key, or of the file that has both.
+    ClientKey,
 }
 
 impl AskedSecret {
@@ -284,6 +293,7 @@ pub(super) fn read_values(
             }
             ReadSecret::Ask { remember_in } => asked.push(AskedSecret {
                 name: name.clone(),
+                of: SecretOf::Variable,
                 entry: remember_in,
             }),
         }

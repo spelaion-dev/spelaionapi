@@ -4,7 +4,7 @@
 use std::collections::BTreeMap;
 
 use schemars::JsonSchema;
-use serde::{Deserialize, Serialize};
+use serde::Serialize;
 
 /// The `schema_version` of an environment: what this version writes, and the newest it reads.
 pub const ENVIRONMENT_SCHEMA_VERSION: u32 = 1;
@@ -63,8 +63,8 @@ impl Default for Environment {
 }
 
 /// How its servers are verified, and who this side is for them. A file is named by its whole path
-/// or from the environment's, and has PEM.
-#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+/// or from the environment's, and has PEM; the client certificate and its key can be in a `.pfx`.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, JsonSchema)]
 #[serde(deny_unknown_fields)]
 pub struct Tls {
     /// The files of the authorities that are trusted besides the system's. A team's are beside
@@ -76,9 +76,13 @@ pub struct Tls {
     /// team's file it is one of them, since each person has their own.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_certificate: Option<String>,
-    /// The file of its private key, without a password. It can be the same one.
+    /// The file of its private key. It can be the same one, and is with a `.pfx`.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub client_key: Option<String>,
+    /// Where the password of that key is, or of the `.pfx`. Without this field, the person is
+    /// asked for it each time that the file has one.
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub client_key_password: Option<SecretAt>,
     /// `false`: anybody can be the server. Only in the person's own file.
     #[serde(skip_serializing_if = "Option::is_none")]
     pub verify: Option<bool>,

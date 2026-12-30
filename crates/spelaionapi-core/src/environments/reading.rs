@@ -28,6 +28,9 @@ pub enum EnvironmentProblem {
     SameButCase,
     #[error("it is a text, or `{{ secret = \"…\" }}`")]
     NotValue,
+    /// What there is in its place may be the password.
+    #[error("it is `{{ secret = \"…\" }}`, which says where the password is")]
+    NotSecret,
     #[error("{0}")]
     Reference(ReferenceProblem),
     /// What is in it is not repeated: it may be a part of a secret.
@@ -96,9 +99,42 @@ struct Raw {
     env: Option<String>,
     tunnel: Option<String>,
     hosts: Option<Vec<String>>,
-    tls: Option<Tls>,
+    tls: Option<RawTls>,
     #[serde(default)]
     variables: BTreeMap<String, Spanned<toml::Value>>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawTls {
+    #[serde(default)]
+    authorities: Vec<String>,
+    client_certificate: Option<String>,
+    client_key: Option<String>,
+    client_key_password: Option<toml::Value>,
+    verify: Option<bool>,
+}
+
+impl RawTls {
+    fn read(self) -> Result<Tls, InvalidEnvironment> {
+        let password = match self.client_key_password.map(read_value) {
+            None => None,
+            Some(Some(Value::Secret(at))) => Some(at),
+            Some(Some(Value::Text(_)) | None) => {
+                return Err(InvalidEnvironment {
+                    field: "tls.client_key_password".into(),
+                    problem: EnvironmentProblem::NotSecret,
+                });
+            }
+        };
+        Ok(Tls {
+            authorities: self.authorities,
+            client_certificate: self.client_certificate,
+            client_key: self.client_key,
+            client_key_password: password,
+            verify: self.verify,
+        })
+    }
 }
 
 /// Reads an environment's text. `file` only names it in the problem.
@@ -122,6 +158,10 @@ pub(super) fn parse_environment(
         spans.insert(format!("variables.{name}"), span);
         variables.insert(name, read);
     }
+    let wrong = |InvalidEnvironment { field, problem }| {
+        let span = spans.get(&field).cloned().or_else(|| find(text, &field));
+        FileProblem::at(file, text, span, invalid(field, problem))
+    };
     let environment = Environment {
         schema_version: raw.schema_version,
         name: raw.name,
@@ -129,13 +169,10 @@ pub(super) fn parse_environment(
         env: raw.env,
         tunnel: raw.tunnel,
         hosts: raw.hosts,
-        tls: raw.tls,
+        tls: raw.tls.map(RawTls::read).transpose().map_err(wrong)?,
         variables,
     };
-    check(&environment, of).map_err(|InvalidEnvironment { field, problem }| {
-        let span = spans.get(&field).cloned().or_else(|| find(text, &field));
-        FileProblem::at(file, text, span, invalid(field, problem))
-    })?;
+    check(&environment, of).map_err(wrong)?;
     Ok(environment)
 }
 

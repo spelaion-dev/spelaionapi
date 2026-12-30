@@ -26,8 +26,8 @@ use crate::collections::{
     inside, is_link, link_on_the_way, open_body_file, real_path,
 };
 use crate::environments::{
-    ChangeError, Column, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
-    Renamed, SecretsInCopy, SecretsToCopy, UntilItFails,
+    ChangeError, Column, Environment, Environments, EnvironmentsFolder, NewSecrets,
+    OpenEnvironment, OpenError, Renamed, SecretsInCopy, SecretsToCopy, UntilItFails,
 };
 use crate::problem::{FileProblem, ProblemReason};
 use crate::trust::{TrustedFolders, body_item};
@@ -836,6 +836,19 @@ impl Folders {
     ) -> Result<(), ChangeError> {
         let (environments, placed) = self.environments_to_save(id)?;
         environments.save(&placed.id, was, now, typed, renamed, keychain)
+    }
+
+    /// As `EnvironmentsFolder::save_with`.
+    pub fn save_environment_with(
+        &self,
+        id: &str,
+        was: &Environment,
+        now: &Environment,
+        new: &NewSecrets,
+        keychain: &dyn Keychain,
+    ) -> Result<(), ChangeError> {
+        let (environments, placed) = self.environments_to_save(id)?;
+        environments.save_with(&placed.id, was, now, new, keychain)
     }
 
     pub fn delete_environment(&self, id: &str, keychain: &dyn Keychain) -> Result<(), ChangeError> {

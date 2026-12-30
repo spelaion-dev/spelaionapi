@@ -1,7 +1,7 @@
 import { type ReactNode, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import type { EnvironmentSaysItem_Serialize as EnvironmentSaysItem, EnvironmentTypeItem_Serialize as EnvironmentTypeItem } from "../bindings";
-import { asWritten, type EnvironmentForm, formOf, isKept, PLACES, problemOf, type VariableRow, withFile, withoutVariable, withVariable } from "../environments";
+import { asWritten, type EnvironmentForm, formOf, hasClient, isKept, PLACES, problemOf, type VariableRow, withCertificate, withFile, withoutVariable, withVariable } from "../environments";
 import { typeName } from "../environmentTexts";
 import { seenIn, type SortedBy, sortedBy, viewOf } from "../environmentView";
 import { FileField } from "./FileField";
@@ -11,18 +11,19 @@ import { FormDialog } from "./RequestDialogs";
 /** No type has an empty id, and no network profile an empty name. */
 const NONE = "";
 
+const SECRET_PLACES = PLACES.filter((place) => place !== "text");
+
 /** The value of a variable, or what stands for it: a secret is never shown, and only what was
  *  typed now is in the page. `isMissing`: the keychain has none for it. */
-function ValueField({ row, place, isMissing, onChange }: { row: number; place: VariableRow; isMissing: boolean; onChange: (change: Partial<Pick<VariableRow, "value" | "secret">>) => void }) {
+function ValueField({ label, place, className = "rows-field", isMissing = false, onChange }: { label: string; place: VariableRow; className?: string; isMissing?: boolean; onChange: (change: Partial<Pick<VariableRow, "value" | "secret">>) => void }) {
   const { t } = useTranslation("shell");
-  const label = t("environment.valueOf", { row });
   switch (place.place) {
     case "text":
     case "reference":
       return (
         <input
           type="text"
-          className="rows-field"
+          className={className}
           aria-label={label}
           placeholder={place.place === "reference" ? t("environment.referenceExample") : undefined}
           spellCheck={false}
@@ -35,7 +36,7 @@ function ValueField({ row, place, isMissing, onChange }: { row: number; place: V
       return (
         <input
           type="password"
-          className="rows-field"
+          className={className}
           aria-label={label}
           placeholder={t(!isKept(place) ? "environment.askedFirst" : isMissing ? "environment.lacking" : "environment.kept")}
           spellCheck={false}
@@ -128,7 +129,7 @@ function VariablesTable({ form, missing, onChange }: { form: EnvironmentForm; mi
                 </select>
               </td>
               <td>
-                <ValueField row={row} place={one} isMissing={one.kept !== null && missing.includes(one.kept)} onChange={write} />
+                <ValueField label={t("environment.valueOf", { row })} place={one} isMissing={one.kept !== null && missing.includes(one.kept)} onChange={write} />
               </td>
               <td className="rows-tool">
                 {at < seen.length && (
@@ -186,6 +187,33 @@ function VariablesTable({ form, missing, onChange }: { form: EnvironmentForm; mi
   );
 }
 
+/** Where the password of the client key is, which is not in the file. */
+function KeyPasswordField({ form: { keyPassword }, onChange }: { form: EnvironmentForm; onChange: (change: Partial<EnvironmentForm>) => void }) {
+  const { t } = useTranslation("shell");
+  const id = useId();
+  const write = (change: Partial<VariableRow>) => onChange({ keyPassword: { ...keyPassword, ...change } });
+  return (
+    <div className="field-row field-row-even">
+      <div className="field">
+        <label htmlFor={id}>{t("environment.keyPasswordPlace")}</label>
+        <select id={id} className="input" value={keyPassword.place} onChange={(event) => write({ place: SECRET_PLACES.find((place) => place === event.target.value) ?? "prompt" })}>
+          {SECRET_PLACES.map((place) => (
+            <option key={place} value={place}>
+              {t(`environment.places.${place}`)}
+            </option>
+          ))}
+        </select>
+      </div>
+      {keyPassword.place !== "prompt" && (
+        <div className="field">
+          <span className="field-label">{t("environment.keyPassword")}</span>
+          <ValueField label={t("environment.keyPassword")} place={keyPassword} className="input" onChange={write} />
+        </div>
+      )}
+    </div>
+  );
+}
+
 /** Whom its servers are verified by, and who this side is for them. */
 function TlsFields({ form, onChange, onChoose }: { form: EnvironmentForm; onChange: (change: Partial<EnvironmentForm>) => void; onChoose: () => Promise<string | null> }) {
   const { t } = useTranslation("shell");
@@ -219,7 +247,7 @@ function TlsFields({ form, onChange, onChoose }: { form: EnvironmentForm; onChan
             value={form.clientCertificate}
             describedBy={`${id}-client`}
             onChange={(clientCertificate) => onChange({ clientCertificate })}
-            onChoose={() => void choose((file) => ({ clientCertificate: asWritten(file) }))}
+            onChoose={() => void choose((file) => withCertificate(form, asWritten(file)))}
           />
         </div>
         <div className="field">
@@ -230,6 +258,7 @@ function TlsFields({ form, onChange, onChoose }: { form: EnvironmentForm; onChan
       <p id={`${id}-client`} className="field-help">
         {t("environment.clientHelp")}
       </p>
+      {hasClient(form) && <KeyPasswordField form={form} onChange={onChange} />}
       <div className="field">
         <div className="check-field">
           <input id={`${id}-unverified`} type="checkbox" className="checkbox" checked={form.unverified} aria-describedby={form.unverified ? `${id}-unverified-help` : undefined} onChange={(event) => onChange({ unverified: event.target.checked })} />

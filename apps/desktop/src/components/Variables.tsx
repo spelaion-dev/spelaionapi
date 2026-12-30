@@ -320,7 +320,7 @@ function VariableCard({
     if (environment === null || editing === null || busy) return;
     const { says, value } = editing;
     setBusy(true);
-    const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: { kind: "text", value } } }, [], []);
+    const result = await commands.saveEnvironment(environment.id, says, { ...says, variables: { ...says.variables, [name]: { kind: "text", value } } }, [], [], null);
     await onChanged();
     setBusy(false);
     if (result.status === "error") return setFailure(errorText(t, result.error));

@@ -51,5 +51,27 @@ client_key = "${env:SHOP_KEY}"
   names the field's text, as `${user.shop_certificate}`.
 - `spelaionapi check` refuses a team's file that breaks this, with its line.
 
+## Added since
+Nothing of the decision changes.
+
+- **`client_key_password`** (API-84), one more field of `[tls]`: where the password of the client
+  key is, or of the `.pfx` that has both. It is `{ secret = "…" }`, with the references of
+  ADR-002 and no other way of writing it, so the password is never in the file. In a team's file
+  it starts no program, as every other reference there, and a change of it is reviewed as one of
+  the certificate's variable is.
+- Its own keychain entry is `environment/<environment>/tls/client_key_password`, with the start
+  that a variable's has. Not ending in `/value`, it is never a variable's, nor the siblings' own.
+- Without the field, the person is asked for the password each time that a file has one.
+- A `.pfx` or `.p12` is named in both `client_certificate` and `client_key`. Its kind is known by
+  what it has, never by its name.
+
+```toml
+# .spelaion/environments/live.toml
+[tls]
+client_certificate = "${user.shop_certificate}"
+client_key = "${user.shop_certificate}"
+client_key_password = { secret = "keychain" }
+```
+
 ## Revisit if
 - A certificate or its key can be in the system's keychain, and not only in a file.
