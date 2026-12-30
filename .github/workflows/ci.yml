@@ -60,11 +60,25 @@ jobs:
     timeout-minutes: 5
     outputs:
       code: ${{ steps.diff.outputs.code }}
+      rust-caches: ${{ steps.caches.outputs.prefix }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
           persist-credentials: false
           fetch-depth: 0
+      # Where the Rust caches are, by the start of their key. Once `main` has caches.yml, it saves
+      # them there, where the merge queue can read them too, and no other run does: they would not
+      # fit twice in the 10 GB of the repository. Until then, the pushes to `dev` save them.
+      - id: caches
+        shell: bash
+        run: |
+          if true; then
+            prefix=main-rust
+          else
+            prefix=v0-rust
+          fi
+          echo "prefix=$prefix" >> "$GITHUB_OUTPUT"
+          echo "The Rust caches are the ones that start with $prefix."
       - id: diff
         shell: bash
         env:
@@ -144,10 +158,12 @@ jobs:
         with:
           toolchain: 1.99.1
           components: clippy
-      # The caches are saved only by pushes to `dev` and `main`; pull requests read them.
+      # Every run reads them. Who saves them, "What changed" says. macOS keeps its own: only the
+      # pushes run it, and caches.yml does not build it.
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' }}
+          prefix-key: ${{ runner.os == 'macOS' && 'v0-rust' || needs.changes.outputs.rust-caches }}
+          save-if: ${{ github.event_name == 'push' && (runner.os == 'macOS' || needs.changes.outputs.rust-caches == 'v0-rust') }}
       # What a request is copied as is run for real (`tests/code_languages.rs`). The runners have
       # most of the languages; these are the ones that they lack.
       - name: Install the languages that a request is copied as (Linux)
@@ -228,7 +244,8 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' }}
+          prefix-key: ${{ needs.changes.outputs.rust-caches }}
+          save-if: ${{ github.event_name == 'push' && needs.changes.outputs.rust-caches == 'v0-rust' }}
       - name: The tests that send to them
         run: cargo test --locked -p spelaionapi-core --test send_docker --test route -- --ignored
       - name: The servers' state and logs
@@ -294,7 +311,8 @@ jobs:
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
+          # Not in the merge queue: each group saved 91 MB of its own, which no other run can read.
+          cache: ${{ github.event_name != 'merge_group' && 'npm' || '' }}
           cache-dependency-path: apps/desktop/package-lock.json
       # Fails without a lock file or with one out of date: exactly the versions committed.
       - working-directory: apps/desktop
@@ -337,11 +355,13 @@ jobs:
           toolchain: 1.99.1
       - uses: Swatinem/rust-cache@d1527c8f67ef9af357290475d4af4b0fab8f12e0 # v2.9.3
         with:
-          save-if: ${{ github.event_name == 'push' }}
+          prefix-key: ${{ needs.changes.outputs.rust-caches }}
+          save-if: ${{ github.event_name == 'push' && needs.changes.outputs.rust-caches == 'v0-rust' }}
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
         with:
           node-version: 24
-          cache: npm
+          # Not in the merge queue: each group saved 91 MB of its own, which no other run can read.
+          cache: ${{ github.event_name != 'merge_group' && 'npm' || '' }}
           cache-dependency-path: apps/desktop/package-lock.json
       - working-directory: apps/desktop
         run: npm ci
