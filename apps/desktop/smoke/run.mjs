@@ -185,10 +185,16 @@ async function inMenuOf(name, item) {
   await page.clickButton(item);
 }
 
-/** Runs a command by its name in the palette. */
+/** Runs a command by its name in the palette, once it can do something: Enter does nothing before,
+ *  and what makes it available may still be on its way from the disk. */
 async function byPalette(language, command) {
+  const title = language.palette.commands[command];
   await page.press("P", { ctrl: true, shift: true });
-  await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), language.palette.commands[command]);
+  await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), title);
+  await page.waitFor(
+    `"${title}" to be available in the palette`,
+    `(() => { const one = document.querySelector('dialog[open] [role=option][aria-selected=true]'); return one?.querySelector('.palette-title')?.textContent === ${JSON.stringify(title)} && one.ariaDisabled !== 'true'; })()`,
+  );
   await page.press("Enter");
 }
 
@@ -3902,6 +3908,12 @@ const steps = [
       const other = join(personal, "environments/local.toml");
       writeFileSync(other, 'schema_version = 1\nname = "Local"\n[variables]\nbase = "http://127.0.0.1:8080"\npassword = "hunter2"\n');
       await page.comeBack();
+      // The dialog starts with the environments that are known when it opens. Until the app has read
+      // the files again they can still be the many of before, which can be compared too.
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      await page.waitFor("only the two environments in the menu", `(() => { const all = [...document.querySelectorAll('[role=menuitemradio]')].slice(1).map((one) => one.textContent); return all.length === 2 && ["Live", "Local"].every((name) => all.some((one) => one.startsWith(name))); })()`);
+      await page.press("Escape");
+      await page.waitFor("the menu closed", "!document.querySelector('[role=menu]')");
       await byPalette(texts.es, "compare_environments");
       await page.waitForDialog(environment.compareTitle);
       await page.waitFor("the columns", "document.querySelectorAll('dialog[open] thead th').length === 3");
