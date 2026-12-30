@@ -40,9 +40,11 @@ static USER_INFO: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(r"^\s*(?:[A-Za-z][\w+.-]*:)?//([^/?#\s]*)@").expect("a regular expression")
 });
 
-/// The user and the password of an address that is anywhere in a text.
+/// The user and the password of an address that is anywhere in a text. Its slashes may be escaped,
+/// as a JSON can have them: `\/`, `\u002F`, and with more `\` when it was inside another one.
 static USERS: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r#"//([^/?#\s"'<>@]+:[^/?#\s"'<>]*)@"#).expect("a regular expression")
+    Regex::new(r#"(?:\\*/|\\+u002[Ff]){2}([^/?#\s"'<>@]+:[^/?#\s"'<>]*)@"#)
+        .expect("a regular expression")
 });
 
 /// `name=` or `name: `, in a text that says nothing else of itself. Its quotes may be escaped.
@@ -2002,6 +2004,45 @@ pub(crate) mod tests {
             r#"{"a": "https://a.test is down: tell ana@b.test", "b": "at 10:30, ana@b.test"}"#,
             r#"{"a": "mailto:ana@b.test", "b": "https://ana@a.test/x"}"#,
             "<a>https://a.test:80 is down, tell ana@b.test</a>",
+        ] {
+            assert_eq!(places_in_body(text), [], "{text}");
+        }
+    }
+
+    /// Whoever writes a JSON may escape each `/`, and a line of a log or a part of an answer has
+    /// it so, with no document around it that says how to read it.
+    #[test]
+    fn who_sends_an_address_with_its_slashes_escaped_is_hidden() {
+        for (text, expected) in [
+            (
+                r#"10:30 sent {"to":"https:\/\/ana:hunter2@a.test\/x"} ok"#,
+                r#"10:30 sent {"to":"https:\/\/~@a.test\/x"} ok"#,
+            ),
+            // The end of an answer, and a JSON that was in another one.
+            (
+                r#"b","to":"https:\/\/ana:hunter2@a.test"}]"#,
+                r#"b","to":"https:\/\/~@a.test"}]"#,
+            ),
+            (
+                r#"got {\"to\":\"https:\\/\\/ana:hunter2@a.test\"}"#,
+                r#"got {\"to\":\"https:\\/\\/~@a.test\"}"#,
+            ),
+            // How the script of a page has it.
+            (
+                r#"window.a={to:"https:\u002F\u002Fana:hunter2@a.test"}"#,
+                r#"window.a={to:"https:\u002F\u002F~@a.test"}"#,
+            ),
+            (
+                r#"a https:\/\/b.test,https:\/\/ana:hunter2@a.test"#,
+                r#"a https:\/\/b.test,https:\/\/~@a.test"#,
+            ),
+        ] {
+            assert_eq!(hidden(text, &places_in_body(text)), expected);
+            assert_eq!(Hiding::new("~").whole_body(text), expected);
+        }
+        for text in [
+            r#"10:30 sent {"to":"https:\/\/a.test:80\/x","of":"ana@b.test"}"#,
+            r"at C:\ana\/b:c@d and https:\/\/{{user}}:{{password}}@a.test",
         ] {
             assert_eq!(places_in_body(text), [], "{text}");
         }

@@ -963,6 +963,17 @@ fn answer_with(more: &str, body: impl AsRef<[u8]>) -> Vec<u8> {
     [head.as_bytes(), body].concat()
 }
 
+/// A line of a log is no JSON, though it has what one has.
+#[tokio::test]
+async fn who_sends_an_address_in_a_log_is_not_told() {
+    let line = r#"10:30 sent {"to":"https:\/\/ana:pw-of-ana@a.test\/x"}"#;
+    let server = says(answer_with("", line)).await;
+    let person = Person::new(&server);
+    let answered = person.send("shop/orders", "dev").await.unwrap();
+    let told = r#"10:30 sent {"to":"https:\/\/***@a.test\/x"}"#;
+    assert_eq!(answered.body.as_deref(), Some(told));
+}
+
 /// One answer can be matched with another, and stays the JSON that it is.
 #[tokio::test]
 async fn what_something_is_called_in_a_path_is_told() {
