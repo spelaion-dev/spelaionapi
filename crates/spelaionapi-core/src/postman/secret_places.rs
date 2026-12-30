@@ -76,9 +76,15 @@ pub(crate) fn sensitive_in(auth: &Value) -> Vec<Sensitive> {
             }
             Value::Array(all) => {
                 for one in all {
-                    match (one.get("key"), one.get("value")) {
-                        (Some(name), Some(value)) => fields.push((text_of(name), text_of(value))),
-                        _ => left.push(one),
+                    match row_of(one) {
+                        // What is sent besides when a token is asked for, each with its name.
+                        Some((_, Value::Array(more)))
+                            if more.iter().all(|one| row_of(one).is_some()) =>
+                        {
+                            left.extend(one.get("value"));
+                        }
+                        Some((name, value)) => fields.push((text_of(name), text_of(value))),
+                        None => left.push(one),
                     }
                 }
             }
@@ -87,6 +93,12 @@ pub(crate) fn sensitive_in(auth: &Value) -> Vec<Sensitive> {
         found.extend(sensitive_of(fields));
     }
     found
+}
+
+/// What `one` is called and its value, when it is a row of a list: a program says `key` and
+/// another `name`.
+fn row_of(one: &Value) -> Option<(&Value, &Value)> {
+    Some((one.get("key").or(one.get("name"))?, one.get("value")?))
 }
 
 /// The same, of the fields of one way.

@@ -28,6 +28,8 @@ pub(crate) struct Theirs {
     pub environments: Named<Variables>,
     /// The names of the variables that others have too, each with a copy of its own.
     pub shared: BTreeSet<String>,
+    /// Those of its own that it has instead of the one that others have with that name.
+    pub instead: BTreeSet<String>,
     /// How many of `environments`, the last ones, others have too.
     pub in_common: usize,
     pub left_out: Vec<LeftOut>,
@@ -304,6 +306,7 @@ pub(super) fn as_postman(
         base,
         environments,
         shared,
+        instead,
         in_common,
         mut left_out,
     } = theirs;
@@ -341,6 +344,7 @@ pub(super) fn as_postman(
     };
     let shared = Shared {
         names: shared.into_iter().filter_map(called).collect(),
+        instead: instead.into_iter().filter_map(called).collect(),
         environments: in_common,
     };
     if let [says] = found.as_mut_slice() {

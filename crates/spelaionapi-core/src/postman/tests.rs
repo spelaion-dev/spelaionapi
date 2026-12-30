@@ -617,10 +617,33 @@ fn a_way_that_is_not_here_never_becomes_what_the_folder_says() {
     assert_eq!(whats(&import), [&What::Auth("digest".into())]);
 }
 
+/// The query of an address says nothing of the server: a key is a secret there too.
+#[test]
+fn a_variable_in_the_query_of_an_address_is_no_server() {
+    for hook in [
+        "http://a.example?x={{plain}}",
+        "http://a.example/?x={{plain}}",
+    ] {
+        let import = read(&[collection(json!({
+            "item": [
+                { "name": "a", "request": { "url": "{{hook}}" } },
+                { "name": "b", "request": { "url": "http://a",
+                    "header": [{ "key": "X-Api-Key", "value": "{{plain}}" }] } },
+            ],
+            "variable": [{ "key": "hook", "value": hook }, { "key": "plain", "value": SECRET }],
+        }))]);
+        assert!(secrets(&import).contains(&"plain".to_owned()), "{hook}");
+    }
+}
+
 /// Its variable is in the file of the environment all the same.
 #[test]
 fn a_variable_of_a_credential_that_is_not_sent_is_a_secret() {
     let row = |name: &str, value: &str| json!([{ "key": name, "value": value }]);
+    let more = |name: &str, value: &str| {
+        let more = json!([{ "key": "tokenRequestParams", "value": row(name, value) }]);
+        json!({ "type": "oauth2", "oauth2": more })
+    };
     for (auth, expected) in [
         (
             json!({ "type": "oauth2", "oauth2": row("clientSecret", "{{shared}}") }),
@@ -643,6 +666,9 @@ fn a_variable_of_a_credential_that_is_not_sent_is_a_secret() {
             json!({ "type": "oauth2", "oauth2": row("accessTokenUrl", "{{shared}}/token") }),
             vec![],
         ),
+        // What is sent when a token is asked for: who it is for, and more.
+        (more("audience", "https://{{shared}}/v2"), vec![]),
+        (more("client_password", "{{shared}}"), vec!["shared"]),
     ] {
         let import = read(&[collection(json!({
             "item": [{ "name": "a", "request": { "url": "http://a", "auth": auth } }],

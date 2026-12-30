@@ -508,7 +508,8 @@ fn read(
         if reader.work.is_too_much() || written.is_too_much() {
             return Err(NotPostman::TooLarge);
         }
-        for name in shared.names.values_mut() {
+        let names = shared.names.values_mut();
+        for name in names.chain(shared.instead.values_mut()) {
             *name = reader.names.of(name);
         }
     }
