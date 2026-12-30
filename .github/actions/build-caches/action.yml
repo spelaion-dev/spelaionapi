@@ -18,7 +18,8 @@ runs:
     # says only changes when it gets to `main`.
     - name: Take the variables of ci.yml
       shell: bash
-      run: sed -n '/^env:$/,/^$/s/^  \([A-Z0-9_]*\): /\1=/p' .github/workflows/ci.yml >> "$GITHUB_ENV"
+      run: |
+        sed -n '/^env:$/,/^$/s/^  \([A-Z0-9_]*\): /\1=/p' .github/workflows/ci.yml >> "$GITHUB_ENV"
     # `aws-lc-sys` notes one of its files by its short name (AWS-LC~2.0), and is built again, with
     # all that uses TLS, when that file is gone. The number is the order in which the folders were
     # made, and restoring a cache makes them in another. Without short names, it notes the long one.
