@@ -239,6 +239,66 @@ fn an_example_is_its_data_or_what_is_written() {
     );
 }
 
+/// With its name, as the text of 3.2 has it, whatever says how it is written.
+#[test]
+fn a_parameter_is_what_is_written_without_its_name() {
+    let read = |says: &str| {
+        let says = format!("parameters: [{{ in: query, name: filter, required: true, {says} }}]");
+        let (request, import) = one_3_2(&says, "");
+        let rows = rows(&request.query).into_iter();
+        let rows = rows.map(|(name, value, _)| format!("{name}={value}"));
+        let rows = rows.collect::<Vec<_>>().join(" ");
+        let is_told = whats(&import).contains(&&What::Part("serializedValue".to_owned()));
+        (rows, is_told)
+    };
+    let of = |how: &str, value: &str| {
+        read(&format!(
+            "{how}, examples: {{ one: {{ serializedValue: '{value}' }} }}"
+        ))
+    };
+    let json = "content: { application/json: { schema: { type: object } } }";
+    for (how, value, expected) in [
+        (
+            "style: deepObject",
+            "filter%5Bcolour%5D=red&filter%5Bsize%5D=a%20b",
+            "filter[colour]=red filter[size]=a b",
+        ),
+        (
+            "style: deepObject, explode: true",
+            "filter[colour]=red",
+            "filter[colour]=red",
+        ),
+        (
+            json,
+            "filter=%7B%22colour%22%3A%22a%26b%22%7D",
+            "filter={\"colour\":\"a&b\"}",
+        ),
+        (json, "{\"colour\":\"a=b\"}", "filter={\"colour\":\"a=b\"}"),
+        ("content: { text/plain: {} }", "filter=a%3Db", "filter=a=b"),
+        // A list of names is no object with a secret.
+        (
+            "explode: false, schema: { type: array }",
+            "filter=password,name",
+            "filter=password,name",
+        ),
+        ("explode: false", "filter=R,100,G,200", "filter=R,100,G,200"),
+    ] {
+        assert_eq!(of(how, value), (expected.to_owned(), false), "{value}");
+    }
+    // What cannot be read as this one is told, and nothing is made up.
+    for (how, value) in [
+        ("style: deepObject", "colour=red"),
+        ("style: deepObject", "filter%5Ba%5D%5Bb%5D=red"),
+        ("style: deepObject", "filter%5Ba%5D=red&filter%5Ba%5D=blue"),
+        ("explode: false", "colour=red"),
+        (json, "other=%7B%7D"),
+        (json, "filter=%7B%7D&other=1"),
+        (json, "filter=1&filter=2"),
+    ] {
+        assert_eq!(of(how, value), ("filter=".to_owned(), true), "{value}");
+    }
+}
+
 #[test]
 fn an_xml_says_which_node_each_field_is() {
     let xml = body(
@@ -296,6 +356,26 @@ fn where_a_document_says_that_it_is_is_never_asked_for() {
     assert!(asked.is_empty());
 }
 
+/// It is somebody else's, and each file that is named is looked for from there.
+#[test]
+fn a_long_address_of_its_own_is_not_kept_for_each_file() {
+    let long = "a".repeat(300_000);
+    let own = |n: usize| {
+        let same = "{ $ref: 'https://a.example/all.yaml#/a' }";
+        format!("  /a{n}: {{ get: {{ parameters: [{{ $ref: 'b{n}.yaml' }}, {same}] }} }}\n")
+    };
+    let paths: String = (0..5_000).map(own).collect();
+    for version in ["3.1.0", "3.2.0"] {
+        let text = format!("$self: https://a.example/{long}\n{}", api(&paths, ""));
+        let text = text.replace("openapi: 3.1.0", &format!("openapi: {version}"));
+        let started = std::time::Instant::now();
+        let import = import(&text);
+        assert_eq!(import.collections()[0].requests, 5_000);
+        assert_eq!(import.left_out.len(), 5_001);
+        assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
+    }
+}
+
 /// Two that only have the same name are not the same secret.
 #[test]
 fn a_scheme_can_be_said_by_its_place() {
@@ -333,6 +413,20 @@ fn what_3_2_adds_has_the_same_limits() {
     ] {
         is_refused_soon(path, &more);
     }
+    // Tags that say nothing new are looked at too.
+    let many = vec!["a"; 100_000].join(", ");
+    for tag in [
+        "{ name: a }",
+        "{ name: a, parent: b }",
+        "{ name: a, kind: badge }",
+    ] {
+        let more = format!("pathItems: {{ a: {{ get: {{ tags: [{many}] }} }} }}");
+        is_refused_soon_with(
+            "{ $ref: '#/components/pathItems/a' }",
+            &more,
+            &format!("tags: [{tag}]"),
+        );
+    }
     // Schemas that have themselves, in a query.
     let (_, import) = one_3_2(
         "parameters: [{ in: querystring, name: a, content: { application/x-www-form-urlencoded: { schema: { $ref: '#/components/schemas/S' } } } }]",
@@ -354,6 +448,24 @@ fn a_secret_is_found_in_what_3_2_adds() {
         format!(
             "parameters: [{{ in: {at}, name: filter, required: true, examples: {{ one: {{ {says} }} }} }}]"
         )
+    };
+    let written_as = |at: &str, how: &str, value: &str| {
+        format!(
+            "parameters: [{{ in: {at}, name: filter, required: true, {how}, examples: {{ one: {{ serializedValue: '{value}' }} }} }}]"
+        )
+    };
+    let json = |schema: &str, value: &str| {
+        written_as(
+            "query",
+            &format!("content: {{ application/json: {{ {schema} }} }}"),
+            value,
+        )
+    };
+    let deep = |schema: &str, value: &str| {
+        written_as("query", &format!("style: deepObject, {schema}"), value)
+    };
+    let together = |at: &str, schema: &str, value: &str| {
+        written_as(at, &format!("explode: false, {schema}"), value)
     };
     let body = |says: &str| format!("requestBody: {{ content: {{ {says} }} }}");
     let own = "schema: { properties: { mine: { type: string, format: password } } }";
@@ -449,6 +561,60 @@ fn a_secret_is_found_in_what_3_2_adds() {
         whole(
             "schema: { properties: { mine: { type: string, format: password, example: 7712034 } } }",
         ),
+        // Two things in an element, one of them its text.
+        body(
+            "application/xml: { schema: { properties: { a: { type: integer }, password: { example: hunter2, xml: { nodeType: text } } } } }",
+        ),
+        body(
+            "application/xml: { schema: { properties: { a: { type: integer }, mine: { format: password, example: hunter2, xml: { nodeType: cdata } } } } }",
+        ),
+        body(
+            "application/xml: { schema: { properties: { a: { type: integer }, mine: { format: password, example: hunter2, xml: { nodeType: text } } } } }",
+        ),
+        // A parameter as it is sent, that is a JSON or has its fields in its name.
+        json(own, "filter=%7B%22mine%22%3A%22hunter2%22%7D"),
+        json(own, "filter=%7B%22mine%22%3A7712034%7D"),
+        json(
+            own,
+            "filter=%7B%22a%22%3A%5B1%5D%2C%22mine%22%3A%5B%22hunter2%22%5D%7D",
+        ),
+        json(map, "filter=%7B%22my%20name%22%3A%22hunter2%22%7D"),
+        json("schema: {}", "filter=%7B%22password%22%3A%22hunter2%22%7D"),
+        json("schema: { format: password }", "filter=%22hunter2%22"),
+        json(own, "{\"mine\": \"hunter2\"}"),
+        json(own, "mine=hunter2"),
+        deep(own, "filter%5Bmine%5D=hunter2"),
+        deep(own, "filter%5Bmine%5D%5Ba%5D=hunter2"),
+        deep(map, "filter%5Bone%5D=hunter2"),
+        deep("schema: {}", "filter%5Bpassword%5D=hunter2"),
+        together("query", own, "filter=mine,hunter2"),
+        together("query", map, "filter=one,hunter2"),
+        together("query", "schema: {}", "filter=password,hunter2"),
+        together("header", own, "mine,hunter2"),
+        together(
+            "query",
+            &own.replace("format", "example: x, format"),
+            "filter=a,1,mine,hunter2",
+        ),
+        together("path", own, "mine,hunter2"),
+        together("path", own, "a,1,mine,7712034"),
+        together("path", &format!("style: label, {own}"), ".mine,hunter2"),
+        together(
+            "path",
+            &format!("style: matrix, {own}"),
+            ";filter=mine,hunter2",
+        ),
+        written_as(
+            "query",
+            &format!("style: pipeDelimited, {own}"),
+            "filter=mine%7Chunter2",
+        ),
+        written_as(
+            "header",
+            &format!("explode: true, {own}"),
+            "a=1,mine=hunter2",
+        ),
+        written_as("path", &format!("explode: true, {own}"), "mine=hunter2,a=1"),
         one("query", "serializedValue: 'password=hunter2'"),
         one("query", "dataValue: { password: hunter2 }"),
         one("header", "dataValue: { password: hunter2 }"),
@@ -484,7 +650,8 @@ fn a_secret_is_found_in_what_3_2_adds() {
             "{form}: {{ example: {{ a: {{ password: hunter2 }} }}, encoding: {{ a: {{ explode: false }} }} }}"
         )),
     ] {
-        let (files, ..) = written(&one_3_2(&says, "").1);
+        let path = format!("  /a/{{filter}}: {{ post: {{ {says} }} }}");
+        let (files, ..) = written(&import(&api_3_2(&path, "")));
         let has =
             |(_, text): &(PathBuf, String)| text.contains("hunter2") || text.contains("7712034");
         if files.iter().any(has) {
@@ -513,4 +680,31 @@ fn a_secret_of_the_name_of_a_server_is_in_no_name() {
     assert_eq!(import.environments[0].name, "Shop (Trial, password: …)");
     let there = format!("{:?} {:?}", variables(&import, 0), import.left_out);
     assert!(!there.contains("hunter2"), "{there}");
+}
+
+/// Wherever what 3.2 adds has a text for people.
+#[test]
+fn a_secret_of_a_description_is_in_no_file() {
+    let form = "application/x-www-form-urlencoded";
+    for secret in [
+        "password: hunter2",
+        "<password>hunter2</password>",
+        "mine: hunter2",
+    ] {
+        let tags = format!(
+            "tags: [{{ name: a, description: \"{secret}\\nOf a tag.\", parent: b }}, {{ name: b, description: \"{secret}\\nOf its parent.\" }}]"
+        );
+        let field = format!("description: \"{secret}\\nOf a field.\"");
+        let whole = format!(
+            "{{ in: querystring, name: q, description: \"{secret}\\nOf all.\", content: {{ {form}: {{ schema: {{ properties: {{ x: {{}}, y: {{ {field} }}, mine: {{ format: password }} }} }} }} }} }}"
+        );
+        let paths = format!("  /a: {{ get: {{ tags: [a], parameters: [{whole}] }} }}");
+        let import = import(&api_3_2(&paths, &tags));
+        let (files, ..) = written(&import);
+        let text: String = files.into_iter().map(|(_, text)| text).collect();
+        for of in ["Of a tag.", "Of its parent.", "Of a field.", "Of all."] {
+            assert!(text.contains(of), "{of} {text}");
+        }
+        assert!(!text.contains("hunter2"), "{secret}: {text}");
+    }
 }

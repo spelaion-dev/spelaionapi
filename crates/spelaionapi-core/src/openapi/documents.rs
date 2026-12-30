@@ -17,6 +17,9 @@ use crate::secrets::Said;
 
 /// Files that a document can be in. One with more is told what is not read.
 const MOST_FILES: usize = 200;
+/// The longest address that a file can say that it is in. Each file that it names is looked for
+/// from there.
+const LONGEST_OWN: usize = 2_000;
 /// References that only say where another one is.
 const MOST_STEPS: usize = 32;
 
@@ -136,28 +139,40 @@ struct File {
     /// Where it says that it is (`$self`, since OpenAPI 3.2). It is a name that the others can
     /// call it by, and nothing is ever asked for there.
     own: Option<String>,
+    /// The same, when it is a whole address.
+    base: Option<Url>,
+    /// Which one is each of the files that it names, by how it names them.
+    leads: HashMap<String, Option<usize>>,
 }
 
 impl File {
     fn new(name: String, node: Node) -> Self {
         let own = node.get("$self").and_then(Node::as_text);
-        let own = own.map(|own| split(own).0).filter(|own| !own.is_empty());
-        let own = own.map(|own| address(None, own));
-        Self { name, node, own }
+        let own = own.map(|own| split(own).0);
+        let own = own.filter(|own| (1..=LONGEST_OWN).contains(&own.len()));
+        let base = own.and_then(|own| Url::parse(own).ok());
+        let own = own.map(|own| base.as_ref().map_or(own, Url::as_str).to_owned());
+        Self {
+            name,
+            node,
+            own,
+            base,
+            leads: HashMap::new(),
+        }
+    }
+
+    /// What `file` is the address of when it is named here.
+    fn address(&self, file: &str) -> String {
+        let whole = match &self.base {
+            Some(base) => base.join(file),
+            None => Url::parse(file),
+        };
+        whole.map_or_else(|_| file.to_owned(), String::from)
     }
 }
 
-/// What `file` is the address of when it is named in what says that it is in `own`.
-fn address(own: Option<&str>, file: &str) -> String {
-    let whole = match own.and_then(|own| Url::parse(own).ok()) {
-        Some(own) => own.join(file),
-        None => Url::parse(file),
-    };
-    whole.map_or_else(|_| file.to_owned(), String::from)
-}
-
-/// A file that is named, and its address there.
-type Named = (String, String);
+/// A file that is named: what it is told as, the one that names it and how.
+type Named = (String, usize, String);
 
 /// A document with the files of it that were read.
 pub(super) struct Documents {
@@ -168,6 +183,8 @@ pub(super) struct Documents {
     pub not_read: Vec<String>,
     /// The files that the person said yes to, and that cannot be read.
     pub failed: Vec<String>,
+    /// Which one says that it is in each address.
+    places: HashMap<String, usize>,
     passwords: OnceLock<Passwords>,
 }
 
@@ -186,6 +203,7 @@ impl Documents {
             can_ask: Vec::new(),
             not_read: Vec::new(),
             failed: Vec::new(),
+            places: HashMap::new(),
             passwords: OnceLock::new(),
         };
         let mut can_ask: Vec<Named> = Vec::new();
@@ -194,39 +212,37 @@ impl Documents {
         let mut left = LARGEST;
         let mut at = 0;
         while let Some(from) = documents.files.get(at) {
-            at += 1;
             let mut named = Vec::new();
             for reference in references(&from.node) {
                 let (file, _) = split(reference);
                 if file.is_empty() {
                     continue;
                 }
-                let address = address(from.own.as_deref(), file);
+                let own = file.to_owned();
                 match (inside(&from.name, file), &folder) {
-                    (Some(name), Some(_)) => named.push(((name, address), true)),
-                    (Some(_), None) | (None, _) => {
-                        named.push(((file.to_owned(), address), false));
-                    }
+                    (Some(name), Some(_)) => named.push(((name, at, own), true)),
+                    (Some(_), None) | (None, _) => named.push(((own.clone(), at, own), false)),
                 }
             }
-            for ((name, address), can_be) in named {
+            at += 1;
+            for ((name, from, own), can_be) in named {
                 if documents.is_read(&name) || !seen.insert(name.clone()) {
                     continue;
                 }
                 let folder = folder.as_deref().filter(|_| can_be);
                 let Some(folder) = folder.filter(|folder| stays_in(folder, &name)) else {
-                    not_read.push((name, address));
+                    not_read.push((name, from, own));
                     continue;
                 };
                 if !allowed.contains(&name) {
                     if can_ask.len() < MOST_FILES {
-                        can_ask.push((name.clone(), address.clone()));
+                        can_ask.push((name.clone(), from, own.clone()));
                     }
-                    not_read.push((name, address));
+                    not_read.push((name, from, own));
                     continue;
                 }
                 if documents.files.len() >= MOST_FILES {
-                    not_read.push((name, address));
+                    not_read.push((name, from, own));
                     continue;
                 }
                 match read_one(folder, &name, &mut left) {
@@ -235,11 +251,14 @@ impl Documents {
                 }
             }
         }
+        documents.look_for_files();
         // One that is read can say that it is what another one names.
         let left = |all: Vec<Named>| {
-            let all = all.into_iter();
-            let left = all.filter(|(_, address)| documents.of_address(address).is_none());
-            left.map(|(name, _)| name).collect()
+            let is_lost = |(name, from, own): Named| {
+                let lost = documents.named(from, &own).is_none();
+                lost.then_some(name)
+            };
+            all.into_iter().filter_map(is_lost).collect()
         };
         let (can_ask, not_read) = (left(can_ask), left(not_read));
         Self {
@@ -253,23 +272,46 @@ impl Documents {
         self.files.iter().any(|file| file.name == name)
     }
 
-    fn of_address(&self, address: &str) -> Option<usize> {
-        let is_it = |file: &File| file.own.as_deref() == Some(address);
-        self.files.iter().position(is_it)
+    /// Finds each file that is named, once: thousands of references can name the same one.
+    fn look_for_files(&mut self) {
+        for (at, file) in self.files.iter().enumerate() {
+            if let Some(own) = &file.own {
+                self.places.entry(own.clone()).or_insert(at);
+            }
+        }
+        let leads_of = |from: &File| {
+            let mut leads = HashMap::new();
+            for reference in references(&from.node) {
+                let (named, _) = split(reference);
+                if !named.is_empty() && !leads.contains_key(named) {
+                    leads.insert(named.to_owned(), self.look_for(from, named));
+                }
+            }
+            leads
+        };
+        let all: Vec<_> = self.files.iter().map(leads_of).collect();
+        for (file, leads) in self.files.iter_mut().zip(all) {
+            file.leads = leads;
+        }
     }
 
     /// Which one is the file `named` in the file `from`: the one that says that it is there, or
     /// the one that is there.
-    fn named(&self, from: usize, named: &str) -> Option<usize> {
-        let from = &self.files[from];
-        let says_where = self.files.iter().any(|file| file.own.is_some());
-        let by_address = says_where.then(|| address(from.own.as_deref(), named));
+    fn look_for(&self, from: &File, named: &str) -> Option<usize> {
+        let by_address = (!self.places.is_empty()).then(|| from.address(named));
         by_address
-            .and_then(|address| self.of_address(&address))
+            .and_then(|address| self.places.get(&address).copied())
             .or_else(|| {
                 let name = inside(&from.name, named)?;
                 self.files.iter().position(|file| file.name == name)
             })
+    }
+
+    fn named(&self, from: usize, named: &str) -> Option<usize> {
+        let from = &self.files[from];
+        let known = from.leads.get(named).copied();
+        // What is no reference can name one too: who sends a request.
+        known.unwrap_or_else(|| self.look_for(from, named))
     }
 
     pub fn first(&self) -> At<'_> {
@@ -549,6 +591,20 @@ mod tests {
         for (field, lost) in [("round", "#/trip"), ("gone", "#/no"), ("named", "#there")] {
             let lost = Lost::NotThere(lost.to_owned());
             assert_eq!(at(field).err(), Some(lost), "{field}");
+        }
+    }
+
+    /// What is longer than any address is no name of it.
+    #[test]
+    fn a_document_is_in_an_address_that_somebody_would_write() {
+        let start = "https://a.example/";
+        for (more, is_one) in [(LONGEST_OWN, true), (LONGEST_OWN + 1, false)] {
+            let own = format!("{start}{}", "a".repeat(more - start.len()));
+            let text = format!("$self: {own}\na: {{ $ref: '{own}#/b' }}\nb: {{ it: 1 }}\n");
+            let documents = Documents::new(node(&text), None, &[]);
+            let a = documents.follow(documents.first().get("a").unwrap());
+            assert_eq!(a.is_ok_and(|at| at.get("it").is_some()), is_one);
+            assert_eq!(documents.not_read.is_empty(), is_one);
         }
     }
 

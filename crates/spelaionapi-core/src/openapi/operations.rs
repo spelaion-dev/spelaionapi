@@ -162,8 +162,12 @@ impl<'a> Reader<'a> {
         let [_, says] = operation.of;
         match self.choices.folders {
             FoldersBy::Tag => {
-                let tags = says.list("tags").filter_map(|tag| tag.node.as_text());
-                let tags: Vec<&str> = tags.collect();
+                let mut tags = Vec::new();
+                for tag in says.list("tags").filter_map(|tag| tag.node.as_text()) {
+                    // Each one is looked at, also when it says nothing new.
+                    self.spend(tag.len())?;
+                    tags.push(tag);
+                }
                 let Some(chosen) = of_tags.place_of(&tags) else {
                     return Ok(Vec::new());
                 };

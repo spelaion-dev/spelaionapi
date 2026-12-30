@@ -509,7 +509,7 @@ pub(super) fn said_by(example: At<'_>, is_text: bool) -> Option<(&Node, bool)> {
 }
 
 /// The type of `schema`, said or not. A list of them can say that there may be nothing.
-fn kind(schema: At<'_>) -> Option<&str> {
+pub(super) fn kind(schema: At<'_>) -> Option<&str> {
     let first = || {
         let mut all = schema.list("type").filter_map(|one| one.node.as_text());
         all.find(|kind| *kind != "null")
