@@ -29,5 +29,5 @@ accepts it.
 | [015](0015-documentation.md) | Documentation is the `description`, in Markdown | Proposed |
 | [016](0016-secret-stores.md) | `store:`, a reference to a company's secret store that a team's file can have | Proposed |
 | [017](0017-openapi-of-a-collection.md) | `[openapi]`: a collection remembers the OpenAPI it came from, and each request its operation | Proposed |
-| [018](0018-kept-cookies.md) | Cookies kept after closing the app, encrypted, when the person chooses it: the one exception to "never written to files" | Proposed |
+| [018](0018-kept-cookies.md) | Cookies kept after closing the app, encrypted, when the person chooses it: the one exception to "never written to files" | Accepted |
 | [019](0019-more-options-of-a-send.md) | More `[options]`: how many redirects, one HTTP version, the query as it is written, and not sending or not taking cookies | Proposed |
