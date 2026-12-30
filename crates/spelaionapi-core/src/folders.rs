@@ -17,6 +17,7 @@ use sha2::{Digest, Sha256};
 use spelaion_files::atomic::{self, NewFileMode};
 use spelaion_files::keychain::Keychain;
 use spelaion_files::keychain_names::FolderRoot;
+use spelaion_files::secret_reading::SecretSources;
 use spelaion_files::{FileOf, Secret};
 
 use crate::collections::{
@@ -25,7 +26,8 @@ use crate::collections::{
     inside, is_link, link_on_the_way, open_body_file, real_path,
 };
 use crate::environments::{
-    ChangeError, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError, Renamed,
+    ChangeError, Column, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
+    Renamed, SecretsInCopy,
 };
 use crate::problem::{FileProblem, ProblemReason};
 use crate::trust::{TrustedFolders, body_item};
@@ -738,6 +740,46 @@ impl Folders {
     ) -> Result<String, SaveError> {
         let (environments, placed) = self.environments_to_save(inside.unwrap_or_default())?;
         Ok(placed.beside(environments.create(name)?))
+    }
+
+    /// As `EnvironmentsFolder::secrets_to_copy`.
+    pub fn secrets_to_copy(
+        &self,
+        id: &str,
+        keychain: &dyn Keychain,
+    ) -> Result<Vec<String>, ChangeError> {
+        let (environments, placed) = self.environments_to_save(id)?;
+        environments.secrets_to_copy(&placed.id, keychain)
+    }
+
+    /// As `EnvironmentsFolder::duplicate`: the copy is in the same folder.
+    pub fn duplicate_environment(
+        &self,
+        id: &str,
+        name: &str,
+        secrets: SecretsInCopy,
+        keychain: &dyn Keychain,
+    ) -> Result<String, ChangeError> {
+        let (environments, placed) = self.environments_to_save(id)?;
+        Ok(placed.beside(environments.duplicate(&placed.id, name, secrets, keychain)?))
+    }
+
+    /// What each of the environments `ids` has, in that order. One that is not there, or does not
+    /// load, is not here either.
+    pub fn environments_side_by_side(
+        &self,
+        ids: &[String],
+        sources: &SecretSources,
+    ) -> Vec<Column> {
+        let column = |id: &String| {
+            let (environments, placed) = self.environments(id).ok()?;
+            let id = id.clone();
+            Some(Column {
+                id,
+                ..environments.column(&placed.id, sources)?
+            })
+        };
+        ids.iter().filter_map(column).collect()
     }
 
     /// As `EnvironmentsFolder::save`.

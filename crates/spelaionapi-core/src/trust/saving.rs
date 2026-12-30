@@ -108,6 +108,32 @@ impl TrustedFolders {
         self.wrote(folder, &environment_item(id), was, now);
     }
 
+    /// The person made the environment `to`, a copy of `from`; each one with what it says. A copy
+    /// is no yes to what a pull brought: it is trusted only when the one that it came from is.
+    pub(crate) fn copied_environment(
+        &self,
+        folder: &Path,
+        (from, was): (&str, &Environment),
+        (to, now): (&str, &Environment),
+    ) {
+        self.follow(folder, |root, kept| {
+            let says = |item: &str, says: &Environment| {
+                let place = format!("{root}\n{item}");
+                snapshot(says, &FOR_PEOPLE, &place, For::Keeping)
+            };
+            let (from, to) = (environment_item(from), environment_item(to));
+            let was = says(&from, was);
+            let is_trusted = was.is_some() && was.as_ref() == kept.items.get(&from);
+            // One that they trusted there, and is gone, is reviewed.
+            if is_trusted
+                && !kept.items.contains_key(&to)
+                && let Some(now) = says(&to, now)
+            {
+                kept.items.insert(to, now);
+            }
+        });
+    }
+
     /// `item` is `to` now, or with `is_copy` there is another one there: what was trusted of the
     /// one is of the other, whatever its files say, so that what had changed still has. One with a
     /// secret written in it is reviewed again: where it is, is part of how it is told.

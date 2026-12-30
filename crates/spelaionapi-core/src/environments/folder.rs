@@ -25,6 +25,12 @@ use crate::folders::{id_in_team, name_of_team};
 use crate::problem::FileProblem;
 use crate::trust::TrustedFolders;
 
+mod duplicating;
+mod side_by_side;
+
+pub use duplicating::SecretsInCopy;
+pub use side_by_side::{Cell, Column};
+
 const EXTENSION: &str = ".toml";
 
 /// Where a folder keeps its environments.
@@ -413,26 +419,40 @@ impl EnvironmentsFolder {
     /// Makes a new one called `name`, and says its id.
     pub fn create(&self, name: &str) -> Result<String, SaveError> {
         let name = given(name)?;
-        let base = as_file_name(name);
-        let mut free = None;
-        for n in 1..=10_000 {
-            let id = match n {
-                1 => base.clone(),
-                n => format!("{base}-{n}"),
-            };
-            let can_be = works_everywhere(&id) && !is_reserved(&format!("{id}{EXTENSION}"));
-            if can_be && !self.is_taken(&id)? {
-                free = Some(id);
-                break;
-            }
-        }
-        let id = free.ok_or(SaveError::BadName { name: base })?;
+        let id = self.free_id(name, |_| Ok::<_, SaveError>(true))?;
         let says = Environment {
             name: written_name(name, &id),
             ..Environment::default()
         };
         self.write(&id, None, &says)?;
         Ok(id)
+    }
+
+    /// The id of a new one called `name`: the best of those that are free and `suits` takes.
+    fn free_id<E: From<SaveError>>(
+        &self,
+        name: &str,
+        suits: impl Fn(&str) -> Result<bool, E>,
+    ) -> Result<String, E> {
+        let base = as_file_name(name);
+        for n in 1..=10_000 {
+            let id = match n {
+                1 => base.clone(),
+                n => format!("{base}-{n}"),
+            };
+            let can_be = works_everywhere(&id) && !is_reserved(&format!("{id}{EXTENSION}"));
+            if can_be && !self.is_taken(&id)? && suits(&id)? {
+                return Ok(id);
+            }
+        }
+        Err(SaveError::BadName { name: base }.into())
+    }
+
+    fn new_file(&self) -> NewFileMode {
+        match self.of {
+            FileOf::Person => NewFileMode::OwnerOnly,
+            FileOf::Team => NewFileMode::Default,
+        }
     }
 
     fn write(
@@ -443,11 +463,7 @@ impl EnvironmentsFolder {
     ) -> Result<(), SaveError> {
         let file = self.file(id)?;
         check_new(&file, now, self.of).map_err(SaveError::Invalid)?;
-        let new_file = match self.of {
-            FileOf::Person => NewFileMode::OwnerOnly,
-            FileOf::Team => NewFileMode::Default,
-        };
-        save(&file, was, now, new_file, |text| {
+        save(&file, was, now, self.new_file(), |text| {
             parse_environment(&file, text, self.of)
         })?;
         self.tell(|trusted, folder| trusted.wrote_environment(folder, id, was, now));

@@ -6,7 +6,7 @@ use std::path::{Path, PathBuf};
 
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{Body, BodyFileProblem, Request, SaveError, TreeItem};
-use spelaionapi_core::environments::OpenError;
+use spelaionapi_core::environments::{Cell, OpenError, SecretsInCopy, Shown};
 use spelaionapi_core::folders::{Folders, FoldersError, Placed, TeamFolder};
 use spelaionapi_core::trust::TrustedFolders;
 
@@ -342,6 +342,50 @@ fn what_is_done_with_a_teams_files_stays_in_them() {
     let keychain = SecretSources::system().keychain;
     folders.delete_environment(&id, keychain.as_ref()).unwrap();
     assert!(!person.at("one/.spelaion/environments/test.toml").exists());
+}
+
+/// The three have a `live`: its copy is beside the one that it is of, and each is seen with what
+/// it has.
+#[test]
+fn environments_are_copied_in_their_folder_and_seen_beside_the_others() {
+    let person = Person::new();
+    let (one, two) = (person.open("one"), person.open("two"));
+    let folders = person.folders();
+    let sources = SecretSources::system();
+    let (live, theirs) = ("live".to_owned(), one.id_of("live"));
+    for (id, copy, file) in [
+        (&live, "test".to_owned(), "personal"),
+        (&theirs, one.id_of("test"), "one/.spelaion"),
+    ] {
+        let secrets = SecretsInCopy::Left;
+        let keychain = sources.keychain.as_ref();
+        let made = folders.duplicate_environment(id, "Test", secrets, keychain);
+        assert_eq!(made.unwrap(), copy);
+        let file = person.at(file).join("environments/test.toml");
+        assert!(std::fs::read_to_string(file).unwrap().contains("of = "));
+    }
+    assert!(!person.at("two/.spelaion/environments/test.toml").exists());
+
+    let ids = [
+        two.id_of("live"),
+        one.id_of("gone"),
+        live,
+        one.id_of("test"),
+    ];
+    let columns = folders.environments_side_by_side(&ids, &sources);
+    let said: Vec<_> = columns
+        .iter()
+        .map(|one| (one.id.as_str(), one.cells["of"].clone()))
+        .collect();
+    let worth = |text: &str| Cell::Worth(Shown::Text(text.to_owned()));
+    let expected = [
+        (ids[0].as_str(), worth("two")),
+        (ids[2].as_str(), worth("own")),
+        (ids[3].as_str(), worth("one")),
+    ];
+    assert_eq!(said, expected);
+    folders.close(&two.id()).unwrap();
+    assert_eq!(folders.environments_side_by_side(&ids, &sources).len(), 2);
 }
 
 /// A `PUT` of the file `file`.

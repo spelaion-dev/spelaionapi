@@ -14,7 +14,7 @@ use spelaionapi_core::collections::{
     Body, CollectionsFolder, Content, Edited, Part, Request, TreeItem,
 };
 use spelaionapi_core::environments::{
-    EnvironmentsFolder, NotSent, Ready, RequestOf, SavedRequest, Step, Unsent,
+    EnvironmentsFolder, NotSent, Ready, RequestOf, SavedRequest, SecretsInCopy, Step, Unsent,
 };
 use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Client, Draft, DraftProblem, SendState};
@@ -1052,6 +1052,41 @@ fn an_environment_that_the_person_saves_is_trusted_too() {
     team.pull(LIVE, "https://api.test", "https://evil.test");
     save(&team);
     assert_eq!(items(&team.review()), [LIVE]);
+}
+
+/// A copy is no yes to what a pull brought: it says it too, with another name.
+#[test]
+fn a_copy_of_an_environment_is_trusted_only_when_that_one_is() {
+    let duplicate = |team: &Team| {
+        let keychain = sources().keychain;
+        let environments = team.environments();
+        let secrets = SecretsInCopy::Left;
+        environments
+            .duplicate("live", "Test", secrets, keychain.as_ref())
+            .unwrap()
+    };
+    let team = Team::trusted();
+    assert_eq!(duplicate(&team), "test");
+    assert!(team.review().is_as_trusted(), "{:?}", team.review());
+
+    // The server that a pull changed is news in both, and so is all of a new one.
+    let team = Team::trusted();
+    team.pull(LIVE, "https://api.test", "https://evil.test");
+    duplicate(&team);
+    assert_eq!(items(&team.review()), [LIVE, "environments/test.toml"]);
+
+    // One that they trusted there, and is gone, is not what they made.
+    let team = Team::trusted();
+    team.write("environments/test.toml", "[variables]\nbase = \"x\"");
+    team.trust();
+    team.remove("environments/test.toml");
+    duplicate(&team);
+    assert_eq!(items(&team.review()), ["environments/test.toml"]);
+
+    // Nothing is trusted of a folder that they never trusted.
+    let team = Team::new();
+    duplicate(&team);
+    assert!(items(&team.review()).contains(&"environments/test.toml".to_owned()));
 }
 
 /// The tab shows an older version than the file, and is judged by the one that it shows.

@@ -20,7 +20,8 @@ not arrive, scripts included. It saves requests as text files, in collections an
 your own, and what is not saved comes back when it starts again. It sends them in an environment of
 your own: what each variable is worth there, with its secrets in the system's keychain or asked for,
 where those may go, which certificates it trusts or shows, and a question before anything that may
-change data in production. Variables and headers are completed while they are written, and a body can be laid out and says where its JSON is wrong. An environment can go through a network profile of yours, its proxy and its
+change data in production. An environment is copied without its secrets unless you ask for them, and
+several are seen side by side to find the variable that one lacks. Variables and headers are completed while they are written, and a body can be laid out and says where its JSON is wrong. An environment can go through a network profile of yours, its proxy and its
 SSH servers. Any other request goes by the proxy of the system, by one of your own or by none, and each
 response says which way it went. A request says who sends it, or its folder does: a user and a password, a
 token or an API key. How long it may take is said in the same way. Redirects are followed, unless they are turned off, and take no credential to

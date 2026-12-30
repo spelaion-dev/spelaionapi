@@ -129,6 +129,8 @@
   --tree-method-w: 44px;
   /* The name of the environment beside Send. */
   --environment-name-max: 160px;
+  /* An environment beside others: what its column needs before they scroll sideways. */
+  --column-min-w: 160px;
   /* The dot of a tab with changes that are not saved. */
   --changed-dot: 8px;
   /* The command palette: how tall its list grows before it scrolls. */
@@ -180,6 +182,8 @@
   /* Stacking order, lowest first. */
   /* What stays in its place while the rest of its own box scrolls. */
   --z-fixed: 1;
+  /* Where two fixed ones cross, over both. */
+  --z-corner: 2;
   --z-dialog: 10;
   --z-popover: 20;
   /* Motion */
@@ -1093,6 +1097,13 @@ summary:focus-visible {
 .tree-filter-field::placeholder {
   color: var(--muted);
 }
+/* The same over a table of a dialog. */
+.field-filter {
+  margin: 0;
+}
+.field-filter > .field-help {
+  flex: none;
+}
 .tree-count {
   flex: none;
   margin: 0;
@@ -1603,6 +1614,26 @@ summary:focus-visible {
   color: var(--muted);
   font-size: var(--text-sm);
 }
+/* The name of a column, when pressing it sorts by it. */
+.rows-sort {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--space-2xs);
+  height: var(--row-h);
+  padding: 0;
+  border: 0;
+  color: inherit;
+  background: transparent;
+  font: inherit;
+  cursor: pointer;
+}
+.rows-sort:hover {
+  color: var(--fg);
+}
+.rows-sort > .icon {
+  width: var(--text-sm);
+  height: var(--text-sm);
+}
 .rows .rows-name {
   width: 35%;
 }
@@ -1756,6 +1787,49 @@ select.rows-field {
 }
 .rows-fixed > .field-help {
   font-family: var(--font-ui);
+}
+/* Environments beside each other (`EnvironmentColumns`): the names of the variables and of the
+   environments stay in sight. */
+.columns-choice {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--space-xs) var(--space-xl);
+  min-width: 0;
+  margin: 0;
+  padding: 0;
+  border: 0;
+}
+.columns-choice > legend {
+  margin-bottom: var(--space-xs);
+  padding: 0;
+}
+.columns {
+  max-height: 50vh;
+  overflow: auto;
+  border: var(--hairline) solid var(--line);
+}
+.columns-table {
+  table-layout: auto;
+}
+.columns-table :is(th, td) {
+  min-width: var(--column-min-w);
+  background: var(--panel);
+}
+/* The frame's is there. */
+.columns-table tbody tr:last-child > :is(th, td) {
+  border-bottom: 0;
+}
+.columns-table thead th {
+  position: sticky;
+  z-index: var(--z-fixed);
+  top: 0;
+}
+.columns-table th:first-child {
+  position: sticky;
+  left: 0;
+}
+.columns-table thead th:first-child {
+  z-index: var(--z-corner);
 }
 /* A text only for who hears the page. */
 .visually-hidden {

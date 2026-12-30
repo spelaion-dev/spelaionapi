@@ -10,6 +10,8 @@ import { CommandPalette, type PaletteMode } from "./components/CommandPalette";
 import { ConfirmDialog } from "./components/ConfirmDialog";
 import { CookiesDialog } from "./components/CookiesDialog";
 import { CopyCodeDialog, CopyCurlDialog, PasteCurlDialog } from "./components/CurlDialogs";
+import { DuplicateEnvironmentDialog } from "./components/DuplicateEnvironmentDialog";
+import { EnvironmentColumns } from "./components/EnvironmentColumns";
 import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
 import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
@@ -30,6 +32,7 @@ import { VariablesProvider, type VariablesHandle } from "./components/Variables"
 import { WelcomeScreen } from "./components/WelcomeScreen";
 import { activated, changeOf, cycled, type Draft, draftItem, duplicated, edited, editedItem, moved, NO_TABS, noticeClosed, opened, openedAgain, openTabItems, pasted, pinned, restored, unsaved, type Written } from "./drafts";
 import { asWritten, savedOf, tunnelsOf, typesOf } from "./environments";
+import { canCompare, missingIn } from "./environmentView";
 import { errorText, historyProblemText } from "./errorText";
 import { applyLanguage } from "./i18n";
 import { bindings, type CommandId, commandFor, isRequestCommand, isTeamCommand, isTreeCommand, isVariableCommand, keysOf, needsTab, setKeysInForce, tabNumber, type TeamCommand, type TreeCommand } from "./keymap";
@@ -87,8 +90,12 @@ type Open =
   | { readonly kind: "stopTrusting" | "closeFolder"; readonly team: string; readonly name: string }
   /** Of the environment `id`, or of what is sent in none. */
   | { readonly kind: "cookies"; readonly id: string | null; readonly name: string | null }
-  /** `says`: what its file said when the dialog opened. */
-  | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem }
+  /** `says`: what its file said when the dialog opened. `missing`: the variables whose secret the
+   *  keychain does not have. */
+  | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem; readonly missing: readonly string[] }
+  /** `secrets`: the variables whose secret a copy could take with it. */
+  | { readonly kind: "duplicateEnvironment"; readonly id: string; readonly name: string; readonly secrets: readonly string[] }
+  | { readonly kind: "compareEnvironments" }
   /** A text of a request, to be a variable of the environment `id`. */
   | { readonly kind: "makeVariable"; readonly selected: Selected; readonly environment: EnvironmentItem }
   | { readonly kind: "deleteEnvironment"; readonly id: string; readonly name: string }
@@ -97,6 +104,7 @@ type Open =
   | { readonly kind: "rename" | "move" | "delete"; readonly item: TreeItemItem; readonly name: string };
 
 const NO_CHANGES: readonly ChangedItem[] = [];
+const NO_ENVIRONMENTS: readonly EnvironmentItem[] = [];
 
 /** The settings until the file is read, or when there is no folder for it. */
 const DEFAULTS: Settings = {
@@ -234,13 +242,24 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const chosenEnvironment = environments?.chosen.kind === "one" ? environments.chosen.environment : null;
   const editEnvironment = async (id: string) => {
     setNotDone(null);
-    const result = await commands.openEnvironment(id);
-    if (result.status === "ok") setDialog({ kind: "environment", id, says: result.data });
+    const [result, beside] = await Promise.all([commands.openEnvironment(id), commands.environmentsSideBySide([id])]);
+    // What is not known of its secrets does not keep it from being edited.
+    const missing = (says: EnvironmentSaysItem) => missingIn(says, beside.status === "ok" ? beside.data[0] : undefined);
+    if (result.status === "ok") setDialog({ kind: "environment", id, says: result.data, missing: missing(result.data) });
     else setNotDone(errorText(t, result.error));
     void refreshEnvironments();
   };
   const edit = useRef(editEnvironment);
   edit.current = editEnvironment;
+  const duplicateEnvironment = async (id: string) => {
+    setNotDone(null);
+    const name = environments?.state.environments.find((one) => one.id === id)?.name ?? id;
+    const result = await commands.secretsToCopy(id);
+    if (result.status === "ok") setDialog({ kind: "duplicateEnvironment", id, name, secrets: result.data });
+    else setNotDone(errorText(t, result.error));
+  };
+  const duplicateOne = useRef(duplicateEnvironment);
+  duplicateOne.current = duplicateEnvironment;
   const showCookies = () => {
     if (environments !== null && environments.chosen.kind !== "gone") setDialog({ kind: "cookies", id: chosenEnvironment?.id ?? null, name: chosenEnvironment?.name ?? null });
   };
@@ -254,6 +273,8 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       },
       create: () => setDialog({ kind: "newEnvironment", inside: null }),
       edit: (id) => void edit.current(id),
+      duplicate: (id) => void duplicateOne.current(id),
+      compare: () => setDialog({ kind: "compareEnvironments" }),
       cookies: () => cookies.current(),
     }),
     [chooseEnvironment],
@@ -261,8 +282,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
 
   const allTabs = tabs.tabs.map((tab) => tab.id);
   const unavailable = (id: CommandId): string | null => {
-    if (id === "edit_environment" && (chosenEnvironment === null || chosenEnvironment.problem !== null)) return t("palette.noEnvironment");
+    if ((id === "edit_environment" || id === "duplicate_environment") && (chosenEnvironment === null || chosenEnvironment.problem !== null)) return t("palette.noEnvironment");
     if (id === "delete_environment" && chosenEnvironment === null) return t("palette.noEnvironment");
+    if (id === "compare_environments" && (environments === null || !canCompare(environments.state))) return t("palette.noTwoEnvironments");
     if (id === "show_cookies" && (environments === null || environments.chosen.kind === "gone")) return t("palette.noEnvironment");
     if (needsTab(id) && tabs.active === null) return t("palette.unavailable");
     if ((tabNumber(id) ?? 0) >= tabs.tabs.length && tabNumber(id) !== null) return t("palette.notNow");
@@ -568,6 +590,12 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         return;
       case "edit_environment":
         if (chosenEnvironment !== null) environmentActions.edit(chosenEnvironment.id);
+        return;
+      case "duplicate_environment":
+        if (chosenEnvironment !== null) environmentActions.duplicate(chosenEnvironment.id);
+        return;
+      case "compare_environments":
+        environmentActions.compare();
         return;
       case "delete_environment":
         if (chosenEnvironment !== null) setDialog({ kind: "deleteEnvironment", id: chosenEnvironment.id, name: chosenEnvironment.name });
@@ -1035,11 +1063,12 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         );
       }
       case "environment": {
-        const { id, says } = dialog;
+        const { id, says, missing } = dialog;
         return (
           <EnvironmentDialog
             id={id}
             says={says}
+            missing={missing}
             types={typesOf(environments?.state ?? null, id)}
             tunnels={tunnelsOf(environments?.state ?? null, id)}
             onChooseFile={async () => {
@@ -1063,6 +1092,27 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
           />
         );
       }
+      case "duplicateEnvironment": {
+        const { id, name, secrets } = dialog;
+        return (
+          <DuplicateEnvironmentDialog
+            name={name}
+            secrets={secrets}
+            onDuplicate={async (copy, withSecrets) => {
+              const result = await commands.duplicateEnvironment(id, copy, withSecrets);
+              if (result.status === "error") return errorText(t, result.error);
+              await chooseEnvironment(result.data);
+              setDialog(null);
+              // Where it goes is usually what has to change, and it says which secrets are missing.
+              await editEnvironment(result.data);
+              return null;
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "compareEnvironments":
+        return <EnvironmentColumns environments={environments?.state.environments ?? NO_ENVIRONMENTS} chosen={environments?.state.active ?? null} onClose={() => setDialog(null)} />;
       case "makeVariable": {
         const { selected, environment } = dialog;
         return (

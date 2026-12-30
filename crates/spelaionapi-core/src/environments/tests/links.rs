@@ -12,7 +12,7 @@ use super::super::types::Types;
 use super::*;
 #[cfg(windows)]
 use crate::collections::{Body, Content, Part};
-use crate::collections::{BodyFileProblem, ResolveError, SaveError};
+use crate::collections::{BodyFileProblem, ResolveError, SaveError, is_link};
 use crate::send::Client;
 
 const HOP: &str = "[[hops]]\nhost = \"bastion.test\"\nuser = \"ada\"\n";
@@ -331,6 +331,25 @@ fn a_link_that_is_above_a_teams_folder_is_not_followed() {
     }
 }
 
+/// A pull puts one where a new environment would be: it is a name that is taken, wherever it goes.
+#[test]
+fn a_new_environment_is_not_made_where_a_link_is() {
+    let person = Person::new();
+    let folder = in_a_team(&person, "one", "");
+    let link = person
+        .dir
+        .path()
+        .join("one/.spelaion/environments/copy.toml");
+    if !link_elsewhere(&link) {
+        return;
+    }
+    assert_eq!(folder.create("Copy").unwrap(), "copy-2");
+    let keychain = person.keychain.as_ref();
+    let copy = folder.duplicate("e", "Copy", SecretsInCopy::Left, keychain);
+    assert_eq!(copy.unwrap(), "copy-3");
+    assert!(is_link(&link));
+}
+
 /// Nor is the person's own profile of that name taken instead, which goes another way.
 #[test]
 fn a_teams_profiles_that_are_a_link_are_not_taken_for_none() {
@@ -346,7 +365,7 @@ fn a_teams_profiles_that_are_a_link_are_not_taken_for_none() {
 }
 
 /// Links a folder: on Windows with a junction, which needs no permission.
-fn link_folder(link: &Path, to: &Path) {
+pub(super) fn link_folder(link: &Path, to: &Path) {
     #[cfg(unix)]
     std::os::unix::fs::symlink(to, link).unwrap();
     #[cfg(windows)]
