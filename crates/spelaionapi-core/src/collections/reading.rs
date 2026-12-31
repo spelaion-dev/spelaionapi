@@ -1,6 +1,8 @@
 //! Reading a request or a `_folder.toml`: what the file says, checked, or why it cannot be used
 //! and in which line. No problem repeats a value: a secret may be written where none goes.
 
+mod example;
+
 use std::collections::{BTreeMap, BTreeSet};
 use std::ops::Range;
 use std::path::Path;
@@ -18,6 +20,8 @@ use super::path::{PathPiece, path_pieces};
 use super::template::{Piece, has_made_up, is_variable_name, pieces};
 use crate::captures::ToTake;
 use crate::problem::{FileProblem, ProblemReason, check_version};
+
+pub(super) use example::{check_new_example, parse_example};
 
 /// Names SpelaionSSH's `check` refuses anywhere in `.spelaion/`, in any case (ADR-002).
 const RESERVED_FILES: [&str; 2] = ["agents.toml", "tools.toml"];
@@ -91,6 +95,12 @@ pub enum RequestProblem {
     LinkedFolder,
     #[error("the name of the file is not text")]
     NameNotText,
+    #[error("the status of an answer is a number of three digits, such as 200")]
+    NotStatus,
+    #[error("the file of an example is beside it: write its name, with no folder")]
+    NotBesideExample,
+    #[error("an example takes at most 256 KiB, with the file of its body")]
+    LargeExample,
 }
 
 /// A value a request or a folder cannot have: its place in the file, and why.

@@ -182,16 +182,22 @@ impl Answer {
     }
 }
 
+/// What is usually said of the status `status`; empty when it is not a usual one.
+pub(crate) fn usual_reason(status: u16) -> String {
+    let status = hyper::StatusCode::from_u16(status).ok();
+    let reason = status.and_then(|status| status.canonical_reason());
+    reason.unwrap_or_default().to_owned()
+}
+
 pub(super) fn head_of(response: &Response<Incoming>) -> Head {
     let status = response.status();
     let written = response
         .extensions()
         .get::<ReasonPhrase>()
         .map(|reason| String::from_utf8_lossy(reason.as_bytes()).into_owned());
-    let usual = || status.canonical_reason().unwrap_or_default().to_owned();
     Head {
         status: status.as_u16(),
-        reason: written.unwrap_or_else(usual),
+        reason: written.unwrap_or_else(|| usual_reason(status.as_u16())),
         version: match response.version() {
             hyper::Version::HTTP_2 => HttpVersion::Http2,
             hyper::Version::HTTP_10 => HttpVersion::Http1_0,

@@ -11,10 +11,12 @@
 //! - `saving`: only the lines that change.
 //! - `editing`: what a person does with the tree.
 //! - `tab`: what a person changes of a request.
+//! - `examples`: the answers that are kept beside a request (ADR-012).
 //!
 //! Nothing here sends, expands a variable or reads a secret.
 
 mod editing;
+mod examples;
 mod guard;
 mod inherit;
 mod model;
@@ -30,6 +32,11 @@ mod tree;
 
 pub use editing::{TreeItem, body_file_from};
 pub(crate) use editing::{as_file_name, body_files, given, written_name};
+pub(crate) use examples::body_of;
+pub use examples::{
+    EXAMPLE_SCHEMA_VERSION, Example, ExampleBody, ExampleContent, ExampleEntry, Examples,
+    MOST_EXAMPLE,
+};
 pub(crate) use guard::{
     Beside, inside, is_folder, is_link, is_same_server, link_on_the_way, open_body_file, real_path,
     real_path_by_own_links, see_body_file, to_be_sent, without_leaving,
@@ -52,7 +59,7 @@ pub(crate) use reading::{
 pub use saving::SaveError;
 pub(crate) use saving::{save, save_copy};
 pub(crate) use schemas::schema;
-pub use schemas::{folder_schema, request_schema};
+pub use schemas::{example_schema, folder_schema, request_schema};
 pub use tab::{Edited, Times};
 pub(crate) use template::{
     Piece, Unreplaced, around_variables, has_made_up, has_mistyped, is_variable_name, pieces,

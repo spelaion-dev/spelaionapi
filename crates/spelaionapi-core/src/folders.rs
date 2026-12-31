@@ -21,14 +21,15 @@ use spelaion_files::secret_reading::SecretSources;
 use spelaion_files::{FileOf, Secret};
 
 use crate::collections::{
-    Beside, BodyFileProblem, Collections, CollectionsFolder, Inherited, InvalidRequest, Request,
-    RequestEntry, RequestProblem, ResolveError, SaveError, TreeItem, body_file_from, body_files,
-    inside, is_link, link_on_the_way, open_body_file, real_path,
+    Beside, BodyFileProblem, Collections, CollectionsFolder, Examples, Inherited, InvalidRequest,
+    Request, RequestEntry, RequestProblem, ResolveError, SaveError, TreeItem, body_file_from,
+    body_files, inside, is_link, link_on_the_way, open_body_file, real_path,
 };
 use crate::environments::{
     ChangeError, Column, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
     Renamed, SecretsInCopy, SecretsToCopy, UntilItFails,
 };
+use crate::examples::{Proposed, Seen, as_an_answer};
 use crate::problem::{FileProblem, ProblemReason};
 use crate::trust::{TrustedFolders, body_item};
 
@@ -710,6 +711,46 @@ impl Folders {
     pub fn delete(&self, item: &TreeItem) -> Result<(), SaveError> {
         let (requests, _, item) = self.item(item)?;
         requests.delete(&item)
+    }
+
+    /// The examples of the request `id`.
+    pub fn examples(&self, id: &str) -> Result<Examples, SaveError> {
+        let (requests, placed) = self.at(id)?;
+        requests.examples(&placed.id)
+    }
+
+    /// The example `own` of the request `id`, to be read as an answer. Nothing is sent.
+    pub fn see_example(&self, id: &str, own: &str) -> Result<Option<Seen>, SaveError> {
+        let (requests, placed) = self.at(id)?;
+        let Some((example, body)) = requests.read_example(&placed.id, own)? else {
+            return Ok(None);
+        };
+        let state = as_an_answer(&example, &body).map_err(|source| SaveError::Io {
+            file: PathBuf::from(own),
+            source,
+        })?;
+        Ok(Some(Seen {
+            name: example.name.unwrap_or_else(|| own.to_owned()),
+            description: example.description,
+            state,
+        }))
+    }
+
+    /// Keeps as an example of the request `id`, called `name`, what the person saw, and gives the
+    /// name of its file. Only what `examples::propose` made gets here: an answer as it came cannot.
+    pub fn save_example(
+        &self,
+        id: &str,
+        name: &str,
+        proposed: &Proposed,
+    ) -> Result<String, SaveError> {
+        let (requests, placed) = self.at(id)?;
+        requests.create_example(&placed.id, name, proposed.example())
+    }
+
+    pub fn delete_example(&self, id: &str, own: &str) -> Result<(), SaveError> {
+        let (requests, placed) = self.at(id)?;
+        requests.delete_example(&placed.id, own)
     }
 }
 

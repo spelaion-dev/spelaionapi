@@ -118,6 +118,12 @@ function requestProblemText(t: Say, problem: RequestProblemItem): string {
       return t("problems.linkedFolder");
     case "nameNotText":
       return t("problems.nameNotText");
+    case "notStatus":
+      return t("problems.notStatus");
+    case "notBesideExample":
+      return t("problems.notBesideExample");
+    case "largeExample":
+      return t("problems.largeExample");
     default: {
       const unknown: never = problem;
       return unknown;
@@ -806,6 +812,8 @@ export function errorText(t: Say, error: CommandError): string {
       return t("postman.not.gone");
     case "noAnswer":
       return t("errors.noAnswer");
+    case "notProposed":
+      return error.problem.kind === "notRead" ? t("errors.notRead", { detail: error.problem.detail }) : t(`examples.not.${error.problem.kind}`);
     case "notSearched":
       return searchProblemText(t, error.problem);
     case "noPath":

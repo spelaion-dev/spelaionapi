@@ -195,8 +195,11 @@ export const commands = {
 	 */
 	sortFolder: (inside: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("sort_folder", { inside })),
 	duplicateItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("duplicate_item", { item, name })),
-	/**  Deletes a request, or a folder with all that is in it. The page asks first. */
-	deleteItem: (item: TreeItemItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
+	/**
+	 *  Deletes a request, or a folder with all that is in it. The page asks first. It gives why the
+	 *  examples of a request are still there, when they are: the request is gone all the same.
+	 */
+	deleteItem: (item: TreeItemItem) => typedError<CommandError_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
 	/**
 	 *  Asks the person for the file of a body, in the system's own dialog, and says how a request
 	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.
@@ -207,6 +210,23 @@ export const commands = {
 	 *  when the person closed the dialog.
 	 */
 	choosePartFiles: (inside: string | null) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("choose_part_files", { inside })),
+	listExamples: (request: string) => typedError<ExamplesItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("list_examples", { request })),
+	/**
+	 *  What an example says, to be read as an answer until `forget_send`; `null` when it is not there.
+	 *  Nothing is sent.
+	 */
+	seeExample: (request: string, own: string) => typedError<SeenExampleItem_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("see_example", { request, own })),
+	/**
+	 *  What the answer of `send`, one that the tab just got, would be as an example. Nothing is
+	 *  written.
+	 */
+	proposeExample: (send: number, choice: ExampleChoiceItem_Deserialize) => typedError<ProposedItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("propose_example", { send, choice })),
+	/**
+	 *  Writes the proposal `proposed` as an example of the request, as the person saw it, and answers
+	 *  with the name of its file.
+	 */
+	saveExample: (request: string, proposed: number, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("save_example", { request, proposed, name })),
+	deleteExample: (request: string, own: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_example", { request, own })),
 	/**  Gets ready to find: reads the environments, and the requests if nobody did. */
 	openFinder: () => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("open_finder")),
 	/**  What has `text`, the last ones that the person used first. */
@@ -920,7 +940,9 @@ error: CommandError_Deserialize; problem: SecretProblemItem_Deserialize } |
 /**  What the page showed is no longer here: another was read, or it was written. */
 { kind: "nothingRead" } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
-{ kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
+{ kind: "noAnswer" } | 
+/**  The answer cannot be an example: why. Nothing was written. */
+{ kind: "notProposed"; problem: NotProposedItem } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  A path finds nothing that can be shown in the answer: why. */
 { kind: "noPath"; problem: PathProblemItem_Deserialize } | 
 /**  The answer, or what a path finds in it, is not shown as a table: why. */
@@ -1039,7 +1061,9 @@ error: CommandError_Serialize; problem: SecretProblemItem_Serialize } |
 /**  What the page showed is no longer here: another was read, or it was written. */
 { kind: "nothingRead" } | 
 /**  The send has no whole answer: it has not ended, it failed, or it was let go. */
-{ kind: "noAnswer" } | { kind: "notSearched"; problem: SearchProblemItem } | 
+{ kind: "noAnswer" } | 
+/**  The answer cannot be an example: why. Nothing was written. */
+{ kind: "notProposed"; problem: NotProposedItem } | { kind: "notSearched"; problem: SearchProblemItem } | 
 /**  A path finds nothing that can be shown in the answer: why. */
 { kind: "noPath"; problem: PathProblemItem_Serialize } | 
 /**  The answer, or what a path finds in it, is not shown as a table: why. */
@@ -1449,6 +1473,69 @@ export type EnvironmentsState_Serialize = {
 	active: string | null,
 };
 
+/**  What the person changed of what is proposed. It has no `Debug`: what is hidden may be secret. */
+export type ExampleChoiceItem = ExampleChoiceItem_Serialize | ExampleChoiceItem_Deserialize;
+
+/**  What the person changed of what is proposed. It has no `Debug`: what is hidden may be secret. */
+export type ExampleChoiceItem_Deserialize = {
+	/**  The headers that go, by their place. `null`: the ones that go by default. */
+	headers?: number[] | null,
+	/**  The hidden places that are shown again, by their numbers. */
+	shown: number[],
+	/**  The texts that are hidden too. */
+	also: string[],
+};
+
+/**  What the person changed of what is proposed. It has no `Debug`: what is hidden may be secret. */
+export type ExampleChoiceItem_Serialize = {
+	/**  The headers that go, by their place. `null`: the ones that go by default. */
+	headers: number[] | null,
+	/**  The hidden places that are shown again, by their numbers. */
+	shown: number[],
+	/**  The texts that are hidden too. */
+	also: string[],
+};
+
+/**  An example of a request, as its file is. */
+export type ExampleItem = ExampleItem_Serialize | ExampleItem_Deserialize;
+
+/**  An example of a request, as its file is. */
+export type ExampleItem_Deserialize = {
+	/**  The name of its file, which the others are asked for by. */
+	own: string,
+	name: string,
+	/**  `null` when its file does not load. */
+	status?: number | null,
+	problem?: FileProblemItem_Deserialize | null,
+};
+
+/**  An example of a request, as its file is. */
+export type ExampleItem_Serialize = {
+	/**  The name of its file, which the others are asked for by. */
+	own: string,
+	name: string,
+	/**  `null` when its file does not load. */
+	status: number | null,
+	problem: FileProblemItem_Serialize | null,
+};
+
+/**  The examples of a request, in alphabetical order. */
+export type ExamplesItem = ExamplesItem_Serialize | ExamplesItem_Deserialize;
+
+/**  The examples of a request, in alphabetical order. */
+export type ExamplesItem_Deserialize = {
+	examples: ExampleItem_Deserialize[],
+	/**  What is of no example. */
+	problems: FileProblemItem_Deserialize[],
+};
+
+/**  The examples of a request, in alphabetical order. */
+export type ExamplesItem_Serialize = {
+	examples: ExampleItem_Serialize[],
+	/**  What is of no example. */
+	problems: FileProblemItem_Serialize[],
+};
+
 /**  What the file of an open request is now, when it is not what it was. */
 export type FileNowItem = FileNowItem_Serialize | FileNowItem_Deserialize;
 
@@ -1612,6 +1699,24 @@ export type HeaderShownItem_Serialize = {
 	name: string,
 	value: PieceItem_Serialize[],
 	from: HeaderFromItem_Serialize,
+};
+
+export type HiddenPlaceItem = {
+	/**  What it is shown by. What is secret inside it has its own place, once it is shown. */
+	number: number,
+	/**  Empty: nothing says what it is. */
+	name: string,
+	/**  Of the body, from 1. */
+	line: number,
+	why: WhyHiddenItem,
+	isShown: boolean,
+};
+
+/**  A text that the person hid, and in how many places it was. It has no `Debug`. */
+export type HiddenTextItem = {
+	text: string,
+	/**  None: it goes on as it was, if it is there at all. */
+	places: number,
 };
 
 export type HistoryChangeItem = 
@@ -2050,6 +2155,9 @@ export type NotInScriptItem = "tunnel" | "tls";
 
 /**  Why a file is not one that can be imported. */
 export type NotPostmanItem = { kind: "notJson"; detail: string } | { kind: "notYaml"; detail: string } | { kind: "neither" } | { kind: "oldFormat" } | { kind: "tooLarge" } | { kind: "tooMany" } | { kind: "unreadable"; detail: string } | { kind: "swagger" } | { kind: "openapiVersion"; version: string } | { kind: "saysTooMuch" };
+
+/**  Why no example can be made of an answer. */
+export type NotProposedItem = { kind: "noAnswer" } | { kind: "stream" } | { kind: "notText" } | { kind: "mayHaveSecret" } | { kind: "tooLarge" } | { kind: "stillSecret" } | { kind: "notRead"; detail: string };
 
 /**  Why a picture, or what is drawn, is not shown. */
 export type NotShownItem = { kind: "notPicture" } | { kind: "tooLarge" } | { kind: "broken" } | { kind: "notRead"; detail: string } | { kind: "tooLong" } | { kind: "locked" };
@@ -2525,6 +2633,67 @@ export type ProfilesTeamItem = {
 	name: string,
 };
 
+export type ProposedHeaderItem = {
+	name: string,
+	/**  Without what may be secret. */
+	value: string,
+	goes: boolean,
+	/**  Whether it can be chosen. */
+	canGo: boolean,
+};
+
+/**
+ *  What would be written, for the person to say yes to. It has no `Debug`: what was hidden may be
+ *  secret.
+ */
+export type ProposedItem = ProposedItem_Serialize | ProposedItem_Deserialize;
+
+/**
+ *  What would be written, for the person to say yes to. It has no `Debug`: what was hidden may be
+ *  secret.
+ */
+export type ProposedItem_Deserialize = {
+	/**
+	 *  The number that its body is read by, and that it is saved by. It is kept until
+	 *  `forget_send`.
+	 */
+	send: number,
+	/**  What it could be called: its status, and nothing of what the server says of it. */
+	name: string,
+	/**  How long its body is. `null`: it has none. */
+	body?: SizeItem | null,
+	headers: ProposedHeaderItem[],
+	hidden: HiddenPlaceItem[],
+	also: HiddenTextItem[],
+	/**  What its file takes. */
+	bytes: number,
+	/**  The guarded environment that it was sent in. */
+	guarded?: string | null,
+};
+
+/**
+ *  What would be written, for the person to say yes to. It has no `Debug`: what was hidden may be
+ *  secret.
+ */
+export type ProposedItem_Serialize = {
+	/**
+	 *  The number that its body is read by, and that it is saved by. It is kept until
+	 *  `forget_send`.
+	 */
+	send: number,
+	/**  What it could be called: its status, and nothing of what the server says of it. */
+	name: string,
+	/**  How long its body is. `null`: it has none. */
+	body: SizeItem | null,
+	headers: ProposedHeaderItem[],
+	hidden: HiddenPlaceItem[],
+	also: HiddenTextItem[],
+	/**  What its file takes. */
+	bytes: number,
+	/**  The guarded environment that it was sent in. */
+	guarded: string | null,
+};
+
 /**
  *  It has no `Debug`, nor has a hop: the text of a password may be one that the person wrote by
  *  mistake where its reference goes.
@@ -2687,7 +2856,7 @@ export type RequestItem_Serialize = {
 };
 
 /**  What a request's file or a folder's says that it cannot. */
-export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "madeUpInServer" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" };
+export type RequestProblemItem = { kind: "notMethod" } | { kind: "notHeaderName" } | { kind: "emptyName" } | { kind: "variableInName" } | { kind: "noValue" } | { kind: "both"; first: string; second: string } | { kind: "neither"; first: string; second: string } | { kind: "notAddress" } | { kind: "queryInUrl" } | { kind: "credentialsInUrl" } | { kind: "braces" } | { kind: "madeUpInServer" } | { kind: "noPathValue"; name: string } | { kind: "unusedPathValue"; name: string } | { kind: "literalSecret" } | { kind: "noTime" } | { kind: "notVariableName" } | { kind: "variableInCapture" } | { kind: "notPath" } | { kind: "noSuchFunction" } | { kind: "notCookieName" } | { kind: "notPattern" } | { kind: "fileOutside" } | { kind: "reservedFile" } | { kind: "notInCollection" } | { kind: "linkedFolder" } | { kind: "nameNotText" } | { kind: "notStatus" } | { kind: "notBesideExample" } | { kind: "largeExample" };
 
 export type ResponsePlaceItem = "below" | "beside";
 
@@ -2964,6 +3133,27 @@ export type SecretsToCopyItem = {
 	kept: string[],
 	/**  Written in its file: the copy's would have them in clear too. */
 	written: string[],
+};
+
+/**  An example that was opened, with the number that it is read by. */
+export type SeenExampleItem = SeenExampleItem_Serialize | SeenExampleItem_Deserialize;
+
+/**  An example that was opened, with the number that it is read by. */
+export type SeenExampleItem_Deserialize = {
+	own: string,
+	name: string,
+	description?: string | null,
+	send: number,
+	state: SendStateItem_Deserialize,
+};
+
+/**  An example that was opened, with the number that it is read by. */
+export type SeenExampleItem_Serialize = {
+	own: string,
+	name: string,
+	description: string | null,
+	send: number,
+	state: SendStateItem_Serialize,
 };
 
 export type SendErrorItem = SendErrorItem_Serialize | SendErrorItem_Deserialize;
@@ -3525,6 +3715,10 @@ export type WhereItem = { kind: "folder"; id: string } | { kind: "newCollection"
 
 /**  Why a send is asked about. */
 export type WhyAskItem = "everySend" | "changes" | "anotherMethod";
+
+export type WhyHiddenItem = "mayBeSecret" | 
+/**  The request was sent with it: it is never shown. */
+"ofTheSend";
 
 export type WhyItem = "unknown" | "notHere" | "unsafe" | "notRun" | "another" | "terminal" | "lineEnds";
 

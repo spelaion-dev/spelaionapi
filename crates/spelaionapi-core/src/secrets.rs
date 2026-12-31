@@ -471,7 +471,7 @@ fn secret_name(name: &str, said: &Said) -> Option<Arc<str>> {
 }
 
 /// A name can be a secret too: it is told as one that has none.
-fn name_to_tell(name: &str) -> String {
+pub(crate) fn name_to_tell(name: &str) -> String {
     match SHAPES.find(name) {
         Some(secret) => start_of_secret(secret.as_str()),
         None => name.to_owned(),
@@ -637,7 +637,7 @@ fn quoted_at(text: &str, at: usize, notation: Notation) -> Option<(usize, Cow<'_
 }
 
 /// Past the quote that closes the string that starts at `start`; `None` when nothing does.
-fn end_of_string(bytes: &[u8], start: usize) -> Option<usize> {
+pub(crate) fn end_of_string(bytes: &[u8], start: usize) -> Option<usize> {
     let quote = bytes.get(start)?;
     let mut at = start + 1;
     while let Some(byte) = bytes.get(at) {

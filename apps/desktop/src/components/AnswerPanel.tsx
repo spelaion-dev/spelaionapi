@@ -5,7 +5,7 @@ import { sizeText, timeText } from "../amounts";
 import type { AnswerItem_Serialize as AnswerItem, CommandError_Serialize as CommandError, CutItem_Serialize as CutItem, HeaderItem, HopItem, SendStateItem_Serialize as SendStateItem, StreamItem_Serialize as StreamItem, TimingsItem, WayItem } from "../bindings";
 import { errorText, sendErrorText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
-import { type Tone, toneOf } from "../sends";
+import { type ExampleAnswer, type Tone, toneOf } from "../sends";
 import type { RecentPaths } from "../useRecentPaths";
 import { BodyView, type ShownAs } from "./BodyView";
 import { UnverifiedMark } from "./EnvironmentPicker";
@@ -60,10 +60,13 @@ export function AnswerPanel({
   saving,
   fontSize,
   note,
+  example,
   steps,
   onView,
   onCancel,
   onSave,
+  onKeep,
+  onLeave,
 }: {
   send: number;
   state: SendStateItem;
@@ -76,11 +79,17 @@ export function AnswerPanel({
   fontSize: number;
   /** What there is to say of where it comes from. */
   note: string | null;
+  /** The example that it is, when it is one: it took no time and nothing was sent. */
+  example: ExampleAnswer | null;
   /** `null` for a request that is not saved: nothing says which others are its. */
   steps: AnswerSteps | null;
   onView: (change: Partial<AnswerView>) => void;
   onCancel: () => void;
   onSave: () => void;
+  /** Keeps it as an example; `null` when it cannot be one. */
+  onKeep: (() => void) | null;
+  /** Stops showing the example. */
+  onLeave: () => void;
 }) {
   const { t, i18n } = useTranslation("shell");
   const time = (milliseconds: number) => timeText(milliseconds, i18n.language);
@@ -104,7 +113,7 @@ export function AnswerPanel({
       case "done": {
         const { status, reason, hops, took, length, stream } = state.answer;
         const followed = hops.length === 0 ? [] : [t("counted", { label: t("answer.redirects"), amount: hops.length })];
-        return { status: `${status} ${reason}`.trim(), tone: toneOf(status), detail: [...followed, ...events(stream), time(took), size(length)].join(" · "), underWay: false };
+        return { status: `${status} ${reason}`.trim(), tone: toneOf(status), detail: [...followed, ...events(stream), ...(example === null ? [time(took)] : []), size(length)].join(" · "), underWay: false };
       }
       case "failed":
         return { status: t(`answer.failedIn.${state.error.phase}`), tone: "bad", detail: time(state.took), underWay: false };
@@ -117,6 +126,7 @@ export function AnswerPanel({
     }
   };
   const { status, tone, detail, underWay } = said();
+  const keep = t("examples.save.title");
 
   return (
     // It takes the focus of what goes away from it (`AnswerSplit`).
@@ -137,11 +147,11 @@ export function AnswerPanel({
             <Segmented
               className="answer-end"
               label={t("answer.sections")}
-              value={view.section}
+              value={sectionOf(view, example)}
               options={[
                 ["body", t("answer.bodySection")],
                 ["headers", t("counted", { label: t("answer.headers"), amount: state.answer.headers.length })],
-                ["timings", t("answer.timings")],
+                ...(example === null ? [["timings", t("answer.timings")] as const] : []),
               ]}
               onChange={(section) => onView({ section })}
             />
@@ -150,10 +160,26 @@ export function AnswerPanel({
                 <Icon name="save" />
               </button>
             )}
+            {onKeep !== null && (
+              <button type="button" className="icon-button" aria-label={keep} title={keep} onClick={onKeep}>
+                <Icon name="example" />
+              </button>
+            )}
           </>
         )}
         {steps !== null && !underWay && <Steps steps={steps} />}
       </div>
+      {example !== null && (
+        <div className="answer-note example-notice" role="status">
+          <div>
+            <p>{t("examples.shown", { name: example.name })}</p>
+            {example.description !== null && <p>{example.description}</p>}
+          </div>
+          <button type="button" className="button" onClick={onLeave}>
+            {t("dialog.close")}
+          </button>
+        </div>
+      )}
       {note !== null && (
         <p className="answer-note" role="status">
           {note}
@@ -168,10 +194,15 @@ export function AnswerPanel({
       <Saved saving={saving} />
       {state.kind === "failed" && <Failed state={state} />}
       {(state.kind === "done" || state.kind === "downloading") && (
-        <Shown key={send} send={send} state={state} view={view} paths={paths} fontSize={fontSize} onView={onView} />
+        <Shown key={send} send={send} state={state} view={{ ...view, section: sectionOf(view, example) }} paths={paths} fontSize={fontSize} onView={onView} />
       )}
     </section>
   );
+}
+
+/** An example took no time: the section of the times is not one of its own. */
+function sectionOf(view: AnswerView, example: ExampleAnswer | null): Section {
+  return example !== null && view.section === "timings" ? "body" : view.section;
 }
 
 function Steps({ steps: { onOlder, onNewer, onAll } }: { steps: AnswerSteps }) {

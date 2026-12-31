@@ -10,7 +10,7 @@ use base64::engine::general_purpose::{STANDARD, STANDARD_NO_PAD, URL_SAFE, URL_S
 use icu_normalizer::DecomposingNormalizerBorrowed;
 use icu_normalizer::properties::CanonicalCombiningClassMapBorrowed;
 
-use crate::collections::around_variables;
+use crate::collections::{around_variables, with_lf};
 use crate::secrets::{Found, in_order, is_scheme, replaced};
 use crate::unseen::is_unseen;
 
@@ -38,6 +38,9 @@ const DEEPEST: usize = 3;
 /// Secrets, by the name that each one is told by, in the ways that are not undone to look for
 /// them. It has no `Debug`.
 type Forms = BTreeSet<(String, String)>;
+
+/// Whether a piece of a secret is not looked for.
+type IsLeft = fn(&str) -> bool;
 
 /// The secrets of a send. It has no `Debug`.
 #[derive(Default, Clone)]
@@ -67,6 +70,38 @@ impl KnownSecrets {
     /// One that was written in a request, with what is around it there: a scheme, its quotes, the
     /// names of a cookie. What is found by a name can be a word that says nothing.
     pub fn add_written(&mut self, name: &str, written: &str) {
+        self.add_written_but(name, written, None);
+    }
+
+    /// The value of a cookie that a server gives, as it is and with what is written in another way
+    /// undone. It can have anything, also a JSON: a piece of it that `is_ordinary` is in any other
+    /// text by chance, and is not looked for.
+    pub fn add_given(&mut self, name: &str, value: &str, is_ordinary: fn(&str) -> bool) {
+        self.add_written_but(name, value, Some(is_ordinary));
+        self.add_undone(name, value);
+    }
+
+    /// `written` whole, and nothing of it apart, as it is and with what is written in another way
+    /// undone.
+    pub fn add_undone(&mut self, name: &str, written: &str) {
+        each_undone(written.trim_matches(is_around), |written| {
+            if let Some(text) = written.text() {
+                add_word(&mut self.whole, name, text.trim_matches(is_around));
+            }
+        });
+    }
+
+    /// The same of each of the `parts` of `written`, once what is written in another way is undone.
+    pub fn add_parts(&mut self, name: &str, written: &str, parts: fn(&str) -> Vec<&str>) {
+        each_undone(written, |written| {
+            for part in written.text().map(parts).unwrap_or_default() {
+                add_word(&mut self.whole, name, part.trim_matches(is_around));
+            }
+        });
+    }
+
+    /// As `add_written`, without the pieces that `is_left` says.
+    fn add_written_but(&mut self, name: &str, written: &str, is_left: Option<IsLeft>) {
         let whole = written.trim_matches(is_around);
         add_word(&mut self.whole, name, whole);
         // What a variable is called is no secret.
@@ -84,11 +119,11 @@ impl KnownSecrets {
         let after = first.filter(|(word, _)| !word.contains(['=', ';', ',', ':']));
         if let Some(values) = after.and_then(|(_, rest)| values_of(rest, ',')) {
             for value in values {
-                add_pieces(&mut self.parts, name, &value);
+                add_pieces(&mut self.parts, name, &value, is_left);
             }
         } else if let Some((scheme, rest)) = after.filter(|(word, _)| is_scheme(word)) {
             add_word(&mut self.whole, name, rest.trim_matches(is_around));
-            add_pieces(&mut self.parts, name, rest);
+            add_pieces(&mut self.parts, name, rest, is_left);
             // The `=` that it may end with are not in `whole`.
             if scheme.eq_ignore_ascii_case("basic")
                 && let Ok(decoded) = STANDARD_NO_PAD.decode(rest.trim().trim_end_matches('='))
@@ -101,10 +136,10 @@ impl KnownSecrets {
             }
         } else if let Some(values) = values_of(&own, ';') {
             for value in values {
-                add_pieces(&mut self.parts, name, &value);
+                add_pieces(&mut self.parts, name, &value, is_left);
             }
         } else {
-            add_pieces(&mut self.parts, name, &own);
+            add_pieces(&mut self.parts, name, &own, is_left);
         }
     }
 
@@ -113,6 +148,19 @@ impl KnownSecrets {
         self.add("", password);
         let pair = STANDARD.encode(format!("{user}:{password}"));
         self.add_written("", &format!("Basic {pair}"));
+    }
+
+    /// The same ones, to look for them in a text whose lines end with a `\n` alone: one of many
+    /// lines may have been written on Windows.
+    pub fn in_lines(mut self) -> Self {
+        for forms in [&mut self.whole, &mut self.parts] {
+            let many = forms.iter().filter(|(_, form)| form.contains("\r\n"));
+            let many: Vec<_> = many
+                .map(|(name, form)| (name.clone(), with_lf(form)))
+                .collect();
+            forms.extend(many);
+        }
+        self
     }
 
     /// Whether every one can be found: one that is too short cannot, and then nothing that came
@@ -128,8 +176,12 @@ impl KnownSecrets {
 
     /// `text`, which came back, without them.
     pub fn out_of(&self, text: &str) -> String {
-        let found = found_in(text, self.whole.iter().chain(&self.parts));
-        replaced(text, &found, HIDDEN)
+        replaced(text, &self.places_in(text), HIDDEN)
+    }
+
+    /// Where `text`, which came back, has one, once and in order.
+    pub fn places_in(&self, text: &str) -> Vec<Found> {
+        found_in(text, self.whole.iter().chain(&self.parts))
     }
 
     /// Whether `text`, which would go to another server, has one: also one that is short, or the
@@ -166,6 +218,20 @@ fn ways(secret: &str) -> impl Iterator<Item = String> {
     std::iter::once(secret.to_owned()).chain(seen)
 }
 
+/// Where `text`, which came back, has `wanted`, which the person asked for: once each place and in
+/// order, however it is written there. It can be a single letter, and then it is looked for as one.
+pub(crate) fn places_of(text: &str, wanted: &str) -> Vec<Found> {
+    let mut forms = Forms::new();
+    for way in ways(wanted) {
+        if way.len() < SHORTEST {
+            forms.insert((String::new(), way));
+        } else {
+            each_form(&mut forms, "", &way);
+        }
+    }
+    found_in(text, forms.iter())
+}
+
 fn is_around(c: char) -> bool {
     c.is_whitespace() || "\"'`,;=:<>{}[]()&|".contains(c)
 }
@@ -184,15 +250,21 @@ fn add_word(to: &mut Forms, name: &str, word: &str) {
 }
 
 /// `text` and each of its words, also of what it says once undone: a secret can be only a part of a
-/// value, as in `ana:secret` or in a JSON.
-fn add_pieces(to: &mut Forms, name: &str, text: &str) {
-    each_undone(text, |written| {
+/// value, as in `ana:secret` or in a JSON. Not the ones that `is_left` says, when it is given: then
+/// what is written in another way is only looked at undone, where a word is one. In
+/// `%22name%22%3A10000`, `22name` and `3A10000` are none.
+fn add_pieces(to: &mut Forms, name: &str, text: &str, is_left: Option<IsLeft>) {
+    each_with_undone(text, |written, undone| {
+        if is_left.is_some() && undone.iter().any(|one| one.text().is_some()) {
+            return;
+        }
         // What is undone may be no text.
         if let Ok(text) = std::str::from_utf8(&written.bytes) {
             for piece in [text.trim_matches(is_around)]
                 .into_iter()
                 .chain(text.split(is_around))
                 .chain(text.split(may_join))
+                .filter(|piece| !is_left.is_some_and(|is_left| is_left(piece)))
             {
                 add_word(to, name, piece);
             }
@@ -344,20 +416,26 @@ pub(crate) fn readings(text: &str) -> BTreeSet<String> {
 
 /// Gives `text` to `look`, as it is and with what is written in another way undone.
 fn each_undone(text: &str, mut look: impl FnMut(&Written)) {
+    each_with_undone(text, |written, _| look(written));
+}
+
+/// The same, each with the ones that undo something of it, which `look` is given too.
+fn each_with_undone(text: &str, mut look: impl FnMut(&Written, &[Written])) {
     let mut left = vec![(Written::of(text), 0)];
     while let Some((written, depth)) = left.pop() {
-        look(&written);
+        let mut undone = Vec::new();
         if depth < DEEPEST {
             let all = [Undoing::Backslash, Undoing::Percent, Undoing::Html];
-            let undone = all.into_iter().filter_map(|how| written.undone(how));
-            left.extend(undone.map(|undone| (undone, depth + 1)));
+            undone.extend(all.into_iter().filter_map(|how| written.undone(how)));
         }
+        look(&written, &undone);
+        left.extend(undone.into_iter().map(|undone| (undone, depth + 1)));
     }
 }
 
 /// A way to write a letter as others.
 #[derive(Clone, Copy)]
-enum Undoing {
+pub(crate) enum Undoing {
     /// Of a JSON, of JavaScript or of Rust: `\"`, `\u0026`, `\x26`, `\u{26}`.
     Backslash,
     /// Of an address: `%26`.
@@ -367,17 +445,61 @@ enum Undoing {
 }
 
 /// A text with some of its letters undone, and where each byte is in what it was.
-struct Written {
+pub(crate) struct Written {
     bytes: Vec<u8>,
     at: Vec<Range<usize>>,
 }
 
 impl Written {
-    fn of(text: &str) -> Self {
+    pub fn of(text: &str) -> Self {
         Self {
             bytes: text.as_bytes().to_vec(),
             at: (0..text.len()).map(|at| at..at + 1).collect(),
         }
+    }
+
+    /// `None` when what is undone is no text.
+    pub fn text(&self) -> Option<&str> {
+        std::str::from_utf8(&self.bytes).ok()
+    }
+
+    /// Only what is in `at`, which knows where it was too.
+    pub fn part(&self, at: Range<usize>) -> Self {
+        Self {
+            bytes: self.bytes[at.clone()].to_vec(),
+            at: self.at[at].to_vec(),
+        }
+    }
+
+    /// The same without any `piece`.
+    pub fn without(self, piece: &str) -> Self {
+        let len = piece.len();
+        let mut left = Self {
+            bytes: Vec::with_capacity(self.bytes.len()),
+            at: Vec::with_capacity(self.at.len()),
+        };
+        let mut from = 0;
+        while from < self.bytes.len() {
+            if self.bytes[from..].starts_with(piece.as_bytes()) {
+                from += len.max(1);
+                continue;
+            }
+            left.bytes.push(self.bytes[from]);
+            left.at.push(self.at[from].clone());
+            from += 1;
+        }
+        left
+    }
+
+    /// Where `at`, which has something, is in what it was.
+    pub fn place(&self, at: Range<usize>) -> Range<usize> {
+        let last = at.end.saturating_sub(1).max(at.start);
+        self.at[at.start].start..self.at[last].end
+    }
+
+    /// Where all of it is in what it was. `None` when it has nothing.
+    pub fn whole(&self) -> Option<Range<usize>> {
+        (!self.bytes.is_empty()).then(|| self.place(0..self.bytes.len()))
     }
 
     fn find(&self, form: &[u8], mut found: impl FnMut(Range<usize>)) {
@@ -392,7 +514,7 @@ impl Written {
                 before != Some(&self.at[at]) && self.at.get(last + 1) != Some(&self.at[last])
             };
             if self.bytes[at..].starts_with(form) && is_whole() {
-                found(self.at[at].start..self.at[last].end);
+                found(self.place(at..last + 1));
             }
             // One can start inside another.
             from = at + 1;
@@ -458,7 +580,7 @@ impl Written {
     }
 
     /// `None` when it has nothing to undo.
-    fn undone(&self, how: Undoing) -> Option<Self> {
+    pub fn undone(&self, how: Undoing) -> Option<Self> {
         let mark = match how {
             Undoing::Backslash => b'\\',
             Undoing::Percent => b'%',

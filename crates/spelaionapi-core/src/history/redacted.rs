@@ -156,6 +156,8 @@ pub struct Trace {
     pub(super) folder: Option<String>,
     /// Its name.
     pub(super) environment: Option<String>,
+    /// Whether that one asks before some request is sent.
+    is_guarded: bool,
     /// Whether its server was not verified. Known once it is sent.
     pub(super) unverified: bool,
     /// The address after its folder's `base_url`, for the list.
@@ -263,6 +265,10 @@ impl Trace {
                 let name = own.says.name.clone();
                 name.unwrap_or_else(|| own.id.clone())
             }),
+            is_guarded: environment.as_ref().is_some_and(|own| {
+                let asks = own.kind.as_ref().map(|kind| kind.asks).unwrap_or_default();
+                asks.before_changes || asks.before_every_send
+            }),
             unverified: false,
             address,
             request: kept,
@@ -273,6 +279,11 @@ impl Trace {
 
     pub(crate) fn known(&self) -> &KnownSecrets {
         &self.known
+    }
+
+    /// The name of its environment, when that one is guarded.
+    pub(crate) fn guarded(&self) -> Option<String> {
+        self.environment.clone().filter(|_| self.is_guarded)
     }
 
     /// The person may have taken a while to say yes to it.
@@ -290,8 +301,8 @@ impl Trace {
         self.known.add(name, secret);
     }
 
-    /// How it ended, without its secrets. `None` when it has not.
-    pub(super) fn end(&self, state: &SendState, responses: bool) -> Option<(End, KeptBody)> {
+    /// All that is not to be read in what came back, as `state` says that it ended.
+    pub(crate) fn known_after(&self, state: &SendState) -> KnownSecrets {
         let mut known = self.known.clone();
         self.secrets.add_to(&mut known);
         // The code of a redirect that was not followed: its body usually has the address too.
@@ -314,6 +325,12 @@ impl Trace {
                 }
             }
         }
+        known
+    }
+
+    /// How it ended, without its secrets. `None` when it has not.
+    pub(super) fn end(&self, state: &SendState, responses: bool) -> Option<(End, KeptBody)> {
+        let known = self.known_after(state);
         let out = |text: &str| known.out_of(text);
         // One that is too short to be looked for may be anywhere in what came back.
         let can_tell = known.can_be_found();

@@ -27,7 +27,9 @@ response says which way it went. A request says who sends it, or its folder does
 token, an API key or the signature that AWS asks for. How long it may take is said in the same way. Redirects are followed, unless they are turned off, and take no credential to
 another server; each environment has its own cookies, until the app closes or, if you choose it, kept
 encrypted on your computer. What was sent stays in a history on that computer, without its secrets, and opens
-again in a tab. `spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
+again in a tab. A response can be kept in a file beside its request, as an example that is seen again
+with nothing sent: what may be secret is hidden, and you see what will be written before it is.
+`spelaionapi check` looks at the `.spelaion/` that a team shares, in its CI: it
 refuses secrets, servers that are not verified and agent access. The app opens a repository's
 `.spelaion/` beside what is yours, and sends nothing of it until you have seen what it says and
 trusted it, nor after it changes. `spelaionapi mcp` is an MCP server: an AI agent sees and sends the

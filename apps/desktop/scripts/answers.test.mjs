@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { setImmediate as settled } from "node:timers/promises";
 import { sizeText, timeText } from "../src/amounts.ts";
 import { PAGE, RowPages } from "../src/rowPages.ts";
-import { askOf, TabSends, underWay } from "../src/sends.ts";
+import { askOf, isGot, TabSends, underWay } from "../src/sends.ts";
 
 const DRAFT = { method: "GET", address: "http://a", path: {}, headers: [], body: null };
 const DONE = { kind: "done", answer: { status: 200, reason: "OK", length: 0, rows: 0 } };
@@ -156,6 +156,34 @@ test("of two that are asked for at once, the last is the one that is seen", asyn
   loads[0](pastOf(4));
   await Promise.all(both);
   assert.deepEqual([views.at(-1), tab.gotBefore(), calls], [seen(5), 1, ["forget 4"]]);
+});
+
+/** An example, with the number `send`, as the core gives it and as the tab shows it. */
+const exampleOf = (send) => ({ send, state: DONE, own: "found", name: "Found", description: null });
+const shownExample = (send) => ({ kind: "sent", send, state: DONE, unverified: false, example: { own: "found", name: "Found", description: null } });
+
+test("an example is shown as an answer that nobody sent, and closing it leaves nothing", async () => {
+  const { asked, calls, views, tab } = core({ first: 9 });
+  await tab.recall(async () => exampleOf(4));
+  assert.deepEqual([views.at(-1), isGot(views.at(-1))], [shownExample(4), false]);
+  tab.leave();
+  assert.deepEqual([views.at(-1), calls, asked.length], [{ kind: "nothing" }, ["forget 4"], 0]);
+  tab.leave();
+  assert.equal(calls.length, 1, "there is no example any more");
+});
+
+test("what the tab got comes back when its example is closed, also after one of the history", async () => {
+  const { asked, calls, views, tab, got } = await answered();
+  assert.ok(isGot(got));
+  await tab.recall(async () => exampleOf(4));
+  assert.deepEqual([views.at(-1), tab.gotBefore()], [shownExample(4), 1]);
+  await tab.recall(async () => pastOf(5));
+  tab.leave();
+  assert.deepEqual(views.at(-1), seen(5), "one of the history is not an example");
+  await tab.recall(async () => exampleOf(6));
+  tab.leave();
+  assert.deepEqual([views.at(-1), calls], [got, ["forget 4", "forget 5", "forget 6"]]);
+  assert.equal(asked.length, 1, "nothing is sent");
 });
 
 test("pressing Send again while a send is on its way sends nothing", async () => {

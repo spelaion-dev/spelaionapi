@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SecretsToCopyItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type ExampleItem_Serialize as ExampleItem, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SecretsToCopyItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
 import { type AnswerPlace, USUAL_SIZE } from "./answerPlace";
 import { ActivityBar } from "./components/ActivityBar";
 import { AgentsPanel } from "./components/AgentsPanel";
@@ -16,6 +16,7 @@ import { DuplicateEnvironmentDialog } from "./components/DuplicateEnvironmentDia
 import { EnvironmentColumns } from "./components/EnvironmentColumns";
 import { EnvironmentDialog } from "./components/EnvironmentDialog";
 import type { EnvironmentActions } from "./components/EnvironmentPicker";
+import { ExampleDialog } from "./components/ExampleDialog";
 import { OpenFolderDialog, ReviewDialog } from "./components/FolderDialogs";
 import { HistoryPanel } from "./components/HistoryPanel";
 import { MakeVariableDialog } from "./components/MakeVariableDialog";
@@ -94,6 +95,9 @@ type Open =
   | { readonly kind: "copyK6"; readonly folder: string; readonly name: string; readonly environment: EnvironmentItem | null }
   /** Of the environment `id`, or of what is sent in none. */
   | { readonly kind: "cookies"; readonly id: string | null; readonly name: string | null }
+  /** The answer of the send `send`, to be an example of its request. */
+  | { readonly kind: "example"; readonly request: string; readonly send: number }
+  | { readonly kind: "deleteExample"; readonly request: string; readonly own: string; readonly name: string }
   /** `says`: what its file said when the dialog opened. `missing`: the variables whose secret the
    *  keychain does not have. */
   | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem; readonly missing: readonly string[] }
@@ -681,6 +685,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "send_request":
       case "cancel_request":
       case "save_response":
+      case "save_example":
       case "format_body":
       case "only_request":
       case "only_response":
@@ -838,6 +843,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   sent.current = showSent;
   const onShowSent = useCallback((id: number) => sent.current(id), []);
   const onCloseNotice = useCallback((id: number, notice: "pasted" | "missing") => setTabs((now) => noticeClosed(now, id, notice)), [setTabs]);
+
+  const onKeepExample = useCallback((request: string, send: number) => setDialog({ kind: "example", request, send }), []);
+  const onDeleteExample = useCallback((request: string, { own, name }: ExampleItem) => setDialog({ kind: "deleteExample", request, own, name }), []);
 
   /** Closes the dialog once what it asked for is done. */
   const andClose = async (asked: Promise<string | null>) => {
@@ -1215,6 +1223,42 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         return <CookiesDialog environment={dialog.id} name={dialog.name} onClose={() => setDialog(null)} />;
       case "networkProfiles":
         return <NetworkProfilesDialog onChanged={() => void refreshEnvironments()} onClose={() => setDialog(null)} />;
+      case "example": {
+        const { request, send } = dialog;
+        return (
+          <ExampleDialog
+            send={send}
+            fontSize={settings.editorFontSize}
+            onSave={async (proposed, name) => {
+              const result = await commands.saveExample(request, proposed, name);
+              if (result.status === "error") return errorText(t, result.error);
+              setDialog(null);
+              await requests.refresh();
+              return null;
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
+      case "deleteExample": {
+        const { request, own, name } = dialog;
+        return (
+          <ConfirmDialog
+            title={t("tree.deleteTitle", { name })}
+            text={t("examples.deleteText")}
+            confirm={t("tree.delete")}
+            cancel={t("dialog.cancel")}
+            onConfirm={() => {
+              setDialog(null);
+              void commands.deleteExample(request, own).then(async (result) => {
+                if (result.status === "error") setFailure(result.error);
+                await requests.refresh();
+              });
+            }}
+            onCancel={() => setDialog(null)}
+          />
+        );
+      }
       case "deleteEnvironment": {
         const { id, name } = dialog;
         return (
@@ -1414,6 +1458,9 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
                   onPasteCurl={onPasteCurl}
                   onCloseNotice={onCloseNotice}
                   onShowSent={onShowSent}
+                  files={requests.tree}
+                  onKeepExample={onKeepExample}
+                  onDeleteExample={onDeleteExample}
                 answerLayout={answerLayout}
                 onAnswerSize={onAnswerSize}
                 />

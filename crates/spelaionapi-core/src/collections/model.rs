@@ -343,7 +343,7 @@ pub enum Content {
 }
 
 /// A `text` or a `file`, never both.
-fn one_of(schema: &mut Schema) {
+pub(super) fn one_of(schema: &mut Schema) {
     if let Some(any) = schema.remove("anyOf") {
         schema.insert("oneOf".to_owned(), any);
     }

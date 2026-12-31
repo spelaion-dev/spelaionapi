@@ -1,8 +1,9 @@
-//! The JSON Schemas of a request and of a `_folder.toml`, generated from their types, for
-//! editors. The files in `schema/` are these, and a test checks it.
+//! The JSON Schemas of a request, of a `_folder.toml` and of an example, generated from their types,
+//! for editors. The files in `schema/` are these, and a test checks it.
 
 use schemars::{JsonSchema, Schema, SchemaGenerator};
 
+use super::examples::Example;
 use super::model::{FolderDefaults, Request};
 
 /// Where the schemas are published.
@@ -24,6 +25,11 @@ pub fn folder_schema() -> Schema {
     schema::<FolderDefaults>("folder.schema.json")
 }
 
+/// Of `_examples/<request>/<example>.toml`.
+pub fn example_schema() -> Schema {
+    schema::<Example>("example.schema.json")
+}
+
 #[cfg(test)]
 mod tests {
     use std::path::Path;
@@ -37,6 +43,7 @@ mod tests {
         for (file, schema) in [
             ("request.schema.json", request_schema()),
             ("folder.schema.json", folder_schema()),
+            ("example.schema.json", example_schema()),
             (
                 "environment.schema.json",
                 crate::environments::environment_schema(),

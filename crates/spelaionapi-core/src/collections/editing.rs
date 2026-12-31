@@ -237,7 +237,15 @@ impl CollectionsFolder {
                     ..was.clone()
                 };
                 self.save_request(id, Some(&was), &now)?;
-                new_own
+                return self
+                    .relocate(item, inside, &new_own)
+                    .inspect_err(|problem| {
+                        // Its examples may not go: then it is called as before too. One that went
+                        // is not there any more.
+                        if !matches!(problem, SaveError::MovedOnly { .. }) {
+                            drop(self.save_request(id, Some(&now), &was));
+                        }
+                    });
             }
             TreeItem::Folder(_) => {
                 let was = self.read_folder(id)?;
@@ -261,15 +269,29 @@ impl CollectionsFolder {
         let id = item.id();
         let inside = parent(id);
         let own = self.free_name(inside, &as_file_name(name), None)?;
+        let copy = joined(inside, &own);
+        match item {
+            // Before anything else is written: without them there is no copy, and nothing changes.
+            TreeItem::Request(id) => {
+                self.copy_examples(id, &copy)?;
+                self.copy_as(item, name, &own)
+                    .inspect_err(|_| drop(self.delete_examples(&copy)))?;
+            }
+            // They are in it.
+            TreeItem::Folder(_) => self.copy_as(item, name, &own)?,
+        }
+        Ok(copy)
+    }
+
+    /// The copy of `item`, in its order, without the examples of a request.
+    fn copy_as(&self, item: &TreeItem, name: &str, own: &str) -> Result<(), SaveError> {
         let numbers = self.numbers_of_copy(item)?;
         let order = numbers.as_ref().map(|numbers| numbers.own);
         let others = numbers.into_iter().flat_map(|numbers| numbers.others);
         // First: with one that cannot be written, there is no copy. Nor is there an order without it.
         let numbered = self.number(others.map(|(one, order)| (one, Some(order))))?;
-        match self.copy(item, name, &own, order) {
-            Ok(()) => Ok(joined(inside, &own)),
-            Err(problem) => Err(put_back(numbered, problem)),
-        }
+        self.copy(item, name, own, order)
+            .map_err(|problem| put_back(numbered, problem))
     }
 
     /// Makes the copy of `item`, whose file or folder is `own`, or nothing.
@@ -330,7 +352,8 @@ impl CollectionsFolder {
     }
 
     /// Moves it to the folder `inside`; with `None` a folder becomes a collection. What names a
-    /// body file goes on naming the same one. It goes last when what is there has an order.
+    /// body file goes on naming the same one, and the examples of a request go with it. It goes last
+    /// when what is there has an order.
     pub fn move_to(&self, item: &TreeItem, inside: Option<&str>) -> Result<String, SaveError> {
         let id = item.id();
         if parent(id) == inside {
@@ -357,8 +380,10 @@ impl CollectionsFolder {
         moved_as(id, whole.and(ordered))
     }
 
-    /// Deletes it, and all that is in it when it is a folder. A file that it names is not
-    /// deleted: another request may name it too. A folder with a file that cannot be may lose others.
+    /// Deletes it, with its examples when it is a request, and with all that is in it when it is a
+    /// folder. A file that it names is not deleted: another request may name it too. A folder with
+    /// a file that cannot be may lose others. When only the examples of a request cannot be, it is
+    /// `DeletedOnly`.
     pub fn delete(&self, item: &TreeItem) -> Result<(), SaveError> {
         let path = self.path_of(item)?;
         let had = files_below(&path);
@@ -378,7 +403,16 @@ impl CollectionsFolder {
             result => result.map_err(io_error(&path))?,
         }
         self.tell(|trusted, folder| trusted.deleted(folder, item));
-        Ok(())
+        match item {
+            TreeItem::Request(id) => {
+                self.delete_examples(id)
+                    .map_err(|problem| SaveError::DeletedOnly {
+                        problem: problem.into(),
+                    })
+            }
+            // They were in it.
+            TreeItem::Folder(_) => Ok(()),
+        }
     }
 
     /// The request `id`, which has to be there.
@@ -394,7 +428,8 @@ impl CollectionsFolder {
         }
     }
 
-    /// The first of `base`, `base-2`, `base-3`… that nothing in the folder has, in any case.
+    /// The first of `base`, `base-2`, `base-3`… that nothing in the folder has, in any case, nor
+    /// the examples that a request left there.
     /// `own` is the name of what will take it.
     fn free_name(
         &self,
@@ -402,18 +437,28 @@ impl CollectionsFolder {
         base: &str,
         own: Option<&str>,
     ) -> Result<String, SaveError> {
-        let folder = self.folder_to_save_in(inside)?;
-        let mut taken = HashSet::new();
-        match std::fs::read_dir(&folder) {
+        self.free_name_in(&self.folder_to_save_in(inside)?, base, own)
+    }
+
+    /// The same, in the folder that is in `folder`.
+    pub(super) fn free_name_in(
+        &self,
+        folder: &Path,
+        base: &str,
+        own: Option<&str>,
+    ) -> Result<String, SaveError> {
+        let of_examples = Self::names_with_examples(folder).map_err(io_error(folder))?;
+        let mut taken: HashSet<String> = of_examples.iter().map(|n| n.to_lowercase()).collect();
+        match std::fs::read_dir(folder) {
             Ok(entries) => {
                 for entry in entries {
-                    let name = entry.map_err(io_error(&folder))?.file_name();
+                    let name = entry.map_err(io_error(folder))?.file_name();
                     let name = name.to_string_lossy().to_lowercase();
                     taken.insert(name.strip_suffix(EXTENSION).unwrap_or(&name).to_owned());
                 }
             }
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
-            Err(error) => return Err(io_error(&folder)(error)),
+            Err(error) => return Err(io_error(folder)(error)),
         }
         if let Some(own) = own.filter(|own| own.eq_ignore_ascii_case(base)) {
             return Ok(own.to_owned());
@@ -465,6 +510,11 @@ impl CollectionsFolder {
             self.could_save(id, now)?;
         }
         std::fs::rename(&old_path, &new_path).map_err(io_error(&old_path))?;
+        if let TreeItem::Request(id) = item {
+            // Without them it stays where it was, whole.
+            self.move_examples(id, &to)
+                .inspect_err(|_| drop(std::fs::rename(&new_path, &old_path)))?;
+        }
         self.tell(|trusted, folder| trusted.relocated(folder, item, &to, false));
         // One that cannot be written keeps no other from finding its file.
         let mut whole = Ok(());
@@ -551,7 +601,7 @@ fn files_below(folder: &Path) -> usize {
     count
 }
 
-fn io_error(file: &Path) -> impl Fn(io::Error) -> SaveError + '_ {
+pub(super) fn io_error(file: &Path) -> impl Fn(io::Error) -> SaveError + '_ {
     |source| SaveError::Io {
         file: file.to_path_buf(),
         source,
@@ -560,7 +610,7 @@ fn io_error(file: &Path) -> impl Fn(io::Error) -> SaveError + '_ {
 
 /// All that is in the folder `from`, without what is a link: what is behind it is not of the
 /// folder.
-fn copy_into(from: &Path, to: &Path) -> io::Result<()> {
+pub(super) fn copy_into(from: &Path, to: &Path) -> io::Result<()> {
     for entry in std::fs::read_dir(from)? {
         let entry = entry?;
         let kind = entry.file_type()?;

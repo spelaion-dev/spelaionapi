@@ -12,7 +12,7 @@
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -34,6 +34,18 @@ const log = (line) => {
   const text = `${((Date.now() - started) / 1000).toFixed(1).padStart(6)}s ${String(line).trimEnd()}`;
   console.log(text);
   appendFileSync(logFile, `${text}\n`);
+};
+
+/** Keeps `file` from being deleted until what it gives is called. Elsewhere than on Windows it is
+ *  `folder` that loses nothing. */
+const keep = (file, folder = resolve(file, "..")) => {
+  if (windows) {
+    // libuv's `UV_FS_O_EXLOCK`: nobody else can open it.
+    const held = openSync(file, 0x10000000);
+    return () => closeSync(held);
+  }
+  chmodSync(folder, 0o555);
+  return () => chmodSync(folder, 0o755);
 };
 
 if (!existsSync(app)) {
@@ -370,6 +382,17 @@ function inHistory(work) {
 /** How many of the history are as `where` says. */
 const counted = (where) => inHistory((database) => database.prepare(`select count(*) as count from sends where ${where}`).get().count);
 
+/** Deletes the history with its command, in English. */
+async function clearHistory() {
+  const { history, palette } = texts.en;
+  await page.press("P", { ctrl: true, shift: true });
+  await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.clear_history);
+  await page.press("Enter");
+  await page.waitForDialog(history.clearTitle);
+  await page.clickButton(history.clearConfirm);
+  await page.waitForNoDialog();
+}
+
 /** Closes the tab in front, losing what is written in it. */
 async function loseTab() {
   await page.press("W", { ctrl: true });
@@ -646,6 +669,12 @@ const steps = [
         await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), command);
         await page.press("Enter");
       };
+      // What two of them have as examples goes with each one.
+      const example = (folder, name) => join(apis, folder, "_examples", name, "one.toml");
+      for (const name of ["create", "cancel"]) {
+        mkdirSync(join(apis, "shop/_examples", name), { recursive: true });
+        writeFileSync(example("shop", name), "schema_version = 1\nstatus = 200\n");
+      }
       await driver.evaluate(`document.querySelector('.request-tree').focus()`);
       await page.press("End");
       await page.press("ArrowUp", { shift: true });
@@ -663,6 +692,7 @@ const steps = [
       const said = tree.someDone.replace("{{names}}", tree.quoted.replace("{{name}}", "create")).replace("{{count}}", 1);
       await page.waitFor("what was done and what was not", `document.querySelector('.sidebar-problem')?.textContent.includes(${JSON.stringify(said)})`);
       await page.waitForTree(["Shop", "  Orders", "    First one", "  create", "  create (copy)", "  cancel"]);
+      for (const name of ["create", "create-copy"]) expect(existsSync(example("shop", name)), `${name} has not the example of what was duplicated`);
       writeFileSync(join(apis, "shop/log-in.toml"), gone);
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one", "  create", "  create (copy)", "  log-in", "  cancel"]);
@@ -688,7 +718,10 @@ const steps = [
       // Where nobody chose an order they are in the alphabetical one.
       await page.waitForTree(["Shop", "  Orders", "    cancel", "    create", "    First one", "    log-in", "  create (copy)"]);
       await chosen(["cancel", "create", "log-in"]);
+      for (const name of ["cancel", "create"]) expect(existsSync(example("shop/orders", name)) && !existsSync(example("shop", name)), `the example of ${name} did not go with it`);
 
+      // The example of the first one cannot be deleted: that one is gone all the same, and so are the others.
+      const letGo = keep(example("shop/orders", "cancel"));
       await run(palette.commands.delete_item);
       await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 3));
       await page.accessible("the question before deleting several");
@@ -697,6 +730,12 @@ const steps = [
       await page.waitForNoDialog();
       await page.waitForTree(["Shop", "  Orders", "    First one", "  create (copy)"]);
       for (const name of ["cancel", "create", "log-in"]) expect(!existsSync(join(apis, `shop/orders/${name}.toml`)), `${name} is still there`);
+      const kept = tree.failed.deleteWhole.replace("{{name}}", "cancel").split("{{detail}}")[0];
+      const told = await driver.evaluate("document.querySelector('.sidebar-problem')?.textContent");
+      letGo();
+      expect(told?.startsWith(kept) && ![tree.someDone, tree.noneDone].some((one) => told.includes(one.split(":")[0])), `what is said of an example that was not deleted: ${told}`);
+      expect(!existsSync(example("shop/orders", "create")), "the example of what was deleted is still there");
+      rmSync(join(apis, "shop/orders/_examples"), { recursive: true });
 
       // With a filter Shift goes through the folders and takes none: it may hide a part of them.
       const marked = (names, said) =>
@@ -722,6 +761,56 @@ const steps = [
       await page.press("Escape");
       await page.waitForNoDialog();
       rmSync(join(apis, "shop/create-copy.toml"));
+      rmSync(join(apis, "shop/_examples"), { recursive: true });
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
+
+      // One is gone without its example, the next is a folder that loses only a part, and the last
+      // one is not done: all three are said.
+      for (const file of ["again/kept", "half/gone", "last"]) {
+        mkdirSync(resolve(apis, "various", file, ".."), { recursive: true });
+        writeFileSync(join(apis, `various/${file}.toml`), 'schema_version = 1\nmethod = "GET"\nurl = "https://api.example.com"\n');
+      }
+      for (const [folder, name] of [["various/again", "kept"], ["various/half", "gone"]]) {
+        mkdirSync(join(apis, folder, "_examples", name), { recursive: true });
+        writeFileSync(example(folder, name), "schema_version = 1\nstatus = 200\n");
+      }
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various"]);
+      await driver.evaluate(`document.querySelector('.request-tree').focus()`);
+      for (const key of ["End", "ArrowRight", "ArrowDown", "ArrowRight", "ArrowDown"]) await page.press(key);
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various", "  again", "    kept", "  half", "  last"]);
+      await driver.evaluate(`(() => {
+        const click = (row) => row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        click(${row("half")});
+        click(${row("last")});
+      })()`);
+      await chosen(["kept", "half", "last"]);
+      const both = [keep(example("various/again", "kept")), keep(example("various/half", "gone"), join(apis, "various/half/_examples"))];
+      await run(palette.commands.delete_item);
+      await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 3));
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various", "  again", "  half", "  last"]);
+      await chosen(["half", "last"]);
+      const toldAll = await driver.evaluate("document.querySelector('.sidebar-problem')?.textContent");
+      await page.shot("22-several-in-part-light");
+      for (const one of both) one();
+      const parts = [
+        tree.failed.deleteWhole.replace("{{name}}", "kept").split("{{detail}}")[0],
+        tree.failed.deletePart.replace("{{name}}", "half").split("{{detail}}")[0],
+        tree.someDone.replace("{{names}}", tree.quoted.replace("{{name}}", "kept")).replace("{{count}}", 1),
+      ];
+      expect(parts.every((one) => toldAll?.includes(one)), `what is said of what was deleted in part: ${toldAll}`);
+      expect(existsSync(join(apis, "various/last.toml")), "it went on after a folder that could not be deleted");
+      await run(palette.commands.delete_item);
+      await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 2));
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various", "  again"]);
+      await page.waitFor("nothing said any more", "!document.querySelector('.sidebar-problem')");
+      expect(!existsSync(join(apis, "various/half")), "the folder is still there");
+      rmSync(join(apis, "various"), { recursive: true });
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one"]);
     },
@@ -2505,19 +2594,11 @@ const steps = [
       // Asked for without seeing it, while another program has it: that it is still there is said.
       await page.press("E", { ctrl: true, shift: true });
       await page.waitFor("the tree", `document.querySelector('.request-tree')`);
-      const clearByCommand = async () => {
-        await page.press("P", { ctrl: true, shift: true });
-        await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), texts.en.palette.commands.clear_history);
-        await page.press("Enter");
-        await page.waitForDialog(history.clearTitle);
-        await page.clickButton(history.clearConfirm);
-        await page.waitForNoDialog();
-      };
       const notDeleted = texts.en.errors.historyNotDeleted.split("{{")[0];
       const isSaid = `[...document.querySelectorAll('.notice')].some((one) => one.textContent.startsWith(${JSON.stringify(notDeleted)}))`;
       const other = new DatabaseSync(join(personal, "api/history.db"));
       other.exec("begin exclusive");
-      await clearByCommand();
+      await clearHistory();
       await page.waitFor("that it was not deleted", isSaid);
       await page.accessible("a history that could not be deleted");
       other.exec("rollback");
@@ -2537,6 +2618,97 @@ const steps = [
       rmSync(join(apis, "team"), { recursive: true });
       await page.comeBack();
       await page.waitFor("the team's folder gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Team')`);
+    },
+  ],
+  [
+    "an answer is kept as an example without its secrets, and is seen again with nothing sent",
+    async () => {
+      const { request, auth, examples, tree } = texts.en;
+      mkdirSync(join(apis, "kept"), { recursive: true });
+      writeFileSync(join(apis, "kept/_folder.toml"), `schema_version = 1\nname = "Kept"\nbase_url = "${server.address}"\n`);
+      writeFileSync(join(apis, "kept/account.toml"), 'schema_version = 1\nname = "Account"\nmethod = "GET"\nurl = "/account"\n');
+      await page.comeBack();
+      await page.waitFor("the request's folder", `[...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Kept')`);
+      await driver.evaluate(`(() => { const row = (name) => [...document.querySelectorAll('[role=treeitem]')].find((one) => one.querySelector('.tree-name').textContent === name);
+        if (row('Account')) row('Account').click(); else { row('Kept').click(); setTimeout(() => row('Account')?.click(), 300); } })()`);
+      await page.waitFor("the request", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/account'`);
+      await page.choose(request.sections, "examples");
+      await page.waitFor("that it has none", `document.querySelector('.tab-panel:not([hidden]) .request-section')?.textContent === ${JSON.stringify(examples.none)}`);
+      await page.accessible("a request with no examples");
+      await page.choose(request.sections, "auth");
+      await chooseIn(`[aria-label="${auth.kind}"]`, "apiKey");
+      await page.replaceIn(".request-auth .field:nth-child(1) input", "X-Team");
+      await page.replaceIn(".request-auth .field:nth-child(2) input", "hunter-of-example");
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+
+      const inDialog = "document.querySelector('dialog[open]')";
+      await page.clickButton(examples.save.title, { label: true });
+      await page.waitForDialog(examples.save.help);
+      await page.waitFor("what would be written", `${inDialog}.querySelector('.example-body .body-text')?.textContent === '{'`);
+      await page.waitFor("the secret hidden, for good", `[...${inDialog}.querySelectorAll('.rows td')].some((cell) => cell.textContent === ${JSON.stringify(examples.save.ofTheSend)})`);
+      expect(!(await driver.evaluate(`${inDialog}.textContent.includes('hunter')`)), "the dialog has the secret");
+      await page.accessible("what would be an example");
+      await page.shot("85-example-light");
+      await page.waitFor("a name for it, chosen whole", `(() => { const field = ${inDialog}.querySelector('[data-autofocus]');
+        return field.value === '200 OK' && document.activeElement === field && field.selectionStart === 0 && field.selectionEnd === 6; })()`);
+      // One that is nowhere is said to be so, and taken away.
+      const isReady = `[...${inDialog}.querySelectorAll('button')].some((one) => one.textContent === ${JSON.stringify(examples.save.confirm)} && one.ariaDisabled !== 'true' && !one.disabled)`;
+      const placesOf = (text) => `[...${inDialog}.querySelectorAll('.rows tr')].find((row) => row.querySelector('th')?.textContent === ${JSON.stringify(text)})?.querySelector('td').textContent`;
+      await page.replaceIn("dialog[open] .file-field-name", "nobody-has-this");
+      await page.press("Enter");
+      await page.waitFor("that it is nowhere", `${placesOf("nobody-has-this")} === ${JSON.stringify(examples.save.nowhere)}`);
+      await page.clickButton(examples.save.showText.replace("{{text}}", "nobody-has-this"), { label: true });
+      await page.waitFor("its button ready", isReady);
+      // With a text that is written and not hidden yet, nothing is saved; not from the name either.
+      await page.replaceIn("dialog[open] .file-field-name", "/account");
+      await page.waitFor("why it cannot be saved", `${inDialog}.textContent.includes(${JSON.stringify(examples.save.notHidden)}) && !(${isReady})`);
+      await page.accessible("an example with a text that is not hidden yet");
+      await page.replaceIn("dialog[open] [data-autofocus]", "It is there");
+      await page.press("Enter");
+      await sleep(300);
+      expect(!existsSync(join(apis, "kept/_examples")), "it was saved without hiding what was written");
+      await driver.evaluate(`${inDialog}.querySelector('.file-field-name').focus()`);
+      await page.press("Enter");
+      await page.waitFor("the text hidden too, and in how many places", `${placesOf("/account")} === ${JSON.stringify(examples.save.places.replace("{{count}}", "1"))}`);
+      await page.waitFor("its button ready", isReady);
+      await page.clickButton(examples.save.confirm);
+      await page.waitForNoDialog();
+      const file = "kept/_examples/account/it-is-there.toml";
+      const says = await waitForFile(file, 'name = "It is there"');
+      expect(says.includes("•••") && !says.includes("hunter") && !says.includes("/account"), `the example has what was hidden:\n${says}`);
+
+      await page.choose(request.sections, "examples");
+      await page.waitFor("the example", `document.querySelector('.tab-panel:not([hidden]) .request-section tbody th')?.textContent === 'It is there'`);
+      expect(!(await driver.evaluate(`[...document.querySelectorAll('.tree-name')].some((name) => name.textContent.includes('_examples'))`)), "the tree has the examples as a folder");
+      await page.accessible("the examples of a request");
+      await page.clickButton(examples.showOf.replace("{{name}}", "It is there"), { label: true });
+      const notice = "document.querySelector('.tab-panel:not([hidden]) .example-notice')";
+      await page.waitFor("whose answer it is", `${notice}?.textContent.startsWith(${JSON.stringify(examples.shown.replace("{{name}}", "It is there"))})`);
+      await page.waitForAnswer("200 OK");
+      expect((await page.shownBody()).includes("•••"), "the example is not what is shown");
+      await page.accessible("an example in the place of the answer");
+      await page.shot("86-example-shown-light");
+      await page.clickButton(texts.en.dialog.close);
+      await page.waitFor("what the tab got", `${notice} === null && [...document.querySelectorAll('.tab-panel:not([hidden]) .body-text')].some((row) => row.textContent.includes('hunter-of-example'))`);
+      expect(server.asked("/account") === 1, "an example was sent");
+
+      await page.clickButton(examples.deleteOf.replace("{{name}}", "It is there"), { label: true });
+      await page.waitForDialog(examples.deleteText);
+      await page.accessible("the question before an example is deleted");
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitFor("none left", `document.querySelector('.tab-panel:not([hidden]) .request-section')?.textContent === ${JSON.stringify(examples.none)}`);
+      expect(!existsSync(join(apis, file)), "its file is still there");
+      await page.waitForFocus("what is left where it was", "e !== document.body && e.getClientRects().length > 0");
+      await loseTab();
+      rmSync(join(apis, "kept"), { recursive: true });
+      await page.comeBack();
+      await page.waitFor("the folder gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Kept')`);
+      // Seeing an example is no send. The next step starts with nothing in the history.
+      expect(counted("true") === 1, "the history does not have the one send");
+      await clearHistory();
+      for (const deadline = Date.now() + 10_000; counted("true") > 0; await sleep(50)) expect(Date.now() < deadline, "the history was not deleted");
     },
   ],
   [
@@ -4031,6 +4203,16 @@ const steps = [
       await page.shot("24-file-changed-dark-spanish");
       await page.clickButton(request.file.reload);
       await page.waitFor("no tab with changes", `!document.querySelector('.tab-changed')`);
+      const { examples } = texts.es;
+      await page.sendByCommand();
+      await page.waitForAnswer("200 OK");
+      await page.clickButton(examples.save.title, { label: true });
+      await page.waitForDialog(examples.save.help);
+      await page.waitFor("what would be written", "document.querySelector('dialog[open] .example-body .body-text')");
+      await page.accessible("what would be an example, in the dark theme");
+      await page.shot("87-example-dark-spanish");
+      await page.clickButton(dialog.cancel);
+      await page.waitForNoDialog();
       await page.clickButton("Cerrar First one", { label: true });
       await page.waitForTabs(["Petición nueva 1", "Petición nueva 2*"]);
       await page.press("S", { ctrl: true });

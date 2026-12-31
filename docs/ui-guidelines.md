@@ -127,9 +127,10 @@ request after its method.
   it says how many they are. What is in a chosen folder goes with it and counts once. Shift
   takes a folder only when nothing of it is left out, and none with a filter, that may hide a part
   of it. Deleting them asks once, with how many requests go in all. They are done one after another: when one cannot be, the rest stay chosen, and it says
-  which were done. What takes more than half a second says how far it is, in the same place. What is
-  asked for meanwhile is not done, and it says so. What is in a folder that is closed is no longer
-  chosen. A team's whole folder is not one of them.
+  which were done. A request that is deleted when its examples cannot be is done, and that is said
+  too. What takes more than half a second says how far it is, in the same place. What is asked for
+  meanwhile is not done, and it says so. What is in a folder that is closed is no longer chosen. A
+  team's whole folder is not one of them.
 - **What does not load** stays in its place and says so. What is wrong with a file is said over the
   tree.
 - **Moving** is a dialog with the folders where it can go; dragging is a shortcut to it.
@@ -320,6 +321,16 @@ Under the request that got it, in the lower half of its tab (`AnswerPanel`).
   copies the cell. Copying and saving as CSV take the rows that are left, in their order.
 - **Saving** opens the system's own dialog, from the app and never from the page, and writes the
   body as it came. The name it offers has nothing of what the server says.
+- **Saving it as an example** (`ExampleDialog`) is another button of the bar, only for the answer
+  that a saved request just got. The dialog shows what would be written, as it would be: the headers
+  to tick, the body in its frame, and each thing that was hidden in it, with its line and a button
+  to show it again, except a secret that the request was sent with. One that is shown and has more
+  inside gives each of those its own row, hidden. A text that the person hides says in how many places
+  it was, also when it is in none. Each change is asked of the core again, and Save waits for what is
+  in sight to be the last one, and for a text that was written to be hidden or cleared.
+- **The examples of a request** (`ExamplesSection`) are the last section of its bar, with how many
+  there are. Show puts one in the place of the answer, with its name over it and no times, since
+  nobody sent it; closing it brings back what the tab got.
 
 ### Menus
 Every action is in the command palette; a menu is a shortcut to the ones on the thing under the

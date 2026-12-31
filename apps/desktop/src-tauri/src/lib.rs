@@ -15,6 +15,7 @@ mod drawings;
 mod environment_copies;
 mod environments;
 mod error;
+mod examples;
 mod finder;
 mod folders;
 mod history;
@@ -100,6 +101,11 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::delete_item,
             requests::choose_body_file,
             requests::choose_part_files,
+            examples::list_examples,
+            examples::see_example,
+            examples::propose_example,
+            examples::save_example,
+            examples::delete_example,
             finder::open_finder,
             finder::find,
             finder::mark_used,
