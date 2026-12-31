@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 use super::links::link_folder;
 use super::*;
 use crate::collections::SaveError;
+use crate::send::Client;
 
 const OWN: &str = "{ secret = \"keychain\" }";
 
@@ -19,7 +20,8 @@ impl Person {
 
     fn duplicate(&self, name: &str, secrets: SecretsInCopy) -> Result<String, ChangeError> {
         let keychain = self.keychain.as_ref();
-        self.folder().duplicate("e", name, secrets, keychain)
+        self.folder()
+            .duplicate("e", name, secrets, keychain, &Client::new())
     }
 
     fn secrets_to_copy(&self) -> SecretsToCopy {
@@ -253,7 +255,7 @@ fn one_with_secrets_is_not_copied_while_the_keychain_does_not_answer() {
     let told = folder.secrets_to_copy("e", &locked);
     assert!(matches!(told, Err(ChangeError::KeychainDidNotAnswer(_))));
     for secrets in [SecretsInCopy::Left, SecretsInCopy::Copied] {
-        let told = folder.duplicate("e", "Copy", secrets, &locked);
+        let told = folder.duplicate("e", "Copy", secrets, &locked, &Client::new());
         assert!(
             matches!(told, Err(ChangeError::KeychainDidNotAnswer(_))),
             "{told:?}"
@@ -261,7 +263,13 @@ fn one_with_secrets_is_not_copied_while_the_keychain_does_not_answer() {
         assert!(!person.file("copy").exists());
     }
     // One that has none has nothing to do with it.
-    let plain = folder.duplicate("plain", "Plain two", SecretsInCopy::Left, &locked);
+    let plain = folder.duplicate(
+        "plain",
+        "Plain two",
+        SecretsInCopy::Left,
+        &locked,
+        &Client::new(),
+    );
     assert_eq!(plain.unwrap(), "plain-two");
     // Nor does one that is there keep it from being tried again.
     person.keychain = Arc::default();
@@ -320,7 +328,13 @@ fn a_copy_is_made_with_all_its_secrets_or_not_at_all() {
         let memory = person.keychain.as_ref();
         let keychain = Meanwhile { memory, before };
         let folder = person.folder();
-        folder.duplicate("e", "Copy", SecretsInCopy::Copied, &keychain)
+        folder.duplicate(
+            "e",
+            "Copy",
+            SecretsInCopy::Copied,
+            &keychain,
+            &Client::new(),
+        )
     };
     let told = duplicate(&|entry| {
         if entry.contains("/b/") {
@@ -362,7 +376,7 @@ fn what_does_not_load_or_is_not_there_is_not_copied() {
     for id in ["gone", "../e", "", "/one/e"] {
         let folder = person.folder();
         assert!(folder.secrets_to_copy(id, keychain).is_err(), "{id}");
-        let told = folder.duplicate(id, "Copy", SecretsInCopy::Copied, keychain);
+        let told = folder.duplicate(id, "Copy", SecretsInCopy::Copied, keychain, &Client::new());
         assert!(told.is_err(), "{id}");
     }
     assert!(!person.file("copy").exists());
@@ -382,7 +396,7 @@ fn a_teams_is_copied_in_its_folder_with_entries_of_its_own() {
     person.keep(&entry("e"));
     assert_eq!(secrets(), to_copy(&["token"], &[]));
     let id = folder
-        .duplicate("e", "Copy", SecretsInCopy::Copied, keychain)
+        .duplicate("e", "Copy", SecretsInCopy::Copied, keychain, &Client::new())
         .unwrap();
     assert!(root.join(".spelaion/environments/copy.toml").is_file());
     assert!(!person.file("copy").exists());
@@ -399,7 +413,7 @@ fn a_teams_is_neither_copied_nor_looked_at_through_a_link() {
     std::fs::remove_dir_all(&place).unwrap();
     link_folder(&place, &person.personal().join("environments"));
     let keychain = person.keychain.as_ref();
-    let told = folder.duplicate("e", "Copy", SecretsInCopy::Copied, keychain);
+    let told = folder.duplicate("e", "Copy", SecretsInCopy::Copied, keychain, &Client::new());
     assert!(
         matches!(told, Err(ChangeError::File(SaveError::Link { .. }))),
         "{told:?}"
@@ -425,4 +439,133 @@ fn a_teams_file_that_is_a_link_is_not_copied() {
     );
     assert!(column(&folder, "linked", &person.sources()).is_none());
     assert!(!place.join("copy.toml").exists());
+}
+
+/// What a command says of itself does not always have a `=`.
+#[test]
+fn a_secret_that_an_option_of_a_command_says_is_not_copied_unasked() {
+    for (command, has_one) in [
+        ("read --password hunter2", true),
+        ("read --password 'hunter2'", true),
+        ("read --password  hunter2", true),
+        ("read -password hunter2", true),
+        ("read --api-key hunter2", true),
+        ("mysql -phunter2 -e x", true),
+        ("sshpass -p hunter2 x", true),
+        ("curl -u ana:hunter2 https://a.test", true),
+        ("curl -u 'ana b:hunter2' https://a.test", true),
+        ("curl -uana:hunter2 https://a.test", true),
+        ("curl --user ana:hunter2 https://a.test", true),
+        ("curl --user=ana:hunter2 https://a.test", true),
+        ("read --password $PASSWORD", false),
+        ("read --password %PASSWORD%", false),
+        ("read --password-file C:/hunter2", false),
+        ("read --password-stdin hunter2", false),
+        ("read --password --quiet", false),
+        ("mysql -p", false),
+        ("mysql -p$PASSWORD", false),
+        ("curl -u ana https://a.test", false),
+        ("curl -u ana:$PASSWORD https://a.test", false),
+        ("curl -u \"ana:$PASSWORD\" https://a.test", false),
+        ("pass show shop", false),
+    ] {
+        let command = command.replace('"', "\\\"");
+        let run = format!("run = {{ secret = \"cmd:{command}\" }}");
+        let person = Person::with(&format!("[variables]\n{run}\n"));
+        let written: &[&str] = if has_one { &["run"] } else { &[] };
+        assert_eq!(person.secrets_to_copy(), to_copy(&[], written), "{command}");
+        let left = person.left();
+        assert_eq!(left.contains(&run), !has_one, "{command}: {left}");
+    }
+}
+
+/// Another variable can say the same, with a name that tells nothing.
+#[test]
+fn a_secret_that_another_variable_says_is_not_copied_unasked() {
+    let own = format!("token = {OWN}");
+    for (secret, line) in [
+        (own.as_str(), "note = \"hunter2\""),
+        (&own, "note = \"Ana has hunter2 since May\""),
+        (&own, "note = { secret = \"cmd:read hunter2\" }"),
+        ("password = \"hunter2\"", "note = \"hunter2\""),
+        (
+            "site = \"https://ana:hunter2@a.test\"",
+            "note = \"hunter2\"",
+        ),
+    ] {
+        let person = Person::with(&format!("[variables]\n{secret}\n{line}\n"));
+        person.keep("~/environment/e/token/value");
+        assert!(person.secrets_to_copy().written.contains(&"note".into()));
+        let left = person.left();
+        assert!(!left.contains(SECRET), "{line}\n{left}");
+        assert!(left.contains(&format!("note = {OWN}")), "{line}\n{left}");
+    }
+    // One of a few letters is in many texts, and says nothing of them.
+    let person =
+        Person::with("[variables]\npin = \"1\"\npassword = \"a\"\nbase = \"https://a.test\"\n");
+    assert!(!person.secrets_to_copy().written.contains(&"base".into()));
+}
+
+#[test]
+fn a_comment_in_several_lines_takes_no_secret_that_is_left() {
+    for comment in [
+        "# It is hun\n# ter2 since May",
+        "# hunter\n# 2",
+        "# The password:\n# x9y8z7",
+    ] {
+        let person = Person::with(&format!("[variables]\n{comment}\ntoken = {OWN}\n"));
+        person.keep("~/environment/e/token/value");
+        let left = person.left();
+        assert!(!left.contains('#'), "{comment}\n{left}");
+    }
+}
+
+/// A keychain that is asking the person.
+struct Asking {
+    asked: std::sync::Barrier,
+    answered: std::sync::Barrier,
+}
+
+impl Keychain for Asking {
+    fn available(&self) -> bool {
+        true
+    }
+    fn get(&self, _: &str) -> Result<Option<Secret>, KeychainError> {
+        self.asked.wait();
+        self.answered.wait();
+        Err(KeychainError::Unavailable)
+    }
+    fn set(&self, _: &str, _: &Secret) -> Result<(), KeychainError> {
+        Err(KeychainError::Unavailable)
+    }
+    fn delete(&self, _: &str) -> Result<(), KeychainError> {
+        Err(KeychainError::Unavailable)
+    }
+}
+
+#[test]
+fn a_copy_with_no_secret_does_not_wait_for_the_keychain_of_another() {
+    let person = Person::with(&format!("[variables]\ntoken = {OWN}\n"));
+    person.environment("plain", "[variables]\nbase = \"https://a.test\"\n");
+    let two = || std::sync::Barrier::new(2);
+    let keychain = Asking {
+        asked: two(),
+        answered: two(),
+    };
+    let copy = |id: &str| {
+        let secrets = SecretsInCopy::Left;
+        person
+            .folder()
+            .duplicate(id, "Copy", secrets, &keychain, &Client::new())
+    };
+    std::thread::scope(|scope| {
+        let stopped = scope.spawn(|| copy("e"));
+        keychain.asked.wait();
+        let (done, wait) = std::sync::mpsc::channel();
+        scope.spawn(move || done.send(copy("plain")));
+        let made = wait.recv_timeout(std::time::Duration::from_secs(20));
+        keychain.answered.wait();
+        assert!(stopped.join().unwrap().is_err());
+        assert_eq!(made.expect("it waited").unwrap(), "copy");
+    });
 }

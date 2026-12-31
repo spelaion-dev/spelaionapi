@@ -123,6 +123,7 @@ fn written(import: &Import) -> (Vec<(PathBuf, String)>, Collections, tempfile::T
         &environments,
         SecretsGo::ToTheKeychain,
         &NoKeychain,
+        &crate::send::Client::new(),
     );
     done.unwrap();
     let mut files = Vec::new();

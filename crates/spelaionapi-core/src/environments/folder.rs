@@ -24,6 +24,7 @@ use crate::collections::{
 };
 use crate::folders::{id_in_team, name_of_team};
 use crate::problem::FileProblem;
+use crate::send::Client;
 use crate::trust::TrustedFolders;
 
 mod duplicating;
@@ -434,10 +435,10 @@ impl EnvironmentsFolder {
         Ok(is_link(&file) || file.exists())
     }
 
-    /// Makes a new one called `name`, and says its id.
-    pub fn create(&self, name: &str) -> Result<String, SaveError> {
+    /// Makes a new one called `name`, and says its id. It has no cookie of `client`, whose they are.
+    pub fn create(&self, name: &str, client: &Client) -> Result<String, SaveError> {
         let name = given(name)?;
-        let id = self.free_id(name, |_| Ok::<_, SaveError>(true))?;
+        let id = self.free_id(name, client, |_| Ok::<_, SaveError>(true))?;
         let says = Environment {
             name: written_name(name, &id),
             ..Environment::default()
@@ -446,15 +447,17 @@ impl EnvironmentsFolder {
         Ok(id)
     }
 
-    /// The id of a new one called `name`: the best of those that are free and `suits` takes.
+    /// The id of a new one called `name`: the best of those that are free and `suits` takes. The
+    /// cookies of one that had it, and that was not deleted here, are forgotten.
     fn free_id<E: From<SaveError>>(
         &self,
         name: &str,
+        client: &Client,
         suits: impl Fn(&str) -> Result<bool, E>,
     ) -> Result<String, E> {
         let base = as_file_name(name);
         // Agents can use those by their name: a new one is not theirs because of one that is gone.
-        let of_agents = NamesOfAgents::of(&self.personal, self.is_of_a_team())
+        let of_agents = NamesOfAgents::of_environments(&self.personal, self.is_of_a_team())
             .map_err(SaveError::DoesNotLoad)?;
         for n in 1..=10_000 {
             let id = match n {
@@ -464,7 +467,13 @@ impl EnvironmentsFolder {
             let can_be = works_everywhere(&id)
                 && !is_reserved(&format!("{id}{EXTENSION}"))
                 && !of_agents.has(&id);
-            if can_be && !self.is_taken(&id)? && suits(&id)? {
+            // With the sessions of another it would be sent as that one. While they cannot be deleted
+            // its name is not used.
+            if can_be
+                && !self.is_taken(&id)?
+                && suits(&id)?
+                && client.forget_cookies(&self.key(&id)).is_ok()
+            {
                 return Ok(id);
             }
         }

@@ -8,11 +8,13 @@ use specta::Type;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::environments::{Cell, Column, SecretsInCopy, SecretsToCopy};
 use spelaionapi_desktop_macros::command;
+use tauri::State;
 
 use crate::answers::blocking;
 use crate::environments::WorthItem;
 use crate::error::CmdResult;
 use crate::folders::folders;
+use crate::sends::Sends;
 
 /// What an environment has for a variable.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
@@ -116,7 +118,9 @@ pub async fn duplicate_environment(
     id: String,
     name: String,
     with_secrets: bool,
+    sends: State<'_, Sends>,
 ) -> CmdResult<String> {
+    let client = sends.client().clone();
     let secrets = if with_secrets {
         SecretsInCopy::Copied
     } else {
@@ -124,7 +128,8 @@ pub async fn duplicate_environment(
     };
     blocking(move || {
         let keychain = SecretSources::system().keychain;
-        Ok(folders()?.duplicate_environment(&id, &name, secrets, keychain.as_ref())?)
+        let keychain = keychain.as_ref();
+        Ok(folders()?.duplicate_environment(&id, &name, secrets, keychain, &client)?)
     })
     .await
 }

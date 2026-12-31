@@ -17,6 +17,7 @@ use super::reading::{
     parse_defaults, parse_request, with_lf,
 };
 use super::saving::{SaveError, Written, write};
+use crate::agents::NamesOfAgents;
 use crate::problem::FileProblem;
 use crate::trust::TrustedFolders;
 
@@ -29,6 +30,8 @@ pub(super) const EXTENSION: &str = ".toml";
 pub struct CollectionsFolder {
     apis: PathBuf,
     of: FileOf,
+    /// The person's. `None`: only to read a team's.
+    personal: Option<PathBuf>,
     /// Of a team's: where what the person changes in it goes on being trusted.
     trusted: Option<TrustedFolders>,
 }
@@ -229,6 +232,10 @@ impl CollectionsFolder {
         Self {
             apis: folder.join("apis"),
             of,
+            personal: match of {
+                FileOf::Person => Some(folder.to_path_buf()),
+                FileOf::Team => None,
+            },
             trusted: None,
         }
     }
@@ -237,8 +244,21 @@ impl CollectionsFolder {
     /// they trust goes on being trusted, as they left it.
     pub fn team(folder: &Path, personal: &Path) -> Self {
         Self {
+            personal: Some(personal.to_path_buf()),
             trusted: Some(TrustedFolders::new(personal)),
             ..Self::new(folder, FileOf::Team)
+        }
+    }
+
+    /// The names of collections that agents can use here, there or not.
+    pub(super) fn names_of_agents(&self) -> Result<NamesOfAgents, FileProblem> {
+        let team = match self.of {
+            FileOf::Person => None,
+            FileOf::Team => self.apis.parent(),
+        };
+        match &self.personal {
+            Some(personal) => NamesOfAgents::of_collections(personal, team),
+            None => Ok(NamesOfAgents::default()),
         }
     }
 

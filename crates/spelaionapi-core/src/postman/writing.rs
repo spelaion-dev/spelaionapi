@@ -9,6 +9,7 @@ use spelaion_files::keychain::Keychain;
 use super::{Import, NewEnvironment, NewFolder, NewRequest, Worth};
 use crate::collections::{CollectionsFolder, SaveError, TreeItem};
 use crate::environments::{ChangeError, Environment, EnvironmentsFolder, SecretAt, Value};
+use crate::send::Client;
 
 /// Where the secrets of an import go. Never to a file.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -35,9 +36,17 @@ impl Import {
         environments: &EnvironmentsFolder,
         secrets: SecretsGo,
         keychain: &dyn Keychain,
+        client: &Client,
     ) -> Result<Written, ChangeError> {
         let mut written = Written::default();
-        let done = self.write_all(requests, environments, secrets, keychain, &mut written);
+        let done = self.write_all(
+            requests,
+            environments,
+            secrets,
+            keychain,
+            client,
+            &mut written,
+        );
         if let Err(error) = done {
             for id in written.collections {
                 let _ = requests.delete(&TreeItem::Folder(id));
@@ -56,11 +65,12 @@ impl Import {
         environments: &EnvironmentsFolder,
         secrets: SecretsGo,
         keychain: &dyn Keychain,
+        client: &Client,
         written: &mut Written,
     ) -> Result<(), ChangeError> {
         // First what can be refused: the system may have no keychain.
         for environment in &self.environments {
-            let id = environments.create(&environment.name)?;
+            let id = environments.create(&environment.name, client)?;
             written.environments.push(id.clone());
             // As it was made: its name may be only its file's.
             let made = environments.open(&id);

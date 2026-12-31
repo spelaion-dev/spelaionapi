@@ -270,7 +270,11 @@ fn nothing_goes_through_a_link_that_is_above_a_teams_folder() {
     is_link(&folders.delete(&item).unwrap_err());
     is_link(
         &folders
-            .create_environment(Some(&team.id()), "New")
+            .create_environment(
+                Some(&team.id()),
+                "New",
+                &spelaionapi_core::send::Client::new(),
+            )
             .unwrap_err(),
     );
     let keychain = keychain::sources().keychain;
@@ -342,7 +346,13 @@ fn what_is_done_with_a_teams_files_stays_in_them() {
     assert!(folders.rename(&whole, "x").is_err());
     assert!(person.at("one/.spelaion").is_dir());
 
-    let id = folders.create_environment(Some(&one.id()), "Test").unwrap();
+    let id = folders
+        .create_environment(
+            Some(&one.id()),
+            "Test",
+            &spelaionapi_core::send::Client::new(),
+        )
+        .unwrap();
     assert_eq!(id, one.id_of("test"));
     let keychain = keychain::sources().keychain;
     folders.delete_environment(&id, keychain.as_ref()).unwrap();
@@ -364,7 +374,13 @@ fn environments_are_copied_in_their_folder_and_seen_beside_the_others() {
     ] {
         let secrets = SecretsInCopy::Left;
         let keychain = sources.keychain.as_ref();
-        let made = folders.duplicate_environment(id, "Test", secrets, keychain);
+        let made = folders.duplicate_environment(
+            id,
+            "Test",
+            secrets,
+            keychain,
+            &spelaionapi_core::send::Client::new(),
+        );
         assert_eq!(made.unwrap(), copy);
         let file = person.at(file).join("environments/test.toml");
         assert!(std::fs::read_to_string(file).unwrap().contains("of = "));
@@ -411,11 +427,17 @@ fn a_new_environment_is_not_called_as_one_that_agents_have() {
     let keychain = keychain::sources().keychain;
     let copy = |id: &str, name: &str| {
         let secrets = SecretsInCopy::Left;
-        let made = folders.duplicate_environment(id, name, secrets, keychain.as_ref());
+        let made = folders.duplicate_environment(
+            id,
+            name,
+            secrets,
+            keychain.as_ref(),
+            &spelaionapi_core::send::Client::new(),
+        );
         made.unwrap()
     };
     let create = |inside: Option<&str>, name: &str| {
-        let made = folders.create_environment(inside, name);
+        let made = folders.create_environment(inside, name, &spelaionapi_core::send::Client::new());
         made.unwrap()
     };
     assert_eq!(create(None, "Test"), "test-2");
@@ -435,9 +457,17 @@ fn a_new_environment_is_not_called_as_one_that_agents_have() {
 /// What `folders` says that it called one made as `name`, and then a copy of it.
 fn made_and_copied(folders: &Folders, inside: Option<&str>, name: &str) -> [String; 2] {
     let keychain = keychain::sources().keychain;
-    let made = folders.create_environment(inside, name).unwrap();
+    let made = folders
+        .create_environment(inside, name, &spelaionapi_core::send::Client::new())
+        .unwrap();
     let secrets = SecretsInCopy::Left;
-    let copy = folders.duplicate_environment(&made, name, secrets, keychain.as_ref());
+    let copy = folders.duplicate_environment(
+        &made,
+        name,
+        secrets,
+        keychain.as_ref(),
+        &spelaionapi_core::send::Client::new(),
+    );
     [made, copy.unwrap()]
 }
 
@@ -493,7 +523,12 @@ fn a_name_that_agents_have_counts_whatever_folders_are_open() {
     let of_one = made_and_copied(&folders, Some(&one.id()), "Way");
     assert_eq!(of_one, ["way-2", "way-3"].map(|id| one.id_of(id)));
     // Nobody has anything by a path that is not whole.
-    assert_eq!(folders.create_environment(None, "Never").unwrap(), "never");
+    assert_eq!(
+        folders
+            .create_environment(None, "Never", &spelaionapi_core::send::Client::new())
+            .unwrap(),
+        "never"
+    );
 
     folders.close(&one.id()).unwrap();
     assert_eq!(
@@ -518,7 +553,13 @@ fn no_environment_is_made_while_what_agents_have_does_not_load() {
     let keychain = keychain::sources().keychain;
     let copy = |id: &str| {
         let secrets = SecretsInCopy::Left;
-        folders.duplicate_environment(id, "Test", secrets, keychain.as_ref())
+        folders.duplicate_environment(
+            id,
+            "Test",
+            secrets,
+            keychain.as_ref(),
+            &spelaionapi_core::send::Client::new(),
+        )
     };
     for text in [
         "schema_version = 1\n[[access]]\nenvironment = \"test\"\n",
@@ -531,7 +572,11 @@ fn no_environment_is_made_while_what_agents_have_does_not_load() {
             (None, "live".to_owned()),
             (Some(one.id()), one.id_of("live")),
         ] {
-            let told = folders.create_environment(inside.as_deref(), "Test");
+            let told = folders.create_environment(
+                inside.as_deref(),
+                "Test",
+                &spelaionapi_core::send::Client::new(),
+            );
             let Err(SaveError::DoesNotLoad(problem)) = &told else {
                 panic!("{text}: {told:?}");
             };
@@ -962,4 +1007,53 @@ fn a_profile_is_made_where_it_is_said_and_only_there() {
         );
     }
     assert!(!person.at("two/.spelaion/tunnels").exists());
+}
+
+/// Agents have a collection by its name too, whichever way another one gets it.
+#[test]
+fn a_new_collection_is_not_called_as_one_that_agents_have() {
+    let person = Person::new();
+    let one = person.open("one");
+    let repository = person.at("one").display().to_string();
+    let lets = format!(
+        "[[access]]\ncollection = \"Shop\"\nenvironment = \"test\"\n\
+         [[access]]\nfolder = '{repository}'\ncollection = \"theirs\"\nenvironment = \"test\"\n\
+         [[access]]\nfolder = '{repository}'\ncollection = \"both\"\nenvironment = \"test\"\n\
+         own_environment = true\n"
+    );
+    write(&person.at("personal").join(ACCESS_FILE), &lets);
+    let folders = person.folders();
+    let create = |inside: Option<&str>, name: &str| folders.create_folder(inside, name).unwrap();
+    let folder = |id: &str| TreeItem::Folder(id.to_owned());
+    assert_eq!(create(None, "SHOP"), "shop-2");
+    // Those of a team are of that one alone.
+    assert_eq!(create(None, "Theirs"), "theirs");
+    let team = one.id();
+    assert_eq!(create(Some(&team), "Theirs"), one.id_of("theirs-2"));
+    assert_eq!(create(Some(&team), "Both"), one.id_of("both-2"));
+    assert_eq!(create(Some(&team), "Shop"), one.id_of("shop"));
+
+    let copy = folders.duplicate(&folder("theirs"), "Shop").unwrap();
+    assert_eq!(copy, "shop-3");
+    let renamed = folders.rename(&folder("theirs"), "Shop").unwrap();
+    assert_eq!(renamed, "shop-4");
+    // A folder has no name for them until it is a collection.
+    let inside = create(Some("shop-2"), "Shop");
+    assert_eq!(inside, "shop-2/shop");
+    assert_eq!(folders.move_to(&folder(&inside), None).unwrap(), "shop-5");
+
+    // The one that they have goes on being called so.
+    write(
+        &person.at("personal/apis/shop/_folder.toml"),
+        "name = \"Shop\"\n",
+    );
+    assert_eq!(folders.rename(&folder("shop"), "SHOP").unwrap(), "shop");
+
+    // Which they are is not known: none is made, and what is inside of one has nothing to do.
+    write(&person.at("personal").join(ACCESS_FILE), "nonsense");
+    let told = folders.create_folder(None, "New");
+    assert!(matches!(told, Err(SaveError::DoesNotLoad(_))), "{told:?}");
+    let told = folders.rename(&folder("shop-2"), "New");
+    assert!(matches!(told, Err(SaveError::DoesNotLoad(_))), "{told:?}");
+    assert_eq!(create(Some("shop"), "New"), "shop/new");
 }

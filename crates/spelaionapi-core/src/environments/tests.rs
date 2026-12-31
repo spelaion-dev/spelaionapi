@@ -20,6 +20,7 @@ use crate::proxy::PersonsProxy;
 use crate::send::{Draft, DraftProblem, Outgoing};
 use crate::trust::TrustedFolders;
 
+mod cookies_of_gone;
 mod duplicating;
 mod links;
 mod made_up;
@@ -1274,9 +1275,16 @@ fn a_file_that_is_wrong_says_where_and_repeats_no_value() {
 fn saving_changes_only_its_lines_and_the_keychain_follows() {
     let person = Person::new();
     let folder = person.folder();
-    let id = folder.create("My Shop").unwrap();
+    let id = folder
+        .create("My Shop", &crate::send::Client::new())
+        .unwrap();
     assert_eq!(id, "my-shop");
-    assert_eq!(folder.create("my shop").unwrap(), "my-shop-2");
+    assert_eq!(
+        folder
+            .create("my shop", &crate::send::Client::new())
+            .unwrap(),
+        "my-shop-2"
+    );
     let file = person.personal().join("environments/my-shop.toml");
     let text = "# Ours\nschema_version = 1\nname = \"Shop\" # its name\n\n[variables]\n\
         # Where\nbase = \"https://a.test\"\ntoken = { secret = \"keychain\" }\n\

@@ -74,6 +74,7 @@ impl Person {
             &self.environments(),
             secrets,
             &self.keychain,
+            &crate::send::Client::new(),
         );
         written.unwrap()
     }
@@ -932,6 +933,7 @@ fn with_an_error_there_is_nothing_of_it() {
         &person.environments(),
         SecretsGo::ToTheKeychain,
         &person.keychain,
+        &crate::send::Client::new(),
     );
     assert!(failed.is_err());
     assert_eq!(person.files(), []);
@@ -975,6 +977,7 @@ fn an_environment_is_not_called_as_one_that_agents_have() {
         &environments,
         SecretsGo::Nowhere,
         &person.keychain,
+        &crate::send::Client::new(),
     );
     assert!(failed.is_err());
     assert_eq!(person.files(), before);
