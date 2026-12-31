@@ -358,7 +358,10 @@ mod tests {
             }
 
             // What is good for two shells can have another body, but nothing out of its place.
-            let head = |one: &String| one.split_once("] ").map(|(head, _)| head.to_owned());
+            // A `%NAME%` is a variable for one and a text for another.
+            let with_variables = |one: &str| one.replace("%NAME_1%", "{{NAME_1}}");
+            let is_same = |one: &str, other: &str| with_variables(one) == with_variables(other);
+            let head = |one: &String| one.split_once("] ").map(|(head, _)| with_variables(head));
             let heads: Vec<_> = expected.iter().map(head).collect();
             let before = as_before(text);
             for whose in [Whose::Unknown]
@@ -372,7 +375,10 @@ mod tests {
                 let now_heads: Vec<_> = now.iter().flatten().map(head).collect();
                 for one in before.iter().filter(|one| expected.contains(one)) {
                     let is_there = match whose {
-                        Whose::Unknown => now.contains(&Ok(one.clone())),
+                        Whose::Unknown if script.shell == Shell::Cmd => {
+                            now.contains(&Ok(one.clone()))
+                        }
+                        Whose::Unknown => now.iter().flatten().any(|now| is_same(now, one)),
                         Whose::Likely(_) | Whose::Chosen(_) => now_heads.contains(&head(one)),
                     };
                     assert!(is_there, "{whose:?}, {one}\n{text}");
@@ -508,6 +514,7 @@ mod tests {
             "curl ^\n  -H 'X-Api-Key: key1' ^\n  https://a.example/2",
             "curl \\\n  -H ´X-Api-Key: key1´ \\\n  https://a.example/2",
             "curl key1== https://a.example/2",
+            "curl -d 'a 'https://a.example/2' -H 'X-Api-Key: key1 -H 'X-A: b'",
         ] {
             let (found, _) =
                 commands_in(&format!("\n\n{good}\n{bad}\n{good}\n"), Whose::Unknown, 9);
@@ -559,6 +566,7 @@ mod tests {
         for (shell, end) in [
             (Shell::Bash, "2>/dev/null"),
             (Shell::PowerShell, "2>$null"),
+            (Shell::PowerShell, "*>$null"),
             (Shell::Cmd, "2>nul"),
         ] {
             for (last, is) in [
@@ -614,6 +622,38 @@ mod tests {
         assert_eq!(pasted.address, "https://a.example/{id}/1");
     }
 
+    /// For `cmd` it is out of its quotes, and for the program that it calls it is in them.
+    #[test]
+    fn a_parenthesis_in_a_text_says_nothing_of_whose_it_is() {
+        for said in ["Done :)", "1) a, 2) b", "f(x))", "a (b"] {
+            let one = format!(
+                r#"curl.exe -H "X-Api-Key: %KEY%" -d "{{\"a\": \"{said}\"}}" https://a.example/1?a=1^&b=2"#
+            );
+            for text in [one.clone(), format!("@echo off\n{one}")] {
+                for whose in [Whose::Unknown, Whose::Likely(Shell::Cmd)] {
+                    let found = read(&text, whose);
+                    let start = "POST https://a.example/1?a=1&b=2 [\"X-Api-Key: {{KEY}}\"";
+                    assert_eq!(found.len(), 1, "{text}");
+                    assert!(
+                        found[0].as_ref().is_ok_and(|one| one.starts_with(start)),
+                        "{text}\n{found:?}"
+                    );
+                }
+            }
+            let pasted = read_curl(&one, None).unwrap();
+            assert_eq!(pasted.shell, Shell::Cmd, "{one}");
+        }
+        // In no quotes, and closed.
+        let found = read(
+            "curl https://a.example/a_(b)/%ID%",
+            Whose::Likely(Shell::Cmd),
+        );
+        assert_eq!(
+            found,
+            [Ok("GET https://a.example/a_(b)/{{ID}} [] None".to_owned())]
+        );
+    }
+
     /// When two shells read one equally well, the first is what the file ends in, and then what the
     /// whole text looks like.
     #[test]
@@ -662,7 +702,11 @@ mod tests {
                 "{text}"
             );
         }
-        for whose in [Whose::Unknown, Whose::Likely(Shell::Cmd)] {
+        // For Bash its slashes are of no name.
+        for whose in [Whose::Unknown]
+            .into_iter()
+            .chain(Shell::ALL.map(Whose::Likely))
+        {
             let found = read("C:\\bin\\curl.exe https://a.example/1", whose);
             assert_eq!(found, [Ok("GET https://a.example/1 [] None".to_owned())]);
         }
@@ -683,9 +727,14 @@ mod tests {
             let most = Shell::ALL.len() * (2 * text.len() + 2 * MOST_WORK);
             assert!(reading.cost < most, "{} of {most}", reading.cost);
         }
+        // What is gone through is of the cost: a text can have many commands of these.
+        let text = format!("curl https://a.example/{}", many(|at| format!("$(a{at})")));
+        let reading = read_best(&text, Order::of(&text, Whose::Unknown), false);
+        assert!(reading.cost > MOST_WORK, "{}", reading.cost);
         // As many as anybody writes are no trouble.
-        let text = format!("curl \"https://a.example/{}\"", "$(a \"b\")".repeat(50));
-        assert!(read_curl(&text, None).is_ok());
+        let all: String = (0..50).map(|at| format!("$(a \"b{at}\")")).collect();
+        let pasted = read_curl(&format!("curl \"https://a.example/{all}\""), None).unwrap();
+        assert_eq!(pasted.shell, Shell::Bash);
     }
 
     #[test]

@@ -3,7 +3,7 @@
 
 use super::reading::{NotCurl, Pasted};
 use super::whose::{Order, Whose, read_best, starts_a_curl};
-use super::words::{first_word, where_it_goes};
+use super::words::first_word;
 
 /// What is in a text, in its order. It may hold a secret: it has no `Debug`.
 pub(crate) enum InAText {
@@ -58,11 +58,13 @@ pub(super) fn read_all(text: &str, whose: Whose, most: usize) -> (Vec<InAText>, 
             return (found, true, cost);
         }
         // Where the output of the one before goes: its name is no command.
-        let goes = where_it_goes(left);
-        let is_where_it_goes = goes.is_some();
+        let is_where_it_goes = left.starts_with(['<', '>']);
         // `>&1` goes where another does.
-        let start = goes.map_or(left, |goes| goes.trim_start_matches(['<', '>', '&']));
-        let start = start.trim_start();
+        let start = if is_where_it_goes {
+            left.trim_start_matches(['<', '>', '&']).trim_start()
+        } else {
+            left
+        };
         // As documents write one: `$ curl …`.
         let start = start.strip_prefix("$ ").unwrap_or(start);
         let reading = read_best(start, order, false);

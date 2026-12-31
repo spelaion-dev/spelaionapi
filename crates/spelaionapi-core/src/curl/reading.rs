@@ -287,6 +287,13 @@ impl Asked {
     }
 
     fn read(&mut self, mut words: VecDeque<String>) {
+        // `-d 'one 'https://…' -H 'X-Api-Key: key`: with a quote less, a word has the options after
+        // it, up to the name of a header, and its value is the next word.
+        let pairs = words.iter().zip(words.iter().skip(1));
+        self.has_a_value_alone = pairs.into_iter().any(|(word, next)| {
+            let ends_in_a_name = word.ends_with(':') && has_a_header(word);
+            ends_in_a_name && !next.starts_with('-') && !has_a_scheme(next)
+        });
         let mut only_addresses = false;
         while let Some(word) = words.pop_front() {
             let is_after_a_name = std::mem::take(&mut self.ends_in_a_name);

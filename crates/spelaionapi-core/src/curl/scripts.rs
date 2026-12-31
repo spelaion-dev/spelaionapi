@@ -6,6 +6,9 @@ use fastrand::Rng;
 use super::Shell;
 use super::words::write;
 
+/// A variable of `cmd`. For the others it is a text.
+const NAME: &str = "%NAME_1%";
+
 /// A script, and what its commands ask for.
 pub(crate) struct Script {
     pub shell: Shell,
@@ -59,7 +62,13 @@ fn script(random: &mut Rng) -> Script {
         let words = words(random, shell, commands.len(), &key);
         let (before, after) = around(random, shell);
         text.push_str(before);
-        let mut one = written(random, shell, &words);
+        let (mut one, has_variables) = written(random, shell, &words);
+        let words = if has_variables {
+            let one = |word: String| word.replace(NAME, "{{NAME_1}}");
+            words.into_iter().map(one).collect()
+        } else {
+            words
+        };
         let is_as_written = one.contains("--%");
         if shell == Shell::PowerShell && !is_as_written && random.u8(..6) == 0 {
             one = format!("({one}) | ConvertFrom-Json");
@@ -203,6 +212,9 @@ fn words(random: &mut Rng, shell: Shell, at: usize, key: &str) -> Vec<String> {
         r#"{"query": "query { user(id: \"7\") { name } }"}"#,
         "a=1&b=2",
         "it's 100% (one",
+        "Done :)",
+        r#"{"text": "Done :)"}"#,
+        r#"{"text": "1) a, 2) b (c", "name": "%NAME_1%"}"#,
     ];
     // `cmd` has one line, but for what a browser copies for it.
     if shell != Shell::Cmd {
@@ -222,14 +234,18 @@ fn words(random: &mut Rng, shell: Shell, at: usize, key: &str) -> Vec<String> {
     if random.bool() {
         options.push(vec!["-X".into(), "PUT".into()]);
     }
-    let query = one_of(random, &["", "?q=a%20b", "?q=a&b=c"]);
+    if random.u8(..3) == 0 {
+        options.push(vec!["-H".into(), format!("X-Name: {NAME}")]);
+    }
+    let query = one_of(random, &["", "?q=a%20b", "?q=a&b=c", "?a=%NAME_1%&b=(c)"]);
     options.push(vec![format!("https://a.example/r{at}{query}")]);
     random.shuffle(&mut options);
     options.concat()
 }
 
-/// One command, in one of the ways that people write for `shell`.
-fn written(random: &mut Rng, shell: Shell, words: &[String]) -> String {
+/// One command, in one of the ways that people write for `shell`, and whether the variables of `cmd`
+/// have their value there.
+fn written(random: &mut Rng, shell: Shell, words: &[String]) -> (String, bool) {
     let program = if shell == Shell::PowerShell || random.bool() {
         "curl.exe"
     } else {
@@ -241,7 +257,7 @@ fn written(random: &mut Rng, shell: Shell, words: &[String]) -> String {
         // As we do, and so do browsers.
         (_, 0) => {
             let all = [vec![program.to_owned()], words.to_vec()];
-            return write(&all, shell);
+            return (write(&all, shell), false);
         }
         (Shell::Bash, 1) => |word| format!("'{}'", word.replace('\'', "'\\''")),
         (Shell::Bash, _) => |word| {
@@ -258,7 +274,7 @@ fn written(random: &mut Rng, shell: Shell, words: &[String]) -> String {
         // After a `--%`, as `cmd`.
         (Shell::PowerShell, 1) if !has_lines => {
             let words: Vec<String> = words.iter().map(|word| for_a_program(word)).collect();
-            return format!("{program} --% {}", words.join(" "));
+            return (format!("{program} --% {}", words.join(" ")), true);
         }
         (Shell::PowerShell, 2) => |word| {
             let word = word.replace('`', "``").replace('"', "`\"");
@@ -277,9 +293,13 @@ fn written(random: &mut Rng, shell: Shell, words: &[String]) -> String {
     let has_signs = |word: &str| word.contains([' ', '"', '\'', '&', '?', '\n', '%', '=', ';']);
     let is_option = |word: &str| word.starts_with('-') && !has_signs(word);
     let plain = |word: &str| !has_signs(word);
+    let is_careted = shell == Shell::Cmd && random.bool();
     let one = |word: &String| {
         if plain(word) {
             word.clone()
+        } else if is_careted && word.starts_with("https://") {
+            // With no quotes.
+            word.replace('&', "^&")
         } else {
             quoted(word)
         }
@@ -301,7 +321,7 @@ fn written(random: &mut Rng, shell: Shell, words: &[String]) -> String {
         });
         text.push_str(&word);
     }
-    text
+    (text, shell == Shell::Cmd)
 }
 
 /// `word` with a `\` before each `"`, and one more before each slash that is there already.

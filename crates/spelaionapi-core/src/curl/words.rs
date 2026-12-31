@@ -107,6 +107,14 @@ impl<'a> Reader<'a> {
         self.text[..self.at].ends_with('\\')
     }
 
+    /// Says what the sign after a `^` says of whose the command is: `cmd` has its quotes so, and what
+    /// would end the command.
+    fn is_escaped_for_cmd(&mut self) {
+        let next = self.peek();
+        self.read.is_broken |= next == Some('"');
+        self.read.is_doubtful |= next.is_some_and(|sign| "&|<>%".contains(sign));
+    }
+
     /// Gives back the `2` of a `2>`: it is no word of the command.
     fn gives_back_a_stream(&mut self) {
         let before = &self.text[..self.at];
@@ -254,9 +262,9 @@ fn bash(text: &str) -> Words {
                 reader.read.is_doubtful |= len > 0 && reader.peek() == Some('\'');
             }
             // `cmd` has its quotes so, and a word processor these ones.
-            '^' if reader.left().starts_with("^\"") => {
-                reader.read.is_broken = true;
+            '^' => {
                 reader.next();
+                reader.is_escaped_for_cmd();
                 reader.push('^');
             }
             letter if reader.word.is_none() && is_of_a_text(letter) => {
@@ -502,9 +510,9 @@ fn power_shell(text: &str) -> Words {
                 as_written = rest_as_written(&mut reader);
                 break;
             }
-            '^' if reader.left().starts_with("^\"") => {
-                reader.read.is_broken = true;
+            '^' => {
                 reader.next();
+                reader.is_escaped_for_cmd();
                 reader.push('^');
             }
             '@' if reader.word.is_none() && here_string(&mut reader) => {}
@@ -623,10 +631,10 @@ fn rest_as_written(reader: &mut Reader<'_>) -> Vec<String> {
         }
     }
     let line = reader.word.take().unwrap_or_default();
-    let (words, is_open, is_broken) = words_of_a_program(line.trim());
-    reader.read.is_open |= is_open;
-    reader.read.is_broken |= is_broken;
-    words
+    let own = words_of_a_program(line.trim());
+    reader.read.is_open |= own.is_open;
+    reader.read.is_broken |= own.has_other_quotes;
+    own.words
 }
 
 /// What is after a `` ` ``.
@@ -748,7 +756,6 @@ fn given_to_a_program(word: &str, always: bool) -> String {
 fn cmd(text: &str) -> Words {
     let mut reader = Reader::new(text);
     let mut in_quotes = false;
-    let mut open = 0_usize;
     while let Some(letter) = reader.peek() {
         match letter {
             '%' => match variable_of_cmd(reader.left()) {
@@ -780,13 +787,6 @@ fn cmd(text: &str) -> Words {
                 break;
             }
             letter => {
-                // One that closes nothing is what is around the command for PowerShell.
-                match letter {
-                    '(' if !in_quotes => open += 1,
-                    ')' if !in_quotes && open == 0 => reader.read.is_doubtful = true,
-                    ')' if !in_quotes => open -= 1,
-                    _ => {}
-                }
                 in_quotes ^= letter == '"';
                 reader.next();
                 reader.push(letter);
@@ -795,7 +795,12 @@ fn cmd(text: &str) -> Words {
     }
     let line = reader.word.take().unwrap_or_default();
     let mut read = reader.ends();
-    (read.words, read.is_open, read.is_broken) = words_of_a_program(&line);
+    let own = words_of_a_program(&line);
+    read.words = own.words;
+    read.is_open = own.is_open;
+    read.is_broken = own.has_other_quotes;
+    // It is what is around the command for PowerShell.
+    read.is_doubtful = own.has_a_loose_end;
     read
 }
 
@@ -812,11 +817,22 @@ fn variable_of_cmd(text: &str) -> Option<&str> {
     (!is_encoded && is_variable_name(name)).then_some(name)
 }
 
-/// The words that a program of Windows makes of its line, whether a quote is not closed, and whether
-/// it has the quotes of another shell: single ones are letters there, and go around nothing.
-fn words_of_a_program(line: &str) -> (Vec<String>, bool, bool) {
+/// What a program of Windows makes of its line.
+struct OfAProgram {
+    words: Vec<String>,
+    /// A quote is not closed.
+    is_open: bool,
+    /// Single ones are letters there, and go around nothing.
+    has_other_quotes: bool,
+    /// A `)` that is in no quotes closes nothing. The quotes are the program's: for `cmd` the text
+    /// of `"{\"a\": \":)\"}"` is out of them.
+    has_a_loose_end: bool,
+}
+
+fn words_of_a_program(line: &str) -> OfAProgram {
     let is_quote = |c: char| c == '\'' || is_of_a_text(c);
-    let mut is_broken = false;
+    let mut has_other_quotes = false;
+    let (mut parentheses, mut has_a_loose_end) = (0_usize, false);
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut in_quotes = false;
@@ -827,7 +843,13 @@ fn words_of_a_program(line: &str) -> (Vec<String>, bool, bool) {
                 .as_ref()
                 .is_none_or(|word| ["", "$"].contains(&&**word));
             let is_last = letters.peek().is_none_or(|next| next.is_whitespace());
-            is_broken |= is_first || is_last;
+            has_other_quotes |= is_first || is_last;
+        }
+        match letter {
+            '(' if !in_quotes => parentheses += 1,
+            ')' if !in_quotes && parentheses == 0 => has_a_loose_end = true,
+            ')' if !in_quotes => parentheses -= 1,
+            _ => {}
         }
         match letter {
             ' ' | '\t' if !in_quotes => words.extend(word.take()),
@@ -859,7 +881,12 @@ fn words_of_a_program(line: &str) -> (Vec<String>, bool, bool) {
         }
     }
     words.extend(word);
-    (words, in_quotes, is_broken)
+    OfAProgram {
+        words,
+        is_open: in_quotes,
+        has_other_quotes,
+        has_a_loose_end,
+    }
 }
 
 /// `words` as a command that `shell` reads as those words, whatever they have in them. Each
