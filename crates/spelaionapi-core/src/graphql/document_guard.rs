@@ -22,13 +22,17 @@ pub(crate) fn may_have_mutation(document: &str) -> bool {
 }
 
 /// Whether `text`, which is not read as a document, has the start of a mutation: the word, alone,
-/// and what goes after it, with a name or not. What is sought in another kind of server, as a
-/// metric that is called so, is none.
+/// and what goes after it, with a name or not, with a `{` somewhere after. What is sought in
+/// another kind of server, as a metric that is called so, is none.
 pub(crate) fn starts_mutation(text: &str) -> bool {
     let is_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
     // More than what is a space there: not every server says the same.
     let is_space = |c: char| c.is_whitespace() || c.is_control() || matches!(c, ',' | '\u{feff}');
-    text.match_indices(MUTATION).any(|(at, word)| {
+    // Every mutation asks for something.
+    let Some(last) = text.rfind('{') else {
+        return false;
+    };
+    text[..last].match_indices(MUTATION).any(|(at, word)| {
         let after = &text[at + word.len()..];
         if text[..at].ends_with(is_of_name) || after.starts_with(is_of_name) {
             return false;
@@ -344,9 +348,17 @@ mod tests {
             "{ a }; mutation\0{ a }",
             "{ a }; mutation: 1, mutation { a }",
             "\u{e9}mutation { a }",
+            "{ a }; mutation (failed) mutation{ a }",
+            "{ a }; mutation A($b: Int) # {\u{2028} @c { a",
         ] {
             assert!(may_have_mutation(document), "{document:?}");
         }
+        // However far what it asks for is.
+        let far = format!(
+            "{{ a }}; mutation A($b: Int) #{}\n{{ a }}",
+            " b".repeat(5000)
+        );
+        assert!(may_have_mutation(&far));
     }
 
     /// Other servers have a `query` too.
@@ -361,6 +373,9 @@ mod tests {
             "mutation_count{a=\"b\"}",
             "schema { mutation: M }",
             "level: {error} mutation",
+            "SELECT mutation, count(*) FROM variants GROUP BY mutation",
+            "mutation AND (organism_id:9606)",
+            "{app=\"api\"} |~ \"mutation (failed|timeout)\"",
         ] {
             assert_eq!(operations(query), None, "{query}");
             assert!(!may_have_mutation(query), "{query}");

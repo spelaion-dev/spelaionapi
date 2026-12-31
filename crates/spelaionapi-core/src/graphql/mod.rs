@@ -2,6 +2,10 @@
 
 mod document_guard;
 
+/// With an argument in each line and no commas, where the secret one is not the last.
+#[cfg(test)]
+pub(crate) const LOGIN: &str = "mutation Login($email: String!, $password: String!) {\n  login(\n    password: $password\n    email: $email\n  ) { id }\n}";
+
 pub(crate) use document_guard::{may_have_mutation, operations, starts_mutation};
 
 use std::sync::LazyLock;

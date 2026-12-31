@@ -351,9 +351,14 @@ fn a_file_of_a_body_is_looked_at_as_its_text_is() {
     let found = made.check().findings;
     assert_eq!(found.len(), 1, "{found:#?}");
     assert!(found[0].file.ends_with("login.graphql") && found[0].message.contains("`password`"));
-    let login = "mutation($p: String!) { login(password: $p) { id } }";
-    made.raw("apis/shop/login.graphql", login);
-    assert_eq!(made.check().findings, []);
+    for login in [
+        "mutation($p: String!) { login(password: $p) { id } }",
+        "mutation($p: String!, $e: String!) {\n  login(\n    password: $p\n    email: $e\n  ) { id }\n}",
+        "query(\n  $token: String!\n  $first: Int = 10\n) { a(token: $token first: $first) }",
+    ] {
+        made.raw("apis/shop/login.graphql", login);
+        assert_eq!(made.check().findings, [], "{login}");
+    }
     let made = Repository::good();
     let utf_16: Vec<u8> = "x".encode_utf16().flat_map(|_| [0xFF, 0xD8]).collect();
     std::fs::write(made.dir.path().join(".spelaion/apis/shop/a.bin"), utf_16).unwrap();

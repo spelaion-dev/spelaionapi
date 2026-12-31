@@ -619,7 +619,10 @@ fn in_brackets(
                     found.extend(in_text_at(text, place.start..pasted, said));
                 }
                 let next = next.map(|at| bytes[at]);
-                if next == Some(b':') && (has_value || secret_key.is_none()) {
+                // The one that is declared next: a type is no value.
+                let is_declared =
+                    holds == Some(Holds::Variables) && !is_quoted && says.starts_with('$');
+                if next == Some(b':') && (has_value || secret_key.is_none() || is_declared) {
                     if SHAPES.is_match(&says) {
                         let name = String::new();
                         found.push(Found {
@@ -647,6 +650,7 @@ fn in_brackets(
                             {
                                 given.push(own.to_owned());
                             }
+                            has_value = true;
                             continue;
                         }
                         // What a variable is worth when nobody says it goes after its type.
@@ -1682,6 +1686,7 @@ impl Hiding {
 #[cfg(test)]
 pub(crate) mod tests {
     use super::*;
+    use crate::graphql::LOGIN;
     use crate::random_texts::random_texts;
 
     const JWT: &str = "eyJhbGciOiJIUzI1NiJ9.eyJzdWIiOiIxIn0.c2lnbmF0dXJl";
@@ -1882,6 +1887,16 @@ pub(crate) mod tests {
                 "mutation { a(password: hunter2) }",
                 "mutation { a(password: ~) }",
             ),
+            // With no commas, a name starts what goes next.
+            (
+                "{ a(\n  password: $p\n  email: \"b\"\n  token: \"x\"\n  n: 1\n) }",
+                "{ a(\n  password: $p\n  email: \"b\"\n  token: ~\n  n: 1\n) }",
+            ),
+            (
+                "query (\n  $token: String! = \"x\"\n  $n: Int = 1\n  $key: ID\n  $pin: Int = 2\n) { a }",
+                "query (\n  $token: String! = ~\n  $n: Int = 1\n  $key: ID\n  $pin: Int = ~\n) { a }",
+            ),
+            ("{ a(password: $b:hunter2) }", "{ a(password: $b:~) }"),
         ] {
             let (found, _) = found_in(text);
             assert_eq!(hidden(text, &found), expected, "{text}");
@@ -1891,6 +1906,10 @@ pub(crate) mod tests {
             "{ login(password: $password) { token } }",
             "query { a(token: \"{{token}}\") { key } }",
             "fragment A on Session { token key: id }",
+            LOGIN,
+            "query A($token: ID!) { a(\n  token: $token\n  first: 10\n  by: NAME\n) { id } }",
+            "mutation A($p: ID!) { a(input: {\n  password: $p\n  email: \"b\"\n  on: true\n}) { id } }",
+            "query A(\n  $token: String!\n  $first: Int = 10\n  $keys: [ID!]!\n  $by: By = NAME\n) { a }",
         ] {
             assert_eq!(found_in(text).0, [], "{text}");
             let text = format!(
@@ -2832,6 +2851,18 @@ pub(crate) mod tests {
                 "{}",
                 "mutation($p: String! = \"HIDDEN\", $l: [ID!]! = [\"HIDDEN\"], $n: [Int] = [1]) { login(password: $p, tokens: $l, n: $n) }",
                 "{}",
+            ),
+            (
+                LOGIN,
+                "{\"password\": \"x\", \"email\": \"a@b.test\"}",
+                LOGIN,
+                "{\"password\": \"HIDDEN\", \"email\": \"a@b.test\"}",
+            ),
+            (
+                "mutation($p: ID, $e: ID) { login(\n  password: $p\n  email: $e\n) }",
+                "{\"p\": \"x\", \"e\": \"a@b.test\"}",
+                "mutation($p: ID, $e: ID) { login(\n  password: $p\n  email: $e\n) }",
+                "{\"p\": \"HIDDEN\", \"e\": \"a@b.test\"}",
             ),
         ] {
             let mut body = asked(query, variables);
