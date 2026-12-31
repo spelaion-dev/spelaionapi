@@ -432,7 +432,13 @@ fn a_teams_file_that_is_a_link_is_not_copied() {
     let place = person.dir.path().join("one/.spelaion/environments");
     std::os::unix::fs::symlink(person.file("e"), place.join("linked.toml")).unwrap();
     let keychain = person.keychain.as_ref();
-    let told = folder.duplicate("linked", "Copy", SecretsInCopy::Copied, keychain);
+    let told = folder.duplicate(
+        "linked",
+        "Copy",
+        SecretsInCopy::Copied,
+        keychain,
+        &Client::new(),
+    );
     assert!(
         matches!(told, Err(ChangeError::File(SaveError::Link { .. }))),
         "{told:?}"
