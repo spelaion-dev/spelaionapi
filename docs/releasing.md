@@ -150,7 +150,8 @@ What it checks, and a release too:
 - **Windows**: installs it in silence, looks for DLLs that a new Windows does not have, runs
   `spelaionapi --version`, starts the app and looks for its window, and uninstalls it.
 - **macOS**: on a Mac of each architecture, takes the app out of the dmg, checks its architecture,
-  its signature and the oldest macOS that it asks for, runs the command line and starts the app.
+  its signature and the oldest macOS that it asks for, runs the command line and starts the app
+  (`apps/desktop/scripts/start-on-mac.sh`). Both are built on Apple Silicon, which is much quicker.
 - **Linux**: in new containers of Ubuntu 22.04, Debian 13, Fedora and Ubuntu 24.04, which have
   nothing but a virtual display (`apps/desktop/scripts/start-in-container.sh`).
 - **Updates**: each signature against the public key: in a release the one in the repository, and
