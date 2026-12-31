@@ -252,6 +252,9 @@ impl<'a> Together<'a> {
         is: Is,
         names: BTreeSet<String>,
     ) {
+        if self.work.is_too_much() {
+            return;
+        }
         let names = names.into_iter().map(|name| (name, Through::new()));
         let mut left: Vec<_> = names.collect();
         let mut seen = BTreeSet::new();
@@ -332,6 +335,9 @@ impl<'a> Together<'a> {
     /// other collections. What others say, with `is_told`, is of what they have: it says nothing
     /// of what is here instead of one of all.
     fn learns(&mut self, place: Place, is: Is, name: String, is_told: bool) {
+        if self.work.is_too_much() {
+            return;
+        }
         let mut left = vec![(place, name, is_told)];
         while let Some((place, name, is_told)) = left.pop() {
             let (of, at) = place;
@@ -345,7 +351,9 @@ impl<'a> Together<'a> {
             self.changed.insert(place);
             let given = self.rows[of][at].get(name.as_str()).copied();
             let letters = given.map_or(0, |one| one.value.len());
-            if self.work.adds(letters + A_ROW / AGAIN) {
+            // The name is written down here, and once more when it is its own.
+            let written = 2 * name.len();
+            if self.work.adds(letters + written + A_ROW / AGAIN) {
                 return;
             }
             if let Some(&there) = self.there[of].get(name.as_str()) {
@@ -685,6 +693,59 @@ mod tests {
                 does(&mut together);
                 assert_eq!(together.work.is_too_much(), is_too_much, "{step} {many}");
             }
+        }
+    }
+
+    /// Each one of thousands would read again a long value, only to know that it is too much.
+    #[test]
+    fn nothing_is_looked_at_when_it_is_too_much_already() {
+        let base = rows(10);
+        let environments = [("Own".to_owned(), rows(10))];
+        let names = (0..10).map(|n| (format!("v{n}"), format!("v{n}")));
+        let shared = Shared {
+            names: names.collect(),
+            ..Shared::default()
+        };
+        let uses = Uses::default();
+        let all = [0, 1].map(|_| One {
+            shared: &shared,
+            uses: &uses,
+            environments: &environments,
+            base: &base,
+            has_none: false,
+        });
+        for is_too_much in [false, true] {
+            let mut together = Together::new(&all);
+            together.work.adds(if is_too_much { 1 << 31 } else { 0 });
+            let names = BTreeSet::from(["v0".to_owned()]);
+            together.says(0, &by_name(&base), When::Always, Is::Named, names);
+            assert_eq!(together.elsewhere.is_empty(), is_too_much);
+            together.learns((0, 0), Is::Named, "mine".to_owned(), false);
+            assert_eq!(together.uses[0][0].named.is_empty(), is_too_much);
+        }
+    }
+
+    /// The name of each one that is learnt is written down, in each environment.
+    #[test]
+    fn long_names_that_are_learnt_have_a_limit() {
+        for (letters, is_too_much) in [(10, false), (2_000, true)] {
+            let shared = Shared::default();
+            let uses = Uses::default();
+            let environments = [("Own".to_owned(), Vec::new())];
+            let all = [One {
+                shared: &shared,
+                uses: &uses,
+                environments: &environments,
+                base: &[],
+                has_none: false,
+            }];
+            let mut together = Together::new(&all);
+            together.work.adds(NEARLY);
+            for n in 0..40 {
+                let name = format!("{n:0letters$}");
+                together.learns((0, 0), Is::Named, name, false);
+            }
+            assert_eq!(together.work.is_too_much(), is_too_much, "{letters}");
         }
     }
 
