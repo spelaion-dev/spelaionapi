@@ -480,6 +480,15 @@ fn what_a_request_cannot_say_has_its_place_and_its_line() {
             6,
         ),
         (
+            format!(
+                "{get}{url}[auth]\ntype = \"jwt\"\nalgorithm = \"HS256\"\nkey = \"{{{{a}}}}\"\n\
+                 claims = \"{{}}\"\nexpires_in = 0"
+            ),
+            "auth.expires_in",
+            P::NoTime,
+            9,
+        ),
+        (
             format!("{get}{url}[options]\ntimeout = 0"),
             "options.timeout",
             P::NoTime,
@@ -591,6 +600,17 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
         ),
         ("[auth]\ntoken = \"{{a}}\"\n", missing("type"), 4),
         (
+            "[auth]\ntype = \"jwt\"\nalgorithm = \"HS256\"\nkey = \"{{a}}\"\n",
+            missing("claims"),
+            4,
+        ),
+        (
+            "[auth]\ntype = \"jwt\"\nalgorithm = \"HS256\"\nkey = \"{{a}}\"\nclaims = \"{}\"\n\
+             token = \"{{a}}\"\n",
+            unknown("token"),
+            9,
+        ),
+        (
             "[auth]\ntype = \"aws\"\naccess_key = \"{{a}}\"\nsecret_key = \"{{a}}\"\n\
              service = \"s3\"\n",
             missing("region"),
@@ -634,10 +654,18 @@ fn a_field_of_another_type_is_an_unknown_one_and_a_missing_one_is_named() {
     assert_eq!(
         *other.reason,
         ProblemReason::UnknownValue {
-            expected: ["none", "basic", "bearer", "api_key", "aws"]
+            expected: ["none", "basic", "bearer", "api_key", "aws", "jwt"]
                 .map(String::from)
                 .into()
         }
+    );
+    // It would sign nothing, and there is no way to say it.
+    let unsigned =
+        "[auth]\ntype = \"jwt\"\nalgorithm = \"none\"\nkey = \"{{a}}\"\nclaims = \"{}\"\n";
+    let unsigned = problem_of(&format!("{GET}{unsigned}")).unwrap();
+    assert!(
+        matches!(&*unsigned.reason, ProblemReason::UnknownValue { expected } if expected.len() == 12),
+        "{unsigned}"
     );
     let other = problem_of(&format!("{GET}[capture]\na = {{ on = \"time_ms\" }}\n")).unwrap();
     assert_eq!(

@@ -11,8 +11,8 @@ use toml_edit::{Document, Item, TableLike};
 
 use super::guard::{body_file_stays_inside, is_by_variable};
 use super::model::{
-    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, Options, Part,
-    REQUEST_SCHEMA_VERSION, Request, Row,
+    ApiKeyPlace, Auth, Body, Capture, CaptureFrom, Content, FolderDefaults, JwtAlgorithm, Options,
+    Part, REQUEST_SCHEMA_VERSION, Request, Row,
 };
 use super::path::{PathPiece, path_pieces};
 use super::template::{Piece, has_made_up, is_variable_name, pieces};
@@ -392,6 +392,7 @@ enum AuthKind {
     Bearer,
     ApiKey,
     Aws,
+    Jwt,
 }
 
 #[derive(Deserialize)]
@@ -409,6 +410,12 @@ struct RawAuth {
     session_token: Option<String>,
     region: Option<String>,
     service: Option<String>,
+    algorithm: Option<JwtAlgorithm>,
+    key: Option<String>,
+    claims: Option<String>,
+    header: Option<String>,
+    expires_in: Option<u32>,
+    prefix: Option<String>,
 }
 
 impl RawAuth {
@@ -426,6 +433,12 @@ impl RawAuth {
         fields.has("session_token", self.session_token.is_some());
         fields.has("region", self.region.is_some());
         fields.has("service", self.service.is_some());
+        fields.has("algorithm", self.algorithm.is_some());
+        fields.has("key", self.key.is_some());
+        fields.has("claims", self.claims.is_some());
+        fields.has("header", self.header.is_some());
+        fields.has("expires_in", self.expires_in.is_some());
+        fields.has("prefix", self.prefix.is_some());
         Ok(match self.r#type {
             AuthKind::None => {
                 fields.only(&[])?;
@@ -466,6 +479,28 @@ impl RawAuth {
                     session_token: self.session_token,
                     region: need(&at, "region", self.region)?,
                     service: need(&at, "service", self.service)?,
+                }
+            }
+            AuthKind::Jwt => {
+                fields.only(&[
+                    "algorithm",
+                    "key",
+                    "claims",
+                    "header",
+                    "expires_in",
+                    "in",
+                    "name",
+                    "prefix",
+                ])?;
+                Auth::Jwt {
+                    algorithm: need(&at, "algorithm", self.algorithm)?,
+                    key: need(&at, "key", self.key)?,
+                    claims: need(&at, "claims", self.claims)?,
+                    header: self.header,
+                    expires_in: self.expires_in,
+                    place: self.r#in,
+                    name: self.name,
+                    prefix: self.prefix,
                 }
             }
         })
@@ -843,18 +878,19 @@ fn check_auth(auth: &Auth) -> Checked<()> {
             Err(Wrong::new(at.key(field), RequestProblem::LiteralSecret))
         }
     };
+    let name_in = |place: ApiKeyPlace, name: &str| match place {
+        ApiKeyPlace::Header if !is_token(name) => {
+            Err(Wrong::new(at.key("name"), RequestProblem::NotHeaderName))
+        }
+        ApiKeyPlace::Header => Ok(()),
+        ApiKeyPlace::Query => check_name(&at, name),
+    };
     match auth {
         Auth::None => Ok(()),
         Auth::Basic { password, .. } => secret("password", password),
         Auth::Bearer { token } => secret("token", token),
         Auth::ApiKey { name, value, place } => {
-            match place {
-                ApiKeyPlace::Header if !is_token(name) => {
-                    return Err(Wrong::new(at.key("name"), RequestProblem::NotHeaderName));
-                }
-                ApiKeyPlace::Header => {}
-                ApiKeyPlace::Query => check_name(&at, name)?,
-            }
+            name_in(*place, name)?;
             secret("value", value)
         }
         Auth::Aws {
@@ -869,6 +905,21 @@ fn check_auth(auth: &Auth) -> Checked<()> {
             session_token
                 .as_ref()
                 .map_or(Ok(()), |token| secret("session_token", token))
+        }
+        Auth::Jwt {
+            key,
+            expires_in,
+            place,
+            name,
+            ..
+        } => {
+            if let Some(name) = name {
+                name_in(place.unwrap_or(ApiKeyPlace::Header), name)?;
+            }
+            if *expires_in == Some(0) {
+                return Err(Wrong::new(at.key("expires_in"), RequestProblem::NoTime));
+            }
+            secret("key", key)
         }
     }
 }

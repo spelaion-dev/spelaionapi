@@ -80,7 +80,7 @@ pub use route_error::{RouteError, RouteProblem, RouteStep};
 pub use route_questions::{Asked, RouteAnswer, RouteQuestion, Said};
 pub use rustls::pki_types::{CertificateDer, PrivateKeyDer};
 pub(crate) use sent_secrets::SentSecrets;
-pub use signing::AwsField;
+pub use signing::{AwsField, JwtProblem};
 pub use tls::{ClientIdentity, IdentityProblem, TlsSettings};
 pub use way::Way;
 
@@ -139,7 +139,7 @@ struct Shared {
 impl Shared {
     /// The `Cookie` that goes with `outgoing`. Whoever writes one says all that goes in it.
     fn cookie_for(&self, environment: &Option<String>, outgoing: &Outgoing) -> Option<String> {
-        let own = outgoing.headers.contains_key(COOKIE);
+        let own = outgoing.says_cookies();
         let now = SystemTime::now();
         (!own)
             .then(|| self.cookies.header_for(environment, outgoing, now))
@@ -645,13 +645,14 @@ async fn answer_to(
 }
 
 /// The hash of a body that is to be signed, read before anything is connected. `None`: nothing
-/// signs it.
+/// signs it, whatever else it is sent with.
 async fn hash_to_sign(
     outgoing: &Outgoing,
     whole: Option<Deadline>,
     lifecycle: &Lifecycle,
 ) -> Result<Option<BodyHash>, SendError> {
-    if outgoing.signs.is_none() {
+    let signs = outgoing.signs.as_ref();
+    if !signs.is_some_and(|signs| signs.reads_the_body()) {
         return Ok(None);
     }
     let hash = Deadline::hold(whole, lifecycle, outgoing.body.hash()).await;
@@ -661,22 +662,22 @@ async fn hash_to_sign(
         .map_err(SendError::unsent)
 }
 
-/// What `outgoing` is signed with, if it is, whose body has that hash. It is noted before anybody
+/// What signs `outgoing`, if something does, whose body has that hash. It is noted before anybody
 /// is told it.
 fn sign(
     outgoing: &Outgoing,
     body: Option<BodyHash>,
     secrets: &SentSecrets,
 ) -> Result<Option<Signed>, SendError> {
-    let (Some(keys), Some(body)) = (&outgoing.signs, body) else {
+    let Some(signs) = &outgoing.signs else {
         return Ok(None);
     };
     let internal = |_| SendError::new(Phase::Upload, SendProblem::Internal).unsent();
-    let signed = keys.sign(outgoing, body, SystemTime::now());
+    let signed = signs.sign(outgoing, body, SystemTime::now());
     let signed = signed.map_err(internal)?;
-    secrets.note_whole(&signed.signature);
-    // It is a number in hexadecimal: in capitals it is the same one.
-    secrets.note_whole(&signed.signature.to_uppercase());
+    for secret in &signed.secrets {
+        secrets.note_whole(secret);
+    }
     Ok(Some(signed))
 }
 
@@ -756,7 +757,7 @@ async fn ask(
     whole: Option<Deadline>,
     lifecycle: &Lifecycle,
 ) -> Result<(Response<Incoming>, Sent), NotAnswered> {
-    let body = more.signed.map(|signed| signed.body);
+    let body = more.signed.and_then(|signed| signed.body);
     let (upload, sent) = Upload::new(outgoing.body.clone(), body);
     let internal = |_| {
         let error = SendError::new(Phase::Upload, SendProblem::Internal);
@@ -800,6 +801,10 @@ fn write(
     connection: &Connection,
     upload: Upload,
 ) -> Result<Request<Upload>, hyper::http::Error> {
+    let parameter = signed.and_then(|signed| signed.parameter.as_ref());
+    let with_it = parameter.map(|pair| outgoing.with_parameter(pair));
+    let with_it = with_it.transpose()?;
+    let outgoing = with_it.as_ref().unwrap_or(outgoing);
     let request = Request::builder().method(outgoing.method.clone());
     let mut request = match &connection.sender {
         Sender::Http1(_) => request

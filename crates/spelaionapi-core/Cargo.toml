@@ -59,6 +59,10 @@ cpu-time = "1"
 fastrand = "2"
 # The tests' own servers: HTTP/2 needs a real one, and TLS a certificate made for the test.
 h2 = "0.4"
+# They read each token with code that is not ours, nor what signs it. It has no ES512: that one is
+# looked at with `p521`.
+jsonwebtoken = { version = "12", default-features = false, features = ["rust_crypto"] }
+p521 = { version = "0.14", features = ["ecdsa"] }
 # An SSH server for the network profiles, with the features that spelaion-transport gives it.
 russh = { version = "0.66", default-features = false, features = ["ring"] }
 rcgen = { version = "0.14", default-features = false, features = ["aws_lc_rs", "crypto"] }

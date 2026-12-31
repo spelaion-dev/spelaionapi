@@ -303,14 +303,25 @@
     "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent.",
     "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
     "colonInUser": "The user has a “:”, which is what separates it from the password. Nothing was sent.",
-    "noKeyName": "The API key has no name: write it in Authentication. Nothing was sent.",
-    "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
+    "noKeyName": "The header or the parameter of the authentication has no name: write it in Authentication. Nothing was sent.",
+    "keyInHeader": "The authentication cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
     "notForAws": {
       "accessKey": "The access key of the AWS signature is empty, or has a space, “/” or “,”. Nothing was sent.",
       "secretKey": "The secret key of the AWS signature is empty, or has a space or a new line around it. Nothing was sent.",
       "sessionToken": "The session token of the AWS signature has a space or another character that it cannot have. Nothing was sent.",
       "region": "The region of the AWS signature is empty, or is not one such as eu-west-1. Nothing was sent.",
       "service": "The service of the AWS signature is empty, or is not one such as s3. Nothing was sent."
+    },
+    "notJwt": {
+      "claims": "The claims of the token are not a JSON object, such as { \"sub\": \"ana\" }. Nothing was sent.",
+      "header": "The header of the token is not a JSON object. Nothing was sent.",
+      "algorithmInHeader": "The header of the token says “alg”, and the algorithm is chosen in its own field. Nothing was sent.",
+      "timesTwice": "The claims of the token say “iat” or “exp”, and “Lasts, in seconds” says them too: leave only one. Nothing was sent.",
+      "noTime": "What the token lasts is not a whole number of seconds, at least 1. Nothing was sent.",
+      "noKey": "The key that signs the token is empty. Nothing was sent.",
+      "notPrivateKey": "What signs the token is not a private key written as PEM, which this algorithm needs. Nothing was sent.",
+      "keyWithPassword": "The private key of the token has a password, and this version cannot ask for it. Nothing was sent.",
+      "anotherKey": "The private key of the token is not one for the algorithm that is chosen, or is too short. Nothing was sent."
     },
     "noTime": "One of the times in Options is not a whole number of seconds, at least 1. Nothing was sent."
   },
@@ -916,7 +927,7 @@
     "linkedFolder": "it is a link: what is there is not read",
     "nameNotText": "the name of the file is not text",
     "notVariableName": "the name of a variable has letters, digits, “_”, “-” and “.”",
-    "notValue": "it is a text, or “{ secret = \"…\" }”",
+    "notValue": "it is a text, “{ secret = \"…\" }” or “{ secret_file = \"…\" }”",
     "notReplaced": "a “${” starts neither “${user.name}” nor “${env:NAME}”: write “$$” for a “$”",
     "notHost": "a server is written as a host, a host with its port, or *.example.com",
     "link": "it is a link: what is there may be outside the team's folder",
@@ -1027,6 +1038,7 @@
     "secret": "{{names}} may be a secret, and it could not be taken out.",
     "madeUp": "“{{name}}” is made up by the app in each send, and the script cannot make it up.",
     "signedForAws": "It is signed for AWS in each send, and k6 does not sign it.",
+    "hasJwt": "Its JWT is made in each send, and the script cannot make it.",
     "notInIt": {
       "tunnel": "k6 does not go through the environment's network profile.",
       "tls": "k6 does not use the environment's certificates, nor what it says of verifying the server."
@@ -1109,7 +1121,8 @@
       "text": "In the file",
       "keychain": "A secret, in the keychain",
       "prompt": "A secret, asked each time",
-      "reference": "A secret, somewhere else"
+      "reference": "A secret, somewhere else",
+      "keyFile": "A key, in a file"
     },
     "nameOf": "Name of variable {{row}}",
     "placeOf": "Where the value of variable {{row}} is",
@@ -1120,6 +1133,7 @@
     "askedFirst": "Asked for the first time it is used",
     "asked": "Asked for before each send",
     "referenceExample": "env:NAME, op://… or cmd:…",
+    "keyFileExample": "The path of its file, only to sign",
     "noName": "A variable has no name.",
     "twice": "There are two variables called “{{name}}”, or that differ only in case.",
     "limited": "Its secrets go only to some servers",
@@ -1260,6 +1274,8 @@
     "doesNotLoad": "The environment does not load, so nothing was sent. {{detail}}",
     "certificateElsewhere": "{{to}} is not one of the servers that the client certificate of this environment can go to. Nothing was sent.",
     "tlsFile": "{{file}}: {{problem}}. Nothing was sent.",
+    "keyFile": "{{file}}, the key of “{{name}}”: {{problem}}. Nothing was sent.",
+    "keyElsewhere": "“{{name}}” is the file of a key: it can only sign, as the key of a JWT in Authentication, and is never sent. Nothing was sent.",
     "tunnel": "The network profile “{{name}}”: {{problem}}. Nothing was sent."
   },
   "secret": {
@@ -1283,7 +1299,8 @@
       "basic": "Basic",
       "bearer": "Bearer",
       "apiKey": "API key",
-      "aws": "AWS signature"
+      "aws": "AWS signature",
+      "jwt": "JWT"
     },
     "username": "User",
     "password": "Password",
@@ -1299,6 +1316,17 @@
     "region": "Region",
     "service": "Service",
     "awsHelp": "The region and the service as AWS names them, such as eu-west-1 and s3, or execute-api for an API Gateway. The request is signed when it is sent, and the secret key is never sent.",
+    "algorithm": "Algorithm",
+    "sharedSecret": "Secret that signs it",
+    "privateKey": "Private key that signs it",
+    "claims": "Claims, as JSON",
+    "expiresIn": "Lasts, in seconds",
+    "expiresHelp": "From the moment it is sent, which gives it its “iat” and “exp”. Empty: what the claims say.",
+    "neverEnds": "Nothing says when this token ends. Seconds here give it its “iat” and “exp” when it is sent.",
+    "tokenHeader": "More for its header, as JSON (optional)",
+    "headerName": "Header",
+    "parameterName": "Parameter",
+    "prefix": "Before the token",
     "secretHelp": "A request is saved only with a variable here, such as {{example}}: the secret goes in an environment. What is typed is sent, and is not kept.",
     "noneHelp": "Nothing says who sends it, whatever its folders say.",
     "noFolder": "This request is in no folder: nothing says who sends it.",
@@ -1354,7 +1382,7 @@
     "noValue": "one of its variables has no value",
     "notWhole": "in a team's environment it is named by its whole path",
     "notThere": "the file is not there",
-    "notAFile": "it is not a file, or it is too large to be a certificate",
+    "notAFile": "it is not a file, or it is too large to be a certificate or a key",
     "outside": "it is outside the team's environments",
     "unreadable": "it could not be read: {{detail}}",
     "noCertificate": "there is no certificate in it, written as PEM",

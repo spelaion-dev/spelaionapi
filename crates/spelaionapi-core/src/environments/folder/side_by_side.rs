@@ -10,8 +10,11 @@ use spelaion_files::secret_reading::SecretSources;
 
 use super::{EXTENSION, EnvironmentsFolder, OpenEnvironment};
 use crate::collections::is_read;
-use crate::environments::model::{SecretAt, Value};
-use crate::environments::secret_values::{Shown, own_entry, references_in, shown};
+use crate::environments::model::{KeyFile, SecretAt, Value};
+use crate::environments::secret_values::{
+    Shown, ValueError, expanded, own_entry, references_in, shown,
+};
+use crate::environments::tls_files::{TlsFileProblem, key_is_there};
 
 /// An environment beside others.
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -64,6 +67,7 @@ fn column(environment: &OpenEnvironment, sources: &SecretSources) -> Column {
     let cell = |name: &String, value: &Value| match value {
         Value::Text(_) => Cell::Worth(shown(Some(environment), name, sources)),
         Value::Secret(at) => secret_cell(environment, &file, name, at, sources),
+        Value::KeyFile(at) => key_cell(environment, name, at, sources),
     };
     let variables = environment.says.variables.iter();
     Column {
@@ -71,6 +75,25 @@ fn column(environment: &OpenEnvironment, sources: &SecretSources) -> Column {
         cells: variables
             .map(|(name, value)| (name.clone(), cell(name, value)))
             .collect(),
+    }
+}
+
+/// Whether the file of a key is there. It is not opened.
+fn key_cell(
+    environment: &OpenEnvironment,
+    name: &str,
+    KeyFile { secret_file }: &KeyFile,
+    sources: &SecretSources,
+) -> Cell {
+    let file = match expanded(name, secret_file, environment.personal(), sources) {
+        Ok(file) => file,
+        Err(ValueError::Missing { .. }) => return Cell::Missing,
+        Err(problem) => return Cell::NotKnown(problem.to_string()),
+    };
+    match key_is_there(environment, &file) {
+        Ok(()) => Cell::Kept,
+        Err(TlsFileProblem::NotThere) => Cell::Missing,
+        Err(problem) => Cell::NotKnown(problem.to_string()),
     }
 }
 

@@ -639,6 +639,24 @@ impl SecretWords {
                     *token = self.credential("session_token", token);
                 }
             }
+            Auth::Jwt {
+                algorithm: _,
+                key,
+                claims,
+                header,
+                expires_in: _,
+                place: _,
+                name: _,
+                prefix,
+            } => {
+                *key = self.credential("key", key);
+                // The claims are fields of a document, as a body's.
+                self.place = Place::Data;
+                for text in [claims].into_iter().chain(header).chain(prefix) {
+                    *text = self.cut(text, places_in_text(text), true);
+                }
+                self.place = Place::Credential;
+            }
         }
     }
 

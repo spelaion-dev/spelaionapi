@@ -14,7 +14,7 @@ const SECONDS = { min: 1, max: 4_294_967_295 } as const;
 /** What the core is given for a text that is no time: it saves nothing with it, and sends nothing. */
 const NOT_A_TIME = 0;
 
-function secondsOf(text: string): number | null {
+export function secondsOf(text: string): number | null {
   if (text.trim() === "") return null;
   const checked = wholeNumber(text, SECONDS.min, SECONDS.max);
   return "problem" in checked ? NOT_A_TIME : checked.value;

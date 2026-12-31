@@ -364,6 +364,12 @@ fn what_looks_to_be_secret_is_neither_found_nor_shown() {
         "schema_version = 1\nmethod = \"GET\"\nurl = \"/one\"\n",
     );
     person.write(
+        "me/apis/shop/signed.toml",
+        &format!(
+            "schema_version = 1\nmethod = \"GET\"\nurl = \"http://a\"\n[auth]\ntype = \"jwt\"\nalgorithm = \"HS256\"\nkey = \"{{{{signer}}}}\"\nclaims = '{{ \"iss\": \"claimed\", \"password\": \"{SECRET}\" }}'\nheader = '{{ \"kid\": \"headed\", \"api_key\": \"{SECRET}\" }}'\n"
+        ),
+    );
+    person.write(
         "me/environments/other.toml",
         &format!("schema_version = 1\n[variables]\npassword = \"{SECRET}\"\n"),
     );
@@ -373,6 +379,9 @@ fn what_looks_to_be_secret_is_neither_found_nor_shown() {
     assert_eq!(person.names("get a.example one", &[]), ["one"]);
     assert_eq!(person.inside("x-needle").len(), 1);
     assert_eq!(person.inside("in_file").len(), 1);
+    for said in ["claimed", "headed", "{{signer}}"] {
+        assert_eq!(person.inside(said).len(), 1, "{said}");
+    }
 
     let finder = person.finder();
     for text in [
@@ -397,6 +406,8 @@ fn what_looks_to_be_secret_is_neither_found_nor_shown() {
         "secret",
         "needle",
         "body.json",
+        "claimed",
+        "headed",
     ] {
         let found = format!(
             "{:?} {:?}",

@@ -22,6 +22,9 @@ fn a_secret_is_kept_or_missing_and_never_seen() {
         asked = { secret = "prompt" }
         run = { secret = "cmd:pass show x" }
         password = "hunter2"
+        signer = { secret_file = "../keys/signer.pem" }
+        signer_gone = { secret_file = "gone.pem" }
+        signer_unset = { secret_file = "${env:UNSET}" }
         site = "https://a.test/?token=hunter2"
         place = "${user.place}"
         "#,
@@ -29,6 +32,7 @@ fn a_secret_is_kept_or_missing_and_never_seen() {
     person.environment("other", "[variables]\nkept = { secret = \"keychain\" }\n");
     person.keep("~/environment/e/kept/value");
     person.keep("shared");
+    person.write("personal/keys/signer.pem", SECRET);
     person.environment("bad", "nonsense");
     let look = |id: &str| person.folder().column(id, &person.sources());
     for id in ["gone", "bad", "../e", ""] {
@@ -52,6 +56,9 @@ fn a_secret_is_kept_or_missing_and_never_seen() {
         ("run", Cell::Elsewhere { reference }),
         ("set", Cell::Kept),
         ("shared", Cell::Kept),
+        ("signer", Cell::Kept),
+        ("signer_gone", Cell::Missing),
+        ("signer_unset", Cell::Missing),
         ("site", Cell::Worth(Shown::Hidden)),
         ("unset", Cell::Missing),
     ];

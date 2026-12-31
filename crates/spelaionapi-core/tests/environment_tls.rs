@@ -15,9 +15,10 @@ use spelaion_files::keychain::SystemKeychain;
 use spelaion_files::secret_programs::SystemPrograms;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::ProblemReason;
+use spelaionapi_core::collections::{Auth, JwtAlgorithm};
 use spelaionapi_core::environments::{
     EnvironmentProblem as Wrong, EnvironmentsFolder, NotSent, OpenError, Ready, RequestOf, Step,
-    TlsFileProblem as Problem, Unsent,
+    TlsFileProblem as Problem, Unsent, ValueError,
 };
 use spelaionapi_core::history::History;
 use spelaionapi_core::proxy::PersonsProxy;
@@ -102,6 +103,15 @@ fn prepare_with(
         address: address.into(),
         ..Draft::default()
     };
+    prepare_draft(folder, id, draft, client)
+}
+
+fn prepare_draft(
+    folder: &EnvironmentsFolder,
+    id: &str,
+    draft: Draft,
+    client: &Path,
+) -> Result<Ready, NotSent> {
     let environment = Some(folder.open(id).unwrap());
     let unsent = Unsent {
         draft,
@@ -442,7 +452,60 @@ fn a_teams_file_names_no_file_of_the_person() {
         let told = wrong(&made.team("e", &says), "e");
         assert_eq!(told.1, Wrong::NotEachPersons, "{file}");
         assert_eq!(told.0, "tls.client_key");
+        let says = format!("[variables]\nsigner = {{ secret_file = '{file}' }}");
+        let told = wrong(&made.team("e", &says), "e");
+        assert_eq!(told, ("variables.signer".into(), Wrong::NotEachPersons));
     }
+}
+
+/// The team says that there is a key, and each person which one: never a path that the team could
+/// make lead to another of their files.
+#[test]
+fn a_team_shares_an_environment_and_each_person_their_key() {
+    let made = Made::new();
+    made.write("home/signer", "a shared secret\r\n");
+    made.write("repo/.spelaion/environments/signer", "of the team");
+    let prepare = |file: &str, client: &Path| {
+        let says = format!("[variables]\nsigner = {{ secret_file = \"{file}\" }}");
+        let draft = Draft {
+            method: "GET".into(),
+            address: "https://api.test/".into(),
+            auth: Some(Auth::Jwt {
+                algorithm: JwtAlgorithm::Hs256,
+                key: "{{signer}}".into(),
+                claims: "{}".into(),
+                header: None,
+                expires_in: None,
+                place: None,
+                name: None,
+                prefix: None,
+            }),
+            ..Draft::default()
+        };
+        prepare_draft(&made.team("e", &says), "e", draft, client)
+    };
+    let problem = |file: &str, client: &Path| match prepare(file, client) {
+        Err(NotSent::Value(ValueError::KeyFile {
+            name,
+            file: told,
+            problem,
+        })) => {
+            assert_eq!((&*name, &*told), ("signer", file));
+            problem
+        }
+        other => panic!("{other:?}"),
+    };
+    assert!(prepare("${env:CLIENT}", &made.at("home/signer")).is_ok());
+    let relative = problem("${env:CLIENT}", Path::new("signer"));
+    assert_eq!(relative, Problem::NotWhole);
+    let gone = problem("${env:CLIENT}", &made.at("home/gone"));
+    assert_eq!(gone, Problem::NotThere);
+    let folder = problem("${env:CLIENT}", &made.at("home"));
+    assert_eq!(folder, Problem::NotAFile);
+    assert!(matches!(
+        prepare("${user.signer}", Path::new("/nowhere")),
+        Err(NotSent::Value(ValueError::Missing { .. }))
+    ));
 }
 
 #[cfg(unix)]

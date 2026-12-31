@@ -294,7 +294,7 @@ fn what_is_shown_before_is_what_is_sent() {
         }
         assert!(!value.contains("s3cret-of-mine"));
         assert_eq!(shown.contains("LATER"), name != TOKEN);
-        assert!(!shown.contains(&sent.signature));
+        assert!(sent.secrets.iter().all(|secret| !shown.contains(secret)));
         let is_secret = [AUTHORIZATION, TOKEN].contains(name);
         assert_eq!(
             sent.headers
@@ -303,7 +303,7 @@ fn what_is_shown_before_is_what_is_sent() {
             is_secret
         );
     }
-    assert_eq!(sent.body, body);
+    assert_eq!(sent.body, Some(body));
 }
 
 #[test]

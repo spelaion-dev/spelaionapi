@@ -124,6 +124,7 @@ function isOfAddress(error: CommandError): boolean {
     case "noKeyName":
     case "keyInHeader":
     case "notForAws":
+    case "notJwt":
     case "bodyFile":
     case "typeOfParts":
     case "noTime":

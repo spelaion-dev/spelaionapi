@@ -72,6 +72,20 @@
     "schema_version"
   ],
   "$defs": {
+    "KeyFile": {
+      "description": "The file of a private key, whose text is a secret as the others. It goes only in the `key` of\nan `[auth]`: a key signs, and is never sent.",
+      "type": "object",
+      "properties": {
+        "secret_file": {
+          "description": "Its whole path, or from the environment's file. `${user.<name>}` and `${env:<NAME>}` are\nreplaced in it; in a team's file it is one of them, since each person has their own.",
+          "type": "string"
+        }
+      },
+      "additionalProperties": false,
+      "required": [
+        "secret_file"
+      ]
+    },
     "SecretAt": {
       "description": "Where a secret is, never the secret itself.",
       "type": "object",
@@ -130,6 +144,9 @@
         },
         {
           "$ref": "#/$defs/SecretAt"
+        },
+        {
+          "$ref": "#/$defs/KeyFile"
         }
       ]
     }

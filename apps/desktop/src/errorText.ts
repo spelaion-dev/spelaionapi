@@ -270,6 +270,7 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t("inEnvironment.folder", { detail: problem.detail });
     case "secretInFileName":
     case "secretInHost":
+    case "keyElsewhere":
       return t(`inEnvironment.${problem.kind}`, { name: problem.name });
     case "secretElsewhere":
       return t("inEnvironment.secretElsewhere", { names: problem.names.join(", "), to: problem.to });
@@ -277,6 +278,8 @@ function notInEnvironmentText(t: Say, problem: NotInEnvironmentItem): string {
       return t("inEnvironment.certificateElsewhere", { to: problem.to });
     case "tlsFile":
       return t("inEnvironment.tlsFile", { file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
+    case "keyFile":
+      return t("inEnvironment.keyFile", { name: problem.name, file: problem.file, problem: tlsFileProblemText(t, problem.problem) });
     case "tunnel":
       return t("inEnvironment.tunnel", { name: problem.name, problem: tunnelProblemText(t, problem.problem) });
     case "notHost":
@@ -429,6 +432,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.keyInHeader", { name: problem.name });
     case "notForAws":
       return t(`draft.notForAws.${problem.field}`);
+    case "notJwt":
+      return t(`draft.notJwt.${problem.problem}`);
     case "bodyFile":
       return bodyFileText(t, problem.file, problem.problem);
     case "typeOfParts":

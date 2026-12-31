@@ -181,6 +181,25 @@ impl MadeUp {
                 keys.chain([region, service])
                     .for_each(|value| self.in_line(value));
             }
+            Auth::Jwt {
+                key,
+                claims,
+                header,
+                prefix,
+                algorithm: _,
+                expires_in: _,
+                place: _,
+                name: _,
+            } => {
+                // They are JSON, where a line is not broken in a string.
+                let one_line = |made: String| made.replace('\n', "\\n");
+                for text in [claims].into_iter().chain(header) {
+                    *text = with_made_up(text, |written| self.one(written).map(one_line));
+                }
+                for value in [key].into_iter().chain(prefix) {
+                    self.in_line(value);
+                }
+            }
         }
     }
 
@@ -316,6 +335,7 @@ pub fn examples() -> Vec<Example> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::collections::JwtAlgorithm;
 
     /// 2026-12-29T01:50:07.042Z
     fn making() -> MadeUp {
@@ -424,6 +444,40 @@ mod tests {
         assert_eq!(one("$randomString.a:20"), one("$randomString.a:20"));
         // Another send makes up others.
         assert_ne!(super::tests::making().one("$guid.order").unwrap(), order);
+    }
+
+    #[test]
+    fn what_signs_or_says_a_token_takes_one_line() {
+        let lines = "{{$randomLoremParagraphs}}".to_owned();
+        let mut auth = Auth::Jwt {
+            algorithm: JwtAlgorithm::Hs256,
+            key: lines.clone(),
+            claims: format!("{{\"a\": \"{lines}\"}}"),
+            header: Some(format!("{{\"b\": \"{lines}\"}}")),
+            expires_in: None,
+            place: None,
+            name: None,
+            prefix: Some(lines),
+        };
+        making().in_auth(&mut auth);
+        let Auth::Jwt {
+            key,
+            claims,
+            header,
+            prefix,
+            ..
+        } = auth
+        else {
+            unreachable!("it was one");
+        };
+        for text in [&claims, &header.unwrap()] {
+            let read: BTreeMap<String, String> = serde_json::from_str(text).unwrap();
+            let said = read.values().next().unwrap();
+            assert_eq!(said.matches('\n').count(), 2, "{text}");
+        }
+        for text in [key, prefix.unwrap()] {
+            assert!(!text.contains('\n') && !text.contains("{{"), "{text}");
+        }
     }
 
     #[test]

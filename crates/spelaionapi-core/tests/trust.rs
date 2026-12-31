@@ -313,6 +313,44 @@ fn what_changed_after_it_was_trusted_is_not_sent() {
     }
 }
 
+/// What a token says, with which key, and where it goes.
+#[test]
+fn a_change_in_a_token_is_seen() {
+    let team = Team::new();
+    team.write(
+        SHOP,
+        "base_url = \"{{base}}\"\n[auth]\ntype = \"jwt\"\nalgorithm = \"HS256\"\n\
+         key = \"{{token}}\"\nclaims = '{ \"role\": \"reader\" }'",
+    );
+    team.trust();
+    ready(team.send());
+    for (from, to, field) in [
+        ("reader", "admin", "auth.claims"),
+        ("HS256", "HS512", "auth.algorithm"),
+        ("{{token}}", "{{base}}", "auth.key"),
+        ("key =", "in = \"query\"\nkey =", "auth.in"),
+        ("key =", "expires_in = 9999999\nkey =", "auth.expires_in"),
+        ("key =", "prefix = \"{{base}}\"\nkey =", "auth.prefix"),
+        (
+            "key =",
+            "header = '{ \"kid\": \"a\" }'\nkey =",
+            "auth.header",
+        ),
+    ] {
+        let was = std::fs::read_to_string(team.at(SHOP)).unwrap();
+        team.pull(SHOP, from, to);
+        assert_eq!(team.refused(), [SHOP], "{to}");
+        let told = told(&team.review());
+        assert_eq!(told.len(), 1, "{told:?}");
+        assert!(
+            told[0].starts_with(&format!("{SHOP} {field}: ")),
+            "{told:?}"
+        );
+        team.write_whole(SHOP, &was);
+        ready(team.send());
+    }
+}
+
 /// With whose keys a request is signed, for which service and in which region.
 #[test]
 fn a_change_in_what_signs_is_seen() {

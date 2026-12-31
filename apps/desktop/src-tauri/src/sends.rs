@@ -19,9 +19,9 @@ use spelaionapi_core::history::Trace;
 use spelaionapi_core::paths::Stop;
 use spelaionapi_core::personal_folder;
 use spelaionapi_core::send::{
-    Answer, Arrival, AwsField, Client, ConnectPhase, Draft, DraftProblem, Limit, NotFollowed,
-    OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion, RouteStep, Said,
-    SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
+    Answer, Arrival, AwsField, Client, ConnectPhase, Draft, DraftProblem, JwtProblem, Limit,
+    NotFollowed, OutgoingProblem, Phase, RouteAnswer, RouteError, RouteProblem, RouteQuestion,
+    RouteStep, Said, SendError, SendProblem, SendState, Sending, TlsProblem, Unreached,
 };
 use spelaionapi_core::table::{Arranged, Table};
 use spelaionapi_desktop_macros::command;
@@ -483,6 +483,10 @@ pub enum DraftProblemItem {
     NotForAws {
         field: AwsFieldItem,
     },
+    /// Why a token cannot be made.
+    NotJwt {
+        problem: JwtProblemItem,
+    },
     /// A file of the body, as the request names it.
     BodyFile {
         file: String,
@@ -556,6 +560,9 @@ impl From<DraftProblem> for DraftProblemItem {
             DraftProblem::NotForAws { field } => Self::NotForAws {
                 field: field.into(),
             },
+            DraftProblem::NotJwt { problem } => Self::NotJwt {
+                problem: problem.into(),
+            },
             DraftProblem::BodyFile { file, problem } => Self::BodyFile {
                 file,
                 problem: problem.into(),
@@ -588,6 +595,36 @@ impl From<AwsField> for AwsFieldItem {
             AwsField::SessionToken => Self::SessionToken,
             AwsField::Region => Self::Region,
             AwsField::Service => Self::Service,
+        }
+    }
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum JwtProblemItem {
+    Claims,
+    Header,
+    AlgorithmInHeader,
+    TimesTwice,
+    NoTime,
+    NoKey,
+    NotPrivateKey,
+    KeyWithPassword,
+    AnotherKey,
+}
+
+impl From<JwtProblem> for JwtProblemItem {
+    fn from(problem: JwtProblem) -> Self {
+        match problem {
+            JwtProblem::Claims => Self::Claims,
+            JwtProblem::Header => Self::Header,
+            JwtProblem::AlgorithmInHeader => Self::AlgorithmInHeader,
+            JwtProblem::TimesTwice => Self::TimesTwice,
+            JwtProblem::NoTime => Self::NoTime,
+            JwtProblem::NoKey => Self::NoKey,
+            JwtProblem::NotPrivateKey => Self::NotPrivateKey,
+            JwtProblem::KeyWithPassword => Self::KeyWithPassword,
+            JwtProblem::AnotherKey => Self::AnotherKey,
         }
     }
 }

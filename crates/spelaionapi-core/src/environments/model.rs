@@ -97,6 +97,7 @@ pub enum Value {
     /// `${user.<name>}` and `${env:<NAME>}` are replaced in it, and `$$` is a `$`.
     Text(String),
     Secret(SecretAt),
+    KeyFile(KeyFile),
 }
 
 /// Where a secret is, never the secret itself.
@@ -106,4 +107,14 @@ pub struct SecretAt {
     /// `keychain`, `keychain:<name>`, `prompt` or `env:<VAR>`; in the person's own file,
     /// `op://…` and `cmd:<command>` too.
     pub secret: String,
+}
+
+/// The file of a private key, whose text is a secret as the others. It goes only in the `key` of
+/// an `[auth]`: a key signs, and is never sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct KeyFile {
+    /// Its whole path, or from the environment's file. `${user.<name>}` and `${env:<NAME>}` are
+    /// replaced in it; in a team's file it is one of them, since each person has their own.
+    pub secret_file: String,
 }

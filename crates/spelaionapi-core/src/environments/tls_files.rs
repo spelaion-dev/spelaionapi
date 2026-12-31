@@ -1,13 +1,14 @@
-//! The certificates that an environment names: which ones it can, and their files. A team's file
-//! never names one of the person's (ADR-004), and never turns the verification of a server off.
+//! The certificates and the private keys that an environment names: which ones it can, and their
+//! files. A team's file never names one of the person's (ADR-004), and never turns the
+//! verification of a server off.
 
 use std::io;
 use std::path::{Path, PathBuf};
 
 use rustls::pki_types::pem::{self, PemObject};
-use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
 use spelaion_files::vars::{self, Variable};
+use spelaion_files::{FileOf, Secret};
 
 use super::folder::OpenEnvironment;
 use super::model::Tls;
@@ -32,7 +33,7 @@ pub enum TlsFileProblem {
     NotWhole,
     #[error("it is not there")]
     NotThere,
-    #[error("it is not a file, or it is too large to be a certificate")]
+    #[error("it is not a file, or it is too large to be a certificate or a key")]
     NotAFile,
     #[error("it is outside the team's environments")]
     Outside,
@@ -68,15 +69,10 @@ pub(super) fn check_tls(tls: &Tls, of: FileOf) -> Result<(), InvalidEnvironment>
         ("client_key", &tls.client_key),
     ];
     for (field, file) in identity {
-        let Some(file) = file else { continue };
-        if file.trim().is_empty() {
-            return wrong(field, EnvironmentProblem::NoFile);
-        }
-        let Ok(found) = vars::variables(file) else {
-            return wrong(field, EnvironmentProblem::NotReplaced);
-        };
-        if of == FileOf::Team && !is_only(file, &found) {
-            return wrong(field, EnvironmentProblem::NotEachPersons);
+        if let Some(file) = file
+            && let Err(problem) = check_persons_file(file, of)
+        {
+            return wrong(field, problem);
         }
     }
     match identity {
@@ -87,6 +83,18 @@ pub(super) fn check_tls(tls: &Tls, of: FileOf) -> Result<(), InvalidEnvironment>
     }
     if of == FileOf::Team && tls.is_unverified() {
         return wrong("verify", EnvironmentProblem::Unverified);
+    }
+    Ok(())
+}
+
+/// Whether an environment of `of`'s can name `file`, which is one of the person's.
+pub(super) fn check_persons_file(file: &str, of: FileOf) -> Result<(), EnvironmentProblem> {
+    if file.trim().is_empty() {
+        return Err(EnvironmentProblem::NoFile);
+    }
+    let found = vars::variables(file).map_err(|_| EnvironmentProblem::NotReplaced)?;
+    if of == FileOf::Team && !is_only(file, &found) {
+        return Err(EnvironmentProblem::NotEachPersons);
     }
     Ok(())
 }
@@ -266,6 +274,16 @@ fn persons_file(environment: &OpenEnvironment, file: &str) -> Result<PathBuf, Tl
     }
 }
 
+/// What the file of a key has: `file` has nothing left to replace. Without the end of its last
+/// line, which an editor writes and nobody sees.
+pub(super) fn key_in(environment: &OpenEnvironment, file: &str) -> Result<Secret, TlsFileProblem> {
+    let bytes = read(&persons_file(environment, file)?)?;
+    let text = String::from_utf8(bytes).map_err(|_| TlsFileProblem::NoKey)?;
+    let whole = text.strip_suffix('\n').unwrap_or(&text);
+    let whole = whole.strip_suffix('\r').unwrap_or(whole);
+    Ok(Secret::new(whole))
+}
+
 fn unread(error: &io::Error) -> TlsFileProblem {
     match error.kind() {
         io::ErrorKind::NotFound | io::ErrorKind::NotADirectory => TlsFileProblem::NotThere,
@@ -276,12 +294,25 @@ fn unread(error: &io::Error) -> TlsFileProblem {
     }
 }
 
-fn read(path: &Path) -> Result<Vec<u8>, TlsFileProblem> {
-    // Before opening it: a pipe would wait for somebody to write in it.
+/// Whether there is a file that could have a key. It is not opened.
+pub(super) fn key_is_there(
+    environment: &OpenEnvironment,
+    file: &str,
+) -> Result<(), TlsFileProblem> {
+    check_is_file(&persons_file(environment, file)?)
+}
+
+fn check_is_file(path: &Path) -> Result<(), TlsFileProblem> {
     let meta = std::fs::metadata(path).map_err(|error| unread(&error))?;
     if !meta.is_file() || meta.len() > MOST_BYTES {
         return Err(TlsFileProblem::NotAFile);
     }
+    Ok(())
+}
+
+fn read(path: &Path) -> Result<Vec<u8>, TlsFileProblem> {
+    // Before opening it: a pipe would wait for somebody to write in it.
+    check_is_file(path)?;
     std::fs::read(path).map_err(|error| unread(&error))
 }
 

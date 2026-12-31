@@ -6,7 +6,7 @@
 //! - `reading`: a file's text, checked, with the line of what is wrong.
 //! - `folder`: the environments of a folder, read, saved, copied and seen beside each other; and its
 //!   network profiles.
-//! - `tls_files`: the certificates that it names.
+//! - `tls_files`: the certificates and the private keys that it names.
 //! - `tunnel`: the network profile that it names.
 //! - `types`: the types that say how each looks and what it asks.
 //! - `secret_values`: what the variables are worth, with their secrets.
@@ -42,7 +42,7 @@ pub use folder::{
     OpenError, OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles, SecretsInCopy, UsedBy,
 };
 pub(crate) use hosts_guard::HostRules;
-pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};
+pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, KeyFile, SecretAt, Tls, Value};
 pub(crate) use preparing::WithWords;
 pub use preparing::{
     NotSent, Ready, RequestOf, SavedRequest, SecretsAsked, Step, TypedSecret, Unsent,

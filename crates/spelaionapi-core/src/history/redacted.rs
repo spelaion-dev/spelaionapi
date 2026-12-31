@@ -119,6 +119,19 @@ impl KeptRequest {
                 let keys = [access_key, secret_key].into_iter().chain(session_token);
                 keys.chain([region, service]).for_each(&mut *change);
             }
+            Some(Auth::Jwt {
+                algorithm: _,
+                key,
+                claims,
+                header,
+                expires_in: _,
+                place: _,
+                name,
+                prefix,
+            }) => {
+                let more = header.iter_mut().chain(name).chain(prefix);
+                [key, claims].into_iter().chain(more).for_each(&mut *change);
+            }
         }
         match body {
             None => {}

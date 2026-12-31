@@ -36,17 +36,17 @@ export function tunnelsOf(state: EnvironmentsState | null, id: string): Environm
   return team === null ? state.tunnels : (state.teams.find((one) => one.id === team)?.tunnels ?? []);
 }
 
-/** Where a variable's value is: in the file, in the keychain, with the person each time, or
- *  where a reference says. */
-export type ValuePlace = "text" | "keychain" | "prompt" | "reference";
+/** Where a variable's value is: in the file, in the keychain, with the person each time, where a
+ *  reference says, or in the file of a key. */
+export type ValuePlace = "text" | "keychain" | "prompt" | "reference" | "keyFile";
 
-export const PLACES: readonly ValuePlace[] = ["text", "keychain", "prompt", "reference"];
+export const PLACES: readonly ValuePlace[] = ["text", "keychain", "prompt", "reference", "keyFile"];
 
 export type VariableRow = {
   readonly id: number;
   readonly name: string;
   readonly place: ValuePlace;
-  /** The text, or the reference. */
+  /** The text, the reference, or the file. */
   readonly value: string;
   /** The secret that was typed for the keychain, not kept yet. */
   readonly secret: string;
@@ -76,7 +76,7 @@ export type EnvironmentForm = {
 
 function rowOf(id: number, name: string, { kind, value }: ValueItem): VariableRow {
   const row = { id, name, value: "", secret: "", kept: null };
-  if (kind === "text") return { ...row, place: "text", value };
+  if (kind !== "secret") return { ...row, place: kind, value };
   switch (value.trim()) {
     case "keychain":
       return { ...row, place: "keychain", kept: name };
@@ -149,6 +149,8 @@ function valueOf({ place, value }: VariableRow): ValueItem {
       return { kind: "secret", value: place };
     case "reference":
       return { kind: "secret", value: value.trim() };
+    case "keyFile":
+      return { kind: "keyFile", value: value.trim() };
     default: {
       const unknown: never = place;
       return unknown;

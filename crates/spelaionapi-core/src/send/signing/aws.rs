@@ -14,7 +14,7 @@ use sha2::{Digest as _, Sha256};
 use spelaion_files::Secret;
 
 use super::super::outgoing::Outgoing;
-use super::{BodyHash, hex};
+use super::{BodyHash, NotSigned, Signed, hex};
 
 const ALGORITHM: &str = "AWS4-HMAC-SHA256";
 const DATE: HeaderName = HeaderName::from_static("x-amz-date");
@@ -60,16 +60,6 @@ impl fmt::Display for AwsField {
             Self::Service => "service",
         })
     }
-}
-
-/// A request that is signed: what it is sent with, besides what it had.
-pub(in crate::send) struct Signed {
-    /// In their order.
-    pub headers: Vec<(HeaderName, HeaderValue)>,
-    /// Whoever has it, with all that was sent, could send the same again for some minutes.
-    pub signature: String,
-    /// Of the body that it is good for.
-    pub body: BodyHash,
 }
 
 impl AwsKeys {
@@ -132,7 +122,7 @@ impl AwsKeys {
         outgoing: &Outgoing,
         body: BodyHash,
         at: SystemTime,
-    ) -> Result<Signed, InvalidHeaderValue> {
+    ) -> Result<Signed, NotSigned> {
         let time = written_time(at);
         let hash = hex(&body);
         let own = self.own(&time, &hash);
@@ -159,8 +149,10 @@ impl AwsKeys {
             .collect::<Result<_, InvalidHeaderValue>>()?;
         Ok(Signed {
             headers,
-            signature,
-            body,
+            parameter: None,
+            // It is a number in hexadecimal: in capitals it is the same one.
+            secrets: vec![signature],
+            body: Some(body),
         })
     }
 

@@ -3,6 +3,8 @@
 //! it was made of. And what tries to get around it: to have it signed for another server, and to
 //! find a key, a token or a signature in what is kept, told or copied.
 
+#[path = "signing/jwt.rs"]
+mod jwt;
 mod servers;
 
 use std::path::PathBuf;
@@ -173,7 +175,8 @@ impl Got {
         let request = format!("{}\n{}\n{}", self.method, self.target, headers.join("\n"));
         let bytes: Vec<String> = request.bytes().map(|byte| format!("{byte:02x}")).collect();
         let authorization = self.header("authorization").unwrap_or_default();
-        let signature = authorization.rsplit('=').next().unwrap_or_default();
+        // `Signature=…`, or the last part of a token.
+        let signature = authorization.rsplit(['=', '.']).next().unwrap_or_default();
         format!(
             "<Error><Code>SignatureDoesNotMatch</Code><AWSAccessKeyId>{ACCESS}</AWSAccessKeyId>\
              <SignatureProvided>{signature}</SignatureProvided>\

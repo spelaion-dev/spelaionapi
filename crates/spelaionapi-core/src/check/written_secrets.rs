@@ -129,7 +129,7 @@ pub(super) fn in_environment(says: &Environment) -> Vec<String> {
                 Value::Text(text) => {
                     hiding.variable(name, text);
                 }
-                Value::Secret(_) => {}
+                Value::Secret(_) | Value::KeyFile(_) => {}
             }
         }
     })

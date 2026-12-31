@@ -409,6 +409,8 @@ const AUTHS = [
   { type: "apiKey", name: "X-Key", value: "{{key}}", place: "query" },
   { type: "aws", accessKey: "{{access}}", secretKey: "{{secret}}", sessionToken: null, region: "eu-west-1", service: "s3" },
   { type: "aws", accessKey: "{{access}}", secretKey: "{{secret}}", sessionToken: "{{session}}", region: "eu-west-1", service: "s3" },
+  { type: "jwt", algorithm: "HS256", key: "{{key}}", claims: "{}", header: null, expiresIn: null, place: null, name: null, prefix: null },
+  { type: "jwt", algorithm: "ES512", key: "{{key}}", claims: '{\n  "sub": "ana"\n}', header: '{ "kid": "1" }', expiresIn: 300, place: "query", name: "jwt", prefix: "" },
 ];
 
 test("an authentication of any type is what its file says until it is edited", () => {
@@ -432,9 +434,15 @@ test("changing the type of authentication keeps what was written for the others"
   assert.ok(!isChanged(tabs.tabs[0]));
 });
 
+test("how long a token lasts is a time, or nothing is sent with it", () => {
+  const typed = (expiresIn) => editedItem(type(open({ auth: AUTHS.at(-1) }), ({ auth }) => ({ auth: { ...auth, expiresIn } })).tabs[0]).auth.expiresIn;
+  // The core refuses a zero.
+  assert.deepEqual(["", " ", "60", "0", "-1", "1.5", "an hour"].map(typed), [null, null, 60, 0, 0, 0, 0]);
+});
+
 test("a new request with a credential of any type is not closed without asking", () => {
   const [blank] = opened(NO_TABS).tabs;
-  for (const name of ["username", "password", "token", "keyName", "keyValue", "accessKey", "secretKey", "sessionToken", "region", "service"]) {
+  for (const name of ["username", "password", "token", "keyName", "keyValue", "accessKey", "secretKey", "sessionToken", "region", "service", "signingKey", "claims", "tokenHeader", "expiresIn", "tokenName"]) {
     assert.ok(isChanged({ ...blank, auth: { ...blank.auth, [name]: "a" } }), name);
   }
 });

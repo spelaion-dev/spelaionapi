@@ -1321,6 +1321,22 @@ impl Hiding {
                     *token = self.key("session_token", token);
                 }
             }
+            Auth::Jwt {
+                algorithm: _,
+                key,
+                claims,
+                header,
+                expires_in: _,
+                place: _,
+                name: _,
+                prefix,
+            } => {
+                *key = self.key("key", key);
+                *claims = self.whole_body(claims);
+                for text in header.iter_mut().chain(prefix) {
+                    *text = self.text(text);
+                }
+            }
         }
     }
 

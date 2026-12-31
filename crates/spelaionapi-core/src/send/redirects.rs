@@ -196,6 +196,9 @@ fn follow(
         // It says that there is no body: with one it would not be here.
         kept.insert(CONTENT_LENGTH, none.clone());
     }
+    // For the new address, by the keys that were for this server.
+    let is_said = |query: &str| from.signs.as_ref().is_some_and(|signs| signs.is_in(query));
+    let is_signed = !elsewhere && !target.query().is_some_and(is_said);
     let outgoing = Outgoing {
         method,
         // On the same server, the one that it was told to be before.
@@ -208,8 +211,7 @@ fn follow(
         target,
         headers: kept,
         body,
-        // For the new address, by the keys that were for this server.
-        signs: from.signs.clone().filter(|_| !elsewhere),
+        signs: from.signs.clone().filter(|_| is_signed),
     };
     if only.as_ref().is_some_and(|only| !only.allow(&outgoing)) {
         return Err(NotFollowed::NotInHosts);

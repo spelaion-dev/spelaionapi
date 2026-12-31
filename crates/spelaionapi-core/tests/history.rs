@@ -177,7 +177,18 @@ fn ways(secret: &str) -> Vec<String> {
         encoded,
         STANDARD.encode(secret),
         URL_SAFE_NO_PAD.encode(secret),
+        secret.to_uppercase(),
+        in_bytes(secret, "", ""),
+        in_bytes(secret, "", " "),
+        in_bytes(secret, "", ":").to_uppercase(),
+        in_bytes(secret, "0x", ", "),
+        in_json(&in_bytes(secret, "", "\n")),
     ]
+}
+
+fn in_bytes(text: &str, before: &str, between: &str) -> String {
+    let bytes = text.bytes().map(|byte| format!("{before}{byte:02x}"));
+    bytes.collect::<Vec<_>>().join(between)
 }
 
 /// Answers with all that it is sent, as it came and decoded, and with secrets of its own.

@@ -155,6 +155,12 @@ fn a_secret_written_in_a_file_is_refused_and_not_repeated() {
                 )),
                 "auth.session_token",
             ),
+            (
+                format!(
+                    "type = \"jwt\"\nkey = \"{value}\"\nalgorithm = \"HS256\"\nclaims = \"{{}}\""
+                ),
+                "auth.key",
+            ),
         ] {
             // Whoever wrote it: a personal folder may be in git too.
             for of in [FileOf::Team, FileOf::Person] {

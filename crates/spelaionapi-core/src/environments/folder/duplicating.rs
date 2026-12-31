@@ -143,7 +143,8 @@ impl EnvironmentsFolder {
             own: named(&|_, value| is_own(Some(value))),
             written: named(&|name, value| match value {
                 Value::Text(text) => !places_in_variable(name, &left_to_each(text)).is_empty(),
-                Value::Secret(_) => false,
+                // Where one is, and not the secret.
+                Value::Secret(_) | Value::KeyFile(_) => false,
             }),
             text,
             says,

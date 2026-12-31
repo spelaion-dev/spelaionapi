@@ -19,8 +19,8 @@ use spelaion_files::types::Tone;
 use spelaionapi_core::collections::{Row, SaveError};
 use spelaionapi_core::environments::{
     ChangeError, ENVIRONMENT_SCHEMA_VERSION, Environment, EnvironmentEntry, EnvironmentType,
-    NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt, Shown, Tls,
-    TlsFileProblem, TunnelProblem, Unsent, Value, ValueError, active_environment,
+    KeyFile, NotSent, OpenEnvironment, OpenError, Renamed, RequestOf, SavedRequest, SecretAt,
+    Shown, Tls, TlsFileProblem, TunnelProblem, Unsent, Value, ValueError, active_environment,
     set_active_environment,
 };
 use spelaionapi_core::folders::{Placed, TeamFolder};
@@ -234,6 +234,8 @@ pub enum ValueItem {
     Text(String),
     /// `keychain`, `prompt`…: never the secret.
     Secret(String),
+    /// The file of a key, which only signs.
+    KeyFile(String),
 }
 
 /// The certificates that an environment names, by their files.
@@ -289,6 +291,7 @@ impl From<Environment> for EnvironmentSaysItem {
         let value = |value| match value {
             Value::Text(text) => ValueItem::Text(text),
             Value::Secret(SecretAt { secret }) => ValueItem::Secret(secret),
+            Value::KeyFile(KeyFile { secret_file }) => ValueItem::KeyFile(secret_file),
         };
         let variables = says.variables.into_iter();
         Self {
@@ -308,6 +311,7 @@ impl From<EnvironmentSaysItem> for Environment {
         let value = |value| match value {
             ValueItem::Text(text) => Value::Text(text),
             ValueItem::Secret(secret) => Value::Secret(SecretAt { secret }),
+            ValueItem::KeyFile(secret_file) => Value::KeyFile(KeyFile { secret_file }),
         };
         let variables = says.variables.into_iter();
         Self {
@@ -834,6 +838,16 @@ pub enum NotInEnvironmentItem {
         file: String,
         problem: TlsFileProblemItem,
     },
+    /// The file of the key that a variable is.
+    KeyFile {
+        name: String,
+        file: String,
+        problem: TlsFileProblemItem,
+    },
+    /// A variable that is the file of a key, where it would be sent.
+    KeyElsewhere {
+        name: String,
+    },
     NotHost {
         host: String,
     },
@@ -871,6 +885,18 @@ impl From<NotSent> for CommandError {
                 name,
                 problem: error.into(),
             },
+            NotSent::Value(ValueError::KeyFile {
+                name,
+                file,
+                problem,
+            }) => NotInEnvironmentItem::KeyFile {
+                name,
+                file,
+                problem: problem.into(),
+            },
+            NotSent::Value(ValueError::KeyElsewhere { name }) => {
+                NotInEnvironmentItem::KeyElsewhere { name }
+            }
             NotSent::Value(ValueError::Folder { detail }) => {
                 NotInEnvironmentItem::Folder { detail }
             }

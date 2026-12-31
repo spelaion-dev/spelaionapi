@@ -35,9 +35,19 @@ const TOLD: [&str; 7] = [
 /// another one, with an address in it.
 const DEEPEST: usize = 3;
 
-/// Secrets, by the name that each one is told by, in the ways that are not undone to look for
-/// them. It has no `Debug`.
-type Forms = BTreeSet<(String, String)>;
+/// Secrets, in the ways that are not undone to look for them.
+type Forms = BTreeSet<Form>;
+
+/// It has no `Debug`.
+#[derive(Clone, PartialEq, Eq, PartialOrd, Ord)]
+struct Form {
+    /// What the secret is told by.
+    name: String,
+    says: String,
+    capitals: String,
+    /// In hexadecimal. `None`: it is too short, and would be in any number.
+    bytes: Option<String>,
+}
 
 /// The secrets of a send. It has no `Debug`.
 #[derive(Default, Clone)]
@@ -123,27 +133,27 @@ impl KnownSecrets {
 
     /// Where `text` has a whole one, in any of the ways that it can be written, by its name.
     pub fn places(&self, text: &str) -> Vec<Found> {
-        found_in(text, self.whole.iter())
+        found_in(text, self.whole.iter(), Letters::AsTheyAre)
     }
 
-    /// `text`, which came back, without them.
+    /// `text`, which came back, without them. Whoever answers can say them in capitals.
     pub fn out_of(&self, text: &str) -> String {
-        let found = found_in(text, self.whole.iter().chain(&self.parts));
-        replaced(text, &found, HIDDEN)
+        let all = self.whole.iter().chain(&self.parts);
+        replaced(text, &found_in(text, all, Letters::AlsoCapitals), HIDDEN)
     }
 
     /// Whether `text`, which would go to another server, has one: also one that is short, or the
     /// whole value of a cookie. It can be there by chance, and then what would go does not.
     pub fn may_be_in(&self, text: &str) -> bool {
         let all = self.whole.iter().chain(&self.short).chain(&self.values);
-        !found_in(text, all).is_empty()
+        !found_in(text, all, Letters::AlsoCapitals).is_empty()
     }
 
     /// `text`, which the person wrote, without the whole ones, and the names of the ones that it
     /// had. The words that are only a part of one stay: without them it would ask for something
     /// else.
     pub fn out_of_written(&self, text: &str) -> (String, Vec<String>) {
-        let found = found_in(text, self.whole.iter());
+        let found = found_in(text, self.whole.iter(), Letters::AsTheyAre);
         let mut names: Vec<String> = Vec::new();
         for Found { name, .. } in &found {
             if !names.contains(name) {
@@ -242,7 +252,13 @@ fn each_form(to: &mut Forms, name: &str, secret: &str) {
         URL_SAFE.encode(bytes),
         URL_SAFE_NO_PAD.encode(bytes),
     ] {
-        to.insert((name.to_owned(), form));
+        to.insert(Form {
+            name: name.to_owned(),
+            capitals: form.to_uppercase(),
+            bytes: (form.len() >= SHORTEST)
+                .then(|| form.bytes().map(|byte| format!("{byte:02x}")).collect()),
+            says: form,
+        });
     }
 }
 
@@ -267,23 +283,38 @@ fn values_of(text: &str, between: char) -> Option<Vec<String>> {
     (!values.is_empty()).then_some(values)
 }
 
+/// How the letters of a secret may be where it is looked for.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Letters {
+    AsTheyAre,
+    AlsoCapitals,
+}
+
 /// Where `text` has one of `secrets`, however it is written there: what is written in another way
 /// is undone, whoever wrote it, and looked for in that, and in what is seen of it.
 fn found_in<'a>(
     text: &str,
-    secrets: impl Iterator<Item = &'a (String, String)> + Clone,
+    secrets: impl Iterator<Item = &'a Form> + Clone,
+    letters: Letters,
 ) -> Vec<Found> {
     let mut found = Vec::new();
     let mut look = |written: &Written| {
-        for (name, form) in secrets.clone() {
-            written.find(form.as_bytes(), |at| {
-                let name = name.clone();
+        let digits = written.digits();
+        for form in secrets.clone() {
+            let mut add = |at| {
                 found.push(Found {
-                    name,
+                    name: form.name.clone(),
                     at,
                     is_around: false,
                 });
-            });
+            };
+            written.find(form.says.as_bytes(), &mut add);
+            if letters == Letters::AlsoCapitals && form.capitals != form.says {
+                written.find(form.capitals.as_bytes(), &mut add);
+            }
+            if let (Some(digits), Some(bytes)) = (&digits, &form.bytes) {
+                digits.find(bytes.as_bytes(), &mut add);
+            }
         }
     };
     each_undone(text, |written| {
@@ -381,6 +412,16 @@ impl Written {
     }
 
     fn find(&self, form: &[u8], mut found: impl FnMut(Range<usize>)) {
+        self.find_each(form, |own| found(self.place(&own)));
+    }
+
+    /// Where these of its bytes are in what it was.
+    fn place(&self, own: &Range<usize>) -> Range<usize> {
+        self.at[own.start].start..self.at[own.end - 1].end
+    }
+
+    /// The same as `find`, with which of its own bytes they are.
+    fn find_each(&self, form: &[u8], mut found: impl FnMut(Range<usize>)) {
         let Some(first) = form.first() else { return };
         let mut from = 0;
         while let Some(at) = self.bytes[from..].iter().position(|byte| byte == first) {
@@ -392,7 +433,7 @@ impl Written {
                 before != Some(&self.at[at]) && self.at.get(last + 1) != Some(&self.at[last])
             };
             if self.bytes[at..].starts_with(form) && is_whole() {
-                found(self.at[at].start..self.at[last].end);
+                found(at..last + 1);
             }
             // One can start inside another.
             from = at + 1;
@@ -457,6 +498,60 @@ impl Written {
         self.bytes.extend(apart.bytes());
     }
 
+    /// Its hexadecimal digits. `None`: there are not as many together as the shortest secret has.
+    fn digits(&self) -> Option<Digits> {
+        const FEWEST: usize = 2 * SHORTEST;
+        // With an accent it is another letter.
+        let is_digit = |at: usize| {
+            self.bytes.get(at).is_some_and(u8::is_ascii_hexdigit)
+                && self.at.get(at + 1) != Some(&self.at[at])
+        };
+        let is_marked = |at: usize| {
+            let mark = self.bytes.get(at..at + 2);
+            mark.is_some_and(|mark| mark.eq_ignore_ascii_case(b"0x")) && is_digit(at + 2)
+        };
+        let mut digits = Digits {
+            all: Self {
+                bytes: Vec::new(),
+                at: Vec::new(),
+            },
+            from: Vec::new(),
+        };
+        // Where the ones that are together start.
+        let mut start = 0;
+        let mut from = 0;
+        while from <= self.bytes.len() {
+            if is_marked(from) && (from == 0 || !is_digit(from - 1)) {
+                from += 2;
+                continue;
+            }
+            match self.bytes.get(from) {
+                Some(digit) if is_digit(from) => {
+                    digits.push(digit.to_ascii_lowercase(), self.at[from].clone(), from);
+                }
+                Some(b':' | b'-') => {}
+                Some(space) if space.is_ascii_whitespace() => {}
+                // Without the `0x`, they are the numbers of a list.
+                Some(b',') if is_marked(self.after_spaces(from + 1)) => {}
+                Some(_) | None => {
+                    if digits.from.len() - start < FEWEST {
+                        digits.truncate(start);
+                    } else {
+                        digits.push(b'.', 0..0, from);
+                    }
+                    start = digits.from.len();
+                }
+            }
+            from += 1;
+        }
+        (!digits.from.is_empty()).then_some(digits)
+    }
+
+    fn after_spaces(&self, from: usize) -> usize {
+        let rest = self.bytes[from..].iter();
+        from + rest.take_while(|byte| byte.is_ascii_whitespace()).count()
+    }
+
     /// `None` when it has nothing to undo.
     fn undone(&self, how: Undoing) -> Option<Self> {
         let mark = match how {
@@ -491,6 +586,39 @@ impl Written {
             }
         }
         is_other.then_some(undone)
+    }
+}
+
+/// The hexadecimal digits of a text, in lower case, one after another also where something goes
+/// between one byte and the next: `41 4B`, `41:4b`, `0x41, 0x4b`, and in lines. What is another
+/// thing is a `.`.
+struct Digits {
+    all: Written,
+    /// Where each one is in the text.
+    from: Vec<usize>,
+}
+
+impl Digits {
+    fn push(&mut self, digit: u8, at: Range<usize>, from: usize) {
+        self.all.bytes.push(digit);
+        self.all.at.push(at);
+        self.from.push(from);
+    }
+
+    fn truncate(&mut self, len: usize) {
+        self.all.bytes.truncate(len);
+        self.all.at.truncate(len);
+        self.from.truncate(len);
+    }
+
+    /// Where they have `bytes`. The two of a byte are together, and those of `3 1 3 2` are none.
+    fn find(&self, bytes: &[u8], mut found: impl FnMut(Range<usize>)) {
+        self.all.find_each(bytes, |own| {
+            let mut pairs = self.from[own.clone()].chunks(2);
+            if pairs.all(|pair| pair[0] + 1 == pair[1]) {
+                found(self.all.place(&own));
+            }
+        });
     }
 }
 
@@ -601,6 +729,124 @@ mod tests {
         ] {
             assert_eq!(known.out_of(text), text);
         }
+    }
+
+    #[test]
+    fn a_secret_is_found_in_hexadecimal() {
+        let secret = "Ab1-\u{f1}\"z";
+        let mut known = KnownSecrets::default();
+        known.add("token", secret);
+        for form in [
+            "4162312dc3b1227a",
+            "4162312DC3B1227A",
+            "41 62 31 2d c3 b1 22 7a",
+            "41 62 31 2D  C3 B1 22 7A",
+            "41:62:31:2d:c3:b1:22:7a",
+            "41-62-31-2D-C3-B1-22-7A",
+            "4162 312d c3b1 227a",
+            "4162312d\nc3b1227a",
+            "41 62 31 2d\r\n\tc3 b1 22 7a",
+            // Of a JSON, where a line is a letter.
+            r"41 62 31 2d\nc3 b1 22 7a",
+            r"41 62 31 2d\\nc3 b1 22 7a",
+            // Of an address and of a form.
+            "41%2062%2031%202d%20c3%20b1%2022%207a",
+            "41%3A62%3A31%3A2d%3Ac3%3Ab1%3A22%3A7a",
+            // What it is as base64 has.
+            "51 57 49 78 4c 63 4f 78 49 6e 6f 3d",
+        ] {
+            let text = format!("a: {form}; g {form}");
+            assert_eq!(known.out_of(&text), "a: ***; g ***", "{form}");
+            assert_eq!(known.out_of_written(&text).1, ["token"]);
+            assert!(known.may_be_in(&text));
+        }
+        for form in [
+            "0x4162312dc3b1227a",
+            "0x41 0x62 0x31 0x2d 0xc3 0xb1 0x22 0x7a",
+            "0X41, 0X62, 0X31, 0X2D, 0XC3, 0XB1, 0X22, 0X7A",
+            "0x41,0x62,0x31,0x2d,\n  0xc3,0xb1,0x22,0x7a",
+        ] {
+            let told = known.out_of(&format!("[{form}]")).to_lowercase();
+            assert_eq!(told, "[0x***]", "{form}");
+        }
+        // Inside of more, wherever each byte of it starts.
+        assert_eq!(known.out_of("004162312dc3b1227aff"), "00***ff");
+        assert_eq!(known.out_of("f4162312dc3b1227aff"), "f***ff");
+    }
+
+    /// Whoever looks at an answer needs what is no secret in it.
+    #[test]
+    fn what_is_in_hexadecimal_and_is_no_secret_stays() {
+        let mut known = KnownSecrets::default();
+        known.add("token", "hunter2-of-the-test");
+        known.add("pin", "1234");
+        known.add_written("Cookie", "lang=es; theme=dark; id=7");
+        for text in [
+            // Of nothing, and of `hunter2`.
+            "e3b0c44298fc1c149afbf4c8996fb92427ae41e4649b934ca495991b7852b855",
+            "F52FBD32B2B3B86FF88EF6C490628285F482AF15DDCB29541F94BCF526A3F6C7",
+            "0f8fad5b-d9cb-469f-a165-70867728950e",
+            "00:1A:2B:3C:4D:5E",
+            "2001:db8:85a3::8a2e:370:7334",
+            // A part of it is not one.
+            "68756e74657232",
+            // The digits of one, which are not its bytes.
+            "3 1 3 2 3 3 3 4",
+            "[31.32, 33.34]",
+            "[31, 32, 33, 34]",
+            "a bad cafe, faded",
+            "6573 is not 6573",
+            "0x",
+            "0x0x31",
+        ] {
+            assert_eq!(known.out_of(text), text);
+            assert!(!known.may_be_in(text), "{text}");
+        }
+    }
+
+    /// Without what is not drawn, and with an accent apart or not, in the other ways too.
+    #[test]
+    fn what_is_seen_is_looked_for_in_hexadecimal_and_in_capitals() {
+        let mut known = KnownSecrets::default();
+        known.add("token", "caf\u{e9}-12x");
+        for form in [
+            "63 61 66 c3 a9 2d 31 32 78",
+            "63616665CC812D313278",
+            "63\u{200b}61\u{200b}66\u{200b}c3\u{200b}a9\u{200b}2d\u{200b}31\u{200b}32\u{200b}78",
+            "6\u{2060}3616665cc812d31327\u{ad}8",
+            r"6\u20603:61:66:c3:a9:2d:31:32:78",
+            "CAF\u{c9}-12X",
+            "CAFE\u{301}-12X",
+            "CA\u{ad}F\u{c9}-1\u{200d}2X",
+            r"CAFE\u0301-12X",
+        ] {
+            let text = format!("ñ {form} é");
+            assert_eq!(known.out_of(&text), "ñ *** é", "{form:?}");
+            assert!(known.may_be_in(&text));
+        }
+        // A digit with an accent is no digit, and two that are apart are no byte.
+        let mut known = KnownSecrets::default();
+        known.add("token", "abcj");
+        for text in ["6162636\u{e1}", "6 1 6 2 6 3 6\u{200b} a", "ABC\u{134}"] {
+            assert_eq!(known.out_of(text), text);
+        }
+        assert_eq!(known.out_of("6162636a \u{301}"), "*** \u{301}");
+    }
+
+    #[test]
+    fn a_secret_is_found_in_capitals() {
+        let mut known = KnownSecrets::default();
+        known.add("token", "sek-9f8e7d\u{f1}");
+        known.add_written("X-Key", "ana:other-Word");
+        let text = "SEK-9F8E7D\u{d1}, \"SEK-9F8E7D\\u00D1\", id=OTHER-WORD, Sek-9";
+        assert_eq!(known.out_of(text), "***, \"***\", id=***, Sek-9");
+        assert!(known.may_be_in("https://b.test/SEK-9F8E7D%C3%91"));
+        // Of what the person wrote, only what is written as it is.
+        assert_eq!(known.out_of_written(text).0, text);
+        // The value of a cookie does not go to another server in capitals either.
+        known.add_written("Cookie", "s=9f8e7d6c5b; a=1");
+        assert!(known.may_be_in("https://b.test/?s=9F8E7D6C5B"));
+        assert!(!known.may_be_in("https://b.test/?s=9F8E7D6C5A"));
     }
 
     #[test]

@@ -30,6 +30,11 @@ test("what is looked for is in the name or in what the file says, and never in a
   assert.deepEqual(found("hunter2"), []);
 });
 
+test("the file of a key is looked for by where it is", () => {
+  const form = formOf({ ...SAYS, variables: { signer: { kind: "keyFile", value: "../keys/ci.pem" }, base: text("x") } });
+  assert.deepEqual(names(seenIn(form, viewOf(form, "ci.pem", null))), ["signer"]);
+});
+
 test("sorting is by the name as people read it, then the other way round, and then as they came", () => {
   const form = formOf(SAYS);
   const rows = (sort) => names(seenIn(form, viewOf(form, "", sort)));

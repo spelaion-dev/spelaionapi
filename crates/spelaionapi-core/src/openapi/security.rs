@@ -106,6 +106,7 @@ impl<'a> Reader<'a> {
                 | Auth::Basic { .. }
                 | Auth::Bearer { .. }
                 | Auth::Aws { .. }
+                | Auth::Jwt { .. }
                 | Auth::None => {
                     let what = What::SecondCredential(short(&for_people(name)));
                     self.leave_out(place, what)?;
