@@ -172,15 +172,20 @@ impl<'a> Reader<'a> {
                     return Ok(Vec::new());
                 };
                 let inside = of_tags.folder(chosen);
+                // The same for all of them: the path is read once, however many there are.
+                let mut place = None;
                 for other in tags {
                     // The folder is in the one of that tag, or it is that one.
                     if inside.starts_with(&of_tags.folder(other)) {
                         continue;
                     }
-                    let mut place = vec![title.to_owned()];
-                    place.extend(inside.iter().cloned());
-                    place.push(self.name_of(operation));
-                    self.leave_out(&place, What::OtherTag(named(other)))?;
+                    let place = place.get_or_insert_with(|| {
+                        let mut place = vec![title.to_owned()];
+                        place.extend(inside.iter().cloned());
+                        place.push(self.name_of(operation));
+                        place
+                    });
+                    self.leave_out(place, What::OtherTag(named(other)))?;
                 }
                 Ok(inside)
             }

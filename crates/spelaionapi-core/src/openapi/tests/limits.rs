@@ -217,40 +217,37 @@ fn what_is_said_again_is_counted_each_time() {
 /// The path is told with each thing that is told of its operations.
 #[test]
 fn what_is_told_is_counted_each_time() {
+    let looks = |path: &str, item: &str| {
+        looks_of(&format!(
+            r#"{{ "openapi": "3.2.0", "paths": {{ "/{path}": {item} }} }}"#
+        ))
+    };
     let long = ":a".repeat(LONG / 2);
-    for (what, item) in [
-        (
-            "tags",
-            format!(
-                r#"{{ "get": {{ "tags": [{}] }} }}"#,
-                many(51, |n| format!(r#""t{n}""#))
-            ),
-        ),
-        (
-            "methods",
-            format!(
-                r#"{{ "additionalOperations": {{ {} }} }}"#,
-                many(50, |n| format!(r#""M{n}{}": {{}}"#, "M".repeat(130)))
-            ),
-        ),
-    ] {
-        let text = format!(r#"{{ "openapi": "3.2.0", "paths": {{ "/{long}": {item} }} }}"#);
-        let looks = looks_of(&text);
-        assert!(looks >= 50 * LONG, "{what}: {looks}");
-    }
+    let methods = many(50, |n| format!(r#""M{n}{}": {{}}"#, "M".repeat(130)));
+    let methods = format!(r#"{{ "additionalOperations": {{ {methods} }} }}"#);
+    let of_methods = looks(&long, &methods);
+    assert!(of_methods >= 50 * LONG, "{of_methods}");
     // The address of the request, which has a name of its own.
-    let text = format!(
-        r#"{{ "openapi": "3.2.0", "paths": {{ "/{long}": {{ "get": {{ "summary": "a" }} }} }} }}"#
-    );
-    assert!(looks_of(&text) >= 8 * LONG);
-    // Only how it starts is told: what is after is not looked at each time.
-    let text = format!(
-        r#"{{ "openapi": "3.2.0", "paths": {{ "/{}": {{ "get": {{ "tags": [{}] }} }} }} }}"#,
-        "&a".repeat(LONG),
-        many(51, |n| format!(r#""t{n}""#))
-    );
-    let looks = looks_of(&text);
-    assert!(looks < 5 * LONG, "{looks}");
+    let named = r#"{ "get": { "summary": "a" } }"#;
+    assert!(looks(&long, named) >= 8 * LONG);
+    // Only how it starts is told: what is after is not looked at for that.
+    let parts = "&a".repeat(LONG);
+    let of_its_name = looks(&parts, r#"{ "get": {} }"#) - looks(&parts, named);
+    assert!(of_its_name < LONG / 10, "{of_its_name}");
+}
+
+/// The tags of an operation that are not its folder are told, each one with the same path.
+#[test]
+fn what_is_the_same_for_all_is_read_once() {
+    let long = ":a".repeat(LONG / 2);
+    let looks = |tags| {
+        looks_of(&format!(
+            r#"{{ "openapi": "3.2.0", "paths": {{ "/{long}": {{ "get": {{ "tags": [{}] }} }} }} }}"#,
+            many(tags, |n| format!(r#""t{n}""#))
+        ))
+    };
+    let more = looks(52) - looks(2);
+    assert!(more < LONG, "{more}");
 }
 
 /// Each request has a copy of these.
