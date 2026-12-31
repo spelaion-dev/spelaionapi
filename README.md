@@ -37,7 +37,7 @@ terminal, and send nothing that the app would ask about ([how](docs/cli.md)).
 
 All that a request would send can be seen before it is sent, without reading its secrets.
 
-The first release will be v0.1.
+The first release will be v0.1. **How to use each part is in the [user guide](docs/guide/README.md).**
 
 ## Out of scope
 Accounts and a cloud, JavaScript scripts, mocks, monitors, API design, load tests, a built-in AI
