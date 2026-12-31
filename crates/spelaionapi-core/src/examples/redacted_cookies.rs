@@ -8,7 +8,7 @@ use std::sync::LazyLock;
 use regex::Regex;
 
 use crate::known_secrets::{KnownSecrets, readings};
-use crate::secrets::{Found, end_of_string, places_in_body, secrets_of};
+use crate::secrets::{Found, end_of_string, is_secret_name, places_in_body, secrets_of};
 use crate::send::Answer;
 
 /// `dark`, `ERROR`, `firstName`, `userID`. Not `AbCdEfGh`: a word has more letters between one
@@ -20,24 +20,48 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("^(?:{plain}|{joined})$")).expect("a regular expression")
 });
 
+/// `10:00`, and not the start of `12:482913`.
+static TIME: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new(r"\d\d:\d\d(?:\D|$)").expect("a regular expression"));
+
 /// Of what `answer` gives: each value whole, whatever it is, the pieces that are nowhere else by
-/// chance, and what the cookie itself calls by the name of a secret, which is one also when it is a
-/// word or a number.
+/// chance, and what is called by the name of a secret, in the cookie or by the cookie's own, which
+/// is one also when it is a word or a number.
 pub(super) fn cookies_of(answer: &Answer) -> KnownSecrets {
     let mut cookies = KnownSecrets::default();
     let headers = answer.head.headers.iter();
     for (_, cookie) in headers.filter(|(name, _)| name.eq_ignore_ascii_case("set-cookie")) {
         let pair = cookie.split(';').next().unwrap_or_default();
         let (name, value) = pair.split_once('=').unwrap_or(("", pair));
+        let name = name.trim();
         // A body has it as it was before it was written for a cookie, or only a part of it.
-        cookies.add_given(name.trim(), value, is_ordinary_piece);
+        cookies.add_given(name, value, is_ordinary_piece);
+        // What has no name of its own goes by the one of the cookie: `token=ana|482913`.
+        if is_secret_name(name) {
+            cookies.add_parts(name, value, parts_of);
+        }
         for says in readings(value) {
             for secret in secrets_of(&says, &places_in_body(&says)) {
-                cookies.add_undone(name.trim(), &secret);
+                cookies.add_undone(name, &secret);
+                cookies.add_parts(name, &secret, parts_of);
             }
         }
     }
     cookies
+}
+
+/// What `text`, which is called as a secret, has with no name of its own: `482913` of
+/// `ana|482913`. A JSON says what each thing is called, and an address or a time is no list.
+fn parts_of(text: &str) -> Vec<&str> {
+    if text.contains(['{', '<']) {
+        return Vec::new();
+    }
+    let is_one = |part: &&str| !part.contains("://") && !TIME.is_match(part);
+    let parts: Vec<&str> = text.split(['|', ',']).filter(is_one).collect();
+    match parts[..] {
+        [one] => one.split(':').collect(),
+        _ => parts,
+    }
 }
 
 /// Where `text` has one of `cookies`, but for the `names` of its fields that are a word or a number

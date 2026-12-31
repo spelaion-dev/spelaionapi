@@ -91,6 +91,15 @@ impl KnownSecrets {
         });
     }
 
+    /// The same of each of the `parts` of `written`, once what is written in another way is undone.
+    pub fn add_parts(&mut self, name: &str, written: &str, parts: fn(&str) -> Vec<&str>) {
+        each_undone(written, |written| {
+            for part in written.text().map(parts).unwrap_or_default() {
+                add_word(&mut self.whole, name, part.trim_matches(is_around));
+            }
+        });
+    }
+
     /// As `add_written`, without the pieces that `is_left` says.
     fn add_written_but(&mut self, name: &str, written: &str, is_left: Option<IsLeft>) {
         let whole = written.trim_matches(is_around);

@@ -256,6 +256,7 @@ fn a_word_or_a_number_of_a_cookie_hides_nothing_else() {
     let likes = "%7B%22name%22%3A%22Ana%20Ruiz%22%2C%22created_at%22%3A%222026-12-30T10%3A00%3A00.000Z\
                  %22%2C%22page%22%3A10000%2C%22key%22%3A%22q1W2e3R4t5%22%7D";
     let likes = format!("likes={likes}; Path=/");
+    let plain = r#"{"to":"dark","id":10000,"at":"2026-12-30T10:00:00.000Z"}"#;
     for (cookie, kind, body, hidden) in [
         (
             "BIGipServerpool=1677787402.36895.0000; path=/",
@@ -268,6 +269,25 @@ fn a_word_or_a_number_of_a_cookie_hides_nothing_else() {
             JSON,
             r#"{"name":"Eva Ruiz","created_at":"2026-12-30T10:20:00.000Z","page":10000,"n":"q1W2e3R4t5"}"#,
             r#"{"name":"Eva Ruiz","created_at":"2026-12-30T10:20:00.000Z","page":10000,"n":"•••"}"#,
+        ),
+        // What is called as no secret is none, also in a cookie that is; and a time is no list.
+        (
+            r#"session={"theme":"dark","page":10000}"#,
+            JSON,
+            plain,
+            plain,
+        ),
+        (
+            "session=%7B%22theme%22%3A%22dark%22%2C%22page%22%3A10000%7D",
+            JSON,
+            plain,
+            plain,
+        ),
+        (
+            "session_ends=2026-11-20T10%3A00%3A00.000Z",
+            JSON,
+            plain,
+            plain,
         ),
         // The whole of it is hidden, whatever it is, but not what a field is called.
         (
@@ -326,6 +346,8 @@ fn a_word_or_a_number_that_a_cookie_calls_a_secret_is_hidden() {
     let in_base64 = STANDARD.encode(as_json);
     let both = r#"{"code":"482913","n":482913,"by":"sunshine","says":"ana: sunshine"}"#;
     let hidden = r#"{"code":"•••","n":"•••","by":"•••","says":"ana: •••"}"#;
+    let code = r#"{"code":"482913","n":482913,"to":"ana"}"#;
+    let no_code = r#"{"code":"•••","n":"•••","to":"ana"}"#;
     for (cookie, body, hidden) in [
         (format!("likes={in_address}; Path=/"), both, hidden),
         (format!("likes={in_base64}"), both, hidden),
@@ -344,6 +366,19 @@ fn a_word_or_a_number_that_a_cookie_calls_a_secret_is_hidden() {
             r#"{"by":"correct-horse-battery","to":"ana"}"#,
             r#"{"by":"•••","to":"ana"}"#,
         ),
+        // They have no name of their own, and the cookie has one of a secret.
+        (
+            "auth=ana|correctHorseBattery".to_owned(),
+            r#"{"by":"correctHorseBattery","to":"ana"}"#,
+            r#"{"by":"•••","to":"ana"}"#,
+        ),
+        ("token=ana|482913".to_owned(), code, no_code),
+        ("token=ana%7C482913".to_owned(), code, no_code),
+        ("token=ana:482913".to_owned(), code, no_code),
+        ("token=12:482913".to_owned(), code, no_code),
+        ("token=ana,482913".to_owned(), code, no_code),
+        (r#"token=["ana","482913"]"#.to_owned(), code, no_code),
+        (r#"likes={"token":"ana|482913"}"#.to_owned(), code, no_code),
         // They say nothing, whatever they are called.
         (
             r#"likes={"token":true,"password":null,"secret":"false"}"#.to_owned(),
