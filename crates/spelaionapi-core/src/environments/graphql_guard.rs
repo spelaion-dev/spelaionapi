@@ -2,7 +2,7 @@
 //! file or the name of a request cannot hide one. Kept apart so that a change here needs a person
 //! (`.github/CODEOWNERS`).
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::fmt;
 
 use serde::Deserialize;
@@ -74,8 +74,20 @@ fn documents_in(list: &str) -> Vec<String> {
     };
     let read = |list: &str| {
         let all = form_urlencoded::parse(list.as_bytes()).into_owned();
-        let documents = all.filter(|(name, _)| is_query(name));
-        documents.map(|(_, value)| value).collect::<Vec<_>>()
+        let mut documents = Vec::new();
+        let mut called: BTreeMap<String, Vec<String>> = BTreeMap::new();
+        for (name, value) in all.filter(|(name, _)| is_query(name)) {
+            let same = called.entry(name.to_ascii_lowercase()).or_default();
+            same.push(value.clone());
+            documents.push(value);
+        }
+        // For some servers, those that are repeated are one: all of them, or the ones that are
+        // called in the same way.
+        if documents.len() > 1 {
+            documents.push(documents.join(","));
+            documents.extend(called.values().map(|same| same.join(",")));
+        }
+        documents
     };
     let mut documents = read(list);
     // For some servers, a parameter ends there too.
@@ -250,6 +262,14 @@ mod tests {
                 "",
                 "",
             ),
+            ("http://a/?query=mutation&query={a}", "", ""),
+            ("http://a/?query=mutation&page=2&Query={a}", "", ""),
+            ("http://a/?query=mutation M(&query=$a:Int){a}", "", ""),
+            ("http://a/?query={a}&query=mutation&query={a}", "", ""),
+            ("http://a/?query=mutation M;query={a}", "", ""),
+            ("http://a/?query=mutation&[query]={a}", "", ""),
+            ("http://a/?query=mutation M&[query]=\"&query={a}", "", ""),
+            ("http://a/", FORM, "query=mutation&query=%7Ba%7D"),
             ("http://a/", FORM, "query=mutation%7Ba%7D"),
             (
                 "http://a/",
@@ -306,7 +326,6 @@ mod tests {
         ] {
             for method in ["GET", "POST"] {
                 let found = mutations(&sent(method, address, kind, body));
-                assert_eq!(found.len(), 1, "{method} {address} {body}");
                 assert!(has_mutation(&found), "{method} {address} {body}");
             }
         }
@@ -459,6 +478,10 @@ mod tests {
             ("http://a/?query=mutation testing&page=2", "", ""),
             ("http://a/?query={mutation}", "", ""),
             ("http://a/?q=mutation{a}", "", ""),
+            ("http://a/?query=query&query={a}", "", ""),
+            ("http://a/?query=query M(&query=$a:Int){mutation}", "", ""),
+            ("http://a/?query=mutation&q={a}", "", ""),
+            ("http://a/?query=mutation testing&query=page", "", ""),
             (
                 "http://a/?a%00query=mutation{a}&a[query]=mutation{a}",
                 "",
