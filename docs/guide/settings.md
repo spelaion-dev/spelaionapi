@@ -10,7 +10,7 @@
 | | |
 |---|---|
 | **Appearance** | **Language**, **Theme**, **Interface size**, and where the **Side panel** and the **Response** go |
-| **Editor** | The size of its letters, its line numbers, whether long lines wrap, and **Save requests on their own** |
+| **Editor** | The **Font** that code is written with, by its name, the size of its letters, its line numbers, whether long lines wrap, and **Save requests on their own** |
 | **History** | [What is kept](history.md#what-is-kept) of what you send |
 | **Proxy** | [How your requests go out](networks.md#your-proxy) |
 | **MCP agents** | [Agents](agents.md) |
