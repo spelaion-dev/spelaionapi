@@ -1,6 +1,7 @@
 //! What may be a key in the path of an address: `https://a.test/bot123:x/getMe`, or the hook of a
-//! chat. An agent is not told it. It errs on the side of hiding: to send a request its id is
-//! enough. What is surely an identifier is told, so that one answer can be matched with another.
+//! chat. An agent is not told it, nor who reviews a variable that is called as a secret. It errs on
+//! the side of hiding: to send a request its id is enough. What is surely an identifier is told, so
+//! that one answer can be matched with another.
 
 use percent_encoding::percent_decode_str;
 
@@ -8,15 +9,20 @@ use crate::collections::around_variables;
 use crate::known_secrets::HIDDEN;
 
 /// `address` without what may be a key in its path.
-pub(super) fn without_keys(address: &str) -> String {
+pub(crate) fn without_keys(address: &str) -> String {
+    with_no_key(address, HIDDEN)
+}
+
+/// The same, with `instead` in the place of each one.
+pub(crate) fn with_no_key(address: &str, instead: &str) -> String {
     in_path(address, |text, place| {
         let is_key = is_a_key(&percent_decode_str(text).decode_utf8_lossy(), place);
-        if is_key { HIDDEN } else { text }.to_owned()
+        if is_key { instead } else { text }.to_owned()
     })
 }
 
 /// `without_keys` of what a header says, which can have no server: `x/y` is a path there.
-pub(super) fn without_keys_in_header(value: &str) -> String {
+pub(crate) fn without_keys_in_header(value: &str) -> String {
     if start_of_server(value) > 0 {
         without_keys(value)
     } else {
@@ -25,7 +31,7 @@ pub(super) fn without_keys_in_header(value: &str) -> String {
 }
 
 /// `keys_in` of what a header says.
-pub(super) fn keys_in_header(value: &str) -> Vec<String> {
+pub(crate) fn keys_in_header(value: &str) -> Vec<String> {
     if start_of_server(value) > 0 {
         keys_in(value)
     } else {
@@ -35,7 +41,7 @@ pub(super) fn keys_in_header(value: &str) -> Vec<String> {
 
 /// What `without_keys` hides of `address`, to look for it in what comes back. Also what a key is
 /// made of: a server can say `bot123:x` or only `x`, and `x.json` or only `x`.
-pub(super) fn keys_in(address: &str) -> Vec<String> {
+pub(crate) fn keys_in(address: &str) -> Vec<String> {
     let mut keys = Vec::new();
     in_path(address, |text, place| {
         let says = percent_decode_str(text).decode_utf8_lossy();

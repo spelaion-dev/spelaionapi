@@ -7,6 +7,7 @@
 //! own, in a body of plain text, is not found.
 
 mod address;
+pub(crate) mod keys;
 
 use std::borrow::Cow;
 use std::collections::{BTreeSet, HashMap, HashSet};

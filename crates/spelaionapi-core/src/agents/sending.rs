@@ -7,11 +7,11 @@ use std::fmt;
 use serde::Serialize;
 use tokio::time::{Instant, timeout_at};
 
-use super::keys::{keys_in, keys_in_header, without_keys, without_keys_in_header};
 use super::{AgentLimits, Refused, blocking, shortened};
 use crate::body::AWS_CHUNKED;
 use crate::environments::Ready;
 use crate::history::{BodyKept, Trace};
+use crate::secrets::keys::{keys_in, keys_in_header, without_keys, without_keys_in_header};
 use crate::send::{Answer, Client, Cut, Head, NotFollowed, RouteQuestion, SendProblem, SendState};
 
 /// The bytes of all the headers that are told.

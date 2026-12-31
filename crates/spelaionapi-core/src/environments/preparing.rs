@@ -205,7 +205,8 @@ impl Unsent {
     /// Where its server is written: in what its folders give, whoever's they are, when it goes
     /// after that.
     fn with_server(&self) -> &str {
-        let address = self.draft.address.as_str();
+        // As it is sent: with no spaces around it.
+        let address = self.draft.address.trim();
         let base = self.given.as_ref().and_then(Inherited::base_url);
         base.filter(|_| address.starts_with('/')).unwrap_or(address)
     }
