@@ -776,7 +776,8 @@
       "history": "History",
       "proxy": "Proxy",
       "updates": "Updates",
-      "agents": "MCP agents"
+      "agents": "MCP agents",
+      "servers": "SSH servers"
     },
     "language": "Language",
     "languageSystem": "The system's",
@@ -896,7 +897,9 @@
     "historyNotKept": "What was sent is not in the history: {{detail}}",
     "historyNotDeleted": "What was to be deleted of the history is still there: {{detail}}",
     "audit": "What agents asked for could not be read: {{detail}}",
-    "clientNotSetUp": "{{client}} was not set up: {{detail}}"
+    "clientNotSetUp": "{{client}} was not set up: {{detail}}",
+    "knownServerChanged": "that line is not there any more as it was shown",
+    "personsKnownHosts": "{{file}} is your own, which the app never writes"
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -1766,5 +1769,37 @@
       "antigravity": "Antigravity"
     },
     "program": "Program that runs your agent"
+  },
+  "knownServers": {
+    "intro": "The SSH servers that your network profiles go through, by their keys. Nothing connects while you change this. The ones that a team's folder brings are seen when you review it.",
+    "search": "Search servers, kinds and fingerprints",
+    "accepted": "Keys accepted in the app",
+    "acceptedHelp": "Each one that you said was right, in {{file}}, which SpelaionSSH and SpelaionDB share. If a server really changed its key, take the old one out: the next send shows you the new one.",
+    "authorities": "Trusted certificate authorities",
+    "authoritiesHelp": "A server with a certificate that one of these signed for it is not asked about.",
+    "revoked": "Revoked keys",
+    "revokedHelp": "Never accepted for their servers, whatever another line says. They are not taken out from here.",
+    "persons": "Your known_hosts",
+    "personsHelp": "{{file}}, only to be seen: SpelaionAPI never writes it.",
+    "none": "There is none.",
+    "noMatch": "Nothing matches the search.",
+    "hashed": "(hidden server)",
+    "line": "Line {{line}}",
+    "notRead": "It could not be read: {{detail}}",
+    "remove": "Remove…",
+    "removeOf": "Remove {{hosts}}, on line {{line}}…",
+    "removeTitle": "Remove this key?",
+    "removeText": "The next send through “{{hosts}}” asks whether it is the server you mean, unless another line says it. Compare its key before you say yes. This line is removed:",
+    "removeAuthorityText": "The certificates that it signed for “{{hosts}}” are not trusted any more. This line is removed:",
+    "removeConfirm": "Remove key",
+    "removed": "{{hosts}} was removed.",
+    "notRemoved": "{{hosts}} was not removed: {{detail}}",
+    "problems": {
+      "unknownMarker": "It starts with an @ word that is not known. No server that it names can be connected to.",
+      "noKey": "It has no key. No server that it names can be connected to.",
+      "notKey": "Its key is not one that can be read. No server that it names can be connected to.",
+      "notHashed": "The hidden name of its server is badly written. No server at all can be connected to until the line is gone.",
+      "notText": "It is not text. No server at all can be connected to until you correct the line in its file."
+    }
   }
 }

@@ -22,6 +22,7 @@ pub mod history;
 mod hoppscotch;
 pub mod importing;
 mod insomnia;
+pub mod known_hosts;
 mod known_secrets;
 pub mod made_up;
 pub mod mcp_clients;

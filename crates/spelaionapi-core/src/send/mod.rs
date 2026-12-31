@@ -330,6 +330,12 @@ impl Client {
         pairs.map(name).collect()
     }
 
+    /// Lets go of what is open through an SSH server: the next send asks who each one is.
+    pub(crate) fn let_go_of_ssh(&self) {
+        self.shared.routes.let_go_of_ssh();
+        self.shared.idle.let_go();
+    }
+
     /// Deletes the ones of that environment, and no other's.
     pub fn clear_cookies(&self, environment: Option<String>) {
         self.open_cookies(&environment);

@@ -816,6 +816,10 @@ export function errorText(t: Say, error: CommandError): string {
       return folderProblemText(t, error.problem);
     case "notAsked":
       return t("errors.notAsked");
+    case "knownServerChanged":
+      return t("errors.knownServerChanged");
+    case "personsKnownHosts":
+      return t("errors.personsKnownHosts", { file: error.file });
     case "history":
       return historyProblemText(t, error.problem);
     case "audit":

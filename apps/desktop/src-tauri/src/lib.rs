@@ -19,6 +19,7 @@ mod finder;
 mod folders;
 mod history;
 mod k6;
+mod known_hosts;
 mod menu;
 mod open_tabs;
 mod page_window;
@@ -150,6 +151,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             curl::copy_as_curl,
             code::copy_as_code,
             k6::copy_as_k6,
+            known_hosts::known_servers,
+            known_hosts::forget_known_server,
             written::lay_out_body,
             written::wrong_json,
             postman::choose_postman_files,

@@ -15,6 +15,7 @@
 use std::fmt;
 use std::path::{Path, PathBuf};
 use std::pin::Pin;
+use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::task::{Context, Poll};
 use std::time::{Duration, Instant};
@@ -400,6 +401,10 @@ pub(super) struct Opened {
     /// All that its proxy and its hops were told, which they may repeat to any send.
     pub told: SentSecrets,
     standing: Arc<Mutex<Standing>>,
+    /// How many times a server had been taken out of the known ones before it was opened, and has
+    /// been by now.
+    forgotten: u64,
+    forgotten_now: Arc<AtomicU64>,
 }
 
 /// What its proxy has said of who goes by it.
@@ -459,9 +464,11 @@ impl Opened {
         self.standing.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    /// Whether its proxy does not take who goes by it any more.
+    /// Whether its proxy does not take who goes by it any more, or one of its servers is not known.
     pub fn is_refused(&self) -> bool {
         matches!(*self.standing(), Standing::Refused)
+            || (!self.parts.spec.hops.is_empty()
+                && self.forgotten_now.load(Ordering::SeqCst) != self.forgotten)
     }
 
     /// Why its proxy, which is the person's, did not let by who asked for `server`.
@@ -661,6 +668,7 @@ struct Kept {
 pub(super) struct Routes {
     kept: Mutex<Vec<Kept>>,
     refused: Arc<Refused>,
+    forgotten: Arc<AtomicU64>,
 }
 
 impl Routes {
@@ -679,6 +687,14 @@ impl Routes {
         let one = kept.iter_mut().find(is_it)?;
         one.since = Instant::now();
         Some(one.opened.clone())
+    }
+
+    /// Lets go of every way through an SSH server, the ones that are being opened too: nothing more
+    /// goes by one, nor by a connection that was opened through it. What goes by them now ends as
+    /// it would.
+    pub fn let_go_of_ssh(&self) {
+        self.forgotten.fetch_add(1, Ordering::SeqCst);
+        drop(self.alive());
     }
 
     /// Lets go of the way of `route` that was already open at `started`: a server was asked for by
@@ -749,6 +765,8 @@ impl Routes {
         lifecycle: &Arc<Lifecycle>,
     ) -> Result<Opened, SendError> {
         let parts = &route.parts;
+        // Before any key is looked for.
+        let forgotten = self.forgotten.load(Ordering::SeqCst);
         let told = SentSecrets::default();
         secrets.note_way(&told);
         let person = Arc::new(Person {
@@ -797,6 +815,8 @@ impl Routes {
             credential,
             told,
             standing: Arc::new(Mutex::new(Standing::Good(unchecked))),
+            forgotten,
+            forgotten_now: self.forgotten.clone(),
         };
         let now = Instant::now();
         {

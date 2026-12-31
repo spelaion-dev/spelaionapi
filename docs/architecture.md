@@ -113,6 +113,8 @@ So does one under the name that SpelaionDB and SpelaionSSH gave it before in a t
 One that an environment goes through is not deleted (`folders/profiles.rs`), as far as it is known: an environment that does not load, one whose `tunnel` is worth nothing here and those of a folder that is not there do not count.
 The way (`send/route.rs`) is opened by `spelaion-transport`, which looks up the server's name at the far end and refuses a changed or revoked key, with no question that accepts it; what it has to ask, whether an unknown SSH server is the one that is meant or a password, is a state of the send, answered by its number, and the time that the person takes counts for no limit.
 It is kept open five minutes, for the same environment and profile alone.
+The servers that are known are listed in Settings (`known_hosts.rs`), read and written by `spelaion-transport` as for SpelaionSSH: only the app's own file changes, only by taking out a line that still says what was shown, and never a revoked key; the person's `~/.ssh/known_hosts` is only shown, and a team's is seen when its folder is reviewed.
+Taking one out lets go of every way that is open through an SSH server, so the next send asks who it is.
 
 What goes by no network profile goes by the proxy that the person's settings say (`proxy`): the system's, which is the usual, one of their own with the hosts that skip it, or none.
 No file of a team's has a word in it.

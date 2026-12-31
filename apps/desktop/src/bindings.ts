@@ -362,6 +362,13 @@ export const commands = {
 	 *  `times` times, for `seconds` at most, to where `environment` says.
 	 */
 	copyAsK6: (folder: string, times: number, seconds: number, environment: string | null) => typedError<ScriptItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("copy_as_k6", { folder, times, seconds, environment })),
+	/**  The SSH servers that are known, read now. */
+	knownServers: () => typedError<KnownServersItem_Serialize, CommandError_Serialize>(__TAURI_INVOKE("known_servers")),
+	/**
+	 *  Takes a line out of the app's own file, if it still says `text`. The next send through that
+	 *  server asks whether it is the one that is meant.
+	 */
+	forgetKnownServer: (line: number, text: string) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("forget_known_server", { line, text })),
 	/**  `text` laid out. `variables`: whether a `{{name}}` in it is one. */
 	layOutBody: (text: string, format: FormatItem, variables: boolean) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("lay_out_body", { text, format, variables })),
 	/**  Where `text` stops being JSON; nothing when it is, or when it is empty. */
@@ -923,6 +930,10 @@ error: CommandError_Deserialize; problem: SecretProblemItem_Deserialize } |
 { kind: "profileInUse"; name: string; by: UsedByItem_Deserialize[] } | 
 /**  Nor is it copied. */
 { kind: "keychainDidNotAnswer"; problem: SecretProblemItem_Deserialize } | 
+/**  The line of an SSH server is not as it was shown: none was taken out. */
+{ kind: "knownServerChanged" } | 
+/**  The app's `known_hosts` is the person's own, which is never written. */
+{ kind: "personsKnownHosts"; file: string } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -1042,6 +1053,10 @@ error: CommandError_Serialize; problem: SecretProblemItem_Serialize } |
 { kind: "profileInUse"; name: string; by: UsedByItem_Serialize[] } | 
 /**  Nor is it copied. */
 { kind: "keychainDidNotAnswer"; problem: SecretProblemItem_Serialize } | 
+/**  The line of an SSH server is not as it was shown: none was taken out. */
+{ kind: "knownServerChanged" } | 
+/**  The app's `known_hosts` is the person's own, which is never written. */
+{ kind: "personsKnownHosts"; file: string } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -1854,6 +1869,50 @@ export type KeptProblemItem_Serialize = { kind: "noPlace" } |
 
 export type KeyPlaceItem = "header" | "query";
 
+export type KnownServerItem = KnownServerItem_Serialize | KnownServerItem_Deserialize;
+
+export type KnownServerItem_Deserialize = {
+	/**  From 1. */
+	line: number,
+	/**  As it is written: with it, the core takes out that line and no other. */
+	text: string,
+	kind: LineKindItem,
+	/**  `null`: they are written so that nobody can read which ones they are. */
+	hosts?: string | null,
+	algorithm?: string | null,
+	fingerprint?: string | null,
+	problem?: LineProblemItem | null,
+};
+
+export type KnownServerItem_Serialize = {
+	/**  From 1. */
+	line: number,
+	/**  As it is written: with it, the core takes out that line and no other. */
+	text: string,
+	kind: LineKindItem,
+	/**  `null`: they are written so that nobody can read which ones they are. */
+	hosts: string | null,
+	algorithm: string | null,
+	fingerprint: string | null,
+	problem: LineProblemItem | null,
+};
+
+export type KnownServersItem = KnownServersItem_Serialize | KnownServersItem_Deserialize;
+
+export type KnownServersItem_Deserialize = {
+	/**  The only one that is changed here. */
+	app: ServersFileItem_Deserialize,
+	/**  The person's `~/.ssh/known_hosts`. */
+	persons?: ServersFileItem_Deserialize | null,
+};
+
+export type KnownServersItem_Serialize = {
+	/**  The only one that is changed here. */
+	app: ServersFileItem_Serialize,
+	/**  The person's `~/.ssh/known_hosts`. */
+	persons: ServersFileItem_Serialize | null,
+};
+
 export type LanguageItem = "system" | "en" | "es";
 
 /**  Something of the command that the request does not have. */
@@ -1877,6 +1936,18 @@ export type LeftOutOfScriptItem_Serialize = {
 };
 
 export type LimitItem = "connect" | "whole";
+
+export type LineKindItem = 
+/**  The server's key. */
+"key" | 
+/**  A key that is never taken for its servers. */
+"revoked" | 
+/**  The key of who signs the certificates of its servers. */
+"certAuthority" | 
+/**  It is not known what it says. */
+"unknown";
+
+export type LineProblemItem = "unknownMarker" | "noKey" | "notKey" | "notHashed" | "notText";
 
 export type ListedItem = ListedItem_Serialize | ListedItem_Deserialize;
 
@@ -3102,6 +3173,22 @@ took: number } | { kind: "cancelled" };
 export type ServerTextItem = { kind: "text"; text: string } | 
 /**  It may have a password that is too short to be taken out of it. */
 { kind: "hidden" };
+
+export type ServersFileItem = ServersFileItem_Serialize | ServersFileItem_Deserialize;
+
+export type ServersFileItem_Deserialize = {
+	file: string,
+	lines: KnownServerItem_Deserialize[],
+	/**  Why it could not be read: what the system said. */
+	problem?: string | null,
+};
+
+export type ServersFileItem_Serialize = {
+	file: string,
+	lines: KnownServerItem_Serialize[],
+	/**  Why it could not be read: what the system said. */
+	problem: string | null,
+};
 
 /**
  *  One setting changed. The page never sends them all: the ones it shows may be older than the

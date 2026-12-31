@@ -114,6 +114,12 @@ pub enum CommandError {
     /// Nor is it copied.
     #[error("the environment was not copied: {problem:?}")]
     KeychainDidNotAnswer { problem: SecretProblemItem },
+    /// The line of an SSH server is not as it was shown: none was taken out.
+    #[error("that line of known_hosts is not there any more as it was shown")]
+    KnownServerChanged,
+    /// The app's `known_hosts` is the person's own, which is never written.
+    #[error("{file} is the person's own")]
+    PersonsKnownHosts { file: String },
     /// Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent.
     #[error("nothing was asked")]
     NotAsked,
