@@ -9,6 +9,7 @@ use std::sync::OnceLock;
 
 use url::{Url, form_urlencoded};
 
+use super::looks::Looks;
 use super::node::{Fields, Node};
 use crate::collections::{is_link, works_everywhere};
 use crate::importing::yaml;
@@ -42,9 +43,10 @@ pub(crate) fn parsed(text: &str) -> Result<Node, NotPostman> {
     }
 }
 
-/// A place of one of the files.
+/// A place of one of the files. What is looked at in it is counted.
 #[derive(Clone, Copy)]
 pub(super) struct At<'a> {
+    looks: &'a Looks,
     file: usize,
     pub node: &'a Node,
 }
@@ -55,30 +57,35 @@ impl<'a> At<'a> {
     }
 
     pub fn get(self, field: &str) -> Option<Self> {
-        self.node.get(field).map(|node| self.of(node))
+        let node = self.looks.read(field.len()).then(|| self.node.get(field));
+        node.flatten().map(|node| self.of(node))
     }
 
     pub fn text(self, field: &str) -> Option<&'a str> {
-        self.node.get(field)?.as_text()
+        let text = self.get(field)?.node.as_text()?;
+        self.looks.read(text.len()).then_some(text)
     }
 
     pub fn is_true(self, field: &str) -> bool {
-        self.node.get(field) == Some(&Node::Bool(true))
+        self.get(field)
+            .is_some_and(|at| at.node == &Node::Bool(true))
     }
 
     /// What is in the list `field`; nothing when it is none.
     pub fn list(self, field: &str) -> impl Iterator<Item = Self> {
-        let list = match self.node.get(field) {
+        let list = match self.get(field).map(|at| at.node) {
             Some(Node::List(list)) => list.as_slice(),
             Some(_) | None => &[],
         };
-        list.iter().map(move |node| self.of(node))
+        let list = list.iter().take_while(move |_| self.looks.look(1));
+        list.map(move |node| self.of(node))
     }
 
     /// The fields of what is in `field`, in order.
     pub fn fields(self, field: &str) -> impl Iterator<Item = (&'a str, Self)> {
-        let fields = self.node.get(field).and_then(as_fields);
+        let fields = self.get(field).and_then(|at| as_fields(at.node));
         let fields = fields.into_iter().flatten();
+        let fields = fields.take_while(move |(name, _)| self.looks.read(name.len()));
         fields.map(move |(name, node)| (name.as_str(), self.of(node)))
     }
 
@@ -177,6 +184,8 @@ type Named = (String, usize, String);
 /// A document with the files of it that were read.
 pub(super) struct Documents {
     files: Vec<File>,
+    /// How much of them is looked at.
+    pub looks: Looks,
     /// The files that it names and that can be read, if the person says so.
     pub can_ask: Vec<String>,
     /// What it names that was not read: those files, others and addresses.
@@ -200,6 +209,7 @@ impl Documents {
         });
         let mut documents = Self {
             files: vec![File::new(own.unwrap_or_default(), first)],
+            looks: Looks::default(),
             can_ask: Vec::new(),
             not_read: Vec::new(),
             failed: Vec::new(),
@@ -418,7 +428,12 @@ impl Documents {
             .filter_map(|one| one.get("xml"))
         {
             let own = xml.text("name").unwrap_or(name);
-            names.extend(xml.text("prefix").map(|prefix| format!("{prefix}:{own}")));
+            let prefix = xml.text("prefix");
+            // Thousands of fields can have the same ones.
+            if !self.looks.keep(2 * own.len() + prefix.map_or(0, str::len)) {
+                break;
+            }
+            names.extend(prefix.map(|prefix| format!("{prefix}:{own}")));
             names.push(own.to_owned());
         }
         names
@@ -426,6 +441,7 @@ impl Documents {
 
     fn whole(&self, file: usize) -> At<'_> {
         At {
+            looks: &self.looks,
             file,
             node: &self.files[file].node,
         }
@@ -446,6 +462,11 @@ impl Documents {
 
     /// The place that `reference`, written in `from`, says.
     pub fn find<'a>(&'a self, from: At<'a>, reference: &str) -> Result<At<'a>, Lost> {
+        let not_there = || Lost::NotThere(reference.to_owned());
+        // It is read letter by letter, some times.
+        if !self.looks.look(10 + reference.len() / 2) {
+            return Err(Lost::Elsewhere);
+        }
         let (name, place) = split(reference);
         let file = if name.is_empty() {
             from.file
@@ -453,7 +474,6 @@ impl Documents {
             self.named(from.file, name).ok_or(Lost::Elsewhere)?
         };
         let whole = self.whole(file);
-        let not_there = || Lost::NotThere(reference.to_owned());
         let place = decoded(place);
         if place.is_empty() {
             return Ok(whole);
@@ -591,6 +611,46 @@ mod tests {
         for (field, lost) in [("round", "#/trip"), ("gone", "#/no"), ("named", "#there")] {
             let lost = Lost::NotThere(lost.to_owned());
             assert_eq!(at(field).err(), Some(lost), "{field}");
+        }
+    }
+
+    /// Each way of looking at a place, and none once there is no more.
+    #[test]
+    fn all_that_is_looked_at_is_counted_before() {
+        let long = "a".repeat(1_600);
+        let text = format!(
+            r##"{{ "text": "{long}", "yes": true, "list": [1, 2, 3], "fields": {{ "{long}": 1, "b": 2 }}, "to": {{ "$ref": "#/{long}" }}, "xml": {{ "xml": {{ "prefix": "{long}" }} }} }}"##
+        );
+        let mut documents = Documents::new(node(&text), None, &[]);
+        type Look = fn(&Documents, &str) -> bool;
+        let all: [(&str, usize, Look); 8] = [
+            ("get", 1, |all, _| all.first().get("text").is_some()),
+            ("get, by a long name", 100, |all, long| {
+                all.first().get(long).is_some() || !all.looks.is_over()
+            }),
+            ("text", 100, |all, _| all.first().text("text").is_some()),
+            ("is_true", 1, |all, _| all.first().is_true("yes")),
+            ("list", 4, |all, _| all.first().list("list").count() == 3),
+            ("fields", 102, |all, _| {
+                all.first().fields("fields").count() == 2
+            }),
+            ("find", 800, |all, long| {
+                all.find(all.first(), &format!("#/{long}")).err() != Some(Lost::Elsewhere)
+            }),
+            ("names_of", 1_600, |all, _| {
+                all.names_of("a", all.first().get("xml").unwrap()).len() == 3
+            }),
+        ];
+        for (what, least, look) in all {
+            documents.looks = Looks::default();
+            assert!(look(&documents, &long), "{what}");
+            let taken = documents.looks.taken();
+            assert!(taken >= least, "{what}: {taken}");
+            if what != "names_of" {
+                documents.looks = Looks::of(least.div_ceil(2));
+                assert!(!look(&documents, &long), "{what}");
+                assert!(documents.looks.is_over(), "{what}");
+            }
         }
     }
 

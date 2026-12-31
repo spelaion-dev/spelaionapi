@@ -4,7 +4,7 @@
 use std::ops::Range;
 
 use super::documents::At;
-use super::reader::{BASE_URL, Reader, TooMuch, named, short};
+use super::reader::{BASE_URL, Reader, TooMuch, named};
 use crate::postman::{NewEnvironment, NewVariable, What, Worth, for_people};
 use crate::secrets::{Kind, in_address, places_in_variable_with, replaced, user_read_in};
 
@@ -88,7 +88,7 @@ impl<'a> Reader<'a> {
                 shown.push('…');
             } else {
                 shown.push_str(&worth);
-                self.leave_out(place, What::ServerVariable(short(&for_people(name))))?;
+                self.leave_out(place, What::ServerVariable(self.shown(name)))?;
             }
             rest = after;
         }
@@ -129,7 +129,7 @@ impl<'a> Reader<'a> {
             Some(_) => {}
             None => {
                 let told = if has_user { &shown } else { written };
-                self.leave_out(place, What::NoHost(short(&for_people(told))))?;
+                self.leave_out(place, What::NoHost(self.shown(told)))?;
             }
         }
         if has_user {

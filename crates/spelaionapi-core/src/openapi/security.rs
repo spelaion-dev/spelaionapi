@@ -30,6 +30,23 @@ impl Who {
             more: Vec::new(),
         }
     }
+
+    /// The letters of it that the document chooses.
+    pub fn size(&self) -> usize {
+        let more = self.more.iter().map(|(_, row)| row.name.len());
+        size_of(&self.auth) + more.sum::<usize>()
+    }
+}
+
+/// The letters of `auth` that the document chooses: the variables have short names.
+fn size_of(auth: &Auth) -> usize {
+    match auth {
+        Auth::ApiKey { name, .. } => name.len(),
+        Auth::Aws {
+            region, service, ..
+        } => region.len() + service.len(),
+        Auth::Basic { .. } | Auth::Bearer { .. } | Auth::None => 0,
+    }
 }
 
 /// The names of what each way of `security` asks for. One that asks for nothing is not here.
@@ -76,14 +93,14 @@ impl<'a> Reader<'a> {
             }
         }
         for way in ways.iter().filter(|way| *way != chosen) {
-            let way = way.iter().map(|name| for_people(name)).collect::<Vec<_>>();
+            let way = way.iter().map(|name| self.shown(name)).collect::<Vec<_>>();
             self.leave_out(place, What::OtherAuth(short(&way.join(" + "))))?;
         }
         let mut found = Vec::new();
         for name in chosen {
             match self.scheme(name, place)? {
                 Some(auth) => found.push((name, auth)),
-                None => self.leave_out(place, What::Auth(short(&for_people(name))))?,
+                None => self.leave_out(place, What::Auth(self.shown(name)))?,
             }
         }
         // A key can be sent beside another thing, and not the other way round.
@@ -107,7 +124,7 @@ impl<'a> Reader<'a> {
                 | Auth::Bearer { .. }
                 | Auth::Aws { .. }
                 | Auth::None => {
-                    let what = What::SecondCredential(short(&for_people(name)));
+                    let what = What::SecondCredential(self.shown(name));
                     self.leave_out(place, what)?;
                 }
             }
@@ -116,7 +133,9 @@ impl<'a> Reader<'a> {
     }
 
     fn scheme(&mut self, name: &str, place: &[String]) -> Result<Option<Auth>, TooMuch> {
-        self.spend(name.len())?;
+        // What is known is copied.
+        let known = self.schemes.0.get(name).and_then(Option::as_ref);
+        self.spend(name.len() + known.map_or(0, size_of))?;
         if let Some(known) = self.schemes.0.get(name) {
             return Ok(known.clone());
         }
@@ -166,7 +185,7 @@ impl<'a> Reader<'a> {
                 }
             }
             "oauth2" | "openIdConnect" => {
-                self.leave_out(&[], What::TokenAsked(short(&for_people(name))))?;
+                self.leave_out(&[], What::TokenAsked(self.shown(name)))?;
                 Some(Auth::Bearer {
                     token: self.secret(name),
                 })
@@ -178,6 +197,7 @@ impl<'a> Reader<'a> {
                     Some(_) | None => return Ok(None),
                 };
                 let sent = says.text("name").unwrap_or_default().trim();
+                self.keep(sent.len())?;
                 if !can_be_a_key(sent, place) {
                     return Ok(None);
                 }

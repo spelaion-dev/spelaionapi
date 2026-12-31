@@ -8,6 +8,7 @@
 //! keychain: it is only an example, and what the person has to say is a variable with no value.
 //!
 //! - `node`: what a JSON or a YAML says, in its order.
+//! - `looks`: how much of it is looked at.
 //! - `documents`: the places that a reference leads to, and the files that can be read.
 //! - `samples`: an example of what a schema describes.
 //! - `reader`: what is known while it is read: its limit, its secrets and what is left out.
@@ -19,6 +20,7 @@
 
 mod bodies;
 mod documents;
+mod looks;
 mod node;
 mod operations;
 mod parameters;
@@ -98,7 +100,14 @@ pub(crate) fn read(
     let described = Described {
         files: std::mem::take(&mut documents.can_ask),
     };
-    let import = Reader::new(&documents, choices).import();
-    let import = import.map_err(|reader::TooMuch| NotPostman::SaysTooMuch)?;
-    Ok((import, described))
+    Ok((import_of(&documents, choices)?, described))
+}
+
+fn import_of(documents: &Documents, choices: &Choices) -> Result<Import, NotPostman> {
+    let import = Reader::new(documents, choices).import();
+    // Then what was read is not all that it says, nor all that it says that is a secret.
+    if documents.looks.is_over() {
+        return Err(NotPostman::SaysTooMuch);
+    }
+    import.map_err(|reader::TooMuch| NotPostman::SaysTooMuch)
 }

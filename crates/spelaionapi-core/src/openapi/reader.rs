@@ -23,6 +23,9 @@ pub(super) struct TooMuch;
 const LARGEST: usize = 64 * 1024 * 1024;
 /// The variables that its secrets can be left to.
 const MOST_SECRETS: usize = 5_000;
+/// How many looks at the document each letter of a description takes: it is read once for each
+/// shape that a secret can have.
+const CLEANED: usize = 12;
 /// The longest name that something is given.
 const LONGEST_NAME: usize = 120;
 
@@ -78,6 +81,9 @@ impl<'a> Reader<'a> {
     pub fn spend(&mut self, more: usize) -> Result<(), TooMuch> {
         // Each thing costs, even when it says nothing.
         self.left = self.left.checked_sub(more + 32).ok_or(TooMuch)?;
+        if self.documents.looks.is_over() {
+            return Err(TooMuch);
+        }
         let secrets = self.secrets.len() + self.taken_out.variables.len();
         if secrets > MOST_SECRETS {
             return Err(TooMuch);
@@ -85,10 +91,25 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// Counts `len` letters of the document that a request keeps, if there are any.
+    pub fn keep(&mut self, len: usize) -> Result<(), TooMuch> {
+        if len == 0 { Ok(()) } else { self.spend(len) }
+    }
+
     /// What an example made of a schema can take: less when there is less left, so that a
     /// document with thousands of them arrives whole, each one shorter.
     pub fn room(&self) -> usize {
         (self.left / 512).clamp(2 * 1024, 128 * 1024)
+    }
+
+    /// `text`, which the document has, as it is told: short, and with no secret. The whole of it
+    /// is looked at.
+    pub fn shown(&self, text: &str) -> String {
+        if self.documents.looks.look(1 + text.len()) {
+            short(&for_people(text))
+        } else {
+            String::new()
+        }
     }
 
     pub fn leave_out(&mut self, place: &[String], what: What) -> Result<(), TooMuch> {
@@ -107,14 +128,14 @@ impl<'a> Reader<'a> {
 
     /// A part of the document that has no place here.
     pub fn leave_part(&mut self, place: &[String], part: &str) -> Result<(), TooMuch> {
-        self.leave_out(place, What::Part(short(&for_people(part))))
+        self.leave_out(place, What::Part(self.shown(part)))
     }
 
     pub fn lose(&mut self, place: &[String], lost: Lost) -> Result<(), TooMuch> {
         match lost {
             Lost::Elsewhere => Ok(()),
             Lost::NotThere(reference) => {
-                let reference = short(&for_people(&reference));
+                let reference = self.shown(&reference);
                 self.leave_out(place, What::NotThere(reference))
             }
         }
@@ -194,6 +215,7 @@ impl<'a> Reader<'a> {
     pub fn described(&mut self, text: Option<&str>) -> Result<Option<String>, TooMuch> {
         let text = text.unwrap_or_default().trim();
         self.spend(text.len())?;
+        self.documents.looks.look(text.len() * CLEANED);
         let text = description(&text.replace("\r\n", "\n"), &self.taken_out.said);
         Ok((!text.is_empty()).then_some(text))
     }
@@ -211,7 +233,7 @@ impl<'a> Reader<'a> {
         self.spend(name.len() + value.len())?;
         let name = name.trim();
         if name.is_empty() || name.contains("{{") || for_people(name) != name {
-            self.leave_out(place, What::Row(short(&for_people(name))))?;
+            self.leave_out(place, What::Row(self.shown(name)))?;
             return Ok(None);
         }
         let about = self.described(about)?;

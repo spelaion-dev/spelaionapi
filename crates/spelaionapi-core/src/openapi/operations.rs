@@ -5,12 +5,12 @@ use std::collections::BTreeMap;
 use super::documents::At;
 use super::node::Node;
 use super::parameters::Path;
-use super::reader::{BASE_URL, Reader, TooMuch, named, short};
+use super::reader::{BASE_URL, Reader, TooMuch, named};
 use super::security::{Who, cost_of_ways, own_ways};
 use super::tags::Tags;
 use super::{FoldersBy, NamedBy};
 use crate::collections::{Auth, FolderDefaults, Request, could_be_a_teams};
-use crate::postman::{Import, NewFolder, NewRequest, What, for_people};
+use crate::postman::{Import, NewFolder, NewRequest, What};
 use crate::secrets::places_in_value_with;
 
 /// More than these are no API that somebody wrote.
@@ -40,10 +40,10 @@ impl<'a> Reader<'a> {
         let title = named(info.and_then(|info| info.text("title")).unwrap_or_default());
         let place = [title.clone()];
         for name in &self.documents.not_read {
-            self.leave_out(&place, What::Elsewhere(short(&for_people(name))))?;
+            self.leave_out(&place, What::Elsewhere(self.shown(name)))?;
         }
         for name in &self.documents.failed {
-            self.leave_out(&place, What::NotRead(short(&for_people(name))))?;
+            self.leave_out(&place, What::NotRead(self.shown(name)))?;
         }
         for part in ["webhooks", "externalDocs"] {
             if first.get(part).is_some() {
@@ -127,7 +127,7 @@ impl<'a> Reader<'a> {
             for (method, says) in item.fields("additionalOperations") {
                 self.spend(method.len())?;
                 let is_there = own[..fixed].iter().any(|(there, _)| there == method);
-                if is_there || short(&for_people(method)) != method {
+                if is_there || self.shown(method) != method {
                     self.leave_part(place, &format!("additionalOperations: {method} {path}"))?;
                     continue;
                 }
@@ -205,6 +205,10 @@ impl<'a> Reader<'a> {
     /// What `operation` is called by its method and its path, whose query can have a secret.
     fn address_of(&self, operation: &Operation<'a>) -> String {
         let mut address = format!("{} ", operation.method);
+        // It is said again for each thing that is told of it.
+        if !self.documents.looks.look(operation.path.len()) {
+            return address;
+        }
         for part in operation.path.split_inclusive(['?', '#', '&']) {
             let own = part.trim_end_matches(['?', '#', '&']);
             let pair = url::form_urlencoded::parse(own.as_bytes()).next();
@@ -255,11 +259,14 @@ impl<'a> Reader<'a> {
             None if self.documents.first().get("security").is_none() => Who::nobody(),
             None => self.who.clone().unwrap_or(Who::nobody()),
         };
+        // Each request has its own.
+        self.keep(who.size())?;
         self.one_credential(&mut request, &who, place)?;
-        let of_all = self.who.as_ref().map(|who| who.auth.clone());
+        let of_all = self.who.as_ref().map(|who| &who.auth);
+        let is_of_all = Some(&who.auth) == of_all;
         let other = self.other_server([says, item], place)?;
         // What the collection says goes only to its own server.
-        if Some(&who.auth) != of_all.as_ref() || (other.is_some() && who.auth != Auth::None) {
+        if !is_of_all || (other.is_some() && who.auth != Auth::None) {
             request.auth = Some(who.auth);
         }
         if let Some(variable) = other {
