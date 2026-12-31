@@ -41,7 +41,7 @@ export function useRequests({ now, change }: TabsState) {
   const busy = useRef({ opening: new Set<string>(), saving: new Set<number>() });
   const alone = useRef(oneAtATime());
 
-  const failure = (what: "read" | "open" | "duplicate" | "move" | "moveWhole" | "renameWhole" | "sort" | "delete" | "deletePart" | "close", error: CommandError, name = "") =>
+  const failure = (what: "read" | "open" | "duplicate" | "move" | "moveWhole" | "renameWhole" | "sort" | "delete" | "deletePart" | "deleteWhole" | "close", error: CommandError, name = "") =>
     words.current(`tree.failed.${what}`, { name, detail: errorText(words.current, error) });
   const failed = (...what: Parameters<typeof failure>) => setProblem(failure(...what));
   /** Says it after what is already said. */
@@ -229,7 +229,7 @@ export function useRequests({ now, change }: TabsState) {
           count = now;
           if (late) say();
         });
-        const problems = done.flatMap(({ problem }, at) => (problem === null ? [] : [failure("moveWhole", problem, nameOfItem(items[at] as TreeItemItem))]));
+        const problems = done.flatMap(({ problem }, at) => (problem === null ? [] : [failure(what === "delete" ? "deleteWhole" : "moveWhole", problem, nameOfItem(items[at] as TreeItemItem))]));
         const [stopped, ...others] = items.slice(done.length);
         if (failed === null || stopped === undefined) setView((view) => after(view, done.map(({ now }) => now)));
         else {
@@ -316,7 +316,7 @@ export function useRequests({ now, change }: TabsState) {
       const gone = "\u0000";
       const isOf = (request: string) => idAfter(item, "request", request, gone).startsWith(gone);
       change((tabs) => closed(tabs, tabs.tabs.filter((tab) => tab.place.kind === "saved" && isOf(tab.place.request) && !isChanged(tab)).map(({ id }) => id)));
-      return { status: "ok", data: { now: item, problem: null } };
+      return { status: "ok", data: { now: item, problem: result.data } };
     };
     const parent = parentOf(items[0]?.id ?? "");
     return each("delete", items, removeOne, (view) => choosing(view, parent === null ? [] : [{ kind: "folder", id: parent }]));

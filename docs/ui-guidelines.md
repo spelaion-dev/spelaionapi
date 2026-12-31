@@ -127,9 +127,10 @@ request after its method.
   it says how many they are. What is in a chosen folder goes with it and counts once. Shift
   takes a folder only when nothing of it is left out, and none with a filter, that may hide a part
   of it. Deleting them asks once, with how many requests go in all. They are done one after another: when one cannot be, the rest stay chosen, and it says
-  which were done. What takes more than half a second says how far it is, in the same place. What is
-  asked for meanwhile is not done, and it says so. What is in a folder that is closed is no longer
-  chosen. A team's whole folder is not one of them.
+  which were done. A request that is deleted when its examples cannot be is done, and that is said
+  too. What takes more than half a second says how far it is, in the same place. What is asked for
+  meanwhile is not done, and it says so. What is in a folder that is closed is no longer chosen. A
+  team's whole folder is not one of them.
 - **What does not load** stays in its place and says so. What is wrong with a file is said over the
   tree.
 - **Moving** is a dialog with the folders where it can go; dragging is a shortcut to it.

@@ -12,7 +12,7 @@
 //   SMOKE_TAURI_DRIVER    tauri-driver (default: on PATH)
 //   SMOKE_NATIVE_DRIVER   WebKitWebDriver, when it is not on PATH
 //   SMOKE_WEBDRIVER_PORT  the port tauri-driver listens on (default 4454), and the next one
-import { appendFileSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
+import { appendFileSync, chmodSync, closeSync, existsSync, mkdirSync, mkdtempSync, openSync, readdirSync, readFileSync, rmSync, truncateSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { delimiter, join, resolve } from "node:path";
 import { DatabaseSync } from "node:sqlite";
@@ -34,6 +34,18 @@ const log = (line) => {
   const text = `${((Date.now() - started) / 1000).toFixed(1).padStart(6)}s ${String(line).trimEnd()}`;
   console.log(text);
   appendFileSync(logFile, `${text}\n`);
+};
+
+/** Keeps `file` from being deleted until what it gives is called. Elsewhere than on Windows it is
+ *  `folder` that loses nothing. */
+const keep = (file, folder = resolve(file, "..")) => {
+  if (windows) {
+    // libuv's `UV_FS_O_EXLOCK`: nobody else can open it.
+    const held = openSync(file, 0x10000000);
+    return () => closeSync(held);
+  }
+  chmodSync(folder, 0o555);
+  return () => chmodSync(folder, 0o755);
 };
 
 if (!existsSync(app)) {
@@ -657,6 +669,12 @@ const steps = [
         await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), command);
         await page.press("Enter");
       };
+      // What two of them have as examples goes with each one.
+      const example = (folder, name) => join(apis, folder, "_examples", name, "one.toml");
+      for (const name of ["create", "cancel"]) {
+        mkdirSync(join(apis, "shop/_examples", name), { recursive: true });
+        writeFileSync(example("shop", name), "schema_version = 1\nstatus = 200\n");
+      }
       await driver.evaluate(`document.querySelector('.request-tree').focus()`);
       await page.press("End");
       await page.press("ArrowUp", { shift: true });
@@ -674,6 +692,7 @@ const steps = [
       const said = tree.someDone.replace("{{names}}", tree.quoted.replace("{{name}}", "create")).replace("{{count}}", 1);
       await page.waitFor("what was done and what was not", `document.querySelector('.sidebar-problem')?.textContent.includes(${JSON.stringify(said)})`);
       await page.waitForTree(["Shop", "  Orders", "    First one", "  create", "  create (copy)", "  cancel"]);
+      for (const name of ["create", "create-copy"]) expect(existsSync(example("shop", name)), `${name} has not the example of what was duplicated`);
       writeFileSync(join(apis, "shop/log-in.toml"), gone);
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one", "  create", "  create (copy)", "  log-in", "  cancel"]);
@@ -699,7 +718,10 @@ const steps = [
       // Where nobody chose an order they are in the alphabetical one.
       await page.waitForTree(["Shop", "  Orders", "    cancel", "    create", "    First one", "    log-in", "  create (copy)"]);
       await chosen(["cancel", "create", "log-in"]);
+      for (const name of ["cancel", "create"]) expect(existsSync(example("shop/orders", name)) && !existsSync(example("shop", name)), `the example of ${name} did not go with it`);
 
+      // The example of the first one cannot be deleted: that one is gone all the same, and so are the others.
+      const letGo = keep(example("shop/orders", "cancel"));
       await run(palette.commands.delete_item);
       await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 3));
       await page.accessible("the question before deleting several");
@@ -708,6 +730,12 @@ const steps = [
       await page.waitForNoDialog();
       await page.waitForTree(["Shop", "  Orders", "    First one", "  create (copy)"]);
       for (const name of ["cancel", "create", "log-in"]) expect(!existsSync(join(apis, `shop/orders/${name}.toml`)), `${name} is still there`);
+      const kept = tree.failed.deleteWhole.replace("{{name}}", "cancel").split("{{detail}}")[0];
+      const told = await driver.evaluate("document.querySelector('.sidebar-problem')?.textContent");
+      letGo();
+      expect(told?.startsWith(kept) && ![tree.someDone, tree.noneDone].some((one) => told.includes(one.split(":")[0])), `what is said of an example that was not deleted: ${told}`);
+      expect(!existsSync(example("shop/orders", "create")), "the example of what was deleted is still there");
+      rmSync(join(apis, "shop/orders/_examples"), { recursive: true });
 
       // With a filter Shift goes through the folders and takes none: it may hide a part of them.
       const marked = (names, said) =>
@@ -733,6 +761,56 @@ const steps = [
       await page.press("Escape");
       await page.waitForNoDialog();
       rmSync(join(apis, "shop/create-copy.toml"));
+      rmSync(join(apis, "shop/_examples"), { recursive: true });
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one"]);
+
+      // One is gone without its example, the next is a folder that loses only a part, and the last
+      // one is not done: all three are said.
+      for (const file of ["again/kept", "half/gone", "last"]) {
+        mkdirSync(resolve(apis, "various", file, ".."), { recursive: true });
+        writeFileSync(join(apis, `various/${file}.toml`), 'schema_version = 1\nmethod = "GET"\nurl = "https://api.example.com"\n');
+      }
+      for (const [folder, name] of [["various/again", "kept"], ["various/half", "gone"]]) {
+        mkdirSync(join(apis, folder, "_examples", name), { recursive: true });
+        writeFileSync(example(folder, name), "schema_version = 1\nstatus = 200\n");
+      }
+      await page.comeBack();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various"]);
+      await driver.evaluate(`document.querySelector('.request-tree').focus()`);
+      for (const key of ["End", "ArrowRight", "ArrowDown", "ArrowRight", "ArrowDown"]) await page.press(key);
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various", "  again", "    kept", "  half", "  last"]);
+      await driver.evaluate(`(() => {
+        const click = (row) => row.dispatchEvent(new MouseEvent('click', { bubbles: true, ctrlKey: true }));
+        click(${row("half")});
+        click(${row("last")});
+      })()`);
+      await chosen(["kept", "half", "last"]);
+      const both = [keep(example("various/again", "kept")), keep(example("various/half", "gone"), join(apis, "various/half/_examples"))];
+      await run(palette.commands.delete_item);
+      await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 3));
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various", "  again", "  half", "  last"]);
+      await chosen(["half", "last"]);
+      const toldAll = await driver.evaluate("document.querySelector('.sidebar-problem')?.textContent");
+      await page.shot("22-several-in-part-light");
+      for (const one of both) one();
+      const parts = [
+        tree.failed.deleteWhole.replace("{{name}}", "kept").split("{{detail}}")[0],
+        tree.failed.deletePart.replace("{{name}}", "half").split("{{detail}}")[0],
+        tree.someDone.replace("{{names}}", tree.quoted.replace("{{name}}", "kept")).replace("{{count}}", 1),
+      ];
+      expect(parts.every((one) => toldAll?.includes(one)), `what is said of what was deleted in part: ${toldAll}`);
+      expect(existsSync(join(apis, "various/last.toml")), "it went on after a folder that could not be deleted");
+      await run(palette.commands.delete_item);
+      await page.waitForDialog(tree.deleteAllTitle.replace("{{count}}", 2));
+      await page.clickButton(tree.delete);
+      await page.waitForNoDialog();
+      await page.waitForTree(["Shop", "  Orders", "    First one", "various", "  again"]);
+      await page.waitFor("nothing said any more", "!document.querySelector('.sidebar-problem')");
+      expect(!existsSync(join(apis, "various/half")), "the folder is still there");
+      rmSync(join(apis, "various"), { recursive: true });
       await page.comeBack();
       await page.waitForTree(["Shop", "  Orders", "    First one"]);
     },

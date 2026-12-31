@@ -195,8 +195,11 @@ export const commands = {
 	 */
 	sortFolder: (inside: string | null) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("sort_folder", { inside })),
 	duplicateItem: (item: TreeItemItem, name: string) => typedError<string, CommandError_Serialize>(__TAURI_INVOKE("duplicate_item", { item, name })),
-	/**  Deletes a request, or a folder with all that is in it. The page asks first. */
-	deleteItem: (item: TreeItemItem) => typedError<null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
+	/**
+	 *  Deletes a request, or a folder with all that is in it. The page asks first. It gives why the
+	 *  examples of a request are still there, when they are: the request is gone all the same.
+	 */
+	deleteItem: (item: TreeItemItem) => typedError<CommandError_Serialize | null, CommandError_Serialize>(__TAURI_INVOKE("delete_item", { item })),
 	/**
 	 *  Asks the person for the file of a body, in the system's own dialog, and says how a request
 	 *  in the folder `inside` names it. `null` when the person closed the dialog. Nothing of it is read.

@@ -568,8 +568,10 @@ impl From<SaveError> for SaveProblemItem {
                 problem: (&problem).into(),
             },
             SaveError::Changed { file } => SaveProblemItem::Changed { file: shown(file) },
-            // Whoever moves something says that it was moved.
-            SaveError::MovedOnly { problem, .. } => Self::from(*problem),
+            // Whoever moves or deletes something says that it was.
+            SaveError::MovedOnly { problem, .. } | SaveError::DeletedOnly { problem } => {
+                Self::from(*problem)
+            }
             SaveError::Exists { file } => SaveProblemItem::Exists { file: shown(file) },
             SaveError::BadName { name } => SaveProblemItem::BadName { name },
             SaveError::NoName => SaveProblemItem::NoName,
@@ -1375,12 +1377,24 @@ pub async fn duplicate_item(
     .await
 }
 
-/// Deletes a request, or a folder with all that is in it. The page asks first.
+/// Deletes `item`, and gives why its examples were not when it is gone without them.
+fn deleted(files: &Folders, item: &TreeItem) -> CmdResult<Option<CommandError>> {
+    match files.delete(item) {
+        Err(SaveError::DeletedOnly { problem }) => Ok(Some((*problem).into())),
+        result => Ok(result.map(|()| None)?),
+    }
+}
+
+/// Deletes a request, or a folder with all that is in it. The page asks first. It gives why the
+/// examples of a request are still there, when they are: the request is gone all the same.
 #[command]
-pub async fn delete_item(item: TreeItemItem, requests: State<'_, Requests>) -> CmdResult<()> {
+pub async fn delete_item(
+    item: TreeItemItem,
+    requests: State<'_, Requests>,
+) -> CmdResult<Option<CommandError>> {
     on_files(&requests, move |files, _| {
         let item = item.into();
-        files.delete(&item)?;
+        let problem = deleted(files, &item)?;
         let is_gone = |id: &str| match &item {
             TreeItem::Request(gone) => id == gone,
             TreeItem::Folder(gone) => {
@@ -1389,7 +1403,7 @@ pub async fn delete_item(item: TreeItemItem, requests: State<'_, Requests>) -> C
             }
         };
         paths_follow(|id| (!is_gone(id)).then(|| id.to_owned()));
-        Ok(())
+        Ok(problem)
     })
     .await
 }

@@ -382,7 +382,8 @@ impl CollectionsFolder {
 
     /// Deletes it, with its examples when it is a request, and with all that is in it when it is a
     /// folder. A file that it names is not deleted: another request may name it too. A folder with
-    /// a file that cannot be may lose others.
+    /// a file that cannot be may lose others. When only the examples of a request cannot be, it is
+    /// `DeletedOnly`.
     pub fn delete(&self, item: &TreeItem) -> Result<(), SaveError> {
         let path = self.path_of(item)?;
         let had = files_below(&path);
@@ -403,7 +404,12 @@ impl CollectionsFolder {
         }
         self.tell(|trusted, folder| trusted.deleted(folder, item));
         match item {
-            TreeItem::Request(id) => self.delete_examples(id),
+            TreeItem::Request(id) => {
+                self.delete_examples(id)
+                    .map_err(|problem| SaveError::DeletedOnly {
+                        problem: problem.into(),
+                    })
+            }
             // They were in it.
             TreeItem::Folder(_) => Ok(()),
         }

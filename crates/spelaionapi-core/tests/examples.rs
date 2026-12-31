@@ -369,12 +369,14 @@ fn a_request_that_is_put_in_order_keeps_its_examples() {
 }
 
 /// Another program has a file of the folder `examples`: it goes nowhere, and is not read. On
-/// Windows, because it is open; anywhere else, because nobody can write there.
+/// Windows, because it is open; anywhere else, because nobody can write there, nor read it.
 struct Held {
     #[cfg(windows)]
     _file: std::fs::File,
     #[cfg(unix)]
     folder: PathBuf,
+    #[cfg(unix)]
+    file: PathBuf,
 }
 
 impl Held {
@@ -394,10 +396,11 @@ impl Held {
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            assert!(examples.join(file).is_file());
+            let file = examples.join(file);
+            std::fs::set_permissions(&file, PermissionsExt::from_mode(0o000)).unwrap();
             let folder = examples.parent().unwrap().to_owned();
             std::fs::set_permissions(&folder, PermissionsExt::from_mode(0o555)).unwrap();
-            Self { folder }
+            Self { folder, file }
         }
     }
 }
@@ -407,6 +410,8 @@ impl Drop for Held {
     fn drop(&mut self) {
         use std::os::unix::fs::PermissionsExt;
         std::fs::set_permissions(&self.folder, PermissionsExt::from_mode(0o755)).unwrap();
+        // It may have been deleted: only its folder stays then.
+        std::fs::set_permissions(&self.file, PermissionsExt::from_mode(0o644)).ok();
     }
 }
 
@@ -471,6 +476,177 @@ fn what_cannot_be_done_with_the_examples_is_undone_whole() {
             folders.rename(&request(&back), "List").unwrap();
         }
     }
+}
+
+/// Three requests with an example each, and a body that is named from where they are.
+fn three() -> Made {
+    let made = Made::new();
+    made.write("shop/orders.json", "{}");
+    for name in ["a", "b", "c"] {
+        let text = "method = \"POST\"\nurl = \"https://api.test/orders\"\n";
+        let body = "[body]\ntype = \"json\"\nfile = \"orders.json\"\n";
+        let text = format!("schema_version = 1\n{text}{body}");
+        made.write(&format!("shop/{name}.toml"), &text);
+        let example = format!("schema_version = 1\nname = \"Of {name}\"\nstatus = 200\n");
+        made.write(&format!("shop/_examples/{name}/one.toml"), &example);
+    }
+    made
+}
+
+/// The window does them one after another, until one cannot be done.
+#[test]
+fn several_take_their_examples_and_one_that_cannot_changes_nothing_of_its_own() {
+    type Change = fn(&Folders, &TreeItem) -> Result<String, SaveError>;
+    let changes: [(&str, Change); 3] = [
+        ("move", |folders, item| {
+            folders.move_to(item, Some("shop/deep"))
+        }),
+        ("place", |folders, item| {
+            let one = TreeItem::Request("shop/deep/one".into());
+            folders.place(item, Some("shop/deep"), Some(&one))
+        }),
+        ("duplicate", |folders, item| {
+            let name = format!("{} (copy)", item.id());
+            folders.duplicate(item, &name)
+        }),
+    ];
+    for (called, change) in changes {
+        let made = three();
+        let folders = made.folders();
+        let is_copied = called == "duplicate";
+        let is_done = |name: &str| {
+            let id = change(&folders, &request(&format!("shop/{name}"))).unwrap();
+            assert_eq!(made.names(&id), [format!("Of {name}")], "{called} {name}");
+            let body = std::fs::read_to_string(made.at(&format!("{id}.toml"))).unwrap();
+            let file = if is_copied { "" } else { "../" };
+            assert!(body.contains(&format!("\"{file}orders.json\"")), "{body}");
+            let left = usize::from(is_copied);
+            assert_eq!(made.names(&format!("shop/{name}")).len(), left, "{called}");
+        };
+        is_done("a");
+        let before = all_in(&made.at("shop"));
+        let held = Held::new(&made.at("shop/_examples/b"), "one.toml");
+        let failed = change(&folders, &request("shop/b"));
+        drop(held);
+        // Not `MovedOnly`: it is where it was, with its body as it was named there.
+        assert!(matches!(failed, Err(SaveError::Io { .. })), "{called}");
+        assert_eq!(all_in(&made.at("shop")), before, "{called}");
+        is_done("c");
+        is_done("b");
+    }
+}
+
+/// It is gone, and whoever deletes several goes on with the others.
+#[test]
+fn a_request_whose_examples_cannot_be_deleted_is_deleted_all_the_same() {
+    let made = three();
+    let folders = made.folders();
+    folders.delete(&request("shop/a")).unwrap();
+    let held = Held::new(&made.at("shop/_examples/b"), "one.toml");
+    let deleted = folders.delete(&request("shop/b"));
+    drop(held);
+    let Err(SaveError::DeletedOnly { problem }) = deleted else {
+        panic!("{deleted:?}");
+    };
+    assert!(matches!(*problem, SaveError::Io { .. }), "{problem}");
+    folders.delete(&request("shop/c")).unwrap();
+    for name in ["a", "b", "c"] {
+        assert!(!made.at(&format!("shop/{name}.toml")).exists(), "{name}");
+        let left = made.at(&format!("shop/_examples/{name}")).exists();
+        assert_eq!(left, name == "b", "{name}");
+    }
+}
+
+/// With no room between them, a copy changes the number of the others. When it cannot be made they
+/// have the number that they had, to the last byte, and no examples are left to nobody.
+#[test]
+fn with_no_copy_there_are_no_examples_of_it_and_the_order_is_as_it_was() {
+    let made = three();
+    let numbered = |name: &str, order: i64| {
+        let text = "method = \"GET\"\nurl = \"https://api.test/orders\"";
+        let text = format!("# mine\nschema_version = 1\norder = {order}\n{text}");
+        made.write(&format!("shop/{name}.toml"), &text);
+    };
+    for (name, order) in [("a", 1), ("b", 2), ("list", 4), ("other", 5)] {
+        numbered(name, order);
+    }
+    made.write(
+        "shop/c/_folder.toml",
+        "schema_version = 1\norder = 3\nname = \"In c\"",
+    );
+    std::fs::remove_file(made.at("shop/c.toml")).unwrap();
+    made.write(
+        "shop/c/in.toml",
+        "schema_version = 1\nmethod = \"GET\"\nurl = \"https://api.test\"\n",
+    );
+    let example = "schema_version = 1\nname = \"Of in\"\nstatus = 200\n";
+    made.write("shop/c/_examples/in/one.toml", example);
+    let folders = made.folders();
+    let before = all_in(&made.at("shop"));
+    let folder = TreeItem::Folder("shop/c".into());
+
+    // The examples of the request are copied, and then one that needs a number cannot be written: on
+    // Windows its file stops it, and elsewhere its folder.
+    let stops = ["shop/other.toml", "shop"].map(|one| made.at(one));
+    let was = stops
+        .each_ref()
+        .map(|one| std::fs::metadata(one).unwrap().permissions());
+    for (one, was) in stops.iter().zip(&was) {
+        let mut now = was.clone();
+        now.set_readonly(true);
+        std::fs::set_permissions(one, now).unwrap();
+    }
+    let failed = folders.duplicate(&request("shop/b"), "Copy");
+    for (one, was) in stops.iter().zip(was) {
+        std::fs::set_permissions(one, was).unwrap();
+    }
+    assert!(matches!(failed, Err(SaveError::Io { .. })), "{failed:?}");
+    assert_eq!(all_in(&made.at("shop")), before);
+
+    // The others have their number, and then an example of the folder cannot be read.
+    let held = Held::new(&made.at("shop/c/_examples/in"), "one.toml");
+    let failed = folders.duplicate(&folder, "Copy");
+    drop(held);
+    assert!(matches!(failed, Err(SaveError::Io { .. })), "{failed:?}");
+    assert_eq!(all_in(&made.at("shop")), before);
+
+    // Once nobody has it, both are done.
+    let copy = folders.duplicate(&request("shop/b"), "Copy").unwrap();
+    assert_eq!(made.names(&copy), ["Of b"]);
+    let copy = folders.duplicate(&folder, "Another").unwrap();
+    assert_eq!(made.names(&format!("{copy}/in")), ["Of in"]);
+}
+
+/// A folder that lost some of its files is still there, also when what is left is an example; a
+/// request is gone, whatever is left of its examples.
+#[test]
+fn what_was_deleted_in_part_says_what_is_left() {
+    let made = three();
+    let text = "schema_version = 1\nmethod = \"GET\"\nurl = \"https://api.test\"\n";
+    let example = "schema_version = 1\nname = \"Of in\"\nstatus = 200\n";
+    made.write("shop/x/in.toml", text);
+    made.write("shop/x/_examples/in/one.toml", example);
+    made.write("shop/_examples/b/another.toml", example);
+    let folders = made.folders();
+    let folder = TreeItem::Folder("shop/x".into());
+    let of_b = Held::new(&made.at("shop/_examples/b"), "one.toml");
+    let of_x = Held::new(&made.at("shop/x/_examples/in"), "one.toml");
+    let deleted = [request("shop/b"), folder.clone()].map(|item| folders.delete(&item));
+    drop((of_b, of_x));
+    let [b, x] = deleted;
+    assert!(matches!(b, Err(SaveError::DeletedOnly { .. })), "{b:?}");
+    assert!(!made.at("shop/b.toml").exists() && made.at("shop/_examples/b").exists());
+    match x {
+        Err(SaveError::DeletedInPart { folder, .. }) => assert_eq!(folder, made.at("shop/x")),
+        other => panic!("{other:?}"),
+    }
+    assert!(made.at("shop/x/_examples/in").exists());
+
+    // Whoever deletes several goes on with the others, and once nobody has it the folder goes whole.
+    folders.delete(&request("shop/c")).unwrap();
+    assert!(!made.at("shop/_examples/c").exists());
+    folders.delete(&folder).unwrap();
+    assert!(!made.at("shop/x").exists());
 }
 
 /// Somebody deleted a request with another program: its examples are of none, and not of the next

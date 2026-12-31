@@ -80,6 +80,7 @@
       "sort": "No se pudo volver al orden alfabético: {{detail}}",
       "delete": "No se pudo eliminar «{{name}}»: {{detail}}",
       "deletePart": "«{{name}}» perdió algunos de sus archivos, y sigue ahí: {{detail}}",
+      "deleteWhole": "Se eliminó «{{name}}», pero no todos sus ejemplos: {{detail}}",
       "close": "No se pudo cerrar «{{name}}»: {{detail}}"
     }
   },

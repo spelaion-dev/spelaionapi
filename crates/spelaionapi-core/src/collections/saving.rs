@@ -75,6 +75,10 @@ pub enum SaveError {
     #[error("it was moved, but not all could be saved: {problem}")]
     MovedOnly { id: String, problem: Box<Self> },
 
+    /// It is gone, and some of its examples are still there.
+    #[error("it was deleted, but not all its examples: {problem}")]
+    DeletedOnly { problem: Box<Self> },
+
     /// It was not put in its place, and these files could not be put back as they were.
     #[error("{problem}; {} keep the order that was being written", listed(files))]
     OrderLeft {
