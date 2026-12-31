@@ -882,6 +882,39 @@ fn in_xml(text: &str, depth: usize, said: &Said) -> Vec<Found> {
     in_order(found)
 }
 
+/// In a text for people, what is between a tag with a secret name and the one that closes it:
+/// `Use <password>x</password> here`. One that nothing closes is a gap to fill in: `<token>`.
+pub(crate) fn in_tags(text: &str, said: &Said) -> Vec<Found> {
+    /// What lays out a text, which a schema can call a password too.
+    const LAYOUT: [&str; 22] = [
+        "a", "b", "code", "data", "em", "h1", "h2", "h3", "i", "kbd", "li", "p", "pre", "q", "s",
+        "samp", "span", "strong", "td", "th", "u", "var",
+    ];
+    let mut found = Vec::new();
+    // Where what is in each one starts: in the last that was opened.
+    let mut open: HashMap<&str, usize> = HashMap::new();
+    for tag in MARKUP.captures_iter(text) {
+        let (Some(whole), Some(name), Some(says)) = (tag.get(0), tag.get(2), tag.get(3)) else {
+            continue;
+        };
+        let name = name.as_str();
+        if tag.get(1).is_none_or(|sign| sign.is_empty()) {
+            let own = name.rsplit(':').next().unwrap_or_default();
+            let is_layout = LAYOUT.contains(&own.to_ascii_lowercase().as_str());
+            if !is_layout && !says.as_str().ends_with('/') && is_one(own, said) {
+                open.insert(name, whole.end());
+            }
+        } else if let Some(start) = open.remove(name) {
+            found.push(Found {
+                name: name_to_tell(name),
+                at: start..whole.start(),
+                is_around: false,
+            });
+        }
+    }
+    found
+}
+
 /// What `at` has when it may be secret, without the spaces around it: all that it says, when
 /// `secret` makes it so. `text` is inside `depth` others.
 fn said_in(

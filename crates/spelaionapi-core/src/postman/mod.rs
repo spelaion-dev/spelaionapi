@@ -239,6 +239,8 @@ pub enum What {
     OtherBody(String),
     /// An example that would be too long: it stops where it can.
     BodyCut,
+    /// A description that has something that looks like a secret: that is not here.
+    DescriptionCut,
     /// Another tag of an operation, which is in the folder of the first.
     OtherTag(String),
     /// Another way to say who sends: only one is here.

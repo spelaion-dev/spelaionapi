@@ -1658,6 +1658,7 @@
       "notThere": "Referencias que no llevan a nada",
       "otherBody": "Otros tipos, ejemplos o formas de un cuerpo: aquí solo está el primero",
       "bodyCut": "Ejemplos demasiado largos, que están cortados",
+      "descriptionCut": "Descripciones con algo que parece un secreto: en su lugar hay «…»",
       "otherTag": "Otras etiquetas de una petición, que está en la carpeta de la primera",
       "otherAuth": "Otras formas de decir quién envía: aquí solo está una",
       "tokenAsked": "Tokens que da un servicio (OAuth 2.0 u OpenID): consigue el tuyo y escríbelo cuando se pida",

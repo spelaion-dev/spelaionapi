@@ -1658,6 +1658,7 @@
       "notThere": "References that lead to nothing",
       "otherBody": "Other types, examples or shapes of a body: only the first is here",
       "bodyCut": "Examples that were too long, and are cut",
+      "descriptionCut": "Descriptions with what looks like a secret: there is a “…” in its place",
       "otherTag": "Other tags of a request, which is in the folder of the first",
       "otherAuth": "Other ways to say who sends: only one is here",
       "tokenAsked": "Tokens that a service gives (OAuth 2.0 or OpenID): get yours and write it when it is asked for",

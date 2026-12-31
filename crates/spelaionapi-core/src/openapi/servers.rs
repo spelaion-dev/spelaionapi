@@ -142,7 +142,7 @@ impl<'a> Reader<'a> {
             .map_or(shown.as_str(), |(_, after)| after);
         let host = if host.is_empty() { "/" } else { host };
         // It is a description too, where somebody writes who to log in as.
-        let name = self.described(called(says))?;
+        let name = self.described(called(says), place)?;
         let name = named(name.as_deref().unwrap_or(host));
         let is_secret = url != shown || for_people(&url) != url;
         Ok(Some(Server {

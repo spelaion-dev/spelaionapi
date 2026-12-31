@@ -1018,6 +1018,148 @@ fn a_name_that_a_schema_says_is_in_no_description() {
     }
 }
 
+/// An ordinary word can be the name of a password in a schema, and what is after it is taken out.
+#[test]
+fn a_description_that_is_cut_is_told() {
+    let own = "requestBody: { content: { application/json: { schema: { properties: { code: { type: string, format: password } } } } } }";
+    let says = "Status code: 401 when it is not you";
+    let parameter = format!("parameters: [{{ name: note, in: query, description: '{says}' }}]");
+    for says in [format!("description: '{says}'"), parameter] {
+        let (_, import) = one(&format!("{says}, {own}"), "");
+        assert_eq!(whats(&import), [&What::DescriptionCut], "{says}");
+        assert_eq!(import.left_out[0].place.first().unwrap(), "Shop");
+        let (_, import) = one(&says, "");
+        assert!(import.left_out.is_empty(), "{:?}", import.left_out);
+    }
+    // In the middle of a text, a tag that lays it out names nothing.
+    let text = format!("description: 'It says <code>401</code>, and stops', {own}");
+    let (request, import) = one(&text, "");
+    let left = "It says <code>401</code>, and stops";
+    assert_eq!(request.description.as_deref(), Some(left));
+    assert!(import.left_out.is_empty(), "{:?}", import.left_out);
+}
+
+/// As a service of payments has it: a field that can have anything inside, and has nothing.
+#[test]
+fn a_field_of_a_form_with_nothing_inside_is_there() {
+    let form = |media: &str, says: &str| {
+        let says = format!("requestBody: {{ content: {{ {media}: {{ {says} }} }} }}");
+        let (request, import) = one(&says, "");
+        assert!(import.left_out.is_empty(), "{:?}", import.left_out);
+        match request.body {
+            Some(Body::Form { fields }) => {
+                let all = fields.into_iter();
+                all.map(|row| (row.name, row.value.unwrap(), row.enabled))
+                    .collect::<Vec<_>>()
+            }
+            Some(Body::Multipart { parts }) => {
+                let all = parts.into_iter();
+                all.map(|part| (part.name, part.value.unwrap(), part.enabled))
+                    .collect()
+            }
+            other => panic!("{other:?}"),
+        }
+    };
+    let urlencoded = "application/x-www-form-urlencoded";
+    let deep = "encoding: { metadata: { style: deepObject, explode: true } }";
+    let schema = "schema: { properties: { metadata: { type: object, additionalProperties: { type: string } } } }";
+    let row = |name: &str, value: &str, enabled| (name.to_owned(), value.to_owned(), enabled);
+    for (media, says, expected) in [
+        (
+            urlencoded,
+            format!("example: {{ a: 1, metadata: {{}} }}, {deep}"),
+            vec![row("a", "1", true), row("metadata", "", false)],
+        ),
+        (
+            urlencoded,
+            format!("{schema}, example: {{ metadata: {{}} }}, {deep}"),
+            vec![row("metadata", "", false)],
+        ),
+        (
+            urlencoded,
+            "example: { metadata: {} }, encoding: { metadata: { explode: true } }".to_owned(),
+            vec![row("metadata", "", false)],
+        ),
+        (
+            urlencoded,
+            "example: { metadata: {}, expand: [] }".to_owned(),
+            vec![row("metadata", "{}", true), row("expand", "", false)],
+        ),
+        (
+            "multipart/form-data",
+            "example: { expand: [] }".to_owned(),
+            vec![row("expand", "", false)],
+        ),
+    ] {
+        assert_eq!(form(media, &says), expected, "{says}");
+    }
+    assert!(!form(urlencoded, &format!("{schema}, {deep}")).is_empty());
+}
+
+/// `mine,x`: the fields of an object and their values, one after another in a text.
+#[test]
+fn a_password_in_a_text_with_the_fields_together_is_found() {
+    let own = "properties: { mine: { type: string, format: password }, a: { type: string } }";
+    let object = format!("schema: {{ type: object, {own} }}");
+    let row = |at: &str, says: &str| {
+        let says = format!(
+            "parameters: [{{ in: {at}, name: filter, required: true, explode: false, {says} }}]"
+        );
+        let request = one(&says, "").0;
+        let there = if at == "query" {
+            request.query
+        } else {
+            request.headers
+        };
+        there[0].value.clone().unwrap()
+    };
+    let form = |says: &str| {
+        let says = format!(
+            "requestBody: {{ content: {{ application/x-www-form-urlencoded: {{ encoding: {{ filter: {{ explode: false }} }}, {says} }} }} }}"
+        );
+        match one(&says, "").0.body {
+            Some(Body::Form { fields }) => fields[0].value.clone().unwrap(),
+            other => panic!("{other:?}"),
+        }
+    };
+    for says in [
+        format!("{object}, example: 'mine,hunter2'"),
+        format!("{object}, example: 'a,1,mine,hunter2'"),
+        format!("{object}, examples: {{ one: {{ value: 'mine,hunter2' }} }}"),
+        format!("schema: {{ {own}, example: 'mine,hunter2' }}"),
+        format!("schema: {{ allOf: [{{ {own} }}] }}, example: 'mine,hunter2'"),
+        "schema: { type: object }, example: 'password,hunter2'".to_owned(),
+        "schema: { additionalProperties: { format: password } }, example: 'one,hunter2'".to_owned(),
+    ] {
+        for at in ["query", "header"] {
+            assert_eq!(row(at, &says), "{{filter}}", "{at} {says}");
+        }
+    }
+    let pipes = format!("style: pipeDelimited, {object}, example: 'mine|hunter2'");
+    assert_eq!(row("query", &pipes), "{{filter}}");
+    let in_form = format!(
+        "schema: {{ properties: {{ filter: {{ {own} }} }} }}, example: {{ filter: 'mine,hunter2' }}"
+    );
+    assert_eq!(form(&in_form), "{{filter}}");
+    // A list of names has no values, even when one of them is a password somewhere else.
+    for says in [
+        "example: 'password,name'",
+        "schema: { type: string }, example: 'password,name'",
+        "schema: { type: array, items: { type: string } }, example: 'password,name'",
+        "schema: { type: object }, example: 'a,1'",
+    ] {
+        let text = if says.contains("a,1") {
+            "a,1"
+        } else {
+            "password,name"
+        };
+        assert_eq!(row("query", says), text, "{says}");
+        assert_eq!(row("header", says), text, "{says}");
+    }
+    let list = "schema: { properties: { filter: { type: string } } }, example: { filter: 'password,name' }";
+    assert_eq!(form(list), "password,name");
+}
+
 /// Wherever an example has one, and however it is written.
 #[test]
 fn a_secret_is_found_however_it_is_written() {

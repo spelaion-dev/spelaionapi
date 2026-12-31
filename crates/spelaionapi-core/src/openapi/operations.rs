@@ -70,7 +70,8 @@ impl<'a> Reader<'a> {
         }
         let mut collection = NewFolder {
             says: FolderDefaults {
-                description: self.described(info.and_then(|info| info.text("description")))?,
+                description: self
+                    .described(info.and_then(|info| info.text("description")), &place)?,
                 base_url: Some(format!("{{{{{BASE_URL}}}}}")),
                 auth,
                 ..FolderDefaults::default()
@@ -255,7 +256,7 @@ impl<'a> Reader<'a> {
             .text("description")
             .or_else(|| item.text("description"));
         let about: Vec<&str> = summary.into_iter().chain(about).collect();
-        request.description = self.described(Some(&about.join("\n\n")))?;
+        request.description = self.described(Some(&about.join("\n\n")), place)?;
 
         self.parameters(&mut request, &path, operation.of, place)?;
         self.body(&mut request, says, place)?;

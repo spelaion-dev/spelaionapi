@@ -196,6 +196,8 @@ fn a_whole_query_is_read_as_it_is_written() {
     // What is a secret is asked for, and a variable of the person's is never sent.
     let secret = "example: { password: hunter2, b: '{{token}}' }";
     assert_eq!(query(secret), "password={{password}}:true b=:true");
+    let empty = "example: { a: [], b: 1 }, schema: { required: [a] }";
+    assert_eq!(query(empty), "a=:false b=1:true");
     let own = "schema: { allOf: [{ properties: { a: {} }, required: [a] }, { $ref: '#/paths/~1a' }], properties: { api_key: {}, c: { type: object } }, required: [api_key] }";
     assert_eq!(query(own), "api_key={{api_key}}:true c=:false a=:true");
 }

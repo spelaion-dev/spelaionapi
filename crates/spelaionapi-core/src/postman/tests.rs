@@ -1626,6 +1626,9 @@ fn a_password_named_in_a_description_is_in_no_file() {
         format!("`api_key` = {SECRET}"),
         format!("<p>As ana. <b>Password</b>: <code>{SECRET}</code></p>"),
         format!("As ana, <b>password</b>: {SECRET}"),
+        format!("Use <password>{SECRET}</password> here"),
+        format!("With <a:Token type=\"x\">\n<b>{SECRET}</b>\n</a:Token>, go on."),
+        format!("Send Bearer <token>, as in <token>{SECRET}</token> or so"),
         format!("```json\n{{\"password\": \"{SECRET}\"}}\n```"),
         format!("{{\"password\": \"{SECRET}\"}}"),
         format!("https://ana:{SECRET}@a.example/"),
@@ -1653,6 +1656,9 @@ fn a_password_named_in_a_description_is_in_no_file() {
         "Log in with password: {{password}}",
         "**Password**: `{{password}}`",
         "Status: *open*, or `closed`",
+        "Send Bearer <token> and then <b>wait</b> for `<password>`",
+        "Use <password>{{password}}</password> here",
+        "Use <password></password> or <password/> here",
     ] {
         let (request, _) = one(json!({ "url": "http://a.example", "description": text }));
         assert_eq!(request.description.as_deref(), Some(text));
@@ -1727,7 +1733,9 @@ fn a_password_in_a_table_or_in_the_next_line_of_a_description_is_taken_out() {
 
 #[test]
 fn whatever_a_description_says_looking_at_it_ends() {
-    const PIECES: [&str; 40] = [
+    const PIECES: [&str; 42] = [
+        "<token>",
+        "</token>",
         "|",
         "|",
         "|",
