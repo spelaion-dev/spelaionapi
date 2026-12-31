@@ -6,7 +6,9 @@ mod document_guard;
 #[cfg(test)]
 pub(crate) const LOGIN: &str = "mutation Login($email: String!, $password: String!) {\n  login(\n    password: $password\n    email: $email\n  ) { id }\n}";
 
-pub(crate) use document_guard::{may_have_mutation, operations, starts_mutation};
+pub(crate) use document_guard::{
+    may_have_mutation, operations, starts_mutation, starts_mutation_in_parts,
+};
 
 use std::sync::LazyLock;
 

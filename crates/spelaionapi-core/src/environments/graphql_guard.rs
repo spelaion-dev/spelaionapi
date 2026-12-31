@@ -9,7 +9,7 @@ use serde::Deserialize;
 use serde::de::{Deserializer, IgnoredAny, MapAccess, SeqAccess, Visitor};
 use url::form_urlencoded;
 
-use crate::graphql::{may_have_mutation, operations, starts_mutation};
+use crate::graphql::{may_have_mutation, operations, starts_mutation, starts_mutation_in_parts};
 use crate::send::{BodyShown, Outgoing};
 
 /// The documents that `outgoing` asks a server to run and that have a mutation, or may have one:
@@ -102,8 +102,14 @@ fn documents_in(list: &str) -> Vec<String> {
 /// what this does not, such as a comma before the end.
 fn may_hide_mutation(body: &str, kind: &str) -> bool {
     let start = body.trim_start_matches(|c: char| c == '\u{feff}' || c.is_whitespace());
-    let has_documents = start.starts_with(['{', '[', '/']) || kind.contains("multipart/");
-    has_documents && (starts_mutation(body) || starts_mutation(&unescaped(body)))
+    let starts = if kind.contains("multipart/") {
+        starts_mutation_in_parts
+    } else if start.starts_with(['{', '[', '/']) {
+        starts_mutation
+    } else {
+        return false;
+    };
+    starts(body) || starts(&unescaped(body))
 }
 
 /// `text` with what its strings say, for who reads them as JSON does or with less care.
@@ -269,6 +275,7 @@ mod tests {
             ("http://a/?query=mutation M;query={a}", "", ""),
             ("http://a/?query=mutation&[query]={a}", "", ""),
             ("http://a/?query=mutation M&[query]=\"&query={a}", "", ""),
+            ("http://a/?query=mutation&[query]=\"&Query={a}", "", ""),
             ("http://a/", FORM, "query=mutation&query=%7Ba%7D"),
             ("http://a/", FORM, "query=mutation%7Ba%7D"),
             (
@@ -359,6 +366,49 @@ mod tests {
             let kind = "Multipart/form-data; boundary=x";
             let found = mutations(&sent("GET", "http://a/", kind, &body));
             assert_eq!(!found.is_empty(), is_one, "{name} {value}");
+        }
+    }
+
+    /// As in an address, some servers read as one the parts that are repeated.
+    #[test]
+    fn the_parts_of_a_body_are_looked_at_together_too() {
+        const QUERY: &str = "name=\"query\"";
+        for (parts, is_one) in [
+            (&[(QUERY, "mutation"), (QUERY, "{ a }")][..], true),
+            (&[(QUERY, "mutation M"), (QUERY, "{ a }")], true),
+            (&[(QUERY, "mutation"), (QUERY, "M"), (QUERY, "{ a }")], true),
+            (&[(QUERY, "mutation M("), (QUERY, "$a: Int) { a }")], true),
+            (&[(QUERY, "mutation, \t\r\n "), (QUERY, "{ a }")], true),
+            (
+                &[(QUERY, "{ a }"), (QUERY, "mutation"), (QUERY, "{ a }")],
+                true,
+            ),
+            (
+                &[
+                    (QUERY, "mutation"),
+                    ("name=\"[query]\"", "\""),
+                    ("name=Query", "{ a }"),
+                ],
+                true,
+            ),
+            (&[(QUERY, "query"), (QUERY, "{ a }")], false),
+            (
+                &[(QUERY, "query M("), (QUERY, "$a: Int) { mutation }")],
+                false,
+            ),
+            (&[(QUERY, "{ a }"), (QUERY, "{ b }")], false),
+            (&[(QUERY, "a mutation"), (QUERY, "page")], false),
+            (&[(QUERY, "{ a }"), (QUERY, "mutation")], false),
+        ] {
+            for end in ["\r\n", "\n"] {
+                let part = |(name, value): &(&str, &str)| {
+                    format!("--x{end}Content-Disposition: form-data; {name}{end}{end}{value}{end}")
+                };
+                let body = parts.iter().map(part).collect::<String>() + "--x--" + end;
+                let kind = "multipart/form-data; boundary=x";
+                let found = mutations(&sent("GET", "http://a/", kind, &body));
+                assert_eq!(!found.is_empty(), is_one, "{body}");
+            }
         }
     }
 

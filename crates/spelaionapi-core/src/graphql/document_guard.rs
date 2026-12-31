@@ -25,6 +25,19 @@ pub(crate) fn may_have_mutation(document: &str) -> bool {
 /// and what goes after it, with a name or not, with a `{` somewhere after. What is sought in
 /// another kind of server, as a metric that is called so, is none.
 pub(crate) fn starts_mutation(text: &str) -> bool {
+    starts_mutation_before(text, &SIGNS)
+}
+
+/// The same, in a body in parts. Some servers read as one those that are repeated, so it can go on
+/// in the next one, whatever that is called: `--` is what is between two, and is in no document.
+pub(crate) fn starts_mutation_in_parts(body: &str) -> bool {
+    starts_mutation_before(body, &SIGNS) || starts_mutation_before(body, &["--"])
+}
+
+/// What goes after `mutation` or its name. Where a comment ends is not the same for everybody.
+const SIGNS: [&str; 4] = ["(", "@", "{", "#"];
+
+fn starts_mutation_before(text: &str, signs: &[&str]) -> bool {
     let is_of_name = |c: char| c.is_ascii_alphanumeric() || c == '_';
     // More than what is a space there: not every server says the same.
     let is_space = |c: char| c.is_whitespace() || c.is_control() || matches!(c, ',' | '\u{feff}');
@@ -40,10 +53,8 @@ pub(crate) fn starts_mutation(text: &str) -> bool {
         let name = after.trim_start_matches(is_space);
         let after = name.trim_start_matches(is_of_name);
         let after = after.trim_start_matches(is_space);
-        // Where a comment ends is not the same for everybody.
-        [name, after]
-            .iter()
-            .any(|rest| rest.starts_with(['(', '@', '{', '#']))
+        let is_before = |rest: &str| signs.iter().any(|sign| rest.starts_with(sign));
+        is_before(name) || is_before(after)
     })
 }
 
