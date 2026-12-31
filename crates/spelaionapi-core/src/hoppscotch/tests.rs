@@ -1051,3 +1051,28 @@ fn it_arrives_with_the_files_of_other_programs() {
         "GET http://h.example/h\n"
     );
 }
+
+/// A server, who sends and what a variable is worth are never made up (ADR-008).
+#[test]
+fn what_is_made_up_there_is_made_up_here() {
+    let with = |endpoint: &str, value: &str| {
+        let row = json!({ "key": "X-Of", "value": value, "active": true, "description": "" });
+        sends(json!({ "endpoint": endpoint, "headers": [row] }))
+    };
+    let told = with(
+        "http://a.example/<<$guid>>?at=<<$timestamp>>",
+        "<<$isoTimestamp>>",
+    );
+    let is_made_up = regex::Regex::new(
+        r"^GET http://a\.example/[0-9a-f-]{36}\?at=\d{10}\nx-of: \d{4}-[0-9T:.-]+Z\n$",
+    );
+    assert!(is_made_up.unwrap().is_match(&told), "{told}");
+    for (endpoint, value, to) in [
+        ("http://<<$guid>>.example", "", "guid"),
+        ("http://a.example", "<<$nobody>>", "nobody"),
+        ("http://a.example", "<<$guid.a>>", "guid_a"),
+    ] {
+        let told = with(endpoint, value);
+        assert_eq!(told, format!("the variable `dynamic.{to}` has no value"));
+    }
+}

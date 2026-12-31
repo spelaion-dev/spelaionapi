@@ -118,7 +118,10 @@ fn tag(inside: &str) -> Piece {
     let name: String = inside.chars().take_while(is_of_a_name).take(30).collect();
     let shown = format!("{{% {name} … %}}");
     if let Some(name) = made_up(inside) {
-        return Piece::MadeUp { name, shown };
+        return Piece::MadeUp {
+            name: name.to_owned(),
+            shown,
+        };
     }
     Piece::Worked {
         called: if name.is_empty() { "tag" } else { &name }.to_owned(),

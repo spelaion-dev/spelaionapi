@@ -1138,3 +1138,26 @@ fn what_is_not_as_it_should_be_stops_nothing() {
     let none = Arrived::of(&[&export(json!({}))]);
     assert!(none.import.collections().is_empty() && none.environments().is_empty());
 }
+
+/// Seconds are made up here with the name `timestamp`, and none of these is so many seconds.
+#[test]
+fn a_time_that_is_worked_out_is_not_made_up_as_another() {
+    for (written, to) in [
+        ("timestamp.unixMillis()", "timestamp_unixMillis"),
+        ("timestamp.iso8601(date='2020-01-01')", "timestamp_iso8601"),
+        ("timestamp.format(format='yyyy')", "timestamp_format"),
+        ("timestamp.unix(date='2020-01-01')", "timestamp_unix"),
+        ("timestamp()", "timestamp_2"),
+        ("guid(a='b')", "guid_2"),
+        ("uuid.v4()", "uuid.v4"),
+    ] {
+        let value = format!("${{[ {written} ]}}");
+        let headers = json!([{ "enabled": true, "name": "X-At", "value": value }]);
+        let (name, _) = written.split_once('(').unwrap();
+        let arrived = Arrived::of(&[&small(&[request(json!({ "headers": headers }))], json!({}))]);
+        let (from, to) = (format!("${{[ {name}(…) ]}}"), format!("dynamic.{to}"));
+        let told = arrived.sends("Shop", "Shop/One");
+        assert_eq!(told, format!("the variable `{to}` has no value"));
+        arrived.tells("", &What::Dynamic { from, to });
+    }
+}

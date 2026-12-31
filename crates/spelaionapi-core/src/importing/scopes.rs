@@ -7,6 +7,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use serde_json::{Value, json};
 
 use crate::collections::is_variable_name;
+use crate::made_up;
 use crate::postman::{A_ROW, AGAIN, LeftOut, What, Work, as_variable, for_people};
 use crate::secrets::is_secret_name;
 
@@ -29,7 +30,7 @@ pub(crate) enum Piece {
     },
     /// The same, of what is made up here too when it is sent (ADR-008): its name, with its `$`.
     MadeUp {
-        name: &'static str,
+        name: String,
         shown: String,
     },
     /// The same, of a secret that its program keeps in another place, or asks for: here it is
@@ -739,8 +740,8 @@ impl Scopes {
                 }
                 Piece::MadeUp { name, shown } => {
                     // Where nothing is made up it is a variable, and is told so.
-                    self.shown.entry(name.to_owned()).or_insert(shown);
                     now.push_str(&format!("{{{{{name}}}}}"));
+                    self.shown.entry(name).or_insert(shown);
                 }
                 Piece::Kept {
                     called,
@@ -759,15 +760,20 @@ impl Scopes {
         now
     }
 
-    /// `$uuid`, and `$uuid_2` for another one that is not written the same.
+    /// `$uuid`, and `$uuid_2` for another one that is not written the same. Never what is made up
+    /// here with the same name: it would be sent, and nobody knows that it is the same thing.
     fn worked_out(&mut self, called: &str, shown: String, whole: String) -> String {
         if let Some(there) = self.worked.get(&whole) {
             return there.clone();
         }
-        let base = format!("${}", as_variable(&for_people(called)));
+        let mut base = format!("${}", as_variable(&for_people(called)));
+        if made_up::is_one(&base) {
+            // What is after a dot is only a label here, and there it can be another thing.
+            base = base.replace('.', "_");
+        }
         let mut name = base.clone();
         let next = self.next.entry(base.to_lowercase()).or_insert(2);
-        while self.shown.contains_key(&name) {
+        while self.shown.contains_key(&name) || made_up::is_one(&name) {
             name = format!("{base}_{next}");
             *next += 1;
         }
