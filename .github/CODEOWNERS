@@ -24,6 +24,7 @@
 /crates/spelaionapi-core/src/hoppscotch/  @petilolz @frglez
 /crates/spelaionapi-core/src/har/  @petilolz @frglez
 /crates/spelaionapi-core/src/http_files/  @petilolz @frglez
+/crates/spelaionapi-core/src/curl/  @petilolz @frglez
 
 # What `spelaionapi check` refuses in a team's folder.
 /crates/spelaionapi-core/src/check/  @petilolz @frglez
