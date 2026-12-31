@@ -267,6 +267,24 @@ fn make_old(file: &Path) {
         .unwrap();
 }
 
+/// Waits until `is_so`, for a time that no computer takes.
+fn wait_until(is_so: &dyn Fn() -> bool) -> bool {
+    let start = std::time::Instant::now();
+    while !is_so() && start.elapsed() < Duration::from_secs(30) {
+        std::thread::sleep(Duration::from_millis(20));
+    }
+    is_so()
+}
+
+/// Whether `left` goes when it is asked for. On Windows an antivirus opens each new file for a
+/// moment, and one that somebody has open stays until the next time.
+fn goes_with(ask: &dyn Fn(), left: &Path) -> bool {
+    wait_until(&|| {
+        ask();
+        !left.exists()
+    })
+}
+
 /// It has all that the file says, keys too.
 #[test]
 fn what_an_app_that_ended_halfway_left_is_deleted() {
@@ -307,21 +325,19 @@ fn what_an_app_that_ended_halfway_left_is_deleted() {
     // only looks.
     for ask in [&set_up as &dyn Fn(), &set_up, &look] {
         fs::write(&left, "{}").unwrap();
-        ask();
-        // It may be of an app that locks nothing.
-        assert_eq!(left.exists(), cfg!(not(windows)));
-        if left.exists() {
-            make_old(&left);
+        if cfg!(not(windows)) {
+            // It may be of an app that locks nothing.
             ask();
-            assert!(!left.exists());
+            assert!(left.exists());
+            make_old(&left);
         }
+        assert!(goes_with(ask, &left));
         for one in &stay {
             assert!(one.exists(), "{}", one.display());
         }
     }
     drop(other_app);
-    look();
-    assert!(!writing.exists());
+    assert!(goes_with(&look, &writing));
 }
 
 /// Where the tests that need another app say which file it writes.
@@ -358,13 +374,6 @@ fn what_another_app_is_writing_is_left_alone_until_it_is_killed() {
     fs::write(&file, "{}").unwrap();
     let mut other = other_app("an_app_that_never_ends_writing", &file);
     let left = new_file_of(&file, other.id());
-    let wait_until = |is_so: &dyn Fn() -> bool| {
-        let start = std::time::Instant::now();
-        while !is_so() && start.elapsed() < Duration::from_secs(30) {
-            std::thread::sleep(Duration::from_millis(20));
-        }
-        is_so()
-    };
     // It is locked before anything is written in it.
     let is_written = || fs::metadata(&left).is_ok_and(|left| left.len() > 0);
     let began = wait_until(&is_written);
