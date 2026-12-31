@@ -5,12 +5,12 @@
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
-use hyper::header::{HeaderName, HeaderValue, InvalidHeaderValue};
+use hyper::header::{HeaderValue, InvalidHeaderValue};
 use url::form_urlencoded;
 
 use super::content::For;
 use super::draft::DraftProblem;
-use super::outgoing::OutgoingProblem;
+use super::outgoing::{OutgoingProblem, read_header_name};
 use super::signing::{AwsKeys, Goes, Jwt, Says, Signs};
 use crate::collections::{ApiKeyPlace, Auth, Together};
 
@@ -46,12 +46,15 @@ pub(super) fn check_auth(given: &Together) -> Result<(), DraftProblem> {
         }
     }
     // `Host` would take the request, with the credentials that other folders give, to another of
-    // the servers that are there; the others say how what is sent is read.
-    const OTHERS: [&str; 6] = [
+    // the servers that are there; the others say how what is sent is read, or are of the
+    // connection, and by HTTP/2 it would go without them.
+    const OTHERS: [&str; 8] = [
         "host",
         "content-type",
         "content-encoding",
         "connection",
+        "keep-alive",
+        "proxy-connection",
         "upgrade",
         "te",
     ];
@@ -157,11 +160,8 @@ pub(super) fn written(
                         let problem = OutgoingProblem::NotHeaderValue { name };
                         return Err(DraftProblem::Outgoing(problem));
                     }
-                    let Ok(read) = HeaderName::from_bytes(name.as_bytes()) else {
-                        let problem = OutgoingProblem::NotHeaderName { name };
-                        return Err(DraftProblem::Outgoing(problem));
-                    };
-                    Goes::Header { name: read, before }
+                    let name = read_header_name(&name).map_err(DraftProblem::Outgoing)?;
+                    Goes::Header { name, before }
                 }
                 ApiKeyPlace::Query => Goes::Parameter { name, before },
             };

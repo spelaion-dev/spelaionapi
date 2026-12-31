@@ -6,7 +6,7 @@ use std::ops::Range;
 use std::sync::{Arc, LazyLock};
 
 use hyper::header::{
-    ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, HOST, HeaderMap, HeaderName,
+    ACCEPT, ACCEPT_ENCODING, CONTENT_LENGTH, CONTENT_TYPE, COOKIE, HOST, HeaderMap, HeaderName,
     HeaderValue, TRANSFER_ENCODING, USER_AGENT,
 };
 use hyper::http::uri::{Authority, PathAndQuery};
@@ -172,6 +172,13 @@ impl Outgoing {
             let value = String::from_utf8_lossy(value.as_bytes()).into_owned();
             (name.as_str().to_owned(), value)
         })
+    }
+
+    /// Whether the person says what goes in its `Cookie`, also with what is made when it is sent.
+    pub(super) fn says_cookies(&self) -> bool {
+        let signs = self.signs.as_ref();
+        let made = signs.map_or_else(Vec::new, |signs| signs.header_names());
+        self.headers.contains_key(COOKIE) || made.iter().any(|name| COOKIE == **name)
     }
 
     /// The headers that it is signed with, which are not among those, with `later` in the place of
@@ -446,20 +453,29 @@ pub(crate) fn read_method(method: &str) -> Result<Method, OutgoingProblem> {
     Method::from_bytes(method.as_bytes()).map_err(|_| OutgoingProblem::NotMethod)
 }
 
-/// A header that a person wrote. None can write another one, nor what says how long the body is.
-pub(crate) fn read_header(
-    name: &str,
-    value: &str,
-) -> Result<(HeaderName, HeaderValue), OutgoingProblem> {
+/// The name of a header that a person wrote, also of one whose value is made later. None can write
+/// another one, nor what says how long the body is.
+pub(super) fn read_header_name(name: &str) -> Result<HeaderName, OutgoingProblem> {
     let own = || name.to_owned();
     let read = HeaderName::from_bytes(name.as_bytes())
         .map_err(|_| OutgoingProblem::NotHeaderName { name: own() })?;
     if read == CONTENT_LENGTH || read == TRANSFER_ENCODING {
         return Err(OutgoingProblem::HeaderOfTheBody { name: own() });
     }
+    Ok(read)
+}
+
+/// A header that a person wrote.
+pub(crate) fn read_header(
+    name: &str,
+    value: &str,
+) -> Result<(HeaderName, HeaderValue), OutgoingProblem> {
+    let read = read_header_name(name)?;
     // Bytes and not text: a value outside ASCII goes as UTF-8.
-    let value = HeaderValue::from_bytes(value.as_bytes())
-        .map_err(|_| OutgoingProblem::NotHeaderValue { name: own() })?;
+    let value =
+        HeaderValue::from_bytes(value.as_bytes()).map_err(|_| OutgoingProblem::NotHeaderValue {
+            name: name.to_owned(),
+        })?;
     Ok((read, value))
 }
 

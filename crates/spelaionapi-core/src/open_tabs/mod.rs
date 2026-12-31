@@ -684,9 +684,55 @@ mod tests {
             name: None,
             prefix: None,
         };
+        // What a token says is written as it is in the tab, and can have a secret too.
+        let saying = |password: &str| match jwt("{{key}}") {
+            Auth::Jwt {
+                algorithm,
+                key,
+                expires_in,
+                place,
+                name,
+                prefix,
+                ..
+            } => Auth::Jwt {
+                algorithm,
+                key,
+                claims: format!("{{ \"sub\": \"ana\", \"password\": \"{password}\" }}"),
+                header: None,
+                expires_in,
+                place,
+                name,
+                prefix,
+            },
+            other => other,
+        };
+        let headed = |key_of_it: &str| match jwt("{{key}}") {
+            Auth::Jwt {
+                algorithm,
+                key,
+                claims,
+                expires_in,
+                place,
+                name,
+                prefix,
+                ..
+            } => Auth::Jwt {
+                algorithm,
+                key,
+                claims,
+                header: Some(format!("{{ \"api_key\": \"{key_of_it}\" }}")),
+                expires_in,
+                place,
+                name,
+                prefix,
+            },
+            other => other,
+        };
         for (auth, kept, named) in [
             (jwt("hunter2"), jwt(""), true),
             (jwt("{{key}}"), jwt("{{key}}"), false),
+            (saying("hunter2"), saying(""), true),
+            (headed("hunter2"), headed(""), true),
             (basic("hunter2"), basic(""), true),
             (basic("{{password}}"), basic("{{password}}"), false),
             (bearer("hunter2"), bearer(""), true),

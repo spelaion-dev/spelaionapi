@@ -139,7 +139,7 @@ struct Shared {
 impl Shared {
     /// The `Cookie` that goes with `outgoing`. Whoever writes one says all that goes in it.
     fn cookie_for(&self, environment: &Option<String>, outgoing: &Outgoing) -> Option<String> {
-        let own = outgoing.headers.contains_key(COOKIE);
+        let own = outgoing.says_cookies();
         let now = SystemTime::now();
         (!own)
             .then(|| self.cookies.header_for(environment, outgoing, now))

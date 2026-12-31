@@ -303,8 +303,8 @@
     "credentialElsewhere": "«{{name}}» es una credencial de {{file}} para su propio servidor, y la dirección o su cabecera Host es de otro. No se ha enviado nada.",
     "variableInName": "El nombre «{{name}}» lleva una variable, y solo puede llevarla un valor. No se ha enviado nada.",
     "colonInUser": "El usuario lleva «:», que es lo que lo separa de la contraseña. No se ha enviado nada.",
-    "noKeyName": "La clave de API no tiene nombre: escríbelo en Autenticación. No se ha enviado nada.",
-    "keyInHeader": "Una clave de API no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada.",
+    "noKeyName": "La cabecera o el parámetro de la autenticación no tiene nombre: escríbelo en Autenticación. No se ha enviado nada.",
+    "keyInHeader": "La autenticación no puede ir en la cabecera «{{name}}», que dice otra cosa. No se ha enviado nada.",
     "notForAws": {
       "accessKey": "La clave de acceso de la firma de AWS está vacía, o tiene un espacio, «/» o «,». No se ha enviado nada.",
       "secretKey": "La clave secreta de la firma de AWS está vacía, o tiene un espacio o un salto de línea delante o detrás. No se ha enviado nada.",

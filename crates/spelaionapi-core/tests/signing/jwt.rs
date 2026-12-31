@@ -238,7 +238,14 @@ async fn a_folder_sends_its_token_and_neither_it_nor_its_key_is_in_the_history()
     let sent = bearer(&heard.last());
     assert_eq!(reads.claims(&sent).unwrap()["sub"], "ana");
     let signature = sent.rsplit('.').next().unwrap();
-    for secret in [&sent, signature, line_of(&private)] {
+    // Without its signature too: one that is hidden alone leaves the rest.
+    let (rest, _) = sent.rsplit_once('.').unwrap();
+    let bytes = rest.bytes().map(|byte| format!("{byte:02x}"));
+    let bytes = bytes.collect::<Vec<_>>().join(" ");
+    let told = heard.last().told();
+    assert!(told.contains(&format!("it was {signature} of")), "{told}");
+    assert!(told.contains(&bytes), "{told}");
+    for secret in [&sent, signature, &bytes, line_of(&private)] {
         assert!(!person.history_has(secret), "{secret}");
         assert!(!format!("{:?}", past.state).contains(secret), "{secret}");
     }
@@ -262,6 +269,37 @@ async fn nor_is_one_that_is_typed() {
     for secret in [&sent, sent.rsplit('.').next().unwrap(), "typed by hand"] {
         assert!(!person.history_has(secret), "{secret}");
     }
+}
+
+/// Whoever says what goes in `Cookie` says all of it, be it a key or a token: one that was kept
+/// does not take its place.
+#[tokio::test]
+async fn one_that_goes_as_a_cookie_is_not_changed_for_one_that_was_kept() {
+    let (server, heard) = aws(vec![(
+        "/in",
+        "200 OK\r\nSet-Cookie: s=kept-one; Path=/".to_owned(),
+    )])
+    .await;
+    let (person, _, reads) = person();
+    let base = format!("base_url = \"{}\"\n", at(&server, ""));
+    person.send(from_folder("/in".into()), &base).await;
+    person.send(from_folder("/a".into()), &base).await;
+    assert_eq!(heard.last().header("cookie").unwrap(), "s=kept-one");
+
+    let folder = folder(&server, "name = \"Cookie\"\nprefix = \"\"\n");
+    person.send(from_folder("/a".into()), &folder).await;
+    let sent = heard.last().header("cookie").unwrap().to_owned();
+    assert_eq!(reads.claims(&sent).unwrap()["sub"], "ana");
+    assert!(!person.history_has(&sent));
+
+    let mut draft = from_folder("/a".into());
+    draft.auth = Some(Auth::ApiKey {
+        name: "Cookie".into(),
+        value: "s=of-the-key".into(),
+        place: ApiKeyPlace::Header,
+    });
+    person.send(draft, &base).await;
+    assert_eq!(heard.last().header("cookie").unwrap(), "s=of-the-key");
 }
 
 #[tokio::test]

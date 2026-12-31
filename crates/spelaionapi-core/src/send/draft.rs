@@ -80,10 +80,10 @@ pub enum DraftProblem {
     TwoCredentials,
     #[error("a user name has no `:`: it is what separates it from the password")]
     ColonInUser,
-    #[error("the API key has no name")]
+    #[error("the header or the parameter of the authentication has no name")]
     NoKeyName,
     /// It would say which server the request is for, and not who sends it.
-    #[error("an API key cannot be in the header `{name}`")]
+    #[error("the authentication cannot be in the header `{name}`")]
     KeyInHeader { name: String },
     #[error("the `{field}` that AWS is told is empty, or has what it cannot have")]
     NotForAws { field: AwsField },
@@ -1157,9 +1157,32 @@ mod tests {
             let nameless = with_auth("http://a", key(name, "hunter2", ApiKeyPlace::Query));
             assert_eq!(refused(&nameless), DraftProblem::NoKeyName);
         }
-        for name in ["Host", " host", "content-type", "Connection", "TE"] {
-            let told = refused(&with_auth("http://a", key(name, "x", ApiKeyPlace::Header)));
-            assert!(matches!(told, DraftProblem::KeyInHeader { .. }), "{name}");
+        let in_header = |name: &str| {
+            let place = Some(ApiKeyPlace::Header);
+            [
+                key(name, "x", ApiKeyPlace::Header),
+                token(None, Some(name), None),
+                token(place, Some(name), Some("")),
+            ]
+        };
+        let own = ["Host", " host", "content-type", "Connection", "TE"];
+        // By HTTP/2 these are not sent, with nothing said.
+        for name in own.into_iter().chain(["Keep-Alive", "proxy-connection"]) {
+            for auth in in_header(name) {
+                let told = refused(&with_auth("http://a", auth));
+                assert!(matches!(told, DraftProblem::KeyInHeader { .. }), "{name}");
+                // It can be either.
+                assert!(!told.to_string().contains("API key"), "{told}");
+            }
+        }
+        // They say where the body ends, and what they have is written again for each send.
+        for name in ["Content-Length", "transfer-encoding"] {
+            for auth in in_header(name) {
+                let told = refused(&with_auth("http://a", auth));
+                let name = name.to_owned();
+                let expected = OutgoingProblem::HeaderOfTheBody { name };
+                assert_eq!(told, DraftProblem::Outgoing(expected));
+            }
         }
         // It ends the header and starts another, and no error repeats it.
         for auth in [

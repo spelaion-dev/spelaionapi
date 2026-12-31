@@ -303,8 +303,8 @@
     "credentialElsewhere": "“{{name}}” is a credential of {{file}} for its own server, and the address or its Host header is of another one. Nothing was sent.",
     "variableInName": "The name “{{name}}” has a variable, and only a value can have one. Nothing was sent.",
     "colonInUser": "The user has a “:”, which is what separates it from the password. Nothing was sent.",
-    "noKeyName": "The API key has no name: write it in Authentication. Nothing was sent.",
-    "keyInHeader": "An API key cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
+    "noKeyName": "The header or the parameter of the authentication has no name: write it in Authentication. Nothing was sent.",
+    "keyInHeader": "The authentication cannot go in the header “{{name}}”, which says something else. Nothing was sent.",
     "notForAws": {
       "accessKey": "The access key of the AWS signature is empty, or has a space, “/” or “,”. Nothing was sent.",
       "secretKey": "The secret key of the AWS signature is empty, or has a space or a new line around it. Nothing was sent.",
