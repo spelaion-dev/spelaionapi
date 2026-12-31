@@ -270,18 +270,30 @@ fn make_old(file: &Path) {
 /// Waits until `is_so`, for a time that no computer takes.
 fn wait_until(is_so: &dyn Fn() -> bool) -> bool {
     let start = std::time::Instant::now();
-    while !is_so() && start.elapsed() < Duration::from_secs(30) {
+    // Once it is so it is not looked at again: looking can be asking the app for something.
+    while !is_so() {
+        if start.elapsed() > Duration::from_secs(30) {
+            return false;
+        }
         std::thread::sleep(Duration::from_millis(20));
     }
-    is_so()
+    true
 }
 
-/// Whether `left` goes when it is asked for. On Windows an antivirus opens each new file for a
-/// moment, and one that somebody has open stays until the next time.
-fn goes_with(ask: &dyn Fn(), left: &Path) -> bool {
-    wait_until(&|| {
+/// Whether what `leave` leaves, `left`, goes the first time that it is asked for. On Windows an
+/// antivirus opens each new file for a moment, and one that somebody has open stays until the next
+/// time: there are a few tries, each a first time and with more time for whoever has it open.
+fn goes_at_once(leave: &dyn Fn(), ask: &dyn Fn(), left: &Path) -> bool {
+    let is_gone = || {
         ask();
         !left.exists()
+    };
+    (0..20).any(|before| {
+        leave();
+        std::thread::sleep(Duration::from_millis(50) * before);
+        let is_at_once = is_gone();
+        assert!(is_at_once || wait_until(&is_gone), "it stays");
+        is_at_once
     })
 }
 
@@ -323,21 +335,37 @@ fn what_an_app_that_ended_halfway_left_is_deleted() {
     let look = || assert_eq!(setup_of(McpClient::Cursor, &file, &program()), Setup::Ready);
     // The second one finds our entry as it has to be. After it nobody asks for it again, and the page
     // only looks.
-    for ask in [&set_up as &dyn Fn(), &set_up, &look] {
-        fs::write(&left, "{}").unwrap();
-        if cfg!(not(windows)) {
-            // It may be of an app that locks nothing.
-            ask();
-            assert!(left.exists());
-            make_old(&left);
-        }
-        assert!(goes_with(ask, &left));
+    for (ask, has_ours) in [
+        (&set_up as &dyn Fn(), false),
+        (&set_up, true),
+        (&look, true),
+    ] {
+        let leave = || {
+            fs::write(&left, "{}").unwrap();
+            if cfg!(not(windows)) {
+                // It may be of an app that locks nothing.
+                ask();
+                assert!(left.exists());
+                make_old(&left);
+            }
+            if !has_ours {
+                fs::remove_file(&file).unwrap_or_default();
+            }
+        };
+        assert!(goes_at_once(&leave, ask, &left));
         for one in &stay {
             assert!(one.exists(), "{}", one.display());
         }
     }
     drop(other_app);
-    assert!(goes_with(&look, &writing));
+    // The first try is with the one that the other app had open.
+    let leave = || {
+        if !writing.exists() {
+            fs::write(&writing, "{}").unwrap();
+            make_old(&writing);
+        }
+    };
+    assert!(goes_at_once(&leave, &look, &writing));
 }
 
 /// Where the tests that need another app say which file it writes.
