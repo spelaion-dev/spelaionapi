@@ -313,6 +313,14 @@ async fn what_is_shown_is_what_arrives() {
         },
         graphql("POST"),
         graphql("GET"),
+        Draft {
+            auth: Some(aws("{{api_key}}", "{{password}}", None)),
+            ..graphql("POST")
+        },
+        Draft {
+            auth: Some(aws("{{api_key}}", "{{password}}", None)),
+            ..graphql("GET")
+        },
     ];
     let worth = [("password", SECRET), ("api_key", "k3y")];
     let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);

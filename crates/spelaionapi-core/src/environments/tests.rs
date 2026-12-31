@@ -12,7 +12,9 @@ use spelaion_files::secret_programs::{ProgramFailure, Programs};
 use spelaion_files::secret_reading::SecretSources;
 
 use super::*;
-use crate::collections::{Body, CollectionsFolder, Content, GraphQl, GraphQlDocument, Part, Row};
+use crate::collections::{
+    Auth, Body, CollectionsFolder, Content, GraphQl, GraphQlDocument, Part, Row,
+};
 use crate::problem::ProblemReason;
 use crate::proxy::PersonsProxy;
 use crate::send::{Draft, DraftProblem, Outgoing};
@@ -972,6 +974,31 @@ fn a_graphql_mutation_is_asked_about_by_any_method_and_wherever_it_is() {
     // Where nothing is asked about, neither is this.
     person.environment("e", "env = \"dev\"");
     assert_eq!(person.asks(asked("POST", query("mutation { a }"))), None);
+}
+
+/// As AppSync wants it.
+#[test]
+fn a_graphql_request_that_is_signed_for_aws_is_asked_about_as_any_other() {
+    let person = Person::with(GUARDED);
+    for (text, by_get, by_post) in [
+        ("mutation { a }", Some(Why::Mutation), Some(Why::Mutation)),
+        ("{ a }", None, Some(Why::Changes)),
+    ] {
+        for (method, why) in [("GET", by_get), ("POST", by_post)] {
+            let query = text.to_owned();
+            let signed = Draft {
+                auth: Some(Auth::Aws {
+                    access_key: "AKID".into(),
+                    secret_key: "typed".into(),
+                    session_token: None,
+                    region: "eu-west-1".into(),
+                    service: "appsync".into(),
+                }),
+                ..asked(method, GraphQlDocument::Query { query })
+            };
+            assert_eq!(person.asks(signed), why, "{method} {text}");
+        }
+    }
 }
 
 /// An answer can point to another request, on the same server.
