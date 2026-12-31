@@ -225,9 +225,11 @@ impl Outgoing {
     }
 }
 
-/// Where the name of a part is, in its headers. `piece` is there in one that comes in several.
+/// Where the name of a part is, in its headers. `piece` is there in one that comes in several. Some
+/// servers put a line together with the one before, though it starts in the middle of a word.
 static NAME_OF_PART: LazyLock<Regex> = LazyLock::new(|| {
-    Regex::new(r"(?i)[^\w\-]name(?<piece>\*\d+)?\*?[ \t]*=").expect("a regular expression")
+    let name = r"(?<name>n~a~m~e)~(?<piece>\*\d+)?\*?[ \t]*~=".replace('~', r"(?:\r?\n)?");
+    Regex::new(&format!(r"(?i)[^\w\-]{name}")).expect("a regular expression")
 });
 
 /// What some servers take for the name of a part that has no other.
@@ -236,13 +238,13 @@ static ID_OF_PART: LazyLock<Regex> =
 
 /// The line with nothing that ends the headers of a part, as each server takes it: with spaces or
 /// without them, and with the same end in both lines or with any. They are looked for apart, as one
-/// that some take can come before the one that others do. The last one is what all of them take.
-static ENDS_OF_HEADERS: LazyLock<[Regex; 8]> = LazyLock::new(|| {
+/// that some take can come before the one that others do. `\n\n` alone is always one of
+/// the others. The last one is what all of them take.
+static ENDS_OF_HEADERS: LazyLock<[Regex; 7]> = LazyLock::new(|| {
     [
         r"\r?\n[ \t]*\r?\n",
         r"\r?\n\r?\n",
         r"\n[ \t]*\n",
-        r"\n\n",
         r"\r[ \t]*\r",
         r"\r\r",
         r"\r\n[ \t]*\r\n",
@@ -288,13 +290,14 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
     let mut unknown = BTreeSet::new();
     let names = NAME_OF_PART.captures_iter(body).filter_map(|found| {
         let is_piece = found.name("piece").is_some();
-        let found = found.get_match();
-        is_in_headers(found.start()).then_some((found, is_piece))
+        // Not what is before it, which can be the end of the headers.
+        let start = found.name("name")?.start();
+        is_in_headers(start).then_some((found.get_match(), is_piece))
     });
     // A part may have nothing but this one: it counts wherever it is.
     let ids = ID_OF_PART.find_iter(body).map(|found| (found, false));
     for (found, is_piece) in names.chain(ids) {
-        let rest = body[found.end()..].trim_start_matches([' ', '\t']);
+        let rest = body[found.end()..].trim_start_matches([' ', '\t', '=']);
         let (rest, is_end): (_, fn(char) -> bool) = match rest.strip_prefix(['"', '\'']) {
             // After `UTF-8`, `name*=` has two of the others. Only in these: many names that nothing
             // closes would each have the rest of the line.
@@ -324,9 +327,17 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
             unknown.extend(ends);
             continue;
         }
+        let mut names = names_read_in(name);
+        if near[name.len()..].starts_with(['\r', '\n']) {
+            match name_in_lines(near, is_end) {
+                Some(joined) => names.extend(names_read_in(&joined)),
+                None if near.len() < rest.len() => unknown.extend(ends.iter().copied()),
+                None => {}
+            }
+        }
         for end in ends {
             let line = start_of_line(&body[end..]);
-            fields.extend(names_read_in(name).map(|name| (name, line.clone())));
+            fields.extend(names.iter().map(|name| (name.clone(), line.clone())));
         }
     }
     let unknown = unknown.into_iter();
@@ -335,13 +346,43 @@ fn fields_of_parts(body: &str) -> Vec<(String, String)> {
 }
 
 /// What servers can take `written` for: as it is, and without what some take off, which is a `\` before
-/// a letter, `%5F`, and the `UTF-8''` of a `name*=`.
-fn names_read_in(written: &str) -> impl Iterator<Item = String> {
+/// a letter, `%5F`, the `UTF-8''` of a `name*=`, and all that comes after what ends a name for them.
+fn names_read_in(written: &str) -> BTreeSet<String> {
+    const ENDS: [char; 5] = ['"', '\'', '[', ';', '='];
+    let is_plain = |c: char| c.is_ascii_alphanumeric() || matches!(c, '_' | '-');
+    if written.chars().all(is_plain) {
+        return BTreeSet::from([written.to_owned()]);
+    }
     let plain = written.replace('\\', "");
     let own = plain.rsplit('\'').next().unwrap_or_default();
     let read = percent_decode_str(own).decode_utf8_lossy().into_owned();
-    let is_other = read != written;
-    std::iter::once(written.to_owned()).chain(is_other.then_some(read))
+    let start = |text: &str| text.split(ENDS).next().unwrap_or_default().to_owned();
+    let starts = [start(&plain), start(&read)];
+    let starts = starts.into_iter().filter(|start| !start.is_empty());
+    let mut names = BTreeSet::from_iter(starts);
+    names.extend([written.to_owned(), read]);
+    names
+}
+
+/// The name that `text` starts with when its lines, up to one with nothing, are read as one. `None`:
+/// it does not end there.
+fn name_in_lines(text: &str, is_end: fn(char) -> bool) -> Option<String> {
+    let mut name = String::new();
+    let mut is_after_end = false;
+    for letter in text.chars() {
+        match letter {
+            '\n' if is_after_end => return Some(name),
+            '\n' => is_after_end = true,
+            '\r' => {}
+            ' ' | '\t' | '=' | '"' | '\'' if name.is_empty() => is_after_end = false,
+            _ if is_end(letter) => return Some(name),
+            _ => {
+                is_after_end = false;
+                name.push(letter);
+            }
+        }
+    }
+    None
 }
 
 /// The first line of `text` or, of a long one, its start and `…`, so that it is never taken for a
@@ -642,6 +683,64 @@ mod tests {
                 "Content-Disposition: form-data; name=\" name=\"_method\"\r\n\r\n",
                 "DELETE",
             ),
+            // What ends the name for some servers, and is a part of it for others.
+            (
+                "Content-Disposition: form-data; name=_method\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=_method'\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=_method[\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=_method[]\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=_method=x\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\"_method;\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\"%5Fmethod;x\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name==_method\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name= =\"_method\"\r\n\r\n",
+                "DELETE",
+            ),
+            // A line that goes on in the next one, wherever it is cut.
+            (
+                "Content-Disposition: form-data; na\nme=_method\n\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; n\r\name\r\n=\"_method\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\"_met\r\nhod\"\r\n\r\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=_met\nhod\n\n",
+                "DELETE",
+            ),
+            (
+                "Content-Disposition: form-data; name=\r\n\"_method\"\r\n\r\n",
+                "DELETE",
+            ),
             // What ends the headers for one server is a part of them for another.
             (
                 "Content-Disposition: form-data; name=\"_method\"\n\nGET\r\n\r\n",
@@ -690,6 +789,16 @@ mod tests {
             !fields.iter().any(|(name, _)| name == "_method"),
             "{fields:?}"
         );
+        // Also when it is the first that it has, and in a form written with `\n` alone.
+        for text in ["name*0=\"_met\"", "name=_method", "=_method"] {
+            let fields = parts(part("name=text", text) + &part("name=title", "Hello"));
+            assert_eq!(fields, [row("text", text), row("title", "Hello")]);
+        }
+        let head = "--x\nContent-Disposition: form-data; name=page\n\n";
+        let next = "--x\nContent-Disposition: form-data; name=title\n\nHello";
+        let page = "<form>\n<input name=\"_method\">";
+        let fields = parts(format!("{head}{page}\n{next}\n--x--"));
+        assert_eq!(fields, [row("page", "<form>"), row("title", "Hello")]);
         // It is one where servers may not agree on where the headers end, or for one that reads
         // what the field has as another part.
         for body in [
@@ -745,6 +854,8 @@ mod tests {
         for long in [format!("{most}a"), format!("_method\0{most}")] {
             assert_eq!(named(&long), [row("_method", "DELETE")], "{long}");
         }
+        let far = format!("\r\n{}_method", " ".repeat(200));
+        assert!(named(&far).contains(&row("_method", "DELETE")));
     }
 
     #[test]
