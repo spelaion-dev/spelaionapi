@@ -376,9 +376,69 @@ fn is_document(text: &str) -> bool {
     start.starts_with(['{', '[', '<']) || GRAPHQL.is_match(start)
 }
 
+/// In the place of what the variable number `at` is worth. No address, header nor body reads it in
+/// another way, nor takes it for the name of a secret.
+pub(crate) fn word(at: usize) -> String {
+    format!("zz{at}variablezz")
+}
+
+pub(crate) static WORDS: LazyLock<Regex> =
+    LazyLock::new(|| Regex::new("zz([0-9]+)variablezz").expect("a regular expression"));
+
+/// `text` as a JSON is read when a variable can be any piece of it. One of the `WORDS` that no
+/// string has is in the place of a number, or of a part of one, of a name, or of all that there is
+/// between two commas, as `"a": 1, "b": 2`.
+fn without_words(text: &str) -> Cow<'_, str> {
+    let is_of_a_number = |c: char| c.is_ascii_digit() || c == '-' || c == '.';
+    let mut json = String::new();
+    let mut from = 0;
+    // Until where it was read, and whether a string is open there.
+    let (mut at, mut is_in_string) = (0, false);
+    for found in WORDS.find_iter(text) {
+        while at < found.start() {
+            match text.as_bytes()[at] {
+                b'\\' if is_in_string => at += 1,
+                b'"' => is_in_string = !is_in_string,
+                _ => {}
+            }
+            at += 1;
+        }
+        if is_in_string {
+            continue;
+        }
+        json.push_str(&text[from..found.start()]);
+        from = found.end();
+        let rest = &text[from..];
+        let after = rest.trim_start();
+        let before = json.trim_end();
+        if after.starts_with(':') {
+            json.push_str("\"\"");
+        } else if before.ends_with(':')
+            || json.ends_with(is_of_a_number)
+            || rest.starts_with(is_of_a_number)
+        {
+            json.push('1');
+        } else {
+            // It is nothing, and one of the commas that are beside it goes with it.
+            let is_last = after.is_empty() || after.starts_with([',', '}', ']']);
+            let len = before.len() - usize::from(is_last && before.ends_with(','));
+            if before.ends_with(['{', '[']) && after.starts_with(',') {
+                from = text.len() - after.len() + 1;
+            }
+            json.truncate(len);
+        }
+    }
+    if from == 0 {
+        return Cow::Borrowed(text);
+    }
+    json.push_str(&text[from..]);
+    Cow::Owned(json)
+}
+
 /// Whether `text` is one JSON or several, one after another. It may have variables, and be half
 /// written: then all that it has until its end is of a JSON.
 fn is_json(text: &str) -> bool {
+    let text = &*without_words(text);
     let mut json = String::with_capacity(text.len());
     let mut from = 0;
     while let Some(len) = text[from..].find("{{") {
@@ -1911,6 +1971,47 @@ pub(crate) mod tests {
     }
 
     #[test]
+    fn a_json_with_words_in_the_place_of_its_variables_is_one() {
+        let with_words = |text: &str| text.replace('~', &word(0));
+        for text in [
+            r#"{"a": ~}"#,
+            r#"{"a": -~~.5, "b": 1~, "c": ~0}"#,
+            r#"{"a": "~", "b": "x\"~", "c": ["~:~@~", "~, ~"]}"#,
+            "[~]",
+            "[~, 1, ~, ~]",
+            "[~~, -~]",
+            "[~.5, ~0]",
+            r#"{~: 1, "a": 1, ~ : 2}"#,
+            "{~}",
+            r#"{~, ~, "a": 1}"#,
+            r#"{"a": 1, ~ , "b": 2, ~}"#,
+            // With a comma that the variable has.
+            r#"{"a": 1 ~}"#,
+            r#"{"a": "x"~, "b": [1]~}"#,
+            r#"{~ "a": 1}"#,
+            r#"{"a": 1, ~ "b": 2}"#,
+            "{\"a\": ~}\n{\"a\": ~}",
+            // Half written.
+            r#"{"a": 1, ~"#,
+            r#"{"a": "~"#,
+        ] {
+            assert!(is_json(&with_words(text)), "{text}");
+        }
+        for text in [
+            "[~] a",
+            "[a] ftp://ana:~@a/b",
+            "[~] token=~",
+            "{user=~, password=~}",
+            r#"{"a": x~}"#,
+            r#"{"a": ~x}"#,
+            r#"{"a": 1,, ~}"#,
+            r#"{"a": "x"y"~"}"#,
+        ] {
+            assert!(!is_json(&with_words(text)), "{text}");
+        }
+    }
+
+    #[test]
     fn an_address_hides_who_sends_it() {
         for (address, expected) in [
             ("http://ana:hunter2@a/x", "http://~@a/x"),
@@ -2388,6 +2489,26 @@ pub(crate) mod tests {
         }
         // It takes about two seconds in a debug build; each one again from its start, minutes.
         assert!(start.elapsed().as_secs() < 30, "{:?}", start.elapsed());
+    }
+
+    /// The same of the words that go in the place of variables: a server can say them too.
+    #[test]
+    fn a_long_text_with_words_is_read_in_the_time_of_reading_it() {
+        let start = std::time::Instant::now();
+        for (before, piece) in [
+            ("{\"a\": \"", "\\\"~"),
+            ("[", "~ "),
+            ("[1", " ~"),
+            ("[", "~, "),
+            ("[1", ", ~ "),
+            ("{", "~: "),
+        ] {
+            let piece = piece.replace('~', &word(0));
+            let text = before.to_owned() + &piece.repeat(1_000_000 / piece.len());
+            is_json(&text);
+        }
+        // It takes about a second in a debug build; each one again from its start, minutes.
+        assert!(start.elapsed().as_secs() < 20, "{:?}", start.elapsed());
     }
 
     /// What is taken out is what is looked for in the answers, and never a mark of its own.

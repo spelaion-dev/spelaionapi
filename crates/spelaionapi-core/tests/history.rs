@@ -833,6 +833,57 @@ async fn a_password_that_a_variable_gives_to_an_address_is_not_kept_whatever_its
     }
 }
 
+/// What is beside it in a JSON of one line is no secret, whatever variable has no quotes there: all
+/// that the server says but the password is kept.
+#[tokio::test]
+async fn what_is_beside_a_password_in_a_json_is_kept() {
+    const VALUE: &str = "q7/st4rt+of=it";
+    let says = |db: &str| {
+        format!(
+            "{{\"id\": 7, \"server\": \"api.b.test\", \"next\": \"https://api.b.test/users\", \
+             \"limit\": 20, \"region\": \"eu-west-1\", \"db\": \"{db}\"}}"
+        )
+    };
+    let said = says(VALUE);
+    let server = server(move |mut talk| {
+        let said = said.clone();
+        async move {
+            talk.head().await.unwrap();
+            talk.answer(&said).await;
+        }
+    })
+    .await;
+    let json = "{\"token\": \"{{db}}\", \"limit\": {{page}}, \"url\": \"https://{{host}}/users\", \
+                \"server\": \"{{host}}\", \"region\": \"{{region}}\"}";
+    let text = Body::Json(Content::Text {
+        text: json.into(),
+        variables: true,
+    });
+    let form = Body::Form {
+        fields: vec![Row::new("filter", json)],
+    };
+    for body in [text, form] {
+        let person = Person::new();
+        let file = person.dir.path().join("environments/e.toml");
+        let mut environment = std::fs::read_to_string(&file).unwrap();
+        environment += &format!(
+            "\ndb = \"{VALUE}\"\npage = \"20\"\nhost = \"api.b.test\"\nregion = \"eu-west-1\""
+        );
+        std::fs::write(&file, environment).unwrap();
+        let draft = Draft {
+            body: Some(body.clone()),
+            ..to(&server, "/a")
+        };
+        let (past, _) = person.send(draft, "", true).await;
+        let SendState::Done(answer) = &past.state else {
+            panic!("{:?}", past.state);
+        };
+        let kept = answer.body.bytes(0, 1 << 20).unwrap();
+        assert_eq!(String::from_utf8(kept).unwrap(), says("***"), "{body:?}");
+        assert_eq!(past.request.body, Some(body));
+    }
+}
+
 /// The same of a variable that is the whole address, or all its query, with a secret in it.
 #[tokio::test]
 async fn a_secret_in_an_address_that_a_variable_has_is_not_kept() {

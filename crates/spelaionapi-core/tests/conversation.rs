@@ -185,12 +185,18 @@ impl Person {
         person
     }
 
-    /// One with two variables more that nothing says to be a secret: who goes to it, and `password`.
+    /// One with more variables that nothing says to be a secret: who goes to it, and `password`, and
+    /// what is none.
     fn with_a_database(password: &str) -> Self {
         let person = Self::new();
         let file = person.dir.path().join("environments/e.toml");
         let mut environment = std::fs::read_to_string(&file).unwrap();
-        environment += &format!("\ndb = \"{}\"\nwho = \"app\"", in_json(password));
+        environment += &format!(
+            "\ndb = \"{}\"\nwho = \"app\"\nhost = \"api.b.test\"\nregion = \"eu-west-1\"\n\
+             page = \"20\"\npages = \"20, 30\"\nquoted = '\"limit\"'\nfields = '\"limit\": 20, \"a\": [{{}}]'\n\
+             more = ', \"limit\": 20'",
+            in_json(password)
+        );
         std::fs::write(&file, environment).unwrap();
         person
     }
@@ -2005,6 +2011,10 @@ fn as_an_address(server: &Server, value: &str) -> Vec<(&'static str, Draft)> {
             with(Body::Text(text(format!("10:30 goes to {value} now")))),
         ),
         (
+            "a log",
+            with(Body::Text(text(format!("[10:30] goes to {value} now")))),
+        ),
+        (
             "a JSON",
             with(Body::Json(text(format!("{{\"dsn\": \"{value}\"}}")))),
         ),
@@ -2094,6 +2104,134 @@ async fn what_a_variable_has_where_a_secret_goes_is_one_secret() {
         let conversation = Person::with_a_database(value).send(draft).await;
         let came = lines(&conversation.exchanges[0].came);
         assert!(came.contains(&told.to_owned()), "{value}: {came:?}");
+    }
+}
+
+/// JSONs of one line with a secret, a variable that no string has, and what is no secret after it.
+/// The second one of each says whether it is a value.
+fn with_no_quotes() -> Vec<(&'static str, bool, String)> {
+    let with = |says: &str| {
+        format!(
+            "{{\"token\": \"{{{{db}}}}\", {says}, \"server\": \"{{{{host}}}}\", \
+             \"to\": \"https://{{{{host}}}}/?region={{{{region}}}}\"}}"
+        )
+    };
+    vec![
+        ("a number", true, with("\"limit\": {{page}}")),
+        ("a list", true, with("\"limit\": [{{pages}}]")),
+        ("a text", true, with("\"limit\": {{quoted}}")),
+        ("two of them", false, with("\"limit\": -{{page}}{{page}}.5")),
+        ("a name", false, with("{{quoted}}: 1")),
+        ("several names", false, with("{{fields}}")),
+        ("what goes after", false, with("\"a\": \"b\"{{more}}")),
+    ]
+}
+
+/// `json` in each place that can have one.
+fn as_a_json(server: &Server, json: &str) -> Vec<(&'static str, Draft)> {
+    let with = |body: Body| Draft {
+        body: Some(body),
+        ..to(server, "/")
+    };
+    let part = Part {
+        name: "filter".into(),
+        value: Some(json.into()),
+        file: None,
+        content_type: None,
+        enabled: true,
+        description: None,
+    };
+    let asks = "mutation { login(token: \"{{db}}\", limit: {{page}}, to: \"{{host}}\") { id } }";
+    let asks = in_json(asks);
+    let mut places = vec![
+        ("a JSON", with(Body::Json(text(json)))),
+        ("a text", with(Body::Text(text(json)))),
+        (
+            "a GraphQL",
+            with(Body::Json(text(format!(
+                "{{\"query\": \"{asks}\", \"variables\": {json}}}"
+            )))),
+        ),
+        (
+            "a form",
+            with(Body::Form {
+                fields: vec![row("filter", json)],
+            }),
+        ),
+        ("a part", with(Body::Multipart { parts: vec![part] })),
+        (
+            "a header",
+            Draft {
+                headers: vec![row("X-Filter", json)],
+                ..to(server, "/")
+            },
+        ),
+        ("the query", to(server, &format!("/?filter={json}&b=1"))),
+    ];
+    // What a variable has goes there as it is: its quotes would end the text that has it.
+    let has_quotes = ["{{quoted}}", "{{fields}}", "{{more}}"];
+    if !has_quotes.iter().any(|name| json.contains(name)) {
+        let inside = in_json(json);
+        let another = Body::Json(text(format!("{{\"filter\": \"{inside}\"}}")));
+        places.push(("a JSON in another", with(another)));
+    }
+    places
+}
+
+/// A variable that no string of a JSON has, as a number, changes nothing of how the rest is read:
+/// what is after a secret is none, and the server that says it again is told.
+#[tokio::test]
+async fn what_is_beside_a_secret_in_a_json_is_none_whatever_has_no_quotes() {
+    const NAMES: &str = "X-Names: the token and the limit of a server, to a region";
+    let mut found = Vec::new();
+    for value in ["q7-st4rt-of-it", "q7/st4rt+of=it"] {
+        let (server, _) = noting(move |_, _| {
+            let says = format!("X-Alone: api.b.test and eu-west-1, not {value}");
+            (
+                format!("HTTP/1.1 200 OK\r\n{says}\r\n{NAMES}"),
+                String::new(),
+            )
+        })
+        .await;
+        for (what, is_a_value, json) in with_no_quotes() {
+            for (place, draft) in as_a_json(&server, &json) {
+                let person = Person::with_a_database(value);
+                let conversation = person.send(draft).await;
+                let came = lines(&conversation.exchanges[0].came);
+                let is_told = came[1] == "X-Alone: api.b.test and eu-west-1, not ***"
+                    && (came[2] == NAMES || !is_a_value);
+                if !is_told {
+                    found.push(format!("{what} in {place}, {value}: {came:?}"));
+                }
+            }
+        }
+    }
+    assert!(found.is_empty(), "{found:#?}");
+}
+
+/// Nor does it stop a redirect whose address has it. One that has the secret stops there.
+#[tokio::test]
+async fn a_redirect_with_what_is_beside_a_secret_in_a_json_is_followed() {
+    const VALUE: &str = "q7/st4rt+of=it";
+    let (other, _) = noting(ok).await;
+    let port = other.port;
+    for (says, is_followed) in [("eu-west-1", true), (VALUE, false)] {
+        let (server, _) = noting(move |_, _| {
+            let to = format!("Location: http://127.0.0.1:{port}/{says}/users");
+            (format!("HTTP/1.1 303 See Other\r\n{to}"), String::new())
+        })
+        .await;
+        for (what, _, json) in with_no_quotes() {
+            for (place, mut draft) in as_a_json(&server, &json) {
+                draft.options.follow_redirects = Some(true);
+                let (state, _) = Person::with_a_database(VALUE).ends(draft).await;
+                let SendState::Done(answer) = state else {
+                    panic!("{what} in {place}: {state:?}");
+                };
+                let status = if is_followed { 200 } else { 303 };
+                assert_eq!(answer.head.status, status, "{what} in {place}, to {says}");
+            }
+        }
     }
 }
 

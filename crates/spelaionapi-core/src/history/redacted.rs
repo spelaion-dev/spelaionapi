@@ -5,10 +5,9 @@
 use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::fmt;
-use std::sync::LazyLock;
 use std::time::{SystemTime, UNIX_EPOCH};
 
-use regex::{Captures, Regex};
+use regex::Captures;
 use serde::{Deserialize, Serialize};
 use spelaion_files::FileOf;
 
@@ -20,7 +19,7 @@ use crate::collections::{
 use crate::environments::{Unsent, Values};
 use crate::folders::id_in_team;
 use crate::known_secrets::{HIDDEN, KnownSecrets, MOST_PLACES};
-use crate::secrets::{Hiding, is_secret_name};
+use crate::secrets::{Hiding, WORDS, is_secret_name, word};
 use crate::send::{
     DraftProblem, Head, Hop, NotFollowed, SendError, SendState, SentSecrets, Timings, Way, Whole,
     secrets_of,
@@ -402,15 +401,6 @@ impl Trace {
         })
     }
 }
-
-/// In the place of what the variable number `at` is worth. No address, header nor body reads it in
-/// another way, nor takes it for the name of a secret.
-fn word(at: usize) -> String {
-    format!("zz{at}variablezz")
-}
-
-static WORDS: LazyLock<Regex> =
-    LazyLock::new(|| Regex::new("zz([0-9]+)variablezz").expect("a regular expression"));
 
 /// Adds to what is `known` what may be secret in `written` as the server is sent it: with what its
 /// folders give, which is not in the request, and with what its variables are worth. A place such
