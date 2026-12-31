@@ -27,6 +27,17 @@ const TIMES: usize = 10;
 /// The first `most` commands of `text`, and whether it has more. Each one says which shell it is
 /// read as, and what it says is only of itself.
 pub(crate) fn commands_in(text: &str, whose: Whose, most: usize) -> (Vec<InAText>, bool) {
+    let (found, has_more, _) = read_all(text, whose, most);
+    (found, has_more)
+}
+
+/// How much is gone through at most to read a text as long as this, but for its last command.
+pub(super) fn most_cost(len: usize) -> usize {
+    len.saturating_mul(TIMES).max(1 << 20)
+}
+
+/// The same, with how much was gone through.
+pub(super) fn read_all(text: &str, whose: Whose, most: usize) -> (Vec<InAText>, bool, usize) {
     let order = Order::of(text, whose);
     let mut found = Vec::new();
     let whole = text.trim_end();
@@ -37,14 +48,14 @@ pub(crate) fn commands_in(text: &str, whose: Whose, most: usize) -> (Vec<InAText
     loop {
         left = from_the_next(left, order);
         if left.is_empty() {
-            return (found, false);
+            return (found, false, cost);
         }
         if is_a_comment(left) {
             left = after_the_line(left);
             continue;
         }
-        if found.len() == most || cost > whole.len().saturating_mul(TIMES).max(1 << 20) {
-            return (found, true);
+        if found.len() == most || cost > most_cost(whole.len()) {
+            return (found, true, cost);
         }
         // Where the output of the one before goes: its name is no command.
         let goes = where_it_goes(left);

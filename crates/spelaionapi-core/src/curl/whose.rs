@@ -254,7 +254,7 @@ fn shell_of(text: &str) -> Shell {
 
 #[cfg(test)]
 mod tests {
-    use super::super::many::{InAText, commands_in};
+    use super::super::many::{InAText, commands_in, most_cost, read_all};
     use super::super::reading::{MOST_WORK, read_curl};
     use super::super::scripts::{Script, scripts};
     use super::*;
@@ -708,28 +708,27 @@ mod tests {
     /// Nothing is looked for until the end each time: a quote that is not closed, what a line starts
     /// with, or what was told already.
     #[test]
-    fn a_text_of_thousands_of_anything_takes_no_time() {
-        let many = |one: fn(usize) -> String| (0..100_000).map(one).collect::<String>();
+    fn a_text_of_thousands_of_anything_is_not_read_again_and_again() {
+        let many = |one: fn(usize) -> String| (0..10_000).map(one).collect::<String>();
         for text in [
-            format!("{}'", "curl \"it's $( `\n".repeat(20_000)),
+            format!("{}'", "curl \"it's $( `\n".repeat(10_000)),
             many(|_| "a;".to_owned()),
             many(|_| "curl https://a.example/1; ".to_owned()),
+            many(|_| "curl https://a.example/1 | a 2>&1 && ".to_owned()),
             format!("curl https://a.example/{}", many(|at| format!("$a{at}"))),
             format!("curl {}", many(|at| format!("https://a.example/{at} "))),
         ] {
-            let from = std::time::Instant::now();
             for whose in [Whose::Unknown]
                 .into_iter()
                 .chain(Shell::ALL.map(Whose::Likely))
             {
-                commands_in(&text, whose, 5_000);
+                let (.., cost) = read_all(&text, whose, 5_000);
+                // The last one can be all of it, for each shell.
+                let last = Shell::ALL.len() * (2 * text.len() + 2 * MOST_WORK);
+                let most = most_cost(text.len()) + last;
+                assert!(cost < most, "{whose:?}, {cost} of {most}: {}", &text[..40]);
             }
-            let start: String = text.chars().take(40).collect();
-            assert!(
-                from.elapsed().as_secs() < 30,
-                "{start}: {:?}",
-                from.elapsed()
-            );
         }
+        assert_eq!(first_word(&"a;".repeat(9)), "a");
     }
 }
