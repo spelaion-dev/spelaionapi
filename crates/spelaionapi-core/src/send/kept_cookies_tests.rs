@@ -426,7 +426,7 @@ fn while_its_key_is_there_it_is_not_said_to_be_off() {
 }
 
 #[test]
-fn a_file_that_cannot_be_deleted_has_no_key_and_is_told_each_time() {
+fn a_file_that_cannot_be_deleted_is_told_each_time() {
     let computer = Computer::new();
     let file = computer.with_one(PROD, "sid=1");
     let app = computer.app();
@@ -436,7 +436,8 @@ fn a_file_that_cannot_be_deleted_has_no_key_and_is_told_each_time() {
     for _ in 0..2 {
         let told = app.keep_no_more(PROD);
         assert!(matches!(told, Err(KeptProblem::NotDeleted(_))), "{told:?}");
-        assert_eq!(computer.keys(), 0);
+        // It opens what the file has, which is still kept.
+        assert_eq!(computer.keys(), 1);
     }
     std::fs::remove_dir(&file).unwrap();
     app.keep_no_more(PROD).unwrap();
@@ -452,7 +453,6 @@ fn while_its_file_cannot_be_deleted_they_are_still_kept() {
     let file = computer.with_one(PROD, "sid=1");
     let app = computer.app();
     assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=1"));
-    let was = computer.keychain.entries.lock().unwrap().clone();
     std::fs::remove_file(&file).unwrap();
     std::fs::create_dir(&file).unwrap();
     app.keep_no_more(PROD).unwrap_err();
@@ -466,17 +466,91 @@ fn while_its_file_cannot_be_deleted_they_are_still_kept() {
     assert!(kept.on && kept.problem.is_none(), "{kept:?}");
     drop(app);
     assert_eq!(sent(&computer.app(), PROD, now()).as_deref(), Some("sid=2"));
-    // The key that was deleted does not come back.
-    assert_ne!(*computer.keychain.entries.lock().unwrap(), was);
+}
+
+/// Whether it was opened before or not, and with nothing more to write before the app closes.
+#[test]
+fn what_a_file_that_cannot_be_deleted_has_is_not_lost() {
+    for is_opened in [true, false] {
+        let computer = Computer::new();
+        let file = computer.with_one(PROD, "sid=1");
+        let aside = computer.dir.path().join("aside");
+        let app = computer.app();
+        if is_opened {
+            assert_eq!(sent(&app, PROD, now()).as_deref(), Some("sid=1"));
+        }
+        std::fs::rename(&file, &aside).unwrap();
+        std::fs::create_dir(&file).unwrap();
+        app.keep_no_more(PROD).unwrap_err();
+        std::fs::remove_dir(&file).unwrap();
+        std::fs::rename(&aside, &file).unwrap();
+        let again = computer.dir.path().join("again");
+        std::fs::copy(&file, &again).unwrap();
+
+        // The ones that come later are kept too.
+        set(&app, PROD, "later=2", now());
+        assert!(app.kept(&own(PROD)).on, "{is_opened}");
+        drop(app);
+        let both = sent(&computer.app(), PROD, now());
+        assert_eq!(both.as_deref(), Some("sid=1; later=2"), "{is_opened}");
+
+        // As if it had been closed before.
+        std::fs::copy(&again, &file).unwrap();
+        let left = sent(&computer.app(), PROD, now());
+        assert_eq!(left.as_deref(), Some("sid=1"), "{is_opened}");
+    }
+}
+
+/// When the app starts again to update, the new one may look before the old one ends.
+#[test]
+fn once_they_are_let_go_of_another_has_them_and_the_first_writes_none() {
+    let computer = Computer::new();
+    let file = computer.with_one(PROD, "sid=1");
+    let first = computer.app();
+    assert_eq!(sent(&first, PROD, now()).as_deref(), Some("sid=1"));
+    first.let_go();
+    let second = computer.app();
+    assert_eq!(sent(&second, PROD, now()).as_deref(), Some("sid=1"));
+    assert_eq!(second.kept(&own(PROD)).problem, None);
+
+    let was = (
+        std::fs::read(&file).unwrap(),
+        computer.keychain.entries.lock().unwrap().clone(),
+    );
+    set(&first, PROD, "sid=2", now());
+    first.save(&own(PROD), now());
+    first.forget_old(SystemTime::now() + 365 * DAY);
+    assert_eq!(first.keep(TEST.into(), now()), Err(KeptProblem::InUse));
+    assert_eq!(first.keep_no_more(PROD), Err(KeptProblem::InUse));
+    let now_there = (
+        std::fs::read(&file).unwrap(),
+        computer.keychain.entries.lock().unwrap().clone(),
+    );
+    assert!(was == now_there);
+    assert_eq!(computer.files().len(), 1);
+
+    // Also one that had never looked at them.
+    drop((first, second));
+    let third = computer.app();
+    third.let_go();
+    assert_eq!(sent(&third, PROD, now()), None);
+    assert_eq!(sent(&computer.app(), PROD, now()).as_deref(), Some("sid=1"));
 }
 
 #[test]
 fn one_that_is_too_large_is_not_read_whole_nor_opened() {
     let computer = Computer::new();
     let path = computer.with_one(PROD, "sid=1");
-    let file = std::fs::File::options().write(true).open(&path).unwrap();
-    file.set_len(16 * 1024 * 1024 + 1).unwrap();
-    drop(file);
+    // Right in all but its size: with its key, and with spaces after the cookie.
+    let files = Files::new(computer.folder(), computer.keychain.clone(), now());
+    let mut text = None;
+    files.open(PROD, |_, found| text = found);
+    let mut text = text.unwrap();
+    text.resize(16 * 1024 * 1024, b' ');
+    files.save(PROD, || Some(text));
+    assert_eq!(files.kept(PROD).problem, None);
+    drop(files);
+    assert!(std::fs::metadata(&path).unwrap().len() > 16 * 1024 * 1024);
     let app = computer.app();
     assert_eq!(sent(&app, PROD, now()), None);
     let not_opened = Kept {
@@ -499,9 +573,12 @@ fn the_most_cookies_that_there_can_be_are_read_again() {
     app.keep(PROD.into(), now()).unwrap();
     let environment = own(PROD);
     let value = "\"".repeat(4000);
+    let path = format!("/{}", "\"".repeat(1000));
     for host in 0..10 {
         let asked = to(&format!("https://{host}.api{host}.test/"));
-        let all: Vec<String> = (0..100).map(|name| format!("n{name}={value}")).collect();
+        let all: Vec<String> = (0..100)
+            .map(|name| format!("n{name}={value}; Path={path}"))
+            .collect();
         let all = all.iter().map(|one| one.as_bytes());
         assert!(app.take(&environment, &asked, all, now()));
     }
@@ -511,6 +588,25 @@ fn the_most_cookies_that_there_can_be_are_read_again() {
     app.open(&environment, now());
     assert_eq!(app.shown(&environment, now()).len(), 1000);
     assert_eq!(app.kept(&environment).problem, None);
+}
+
+/// With one of 170,000 letters, a hundred cookies made a file that did not open again.
+#[test]
+fn a_path_that_is_too_long_is_not_kept() {
+    let app = Computer::new().app();
+    let long = "x".repeat(1024);
+    let set = |address: &str, cookie: &str| {
+        let all = [cookie.as_bytes()].into_iter();
+        app.take(&None, &to(address), all, now());
+    };
+    // As a browser does, it is of where it was asked for.
+    set("https://api.test/a/b", &format!("one=1; Path=/{long}"));
+    // The address has no shorter one to give.
+    set(&format!("https://api.test/{long}/b"), "two=2");
+    set(&format!("https://api.test/{long}/b"), "three=3; Path=/");
+    let all = app.shown(&None, now());
+    let all: Vec<_> = all.iter().map(|one| (&*one.name, &*one.path)).collect();
+    assert_eq!(all, [("three", "/"), ("one", "/a")]);
 }
 
 /// The battery of the clock is worn out, and the app is opened before anybody puts it right.

@@ -277,6 +277,12 @@ impl Client {
         self.shared.cookies.keep_no_more(environment)
     }
 
+    /// Leaves the cookies that are kept to the program that starts now, in place of this one, which
+    /// writes none after.
+    pub fn let_go_of_cookies(&self) {
+        self.shared.cookies.let_go();
+    }
+
     /// Takes out of every file the cookies that nobody used for too long, also of the environments
     /// that are not opened again.
     pub fn forget_old_cookies(&self) {

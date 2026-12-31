@@ -17,6 +17,8 @@ use super::outgoing::Outgoing;
 
 /// The longest name and value together: what browsers take.
 const LONGEST: usize = 4096;
+/// In bytes, of its path. A browser does not look at a longer one that a server says.
+const LONGEST_PATH: usize = 1024;
 /// Of one domain, and of an environment. The oldest go first.
 const MOST_OF_A_DOMAIN: usize = 100;
 const MOST: usize = 1000;
@@ -90,7 +92,9 @@ pub enum CookieProblem {
     NotDomain,
     #[error("what is below that host is of others")]
     OfOthers,
-    #[error("the path of a cookie starts with `/`, and has no `;` or line break")]
+    #[error(
+        "the path of a cookie starts with `/`, has no `;` or line break, and has {LONGEST_PATH} bytes at most"
+    )]
     NotPath,
     #[error("a name that starts with `__Secure-` is of a cookie that goes only by HTTPS")]
     SecurePrefix,
@@ -249,6 +253,14 @@ impl Cookies {
         jars.looked.insert(environment.to_owned());
         jars.kept.remove(environment);
         Ok(())
+    }
+
+    /// Leaves the files to the next program. Nothing is kept from here on: the ones that there are
+    /// go on in memory.
+    pub fn let_go(&self) {
+        if let Some(files) = &self.files {
+            files.let_go();
+        }
     }
 
     pub fn forget_old(&self, now: SystemTime) {
@@ -434,7 +446,7 @@ impl CookieWritten {
         if self.and_below && !has_own_below(&domain) {
             return Err(CookieProblem::OfOthers);
         }
-        if !path.starts_with('/') || has(&path, &[';']) {
+        if !path.starts_with('/') || has(&path, &[';']) || path.len() > LONGEST_PATH {
             return Err(CookieProblem::NotPath);
         }
         let host_only = !self.and_below;
@@ -706,7 +718,11 @@ impl Said {
             let says = trimmed(says);
             match &*trimmed(what).to_ascii_lowercase() {
                 "domain" => said.domain = says,
-                "path" => said.path = Some(says).filter(|path| path.starts_with('/')),
+                "path" => {
+                    let is_one =
+                        |path: &String| path.starts_with('/') && path.len() <= LONGEST_PATH;
+                    said.path = Some(says).filter(is_one);
+                }
                 "max-age" => max_age = seconds(&says).or(max_age),
                 "expires" => said.expires = date(&says).or(said.expires),
                 "secure" => said.secure = true,
@@ -752,13 +768,18 @@ fn read(text: &[u8], at: &Place, now: SystemTime) -> Option<Cookie> {
     if broken_promise(&said.name, said.secure, is_of_the_host).is_some() {
         return None;
     }
+    // The one of the address can be longer too.
+    let path = said.path.unwrap_or_else(|| at.folder());
+    if path.len() > LONGEST_PATH {
+        return None;
+    }
     Some(Cookie {
         id: 0,
         name: said.name,
         value: said.value,
         domain,
         host_only,
-        path: said.path.unwrap_or_else(|| at.folder()),
+        path,
         secure: said.secure,
         http_only: said.http_only,
         expires: said.expires,
@@ -1231,6 +1252,10 @@ mod tests {
             ),
             (with(&|c| c.path = "x".into()), CookieProblem::NotPath),
             (with(&|c| c.path = "/;x".into()), CookieProblem::NotPath),
+            (
+                with(&|c| c.path = "/".repeat(LONGEST_PATH + 1)),
+                CookieProblem::NotPath,
+            ),
             (
                 with(&|c| c.name = "__Secure-a".into()),
                 CookieProblem::SecurePrefix,
