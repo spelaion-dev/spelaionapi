@@ -198,6 +198,12 @@ async function byPalette(language, command) {
   await page.press("Enter");
 }
 
+/** The name of every command in the palette takes two lines at the most, whatever is beside it. */
+async function namesAreRead() {
+  const long = await driver.evaluate(`[...document.querySelectorAll('dialog[open] .palette-title')].filter((one) => { const all = document.createRange(); all.selectNodeContents(one); return new Set([...all.getClientRects()].map((line) => Math.round(line.top))).size > 2; }).map((one) => one.textContent)`);
+  expect(long.length === 0, `the palette writes in more than two lines: ${long.join(" / ")}`);
+}
+
 /** What the open dialog's table says, a list for each row. */
 const inTable = () => driver.evaluate("[...document.querySelectorAll('dialog[open] table tr')].map((row) => [...row.cells].map((cell) => cell.innerText.trim()))");
 
@@ -3725,6 +3731,7 @@ const steps = [
       await page.waitForDialog("Commands");
       await page.accessible("the palette");
       await page.shot("03-palette-light");
+      await namesAreRead();
       const chosen = "[...document.querySelectorAll('dialog[open] [role=option]')].findIndex((o) => o.classList.contains('palette-item-selected'))";
       await driver.evaluate("document.querySelectorAll('dialog[open] [role=option]')[4].dispatchEvent(new MouseEvent('mousemove', { bubbles: true }))");
       await sleep(100);
@@ -4121,6 +4128,11 @@ const steps = [
       await page.press("Escape");
       await page.waitForNoDialog();
       const { finder } = texts.es;
+      await page.press("P", { ctrl: true, shift: true });
+      await page.waitForDialog(texts.es.palette.title);
+      await namesAreRead();
+      await page.press("Escape");
+      await page.waitForNoDialog();
       await page.press("D", { ctrl: true, shift: true });
       await page.waitForDialog(finder.title.names);
       await page.waitFor("what can be gone to", "document.querySelector('dialog[open] [role=option]')");
