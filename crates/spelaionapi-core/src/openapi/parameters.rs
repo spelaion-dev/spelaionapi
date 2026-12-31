@@ -121,6 +121,21 @@ impl Style {
         }
     }
 
+    /// The letters of `name` in the rows of `value`: each one has it.
+    fn names_in(&self, name: &str, value: &Node) -> usize {
+        let rows = match value {
+            Node::List(list) if self.explodes => list.len(),
+            Node::Fields(fields) if self.is_deep => fields.len(),
+            Node::Null
+            | Node::Bool(_)
+            | Node::Number(_)
+            | Node::Text(_)
+            | Node::List(_)
+            | Node::Fields(_) => 1,
+        };
+        name.len().saturating_mul(rows)
+    }
+
     /// The rows of `value`, called `name`, each with whether there is a secret in it that its own
     /// name does not say, with the fields that are `passwords`.
     fn rows(&self, name: &str, value: &Node, passwords: &Said) -> Vec<Written> {
@@ -231,8 +246,11 @@ impl<'a> Reader<'a> {
                     let (value, is_secret, names) = self.value_of(one, place)?;
                     let names = self.also(names);
                     let style = Style::of(one, false);
-                    let rows = value.map(|value| style.rows(name, &value, &self.taken_out.said));
-                    let row = rows.and_then(|rows| rows.into_iter().next());
+                    let rows = match value {
+                        Some(value) => self.written(&style, name, &value)?,
+                        None => Vec::new(),
+                    };
+                    let row = rows.into_iter().next();
                     let is_secret = is_secret || row.as_ref().is_some_and(|row| row.is_secret);
                     let value = row.map(|row| row.value).unwrap_or_default();
                     let value = self.value(name, &value, is_secret, place)?;
@@ -259,6 +277,12 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// The rows of `value`, called `name`, as `style` writes them.
+    fn written(&self, style: &Style, name: &str, value: &Node) -> Result<Vec<Written>, TooMuch> {
+        self.can_write(style.names_in(name, value))?;
+        Ok(style.rows(name, value, &self.taken_out.said))
+    }
+
     fn rows_of(
         &mut self,
         one: At<'a>,
@@ -270,7 +294,7 @@ impl<'a> Reader<'a> {
         let (value, is_secret, names) = self.value_of(one, place)?;
         let names = self.also(names);
         let rows = match &value {
-            Some(value) => Style::of(one, is_in_query).rows(name, value, &self.taken_out.said),
+            Some(value) => self.written(&Style::of(one, is_in_query), name, value)?,
             None => Vec::new(),
         };
         let mut rows = rows.into_iter();
@@ -602,13 +626,13 @@ impl<'a> Reader<'a> {
             let own = encoding.and_then(|all| all.get(&name)).filter(is_said);
             let is_secret = secret.contains(&name);
             let all = match (own, &value) {
-                (Some(own), value) => Style::of(own, true).rows(&name, value, &self.taken_out.said),
+                (Some(own), value) => self.written(&Style::of(own, true), &name, value)?,
                 (None, Node::Fields(_)) => vec![Written {
                     value: value.plain(),
                     is_secret: self.has_secret(&name, &value, false),
                     name,
                 }],
-                (None, value) => style.rows(&name, value, &self.taken_out.said),
+                (None, value) => self.written(&style, &name, value)?,
             };
             for row in all {
                 let says = Says {
@@ -685,6 +709,38 @@ fn of_each_field(name: &str, fields: Fields) -> Option<Node> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// The names of the rows are counted before there is any.
+    #[test]
+    fn what_the_rows_take_is_known_before() {
+        let documents = super::super::documents::Documents::new(Node::Null, None, &[]);
+        let choices = super::super::Choices::default();
+        let reader = Reader::new(&documents, &choices);
+        let long = "a".repeat(100_000);
+        let list = |n: usize| Node::List(vec![Node::Null; n]);
+        let fields = |n: usize| Node::Fields((0..n).map(|n| (n.to_string(), Node::Null)).collect());
+        for (explodes, is_deep, of) in [
+            (true, false, list as fn(usize) -> Node),
+            (true, true, fields as fn(usize) -> Node),
+        ] {
+            let style = Style {
+                explodes,
+                between: ",",
+                is_deep,
+            };
+            let rows = reader.written(&style, &long, &of(20)).unwrap();
+            assert_eq!(rows.len(), 20);
+            assert!(rows.iter().all(|row| row.name.starts_with(&long)));
+            assert!(reader.written(&style, &long, &of(700)).is_err());
+        }
+        // Together, there is only one.
+        let style = Style {
+            explodes: false,
+            between: ",",
+            is_deep: false,
+        };
+        assert!(reader.written(&style, &long, &list(700)).is_ok());
+    }
 
     #[test]
     fn a_path_keeps_its_names_and_nothing_else_with_braces() {

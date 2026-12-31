@@ -107,6 +107,8 @@ impl<'de> Visitor<'de> for Reads {
         while let Some(one) = from.next_element()? {
             list.push(one);
         }
+        // There can be a million of them, each with room for more than it has.
+        list.shrink_to_fit();
         Ok(Node::List(list))
     }
 
@@ -115,6 +117,7 @@ impl<'de> Visitor<'de> for Reads {
         while let Some((name, value)) = from.next_entry::<String, Node>()? {
             fields.insert(name, value);
         }
+        fields.shrink_to_fit();
         Ok(Node::Fields(fields))
     }
 }
@@ -210,6 +213,26 @@ pub(super) fn as_xml(
     let mut written = "<?xml version=\"1.0\" encoding=\"UTF-8\"?>\n".to_owned();
     write_xml(name, node, 0, instead, &mut written);
     written
+}
+
+/// The letters of all the names in the XML of `node`: each one of a list has the name of the list,
+/// which is only once in `node`.
+pub(super) fn names_in_xml(name: &str, node: &Node) -> usize {
+    let mut all: usize = 0;
+    let mut left = vec![(name, node)];
+    while let Some((name, node)) = left.pop() {
+        match node {
+            Node::List(list) => left.extend(list.iter().map(|one| (name, one))),
+            Node::Fields(fields) => {
+                all = all.saturating_add(2 * name.len());
+                left.extend(fields.iter().map(|(name, one)| (name.as_str(), one)));
+            }
+            Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) => {
+                all = all.saturating_add(2 * name.len());
+            }
+        }
+    }
+    all
 }
 
 fn write_xml(
@@ -325,6 +348,32 @@ mod tests {
         assert_eq!(read(&written), node);
         let written = as_xml("a", &node, &mut |_, _| None);
         assert!(!written.contains("{{"), "{written}");
+    }
+
+    /// What is counted before it is written is what is written.
+    #[test]
+    fn what_is_written_is_known_before() {
+        let node = read(
+            r#"{"names": [["x", "y"], {"aaa": 1}, []], "b": {}, "cc": [{"d": [null, true]}]}"#,
+        );
+        let written = as_xml("root", &node, &mut |_, _| Some(String::new()));
+        let written = written.split_once('\n').unwrap().1;
+        let letters = written.chars().filter(|c| c.is_alphabetic()).count();
+        // One that is empty is closed where it starts.
+        assert_eq!(names_in_xml("root", &node), letters + "b".len());
+    }
+
+    /// There can be a million of them.
+    #[test]
+    fn what_is_read_has_no_room_for_more() {
+        let Node::Fields(fields) = read(r#"{"a": [1]}"#) else {
+            panic!("it is an object");
+        };
+        assert_eq!(fields.capacity(), 1);
+        let Some(Node::List(list)) = fields.get("a") else {
+            panic!("it is a list");
+        };
+        assert_eq!(list.capacity(), 1);
     }
 
     #[test]

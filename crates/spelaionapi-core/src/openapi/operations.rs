@@ -5,7 +5,7 @@ use std::collections::BTreeMap;
 use super::documents::At;
 use super::node::Node;
 use super::parameters::Path;
-use super::reader::{BASE_URL, Reader, TooMuch, named};
+use super::reader::{BASE_URL, LONGEST_START, Reader, TooMuch, named};
 use super::security::{Who, cost_of_ways, own_ways};
 use super::tags::Tags;
 use super::{FoldersBy, NamedBy};
@@ -205,11 +205,11 @@ impl<'a> Reader<'a> {
     /// What `operation` is called by its method and its path, whose query can have a secret.
     fn address_of(&self, operation: &Operation<'a>) -> String {
         let mut address = format!("{} ", operation.method);
-        // It is said again for each thing that is told of it.
-        if !self.documents.looks.look(operation.path.len()) {
-            return address;
-        }
         for part in operation.path.split_inclusive(['?', '#', '&']) {
+            // It is said again for each thing that is told of it, and only how it starts.
+            if address.len() > LONGEST_START || !self.documents.looks.clean(part) {
+                break;
+            }
             let own = part.trim_end_matches(['?', '#', '&']);
             let pair = url::form_urlencoded::parse(own.as_bytes()).next();
             let is_secret = pair.is_some_and(|(name, value)| {
@@ -241,6 +241,7 @@ impl<'a> Reader<'a> {
 
         let path = Path::read(operation.path);
         self.spend(path.url.len())?;
+        self.clean(&path.url)?;
         let url = self.taken_out.address(&mut self.names, &path.url);
         let mut request = Request::new(operation.method.as_str(), url);
         let summary = says.text("summary").or_else(|| item.text("summary"));

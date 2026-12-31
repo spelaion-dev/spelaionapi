@@ -27,8 +27,21 @@ const MOST_LOOKS: usize = 200_000;
 const LOOK: usize = 8;
 /// How many of them reading a pattern costs.
 const PATTERN: usize = 2_000;
+/// The longest pattern that is read: a letter of it can stand for thousands.
+const LONGEST_PATTERN: usize = 500;
+/// The longest name of an XML that is like any other. Of a longer one, the rest is counted.
+const LONGEST_NAME: usize = 64;
 /// What reading a text as a JSON costs besides its letters, in looks at the document.
 const PARSED: usize = 300;
+
+/// What a schema says of what a value has inside, without the others that it is made of.
+const SAYS_WHAT_IS_INSIDE: [&str; 5] = [
+    "properties",
+    "additionalProperties",
+    "patternProperties",
+    "items",
+    "prefixItems",
+];
 
 /// What is written by an example of a request, and what it was made of.
 pub(super) struct Samples<'a> {
@@ -189,15 +202,21 @@ impl<'a> Samples<'a> {
                         let own = known.and_then(|known| known.get(name)).or(rest);
                         left.extend(own.map(|schema| (one, schema, name.as_str())));
                     }
-                    for (pattern, schema) in schema.fields("patternProperties") {
-                        if !self.look(PATTERN + fields.len()) {
+                    let mut patterns = schema.fields("patternProperties").peekable();
+                    let letters = patterns
+                        .peek()
+                        .map(|_| fields.keys().map(String::len).sum());
+                    let letters: usize = letters.unwrap_or_default();
+                    for (pattern, schema) in patterns {
+                        if !self.look(PATTERN + fields.len() + letters / LOOK) {
                             return false;
                         }
                         // One that cannot be read here is of any name.
-                        let pattern = RegexBuilder::new(pattern)
-                            .size_limit(64 * 1024)
-                            .build()
-                            .ok();
+                        let pattern = Some(pattern).filter(|one| one.len() <= LONGEST_PATTERN);
+                        let pattern = pattern.and_then(|pattern| {
+                            let pattern = RegexBuilder::new(pattern).size_limit(64 * 1024).build();
+                            pattern.ok()
+                        });
                         let is_of_it = |name: &str| {
                             let pattern = pattern.as_ref();
                             pattern.is_none_or(|pattern| pattern.is_match(name))
@@ -245,6 +264,12 @@ impl<'a> Samples<'a> {
             self.secret.insert(name.to_owned());
             return true;
         }
+        let has_a_map = passwords.has_a_map(schema);
+        // One that only says which other one it is (`$ref`, `allOf`) has nothing to say of the
+        // text: that one is looked at too, with the same text.
+        if !has_a_map && !SAYS_WHAT_IS_INSIDE.iter().any(|field| has(schema, field)) {
+            return true;
+        }
         if !self.look(1 + text.len() / LOOK) {
             return false;
         }
@@ -253,13 +278,16 @@ impl<'a> Samples<'a> {
         }
         // Thousands of schemas can be beside the same one, and it is read for each.
         if text.trim_start().starts_with(['{', '['])
-            && self.documents.looks.look(PARSED + text.len())
+            && self.documents.looks.look(PARSED)
+            && self.documents.looks.clean(text)
             && let Ok(says @ (Node::Fields(_) | Node::List(_))) = parsed(text)
         {
             return self.mark(&says, schema, name);
         }
+        if !self.documents.looks.clean(text) {
+            return false;
+        }
         let names = names_in(text);
-        let has_a_map = passwords.has_a_map(schema);
         let has_one = if has_a_map {
             !names.is_empty()
         } else {
@@ -416,7 +444,7 @@ impl<'a> Samples<'a> {
             (field, &mut made, shape.text("$ref"))
         {
             let mapping = told_by.into_iter().flat_map(|told| told.fields("mapping"));
-            let mut mapping = mapping.filter_map(|(value, to)| Some((value, to.node.as_text()?)));
+            let mut mapping = mapping.filter_map(|(value, to)| Some((value, to.as_text()?)));
             let own = reference.rsplit('/').next().unwrap_or(reference);
             let value = mapping
                 .find(|(_, to)| *to == reference || *to == own)
@@ -444,6 +472,10 @@ impl<'a> Samples<'a> {
             self.is_cut = true;
             return;
         }
+        // Before what it has, which can take all the room.
+        if self.is_xml && !self.take(self.long_names(schema)) {
+            return;
+        }
         let Some(value) = self.of(says, own) else {
             return;
         };
@@ -456,12 +488,6 @@ impl<'a> Samples<'a> {
         let items = matches!(value, Node::List(_)).then(|| schema.get("items"));
         let items = items.flatten().and_then(|items| self.follow(items));
         let of_each = items.and_then(|items| items.get("xml"));
-        // Before they are put together: thousands of fields can have the same one.
-        let names = [xml, of_each].into_iter().flatten();
-        let names = names.flat_map(|xml| [xml.text("name"), xml.text("prefix")]);
-        if !self.take(names.flatten().map(str::len).sum()) {
-            return;
-        }
         let called = |xml: Option<At<'a>>, own: &str| {
             let name = xml.and_then(|xml| xml.text("name")).unwrap_or(own);
             match xml.and_then(|xml| xml.text("prefix")) {
@@ -497,6 +523,18 @@ impl<'a> Samples<'a> {
                 }
             }
         }
+    }
+
+    /// The letters that the names of a field of this `schema`, and of each one in it, have of
+    /// more: thousands of fields can have the same ones.
+    fn long_names(&self, schema: At<'a>) -> usize {
+        let items = schema.get("items");
+        let items = items.and_then(|items| self.documents.follow(items).ok());
+        let names = [Some(schema), items].into_iter().flatten();
+        let names = names.filter_map(|schema| schema.get("xml"));
+        let names = names.flat_map(|xml| [xml.text("name"), xml.text("prefix")]);
+        let more = |name: &str| name.len().saturating_sub(LONGEST_NAME);
+        names.flatten().map(more).sum()
     }
 
     fn of_type(&mut self, schema: At<'a>, name: &str) -> Option<Node> {
@@ -873,10 +911,67 @@ mod tests {
         // A long text that each one of thousands of schemas could say something of.
         let many = |n: usize| vec!["{}"; n].join(",");
         let long = Node::text("a".repeat(20_000));
-        assert!(!look(&format!(r#""allOf": [{}]"#, many(10_000)), &long, 1));
+        let lists = vec![r#"{ "items": {} }"#; 10_000].join(",");
+        assert!(!look(&format!(r#""allOf": [{lists}]"#), &long, 1));
         // A list with less than what its schema says that is in it.
         let first = format!(r#""prefixItems": [{}]"#, many(200_000));
         assert!(look(&first, &Node::List(Vec::new()), 20_000));
+    }
+
+    /// The bytes of a file, in a field whose schema is only the name of another one.
+    #[test]
+    fn what_is_shared_is_looked_at_once() {
+        let looked = |schema: &str, text: &str| {
+            let own = format!(
+                r##"{{ "Whole": {schema}, "File": {{ "type": "string", "format": "byte" }}, "User": {{ "properties": {{ "word": {{ "format": "password" }} }} }}, "Map": {{ "additionalProperties": {{ "format": "password" }} }} }}"##
+            );
+            let documents = Documents::new(parsed(&own).unwrap(), None, &[]);
+            let mut samples = Samples::new(&documents, false, LARGEST);
+            let whole = documents.first().get("Whole").unwrap();
+            assert!(samples.mark(&Node::text(text), whole, "a"));
+            (samples.taken(), samples.secret)
+        };
+        let long = "a".repeat(100_000);
+        for schema in [
+            r##"{ "$ref": "#/File" }"##,
+            r##"{ "allOf": [{ "$ref": "#/File" }], "description": "x" }"##,
+        ] {
+            let (taken, _) = looked(schema, &long);
+            assert!(taken < 1_000, "{schema}: {taken}");
+        }
+        // What the other one says is known all the same.
+        for (to, text, secret) in [
+            ("User", r#"{ "word": "x", "b": 1 }"#, "word"),
+            ("User", "word=x", "a"),
+            ("Map", r#"{ "b": "x" }"#, "b"),
+            ("Map", "b=x", "b"),
+        ] {
+            for schema in [
+                format!(r##"{{ "$ref": "#/{to}" }}"##),
+                format!(r##"{{ "allOf": [{{ "$ref": "#/{to}" }}] }}"##),
+            ] {
+                let (_, found) = looked(&schema, text);
+                assert!(found.contains(secret), "{schema} {text}: {found:?}");
+            }
+        }
+    }
+
+    /// A pattern that is too long to read is of any name, as one that cannot be read.
+    #[test]
+    fn a_pattern_that_is_not_read_is_of_any_name() {
+        for (letters, is_one) in [(LONGEST_PATTERN, false), (LONGEST_PATTERN + 1, true)] {
+            let pattern = "b".repeat(letters);
+            let text = format!(
+                r#"{{ "Whole": {{ "patternProperties": {{ "{pattern}": {{ "format": "password" }} }} }} }}"#
+            );
+            let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
+            let mut samples = Samples::new(&documents, false, LARGEST);
+            let value = parsed(&format!(r#"{{ "a": "x", "{}": 1 }}"#, "c".repeat(80_000))).unwrap();
+            assert!(samples.mark(&value, documents.first().get("Whole").unwrap(), ""));
+            assert_eq!(samples.secret.contains("a"), is_one, "{letters}");
+            // The names are read with each one.
+            assert!(samples.taken() >= 80_000, "{}", samples.taken());
+        }
     }
 
     /// It is told that there are more, also when the first one is cut.
