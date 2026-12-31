@@ -78,7 +78,13 @@ impl KnownSecrets {
     /// text by chance, and is not looked for.
     pub fn add_given(&mut self, name: &str, value: &str, is_ordinary: fn(&str) -> bool) {
         self.add_written_but(name, value, Some(is_ordinary));
-        each_undone(value.trim_matches(is_around), |written| {
+        self.add_undone(name, value);
+    }
+
+    /// `written` whole, and nothing of it apart, as it is and with what is written in another way
+    /// undone.
+    pub fn add_undone(&mut self, name: &str, written: &str) {
+        each_undone(written.trim_matches(is_around), |written| {
             if let Some(text) = written.text() {
                 add_word(&mut self.whole, name, text.trim_matches(is_around));
             }

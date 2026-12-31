@@ -7,8 +7,8 @@ use std::sync::LazyLock;
 
 use regex::Regex;
 
-use crate::known_secrets::KnownSecrets;
-use crate::secrets::{Found, end_of_string};
+use crate::known_secrets::{KnownSecrets, readings};
+use crate::secrets::{Found, end_of_string, places_in_body, secrets_of};
 use crate::send::Answer;
 
 /// `dark`, `ERROR`, `firstName`, `userID`. Not `AbCdEfGh`: a word has more letters between one
@@ -20,8 +20,9 @@ static WORD: LazyLock<Regex> = LazyLock::new(|| {
     Regex::new(&format!("^(?:{plain}|{joined})$")).expect("a regular expression")
 });
 
-/// Of what `answer` gives: each value whole, whatever it is, and the pieces that are nowhere else
-/// by chance.
+/// Of what `answer` gives: each value whole, whatever it is, the pieces that are nowhere else by
+/// chance, and what the cookie itself calls by the name of a secret, which is one also when it is a
+/// word or a number.
 pub(super) fn cookies_of(answer: &Answer) -> KnownSecrets {
     let mut cookies = KnownSecrets::default();
     let headers = answer.head.headers.iter();
@@ -30,6 +31,11 @@ pub(super) fn cookies_of(answer: &Answer) -> KnownSecrets {
         let (name, value) = pair.split_once('=').unwrap_or(("", pair));
         // A body has it as it was before it was written for a cookie, or only a part of it.
         cookies.add_given(name.trim(), value, is_ordinary_piece);
+        for says in readings(value) {
+            for secret in secrets_of(&says, &places_in_body(&says)) {
+                cookies.add_undone(name.trim(), &secret);
+            }
+        }
     }
     cookies
 }
@@ -47,10 +53,10 @@ pub(super) fn places_in(cookies: &KnownSecrets, text: &str, names: &[Range<usize
     found
 }
 
-/// Whether `piece`, of a cookie, is in any other text by chance. Four words together are not, nor
+/// Whether `piece`, of a cookie, is in any other text by chance. Three words together are not, nor
 /// is what looks like the key of a licence.
 fn is_ordinary_piece(piece: &str) -> bool {
-    const MOST_WORDS: usize = 3;
+    const MOST_WORDS: usize = 2;
     let words = piece.split(['-', '_']).filter(|part| !part.is_empty());
     let is_of_a_key = |part: &str| part.len() > 3 && part.chars().all(char::is_uppercase);
     let is_a_key = piece.contains('-') && piece.split('-').any(is_of_a_key);
@@ -162,6 +168,7 @@ mod tests {
             "s:AbCdEfGh",
             "x8f2",
             "4929123412341234",
+            "correct-horse-battery",
             "correct-horse-battery-staple",
             "ABCD-EFGH-IJKL",
             "550e8400-e29b-41d4-a716-446655440000",

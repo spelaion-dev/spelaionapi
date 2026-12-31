@@ -4,7 +4,10 @@
 use std::collections::BTreeSet;
 use std::sync::Arc;
 
+use base64::Engine as _;
+use base64::engine::general_purpose::STANDARD;
 use spelaion_files::secret_reading::SecretSources;
+use url::form_urlencoded;
 
 use super::*;
 use crate::collections::{ExampleBody, ExampleContent, MOST_EXAMPLE, Row};
@@ -311,6 +314,47 @@ fn a_word_or_a_number_of_a_cookie_hides_nothing_else() {
             let lines: String = text.lines().map(str::trim).collect();
             assert_eq!(lines, hidden, "{cookie}");
         }
+    }
+}
+
+/// What the cookie itself calls a secret is one, also when it is a word or a number as any other;
+/// and so are three words together, which is how a password can be.
+#[test]
+fn a_word_or_a_number_that_a_cookie_calls_a_secret_is_hidden() {
+    let as_json = r#"{"user":"ana","token":"482913","password":"sunshine"}"#;
+    let in_address: String = form_urlencoded::byte_serialize(as_json.as_bytes()).collect();
+    let in_base64 = STANDARD.encode(as_json);
+    let both = r#"{"code":"482913","n":482913,"by":"sunshine","says":"ana: sunshine"}"#;
+    let hidden = r#"{"code":"•••","n":"•••","by":"•••","says":"ana: •••"}"#;
+    for (cookie, body, hidden) in [
+        (format!("likes={in_address}; Path=/"), both, hidden),
+        (format!("likes={in_base64}"), both, hidden),
+        (
+            "likes=user=ana&token=482913&password=sunshine".to_owned(),
+            both,
+            hidden,
+        ),
+        (
+            r#"likes={"password":"sun\"shine"}"#.to_owned(),
+            r#"{"by":"sun\"shine"}"#,
+            r#"{"by":"•••"}"#,
+        ),
+        (
+            "auth=ana|correct-horse-battery".to_owned(),
+            r#"{"by":"correct-horse-battery","to":"ana"}"#,
+            r#"{"by":"•••","to":"ana"}"#,
+        ),
+        // They say nothing, whatever they are called.
+        (
+            r#"likes={"token":true,"password":null,"secret":"false"}"#.to_owned(),
+            r#"{"a":true,"b":null,"c":false,"d":"true or null"}"#,
+            r#"{"a":true,"b":null,"c":false,"d":"true or null"}"#,
+        ),
+    ] {
+        let state = answered(200, &[JSON, ("set-cookie", &cookie)], body.as_bytes());
+        let read = |text: &str| serde_json::from_str::<serde_json::Value>(text).unwrap();
+        let proposed = proposed(&state, &Choice::default());
+        assert_eq!(read(text_in(&proposed)), read(hidden), "{cookie}");
     }
 }
 
