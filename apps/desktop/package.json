@@ -17,6 +17,7 @@
     "bindings": "cargo run -q -p spelaionapi-desktop --features bindings --bin export-bindings",
     "smoke": "node smoke/run.mjs",
     "smoke:build": "node smoke/build.mjs",
+    "guide": "node smoke/guide.mjs",
     "tauri": "tauri"
   },
   "dependencies": {

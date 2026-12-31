@@ -18,6 +18,7 @@ npm ci
 | `npm run bindings` | Writes `src/bindings.ts` from the Rust types; run it when a command changes |
 | `npm run icons` | Draws every size of the app's icon from its SVG sources |
 | `npm run smoke:build`, then `npm run smoke` | Builds the real app and drives it as a person would |
+| `npm run smoke:build`, then `npm run guide` | Draws the pictures of the [user guide](../../docs/guide/README.md) again, on Windows. Run it when one of its screens changes |
 
 On Windows the smoke test shows nothing on the screen and takes no focus, so the computer can be used
 meanwhile, and two copies of the repository can run it at once. To watch it, build with
