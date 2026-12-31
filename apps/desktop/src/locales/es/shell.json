@@ -312,7 +312,8 @@
       "region": "La región de la firma de AWS está vacía, o no es una como eu-west-1. No se ha enviado nada.",
       "service": "El servicio de la firma de AWS está vacío, o no es uno como s3. No se ha enviado nada."
     },
-    "noTime": "Uno de los tiempos de Opciones no es un número entero de segundos, 1 como mínimo. No se ha enviado nada."
+    "noTime": "Uno de los tiempos de Opciones no es un número entero de segundos, 1 como mínimo. No se ha enviado nada.",
+    "notRedirects": "Cuántas redirecciones se siguen, en Opciones, no es un número entero de 1 a 50. No se ha enviado nada."
   },
   "notSaved": {
     "changed": "Su archivo ha cambiado, o ya no está.",
@@ -535,6 +536,10 @@
     },
     "lost": "La conexión se ha cortado antes de que llegara toda la respuesta.",
     "notHttp": "Lo que ha respondido no habla HTTP.",
+    "otherHttp": {
+      "http1": "«{{host}}» no habla HTTP/1.1, y Opciones dice que se hable solo esa versión. No se le ha pedido nada.",
+      "http2": "«{{host}}» no habla HTTP/2, y Opciones dice que se hable solo esa versión. No se le ha pedido nada."
+    },
     "headersTooLarge": "La respuesta tiene más cabeceras de las que acepta esta aplicación.",
     "notDecoded": "La respuesta dice que está comprimida como «{{encoding}}», y no se ha podido leer.",
     "needsMemory": "La respuesta está comprimida como «{{encoding}}» de una forma que pide demasiada memoria para leerla. Con la cabecera «Accept-Encoding: gzip» en la petición, el servidor puede mandarla de otra forma.",
@@ -905,6 +910,8 @@
     "unusedPathValue": "«{{name}}» no está en «url» entre llaves",
     "literalSecret": "no lleva ninguna variable: un secreto solo se escribe en un entorno",
     "noTime": "es 1 segundo como mínimo",
+    "notRedirects": "va de 1 a 50: para ninguna, escribe «follow_redirects = false»",
+    "notEncoded": "con «encoded = true» se escribe tal como se envía, y lleva algo que una dirección no puede llevar ahí: escríbelo codificado, como «%20» para un espacio",
     "variableInCapture": "lo que se toma de una respuesta se dice sin variables",
     "notPath": "esa ruta no se puede seguir: «json» lleva un JSONPath como $.id, y «xml» un XPath como /order/@id",
     "noSuchFunction": "la ruta tiene una función que no existe",
@@ -1365,16 +1372,45 @@
     "badCertificate": "su certificado no se puede usar"
   },
   "options": {
-    "redirects": "Redirecciones",
-    "redirectKinds": {
-      "inherit": "Lo que diga su carpeta",
-      "follow": "Se siguen",
-      "stay": "No se siguen"
+    "inherit": "Lo que diga su carpeta",
+    "followRedirects": {
+      "label": "Redirecciones",
+      "yes": "Se siguen",
+      "no": "No se siguen",
+      "givenYes": "Se siguen, como dice {{file}}.",
+      "givenNo": "No se siguen, como dice {{file}}.",
+      "usual": "Ninguna carpeta lo dice: se siguen."
     },
     "redirectsHelp": "A otro servidor no va ninguna credencial, ninguna cabecera tuya ni el cuerpo: solo el método y lo que dice cómo se lee la respuesta.",
-    "nothingInherited": "Ninguna carpeta lo dice: se siguen.",
-    "inheritedFollow": "Se siguen, como dice {{file}}.",
-    "inheritedStay": "No se siguen, como dice {{file}}.",
+    "maxRedirects": {
+      "label": "Redirecciones que se siguen como máximo",
+      "wrong": "Un número entero de {{min}} a {{max}}.",
+      "given": "{{most}}, como dice {{file}}.",
+      "usual": "Ninguna carpeta lo dice: {{most}}."
+    },
+    "httpVersion": {
+      "label": "Versión de HTTP",
+      "http1": "Solo HTTP/1.1",
+      "http2": "Solo HTTP/2",
+      "given": "{{version}}, como dice {{file}}.",
+      "usual": "Ninguna carpeta lo dice: la que se acuerde con el servidor. Sin TLS, HTTP/1.1."
+    },
+    "sendCookies": {
+      "label": "Cookies del entorno",
+      "yes": "Se envían",
+      "no": "No se envían",
+      "givenYes": "Se envían, como dice {{file}}.",
+      "givenNo": "No se envían, como dice {{file}}.",
+      "usual": "Ninguna carpeta lo dice: se envían."
+    },
+    "acceptCookies": {
+      "label": "Cookies que pone la respuesta",
+      "yes": "Se aceptan",
+      "no": "No se aceptan",
+      "givenYes": "Se aceptan, como dice {{file}}.",
+      "givenNo": "No se aceptan, como dice {{file}}.",
+      "usual": "Ninguna carpeta lo dice: se aceptan."
+    },
     "times": {
       "connect": "Tiempo para conectar, en segundos",
       "whole": "Tiempo total, en segundos"
@@ -1634,6 +1670,7 @@
       "otherAuth": "Otras formas de decir quién envía: aquí solo está una",
       "tokenAsked": "Tokens que da un servicio (OAuth 2.0 u OpenID): consigue el tuyo y escríbelo cuando se pida",
       "serverVariable": "Variables de la dirección de un servidor: tienen su valor por defecto",
+      "queryVariables": "Direcciones que se enviaban tal como estaban escritas: aquí se codifica lo que vale una variable de la consulta",
       "noHost": "Servidores sin host: escribe la dirección entera en base_url, en el entorno"
     },
     "counted": "{{what}} ({{count}})",

@@ -5,6 +5,7 @@ use std::collections::BTreeSet;
 
 use serde_json::Value;
 
+use crate::collections::MOST_REDIRECTS;
 use crate::importing::{Body, Flat, Key, Request, Row, Who, Written, without_comments};
 use crate::postman::{NotPostman, Sensitive, What, for_people};
 
@@ -147,7 +148,10 @@ pub(super) fn settings(
     let mut redirects = String::new();
     for (name, value) in all {
         match name.as_str() {
-            "encodeUrl" => encodes = value == "true",
+            "encodeUrl" => {
+                encodes = value == "true";
+                request.encodes_nothing = value == "false";
+            }
             "followRedirects" => request.follow_redirects = Some(value == "true"),
             // In milliseconds, and 0 is none.
             "timeout" => {
@@ -164,12 +168,15 @@ pub(super) fn settings(
             }
         }
     }
-    // How many says nothing where none is followed.
-    if redirects == "0" {
-        request.follow_redirects = Some(false);
-    } else if !redirects.is_empty() && request.follow_redirects != Some(false) {
-        let what = What::Setting("maxRedirects".to_owned());
-        request.says.left_out.push(what);
+    match redirects.parse() {
+        Ok(0) => request.follow_redirects = Some(false),
+        Ok(most) if most <= MOST_REDIRECTS => request.max_redirects = Some(most),
+        // How many says nothing where none is followed.
+        Ok(_) | Err(_) if redirects.is_empty() || request.follow_redirects == Some(false) => {}
+        Ok(_) | Err(_) => {
+            let what = What::Setting("maxRedirects".to_owned());
+            request.says.left_out.push(what);
+        }
     }
     request.written = if encodes {
         Written::Plain

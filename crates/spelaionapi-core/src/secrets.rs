@@ -18,7 +18,7 @@ use regex::Regex;
 
 use url::form_urlencoded;
 
-use crate::collections::{Auth, Body, Content, Piece, Row, pieces, variables_in};
+use crate::collections::{Auth, Body, Content, Parameter, Piece, Row, pieces, variables_in};
 
 pub(crate) use address::{Kind, server_in, server_read_in, user_read_in};
 
@@ -1159,12 +1159,15 @@ pub(crate) fn may_have_secret(name: &str, value: &str) -> bool {
 
 /// The names of the headers and parameters of `rows` that have a credential written in them, and
 /// not left to a variable. In a file, whoever reads the file has it (ADR-002).
-pub fn literal_credentials<'a>(rows: impl IntoIterator<Item = &'a Row>) -> Vec<String> {
+pub fn literal_credentials(headers: &[Row], query: &[Parameter]) -> Vec<String> {
+    let headers = headers
+        .iter()
+        .map(|row| (row.name.clone(), row.value.clone()));
+    let query = query.iter().map(|row| (row.called(), row.worth()));
     let mut names: Vec<String> = Vec::new();
-    for Row { name, value, .. } in rows {
-        let value = value.as_deref().unwrap_or_default();
-        if may_have_secret(name, value) && !names.contains(name) {
-            names.push(name.clone());
+    for (name, value) in headers.chain(query) {
+        if may_have_secret(&name, &value.unwrap_or_default()) && !names.contains(&name) {
+            names.push(name);
         }
     }
     names
@@ -1472,6 +1475,16 @@ impl Hiding {
                 *value = self.value(name, value);
             }
             *name = self.name(name, name);
+        }
+    }
+
+    /// The same, by what each one is called and is worth, whatever way it is written in.
+    pub fn parameters(&mut self, rows: &mut [Parameter]) {
+        for row in rows {
+            let called = row.called();
+            let worth = row.worth().map(|worth| self.value(&called, &worth));
+            let name = self.name(&called, &called);
+            row.saying(name, worth);
         }
     }
 
@@ -2142,7 +2155,9 @@ pub(crate) mod tests {
             assert_eq!(without_secrets(value), value);
         }
         let row = Row::new("X-From", "https://a/?token=hunter2");
-        assert_eq!(literal_credentials([&row]), ["X-From"]);
+        assert_eq!(literal_credentials(&[row], &[]), ["X-From"]);
+        let hidden = Parameter::typed("api%5Fkey=hunter%32");
+        assert_eq!(literal_credentials(&[], &[hidden]), ["api_key"]);
     }
 
     #[test]
@@ -2534,7 +2549,7 @@ pub(crate) mod tests {
             Row::new("api_key", ""),
             off,
         ];
-        let named = literal_credentials(&rows);
+        let named = literal_credentials(&rows, &[]);
         assert_eq!(named, ["Authorization", "X-Other", "Cookie"]);
     }
 

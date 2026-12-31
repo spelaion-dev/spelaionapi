@@ -17,6 +17,7 @@ use tokio::task::{JoinSet, block_in_place};
 use url::Host;
 
 use super::error::{SendError, SendProblem, Unreached, chain};
+use super::greeting::Greeted;
 use super::idle::Key;
 use super::lifecycle::{ConnectPhase, Lifecycle, Phase};
 use super::outgoing::Server;
@@ -25,6 +26,7 @@ use super::pulse::{ASKED_AFTER, Heard, Pulse};
 use super::route::{Opened, Routes};
 use super::sent_secrets::SentSecrets;
 use super::tls::{Refusal, TlsConfigs, TlsSettings, secure};
+use crate::collections::OnlyHttp;
 
 /// Between the start of one address and the next (RFC 8305).
 const APART: Duration = Duration::from_millis(250);
@@ -116,10 +118,11 @@ async fn open_noting(
         forwards,
         server,
         tls,
+        http,
     } = key;
     let Some(route) = route else {
         let stream = directly(&server, lifecycle).await?;
-        return speak(stream, &server, &tls, configs, lifecycle).await;
+        return speak(stream, &server, &tls, http, configs, lifecycle).await;
     };
     let way = routes
         .way_to(&environment, &route, &server, forwards, told, lifecycle)
@@ -134,7 +137,7 @@ async fn open_noting(
     } else {
         lifecycle.connecting(ConnectPhase::Tcp);
         let stream = routes.stream(&way, &server).await?;
-        speak(stream, &server, &tls, configs, lifecycle).await?
+        speak(stream, &server, &tls, http, configs, lifecycle).await?
     };
     Ok(Connection {
         way: Some(way),
@@ -157,28 +160,55 @@ async fn directly(server: &Server, lifecycle: &Lifecycle) -> Result<TcpStream, S
     })
 }
 
-/// HTTP over `stream`, which goes to `server`, inside TLS if it is so.
+/// HTTP over `stream`, which goes to `server`, inside TLS if it is so. With `only`, that version and
+/// never the other: a server that does not speak it is asked for nothing.
 async fn speak<S>(
     stream: S,
     server: &Server,
     tls: &TlsSettings,
+    only: Option<OnlyHttp>,
     configs: &TlsConfigs,
     lifecycle: &Lifecycle,
 ) -> Result<Connection, SendError>
 where
     S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
 {
+    let other = |phase, version| {
+        let host = server.name();
+        SendError::new(phase, SendProblem::OtherHttp { host, version })
+    };
     if !server.secure {
-        return http1(stream, Refusal::default(), Phase::Tcp).await;
+        return match only {
+            None | Some(OnlyHttp::Http1_1) => http1(stream, Refusal::default(), Phase::Tcp).await,
+            Some(version @ OnlyHttp::Http2) => {
+                let (stream, greeting) = Greeted::new(stream);
+                let connection = http2(stream, Refusal::default(), Phase::Tcp).await?;
+                match greeting.says_http2().await {
+                    true => Ok(connection),
+                    false => Err(other(Phase::Tcp, version)),
+                }
+            }
+        };
     }
     lifecycle.connecting(ConnectPhase::Tls);
-    let stream = aside(secure(configs, tls, &server.name(), stream))
+    let stream = aside(secure(configs, tls, only, &server.name(), stream))
         .await
         .map_err(|problem| SendError::new(Phase::Tls, problem))?;
     let refusal = stream.refusal.clone();
-    if !stream.speaks_http2() {
-        return http1(stream, refusal, Phase::Tls).await;
+    match (stream.speaks_http2(), only) {
+        (true, None | Some(OnlyHttp::Http2)) => http2(stream, refusal, Phase::Tls).await,
+        // One that agrees on nothing speaks HTTP/1.1.
+        (false, None | Some(OnlyHttp::Http1_1)) => http1(stream, refusal, Phase::Tls).await,
+        (true, Some(version @ OnlyHttp::Http1_1)) | (false, Some(version @ OnlyHttp::Http2)) => {
+            Err(other(Phase::Tls, version))
+        }
     }
+}
+
+async fn http2<S>(stream: S, refusal: Refusal, phase: Phase) -> Result<Connection, SendError>
+where
+    S: AsyncRead + AsyncWrite + Send + Unpin + 'static,
+{
     let (stream, pulse) = Heard::new(stream);
     let (sender, connection) = http2::Builder::new(TokioExecutor::new())
         .timer(TokioTimer::new())
@@ -190,7 +220,7 @@ where
         .max_header_list_size(HTTP2_HEADER_BYTES)
         .handshake(TokioIo::new(stream))
         .await
-        .map_err(|error| lost(Phase::Tls, &error))?;
+        .map_err(|error| lost(phase, &error))?;
     // It ends when nobody has it any more. How it ended is said by the send that was using it.
     tokio::spawn(connection);
     Ok(Connection {

@@ -51,7 +51,7 @@ mod tests {
     use std::collections::BTreeMap;
 
     use super::*;
-    use crate::collections::{Edited, Row, Times};
+    use crate::collections::{Edited, HowSent, Row, Times};
     use crate::open_tabs::{Place, RestoredPlace, Written};
 
     fn tab(url: &str, headers: Vec<Row>) -> OpenTab {
@@ -71,7 +71,7 @@ mod tests {
                     headers,
                     auth: None,
                     body: None,
-                    follow_redirects: None,
+                    how: HowSent::default(),
                 },
                 others: Vec::new(),
             }),

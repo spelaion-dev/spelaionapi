@@ -8,6 +8,9 @@ use toml_edit::{Array, ArrayOfTables, InlineTable, Item, TableLike, Value};
 
 const INDENT: &str = "\n  ";
 
+/// What a row is that does not say it.
+const USUAL: [(&str, bool); 2] = [("enabled", true), ("encoded", false)];
+
 /// Writes `rows` one per line.
 pub(super) fn lay_out(rows: &mut Array) {
     if rows.is_empty() {
@@ -215,12 +218,12 @@ pub(super) fn merge_row(old: &mut Value, new: &Value) {
     };
     let new = with_explicit(old, new);
     let last = |table: &InlineTable| table.iter().last().map(|(key, _)| key.to_owned());
-    let old_last = last(old);
-    // The space before the `}` is written as part of the last value.
+    // The space before the `}` is written as part of the last value, and another one may be the
+    // last now.
     let mut space = None;
-    if let Some(value) = old_last.as_deref().and_then(|key| old.get_mut(key)) {
+    if let Some(value) = last(old).and_then(|key| old.get_mut(&key)) {
         space = value.decor().suffix().cloned();
-        if last(&new) != old_last {
+        if space.is_some() {
             value.decor_mut().set_suffix("");
         }
     }
@@ -232,12 +235,14 @@ pub(super) fn merge_row(old: &mut Value, new: &Value) {
     }
 }
 
-/// `new`, with the `enabled = true` that `old` writes though it need not.
+/// `new`, with what `old` writes though it need not: `enabled = true`, `encoded = false`.
 fn with_explicit(old: &dyn TableLike, new: &InlineTable) -> InlineTable {
     let mut new = new.clone();
-    let explicit = old.get("enabled").and_then(Item::as_bool) == Some(true);
-    if explicit && !new.contains_key("enabled") {
-        new.insert("enabled", true.into());
+    for (key, usual) in USUAL {
+        let is_explicit = old.get(key).and_then(Item::as_bool) == Some(usual);
+        if is_explicit && !new.contains_key(key) {
+            new.insert(key, usual.into());
+        }
     }
     new
 }
@@ -250,9 +255,8 @@ fn said(row: &dyn TableLike) -> Said {
         .filter_map(|(key, item)| {
             let value = match (item.as_str(), item.as_bool()) {
                 (Some(text), _) => text.to_owned(),
-                (None, Some(false)) => "false".to_owned(),
-                // `true` is what a row with no `enabled` is.
-                (None, Some(true) | None) => return None,
+                (None, Some(is)) if !USUAL.contains(&(key, is)) => is.to_string(),
+                (None, Some(_) | None) => return None,
             };
             Some((key.to_owned(), value))
         })

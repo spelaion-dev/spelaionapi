@@ -6,7 +6,7 @@ use std::collections::{BTreeMap, BTreeSet};
 use std::path::Path;
 
 use crate::collections::{
-    Auth, Body, Collections, Content, Defaults, Folder, Request, Row, is_link,
+    Auth, Body, Collections, Content, Defaults, Folder, Parameter, Request, Row, is_link,
 };
 use crate::environments::{Environment, Environments, Value};
 use crate::send::Parts;
@@ -82,8 +82,9 @@ impl Saved {
     fn request(&mut self, says: &Request) {
         self.read([&says.name, &says.description]);
         self.descriptions(&says.headers);
-        self.descriptions(&says.query);
-        self.named(&says.query);
+        let query: Vec<Row> = says.query.iter().map(Parameter::as_text).collect();
+        self.descriptions(&query);
+        self.named(&query);
         let mut body = says.body.clone();
         match &mut body {
             Some(Body::Form { fields }) => {
@@ -132,7 +133,11 @@ impl Saved {
         if let Some(value) = text("value") {
             let is_key = text("type") == Some("api_key");
             let name = if is_key { None } else { text("name") };
-            self.rows(&[Row::new(name.unwrap_or("api_key"), value)]);
+            let row = Parameter {
+                encoded: says.get("encoded").and_then(toml::Value::as_bool) == Some(true),
+                ..Parameter::new(name.unwrap_or("api_key"), value)
+            };
+            self.rows(&[row.as_text()]);
         }
         for (name, value) in says {
             self.any(name, value);

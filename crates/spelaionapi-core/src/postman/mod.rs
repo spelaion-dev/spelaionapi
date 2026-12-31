@@ -215,6 +215,8 @@ pub enum What {
     Fragment,
     /// How it is sent, by Postman's name.
     Setting(String),
+    /// Nothing of its address was encoded, and what the variables of its query are worth is.
+    QueryVariables,
     /// Whoever answers was taken for the server.
     VerificationOff,
     Certificate,

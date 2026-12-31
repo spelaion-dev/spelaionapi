@@ -355,7 +355,10 @@ mod tests {
     use spelaion_files::FileOf;
 
     use super::*;
-    use crate::collections::{ApiKeyPlace, Auth, CollectionsFolder, Content, Part, Row, Times};
+    use crate::collections::{
+        ApiKeyPlace, Auth, CollectionsFolder, Content, HowSent, OnlyHttp, Parameter, Part, Row,
+        Times,
+    };
 
     struct Person {
         dir: tempfile::TempDir,
@@ -456,7 +459,7 @@ mod tests {
             headers: Vec::new(),
             auth: None,
             body: None,
-            follow_redirects: None,
+            how: HowSent::default(),
         }
     }
 
@@ -495,11 +498,25 @@ mod tests {
             // Half written: no request can be this.
             let edited = Edited {
                 url: "htt".into(),
-                query: vec![off.clone(), Row::new("a", "1"), Row::new("a", "")],
+                query: vec![
+                    Parameter {
+                        enabled: false,
+                        value: None,
+                        ..Parameter::new("off", "")
+                    },
+                    Parameter::typed("a=1%2C2"),
+                    Parameter::new("a", ""),
+                ],
                 path: [("id".to_owned(), String::new())].into(),
                 headers: vec![Row::new("", "x")],
                 body,
-                follow_redirects: Some(false),
+                how: HowSent {
+                    follow_redirects: Some(false),
+                    max_redirects: Some(3),
+                    http_version: Some(OnlyHttp::Http1_1),
+                    send_cookies: Some(false),
+                    accept_cookies: Some(true),
+                },
                 ..blank()
             };
             let tab = new_tab(edited, bodies.clone());
@@ -565,7 +582,10 @@ mod tests {
         let person = Person::new();
         let edited = Edited {
             url: "https://ana:hunter2@a.test/{token}".into(),
-            query: vec![Row::new("api_key", "hunter2"), Row::new("page", "1")],
+            query: vec![
+                Parameter::typed("api%5Fkey=hunter2"),
+                Parameter::new("page", "1"),
+            ],
             path: [("token".to_owned(), "hunter2".to_owned())].into(),
             headers: vec![
                 Row::new("Authorization", "Bearer hunter2"),
@@ -591,6 +611,11 @@ mod tests {
         let Some(Written { edited, .. }) = &back[0].written else {
             panic!("nothing came back");
         };
+        let marked = Parameter {
+            encoded: true,
+            ..Parameter::new("api%5Fkey", "")
+        };
+        assert_eq!(edited.query[0], marked);
         assert_eq!(edited.headers[1].value.as_deref(), Some("{{key}}"));
         assert!(edited.body == Some(Body::Json(text("{\"password\": \"\", \"a\": 1}"))));
         // They are still told of until somebody writes them.
@@ -616,7 +641,7 @@ mod tests {
             let fields = vec![Row::new("note", value)];
             let edited = Edited {
                 url: "https://a.test".into(),
-                query: fields.clone(),
+                query: vec![Parameter::new("note", value)],
                 path: [("note".to_owned(), value.to_owned())].into(),
                 headers: fields.clone(),
                 body: Some(Body::Form { fields }),
@@ -785,6 +810,41 @@ mod tests {
         assert!(back[0].written.is_some());
     }
 
+    /// `again` fails when the file that is written has `hunter1`.
+    #[test]
+    fn a_secret_parameter_is_the_one_of_the_file_only_with_the_same_mark() {
+        let person = Person::new();
+        let query =
+            "query = [{ name = \"token\", value = \"hunter1%2C\", encoded = true }]\n[path]";
+        let says = FILE_SAYS.replace("[path]", query);
+        person.write(&says);
+        let marked = Parameter {
+            encoded: true,
+            ..Parameter::new("token", "hunter1%2C")
+        };
+        let tab = person.tab(|edited| edited.method = "PUT".into());
+        let (back, lost) = person.again(std::slice::from_ref(&tab));
+        assert_eq!(lost, [[""; 0]]);
+        assert_eq!(back[0].written.as_ref().unwrap().edited.query, [marked]);
+
+        // Without it, the same letters are sent in another way: it is another secret.
+        let text = person.tab(|edited| edited.query[0].encoded = false);
+        let (back, lost) = person.again(&[text]);
+        assert_eq!(lost, [["token"]]);
+        let now = &back[0].written.as_ref().unwrap().edited.query;
+        assert_eq!(*now, [Parameter::new("token", "")]);
+
+        // And a file that lost it says something else.
+        person.again(&[tab]);
+        person.write(&says.replace(", encoded = true", ""));
+        let back = person.restore();
+        assert!(matches!(
+            back[0].place,
+            RestoredPlace::Saved { is_same: false, .. }
+        ));
+        assert!(back[0].missing.contains(&"token".to_owned()));
+    }
+
     #[test]
     fn what_a_file_has_no_more_is_lost_and_is_told_before() {
         let person = Person::new();
@@ -828,7 +888,7 @@ mod tests {
         };
         let edited = Edited {
             url: format!("https://a.test/{{{TOKEN}}}"),
-            query: vec![Row::new(TOKEN, "")],
+            query: vec![Parameter::new(TOKEN, "")],
             path: [(TOKEN.to_owned(), "1".to_owned())].into(),
             headers: vec![Row::new(TOKEN, "1")],
             body: Some(Body::Json(text(&format!("{{\"{TOKEN}\": 1}}")))),

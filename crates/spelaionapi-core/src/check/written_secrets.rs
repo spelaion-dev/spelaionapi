@@ -8,7 +8,7 @@ use std::path::Path;
 use spelaion_files::is_hidden_char;
 
 use super::{Finding, Severity};
-use crate::collections::{FolderDefaults, Request, Row};
+use crate::collections::{FolderDefaults, Parameter, Request, Row};
 use crate::environments::{Environment, Value};
 use crate::problem::{FileProblem, ProblemReason};
 use crate::secrets::{Hiding, USER, by_shape, in_order, replaced};
@@ -112,7 +112,9 @@ pub(super) fn in_request(says: &Request) -> Vec<String> {
         for (name, value) in &says.path {
             hiding.value(name, value);
         }
-        hiding.rows(&mut without_shape(&says.query));
+        let has_none = |row: &&Parameter| !has_shape(row.value.as_deref().unwrap_or_default());
+        let mut query: Vec<Parameter> = says.query.iter().filter(has_none).cloned().collect();
+        hiding.parameters(&mut query);
         hiding.rows(&mut without_shape(&says.headers));
         if let Some(body) = &says.body {
             hiding.body(&mut body.clone());

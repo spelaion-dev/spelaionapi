@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::order::{self, Key, Sequence};
 use super::scopes::{Named, Pieces, Scopes, Variables};
+use crate::collections::OnlyHttp;
 use crate::postman::{
     AGAIN, Import, LeftOut, NotPostman, Sensitive, Shared, What, for_people, name_of, text_of,
 };
@@ -127,6 +128,12 @@ pub(crate) struct Request {
     pub path: Vec<(String, String)>,
     pub body: Body,
     pub follow_redirects: Option<bool>,
+    pub max_redirects: Option<u32>,
+    pub http_version: Option<OnlyHttp>,
+    pub send_cookies: Option<bool>,
+    pub accept_cookies: Option<bool>,
+    /// Whether it says itself that nothing of its address is encoded.
+    pub encodes_nothing: bool,
     /// In seconds.
     pub timeout: Option<u64>,
     /// Its place in what it is in, when the program says one.
@@ -139,8 +146,10 @@ pub(crate) enum Written {
     /// As in an address: `%20` and `+` are spaces.
     #[default]
     AsSent,
-    /// The same, but a `+` is one.
+    /// The same, but a `+` is one, and in a value a `%2C` goes as a `,`.
     WithPlus,
+    /// As in an address, and with nothing after a name that has no value.
+    WithNoSign,
     /// As it is read: a `%` is one too.
     Plain,
     /// What the address has as it is sent, and what is apart from it as it is read.
@@ -150,29 +159,44 @@ pub(crate) enum Written {
 }
 
 impl Written {
-    /// `text`, of the address, as it is sent.
-    fn as_sent(self, text: &str) -> String {
+    /// `name`, of the address, as it is sent.
+    fn name_in_address(self, name: &str) -> String {
         match self {
-            Self::AsSent | Self::Apart | Self::ApartOnce => text.to_owned(),
-            Self::WithPlus => text.replace('+', "%2B"),
-            Self::Plain => text.replace('%', "%25").replace('+', "%2B"),
+            Self::AsSent | Self::WithNoSign | Self::Apart | Self::ApartOnce => name.to_owned(),
+            Self::WithPlus => name.replace('+', "%2B"),
+            Self::Plain => name.replace('%', "%25").replace('+', "%2B"),
+        }
+    }
+
+    /// The same of its value.
+    fn value_in_address(self, value: &str) -> String {
+        let value = self.name_in_address(value);
+        match self {
+            Self::WithPlus => value.replace("%2C", ",").replace("%2c", ","),
+            Self::AsSent | Self::WithNoSign | Self::Plain | Self::Apart | Self::ApartOnce => value,
         }
     }
 
     /// The name of a parameter that is apart from the address, as it is sent.
-    fn name(self, text: &str) -> String {
+    fn name(self, name: &str) -> String {
         match self {
-            Self::AsSent | Self::WithPlus | Self::Plain => self.as_sent(text),
-            Self::Apart | Self::ApartOnce => Self::Plain.as_sent(text),
+            Self::AsSent | Self::WithPlus | Self::WithNoSign | Self::Plain => {
+                self.name_in_address(name)
+            }
+            Self::Apart | Self::ApartOnce => Self::Plain.name_in_address(name),
         }
     }
 
     /// The same, of its value.
-    fn value(self, text: &str) -> String {
+    fn value(self, value: &str) -> String {
         match self {
-            Self::AsSent | Self::WithPlus | Self::Plain | Self::Apart => self.name(text),
-            Self::ApartOnce if is_encoded(text) => Self::WithPlus.as_sent(text),
-            Self::ApartOnce => Self::Plain.as_sent(text),
+            Self::AsSent | Self::WithPlus | Self::WithNoSign | Self::Plain => {
+                self.value_in_address(value)
+            }
+            Self::Apart => self.name(value),
+            // A `+` is one, and all else goes as it is.
+            Self::ApartOnce if is_encoded(value) => value.replace('+', "%2B"),
+            Self::ApartOnce => self.name(value),
         }
     }
 }
@@ -854,6 +878,25 @@ impl Walk {
         if let Some(follows) = request.follow_redirects {
             behavior.insert("followRedirects".to_owned(), follows.into());
         }
+        if let Some(most) = request.max_redirects {
+            behavior.insert("maxRedirects".to_owned(), most.into());
+        }
+        if let Some(version) = request.http_version {
+            let version = match version {
+                OnlyHttp::Http1_1 => "http1",
+                OnlyHttp::Http2 => "http2",
+            };
+            behavior.insert("protocolVersion".to_owned(), version.into());
+        }
+        if let Some(goes) = request.send_cookies {
+            behavior.insert("sendCookies".to_owned(), goes.into());
+        }
+        if let Some(is_taken) = request.accept_cookies {
+            behavior.insert("acceptCookies".to_owned(), is_taken.into());
+        }
+        if request.encodes_nothing {
+            behavior.insert("disableUrlEncoding".to_owned(), true.into());
+        }
         if let Some(seconds) = request.timeout {
             behavior.insert("timeout".to_owned(), seconds.into());
         }
@@ -891,16 +934,17 @@ impl Walk {
                 None => (part, None),
             };
             query.push(json!({
-                "key": request.written.as_sent(name),
-                "value": value.map(|value| request.written.as_sent(value)),
+                "key": request.written.name_in_address(name),
+                "value": value.map(|value| request.written.value_in_address(value)),
             }));
         }
         for row in &request.query {
             let (name, value) = (self.scopes.text(&row.name), self.scopes.text(&row.value));
             // As it is sent there: with nothing after its name, nor a `=`.
             let value = match request.written {
-                Written::WithPlus if value.is_empty() => None,
+                Written::WithPlus | Written::WithNoSign if value.is_empty() => None,
                 Written::WithPlus
+                | Written::WithNoSign
                 | Written::AsSent
                 | Written::Plain
                 | Written::Apart

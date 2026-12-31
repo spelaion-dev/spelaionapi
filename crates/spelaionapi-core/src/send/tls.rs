@@ -25,6 +25,7 @@ use tokio_rustls::client::TlsStream;
 
 use super::error::{SendProblem, TlsProblem, chain};
 use super::tls_certificate::PublicKey;
+use crate::collections::OnlyHttp;
 
 /// How a server is verified. A connection opened with one is never used with another.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Hash)]
@@ -99,10 +100,13 @@ impl fmt::Debug for ClientIdentity {
     }
 }
 
+/// The settings of a connection, and the only version of HTTP that is spoken by it.
+type Asked = (TlsSettings, Option<OnlyHttp>);
+
 /// The configuration of each settings in use: making one reads the system's authorities.
 #[derive(Default)]
 pub(super) struct TlsConfigs {
-    made: Mutex<HashMap<TlsSettings, Arc<ClientConfig>>>,
+    made: Mutex<HashMap<Asked, Arc<ClientConfig>>>,
 }
 
 impl TlsConfigs {
@@ -116,24 +120,29 @@ impl TlsConfigs {
             .dangerous()
             .with_custom_certificate_verifier(verifier)
             .with_no_client_auth();
-        let made = HashMap::from([(TlsSettings::default(), Arc::new(config))]);
+        let made = HashMap::from([((TlsSettings::default(), None), Arc::new(config))]);
         Self {
             made: Mutex::new(made),
         }
     }
 
-    fn of(&self, settings: &TlsSettings) -> Result<Arc<ClientConfig>, TlsError> {
+    fn of(
+        &self,
+        settings: &TlsSettings,
+        http: Option<OnlyHttp>,
+    ) -> Result<Arc<ClientConfig>, TlsError> {
         let mut made = self.made.lock().unwrap_or_else(PoisonError::into_inner);
-        if let Some(config) = made.get(settings) {
+        let key = (settings.clone(), http);
+        if let Some(config) = made.get(&key) {
             return Ok(config.clone());
         }
-        let config = Arc::new(configure(settings)?);
-        made.insert(settings.clone(), config.clone());
+        let config = Arc::new(configure(settings, http)?);
+        made.insert(key, config.clone());
         Ok(config)
     }
 }
 
-fn configure(settings: &TlsSettings) -> Result<ClientConfig, TlsError> {
+fn configure(settings: &TlsSettings, http: Option<OnlyHttp>) -> Result<ClientConfig, TlsError> {
     let TlsSettings {
         authorities,
         identity,
@@ -165,7 +174,12 @@ fn configure(settings: &TlsSettings) -> Result<ClientConfig, TlsError> {
         }
         None => config.with_no_client_auth(),
     };
-    config.alpn_protocols = vec![b"h2".to_vec(), b"http/1.1".to_vec()];
+    let offered: &[&[u8]] = match http {
+        None => &[b"h2", b"http/1.1"],
+        Some(OnlyHttp::Http1_1) => &[b"http/1.1"],
+        Some(OnlyHttp::Http2) => &[b"h2"],
+    };
+    config.alpn_protocols = offered.iter().map(|one| one.to_vec()).collect();
     Ok(config)
 }
 
@@ -279,10 +293,12 @@ impl<S> Secured<S> {
     }
 }
 
-/// Secures `stream` with the server `name`, or says why not.
+/// Secures `stream` with the server `name`, to speak `http` if it is the only version, or says why
+/// not.
 pub(super) async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
     configs: &TlsConfigs,
     settings: &TlsSettings,
+    http: Option<OnlyHttp>,
     name: &str,
     stream: S,
 ) -> Result<Secured<S>, SendProblem> {
@@ -292,7 +308,7 @@ pub(super) async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
         detail,
     };
     let config = configs
-        .of(settings)
+        .of(settings, http)
         .map_err(|error| failed(TlsProblem::Other, chain(&error)))?;
     let server = ServerName::try_from(name.to_owned())
         .map_err(|error| failed(TlsProblem::OtherName, chain(&error)))?;
@@ -307,6 +323,16 @@ pub(super) async fn secure<S: AsyncRead + AsyncWrite + Unpin>(
             was_heard: false,
         }),
         Err(error) => {
+            let has_no_version = matches!(
+                tls_error(&error),
+                Some(TlsError::AlertReceived(
+                    AlertDescription::NoApplicationProtocol
+                ))
+            );
+            if let Some(version) = http.filter(|_| has_no_version) {
+                let host = name.to_owned();
+                return Err(SendProblem::OtherHttp { host, version });
+            }
             let reason = match tls_error(&error) {
                 Some(TlsError::AlertReceived(alert)) => {
                     of_the_client(*alert, has_identity, false).unwrap_or_else(|| of_alert(*alert))

@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::{Deserialize, Serialize};
 
 use super::Written;
-use crate::collections::{Auth, Body, Edited, Request, Row};
+use crate::collections::{Auth, Body, Edited, HowSent, Parameter, Request, Row};
 use crate::secrets::Hiding;
 
 /// A part of a request that is written in one piece.
@@ -19,8 +19,8 @@ struct Whole<T> {
 }
 
 #[derive(Serialize, Deserialize)]
-struct KeptRow {
-    row: Row,
+struct KeptRow<R> {
+    row: R,
     /// The file's row that has what is hidden here.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     in_file: Option<usize>,
@@ -36,10 +36,45 @@ struct KeptAuth {
     own: Option<Whole<Auth>>,
 }
 
-#[derive(Serialize, Deserialize)]
-struct KeptOptions {
-    #[serde(default, skip_serializing_if = "Option::is_none")]
-    follow_redirects: Option<bool>,
+/// A header or a parameter: something with a name and a value that may be secret.
+trait Named: Clone {
+    fn hide(&mut self, hiding: &mut Hiding);
+    /// Whether both say the same, whatever is said about them.
+    fn says_as(&self, other: &Self) -> bool;
+    /// What `other` says, with what is said about this one.
+    fn say_as(&mut self, other: &Self);
+}
+
+impl Named for Row {
+    fn hide(&mut self, hiding: &mut Hiding) {
+        hiding.rows(std::slice::from_mut(self));
+    }
+
+    fn says_as(&self, other: &Self) -> bool {
+        self.name == other.name && self.value == other.value
+    }
+
+    fn say_as(&mut self, other: &Self) {
+        self.name.clone_from(&other.name);
+        self.value.clone_from(&other.value);
+    }
+}
+
+impl Named for Parameter {
+    fn hide(&mut self, hiding: &mut Hiding) {
+        hiding.parameters(std::slice::from_mut(self));
+    }
+
+    fn says_as(&self, other: &Self) -> bool {
+        let of = |one: &Self| (one.encoded, one.name.clone(), one.value.clone());
+        of(self) == of(other)
+    }
+
+    fn say_as(&mut self, other: &Self) {
+        self.name.clone_from(&other.name);
+        self.value.clone_from(&other.value);
+        self.encoded = other.encoded;
+    }
 }
 
 /// What a tab has, as it is written.
@@ -48,11 +83,11 @@ pub(super) struct Kept {
     method: String,
     url: Whole<String>,
     #[serde(default)]
-    query: Vec<KeptRow>,
+    query: Vec<KeptRow<Parameter>>,
     #[serde(default)]
     path: BTreeMap<String, Whole<String>>,
     #[serde(default)]
-    headers: Vec<KeptRow>,
+    headers: Vec<KeptRow<Row>>,
     /// `None`: it was kept by a version that did not show it, and is the file's.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     auth: Option<KeptAuth>,
@@ -60,7 +95,7 @@ pub(super) struct Kept {
     body: Option<Whole<Body>>,
     /// `None`: as `auth`.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    options: Option<KeptOptions>,
+    options: Option<HowSent>,
     #[serde(default)]
     others: Vec<Body>,
 }
@@ -85,16 +120,14 @@ fn whole<T: Clone + PartialEq>(
     }
 }
 
-fn rows(rows: &[Row], file: &[Row], missing: &mut Vec<String>) -> Vec<KeptRow> {
-    let one = |row: &Row| {
+fn rows<R: Named>(rows: &[R], file: &[R], missing: &mut Vec<String>) -> Vec<KeptRow<R>> {
+    let one = |row: &R| {
         let mut hiding = Hiding::new("");
-        let mut hidden = [row.clone()];
-        hiding.rows(&mut hidden);
-        let [hidden] = hidden;
-        let same = |one: &Row| one.name == row.name && one.value == row.value;
+        let mut hidden = row.clone();
+        hidden.hide(&mut hiding);
         let in_file = match hiding.hidden.is_empty() {
             true => None,
-            false => file.iter().position(same),
+            false => file.iter().position(|one| one.says_as(row)),
         };
         if in_file.is_none() {
             missing.append(&mut hiding.hidden);
@@ -126,7 +159,7 @@ impl Kept {
             headers,
             auth,
             body,
-            follow_redirects,
+            how,
         } = edited;
         let mut missing = Vec::new();
         let kept = Self {
@@ -164,9 +197,7 @@ impl Kept {
                 let own = file.and_then(|f| f.body.as_ref());
                 whole(body, own, &mut missing, |hiding, body| hiding.body(body))
             }),
-            options: Some(KeptOptions {
-                follow_redirects: *follow_redirects,
-            }),
+            options: Some(*how),
             others: others
                 .iter()
                 .map(|body| whole(body, None, &mut missing, |h, body| h.body(body)).says)
@@ -188,15 +219,16 @@ impl Kept {
                 }
             }
         }
-        fn rows(kept: Vec<KeptRow>, file: Option<&[Row]>, missing: &mut Vec<String>) -> Vec<Row> {
-            let one = |kept: KeptRow| {
+        fn rows<R: Named>(
+            kept: Vec<KeptRow<R>>,
+            file: Option<&[R]>,
+            missing: &mut Vec<String>,
+        ) -> Vec<R> {
+            let one = |kept: KeptRow<R>| {
                 let mut row = kept.row;
                 if let Some(at) = kept.in_file {
                     match file.and_then(|rows| rows.get(at)) {
-                        Some(own) => {
-                            row.name.clone_from(&own.name);
-                            row.value.clone_from(&own.value);
-                        }
+                        Some(own) => row.say_as(own),
                         None => missing.extend(kept.hidden),
                     }
                 }
@@ -228,9 +260,9 @@ impl Kept {
             body: self
                 .body
                 .map(|kept| whole(kept, file.and_then(|f| f.body.as_ref()), &mut missing)),
-            follow_redirects: match self.options {
-                Some(KeptOptions { follow_redirects }) => follow_redirects,
-                None => file.and_then(|f| f.options.follow_redirects),
+            how: match self.options {
+                Some(how) => how,
+                None => file.map_or_else(HowSent::default, |f| HowSent::of(&f.options)),
             },
         };
         let others = self.others;
@@ -245,7 +277,7 @@ pub(super) fn seen(request: &Request) -> Option<String> {
     let mut request = request.clone();
     request.order = None;
     request.url = hiding.address(&request.url);
-    hiding.rows(&mut request.query);
+    hiding.parameters(&mut request.query);
     hiding.rows(&mut request.headers);
     let path = std::mem::take(&mut request.path).into_iter();
     request.path = path

@@ -4,7 +4,7 @@ use std::collections::{BTreeMap, BTreeSet};
 
 use serde_json::Value;
 
-use super::address::{self, Address, parameters};
+use super::address::{self, Address};
 use super::reading::{is_true, list, name_of, text_of, used_in};
 use super::secret_places::{
     Sensitive, TakenOut, description, for_people, sensitive_in, sensitive_of,
@@ -13,9 +13,9 @@ use super::variables::{Names, server_of};
 use super::work::{AGAIN, Work};
 use super::{LeftOut, NewFolder, NewRequest, What};
 use crate::collections::{
-    ApiKeyPlace, Auth, Body, Content, FolderDefaults, Part, Request, Row, body_file_stays_inside,
-    could_be_a_teams, has_made_up, has_mistyped, is_reserved, split_address, variable_names,
-    with_lf, works_everywhere,
+    ApiKeyPlace, Auth, Body, Content, FolderDefaults, MOST_REDIRECTS, OnlyHttp, Options, Parameter,
+    Part, Request, Row, body_file_stays_inside, could_be_a_teams, has_made_up, has_mistyped,
+    is_reserved, split_address, variable_names, with_lf, works_everywhere,
 };
 use crate::secrets::{Said, is_secret_name};
 
@@ -36,6 +36,8 @@ pub(super) struct Reader {
     /// Whether it is of another program, that says more than Postman: the headers of a folder,
     /// and how long is waited. In a file of Postman's nobody reads them.
     pub has_more: bool,
+    /// Whether nothing of an address is encoded, of each of the folders that it is in.
+    pub encodes_nothing: Vec<bool>,
     pub work: Work,
 }
 
@@ -78,6 +80,7 @@ impl Reader {
             self.variables_of(says, place);
         }
         let options = self.follows(says, place);
+        self.encodes_nothing.push(self.encodes_nothing_of(says));
         let headers = says.get("header").filter(|_| self.has_more);
         let mut folder = NewFolder {
             says: FolderDefaults {
@@ -112,8 +115,17 @@ impl Reader {
                 }));
             }
         }
+        self.encodes_nothing.pop();
         place.pop();
         folder
+    }
+
+    /// What it is in says it when it does not.
+    fn encodes_nothing_of(&self, says: &Value) -> bool {
+        let own = says.pointer("/protocolProfileBehavior/disableUrlEncoding");
+        let own = own.and_then(Value::as_bool);
+        own.or(self.encodes_nothing.last().copied())
+            .unwrap_or_default()
     }
 
     /// A folder, or a request, has variables of its own in the format, and none here.
@@ -145,8 +157,9 @@ impl Reader {
     }
 
     /// How it is sent, of what can be said here.
-    fn follows(&mut self, says: &Value, place: &[String]) -> crate::collections::Options {
-        let mut options = crate::collections::Options::default();
+    fn follows(&mut self, says: &Value, place: &[String]) -> Options {
+        let mut options = Options::default();
+        let mut follows_none = false;
         let behavior = says.get("protocolProfileBehavior");
         for (name, value) in behavior.and_then(Value::as_object).into_iter().flatten() {
             match (name.as_str(), value) {
@@ -156,10 +169,41 @@ impl Reader {
                 ("timeout", Value::Number(seconds)) if self.has_more => {
                     options.timeout = seconds.as_u64().and_then(|n| u32::try_from(n).ok());
                 }
+                ("maxRedirects", Value::Number(most)) if most.as_u64() == Some(0) => {
+                    follows_none = true;
+                }
+                ("maxRedirects", Value::Number(most))
+                    if most.as_u64().is_some_and(|n| n <= MOST_REDIRECTS.into()) =>
+                {
+                    options.max_redirects = most.as_u64().and_then(|n| u32::try_from(n).ok());
+                }
+                ("protocolVersion", Value::String(own)) if own == "http1" => {
+                    options.http_version = Some(OnlyHttp::Http1_1);
+                }
+                ("protocolVersion", Value::String(own)) if own == "http2" => {
+                    options.http_version = Some(OnlyHttp::Http2);
+                }
+                ("protocolVersion", Value::String(own)) if own == "auto" => {}
+                ("disableCookies", Value::Bool(true)) => {
+                    options.send_cookies = Some(false);
+                    options.accept_cookies = Some(false);
+                }
+                ("sendCookies", Value::Bool(go)) if self.has_more => {
+                    options.send_cookies = Some(*go);
+                }
+                ("acceptCookies", Value::Bool(are_taken)) if self.has_more => {
+                    options.accept_cookies = Some(*are_taken);
+                }
                 ("strictSSL", Value::Bool(false)) => self.leave_out(place, What::VerificationOff),
-                ("disableBodyPruning" | "strictSSL", _) => {}
+                (
+                    "disableBodyPruning" | "disableCookies" | "disableUrlEncoding" | "strictSSL",
+                    _,
+                ) => {}
                 (name, _) => self.leave_out(place, What::Setting(for_people(name))),
             }
+        }
+        if follows_none {
+            options.follow_redirects = Some(false);
         }
         options
     }
@@ -219,6 +263,13 @@ impl Reader {
         request.description = described(says.get("description").or(item.get("description")));
         request.options = self.follows(item, place);
         request.query = self.query(url, &read, place);
+        let has_variable = |row: &Parameter| {
+            let value = row.value.as_deref().unwrap_or_default();
+            !variable_names(value).is_empty() || has_made_up(value)
+        };
+        if self.encodes_nothing_of(item) && request.query.iter().any(has_variable) {
+            self.leave_out(place, What::QueryVariables);
+        }
         // Those of a name that is not in the address too.
         for one in list(url, "variable") {
             let field = |name: &str| one.get(name).map(text_of).unwrap_or_default();
@@ -266,55 +317,69 @@ impl Reader {
         let key = says.get("key").map(text_of).unwrap_or_default();
         let value = says.get("value").filter(|value| !value.is_null());
         let value = value.map(|value| self.names.written(&text_of(value)));
-        self.made(key, value, !is_true(says, "disabled"), says, place)
-    }
-
-    /// The same, with the variables of its value as they are called here.
-    fn made(
-        &mut self,
-        key: String,
-        value: Option<String>,
-        enabled: bool,
-        says: &Value,
-        place: &[String],
-    ) -> Option<Row> {
-        let key = key.trim().to_owned();
-        if key.is_empty() && value.as_deref().unwrap_or_default().is_empty() {
-            return None;
-        }
-        if key.is_empty() || key.contains("{{") || for_people(&key) != key {
-            self.leave_out(place, What::Row(for_people(&key)));
-            let value = value.unwrap_or_default();
-            self.taken_out.marks(&Sensitive::Named { name: key, value });
-            return None;
-        }
-        let value = value.map(|value| self.taken_out.value(&mut self.names, &key, &value));
+        let (name, value) = self.named(&key, value, place)?;
         Some(Row {
-            name: key,
+            name,
             value,
-            enabled,
+            enabled: !is_true(says, "disabled"),
             description: described(says.get("description")),
         })
     }
 
-    fn query(&mut self, url: &Value, read: &Address, place: &[String]) -> Vec<Row> {
-        let apart = list(url, "query");
-        if apart.is_empty() {
-            let written = parameters(read.query.as_deref().unwrap_or_default());
-            let made = written
-                .into_iter()
-                .map(|(name, value)| self.made(name, value, true, &Value::Null, place));
-            return made.collect::<Vec<_>>().into_iter().flatten().collect();
+    /// A name that can be sent, and what it is worth without its secrets.
+    fn named(
+        &mut self,
+        name: &str,
+        value: Option<String>,
+        place: &[String],
+    ) -> Option<(String, Option<String>)> {
+        let name = name.trim();
+        if name.is_empty() && value.as_deref().unwrap_or_default().is_empty() {
+            return None;
         }
+        if name.is_empty() || name.contains("{{") || for_people(name) != name {
+            self.leave_out(place, What::Row(for_people(name)));
+            let (name, value) = (name.to_owned(), value.unwrap_or_default());
+            self.taken_out.marks(&Sensitive::Named { name, value });
+            return None;
+        }
+        let value = value.map(|value| self.taken_out.value(&mut self.names, name, &value));
+        Some((name.to_owned(), value))
+    }
+
+    /// Each parameter goes as it is written there, as the ones that somebody types here.
+    fn query(&mut self, url: &Value, read: &Address, place: &[String]) -> Vec<Parameter> {
+        let apart = list(url, "query");
         let mut rows = Vec::new();
+        if apart.is_empty() {
+            let written = read.query.as_deref().unwrap_or_default();
+            for part in written.split('&').filter(|part| !part.is_empty()) {
+                rows.extend(self.parameter(Parameter::typed(part), place));
+            }
+            return rows;
+        }
         for one in apart {
-            let key = one.get("key").map(text_of).unwrap_or_default();
-            let value = one.get("value").filter(|value| !value.is_null());
-            let value = value.map(|value| self.names.written(&address::decoded(&text_of(value))));
-            let enabled = !is_true(one, "disabled");
-            rows.extend(self.made(address::decoded(&key), value, enabled, one, place));
+            // Whatever signs it has, it is of that parameter alone.
+            let mut written = one.get("key").map(text_of).unwrap_or_default();
+            written = written.replace('&', "%26").replace('=', "%3D");
+            if let Some(value) = one.get("value").filter(|value| !value.is_null()) {
+                let value = self.names.written(&text_of(value)).replace('&', "%26");
+                written = format!("{written}={value}");
+            }
+            let row = Parameter {
+                enabled: !is_true(one, "disabled"),
+                description: described(one.get("description")),
+                ..Parameter::typed(&written)
+            };
+            rows.extend(self.parameter(row, place));
         }
         rows
+    }
+
+    fn parameter(&mut self, mut row: Parameter, place: &[String]) -> Option<Parameter> {
+        let (name, value) = self.named(&row.called(), row.worth(), place)?;
+        row.saying(name, value);
+        Some(row)
     }
 
     fn headers(&mut self, says: Option<&Value>, place: &[String]) -> Vec<Row> {
@@ -643,8 +708,8 @@ impl Reader {
             for NewRequest { says, .. } in &folder.requests {
                 texts.push(&says.url);
                 texts.extend(says.path.values().map(String::as_str));
-                let rows = says.query.iter().chain(&says.headers);
-                texts.extend(rows.filter_map(|row| row.value.as_deref()));
+                texts.extend(says.query.iter().filter_map(|row| row.value.as_deref()));
+                texts.extend(says.headers.iter().filter_map(|row| row.value.as_deref()));
                 texts.extend(texts_of_auth(says.auth.as_ref()));
                 match &says.body {
                     Some(Body::Json(own) | Body::Xml(own) | Body::Text(own)) => match own {

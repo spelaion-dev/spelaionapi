@@ -233,13 +233,18 @@ impl Reader {
             let value = hiding.value(name, value);
             inside.add(Part::Address, named(Part::Address, name, Some(&value)));
         }
-        for (part, rows) in [
-            (Part::Parameter, &request.query),
-            (Part::Header, &request.headers),
-        ] {
-            let mut rows = rows.clone();
-            hiding.rows(&mut rows);
-            rows.iter().for_each(|row| inside.row(part, row));
+        let mut query = request.query.clone();
+        hiding.parameters(&mut query);
+        for row in &query {
+            // As the table of its tab shows it.
+            let says = named(Part::Parameter, &row.called(), row.worth().as_deref());
+            inside.add(Part::Parameter, says);
+            inside.describe(row.description.as_deref());
+        }
+        let mut headers = request.headers.clone();
+        hiding.rows(&mut headers);
+        for row in &headers {
+            inside.row(Part::Header, row);
         }
         inside.auth(request.auth.as_ref());
         if let Some(mut body) = request.body.clone() {

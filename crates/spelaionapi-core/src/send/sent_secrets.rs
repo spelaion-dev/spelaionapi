@@ -134,6 +134,7 @@ impl SentSecrets {
             | SendProblem::FileCut { .. }
             | SendProblem::BodyChanged
             | SendProblem::HeadersTooLarge
+            | SendProblem::OtherHttp { .. }
             | SendProblem::NeedsMemory { .. }
             | SendProblem::TooLong
             | SendProblem::TimedOut { .. }

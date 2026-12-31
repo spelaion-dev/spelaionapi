@@ -1,6 +1,7 @@
 //! What OpenAPI 3.2 adds (API-168).
 
 use super::*;
+use crate::send::address_with;
 
 const LIBRARY: &str = include_str!("../../../tests/fixtures/openapi/library-3.2.yaml");
 
@@ -19,6 +20,12 @@ fn one_3_2(says: &str, more: &str) -> (Request, Import) {
 
 fn body(content: &str) -> (Request, Import) {
     one_3_2(&format!("requestBody: {{ content: {{ {content} }} }}"), "")
+}
+
+/// What each parameter says, however it is written.
+fn said(query: &[Parameter]) -> Vec<(String, String, bool)> {
+    let one = |row: &Parameter| (row.called(), row.worth().unwrap_or_default(), row.enabled);
+    query.iter().map(one).collect()
 }
 
 #[test]
@@ -63,7 +70,7 @@ fn a_library_arrives_with_its_folders_in_folders_and_its_other_methods() {
     );
     let search = of("Search");
     assert_eq!(
-        rows(&search.query),
+        parameters(&search.query),
         [
             ("words", "river", true),
             ("pin", "{{pin}}", true),
@@ -185,7 +192,7 @@ fn a_whole_query_is_read_as_it_is_written() {
         );
         let (request, import) = one_3_2(&says, "");
         written(&import);
-        let rows = rows(&request.query).into_iter();
+        let rows = said(&request.query).into_iter();
         let rows = rows.map(|(name, value, is)| format!("{name}={value}:{is}"));
         rows.collect::<Vec<_>>().join(" ")
     };
@@ -225,7 +232,7 @@ fn an_example_is_its_data_or_what_is_written() {
     let parameter = |says: &str| {
         let says = format!("parameters: [{{ in: query, name: a, required: true, {says} }}]");
         let request = one_3_2(&says, "").0;
-        let rows = rows(&request.query).into_iter();
+        let rows = said(&request.query).into_iter();
         let rows = rows.map(|(name, value, _)| format!("{name}={value}"));
         rows.collect::<Vec<_>>().join(" ")
     };
@@ -245,7 +252,7 @@ fn a_parameter_is_what_is_written_without_its_name() {
     let read = |says: &str| {
         let says = format!("parameters: [{{ in: query, name: filter, required: true, {says} }}]");
         let (request, import) = one_3_2(&says, "");
-        let rows = rows(&request.query).into_iter();
+        let rows = said(&request.query).into_iter();
         let rows = rows.map(|(name, value, _)| format!("{name}={value}"));
         let rows = rows.collect::<Vec<_>>().join(" ");
         let is_told = whats(&import).contains(&&What::Part("serializedValue".to_owned()));
@@ -297,6 +304,92 @@ fn a_parameter_is_what_is_written_without_its_name() {
     ] {
         assert_eq!(of(how, value), ("filter=".to_owned(), true), "{value}");
     }
+}
+
+/// Since 3.2 a document can say how a parameter goes, and that is how it goes on going. All else that
+/// it says is a text, which is written in the usual way.
+#[test]
+fn a_parameter_goes_as_a_document_writes_it() {
+    let form = "application/x-www-form-urlencoded";
+    let whole = |says: &str| {
+        format!(
+            "{{ in: querystring, name: q, required: true, content: {{ {form}: {{ {says} }} }} }}"
+        )
+    };
+    let one = |says: &str| format!("{{ in: query, name: a, required: true, {says} }}");
+    let written = |text: &str| format!("examples: {{ one: {{ serializedValue: '{text}' }} }}");
+    for (parameter, sent) in [
+        (one(&written("a=x%2Cy+z")), "?a=x%2Cy+z"),
+        (
+            one(&written("a=x%20y&a=x,y&a=x%2cy")),
+            "?a=x%20y&a=x,y&a=x%2cy",
+        ),
+        (
+            one(&format!("explode: false, {}", written("a=x%2Cy,z"))),
+            "?a=x%2Cy,z",
+        ),
+        (
+            one(&format!("style: deepObject, {}", written("a%5Bb%5D=1"))),
+            "?a%5Bb%5D=1",
+        ),
+        (
+            one(&format!(
+                "content: {{ application/json: {{}} }}, {}",
+                written("a=%7B%22b%22:1%7D")
+            )),
+            "?a=%7B%22b%22:1%7D",
+        ),
+        (
+            whole(&written("b=x+y&a=%2C&b=x%20y")),
+            "?b=x+y&b=x%20y&a=%2C",
+        ),
+        (whole("example: 'b=x+y&a=%2C'"), "?b=x+y&a=%2C"),
+        // A text: what is in it means nothing else.
+        (one("example: 'x%2Cy+z,1'"), "?a=x%252Cy%2Bz,1"),
+        (one("examples: { one: { dataValue: 'x+y' } }"), "?a=x%2By"),
+        (whole("example: { a: 'x%2Cy' }"), "?a=x%252Cy"),
+        // What is a secret there is one, however it is written, and is asked for.
+        (
+            format!(
+                "{}, {{ in: query, name: b, required: true, {} }}",
+                one("schema: { type: string, format: password }, example: 'hunter2'"),
+                written("b=1%2C2")
+            ),
+            "?a={{a}}&b=1%2C2",
+        ),
+        (
+            one(&format!(
+                "schema: {{ format: password }}, {}",
+                written("a=hunter%2C2")
+            )),
+            "?a={{a}}",
+        ),
+        (
+            whole(&written("api%5Fkey=hunter%2C2&b=1%2C2")),
+            "?api_key={{api_key}}&b=1%2C2",
+        ),
+    ] {
+        let (request, import) = one_3_2(&format!("parameters: [{parameter}]"), "");
+        assert_eq!(address_with("", &request.query), sent, "{parameter}");
+        let (files, ..) = super::written(&import);
+        assert!(
+            files.iter().all(|(_, text)| !text.contains("hunter")),
+            "{files:?}"
+        );
+        assert!(request.query.iter().all(|row| row.enabled));
+    }
+    // One that is not required is there so, and is not sent.
+    let says = one(&written("a=x%2Cy")).replace("true", "false, description: Which");
+    let (request, _) = one_3_2(&format!("parameters: [{says}]"), "");
+    let [only] = &request.query[..] else {
+        panic!("{:?}", request.query);
+    };
+    assert_eq!((only.written().as_str(), only.enabled), ("a=x%2Cy", false));
+    assert_eq!(only.description.as_deref(), Some("Which"));
+    // Where a path has a query, it is written as it goes too.
+    let import = import(&api_3_2("  '/x?a=1%2C2&b=c+d': { get: {} }", ""));
+    let query = &all_in(&import.collections[0])[0].2.query;
+    assert_eq!(address_with("", query), "?a=1%2C2&b=c+d");
 }
 
 #[test]
@@ -676,7 +769,7 @@ fn the_example_of_a_schema_is_read_in_what_3_2_adds() {
     assert_eq!(text_of(&one_3_2(says, "").0), "{\"a\": 1}\n");
     let says = "parameters: [{ in: querystring, name: q, required: true, content: { application/x-www-form-urlencoded: { schema: { example: 'a=1&b=2' } } } }]";
     let query = one_3_2(says, "").0.query;
-    assert_eq!(rows(&query), [("a", "1", true), ("b", "2", true)]);
+    assert_eq!(parameters(&query), [("a", "1", true), ("b", "2", true)]);
 }
 
 /// It has a name of its own since 3.2, which is the one of its environment.

@@ -6,15 +6,15 @@ use std::path::PathBuf;
 use std::sync::Arc;
 use std::time::Duration;
 
-use super::Limits;
 use super::auth_secret::{self as auth, check_auth};
 use super::content::{self, For, Written};
 use super::outgoing::{Outgoing, OutgoingProblem};
 use super::signing::AwsField;
+use super::{CookieUse, Limits};
 use crate::collections::{
-    Auth, Body, BodyFileProblem, Content, FolderDefaults, Inherited, NotReplaced, Options,
-    PathProblem, Request, Row, Together, encoded_in_path, fill_path, replace_in_address, replaced,
-    start_of_address, variable_names, with_made_up,
+    Auth, Body, BodyFileProblem, Content, FolderDefaults, Inherited, NotReplaced, OnlyHttp,
+    Options, Parameter, PathProblem, Request, Row, Together, as_it_reads, encoded_in_path,
+    fill_path, replace_in_address, replaced, start_of_address, variable_names, with_made_up,
 };
 use crate::environments::Values;
 use crate::made_up::{self, MadeUp};
@@ -187,47 +187,26 @@ impl Draft {
 
 /// `url` with the rows of its query that are turned on, as the page writes them (`address.ts`):
 /// they are all of its query.
-pub(crate) fn address_with(url: &str, query: &[Row]) -> String {
+pub(crate) fn address_with(url: &str, query: &[Parameter]) -> String {
     let text = url.trim_end();
     let (whole, after) = text.split_at(text.find('#').unwrap_or(text.len()));
     let (before, _) = whole.split_at(whole.find('?').unwrap_or(whole.len()));
-    let written = |row: &Row| {
-        let name = encoded_in_query(&row.name, true);
-        match &row.value {
-            None => name,
-            Some(value) => format!("{name}={}", encoded_in_query(value, false)),
-        }
-    };
-    let rows = query.iter().filter(|row| row.enabled).map(written);
+    let rows = query.iter().filter(|row| row.enabled);
+    let rows = rows.map(Parameter::written);
     let rows: Vec<String> = rows.filter(|one| !one.is_empty()).collect();
     let sign = if rows.is_empty() { "" } else { "?" };
     format!("{before}{sign}{}{after}", rows.join("&"))
 }
 
-/// `text` as a part of a query: only what would mean something else is encoded.
-fn encoded_in_query(text: &str, is_name: bool) -> String {
-    let mut whole = String::with_capacity(text.len());
-    for letter in text.chars() {
-        let means = matches!(letter, '%' | '&' | '#' | '+' | '\u{feff}')
-            || (is_name && letter == '=')
-            || letter.is_whitespace()
-            || letter.is_control();
-        if means {
-            let mut bytes = [0; 4];
-            for byte in letter.encode_utf8(&mut bytes).bytes() {
-                whole.push_str(&format!("%{byte:02X}"));
-            }
-        } else {
-            whole.push(letter);
-        }
-    }
-    whole
-}
-
 impl Draft {
     /// With what `making` makes up, but for what cannot be: it is told when it is sent.
     pub(crate) fn made_up(&mut self, making: &mut MadeUp, in_a_folder: bool) {
-        let written = self.address.trim();
+        let (path, query) = path_and_query(self.address.trim());
+        let written = &match query.contains("{{$") {
+            // Before it is made up: what it is worth cannot end a `%` that is before it.
+            true => format!("{path}{}", as_it_reads(query)),
+            false => format!("{path}{query}"),
+        };
         self.address = if in_a_folder && written.starts_with('/') {
             // Its server is the folder's to say.
             with_made_up(written, |one| making.one_of_address(one))
@@ -301,7 +280,7 @@ impl Draft {
             Some(worth(name).unwrap_or_else(|| word(at)))
         };
         let address = &uses.address;
-        let (path, _) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+        let (path, _) = path_and_query(address);
         let mut in_path = BTreeMap::new();
         for (name, value) in &self.path {
             in_path.insert(name.clone(), replaced(value, with_words).ok()?);
@@ -427,8 +406,7 @@ impl Draft {
         for (name, value) in &self.path {
             in_path.insert(name.clone(), replaced(value, worth)?);
         }
-        let address =
-            fill_path(&path, &in_path)? + &with_parameter(&as_it_reads(&query), &in_query);
+        let address = fill_path(&path, &in_path)? + &with_parameter(&query, &in_query);
 
         let is_type = |name: &str| name.eq_ignore_ascii_case("content-type");
         let given_type = headers.iter().find(|(name, _)| is_type(name));
@@ -479,6 +457,12 @@ impl Draft {
             from,
             limits,
             follows: given.follows,
+            most_redirects: given.max_redirects,
+            http: given.http_version,
+            cookies: CookieUse {
+                go: given.sends_cookies,
+                are_taken: given.accepts_cookies,
+            },
         })
     }
 }
@@ -489,12 +473,13 @@ fn replaced_address(
     worth: impl Fn(&str) -> Option<String>,
 ) -> Result<(String, String), DraftProblem> {
     // A brace after the path is a character as any other.
-    let (path, query) = address.split_at(address.find(['?', '#']).unwrap_or(address.len()));
+    let (path, query) = path_and_query(address);
+    let query = as_it_reads(query);
     let path = replace_in_address(path, &worth).map_err(|problem| match problem {
         NotReplaced::Left(left) => DraftProblem::from(left),
         NotReplaced::Path(problem) => problem.into(),
     })?;
-    let query = replaced(query, |name| Some(encoded_in_path(&worth(name)?)))?;
+    let query = replaced(&query, |name| Some(encoded_in_path(&worth(name)?)))?;
     Ok((path, query))
 }
 
@@ -576,9 +561,8 @@ impl Parts {
     pub fn with(&self, worth: impl Fn(&str) -> Option<String>) -> Result<Self, DraftProblem> {
         let kept = |name: &str| Some(worth(name).unwrap_or_else(|| format!("{{{{{name}}}}}")));
         let value = |text: &str| Ok::<_, DraftProblem>(replaced(text, kept)?);
-        let end = self.address.find(['?', '#']).unwrap_or(self.address.len());
-        let (before, query) = self.address.split_at(end);
-        let query = replaced(query, |name| match worth(name) {
+        let (before, query) = path_and_query(&self.address);
+        let query = replaced(&as_it_reads(query), |name| match worth(name) {
             Some(worth) => Some(encoded_in_path(&worth)),
             None => kept(name),
         })?;
@@ -649,7 +633,7 @@ impl Parts {
         for (name, text) in self.path {
             path.insert(name, value(&text)?);
         }
-        let address = fill_path(&before, &path)? + &with_parameter(&as_it_reads(&query), &in_query);
+        let address = fill_path(&before, &path)? + &with_parameter(&query, &in_query);
         let body = self.body.map(|body| content::with_values(&body, worth));
         Ok(Filled {
             address,
@@ -668,6 +652,10 @@ pub(crate) struct Made {
     pub limits: Limits,
     /// Whether an answer that points somewhere else is followed.
     pub follows: bool,
+    /// How many are. `None`: the usual ones.
+    pub most_redirects: Option<u32>,
+    pub http: Option<OnlyHttp>,
+    pub cookies: CookieUse,
 }
 
 /// Who gives a header that is sent.
@@ -721,6 +709,11 @@ impl Whole {
     }
 }
 
+/// `address` before its query, and from its `?` or its `#` on.
+fn path_and_query(address: &str) -> (&str, &str) {
+    address.split_at(address.find(['?', '#']).unwrap_or(address.len()))
+}
+
 /// `address` before its path, as whoever reads an address finds it: `https:/a.test` and
 /// `https:\\a.test` say a server too, and what is taken out of an address hides none.
 pub(crate) fn up_to_path(address: &str) -> String {
@@ -745,26 +738,6 @@ fn with_parameter(query: &str, pair: &str) -> String {
         _ => "&",
     };
     format!("{query}{sign}{pair}{after}")
-}
-
-/// `query` with what would not arrive as it reads encoded: a `%` that encodes nothing, which a
-/// server may refuse, and the characters that whoever reads an address takes out of it.
-pub(crate) fn as_it_reads(query: &str) -> String {
-    let encodes = |after: &str| {
-        let digits = after.as_bytes().get(..2);
-        digits.is_some_and(|two| two.iter().all(u8::is_ascii_hexdigit))
-    };
-    let mut whole = String::with_capacity(query.len());
-    for (at, letter) in query.char_indices() {
-        match letter {
-            '%' if !encodes(&query[at + 1..]) => whole.push_str("%25"),
-            '\t' => whole.push_str("%09"),
-            '\n' => whole.push_str("%0A"),
-            '\r' => whole.push_str("%0D"),
-            letter => whole.push(letter),
-        }
-    }
-    whole
 }
 
 #[cfg(test)]
@@ -1468,22 +1441,51 @@ mod tests {
             written: String,
             /// The path and the query, as they go.
             sent: String,
+            /// The rows of its file: with the mark of ADR-019 or without it. When nothing says it,
+            /// they are the ones of `query`, with no mark.
+            #[serde(default)]
+            saved: Vec<(String, Option<String>, bool)>,
         }
         let cases = include_str!("../../tests/fixtures/addresses.json");
         let cases: Vec<Case> = serde_json::from_str(cases).unwrap();
         assert!(cases.len() > 15);
         for case in cases {
             // As its file has them: apart.
-            let row = |(name, value): &(String, Option<String>)| Row {
+            let row = |(name, value): &(String, Option<String>)| Parameter {
                 value: value.clone(),
-                ..Row::new(name, "")
+                ..Parameter::new(name, "")
             };
-            let mut rows: Vec<Row> = case.query.iter().map(row).collect();
-            rows.push(Row {
+            let off = Parameter {
                 enabled: false,
-                ..Row::new("off", "1")
-            });
+                ..Parameter::new("off", "1")
+            };
+            let mut rows: Vec<Parameter> = case.query.iter().map(row).collect();
+            let saved = match case.saved.as_slice() {
+                [] => rows.clone(),
+                saved => (saved.iter())
+                    .map(|(name, value, encoded)| Parameter {
+                        encoded: *encoded,
+                        ..row(&(name.clone(), value.clone()))
+                    })
+                    .collect(),
+            };
+            rows.push(off.clone());
             assert_eq!(address_with(&case.typed, &rows), case.written);
+            // Saved as it was typed, and opened again, it is sent as it was.
+            let typed = case.typed.trim().split('#').next().unwrap();
+            let parts = typed.split_once('?').map_or("", |(_, query)| query);
+            let parts = parts.split('&').filter(|part| !part.is_empty());
+            let mut typed: Vec<Parameter> = parts.map(Parameter::typed).collect();
+            assert_eq!(typed, saved, "{}", case.typed);
+            typed.push(off);
+            let mut again = draft(&address_with(&case.typed, &typed));
+            again.path = case.path.clone();
+            let sent = again.outgoing().unwrap().target.to_string();
+            let parts = |target: &str| -> Vec<String> {
+                let parts = target.split(['?', '&']).filter(|part| !part.is_empty());
+                parts.map(str::to_owned).collect()
+            };
+            assert_eq!(parts(&sent), parts(&case.sent), "{}", case.typed);
             for (address, exact) in [(&case.typed, true), (&case.written, false)] {
                 let mut draft = draft(address);
                 draft.path = case.path.clone();

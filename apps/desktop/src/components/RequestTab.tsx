@@ -127,6 +127,7 @@ function isOfAddress(error: CommandError): boolean {
     case "bodyFile":
     case "typeOfParts":
     case "noTime":
+    case "notRedirects":
     case "notTrusted":
     case "credentialElsewhere":
       return false;
@@ -203,7 +204,7 @@ export const RequestTab = memo(function RequestTab({
   // Its answer goes with the tab.
   useEffect(() => () => sends.current?.forget(), []);
 
-  const { id, method, address, query, path, headers, auth, body, redirects, nextRow, place, past } = draft;
+  const { id, method, address, query, path, headers, auth, body, nextRow, place, past } = draft;
   const request = place.kind === "saved" ? place.request : null;
   const paths = useRecentPaths(request, view.kind === "sent");
   const recall = (find: () => Promise<PastId | null>) =>
@@ -574,7 +575,7 @@ export const RequestTab = memo(function RequestTab({
               </div>
             )}
             {section === "auth" && <AuthSection auth={auth} folder={folderOf(place)} onChange={writeAuth} />}
-            {section === "options" && <OptionsSection redirects={redirects} times={draft.times} folder={folderOf(place)} onRedirects={(redirects) => write(() => ({ redirects }))} onTimes={(times) => write(() => ({ times }))} />}
+            {section === "options" && <OptionsSection how={draft.how} times={draft.times} folder={folderOf(place)} onHow={(change) => write((now) => ({ how: { ...now.how, ...change } }))} onTimes={(times) => write(() => ({ times }))} />}
             {section === "variables" && active && environments !== null && <UsedVariables draft={item} environments={environments} />}
             {section === "preview" && active && environments !== null && <RequestPreview draft={item} environments={environments} after={after} />}
             {section === "body" && notChosen !== null && (

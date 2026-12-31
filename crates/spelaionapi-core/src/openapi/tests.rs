@@ -7,7 +7,7 @@ use spelaion_files::{FileOf, Secret};
 
 use super::*;
 use crate::collections::{
-    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Request, Row,
+    ApiKeyPlace, Auth, Body, Collections, CollectionsFolder, Content, Parameter, Request, Row,
 };
 use crate::environments::EnvironmentsFolder;
 use crate::importing::read_files;
@@ -104,9 +104,22 @@ fn text_of(request: &Request) -> &str {
 }
 
 fn rows(rows: &[Row]) -> Vec<(&str, &str, bool)> {
-    let values = rows.iter().map(|row| row.value.as_deref().unwrap_or("-"));
-    let rows = rows.iter().zip(values);
-    rows.map(|(row, value)| (row.name.as_str(), value, row.enabled))
+    rows.iter()
+        .map(|row| {
+            let value = row.value.as_deref().unwrap_or("-");
+            (row.name.as_str(), value, row.enabled)
+        })
+        .collect()
+}
+
+/// The same, of parameters that a document says as a text: none has the mark of one that is encoded.
+fn parameters(rows: &[Parameter]) -> Vec<(&str, &str, bool)> {
+    assert!(rows.iter().all(|row| !row.encoded), "{rows:?}");
+    rows.iter()
+        .map(|row| {
+            let value = row.value.as_deref().unwrap_or("-");
+            (row.name.as_str(), value, row.enabled)
+        })
         .collect()
 }
 
@@ -209,7 +222,7 @@ fn each_request_of_the_shop_has_what_the_document_says() {
     let find = of("Find pets");
     assert_eq!((&*find.method, &*find.url), ("GET", "/pets"));
     assert_eq!(
-        rows(&find.query),
+        parameters(&find.query),
         [
             ("status", "available", true),
             ("tag", "small", false),
@@ -370,7 +383,7 @@ fn who_sends_is_said_once_when_most_operations_say_the_same() {
         password: "{{basic_password}}".to_owned(),
     };
     assert_eq!(auth(2), Some(basic));
-    assert_eq!(rows(&all[2].2.query), [("app", "{{app}}", true)]);
+    assert_eq!(parameters(&all[2].2.query), [("app", "{{app}}", true)]);
     assert_eq!((auth(3), auth(4)), (Some(Auth::None), Some(Auth::None)));
     let token = "{{open}}".to_owned();
     assert_eq!(auth(5), Some(Auth::Bearer { token }));
@@ -502,7 +515,7 @@ fn no_text_of_the_document_takes_a_variable_of_the_persons() {
         "parameters: [{ name: a, in: query, required: true, example: '{{token}}' }, { name: X-A, in: header, required: true, example: '{{token}}' }], requestBody: { content: { application/json: { example: { a: 'x {{token}}' } } } }",
         "",
     );
-    assert_eq!(rows(&request.query), [("a", "", true)]);
+    assert_eq!(parameters(&request.query), [("a", "", true)]);
     assert_eq!(rows(&request.headers), [("X-A", "", true)]);
     assert!(!text_of(&request).contains("{{"));
     assert!(whats(&import).contains(&&What::Braces));
@@ -568,7 +581,7 @@ fn a_parameter_is_written_in_its_style() {
         "",
     );
     assert_eq!(
-        rows(&request.query),
+        parameters(&request.query),
         [
             ("a", "1,2", true),
             ("b", "1|2", true),
@@ -980,11 +993,11 @@ fn only_the_secret_of_a_value_is_taken_out_of_it() {
                 "",
             );
             let there = if at == "query" {
-                &request.query
+                parameters(&request.query)
             } else {
-                &request.headers
+                rows(&request.headers)
             };
-            assert!(rows(there).contains(&("note", left, true)), "{there:?}");
+            assert!(there.contains(&("note", left, true)), "{there:?}");
         }
     }
 }

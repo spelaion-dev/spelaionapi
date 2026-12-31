@@ -473,6 +473,35 @@ where
     Server { port, seen }
 }
 
+/// A server that speaks HTTP/2 in the clear from the first byte, and nothing else. It answers with
+/// what it was asked for.
+pub async fn clear_http2() -> Server {
+    let listener = TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let port = listener.local_addr().unwrap().port();
+    let seen = Seen::default();
+    let ours = seen.clone();
+    tokio::spawn(async move {
+        while let Ok((stream, _)) = listener.accept().await {
+            ours.connections.fetch_add(1, Ordering::SeqCst);
+            let ours = ours.clone();
+            let service = service_fn(move |request: Request<Incoming>| {
+                let asked = format!(
+                    "{} {} {:?}",
+                    request.method(),
+                    request.uri(),
+                    request.version()
+                );
+                ours.note(&asked);
+                async move { Ok::<_, Infallible>(Response::new(Pieces::whole(asked))) }
+            });
+            let server = hyper::server::conn::http2::Builder::new(TokioExecutor::new());
+            let io = TokioIo::new(stream);
+            tokio::spawn(async move { server.serve_connection(io, service).await });
+        }
+    });
+    Server { port, seen }
+}
+
 pub fn get(address: impl AsRef<str>) -> Outgoing {
     Outgoing::new("GET", address.as_ref(), &[], "").unwrap()
 }

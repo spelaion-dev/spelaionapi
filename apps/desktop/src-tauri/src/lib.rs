@@ -85,7 +85,7 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             requests::list_requests,
             requests::open_request,
             requests::inherited_auth,
-            requests::inherited_redirects,
+            requests::inherited_how,
             requests::inherited_times,
             requests::save_request,
             requests::save_on_its_own,

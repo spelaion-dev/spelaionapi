@@ -12,6 +12,7 @@ mod content;
 mod cookies;
 mod draft;
 mod error;
+mod greeting;
 mod idle;
 mod kept_cookies;
 mod lifecycle;
@@ -45,6 +46,7 @@ use tokio::task::JoinHandle;
 use tokio::time::Instant;
 
 use crate::body::Body;
+use crate::collections::OnlyHttp;
 use crate::proxy::ProxyTerms;
 use by_proxy::say_who;
 use connect::{Connection, Sender, has_too_many, open};
@@ -64,7 +66,7 @@ pub(crate) use auth_secret::secrets_of;
 pub(crate) use content::{For, boundary, files_of, sent_parts, written_form};
 pub use cookies::{CookieProblem, CookieShown, CookieWritten};
 pub use draft::{Draft, DraftProblem, HeaderFrom};
-pub(crate) use draft::{Made, Parts, Uses, Whole, address_with, as_it_reads, up_to_path};
+pub(crate) use draft::{Made, Parts, Uses, Whole, address_with, up_to_path};
 pub use error::{Arrival, Limit, SendError, SendProblem, TlsProblem, Unreached};
 pub use kept_cookies::{Kept, KeptProblem};
 pub use lifecycle::{ConnectPhase, Failure, Phase, SendState, Timings};
@@ -73,7 +75,7 @@ pub(crate) use outgoing::{read_header, read_method};
 pub(crate) use payload::BodyShown;
 pub use payload::Payload;
 pub use receive::{Answer, Cut, Head, HttpVersion};
-pub use redirects::{Following, Hop, NotFollowed, Redirects};
+pub use redirects::{Following, Hop, NotFollowed, Redirects, USUAL_REDIRECTS};
 pub use route::Route;
 pub(crate) use route::{ProxyPart, RouteParts};
 pub use route_error::{RouteError, RouteProblem, RouteStep};
@@ -98,6 +100,28 @@ pub struct Terms {
     pub tls: TlsSettings,
     pub limits: Limits,
     pub redirects: Redirects,
+    /// The only version of HTTP that is spoken. `None`: the one that is agreed with each server,
+    /// and in the clear HTTP/1.1.
+    pub http: Option<OnlyHttp>,
+    pub cookies: CookieUse,
+}
+
+/// What a send does with the cookies of its environment. A `Cookie` that the person writes goes
+/// always.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct CookieUse {
+    pub go: bool,
+    /// Whether the ones that an answer sets are kept.
+    pub are_taken: bool,
+}
+
+impl Default for CookieUse {
+    fn default() -> Self {
+        Self {
+            go: true,
+            are_taken: true,
+        }
+    }
 }
 
 /// How long a send may take, without what the person takes to answer.
@@ -494,17 +518,19 @@ async fn exchange(
             connection,
         } = answer_to(shared, &outgoing, &terms, whole, secrets, lifecycle).await?;
         let headers = response.headers();
-        let is_to_be_saved = shared.cookies.take(
-            &terms.environment,
-            &outgoing,
-            headers
-                .get_all(SET_COOKIE)
-                .iter()
-                .map(HeaderValue::as_bytes),
-            SystemTime::now(),
-        );
-        if is_to_be_saved {
-            shared.save_cookies(&terms.environment);
+        if terms.cookies.are_taken {
+            let is_to_be_saved = shared.cookies.take(
+                &terms.environment,
+                &outgoing,
+                headers
+                    .get_all(SET_COOKIE)
+                    .iter()
+                    .map(HeaderValue::as_bytes),
+                SystemTime::now(),
+            );
+            if is_to_be_saved {
+                shared.save_cookies(&terms.environment);
+            }
         }
         let time = time_kept(headers);
         let status = response.status().as_u16();
@@ -594,10 +620,15 @@ async fn answer_to(
     let within = to_connect(limit, whole, lifecycle);
     let route = way::find(terms, outgoing, within, lifecycle).await?;
     let key = Key::of(outgoing, terms, route);
-    shared
-        .cookies_opened(&key.environment, within, lifecycle)
-        .await?;
-    let cookie = shared.cookie_for(&key.environment, outgoing);
+    // One that has nothing to do with them does not wait for the keychain.
+    if terms.cookies.go || terms.cookies.are_taken {
+        shared
+            .cookies_opened(&key.environment, within, lifecycle)
+            .await?;
+    }
+    let cookie = (terms.cookies.go)
+        .then(|| shared.cookie_for(&key.environment, outgoing))
+        .flatten();
     if let Some(cookie) = &cookie {
         secrets.note_cookies(cookie);
         let now = SystemTime::now();

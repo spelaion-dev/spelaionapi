@@ -11,7 +11,7 @@ use specta_typescript::Number;
 use spelaion_files::Secret;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::body::{Body, Events};
-use spelaionapi_core::collections::{Auth, BodyFileProblem, Options, PathProblem, Row};
+use spelaionapi_core::collections::{Auth, BodyFileProblem, HowSent, PathProblem, Row};
 use spelaionapi_core::environments::{
     NotSent, Question, SecretsAsked, Step, TypedSecret, Unsent, Why,
 };
@@ -37,7 +37,9 @@ use crate::error::{CmdResult, CommandError};
 use crate::folders::Reviews;
 use crate::history::keep;
 use crate::proxy::{ProxyProblemItem, WayItem};
-use crate::requests::{AuthItem, BodyItem, Requests, ShownItem, TimesItem};
+use crate::requests::{
+    AuthItem, BodyItem, HowSentItem, OnlyHttpItem, Requests, ShownItem, TimesItem,
+};
 
 /// The client, and the sends that a tab still has.
 #[derive(Default)]
@@ -301,8 +303,7 @@ pub struct DraftItem {
     /// `null`: its folder's.
     pub auth: Option<AuthItem>,
     pub body: BodyItem,
-    /// `null`: what its folder says.
-    pub follow_redirects: Option<bool>,
+    pub how: HowSentItem,
     pub times: TimesItem,
     /// The folder it is in or will be in, whose values it takes.
     pub folder: Option<String>,
@@ -330,15 +331,17 @@ pub enum TextKindItem {
 }
 
 impl DraftItem {
-    /// Refuses what has something typed that is no time: a send with no time to end is not what
-    /// was asked for, nor is one with no limit.
-    fn check_times(&self) -> CmdResult<()> {
-        if [self.times.connect, self.times.whole].contains(&Some(0)) {
-            return Err(CommandError::NotSent {
-                problem: DraftProblemItem::NoTime,
-            });
-        }
-        Ok(())
+    /// Refuses what has something typed that is no time, or no number of redirects: a send with no
+    /// time to end is not what was asked for, nor is one with no limit.
+    fn check_numbers(&self) -> CmdResult<()> {
+        let problem = if [self.times.connect, self.times.whole].contains(&Some(0)) {
+            DraftProblemItem::NoTime
+        } else if self.how.max_redirects == Some(0) {
+            DraftProblemItem::NotRedirects
+        } else {
+            return Ok(());
+        };
+        Err(CommandError::NotSent { problem })
     }
 }
 
@@ -355,11 +358,7 @@ impl From<DraftItem> for Draft {
             headers: headers.collect(),
             body: draft.body.into(),
             auth: draft.auth.map(Auth::from),
-            options: Options {
-                connect_timeout: draft.times.connect,
-                timeout: draft.times.whole,
-                follow_redirects: draft.follow_redirects,
-            },
+            options: HowSent::from(draft.how).with(draft.times.into()),
         }
     }
 }
@@ -491,6 +490,8 @@ pub enum DraftProblemItem {
     TypeOfParts,
     /// What is typed for how long it may take is no time.
     NoTime,
+    /// What is typed for how many redirects are followed is no number of them.
+    NotRedirects,
     /// Something of a team has to be reviewed first.
     NotTrusted,
     /// A folder's credential, that `file` gives for another server.
@@ -873,6 +874,11 @@ pub enum SendProblemItem {
     NotHttp {
         detail: String,
     },
+    /// It speaks another one, and only `version` was to be spoken.
+    OtherHttp {
+        host: String,
+        version: OnlyHttpItem,
+    },
     HeadersTooLarge,
     NotDecoded {
         encoding: String,
@@ -962,6 +968,10 @@ impl From<&SendProblem> for SendProblemItem {
             SendProblem::BodyChanged => Self::BodyChanged,
             SendProblem::Lost { detail } => Self::Lost { detail },
             SendProblem::NotHttp { detail } => Self::NotHttp { detail },
+            SendProblem::OtherHttp { host, version } => Self::OtherHttp {
+                host,
+                version: version.into(),
+            },
             SendProblem::HeadersTooLarge => Self::HeadersTooLarge,
             SendProblem::NotDecoded { encoding, detail } => Self::NotDecoded { encoding, detail },
             SendProblem::NeedsMemory { encoding } => Self::NeedsMemory { encoding },
@@ -1289,7 +1299,7 @@ async fn next(
 
 /// What a tab is sent with, or why what is typed in it cannot be sent.
 async fn to_send(draft: DraftItem, requests: &State<'_, Requests>) -> CmdResult<Unsent> {
-    draft.check_times()?;
+    draft.check_numbers()?;
     unsent(draft, requests).await
 }
 
@@ -1424,7 +1434,7 @@ mod tests {
             headers: Vec::new(),
             auth: None,
             body: BodyItem::None,
-            follow_redirects: None,
+            how: HowSentItem::default(),
             times: TimesItem { connect, whole },
             folder: None,
             saved: None,
@@ -1432,15 +1442,27 @@ mod tests {
         };
         for (connect, whole) in [(Some(2), None), (None, Some(3)), (None, None)] {
             let draft = draft(connect, whole);
-            assert_eq!(draft.check_times(), Ok(()));
+            assert_eq!(draft.check_numbers(), Ok(()));
             let options = Draft::from(draft).options;
             assert_eq!((options.connect_timeout, options.timeout), (connect, whole));
         }
         let refused = Err(CommandError::NotSent {
             problem: DraftProblemItem::NoTime,
         });
-        assert_eq!(draft(Some(0), None).check_times(), refused);
-        assert_eq!(draft(Some(1), Some(0)).check_times(), refused);
+        assert_eq!(draft(Some(0), None).check_numbers(), refused);
+        assert_eq!(draft(Some(1), Some(0)).check_numbers(), refused);
+        let none = HowSentItem {
+            max_redirects: Some(0),
+            ..HowSentItem::default()
+        };
+        let none = DraftItem {
+            how: none,
+            ..draft(None, None)
+        };
+        let refused_too = Err(CommandError::NotSent {
+            problem: DraftProblemItem::NotRedirects,
+        });
+        assert_eq!(none.check_numbers(), refused_too);
 
         // And a send asks for it before anything else.
         let app = tauri::test::mock_app();

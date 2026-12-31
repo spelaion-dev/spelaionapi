@@ -1199,12 +1199,14 @@ async fn a_cookie_does_not_go_from_one_call_to_another() {
     })
     .await;
     let person = Person::new(&server);
+    // Whatever the request says.
+    person.write(
+        "apis/shop/cookies.toml",
+        "method = \"GET\"\nurl = \"/x\"\n[options]\nsend_cookies = true\naccept_cookies = true",
+    );
     let agents = person.agents();
-    for _ in 0..2 {
-        let answered = agents
-            .send(asked("shop/orders", "dev"), never())
-            .await
-            .unwrap();
+    for id in ["shop/orders", "shop/orders", "shop/cookies", "shop/cookies"] {
+        let answered = agents.send(asked(id, "dev"), never()).await.unwrap();
         let body = answered.body.unwrap().to_lowercase();
         assert!(!body.contains("cookie:"), "{body}");
     }
@@ -1859,6 +1861,18 @@ async fn a_secret_where_another_method_would_be_is_not_told() {
         let ends = format!("not {}", method.to_uppercase());
         assert!(why.ends_with(&ends), "{why}");
     }
+    // Written in another way it is the same parameter for the server, and here.
+    for row in [
+        r#"{ name = "%5Fmethod", value = "DELETE", encoded = true }"#,
+        r#"{ name = "_method", value = "%44ELETE", encoded = true }"#,
+        r#"{ name = "X%2DHTTP%2DMethod", value = "+DELETE", encoded = true }"#,
+    ] {
+        let says = format!("method = \"GET\"\nurl = \"/x\"\nquery = [{row}]");
+        person.write("apis/shop/hidden.toml", &says);
+        let why = not_for_agent(person.send("shop/hidden", "dev").await).to_string();
+        assert!(why.ends_with("not DELETE"), "{row}: {why}");
+    }
+    assert_eq!(server.seen.connections(), 0);
     // Nor is the request's own told when it is not one.
     let says = format!("method = \"{}\"\nurl = \"/x\"", SECRET.to_uppercase());
     person.write("apis/shop/hidden.toml", &says);

@@ -207,10 +207,25 @@
         }
       ]
     },
+    "OnlyHttp": {
+      "description": "A version of HTTP, when only that one is spoken.",
+      "type": "string",
+      "enum": [
+        "1.1",
+        "2"
+      ]
+    },
     "Options": {
       "description": "How a request is sent. What a request leaves out, its nearest folder that has it gives.",
       "type": "object",
       "properties": {
+        "accept_cookies": {
+          "description": "`false`: the cookies that the answer sets are not taken. By default, `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
         "connect_timeout": {
           "description": "In seconds, from 1.",
           "type": [
@@ -222,6 +237,34 @@
         },
         "follow_redirects": {
           "description": "By default, `true`.",
+          "type": [
+            "boolean",
+            "null"
+          ]
+        },
+        "http_version": {
+          "description": "The only version that is spoken. By default, the one that is agreed with the server.",
+          "anyOf": [
+            {
+              "$ref": "#/$defs/OnlyHttp"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_redirects": {
+          "description": "How many are followed, from 1 to 50. By default, 10.",
+          "type": [
+            "integer",
+            "null"
+          ],
+          "format": "uint32",
+          "maximum": 50,
+          "minimum": 1
+        },
+        "send_cookies": {
+          "description": "`false`: the environment's cookies do not go. By default, `true`.",
           "type": [
             "boolean",
             "null"
@@ -240,7 +283,7 @@
       "additionalProperties": false
     },
     "Row": {
-      "description": "A row of a query, of headers or of a form. Order and repeated names are kept.",
+      "description": "A row of headers or of a form. Order and repeated names are kept.",
       "type": "object",
       "properties": {
         "description": {

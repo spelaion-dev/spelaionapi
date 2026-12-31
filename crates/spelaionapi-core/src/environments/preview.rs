@@ -180,9 +180,14 @@ impl Unsent {
             check_hosts(environment, &known, &sent.outgoing, sources)?;
         }
         let environment = self.environment.as_ref().map(|own| own.key());
-        // The ones that were kept would go too. Of what is read for them, nothing is told.
-        client.open_cookies(&environment);
-        let cookies = client.cookies_for(&environment, &sent.outgoing);
+        let cookies = match sent.cookies.go {
+            true => {
+                // The ones that were kept would go too. Of what is read for them, nothing is told.
+                client.open_cookies(&environment);
+                client.cookies_for(&environment, &sent.outgoing)
+            }
+            false => Vec::new(),
+        };
 
         // And with nothing that may be a secret either, nor what was made up.
         let shown = self.made_up(&mut MadeUp::as_variable(MADE_UP))?;

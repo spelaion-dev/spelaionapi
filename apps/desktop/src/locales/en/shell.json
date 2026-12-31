@@ -312,7 +312,8 @@
       "region": "The region of the AWS signature is empty, or is not one such as eu-west-1. Nothing was sent.",
       "service": "The service of the AWS signature is empty, or is not one such as s3. Nothing was sent."
     },
-    "noTime": "One of the times in Options is not a whole number of seconds, at least 1. Nothing was sent."
+    "noTime": "One of the times in Options is not a whole number of seconds, at least 1. Nothing was sent.",
+    "notRedirects": "How many redirects are followed, in Options, is not a whole number from 1 to 50. Nothing was sent."
   },
   "notSaved": {
     "changed": "Its file has changed, or is not there any more.",
@@ -535,6 +536,10 @@
     },
     "lost": "The connection was cut before the whole response arrived.",
     "notHttp": "What answered does not speak HTTP.",
+    "otherHttp": {
+      "http1": "“{{host}}” does not speak HTTP/1.1, and Options says to speak only that version. It was asked for nothing.",
+      "http2": "“{{host}}” does not speak HTTP/2, and Options says to speak only that version. It was asked for nothing."
+    },
     "headersTooLarge": "The response has more headers than this app accepts.",
     "notDecoded": "The response says that it is compressed as “{{encoding}}”, and it could not be read.",
     "needsMemory": "The response is compressed as “{{encoding}}” in a way that needs too much memory to be read. With the header “Accept-Encoding: gzip” in the request, the server may send it in another way.",
@@ -905,6 +910,8 @@
     "unusedPathValue": "“{{name}}” is not in “url” between braces",
     "literalSecret": "it has no variable: a secret is written only in an environment",
     "noTime": "it is at least 1 second",
+    "notRedirects": "it goes from 1 to 50: for none, write “follow_redirects = false”",
+    "notEncoded": "with “encoded = true” it is written as it is sent, and it has something that an address cannot have there: write it encoded, as “%20” for a space",
     "variableInCapture": "what is taken from a response is said without variables",
     "notPath": "that path cannot be followed: “json” takes a JSONPath such as $.id, and “xml” an XPath such as /order/@id",
     "noSuchFunction": "the path has a function that does not exist",
@@ -1365,16 +1372,45 @@
     "badCertificate": "its certificate cannot be used"
   },
   "options": {
-    "redirects": "Redirects",
-    "redirectKinds": {
-      "inherit": "As its folder says",
-      "follow": "Followed",
-      "stay": "Not followed"
+    "inherit": "As its folder says",
+    "followRedirects": {
+      "label": "Redirects",
+      "yes": "Followed",
+      "no": "Not followed",
+      "givenYes": "They are followed, as {{file}} says.",
+      "givenNo": "They are not followed, as {{file}} says.",
+      "usual": "No folder says it: they are followed."
     },
     "redirectsHelp": "To another server goes no credential, no header of yours and no body: only the method and what says how the response is read.",
-    "nothingInherited": "No folder says it: they are followed.",
-    "inheritedFollow": "They are followed, as {{file}} says.",
-    "inheritedStay": "They are not followed, as {{file}} says.",
+    "maxRedirects": {
+      "label": "Redirects that are followed at most",
+      "wrong": "A whole number from {{min}} to {{max}}.",
+      "given": "{{most}}, as {{file}} says.",
+      "usual": "No folder says it: {{most}}."
+    },
+    "httpVersion": {
+      "label": "HTTP version",
+      "http1": "Only HTTP/1.1",
+      "http2": "Only HTTP/2",
+      "given": "{{version}}, as {{file}} says.",
+      "usual": "No folder says it: the one that is agreed with the server. Without TLS, HTTP/1.1."
+    },
+    "sendCookies": {
+      "label": "Cookies of the environment",
+      "yes": "Sent",
+      "no": "Not sent",
+      "givenYes": "They are sent, as {{file}} says.",
+      "givenNo": "They are not sent, as {{file}} says.",
+      "usual": "No folder says it: they are sent."
+    },
+    "acceptCookies": {
+      "label": "Cookies that the response sets",
+      "yes": "Taken",
+      "no": "Not taken",
+      "givenYes": "They are taken, as {{file}} says.",
+      "givenNo": "They are not taken, as {{file}} says.",
+      "usual": "No folder says it: they are taken."
+    },
     "times": {
       "connect": "Time to connect, in seconds",
       "whole": "Total time, in seconds"
@@ -1634,6 +1670,7 @@
       "otherAuth": "Other ways to say who sends: only one is here",
       "tokenAsked": "Tokens that a service gives (OAuth 2.0 or OpenID): get yours and write it when it is asked for",
       "serverVariable": "Variables of the address of a server: they have their default value",
+      "queryVariables": "Addresses that were sent as they were written: here, what a variable of the query is worth is encoded",
       "noHost": "Servers with no host: write the whole address in base_url, in the environment"
     },
     "counted": "{{what}} ({{count}})",

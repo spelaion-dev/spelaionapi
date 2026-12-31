@@ -46,7 +46,7 @@ mod tests {
     use std::fs;
 
     use super::*;
-    use crate::collections::{Auth, Body, Content, Edited, Row, Times};
+    use crate::collections::{Auth, Body, Content, Edited, Parameter, Row, Times};
     use crate::open_tabs::Written;
 
     type Change = fn(&mut Edited);
@@ -175,13 +175,13 @@ mod tests {
                     .push(Row::new("X-From", "https://a/?token=hunter2"));
             }),
             ("Password", |edited| {
-                edited.query = vec![Row::new("db", "Server=x;Password=hunter2")];
+                edited.query = vec![Parameter::new("db", "Server=x;Password=hunter2")];
             }),
             ("Authorization", |edited| {
                 edited.headers[0] = Row::new("Authorization", "Bearer hunter2");
             }),
             ("api_key", |edited| {
-                edited.query = vec![Row::new("api_key", "hunter2")];
+                edited.query = vec![Parameter::new("api_key", "hunter2")];
             }),
             ("user:password", |edited| {
                 edited.url = "http://ana:hunter2@a/1".into();

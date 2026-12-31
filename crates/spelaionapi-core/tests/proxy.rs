@@ -16,7 +16,7 @@ use servers::{Authority, Pieces, Server, VALID, secure, text};
 use spelaion_files::Secret;
 use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::collections::{Options, Row};
+use spelaionapi_core::collections::{OnlyHttp, Options, Row};
 use spelaionapi_core::environments::{EnvironmentsFolder, NotSent, RequestOf, Step, Unsent};
 use spelaionapi_core::history::History;
 use spelaionapi_core::proxy::{
@@ -548,6 +548,40 @@ async fn what_goes_by_tls_goes_through_the_proxy_to_a_server_that_does_not_know_
         !told.contains("proxy") && !told.contains(PASSWORD),
         "{told}"
     );
+}
+
+/// What a proxy forwards on its own is HTTP/1.1, so HTTP/2 in the clear goes inside a tunnel: also
+/// a request that by HTTP/1.1 would be forwarded.
+#[tokio::test]
+async fn http2_in_the_clear_goes_through_the_proxy_to_a_server_that_does_not_know_who() {
+    for (http, forwarded) in [(OnlyHttp::Http1_1, true), (OnlyHttp::Http2, false)] {
+        let out = servers::clear_http2().await;
+        let proxy = http_proxy(out.port, Some(PASSWORD)).await;
+        let person = Person::with(ProxyType::Http, proxy.port, "me");
+        let sending = person.sends(Draft {
+            options: Options {
+                http_version: Some(http),
+                ..Options::default()
+            },
+            ..to("http://inside.test/a")
+        });
+        let question = asked(&sending).await;
+        says(&sending, &question, PASSWORD).await;
+        let answer = done(&sending).await;
+        assert_eq!(answer.way, Some(proxy.way()));
+        // The first says nobody, to know whether it asks. By HTTP/2 it is told where to go, and
+        // nothing of what is asked there.
+        let first = "CONNECT inside.test:80 HTTP/1.1";
+        let then = match forwarded {
+            true => "GET http://inside.test/a HTTP/1.1",
+            false => first,
+        };
+        assert_eq!(proxy.heads.lines(), [first, then]);
+        if !forwarded {
+            assert_eq!(text(&answer), "GET http://inside.test/a HTTP/2.0");
+        }
+        assert_eq!(out.seen.times("GET"), usize::from(!forwarded));
+    }
 }
 
 #[tokio::test]

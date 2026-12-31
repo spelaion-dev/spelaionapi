@@ -92,6 +92,8 @@ pub enum RequestProblemItem {
     UnusedPathValue { name: String },
     LiteralSecret,
     NoTime,
+    NotRedirects,
+    NotEncoded,
     NotVariableName,
     VariableInCapture,
     NotPath,
@@ -132,6 +134,8 @@ impl From<&RequestProblem> for RequestProblemItem {
             }
             RequestProblem::LiteralSecret => Self::LiteralSecret,
             RequestProblem::NoTime => Self::NoTime,
+            RequestProblem::NotRedirects => Self::NotRedirects,
+            RequestProblem::NotEncoded => Self::NotEncoded,
             RequestProblem::NotVariableName => Self::NotVariableName,
             RequestProblem::VariableInCapture => Self::VariableInCapture,
             RequestProblem::NotPath => Self::NotPath,

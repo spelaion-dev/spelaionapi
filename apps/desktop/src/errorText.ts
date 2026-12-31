@@ -96,6 +96,10 @@ function requestProblemText(t: Say, problem: RequestProblemItem): string {
       return t("problems.literalSecret");
     case "noTime":
       return t("problems.noTime");
+    case "notRedirects":
+      return t("problems.notRedirects");
+    case "notEncoded":
+      return t("problems.notEncoded");
     case "notVariableName":
       return t("problems.notVariableName");
     case "variableInCapture":
@@ -437,6 +441,8 @@ function draftProblemText(t: Say, problem: DraftProblemItem): string {
       return t("draft.notTrusted");
     case "noTime":
       return t("draft.noTime");
+    case "notRedirects":
+      return t("draft.notRedirects");
     case "credentialElsewhere":
       return t("draft.credentialElsewhere", { name: problem.name, file: problem.file });
     default: {
@@ -700,6 +706,8 @@ function sendProblemText(t: Say, problem: SendErrorItem["problem"]): { readonly 
       return { text: t("send.lost"), detail: problem.detail };
     case "notHttp":
       return { text: t("send.notHttp"), detail: problem.detail };
+    case "otherHttp":
+      return { text: t(`send.otherHttp.${problem.version}`, { host: problem.host }), detail: null };
     case "headersTooLarge":
       return { text: t("send.headersTooLarge"), detail: null };
     case "notDecoded":

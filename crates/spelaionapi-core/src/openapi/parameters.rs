@@ -2,7 +2,7 @@
 //! document gives as an example, or none: nothing is made up. One that is not required is there,
 //! and is not sent.
 
-use std::collections::{BTreeSet, HashSet, VecDeque};
+use std::collections::{BTreeSet, HashMap, HashSet, VecDeque};
 
 use indexmap::IndexMap;
 
@@ -11,7 +11,7 @@ use super::documents::{At, decoded};
 use super::node::{Fields, Node};
 use super::reader::{Reader, Says, TooMuch, has_secret, short};
 use super::samples::{LARGEST, Samples, kind, said_by};
-use crate::collections::{Request, Row, is_variable_name};
+use crate::collections::{Parameter, Request, Row, is_variable_name};
 use crate::postman::{What, for_people};
 use crate::secrets::Said;
 
@@ -207,9 +207,9 @@ impl<'a> Reader<'a> {
         if path.has_fragment {
             self.leave_out(place, What::Fragment)?;
         }
-        for (name, value) in
-            url::form_urlencoded::parse(path.query.as_deref().unwrap_or_default().as_bytes())
-        {
+        let written = path.query.as_deref().unwrap_or_default();
+        let mut rows = Vec::new();
+        for (name, value) in url::form_urlencoded::parse(written.as_bytes()) {
             let says = Says {
                 name: &name,
                 value: &value,
@@ -217,9 +217,9 @@ impl<'a> Reader<'a> {
                 enabled: true,
                 about: None,
             };
-            let row = self.row(says, place)?;
-            request.query.extend(row);
+            rows.extend(self.row(says, place)?);
         }
+        request.query.extend(as_written(rows, written));
         for one in self.parameters_of(of, place)? {
             let name = one.text("name").unwrap_or_default();
             match one.text("in").unwrap_or_default() {
@@ -228,7 +228,12 @@ impl<'a> Reader<'a> {
                         self.leave_part(place, &format!("path: {name}"))?;
                         continue;
                     };
-                    let (value, is_secret, names) = self.value_of(one, place)?;
+                    let Valued {
+                        value,
+                        is_secret,
+                        names,
+                        written: _,
+                    } = self.value_of(one, place)?;
                     let names = self.also(names);
                     let style = Style::of(one, false);
                     let rows = value.map(|value| style.rows(name, &value, &self.taken_out.said));
@@ -241,16 +246,16 @@ impl<'a> Reader<'a> {
                     request.path.insert(own.clone(), value);
                 }
                 "query" => {
-                    let rows = self.rows_of(one, true, place)?;
-                    request.query.extend(rows);
+                    let (rows, written) = self.rows_of(one, true, place)?;
+                    request.query.extend(as_written(rows, &written));
                 }
                 "querystring" => {
-                    let rows = self.whole_query(one, place)?;
-                    request.query.extend(rows);
+                    let (rows, written) = self.whole_query(one, place)?;
+                    request.query.extend(as_written(rows, &written));
                 }
                 "header" if NOT_A_PARAMETER.contains(&name.to_lowercase().as_str()) => {}
                 "header" => {
-                    let rows = self.rows_of(one, false, place)?;
+                    let (rows, _) = self.rows_of(one, false, place)?;
                     request.headers.extend(rows);
                 }
                 other => self.leave_part(place, &format!("{other}: {name}"))?,
@@ -259,15 +264,21 @@ impl<'a> Reader<'a> {
         Ok(())
     }
 
+    /// The rows of the parameter `one`, and what the document writes for all of them, if it does.
     fn rows_of(
         &mut self,
         one: At<'a>,
         is_in_query: bool,
         place: &[String],
-    ) -> Result<Vec<Row>, TooMuch> {
+    ) -> Result<(Vec<Row>, String), TooMuch> {
         let name = one.text("name").unwrap_or_default();
         let is_required = one.is_true("required");
-        let (value, is_secret, names) = self.value_of(one, place)?;
+        let Valued {
+            value,
+            is_secret,
+            names,
+            written,
+        } = self.value_of(one, place)?;
         let names = self.also(names);
         let rows = match &value {
             Some(value) => Style::of(one, is_in_query).rows(name, value, &self.taken_out.said),
@@ -299,7 +310,7 @@ impl<'a> Reader<'a> {
             self.ask_for(only, is_secret);
         }
         self.no_longer(&names);
-        Ok(made)
+        Ok((made, written))
     }
 
     /// What has to be said, and is a secret, is asked for.
@@ -313,19 +324,24 @@ impl<'a> Reader<'a> {
     }
 
     /// The rows of the parameter `one`, which is the whole query. Only one that is a form has
-    /// rows: any other has no place here.
-    fn whole_query(&mut self, one: At<'a>, place: &[String]) -> Result<Vec<Row>, TooMuch> {
+    /// rows: any other has no place here. With what the document writes for all of them.
+    fn whole_query(
+        &mut self,
+        one: At<'a>,
+        place: &[String],
+    ) -> Result<(Vec<Row>, String), TooMuch> {
+        let none = || Ok((Vec::new(), String::new()));
         let Some((media, says)) = one.fields("content").next() else {
             let name = one.text("name").unwrap_or_default();
             self.leave_part(place, &format!("querystring: {name}"))?;
-            return Ok(Vec::new());
+            return none();
         };
         if Kind::of(media) != Kind::Form {
             self.leave_part(place, &format!("querystring: {media}"))?;
-            return Ok(Vec::new());
+            return none();
         }
         let Some(says) = self.follow(says, place)? else {
-            return Ok(Vec::new());
+            return none();
         };
         let mut own = Samples::new(self.documents, false, LARGEST);
         let mut written = self.example(one, Kind::Form, &mut own, place)?;
@@ -337,6 +353,13 @@ impl<'a> Reader<'a> {
         {
             written = own.written(schema, "");
         }
+        let as_it_goes = match &written {
+            Some(Node::Text(text)) => text.trim().to_owned(),
+            Some(
+                Node::Null | Node::Bool(_) | Node::Number(_) | Node::List(_) | Node::Fields(_),
+            )
+            | None => String::new(),
+        };
         written = self.of_kind(Kind::Form, written, place)?;
         if let (Some(node), Some(schema)) = (&written, says.get("schema"))
             && !own.mark(node, schema, "")
@@ -395,7 +418,7 @@ impl<'a> Reader<'a> {
         {
             first.description = self.about_row(one.text("description"))?;
         }
-        Ok(made)
+        Ok((made, as_it_goes))
     }
 
     /// The fields that `schema` says, with those of what it is made of.
@@ -433,13 +456,8 @@ impl<'a> Reader<'a> {
         Ok(found)
     }
 
-    /// The value that the document gives for the parameter `one`, whether it says that it is a
-    /// secret, and the names of the secrets that are in it.
-    fn value_of(
-        &mut self,
-        one: At<'a>,
-        place: &[String],
-    ) -> Result<(Option<Node>, bool, BTreeSet<String>), TooMuch> {
+    /// The value that the document gives for the parameter `one`.
+    fn value_of(&mut self, one: At<'a>, place: &[String]) -> Result<Valued, TooMuch> {
         let name = one.text("name").unwrap_or_default();
         let media = match one.fields("content").next() {
             Some((_, media)) => self.follow(media, place)?,
@@ -448,6 +466,7 @@ impl<'a> Reader<'a> {
         let schema = one.get("schema").or_else(|| media?.get("schema"));
         let mut samples = Samples::new(self.documents, false, LARGEST);
         let mut has_one = false;
+        let mut written = String::new();
         let mut value = match one.get("example").or_else(|| media?.get("example")) {
             Some(own) => samples.copy(own.node),
             None => None,
@@ -470,6 +489,7 @@ impl<'a> Reader<'a> {
                                 Some(_) => {}
                                 None => self.leave_part(place, "serializedValue")?,
                             }
+                            written = text;
                             value
                         }
                         value => value,
@@ -500,7 +520,12 @@ impl<'a> Reader<'a> {
             }
             value => value,
         };
-        Ok((value, is_secret, names))
+        Ok(Valued {
+            value,
+            is_secret,
+            names,
+            written,
+        })
     }
 
     /// Whether there is a secret in `text`, the value of the parameter `one` as it is sent, when it
@@ -633,6 +658,42 @@ impl<'a> Reader<'a> {
     pub fn leave_other(&mut self, place: &[String], other: &str) -> Result<(), TooMuch> {
         self.leave_out(place, What::OtherBody(short(&for_people(other))))
     }
+}
+
+/// What a document gives for a parameter.
+struct Valued {
+    value: Option<Node>,
+    /// Whether it says that it is a secret.
+    is_secret: bool,
+    /// The names of the secrets that are in it.
+    names: BTreeSet<String>,
+    /// All of it as it goes, with its name, when the document writes it so.
+    written: String,
+}
+
+/// `rows`, which a document can write as they go: `a=x%2Cy&b=1`. Each one that says the same as a
+/// part of `written` goes as it is there. One whose secret was taken out does not say the same.
+fn as_written(rows: Vec<Row>, written: &str) -> Vec<Parameter> {
+    let mut there: HashMap<_, VecDeque<Parameter>> = HashMap::new();
+    for part in written.split('&') {
+        let one = Parameter::typed(part);
+        let says = (one.called(), one.worth());
+        there.entry(says).or_default().push_back(one);
+    }
+    let mut all = Vec::with_capacity(rows.len());
+    for row in rows {
+        let says = (row.name.clone(), row.value.clone());
+        let own = there.get_mut(&says).and_then(VecDeque::pop_front);
+        all.push(match own {
+            Some(own) => Parameter {
+                enabled: row.enabled,
+                description: row.description,
+                ..own
+            },
+            None => row.into(),
+        });
+    }
+    all
 }
 
 /// What a schema says that an object has.

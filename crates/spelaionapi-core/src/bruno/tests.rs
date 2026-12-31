@@ -202,7 +202,7 @@ fn both_formats_send_what_they_sent() {
         assert_eq!(shop.environments(), ["base", "test"]);
         assert_eq!(
             shop.sends("test", "Shop/Orders/Search"),
-            "GET https://test.shop.example/v2/customers/4%202/orders?size=20&note=a%20b%20c&d%20e\n\
+            "GET https://test.shop.example/v2/customers/4%202/orders?size=20&note=a%20b+c&d%20e\n\
              authorization: Bearer hunter2-the-secret\n\
              x-tenant: acme\n\
              x-trace: mine\n"
@@ -233,6 +233,7 @@ fn both_formats_send_what_they_sent() {
             ("Shop/Orders/Create", moved("customer", "customer")),
             ("Shop/Orders/Create", What::BodyOff),
             ("Shop/Orders/Search", What::Script),
+            ("Shop/Orders/Search", What::QueryVariables),
             ("Shop/Orders/Search", What::Checks(2)),
             ("Shop/Orders/Search", What::Examples(2)),
             ("Shop/Orders/Search", What::Part("tags".into())),
@@ -242,7 +243,7 @@ fn both_formats_send_what_they_sent() {
         ] {
             shop.tells(place, &what);
         }
-        assert_eq!(shop.told().len(), 17, "{:#?}", shop.told());
+        assert_eq!(shop.told().len(), 18, "{:#?}", shop.told());
     }
 }
 
@@ -580,7 +581,17 @@ fn an_address_is_sent_as_it_was() {
         (
             "{{host}}?x=a%20b&y=c+d",
             "",
-            "GET http://a.example/?x=a%20b&y=c%20d",
+            "GET http://a.example/?x=a%20b&y=c+d",
+        ),
+        (
+            "{{host}}?x=a%2Cb&y=a,b&f%5Bg%5D=%7e",
+            "",
+            "GET http://a.example/?x=a%2Cb&y=a,b&f%5Bg%5D=%7e",
+        ),
+        (
+            "{{host}}?x=a%2Cb",
+            "params:query {\n  x: a%2Cb\n}\n",
+            "GET http://a.example/?x=a%2Cb",
         ),
         (
             "{{host}}?x=a%20b&y=c+d",
@@ -634,10 +645,7 @@ fn a_path_is_sent_as_it_was() {
         ("{{host}}/{{api}}/b/:id", "a.example/rest/v1/b/7%20a"),
         ("{{host}}/:of/b", "a.example/x/rest/v1/b"),
         ("c.example/:of", "c.example/x/rest/v1"),
-        (
-            "c.example:81/:of/?of=:of",
-            "c.example:81/x/rest/v1/?of=%3Aof",
-        ),
+        ("c.example:81/:of/?of=:of", "c.example:81/x/rest/v1/?of=:of"),
     ] {
         assert_eq!(get(url), format!("GET http://{sent}"), "{url}");
     }
@@ -679,14 +687,47 @@ fn a_block_can_be_written_twice() {
     );
 }
 
+/// Where nothing of the address was encoded, what a variable is worth is here: it is said, once, of
+/// each request that has one in its query.
+#[test]
+fn that_a_variable_of_a_query_is_encoded_is_told_when_it_was_not() {
+    let off = "settings {\n  encodeUrl: false\n}\n";
+    let on = "settings {\n  encodeUrl: true\n}\n";
+    for (url, more, is_told) in [
+        ("{{host}}?a={{x}}&b={{x}}", off, true),
+        ("{{host}}?a=1", off, false),
+        ("{{host}}?a={{x}}", "", false),
+        ("{{host}}?a={{x}}", on, false),
+    ] {
+        let arrived = alone(&format!("get {{\n  url: {url}\n}}\n{more}"));
+        let told = arrived.told();
+        let told = told.iter().filter(|one| one.contains("QueryVariables"));
+        assert_eq!(told.count(), usize::from(is_told), "{url} {more}");
+    }
+}
+
 /// How many redirects are followed says nothing where none is.
 #[test]
 fn a_redirect_is_followed_when_it_was() {
-    for (says, follows, is_told) in [
-        ("followRedirects: false\n  maxRedirects: 0", false, false),
-        ("followRedirects: false\n  maxRedirects: 9", false, false),
-        ("maxRedirects: 0", false, false),
-        ("maxRedirects: 9", true, true),
+    for (says, follows, most, is_told) in [
+        (
+            "followRedirects: false\n  maxRedirects: 0",
+            false,
+            None,
+            false,
+        ),
+        (
+            "followRedirects: false\n  maxRedirects: 99",
+            false,
+            None,
+            false,
+        ),
+        ("maxRedirects: 0", false, None, false),
+        ("maxRedirects: 9", true, Some(9), false),
+        ("maxRedirects: 50", true, Some(50), false),
+        // More than what is followed here, and what is no number.
+        ("maxRedirects: 51", true, None, true),
+        ("maxRedirects: many", true, None, true),
     ] {
         let arrived = alone(&format!(
             "get {{\n  url: a.example\n}}\nsettings {{\n  {says}\n}}\n"
@@ -694,6 +735,9 @@ fn a_redirect_is_followed_when_it_was() {
         let files = arrived.files();
         let all: String = files.into_iter().map(|(_, text)| text).collect();
         assert_eq!(!all.contains("follow_redirects = false"), follows, "{all}");
+        let written = most.map(|most| format!("max_redirects = {most}\n"));
+        assert_eq!(all.contains("max_redirects"), most.is_some(), "{all}");
+        assert!(all.contains(&written.unwrap_or_default()), "{all}");
         assert_eq!(!arrived.told().is_empty(), is_told, "{says}");
     }
 }

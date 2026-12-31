@@ -1654,6 +1654,12 @@ export default function () {
             (
                 "apis/one/z.toml",
                 request(
+                    "query = [{ name = \"api%5Fkey\", value = \"hunter2x%79z\", encoded = true, enabled = false }]\n",
+                ),
+            ),
+            (
+                "apis/one/z.toml",
+                request(
                     "headers = [{ name = \"X-Api-Key\", value = \"{{client}}\", enabled = false }]\n",
                 ),
             ),
@@ -1731,6 +1737,12 @@ export default function () {
             (
                 "apis/one/z.toml",
                 request("[auth]\ntype = \"api_key\"\nname = \"X-A\"\nvalue = \"hunter2xyz\"\n"),
+            ),
+            (
+                "apis/one/z.toml",
+                request(
+                    "gone = 1\nquery = [{ name = \"api%5Fkey\", value = \"hunter2x%79z\", encoded = true }]\n",
+                ),
             ),
             ("apis/one/z.toml", "password = \"hunter2xyz\"\n[".to_owned()),
             (
