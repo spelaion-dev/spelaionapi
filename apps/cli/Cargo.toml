@@ -12,9 +12,11 @@ name = "spelaionapi"
 path = "src/main.rs"
 
 [dependencies]
+spelaion-files.workspace = true
 spelaionapi-core.workspace = true
 spelaionapi-mcp.workspace = true
-tokio.workspace = true
+spelaionapi-system-proxy.workspace = true
+tokio = { workspace = true, features = ["signal"] }
 
 # Only for Windows, and already there: Tauri uses it (build.rs).
 [build-dependencies]

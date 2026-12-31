@@ -5773,8 +5773,10 @@ dependencies = [
 name = "spelaionapi-cli"
 version = "0.1.0"
 dependencies = [
+ "spelaion-files",
  "spelaionapi-core",
  "spelaionapi-mcp",
+ "spelaionapi-system-proxy",
  "static_vcruntime",
  "tempfile",
  "tokio",
