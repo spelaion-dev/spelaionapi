@@ -2956,6 +2956,11 @@ select.rows-field {
   flex: 1;
   min-width: 0;
 }
+/* Why a command cannot run may be longer than its name, and leaves it half of the row. */
+.palette-item .palette-keys {
+  max-width: 50%;
+  text-align: right;
+}
 .palette-keys,
 .shortcut-keys kbd {
   color: var(--muted);
