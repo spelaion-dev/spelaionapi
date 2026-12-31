@@ -114,6 +114,16 @@ pub enum CommandError {
     /// Nor is it copied.
     #[error("the environment was not copied: {problem:?}")]
     KeychainDidNotAnswer { problem: SecretProblemItem },
+    /// What agents may use is not known, so they may use nothing, or it was not changed: a file
+    /// does not load.
+    #[error("what agents may use does not load: {}", problem.file)]
+    AccessDoesNotLoad { problem: FileProblemItem },
+    /// Agents were let use nothing: the collection or the environment is not there any more.
+    #[error("the collection or the environment is not there any more")]
+    NotThereForAgents,
+    /// Nor here, until the person is asked: the environment asks before a send.
+    #[error("the environment asks before a send")]
+    GuardedFromAgents,
     /// Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent.
     #[error("nothing was asked")]
     NotAsked,

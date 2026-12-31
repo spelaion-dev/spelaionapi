@@ -809,6 +809,11 @@ export function errorText(t: Say, error: CommandError): string {
       return folderProblemText(t, error.problem);
     case "notAsked":
       return t("errors.notAsked");
+    case "accessDoesNotLoad":
+      return t("errors.accessDoesNotLoad", { detail: fileProblemText(t, error.problem) });
+    case "notThereForAgents":
+    case "guardedFromAgents":
+      return t(`errors.${error.kind}`);
     case "history":
       return historyProblemText(t, error.problem);
     case "audit":

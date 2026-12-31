@@ -1,5 +1,5 @@
 //! What the person lets agents use: `api/agents.toml` of the personal folder, which only they
-//! write. A repository has no place to say any of it. What it does not name, agents do not have,
+//! write, by hand or in Settings (`giving`). A repository has no place to say any of it. What it does not name, agents do not have,
 //! and with a file that does not load they have nothing.
 
 use std::collections::BTreeSet;
@@ -15,7 +15,7 @@ use crate::problem::{FileProblem, ProblemReason};
 
 /// In the personal folder.
 pub const ACCESS_FILE: &str = "api/agents.toml";
-const VERSION: u32 = 1;
+pub(super) const VERSION: u32 = 1;
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
@@ -25,29 +25,29 @@ struct Written {
     access: Vec<Entry>,
 }
 
-/// One collection, in one environment.
-#[derive(Deserialize)]
+/// One collection, in one environment, as it is written.
+#[derive(Debug, Clone, PartialEq, Eq, Deserialize)]
 #[serde(deny_unknown_fields)]
-struct Entry {
+pub struct Entry {
     /// The repository of a team, or its `.spelaion/`. Without it, the person's own.
-    folder: Option<PathBuf>,
+    pub folder: Option<PathBuf>,
     /// The collection's folder.
-    collection: String,
+    pub collection: String,
     /// The name of the environment's file, with no extension.
-    environment: String,
+    pub environment: String,
     /// The environment is the person's own, and not one of the team's.
     #[serde(default)]
-    own_environment: bool,
+    pub own_environment: bool,
 }
 
 /// A collection that agents can use in an environment.
 #[derive(Debug, Clone, PartialEq, Eq)]
-struct Granted {
+pub(super) struct Granted {
     /// The team's folder that it is in.
-    folder: Option<String>,
-    collection: String,
+    pub folder: Option<String>,
+    pub collection: String,
     /// Its id among all.
-    environment: String,
+    pub environment: String,
 }
 
 /// The names that environments have for agents in one place, there or not: which folders are open
@@ -119,15 +119,27 @@ impl Access {
 }
 
 /// All that the file has. With no file, nothing.
-fn entries(personal: &Path) -> Result<Vec<Entry>, FileProblem> {
+pub(super) fn entries(personal: &Path) -> Result<Vec<Entry>, FileProblem> {
     let file = personal.join(ACCESS_FILE);
-    let text = match std::fs::read_to_string(&file) {
-        Ok(text) => text,
-        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
-        Err(error) => return Err(FileProblem::unreadable(&file, &error)),
-    };
+    match text_of(&file)? {
+        Some(text) => entries_in(&file, &text),
+        None => Ok(Vec::new()),
+    }
+}
+
+/// `None`: there is no file.
+pub(super) fn text_of(file: &Path) -> Result<Option<String>, FileProblem> {
+    match std::fs::read_to_string(file) {
+        Ok(text) => Ok(Some(text)),
+        Err(error) if error.kind() == io::ErrorKind::NotFound => Ok(None),
+        Err(error) => Err(FileProblem::unreadable(file, &error)),
+    }
+}
+
+/// What `text` has. `file` only names it in the problem.
+pub(super) fn entries_in(file: &Path, text: &str) -> Result<Vec<Entry>, FileProblem> {
     let written: Written =
-        toml::from_str(&text).map_err(|error| FileProblem::from_toml(&file, &text, &error))?;
+        toml::from_str(text).map_err(|error| FileProblem::from_toml(file, text, &error))?;
     if written.schema_version != VERSION {
         let found = i64::from(written.schema_version);
         let reason = if written.schema_version > VERSION {
@@ -141,7 +153,7 @@ fn entries(personal: &Path) -> Result<Vec<Entry>, FileProblem> {
                 found,
             }
         };
-        return Err(FileProblem::new(&file, reason));
+        return Err(FileProblem::new(file, reason));
     }
     Ok(written.access)
 }
@@ -161,7 +173,7 @@ impl Entry {
     }
 
     /// `None`: it is of a folder that is not open, or that is not the one that was written.
-    fn granted(self, teams: &[TeamFolder]) -> Option<Granted> {
+    pub(super) fn granted(&self, teams: &[TeamFolder]) -> Option<Granted> {
         let team = match &self.folder {
             None => None,
             Some(folder) if folder.is_absolute() => {
@@ -177,10 +189,10 @@ impl Entry {
         }
         Some(Granted {
             folder: team.and_then(|team| Placed::read(&team.id()).folder),
-            collection: self.collection,
+            collection: self.collection.clone(),
             environment: match team {
                 Some(team) if !self.own_environment => team.id_of(&self.environment),
-                Some(_) | None => self.environment,
+                Some(_) | None => self.environment.clone(),
             },
         })
     }

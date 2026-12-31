@@ -6,6 +6,7 @@ import { keysNow, keysOf } from "../keymap";
 import { rovingTarget } from "../roving";
 import { fieldOf, hostsOf, isAtItsControl, SETTINGS_CATEGORIES, type SettingChange, type Settings, type SettingsCategory, wholeNumber } from "../settings";
 import type { Offer, UpdateState } from "../updates";
+import { ACCESS_VIEW, type AccessView, GiveAccessDialog } from "./AgentsAccess";
 import { AgentsPage } from "./AgentsPage";
 import { Dialog } from "./Dialog";
 import { Icon } from "./Icons";
@@ -51,6 +52,7 @@ export function SettingsDialog({
   const id = useId();
   const [limits, setLimits] = useState<SettingsLimits | null>(null);
   const [failure, setFailure] = useState<CommandError | null>(null);
+  const [access, setAccess] = useState(ACCESS_VIEW);
   useEffect(() => {
     let gone = false;
     void commands.settingsLimits().then((result) => {
@@ -69,10 +71,12 @@ export function SettingsDialog({
     setFailure(result.status === "ok" ? null : result.error);
   };
   const set = (change: SettingChange) => void save(change);
+  const seeAccess = (change: Partial<AccessView>) => setAccess((now) => ({ ...now, ...change }));
   const failedField = failure?.kind === "invalidSetting" ? fieldOf(failure.field) : null;
   // What was refused is not said again at a control that has gone back to what is saved.
   const choose = (to: SettingsCategory) => {
     setFailure(null);
+    setAccess(ACCESS_VIEW);
     onCategory(to);
   };
   const errorOf = (field: keyof Settings) => (failure !== null && failedField === field ? errorText(t, failure) : null);
@@ -257,7 +261,7 @@ export function SettingsDialog({
           </div>
         );
       case "agents":
-        return <AgentsPage onShowCalls={onShowCalls} />;
+        return <AgentsPage access={access} onAccess={seeAccess} onShowCalls={onShowCalls} />;
       case "shortcuts":
         return <ShortcutsPage settings={settings} onSave={set} />;
       case "updates":
@@ -275,6 +279,7 @@ export function SettingsDialog({
     }
   };
 
+  if (access.asking !== null) return <GiveAccessDialog asked={access.asking} onDone={(said) => seeAccess({ asking: null, said })} />;
   return (
     <Dialog
       title={t("settings.title")}

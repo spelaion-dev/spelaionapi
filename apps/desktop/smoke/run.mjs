@@ -2929,6 +2929,88 @@ const steps = [
     },
   ],
   [
+    "agents are let use a collection in an environment, a guarded one only once it is asked, and it is taken back",
+    async () => {
+      const { agentsAccess, dialog, settings } = texts.en;
+      const file = join(personal, "api/agents.toml");
+      expect(!existsSync(file), "agents had something before anybody said so");
+      const environments = ["agents-plain", "agents-prod", "agents-nowhere"].map((name) => join(personal, "environments", `${name}.toml`));
+      mkdirSync(join(personal, "environments"), { recursive: true });
+      for (const [at, says] of ['env = "dev"\nhosts = ["localhost"]', 'env = "prod"\nhosts = ["localhost"]', ""].entries()) writeFileSync(environments[at], `schema_version = 1\n${says}\n`);
+      mkdirSync(join(apis, "agents-smoke"), { recursive: true });
+      writeFileSync(join(apis, "agents-smoke/one.toml"), 'schema_version = 1\nmethod = "GET"\nurl = "http://localhost/"\n');
+      const start = '# Mine.\nschema_version = 1\n';
+      const left = '\n[[access]]\ncollection = "gone-smoke"\nenvironment = "agents-plain"\n';
+      writeFileSync(file, `${start}${left}`);
+
+      await page.clickButton(settings.title, { label: true });
+      await page.waitForDialog(settings.title);
+      await page.clickButton(settings.category.agents);
+      await page.waitForDialog(agentsAccess.ofNothing);
+      const boxOf = (environment) => `[...document.querySelectorAll('.agents-collection')].find((one) => one.querySelector('legend').textContent === 'agents-smoke')?.querySelector('input[id$="-${environment}"]')`;
+      const press = async (environment) => {
+        const selector = await page.mark(`the box of ${environment}`, boxOf(environment));
+        await driver.evaluate(`document.querySelector(${JSON.stringify(selector)}).click()`);
+      };
+      const isGiven = (environment, given) => page.waitFor(`${environment} ${given ? "given" : "not given"}`, `${boxOf(environment)}?.checked === ${given}`);
+      const fill = (text, environment) => text.replace("{{collection}}", "agents-smoke").replace("{{environment}}", environment);
+      const written = (environment) => `\n[[access]]\ncollection = "agents-smoke"\nenvironment = "${environment}"\n`;
+      const fileSays = (text) => expect(readFileSync(file, "utf8") === text, `the file says\n${readFileSync(file, "utf8")}`);
+      await isGiven("agents-plain", false);
+      await press("agents-plain");
+      await page.waitForDialog(fill(agentsAccess.given, "agents-plain"));
+      await isGiven("agents-plain", true);
+      fileSays(`${start}${left}${written("agents-plain")}`);
+
+      // A guarded one is not given with its box alone, nor with a no.
+      await press("agents-prod");
+      await page.waitForDialog(fill(agentsAccess.askTitle, "agents-prod"));
+      await page.waitFor("the focus on what changes nothing", `document.activeElement.textContent === ${JSON.stringify(dialog.cancel)}`);
+      await page.accessible("the question before agents have a guarded environment");
+      await page.shot("98-agents-access-ask-light");
+      await page.press("Escape");
+      await page.waitForDialog(agentsAccess.title);
+      await isGiven("agents-prod", false);
+      fileSays(`${start}${left}${written("agents-plain")}`);
+      await press("agents-prod");
+      await page.waitForDialog(fill(agentsAccess.askTitle, "agents-prod"));
+      await page.clickButton(agentsAccess.askConfirm);
+      await page.waitForDialog(fill(agentsAccess.given, "agents-prod"));
+      await isGiven("agents-prod", true);
+      fileSays(`${start}${left}${written("agents-plain")}${written("agents-prod")}`);
+
+      await page.replaceIn("dialog[open] .tree-filter-field", "agents-smoke");
+      await page.waitFor("only what was looked for", "document.querySelectorAll('.agents-collection').length === 1");
+      await page.waitForDialog(agentsAccess.nothingSent.noHosts);
+      for (const theme of ["dark", "light"]) {
+        await driver.evaluate(`document.documentElement.dataset.theme = '${theme}'`);
+        await page.accessible(`what agents may use, in the ${theme} theme`);
+        await page.shot(`99-agents-access-${theme}`);
+      }
+      // What is taken back, and what was of nothing.
+      await press("agents-plain");
+      await isGiven("agents-plain", false);
+      await press("agents-prod");
+      await isGiven("agents-prod", false);
+      await page.clickButton(agentsAccess.removeOf.replace("{{collection}}", "gone-smoke").replace("{{environment}}", "agents-plain"), { label: true });
+      await page.waitFor("nothing that is not found", `!document.querySelector('.agents-written')`);
+      fileSays(start);
+
+      // One that does not load is said, and stays as it is.
+      const broken = `${start}writes = true\n`;
+      writeFileSync(file, broken);
+      await press("agents-plain");
+      await page.waitForDialog(texts.en.errors.accessDoesNotLoad.split("{{")[0]);
+      await page.waitFor("no box", "!document.querySelector('.agents-collection')");
+      fileSays(broken);
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      for (const one of [file, ...environments]) rmSync(one);
+      rmSync(join(apis, "agents-smoke"), { recursive: true });
+      await page.comeBack();
+    },
+  ],
+  [
     "a collection of Postman's arrives with its environment, its secrets in no file, and what is left out is told",
     async () => {
       const { postman, palette, ask, environment } = texts.en;

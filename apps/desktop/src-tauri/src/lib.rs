@@ -7,6 +7,7 @@
 //! `npm run check` fails on a command declared otherwise.
 
 mod agents;
+mod agents_access;
 mod answers;
 mod code;
 mod cookies;
@@ -147,6 +148,10 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             agents::list_calls,
             agents::mcp_setup,
             agents::set_up_client,
+            agents_access::agents_access,
+            agents_access::give_agents_access,
+            agents_access::take_agents_access,
+            agents_access::forget_agents_access,
             curl::read_curl,
             curl::copy_as_curl,
             code::copy_as_code,

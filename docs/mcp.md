@@ -5,9 +5,15 @@ output. The agent's program starts it. **Agents can use nothing until you say wh
 can do is decided in the core, whatever the agent asks for.
 
 ## Turning it on
-The app does not write yet what agents may use: write `api/agents.toml` in your personal folder, which is
-`%APPDATA%\spelaion` on Windows, `~/Library/Application Support/spelaion` on macOS and
-`~/.config/spelaion` on Linux (or what `SPELAION_USER_DIR` says).
+In the app, **Settings → MCP agents** has your collections and those of the teams' folders that are
+open, each with a box for every environment that it can be sent in. None is marked until you do it. An
+environment that asks before a send, or whose type is not known, is asked about first. What is written
+and is not found now is shown too, since it would count again if it came back.
+
+It is kept in `api/agents.toml` in your personal folder, which is `%APPDATA%\spelaion` on Windows,
+`~/Library/Application Support/spelaion` on macOS and `~/.config/spelaion` on Linux (or what
+`SPELAION_USER_DIR` says). You can write it by hand too: the app changes only what you mark, and leaves
+one that does not load as it is.
 
 ```toml
 schema_version = 1

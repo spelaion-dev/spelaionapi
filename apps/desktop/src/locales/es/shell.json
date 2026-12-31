@@ -893,7 +893,10 @@
     "historyNotKept": "Lo que se envió no está en el historial: {{detail}}",
     "historyNotDeleted": "Lo que se iba a borrar del historial sigue ahí: {{detail}}",
     "audit": "No se ha podido leer lo que han pedido los agentes: {{detail}}",
-    "clientNotSetUp": "No se ha configurado {{client}}: {{detail}}"
+    "clientNotSetUp": "No se ha configurado {{client}}: {{detail}}",
+    "accessDoesNotLoad": "No se sabe qué pueden usar los agentes, así que no pueden usar nada, y no se cambia nada: {{detail}}",
+    "notThereForAgents": "La colección o el entorno ya no están. No se ha cambiado nada.",
+    "guardedFromAgents": "El entorno pregunta antes de un envío. No se ha dejado que los agentes lo usen."
   },
   "problems": {
     "at": "{{place}}: {{reason}}",
@@ -1716,7 +1719,6 @@
     "when": "Cuándo",
     "why": "Motivo",
     "intro": "Los agentes de IA pueden usar tus peticiones guardadas mediante spelaionapi mcp. Lo arranca el programa del agente, aunque esta aplicación esté cerrada.",
-    "access": "No pueden usar nada hasta que digas qué colección y en qué entorno, en este archivo:",
     "file": "Su archivo",
     "add": "Añadir a {{client}}",
     "replace": "Corregirlo en {{client}}",
@@ -1754,5 +1756,31 @@
       "antigravity": "Antigravity"
     },
     "program": "Programa que ejecuta tu agente"
+  },
+  "agentsAccess": {
+    "title": "Qué pueden usar los agentes",
+    "help": "Nada, hasta que lo marques. En un entorno, un agente ve las peticiones de una colección y solo envía las que leen (GET, HEAD y OPTIONS), y solo a sus hosts. Un cambio cuenta al momento. Se guarda en este archivo tuyo, que ningún repositorio puede cambiar:",
+    "search": "Buscar colecciones",
+    "noMatch": "Ninguna colección coincide con la búsqueda.",
+    "noCollections": "Todavía no hay colecciones.",
+    "noEnvironments": "No hay ningún entorno en el que usarlas. Los agentes solo envían en uno que tenga hosts.",
+    "own": "Tus colecciones",
+    "team": "Las del equipo, en {{name}}",
+    "yours": "{{name}} (tuyo)",
+    "nothingSent": {
+      "noHosts": "En él no se envía nada para un agente: no tiene hosts.",
+      "asksFirst": "En él no se envía nada para un agente: te pregunta antes de cada envío.",
+      "doesNotLoad": "En él no se envía nada: su archivo no carga."
+    },
+    "given": "Los agentes pueden usar {{collection}} en {{environment}}.",
+    "taken": "Los agentes ya no pueden usar {{collection}} en {{environment}}.",
+    "ofNothing": "Escrito, pero no se encuentra ahora",
+    "ofNothingHelp": "La carpeta no está abierta, o la colección o el entorno no están. Si vuelven, los agentes podrán usarlo otra vez.",
+    "written": "{{collection}} en {{environment}}",
+    "remove": "Quitar",
+    "removeOf": "Quitar {{collection}} en {{environment}}",
+    "askTitle": "¿Dejar que los agentes usen «{{collection}}» en «{{environment}}»?",
+    "askText": "Es un entorno que pregunta antes de un envío, o cuyo tipo no se conoce. Por lo que envía un agente no se pregunta a nadie: solo envía lo que lee, y solo a los hosts del entorno, pero lo que vuelve se le cuenta al agente.",
+    "askConfirm": "Dejar que lo usen"
   }
 }

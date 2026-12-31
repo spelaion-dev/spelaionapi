@@ -5,6 +5,7 @@
 //!
 //! - `access`: what the person lets agents use, `api/agents.toml`.
 //! - `audit`: what they asked for, `api/audit.db`.
+//! - `giving`: the same, as the person sees and changes it in the app.
 //! - `keys`: what may be a key in an address.
 //! - `places`: where the person's files are, which is not told.
 //! - `sending`: a send with nobody to look at it, and what is told of its answer.
@@ -13,6 +14,7 @@
 
 mod access;
 mod audit;
+mod giving;
 mod places;
 mod sending;
 
@@ -43,9 +45,13 @@ use crate::unseen::is_unseen;
 use access::Access;
 use places::Places;
 
-pub use access::ACCESS_FILE;
 pub(crate) use access::NamesOfAgents;
+pub use access::{ACCESS_FILE, Entry as WrittenAccess};
 pub use audit::{AUDIT_FILE, Asked, Audit, AuditError, Call, CallEnd, calls};
+pub use giving::{
+    AgentsIn, CollectionForAgents, EnvironmentForAgents, ForAgents, NotGiven, PlaceForAgents,
+    for_agents, forget_access, give_access, take_access,
+};
 pub use sending::{Answered, BodyTold, Followed, Stopped};
 
 /// The requests that one list has.
