@@ -358,6 +358,7 @@ mod tests {
     use crate::collections::{
         ApiKeyPlace, Auth, CollectionsFolder, Content, GraphQl, GraphQlDocument, Part, Row, Times,
     };
+    use crate::graphql::LOGIN;
 
     struct Person {
         dir: tempfile::TempDir,
@@ -478,16 +479,17 @@ mod tests {
             value: None,
             ..Row::new("off", "")
         };
-        let query = |query: &str| {
+        let asked = |query: &str, variables: &str| {
             Body::Graphql(GraphQl {
                 document: GraphQlDocument::Query {
                     query: query.into(),
                 },
-                query_variables: Some("{\"first\": ".into()),
+                query_variables: Some(variables.into()),
                 operation: None,
                 variables: true,
             })
         };
+        let query = |query: &str| asked(query, "{\"first\": ");
         let bodies = vec![
             Body::Json(text("{\"a\":\n\t'''\"\"\"\\ \u{1} ñ}")),
             Body::Xml(Content::File {
@@ -505,6 +507,11 @@ mod tests {
             query("{ users { id key: name } }"),
             query("{ viewer { apiTokens(first: 10) { nodes { id token: name } } } }"),
             query("{ users {\n  id key: na"),
+            query("query A(\n  $token: String!\n  $first: Int = 10\n) { a }"),
+            asked(
+                LOGIN,
+                "{\"email\": \"ana@b.test\", \"password\": {{password}}}",
+            ),
         ];
         for body in bodies.iter().cloned().map(Some).chain([None]) {
             // Half written: no request can be this.

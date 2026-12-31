@@ -13,6 +13,7 @@ use super::store::{FIND, PART, PART_BODIES, TAKEN};
 use super::*;
 use crate::collections::{self, Content, GraphQl, GraphQlDocument, Row};
 use crate::environments::{RequestOf, Step, Unsent};
+use crate::graphql::LOGIN;
 use crate::proxy::PersonsProxy;
 use crate::send::{Arrival, Draft, Head, HttpVersion, Phase, SendError, SendProblem, Timings};
 
@@ -234,6 +235,39 @@ fn what_a_graphql_server_was_asked_is_kept_without_its_secrets() {
     let file = std::fs::read(dir.path().join("api/history.db")).unwrap_or_default();
     let has = |text: &str| file.windows(text.len()).any(|one| one == text.as_bytes());
     assert!(!has("another-one") && !has("hunter2"));
+}
+
+/// What goes after a secret in it is none: nor is it hidden in what was answered.
+#[test]
+fn a_query_with_no_commas_is_kept_as_it_was_written() {
+    let dir = tempfile::tempdir().unwrap();
+    let history = History::open(dir.path()).unwrap();
+    let body = collections::Body::Graphql(GraphQl {
+        document: GraphQlDocument::Query {
+            query: LOGIN.into(),
+        },
+        query_variables: Some("{\"email\": \"ana@b.test\", \"password\": \"another-one\"}".into()),
+        operation: None,
+        variables: true,
+    });
+    let answer = "{\"email\": \"ana@b.test\", \"by\": \"email\"}";
+    let trace = trace_with("http://a/g", Some(body));
+    let answered = answered(answer.as_bytes());
+    history.keep(&trace, &answered, true).unwrap();
+    let past = history.past(1).unwrap().unwrap();
+    let Some(collections::Body::Graphql(kept)) = past.request.body else {
+        panic!("{:?}", past.request.body);
+    };
+    let query = LOGIN.to_owned();
+    assert_eq!(kept.document, GraphQlDocument::Query { query });
+    let variables = kept.query_variables.unwrap();
+    assert!(variables.starts_with("{\"email\": \"ana@b.test\", \"password\": "));
+    assert!(!variables.contains("another-one"), "{variables}");
+    let SendState::Done(done) = past.state else {
+        panic!("it ended in another way");
+    };
+    let bytes = done.body.bytes(0, usize::MAX / 2).unwrap();
+    assert_eq!(String::from_utf8(bytes).unwrap(), answer);
 }
 
 #[test]

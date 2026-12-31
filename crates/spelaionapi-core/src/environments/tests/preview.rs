@@ -14,6 +14,7 @@ use super::*;
 use crate::code::{CodeLanguage, OfFolder, OfScript, Runs, Saved, copy_as_code, copy_as_k6};
 use crate::collections::{ApiKeyPlace, Auth, GraphQl, GraphQlDocument};
 use crate::curl::{Secrets, Shell, copy_as_curl};
+use crate::graphql::LOGIN;
 use crate::random_texts::random_texts;
 use crate::send::{Client, HeaderFrom, SendState};
 
@@ -795,6 +796,29 @@ fn a_graphql_document_is_seen_as_it_is_sent_without_its_secrets_nor_its_file() {
         }
     }
     let person = Person::with("");
+
+    // And no more than them: neither here nor in a copy.
+    let login = || GraphQlDocument::Query {
+        query: LOGIN.into(),
+    };
+    let asked_login = asked(
+        "POST",
+        login(),
+        "{\"email\": \"ana@b.test\", \"password\": \"t0ps3cret\"}",
+    );
+    let shown = preview(&person, asked_login.clone()).unwrap();
+    let query = LOGIN.replace('\n', "\\n");
+    let whole = format!(
+        "{{\"query\":\"{query}\",\"variables\":{{\"email\": \"ana@b.test\", \"password\": \"<?>\"}}}}"
+    );
+    assert_eq!(body_text(&shown), whole);
+    for (what, text) in copies(&asked_login) {
+        assert!(text.contains(&query), "{what}: {text}");
+        assert!(text.contains("ana@b.test"), "{what}: {text}");
+        assert!(!text.contains("t0ps3cret"), "{what}: {text}");
+    }
+    let shown = preview(&person, asked("GET", login(), "{}")).unwrap();
+    assert!(!shown.address.contains(&Piece::Hidden), "{shown:?}");
 
     // What a file has is known when it is sent.
     let file = person.dir.path().join("a.graphql");

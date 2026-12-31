@@ -67,9 +67,14 @@ fn is_encoded(outgoing: &Outgoing) -> bool {
 
 /// The documents of the parameters `list`: what is after the `?` of an address, or a form.
 fn documents_in(list: &str) -> Vec<String> {
+    // Not every server reads a name in the same way.
+    let is_query = |name: &str| {
+        let name = name.split('\0').next().unwrap_or_default().trim();
+        name.trim_matches(['[', ']']).eq_ignore_ascii_case("query")
+    };
     let read = |list: &str| {
         let all = form_urlencoded::parse(list.as_bytes()).into_owned();
-        let documents = all.filter(|(name, _)| name.trim().eq_ignore_ascii_case("query"));
+        let documents = all.filter(|(name, _)| is_query(name));
         documents.map(|(_, value)| value).collect::<Vec<_>>()
     };
     let mut documents = read(list);
@@ -233,6 +238,13 @@ mod tests {
             ("http://a/?query=mutation{a}&query={a}", "", ""),
             ("http://a/?Query=mutation{a}", "", ""),
             ("http://a/?a=1;query=mutation{a}", "", ""),
+            ("http://a/?query%00=mutation{a}", "", ""),
+            ("http://a/?query%00a=mutation{a}", "", ""),
+            ("http://a/?+query+%00=mutation{a}", "", ""),
+            ("http://a/?[query]=mutation{a}", "", ""),
+            ("http://a/?%5BQuery%5D%00=mutation{a}", "", ""),
+            ("http://a/", FORM, "query%00=mutation%7Ba%7D"),
+            ("http://a/", FORM, "%5Bquery%5D=mutation%7Ba%7D"),
             (
                 "http://a/?query=query A{a} mutation B{b}&operationName=A",
                 "",
@@ -349,6 +361,8 @@ mod tests {
             r#"{"\ud800": 1, "query": "mutation { a }"}"#,
             &format!(r#"{{"query": {deep}, "query": "mutation {{ a }}"}}"#),
             "\n [{\"query\": \"mutation { a }\"},]",
+            r#"{"query": "mutation A($b: Int) \u007b a \u007d",}"#,
+            r#"{'query': 'mutation($b: Int) \x7b a \x7d'}"#,
         ] {
             for kind in ["application/json", "application/graphql+json", ""] {
                 let found = mutations(&sent("GET", "http://a/", kind, body));
@@ -445,6 +459,26 @@ mod tests {
             ("http://a/?query=mutation testing&page=2", "", ""),
             ("http://a/?query={mutation}", "", ""),
             ("http://a/?q=mutation{a}", "", ""),
+            (
+                "http://a/?a%00query=mutation{a}&a[query]=mutation{a}",
+                "",
+                "",
+            ),
+            (
+                "http://a/?query=SELECT mutation, count(*) FROM variants GROUP BY mutation",
+                "",
+                "",
+            ),
+            (
+                "http://a/search?query=mutation AND (organism_id:9606)",
+                "",
+                "",
+            ),
+            (
+                "http://a/loki/api/v1/query?query={app=\"api\"} |~ \"mutation (failed|timeout)\"",
+                "",
+                "",
+            ),
             (
                 "http://a/",
                 "application/json",

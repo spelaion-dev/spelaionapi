@@ -13,6 +13,7 @@ use crate::collections::{
     Auth, Body, Collections, CollectionsFolder, Content, Folder, GraphQl, GraphQlDocument, Request,
 };
 use crate::environments::{Environment, EnvironmentsFolder, Ready, RequestOf, Step, Unsent, Value};
+use crate::graphql::LOGIN;
 use crate::importing::tests::Arrived;
 use crate::proxy::PersonsProxy;
 use crate::random_texts::random_texts;
@@ -1454,6 +1455,19 @@ fn a_graphql_body_is_one_here_too() {
     let query = short.to_owned();
     assert_eq!(says.document, GraphQlDocument::Query { query });
     assert!(import.environments.is_empty());
+
+    // Nor what goes after a secret with no comma.
+    let given = "{\"email\": \"ana@b.test\", \"password\": \"hunter2\"}";
+    let (says, import) = asked(json!({ "query": LOGIN, "variables": given }));
+    let query = LOGIN.to_owned();
+    assert_eq!(says.document, GraphQlDocument::Query { query });
+    let variables = says.query_variables.unwrap();
+    assert!(variables.contains("ana@b.test") && !variables.contains("hunter2"));
+    assert_eq!(secrets(&import), ["password"]);
+    let Worth::Secret(secret) = &import.environments[0].variables[0].worth else {
+        panic!("it goes to the keychain");
+    };
+    assert_eq!(secret.expose(), "hunter2");
 
     // What is not a name of an operation is not taken for one.
     let (says, import) = asked(json!({ "query": "{ a }", "operationName": "{{which}}" }));
