@@ -60,7 +60,10 @@ pub(crate) fn commands_in(text: &str, whose: Whose, most: usize) -> (Vec<InAText
         if !is_where_it_goes && !reading.is_empty {
             found.push(match reading.read {
                 Ok(pasted) => InAText::Command(Box::new(pasted)),
-                Err(NotCurl::AnotherCommand) if !reading.is_broken => {
+                // An option is no program: it is left of something else.
+                Err(NotCurl::AnotherCommand)
+                    if !reading.is_broken && !reading.program.starts_with('-') =>
+                {
                     InAText::Other(program_of(&reading.program))
                 }
                 Err(NotCurl::NoAddress) => InAText::NoAddress,
@@ -201,6 +204,22 @@ mod tests {
             assert!(says.contains(&format!("{body:?}")), "{piped}\n{says}");
             assert_eq!(pasted.left_out.len(), 1, "{piped}");
         }
+    }
+
+    /// What is left of something else can have a key in it.
+    #[test]
+    fn an_option_is_told_by_no_name() {
+        let text = "echo a\n-HX-Api-Key1 a\n";
+        let (found, _) = commands_in(text, Whose::Unknown, 9);
+        assert!(matches!(&found[0], InAText::Other(name) if name == "echo"));
+        let is_so = matches!(
+            &found[1],
+            InAText::NotUnderstood {
+                line: 2,
+                is_curl: false
+            }
+        );
+        assert!(is_so && found.len() == 2);
     }
 
     /// Most scripts do not start with the command.

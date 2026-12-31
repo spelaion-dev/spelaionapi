@@ -60,7 +60,12 @@ fn script(random: &mut Rng) -> Script {
         let (before, after) = around(random, shell);
         text.push_str(before);
         let mut one = written(random, shell, &words);
-        one.push_str(ending(random, shell, one.contains("--%")));
+        let is_as_written = one.contains("--%");
+        if shell == Shell::PowerShell && !is_as_written && random.u8(..6) == 0 {
+            one = format!("({one}) | ConvertFrom-Json");
+        } else {
+            one.push_str(ending(random, shell, is_as_written));
+        }
         text.push_str(&one);
         text.push('\n');
         alone.push(one);
@@ -144,6 +149,7 @@ fn ending(random: &mut Rng, shell: Shell, is_as_written: bool) -> &'static str {
             " 2>$null",
             " 2>&1",
             " *> out.txt",
+            " *> $null",
             " > out.json 2>&1",
             " 2>&1 | Out-Null",
             " | ConvertFrom-Json",

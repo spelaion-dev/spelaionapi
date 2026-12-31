@@ -587,6 +587,33 @@ mod tests {
         assert!(matches!(&found[1], InAText::Other(program) if program == "jq"));
     }
 
+    /// People put it so to take something of what it answers.
+    #[test]
+    fn a_command_in_parentheses_ends_where_they_do() {
+        let one = "curl.exe -H 'X-Api-Key: key1' https://a.example/1 -d 'one (two'";
+        let whole = "POST https://a.example/1 [\"X-Api-Key: key1\"";
+        for text in [
+            format!("({one}) | ConvertFrom-Json"),
+            format!("({one}).Trim()"),
+            format!("{one} *> $null"),
+        ] {
+            for whose in [Whose::Unknown, Whose::Likely(Shell::PowerShell)] {
+                let found = read(&text, whose);
+                assert_eq!(found.len(), 1, "{text}");
+                assert!(
+                    found[0].as_ref().is_ok_and(|one| one.starts_with(whole)),
+                    "{found:?}"
+                );
+            }
+            let pasted = read_curl(&text, None).unwrap();
+            assert!(asked(&pasted).starts_with(whole), "{text}");
+            assert_eq!(pasted.shell, Shell::PowerShell, "{text}");
+        }
+        // One that is in no quotes is of the word.
+        let pasted = read_curl("curl https://a.example/{id}/1", None).unwrap();
+        assert_eq!(pasted.address, "https://a.example/{id}/1");
+    }
+
     /// When two shells read one equally well, the first is what the file ends in, and then what the
     /// whole text looks like.
     #[test]

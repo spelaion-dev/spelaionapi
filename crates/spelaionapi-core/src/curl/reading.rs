@@ -75,7 +75,9 @@ pub enum NotCurl {
 pub fn read_curl(text: &str, shell: Option<Shell>) -> Result<Pasted, NotCurl> {
     // As documents write one: `$ curl …`.
     let text = text.trim();
-    let text = text.strip_prefix("$ ").unwrap_or(text).trim_start();
+    let text = text.strip_prefix("$ ").unwrap_or(text);
+    // `(curl.exe …) | ConvertFrom-Json`
+    let text = text.trim_start_matches(['(', ' ']).trim_start();
     let text = text.trim_end();
     read_best(text, Order::of(text, Whose::from(shell)), true).read
 }

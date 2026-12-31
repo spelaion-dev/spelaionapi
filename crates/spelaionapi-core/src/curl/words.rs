@@ -30,7 +30,9 @@ pub(super) struct Words {
 impl Words {
     /// Says what is in `text` after the command.
     pub(super) fn says_what_is_after(&mut self, text: &str) {
-        let after = text[text.len() - self.left..].trim_matches([';', '\r', '\n', ' ', '\t']);
+        let after = text[text.len() - self.left..]
+            .trim_matches([';', '\r', '\n', ' ', '\t'])
+            .trim_start_matches([')', ';', ' ']);
         if !after.starts_with('#') {
             after.clone_into(&mut self.after);
         }
@@ -472,6 +474,8 @@ fn power_shell(text: &str) -> Words {
             .unwrap_or(text)
     }));
     let mut as_written = Vec::new();
+    // The last `(` or `{` in a word that is in no quotes, by the word it is in.
+    let mut opened = None;
     while let Some(letter) = reader.peek() {
         match letter {
             ' ' | '\t' | '\r' => {
@@ -485,10 +489,8 @@ fn power_shell(text: &str) -> Words {
             '\n' | ';' | '|' | '&' | '>' | ')' | '}' => {
                 // `https://a/{id}` is one word for the others.
                 let opens = if letter == ')' { '(' } else { '{' };
-                let has_it = reader
-                    .word
-                    .as_ref()
-                    .is_some_and(|word| word.contains(opens));
+                let has_it =
+                    reader.word.is_some() && opened == Some((reader.read.words.len(), opens));
                 reader.read.is_doubtful |= [')', '}'].contains(&letter) && has_it;
                 if letter == '>' {
                     reader.gives_back_a_stream();
@@ -574,6 +576,9 @@ fn power_shell(text: &str) -> Words {
             }
             '$' => power_shell_expansion(&mut reader),
             letter => {
+                if ['(', '{'].contains(&letter) {
+                    opened = Some((reader.read.words.len(), letter));
+                }
                 reader.next();
                 reader.push(letter);
             }
@@ -743,6 +748,7 @@ fn given_to_a_program(word: &str, always: bool) -> String {
 fn cmd(text: &str) -> Words {
     let mut reader = Reader::new(text);
     let mut in_quotes = false;
+    let mut open = 0_usize;
     while let Some(letter) = reader.peek() {
         match letter {
             '%' => match variable_of_cmd(reader.left()) {
@@ -774,6 +780,13 @@ fn cmd(text: &str) -> Words {
                 break;
             }
             letter => {
+                // One that closes nothing is what is around the command for PowerShell.
+                match letter {
+                    '(' if !in_quotes => open += 1,
+                    ')' if !in_quotes && open == 0 => reader.read.is_doubtful = true,
+                    ')' if !in_quotes => open -= 1,
+                    _ => {}
+                }
                 in_quotes ^= letter == '"';
                 reader.next();
                 reader.push(letter);
