@@ -545,12 +545,22 @@ pub enum SaveProblemItem {
         file: String,
         detail: String,
     },
+    /// A folder that lost some of its files, and is still there.
+    DeletedInPart {
+        file: String,
+        detail: String,
+    },
+    /// These files could not be put back as they were after `problem`: their order is the new one.
+    OrderLeft {
+        files: Vec<String>,
+        problem: Box<SaveProblemItem>,
+    },
 }
 
-impl From<SaveError> for CommandError {
+impl From<SaveError> for SaveProblemItem {
     fn from(error: SaveError) -> Self {
         let shown = |file: std::path::PathBuf| file.display().to_string();
-        let problem = match error {
+        match error {
             SaveError::Invalid(problem) => SaveProblemItem::Invalid {
                 problem: (&problem).into(),
             },
@@ -559,7 +569,7 @@ impl From<SaveError> for CommandError {
             },
             SaveError::Changed { file } => SaveProblemItem::Changed { file: shown(file) },
             // Whoever moves something says that it was moved.
-            SaveError::MovedOnly { problem, .. } => return Self::from(*problem),
+            SaveError::MovedOnly { problem, .. } => Self::from(*problem),
             SaveError::Exists { file } => SaveProblemItem::Exists { file: shown(file) },
             SaveError::BadName { name } => SaveProblemItem::BadName { name },
             SaveError::NoName => SaveProblemItem::NoName,
@@ -578,9 +588,22 @@ impl From<SaveError> for CommandError {
                 file: shown(file),
                 detail,
             },
-        };
+            SaveError::DeletedInPart { folder, source } => SaveProblemItem::DeletedInPart {
+                file: shown(folder),
+                detail: source.to_string(),
+            },
+            SaveError::OrderLeft { files, problem } => SaveProblemItem::OrderLeft {
+                files: files.into_iter().map(shown).collect(),
+                problem: Box::new(Self::from(*problem)),
+            },
+        }
+    }
+}
+
+impl From<SaveError> for CommandError {
+    fn from(error: SaveError) -> Self {
         Self::Request {
-            problem: Box::new(problem),
+            problem: Box::new(error.into()),
         }
     }
 }

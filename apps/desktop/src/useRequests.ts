@@ -3,6 +3,7 @@ import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type NamedFileItem, type RelocatedItem_Serialize as RelocatedItem, type TreeItemItem, type WhereItem } from "./bindings";
 import { activated, closed, editedItem, filesOfTab, folderOf, isChanged, named, namedFiles, type Place, readAgain, relocated, saved, savedAsNew, shown, shownItems, tabOf } from "./drafts";
 import { errorText, namesInText } from "./errorText";
+import { oneAtATime, untilOneFails } from "./several";
 import { buildTree, choosing, idAfter, keyOf, NO_VIEW, parentOf, revealed, revealedAll, type Spot, teamOf, type Tree, type TreeView, viewAfter } from "./tree";
 import { filesRead } from "./useInherited";
 import type { TabsState } from "./useTabs";
@@ -17,6 +18,12 @@ export type SaveOutcome = "saved" | "changed" | "failed";
 /** What was done with an item: which one it is now, and what could not be saved then. */
 type Done = { readonly now: TreeItemItem; readonly problem: CommandError | null };
 
+/** How far what goes on in the tree is. */
+export type Doing = { readonly done: number; readonly count: number };
+
+/** What takes less than this is not said to go on, in milliseconds. */
+const SOON = 500;
+
 /** The saved requests: their tree, as their files are, and what the person does with them. The
  *  files are read again after each change, and when the window comes back to the front: somebody
  *  may have changed them elsewhere. */
@@ -25,16 +32,20 @@ export function useRequests({ now, change }: TabsState) {
   const [tree, setTree] = useState<Tree | null>(null);
   const [view, setView] = useState<TreeView>(NO_VIEW);
   const [problem, setProblem] = useState<string | null>(null);
+  const [doing, setDoing] = useState<Doing | null>(null);
   const [notSaved, setNotSaved] = useState<NotSaved | null>(null);
   const words = useRef(t);
   words.current = t;
   const reading = useRef({ turn: 0, first: true });
   /** The requests on their way to a tab, and the tabs on their way to a file. */
-  const busy = useRef({ opening: new Set<string>(), saving: new Set<number>(), several: false });
+  const busy = useRef({ opening: new Set<string>(), saving: new Set<number>() });
+  const alone = useRef(oneAtATime());
 
-  const failure = (what: "read" | "open" | "duplicate" | "move" | "moveWhole" | "renameWhole" | "sort" | "delete" | "close", error: CommandError, name = "") =>
+  const failure = (what: "read" | "open" | "duplicate" | "move" | "moveWhole" | "renameWhole" | "sort" | "delete" | "deletePart" | "close", error: CommandError, name = "") =>
     words.current(`tree.failed.${what}`, { name, detail: errorText(words.current, error) });
   const failed = (...what: Parameters<typeof failure>) => setProblem(failure(...what));
+  /** Says it after what is already said. */
+  const alsoSaid = (text: string) => setProblem((now) => (now === null || now === text ? text : `${now} ${text}`));
 
   const refresh = useCallback(async () => {
     const turn = (reading.current.turn += 1);
@@ -204,30 +215,45 @@ export function useRequests({ now, change }: TabsState) {
    *  and which ones were done. Those that were not are chosen then, and `after` shows the rest. */
   const each = async (what: "duplicate" | "move" | "delete", items: readonly TreeItemItem[], act: (item: TreeItemItem) => Promise<Outcome>, after: (view: TreeView, now: readonly TreeItemItem[]) => TreeView) => {
     // What the tree says is not so until it is read again.
-    if (busy.current.several) return;
-    busy.current.several = true;
-    setProblem(null);
-    const done: TreeItemItem[] = [];
-    const problems: string[] = [];
-    for (const item of items) {
-      const result = await act(item);
-      if (result.status === "error") {
-        problems.push(failure(what, result.error, nameOfItem(item)));
-        break;
+    const began = await alone.current(async () => {
+      setProblem(null);
+      let count = 0;
+      let late = false;
+      const say = () => setDoing({ done: count, count: items.length });
+      const soon = setTimeout(() => {
+        late = true;
+        say();
+      }, SOON);
+      try {
+        const { done, failed } = await untilOneFails(items, act, (now) => {
+          count = now;
+          if (late) say();
+        });
+        const problems = done.flatMap(({ problem }, at) => (problem === null ? [] : [failure("moveWhole", problem, nameOfItem(items[at] as TreeItemItem))]));
+        const [stopped, ...others] = items.slice(done.length);
+        if (failed === null || stopped === undefined) setView((view) => after(view, done.map(({ now }) => now)));
+        else {
+          const name = nameOfItem(stopped);
+          // A part of it was: it is not one of those that were not done.
+          const isPart = failed.kind === "said" && failed.error.kind === "request" && failed.error.problem.kind === "deletedInPart";
+          if (failed.kind === "said") problems.push(failure(isPart ? "deletePart" : what, failed.error, name));
+          else problems.push(words.current(`tree.failed.${what}`, { name, detail: failed.detail }));
+          if (items.length > 1) {
+            const left = others.length + (isPart ? 0 : 1);
+            const names = namesInText(words.current, items.slice(0, done.length).map(nameOfItem));
+            if (left === 0) problems.push(words.current("tree.restDone", { names }));
+            else problems.push(done.length === 0 ? words.current("tree.noneDone", { count: left }) : words.current("tree.someDone", { names, count: left }));
+            setView((view) => choosing(view, [stopped, ...others]));
+          }
+        }
+        if (problems.length > 0) alsoSaid(problems.join(" "));
+        await refresh();
+      } finally {
+        clearTimeout(soon);
+        setDoing(null);
       }
-      done.push(result.data.now);
-      if (result.data.problem !== null) problems.push(failure("moveWhole", result.data.problem, nameOfItem(item)));
-    }
-    const rest = items.slice(done.length);
-    if (rest.length === 0) setView((view) => after(view, done));
-    else if (items.length > 1) {
-      const names = namesInText(words.current, items.slice(0, done.length).map(nameOfItem));
-      problems.push(done.length === 0 ? words.current("tree.noneDone", { count: rest.length }) : words.current("tree.someDone", { names, count: rest.length }));
-      setView((view) => choosing(view, rest));
-    }
-    if (problems.length > 0) setProblem(problems.join(" "));
-    await refresh();
-    busy.current.several = false;
+    });
+    if (!began) alsoSaid(words.current("tree.stillGoing"));
   };
 
   const rename = async (item: TreeItemItem, name: string): Promise<string | null> => {
@@ -319,5 +345,5 @@ export function useRequests({ now, change }: TabsState) {
     return result.status === "ok";
   };
 
-  return { tree, view, setView, problem, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, moveTo, place, sort, duplicate, remove, showFolder, closeFolder };
+  return { tree, view, setView, problem, doing, notSaved, open, reload, save, saveOnItsOwn, saveNew, showNew, createFolder, rename, move, moveTo, place, sort, duplicate, remove, showFolder, closeFolder };
 }

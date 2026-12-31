@@ -9,6 +9,7 @@ use std::path::{Path, PathBuf};
 use spelaion_files::atomic;
 
 use super::model::{Body, Content, FolderDefaults, Request};
+use super::ordering::put_back;
 use super::reading::is_reserved;
 use super::saving::SaveError;
 use super::tree::{
@@ -260,12 +261,28 @@ impl CollectionsFolder {
         let id = item.id();
         let inside = parent(id);
         let own = self.free_name(inside, &as_file_name(name), None)?;
-        let copy = joined(inside, &own);
-        let from = self.path_of(item)?;
         let numbers = self.numbers_of_copy(item)?;
         let order = numbers.as_ref().map(|numbers| numbers.own);
-        // First: with one that cannot be written, there is no copy.
-        self.number(numbers.into_iter().flat_map(|numbers| numbers.others))?;
+        let others = numbers.into_iter().flat_map(|numbers| numbers.others);
+        // First: with one that cannot be written, there is no copy. Nor is there an order without it.
+        let numbered = self.number(others.map(|(one, order)| (one, Some(order))))?;
+        match self.copy(item, name, &own, order) {
+            Ok(()) => Ok(joined(inside, &own)),
+            Err(problem) => Err(put_back(numbered, problem)),
+        }
+    }
+
+    /// Makes the copy of `item`, whose file or folder is `own`, or nothing.
+    fn copy(
+        &self,
+        item: &TreeItem,
+        name: &str,
+        own: &str,
+        order: Option<i64>,
+    ) -> Result<(), SaveError> {
+        let id = item.id();
+        let copy = joined(parent(id), own);
+        let from = self.path_of(item)?;
         // Before what it is called is written: what was trusted of the one is of its copy.
         let copied = || self.tell(|trusted, folder| trusted.relocated(folder, item, &copy, true));
         let undone = |copy: TreeItem| self.tell(|trusted, folder| trusted.deleted(folder, &copy));
@@ -276,7 +293,7 @@ impl CollectionsFolder {
                 let text = std::fs::read(&from).map_err(io_error(&from))?;
                 atomic::replace(&to, &text, self.new_file()).map_err(io_error(&to))?;
                 let now = Request {
-                    name: written_name(name, &own),
+                    name: written_name(name, own),
                     order,
                     ..was.clone()
                 };
@@ -291,7 +308,7 @@ impl CollectionsFolder {
                 let was = self.read_folder(id)?;
                 let to = self.path_of(&TreeItem::Folder(copy.clone()))?;
                 let now = FolderDefaults {
-                    name: written_name(name, &own),
+                    name: written_name(name, own),
                     order,
                     ..was.clone().unwrap_or_default()
                 };
@@ -309,7 +326,7 @@ impl CollectionsFolder {
                     })?;
             }
         }
-        Ok(copy)
+        Ok(())
     }
 
     /// Moves it to the folder `inside`; with `None` a folder becomes a collection. What names a
@@ -335,15 +352,16 @@ impl CollectionsFolder {
         let (id, whole) = moved_all(self.relocate(item, inside, &own))?;
         let ordered = match self.set_order(&item.called(id.clone()), order) {
             Err(SaveError::DoesNotLoad(_)) => Ok(()),
-            result => result,
+            result => result.map(drop),
         };
         moved_as(id, whole.and(ordered))
     }
 
     /// Deletes it, and all that is in it when it is a folder. A file that it names is not
-    /// deleted: another request may name it too.
+    /// deleted: another request may name it too. A folder with a file that cannot be may lose others.
     pub fn delete(&self, item: &TreeItem) -> Result<(), SaveError> {
         let path = self.path_of(item)?;
+        let had = files_below(&path);
         let deleted = match item {
             TreeItem::Request(_) => std::fs::remove_file(&path),
             TreeItem::Folder(_) => std::fs::remove_dir_all(&path),
@@ -351,6 +369,12 @@ impl CollectionsFolder {
         match deleted {
             // Somebody else already did.
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(source) if files_below(&path) < had => {
+                return Err(SaveError::DeletedInPart {
+                    folder: path,
+                    source,
+                });
+            }
             result => result.map_err(io_error(&path))?,
         }
         self.tell(|trusted, folder| trusted.deleted(folder, item));
@@ -510,6 +534,21 @@ pub(super) fn moved_as(id: String, whole: Result<(), SaveError>) -> Result<Strin
             problem: problem.into(),
         }),
     }
+}
+
+/// How many files and folders there are in `folder`, and below. What is behind a link is not in it.
+fn files_below(folder: &Path) -> usize {
+    let mut count = 0;
+    let mut folders = vec![folder.to_path_buf()];
+    while let Some(folder) = folders.pop() {
+        for one in std::fs::read_dir(&folder).into_iter().flatten().flatten() {
+            count += 1;
+            if one.file_type().is_ok_and(|kind| kind.is_dir()) {
+                folders.push(one.path());
+            }
+        }
+    }
+    count
 }
 
 fn io_error(file: &Path) -> impl Fn(io::Error) -> SaveError + '_ {

@@ -1334,6 +1334,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
             tree={requests.tree}
             view={requests.view}
             problem={requests.problem}
+            doing={requests.doing}
             actions={actions}
             onView={requests.setView}
             onNew={() => run("new_request")}

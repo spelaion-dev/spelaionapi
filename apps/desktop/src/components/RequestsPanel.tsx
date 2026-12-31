@@ -2,7 +2,8 @@ import { type KeyboardEvent, useMemo, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { fileProblemText } from "../errorText";
 import { type CommandId, shownKeys } from "../keymap";
-import { choosing, chosenIn, chosenKeys, keyOf, requestCount, type Row, rowsOf, spotNext, type Tree, type TreeView, withAllTo, withOther, wordsOf } from "../tree";
+import { choosing, chosenIn, chosenKeys, keyOf, requestCount, type Row, rowsOf, spotNext, type Tree, type TreeView, withAllTo, withClosed, withOther, wordsOf } from "../tree";
+import type { Doing } from "../useRequests";
 import { EmptyState } from "./EmptyState";
 import { Icon, type IconName } from "./Icons";
 import { Menu, type MenuItem } from "./Menu";
@@ -13,6 +14,7 @@ export function RequestsPanel({
   tree,
   view,
   problem,
+  doing,
   actions,
   onView,
   onNew,
@@ -24,6 +26,8 @@ export function RequestsPanel({
   view: TreeView;
   /** What could not be done, in words. */
   problem: string | null;
+  /** What goes on, when it is not soon done. */
+  doing: Doing | null;
   actions: TreeActions;
   onView: (change: (now: TreeView) => TreeView) => void;
   onNew: () => void;
@@ -41,12 +45,7 @@ export function RequestsPanel({
   const node = selected === null ? undefined : tree?.nodes.get(keyOf(selected));
 
   const onToggle = (folder: string, toOpen: boolean) =>
-    onView((now) => {
-      const next = new Set(now.open);
-      if (toOpen) next.add(folder);
-      else next.delete(folder);
-      return { ...now, open: next };
-    });
+    onView((now) => (toOpen ? { ...now, open: new Set([...now.open, folder]) } : withClosed(now, folder)));
   /** What a filter hides is no longer chosen with the others. */
   const onFilter = (to: string) => onView((now) => ({ ...choosing(now, now.passing || now.selected === null ? [] : [now.selected]), filter: to }));
   const onFilterKey = (event: KeyboardEvent) => {
@@ -180,7 +179,7 @@ export function RequestsPanel({
             />
           </div>
           <p className="tree-count" role="status">
-            {[words.length > 0 && t("tree.found", { count: requestCount(rows), total: tree.count }), items.length > 1 && t("tree.chosen", { count: items.length })].filter(Boolean).join(" · ")}
+            {[words.length > 0 && t("tree.found", { count: requestCount(rows), total: tree.count }), items.length > 1 && t("tree.chosen", { count: items.length }), doing !== null && (doing.count > 1 ? t("tree.doingSeveral", doing) : t("tree.doing"))].filter(Boolean).join(" · ")}
           </p>
           <RequestTree
             handle={list}
