@@ -96,12 +96,14 @@ address says `a%2Cb`, and the table, `a,b`.
 **An import** writes the mark by the same rule, for what somebody wrote encoded:
 
 - **cURL:** its address is one that was typed.
-- **Postman, Bruno and Insomnia:** a parameter that is written encoded, and that the program sends
-  so, has the mark. Where the program is told to encode what is written, the row is a text as any
-  other, with no mark, though a `,` went as `%2C` there.
+- **Postman, Bruno, Insomnia, Yaak and Hoppscotch:** a parameter that is written encoded, and that
+  the program sends so, has the mark. Where the program is told to encode what is written, the row
+  is a text as any other, with no mark, though a `,` went as `%2C` there.
 - Where it is told to encode nothing (`disableUrlEncoding`, `encodeUrl = false`), what a variable
   is worth is not encoded there, and here it is. The import says it of each request that has a
   variable in its query.
+- **OpenAPI:** what it writes as it is sent, the query of a path and, since 3.2, a `serializedValue`,
+  is like an address that was typed. All else that it says is a text.
 
 ### Cookies
 - **The two are apart.** To send none and take the new one is signing in again; to send them and

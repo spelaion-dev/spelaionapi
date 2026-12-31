@@ -170,6 +170,7 @@ pub(super) fn request(says: &Value) -> Request {
             _ => None,
         },
         max_redirects: None,
+        http_version: None,
         send_cookies: is_off("settingSendCookies").then_some(false),
         accept_cookies: is_off("settingStoreCookies").then_some(false),
         timeout: None,

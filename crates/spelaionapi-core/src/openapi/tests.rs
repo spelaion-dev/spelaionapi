@@ -112,7 +112,7 @@ fn rows(rows: &[Row]) -> Vec<(&str, &str, bool)> {
         .collect()
 }
 
-/// The same, of the parameters. A document says texts: none has the mark of one that is encoded.
+/// The same, of parameters that a document says as a text: none has the mark of one that is encoded.
 fn parameters(rows: &[Parameter]) -> Vec<(&str, &str, bool)> {
     assert!(rows.iter().all(|row| !row.encoded), "{rows:?}");
     rows.iter()

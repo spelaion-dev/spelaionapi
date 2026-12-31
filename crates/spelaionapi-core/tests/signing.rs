@@ -21,11 +21,15 @@ use servers::*;
 use sha2::{Digest, Sha256};
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::collections::{Auth, Body, CollectionsFolder, Content, Request, Row};
+use spelaionapi_core::collections::{
+    Auth, Body, CollectionsFolder, Content, Options, Parameter, Request, Row,
+};
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, SavedRequest, Step, Unsent};
 use spelaionapi_core::history::{History, Past};
 use spelaionapi_core::proxy::PersonsProxy;
-use spelaionapi_core::send::{Arrival, Client, Draft, Phase, SendProblem, SendState, Terms};
+use spelaionapi_core::send::{
+    Arrival, Client, Draft, NotFollowed, Phase, SendProblem, SendState, Terms,
+};
 use time::{Date, OffsetDateTime, PrimitiveDateTime, Time};
 
 const ACCESS: &str = "AKIDOFTHETEST";
@@ -327,6 +331,40 @@ async fn a_signed_request_is_the_one_that_aws_would_sign() {
     );
 }
 
+/// One that a file says is `encoded` goes as it is written there, and that is what is signed.
+#[tokio::test]
+async fn a_parameter_that_is_encoded_already_is_signed_as_it_goes() {
+    let (server, heard) = aws(vec![]).await;
+    let person = Person::new();
+    let environment = format!("{ENVIRONMENT}more = \"1&a=b%2C+ c\"\n");
+    person.write("environments/e.toml", &environment);
+    let parameter = |name: &str, value: &str, encoded| Parameter {
+        name: name.into(),
+        value: Some(value.into()),
+        encoded,
+        enabled: true,
+        description: None,
+    };
+    let mut says = Request::new("GET", "/orders");
+    says.query = vec![
+        parameter("z%5bz%5D", "%2f,x+y%2C{{more}}", true),
+        parameter("a%2C", "%2C{{more}}", false),
+        parameter("a", "%7e~%41", true),
+    ];
+    for service in ["s3", "execute-api"] {
+        let folder = in_folder(&server).replace("\"s3\"", &format!("\"{service}\""));
+        let (state, _) = person.send(Draft::of(&says), &folder).await;
+        assert!(matches!(state, SendState::Done(_)), "{state:?}");
+        let got = heard.last();
+        let more = "1%26a%3Db%252C%2B%20c";
+        assert_eq!(
+            got.target,
+            format!("/orders?z%5bz%5D=%2f,x+y%2C{more}&a%252C=%252C{more}&a=%7e~%41"),
+        );
+        assert_eq!(got.check(service), Ok(()), "{service}: {got:?}");
+    }
+}
+
 /// So that the other tests say something: whatever changes, it is not accepted.
 #[tokio::test]
 async fn the_test_s_server_refuses_what_is_not_signed_well() {
@@ -414,18 +452,18 @@ const FOLDER: &str = "[auth]\ntype = \"aws\"\naccess_key = \"{{access}}\"\n\
                       secret_key = \"{{secret}}\"\nsession_token = \"{{session}}\"\n\
                       region = \"{{region}}\"\nservice = \"s3\"\n";
 
+/// What those are worth.
+const ENVIRONMENT: &str = "[variables]\naccess = { secret = \"env:ACCESS\" }\n\
+                           secret = { secret = \"env:SECRET\" }\n\
+                           session = { secret = \"env:SESSION\" }\nregion = \"eu-west-1\"\n";
+
 impl Person {
     fn new() -> Self {
         let person = Self {
             dir: tempfile::tempdir().unwrap(),
             client: Client::new(),
         };
-        person.write(
-            "environments/e.toml",
-            "[variables]\naccess = { secret = \"env:ACCESS\" }\n\
-             secret = { secret = \"env:SECRET\" }\nsession = { secret = \"env:SESSION\" }\n\
-             region = \"eu-west-1\"",
-        );
+        person.write("environments/e.toml", ENVIRONMENT);
         person
     }
 
@@ -642,6 +680,65 @@ async fn a_redirect_is_signed_again_for_its_server_and_never_for_another() {
         for secret in secrets_of(&got) {
             assert!(!person.history_has(&secret), "{secret}");
         }
+    }
+}
+
+/// Each of the ones that are followed, up to how many the request or its folder says: more than the
+/// usual ones too. Each points to an address with something that is encoded in its own way.
+#[tokio::test]
+async fn each_redirect_is_signed_up_to_how_many_are_followed() {
+    const ALL: [&str; 14] = [
+        "/0",
+        "/1?n=a%2Cb",
+        "/2?n=a,b",
+        "/3?n=a%2cb+c",
+        "/4",
+        "/5",
+        "/6",
+        "/7",
+        "/8",
+        "/9",
+        "/10",
+        "/11",
+        "/12?n=%7E~",
+        "/13",
+    ];
+    let points = ALL.windows(2).map(|two| (two[0], found(two[1])));
+    let (server, heard) = aws(points.collect()).await;
+    let person = Person::new();
+    for (own, folder, hops) in [
+        (Some(2), None, 2),
+        (None, Some(3), 3),
+        (Some(12), Some(3), 12),
+    ] {
+        let before = heard.all().len();
+        let mut says = in_folder(&server);
+        if let Some(most) = folder {
+            says.push_str(&format!("[options]\nmax_redirects = {most}\n"));
+        }
+        let draft = Draft {
+            options: Options {
+                max_redirects: own,
+                ..Options::default()
+            },
+            ..from_folder(ALL[0].into())
+        };
+        let (state, _) = person.send(draft, &says).await;
+        let SendState::Done(answer) = state else {
+            panic!("{state:?}");
+        };
+        assert_eq!(answer.hops.len(), hops);
+        assert_eq!(answer.not_followed, Some(NotFollowed::TooMany));
+        let got = heard.all().split_off(before);
+        let targets: Vec<&str> = got.iter().map(|got| &*got.target).collect();
+        assert_eq!(targets, ALL[..=hops]);
+        for got in &got {
+            assert_eq!(got.check("s3"), Ok(()), "{got:?}");
+        }
+        // None is sent with what another one was signed with.
+        let signed = got.iter().map(|got| got.header("authorization").unwrap());
+        let signed: std::collections::BTreeSet<&str> = signed.collect();
+        assert_eq!(signed.len(), hops + 1);
     }
 }
 

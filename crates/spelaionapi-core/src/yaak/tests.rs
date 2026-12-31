@@ -966,6 +966,12 @@ fn an_address_is_the_one_that_it_was() {
             json!([row(":idea", "x"), row(":id", "y")]),
             "http://a.example/x?:id=y",
         ),
+        // What is in the address goes as it is there, and what is apart is a text.
+        (
+            "http://a.example/?q=a%2Cb+c%2f",
+            json!([row("r", "a%2Cb+c,d")]),
+            "http://a.example/?q=a%2Cb+c%2f&r=a%252Cb%2Bc,d",
+        ),
     ] {
         let sent = format!("GET {sent}\n");
         assert_eq!(sends(json!({ "url": url, "urlParameters": rows })), sent);
@@ -982,13 +988,21 @@ fn how_it_is_sent_comes_from_what_it_is_in() {
                 "settingFollowRedirects": on(json!(true)), "settingRequestTimeout": on(json!(0)),
                 "settingValidateCertificates": on(json!(false)),
                 "settingSendCookies": { "enabled": false, "value": false },
+                "settingStoreCookies": on(json!(true)),
                 "settingHttpVersion": on(json!("http2")) })),
+            request(json!({ "id": "3", "name": "Any", "folderId": "F",
+                "settingSendCookies": on(json!(false)),
+                "settingHttpVersion": on(json!("auto")) })),
+            request(json!({ "id": "4", "name": "Later", "folderId": "F",
+                "settingHttpVersion": on(json!("http3")) })),
         ],
         json!({
             "workspaces": [workspace(json!({ "settingFollowRedirects": false,
-                "settingStoreCookies": false,
+                "settingSendCookies": true, "settingStoreCookies": false,
+                "settingHttpVersion": "auto",
                 "settingDnsOverrides": [{ "hostname": "a.example", "ipv4": ["127.0.0.1"] }] }))],
-            "folders": [folder("F", json!({ "settingRequestTimeout": on(json!(2500)) }))],
+            "folders": [folder("F", json!({ "settingRequestTimeout": on(json!(2500)),
+                "settingHttpVersion": on(json!("http1")) }))],
         }),
     );
     let arrived = Arrived::of(&[&text]);
@@ -997,20 +1011,35 @@ fn how_it_is_sent_comes_from_what_it_is_in() {
         let mut texts = arrived.files().into_iter().map(|(_, text)| text);
         texts.find(|text| text.contains(&name)).unwrap()
     };
-    let (inside, own) = (says("In"), says("Own"));
+    let (inside, own, any, later) = (says("In"), says("Own"), says("Any"), says("Later"));
     assert!(inside.contains("timeout = 3"), "{inside}");
     assert!(inside.contains("follow_redirects = false"), "{inside}");
     assert!(own.contains("follow_redirects = true"), "{own}");
     assert!(!own.contains("timeout"), "{own}");
+    // Whether cookies go and are taken, and by which HTTP: what is as usual is not said.
+    for (text, says) in [
+        (&inside, [false, true, true, false]),
+        (&own, [false, false, false, true]),
+        (&any, [true, true, false, false]),
+        (&later, [false, true, false, false]),
+    ] {
+        let lines = [
+            "send_cookies = false",
+            "accept_cookies = false",
+            "http_version = \"1.1\"",
+            "http_version = \"2\"",
+        ];
+        assert_eq!(lines.map(|line| text.contains(line)), says, "{text}");
+        assert!(!text.contains("cookies = true"), "{text}");
+    }
     for (place, what) in [
-        ("Shop", What::Setting("storeCookies".into())),
         ("Shop", What::Setting("dnsOverrides".into())),
         ("Shop/F/Own", What::VerificationOff),
-        ("Shop/F/Own", What::Setting("httpVersion".into())),
+        ("Shop/F/Later", What::Setting("httpVersion".into())),
     ] {
         arrived.tells(place, &what);
     }
-    assert_eq!(arrived.told().len(), 4, "{:?}", arrived.told());
+    assert_eq!(arrived.told().len(), 3, "{:?}", arrived.told());
 }
 
 /// A file that a request names is anywhere in the disk of whoever imports it.

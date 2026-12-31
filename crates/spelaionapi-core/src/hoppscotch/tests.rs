@@ -834,6 +834,32 @@ fn an_address_is_the_one_that_it_was() {
     }
 }
 
+/// What is encoded there is not encoded again, and goes on being sent in the way it was written.
+#[test]
+fn a_parameter_that_is_encoded_already_has_the_mark() {
+    for (value, says, sent) in [
+        ("a%2Cb", "value = \"a%2Cb\", encoded = true", "a%2Cb"),
+        (
+            "a%2Fb+c",
+            "value = \"a%2Fb%2Bc\", encoded = true",
+            "a%2Fb%2Bc",
+        ),
+        ("a%20b", "value = \"a b\" }", "a%20b"),
+        ("a, b", "value = \"a, b\" }", "a,%20b"),
+        ("100%", "value = \"100%\" }", "100%25"),
+    ] {
+        let params = json!([row("q", value, true)]);
+        let one = request(json!({ "endpoint": "http://a.example/", "params": params }));
+        let arrived = small(&[one], json!({}));
+        assert_eq!(
+            arrived.sends("Local", "Shop/One"),
+            format!("GET http://a.example/?q={sent}\n")
+        );
+        let texts: String = arrived.files().into_iter().map(|(_, text)| text).collect();
+        assert!(texts.contains(says), "{value}: {texts}");
+    }
+}
+
 /// The first request had its address in two parts and its credentials beside them, and the first
 /// collections had neither a version nor anything but what is in them.
 #[test]

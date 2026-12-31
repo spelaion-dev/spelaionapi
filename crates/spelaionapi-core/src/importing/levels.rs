@@ -10,6 +10,7 @@ use serde_json::{Map, Value, json};
 
 use super::order::{self, Key, Sequence};
 use super::scopes::{Named, Pieces, Scopes, Variables};
+use crate::collections::OnlyHttp;
 use crate::postman::{
     AGAIN, Import, LeftOut, NotPostman, Sensitive, Shared, What, for_people, name_of, text_of,
 };
@@ -128,6 +129,7 @@ pub(crate) struct Request {
     pub body: Body,
     pub follow_redirects: Option<bool>,
     pub max_redirects: Option<u32>,
+    pub http_version: Option<OnlyHttp>,
     pub send_cookies: Option<bool>,
     pub accept_cookies: Option<bool>,
     /// Whether it says itself that nothing of its address is encoded.
@@ -878,6 +880,13 @@ impl Walk {
         }
         if let Some(most) = request.max_redirects {
             behavior.insert("maxRedirects".to_owned(), most.into());
+        }
+        if let Some(version) = request.http_version {
+            let version = match version {
+                OnlyHttp::Http1_1 => "http1",
+                OnlyHttp::Http2 => "http2",
+            };
+            behavior.insert("protocolVersion".to_owned(), version.into());
         }
         if let Some(goes) = request.send_cookies {
             behavior.insert("sendCookies".to_owned(), goes.into());

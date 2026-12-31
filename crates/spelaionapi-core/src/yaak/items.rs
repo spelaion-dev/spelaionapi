@@ -7,6 +7,7 @@ use percent_encoding::percent_decode_str;
 use serde_json::Value;
 
 use super::templates::{json, known};
+use crate::collections::OnlyHttp;
 use crate::importing::{
     Body, Common, Folder, Part, Request, Row, Variable, Variables, Who, Written,
 };
@@ -38,6 +39,10 @@ pub(super) struct Given {
     /// The parameters of each one, from the workspace in, with their names as they are known.
     parameters: Vec<Rc<Vec<(String, Row)>>>,
     follow_redirects: Option<bool>,
+    http_version: Option<OnlyHttp>,
+    /// Only when they do not: that they do is what is usual here too.
+    send_cookies: Option<bool>,
+    accept_cookies: Option<bool>,
     timeout: Option<u64>,
 }
 
@@ -57,6 +62,17 @@ impl Given {
     fn settle(&mut self, says: &Value) {
         if let Some(follows) = setting(says, "settingFollowRedirects") {
             self.follow_redirects = follows.as_bool();
+        }
+        if let Some(version) = setting(says, "settingHttpVersion") {
+            self.http_version = only_http(&text_of(version));
+        }
+        for (field, kept) in [
+            ("settingSendCookies", &mut self.send_cookies),
+            ("settingStoreCookies", &mut self.accept_cookies),
+        ] {
+            if let Some(own) = setting(says, field) {
+                *kept = own.as_bool().filter(|own| !own);
+            }
         }
         // In milliseconds, and 0 is none.
         if let Some(timeout) = setting(says, "settingRequestTimeout") {
@@ -122,6 +138,15 @@ fn setting<'a>(says: &'a Value, field: &str) -> Option<&'a Value> {
     Some(own).filter(|own| !own.is_null())
 }
 
+/// The only version of HTTP that `named` is there. `None`: any, or one that is not here.
+fn only_http(named: &str) -> Option<OnlyHttp> {
+    match named {
+        "http1" => Some(OnlyHttp::Http1_1),
+        "http2" => Some(OnlyHttp::Http2),
+        _ => None,
+    }
+}
+
 pub(super) fn folder(says: &Value, variables: Variables, left_out: Vec<What>) -> Folder {
     let mut common = common(says);
     common.variables = variables;
@@ -136,20 +161,12 @@ pub(super) fn folder(says: &Value, variables: Variables, left_out: Vec<What>) ->
 
 fn common(says: &Value) -> Common {
     let mut left_out = Vec::new();
-    let is_off = |field: &str| setting(says, field).and_then(Value::as_bool) == Some(false);
-    if is_off("settingValidateCertificates") {
+    let validates = setting(says, "settingValidateCertificates");
+    if validates.and_then(Value::as_bool) == Some(false) {
         left_out.push(What::VerificationOff);
     }
-    for (field, shown) in [
-        ("settingSendCookies", "sendCookies"),
-        ("settingStoreCookies", "storeCookies"),
-    ] {
-        if is_off(field) {
-            left_out.push(What::Setting(shown.to_owned()));
-        }
-    }
     let version = setting(says, "settingHttpVersion").map(text_of);
-    if version.is_some_and(|version| version != "auto") {
+    if version.is_some_and(|version| version != "auto" && only_http(&version).is_none()) {
         left_out.push(What::Setting("httpVersion".to_owned()));
     }
     if !list(says, "settingDnsOverrides").is_empty() {
@@ -317,8 +334,9 @@ pub(super) fn request(says: &Value, given: &Given, room: &mut Room) -> Result<Re
         body,
         follow_redirects: settled.follow_redirects,
         max_redirects: None,
-        send_cookies: None,
-        accept_cookies: None,
+        http_version: settled.http_version,
+        send_cookies: settled.send_cookies,
+        accept_cookies: settled.accept_cookies,
         encodes_nothing: false,
         timeout: settled.timeout,
         key: None,
