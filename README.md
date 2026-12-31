@@ -32,7 +32,8 @@ refuses secrets, servers that are not verified and agent access. The app opens a
 `.spelaion/` beside what is yours, and sends nothing of it until you have seen what it says and
 trusted it, nor after it changes. `spelaionapi mcp` is an MCP server: an AI agent sees and sends the
 saved requests that you let it use, only the ones that read, and every call is recorded
-([how](docs/mcp.md)).
+([how](docs/mcp.md)). `spelaionapi list` and `spelaionapi send` list and send what is saved from a
+terminal, and send nothing that the app would ask about ([how](docs/cli.md)).
 
 All that a request would send can be seen before it is sent, without reading its secrets.
 
