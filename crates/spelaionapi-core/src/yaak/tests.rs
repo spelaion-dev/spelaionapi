@@ -1161,3 +1161,31 @@ fn a_time_that_is_worked_out_is_not_made_up_as_another() {
         arrived.tells("", &What::Dynamic { from, to });
     }
 }
+
+#[test]
+fn a_workspace_keeps_its_order() {
+    let one = |id: &str, place: Json, made: &str| {
+        request(json!({ "id": id, "name": id, "sortPriority": place, "createdAt": made }))
+    };
+    let (first, second) = ("2026-01-01T00:00:00", "2026-01-02T00:00:00");
+    let folders = [folder("Folder", json!({ "sortPriority": 0.5 }))];
+    let requests = [
+        one("A", json!(1000), first),
+        // Of two in the same place, the one that was made first, and then by the id.
+        one("B", json!(1), second),
+        one("D", json!(1), first),
+        one("C", json!(1), first),
+        one("E", json!(-1_700_000_000_000_i64), second),
+        one("None", Json::Null, first),
+        request(json!({ "id": "in", "name": "In", "folderId": "Folder" })),
+    ];
+    let arrived = Arrived::of(&[&small(&requests, json!({ "folders": folders }))]);
+    let names = ["E", "None", "Folder/", "C", "D", "B", "A"];
+    let all = names.iter().zip((1..).map(|n: i64| n * 100));
+    let all: Vec<_> = all.map(|(name, n)| ((*name).to_owned(), Some(n))).collect();
+    assert_eq!(arrived.in_order("Shop"), all);
+    assert_eq!(
+        arrived.in_order("Shop/Folder"),
+        [("In".to_owned(), Some(100))]
+    );
+}

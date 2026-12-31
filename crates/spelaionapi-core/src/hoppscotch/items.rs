@@ -4,7 +4,7 @@ use serde_json::Value;
 
 use super::environments::Environments;
 use super::{form, templates};
-use crate::importing::{Body, Common, Folder, Part, Request, Row, Who, Wins, Written};
+use crate::importing::{Body, Common, Folder, Key, Part, Request, Row, Who, Wins, Written};
 use crate::postman::{
     NotPostman, Sensitive, What, for_people, is_true, list, sensitive_in, sensitive_of, text_of,
 };
@@ -17,19 +17,36 @@ fn text(says: &Value, field: &str) -> String {
 pub(super) fn folder(says: &Value, environments: &Environments) -> Result<Folder, NotPostman> {
     let mut common = common(says, who(says));
     common.variables = environments.of_collection(list(says, "variables"))?;
-    let folders = list(says, "folders").iter();
-    let requests = list(says, "requests").iter();
+    // Each list is as people see it there.
+    let folders = list(says, "folders").iter().zip(places());
+    let requests = list(says, "requests").iter().zip(places());
     Ok(Folder {
         name: text(says, "name"),
         description: text(says, "description"),
         says: common,
         folders: folders
-            .map(|says| folder(says, environments))
+            .map(|(says, key)| {
+                let inside = folder(says, environments)?;
+                Ok(Folder { key, ..inside })
+            })
             .collect::<Result<_, _>>()?,
         requests: requests
-            .map(|says| request(says, environments))
+            .map(|(says, key)| {
+                let one = request(says, environments)?;
+                Ok(Request { key, ..one })
+            })
             .collect::<Result<_, _>>()?,
         ..Folder::default()
+    })
+}
+
+/// The place of each one of a list.
+fn places() -> impl Iterator<Item = Option<Key>> {
+    (1..).map(f64::from).map(|number| {
+        Some(Key {
+            number,
+            ..Key::default()
+        })
     })
 }
 
