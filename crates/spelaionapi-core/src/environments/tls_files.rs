@@ -305,8 +305,11 @@ fn persons_own(named: &Path, folder: &Path) -> Result<PathBuf, TlsFileProblem> {
         if beside.map_err(failed)?.starts_with(&real) {
             return real_inside(&path, repository, repository);
         }
-        let next = with_its_first_link_followed(&path).map_err(failed)?;
-        path = std::path::absolute(next.unwrap_or(path)).map_err(failed)?;
+        // One of a share that only its machine knows where it goes is left to it.
+        let Some(next) = with_its_first_link_followed(&path).map_err(failed)? else {
+            return Ok(path);
+        };
+        path = std::path::absolute(next).map_err(failed)?;
     }
     Err(failed(io::Error::other("it goes through too many links")))
 }
