@@ -199,6 +199,13 @@ export class Page {
     if (text !== "") await this.driver.typeInto(field, text);
   }
 
+  /** Writes `text` in the filter of the tree, and waits until `name` is found: the tree may be about to
+   *  be read again, and a key does nothing while there is nothing to open. */
+  async filterTree(text, name) {
+    await this.replaceIn(".tree-filter-field", text);
+    await this.waitFor(`"${name}" found in the tree`, `document.querySelector('.tree-count')?.textContent !== '' && [...document.querySelectorAll('[role=treeitem] .tree-name')].some((one) => one.textContent === ${js(name)})`);
+  }
+
   async empty(selector) {
     await this.driver.evaluate(
       `(() => { const e = document.querySelector(${js(selector)});

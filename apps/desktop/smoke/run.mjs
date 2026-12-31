@@ -702,7 +702,7 @@ const steps = [
       const marked = (names, said) =>
         page.waitFor(`${names.join(", ")} chosen: ${said}`, `JSON.stringify([...document.querySelectorAll('[role=treeitem][aria-selected=true] .tree-name')].map((one) => one.textContent)) === ${JSON.stringify(JSON.stringify(names))} && document.querySelector('.tree-count').textContent.endsWith(${JSON.stringify(said)})`);
       const two = tree.chosen.replace("{{count}}", 2);
-      await page.replaceIn(".tree-filter-field", "e");
+      await page.filterTree("e", "create (copy)");
       await page.press("ArrowDown");
       await page.press("End");
       await page.press("Home", { shift: true });
@@ -2986,7 +2986,7 @@ const steps = [
 
       // It is sent as Postman did.
       await page.press("E", { ctrl: true, shift: true });
-      await page.replaceIn(".tree-filter-field", "create");
+      await page.filterTree("create", "Create");
       await page.press("Enter");
       await page.waitFor("the request in a tab", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value === '/echo'`);
       // The keys of a send are the app's in the filter too, where Enter alone opens a request.
@@ -3053,7 +3053,7 @@ const steps = [
 
       // It is sent to the server that is chosen.
       await page.press("E", { ctrl: true, shift: true });
-      await page.replaceIn(".tree-filter-field", "add a pet");
+      await page.filterTree("add a pet", "Add a pet");
       await page.press("Enter");
       await page.waitFor("the request in a tab", `document.querySelector('.tab-panel:not([hidden]) .request-address')?.value.endsWith('/echo')`);
       // With more than one, the person says which.
