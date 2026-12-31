@@ -7,6 +7,7 @@ use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 
 use spelaion_files::profiles::parse_profile;
+use spelaionapi_core::agents::ACCESS_FILE;
 use spelaionapi_core::collections::{Body, BodyFileProblem, Request, SaveError, TreeItem};
 use spelaionapi_core::environments::{
     Cell, ChangeError, OpenError, ProfileSays, Profiles, SecretsInCopy, Shown, UsedBy,
@@ -390,6 +391,43 @@ fn environments_are_copied_in_their_folder_and_seen_beside_the_others() {
     assert_eq!(said, expected);
     folders.close(&two.id()).unwrap();
     assert_eq!(folders.environments_side_by_side(&ids, &sources).len(), 2);
+}
+
+/// Agents have an environment by its name: a new one is not theirs because one that is gone, or
+/// that is not there yet, is called so in what they can use.
+#[test]
+fn a_new_environment_is_not_called_as_one_that_agents_have() {
+    let person = Person::new();
+    let one = person.open("one");
+    let repository = person.at("one").display().to_string();
+    let lets = format!(
+        "[[access]]\ncollection = \"c\"\nenvironment = \"test\"\n\
+         [[access]]\nfolder = '{repository}'\ncollection = \"c\"\nenvironment = \"theirs\"\n\
+         [[access]]\nfolder = '{repository}'\ncollection = \"c\"\nenvironment = \"mine\"\n\
+         own_environment = true\n"
+    );
+    write(&person.at("personal").join(ACCESS_FILE), &lets);
+    let folders = person.folders();
+    let keychain = keychain::sources().keychain;
+    let copy = |id: &str, name: &str| {
+        let secrets = SecretsInCopy::Left;
+        let made = folders.duplicate_environment(id, name, secrets, keychain.as_ref());
+        made.unwrap()
+    };
+    let create = |inside: Option<&str>, name: &str| {
+        let made = folders.create_environment(inside, name);
+        made.unwrap()
+    };
+    assert_eq!(create(None, "Test"), "test-2");
+    assert_eq!(copy("live", "Test"), "test-3");
+    assert_eq!(create(None, "Mine"), "mine-2");
+    // Each name is of one folder.
+    assert_eq!(create(None, "Theirs"), "theirs");
+    let theirs = one.id();
+    assert_eq!(create(Some(&theirs), "Test"), one.id_of("test"));
+    assert_eq!(create(Some(&theirs), "Mine"), one.id_of("mine"));
+    assert_eq!(create(Some(&theirs), "Theirs"), one.id_of("theirs-2"));
+    assert_eq!(copy(&one.id_of("live"), "Theirs"), one.id_of("theirs-3"));
 }
 
 /// A `PUT` of the file `file`.

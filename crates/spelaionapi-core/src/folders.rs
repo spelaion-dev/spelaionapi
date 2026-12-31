@@ -27,7 +27,7 @@ use crate::collections::{
 };
 use crate::environments::{
     ChangeError, Column, Environment, Environments, EnvironmentsFolder, OpenEnvironment, OpenError,
-    Renamed, SecretsInCopy,
+    Renamed, SecretsInCopy, SecretsToCopy, UntilItFails,
 };
 use crate::problem::{FileProblem, ProblemReason};
 use crate::trust::{TrustedFolders, body_item};
@@ -788,7 +788,7 @@ impl Folders {
         &self,
         id: &str,
         keychain: &dyn Keychain,
-    ) -> Result<Vec<String>, ChangeError> {
+    ) -> Result<SecretsToCopy, ChangeError> {
         let (environments, placed) = self.environments_to_save(id)?;
         environments.secrets_to_copy(&placed.id, keychain)
     }
@@ -812,12 +812,13 @@ impl Folders {
         ids: &[String],
         sources: &SecretSources,
     ) -> Vec<Column> {
+        let keychain = UntilItFails::new(sources.keychain.as_ref());
         let column = |id: &String| {
             let (environments, placed) = self.environments(id).ok()?;
             let id = id.clone();
             Some(Column {
                 id,
-                ..environments.column(&placed.id, sources)?
+                ..environments.column(&placed.id, sources, &keychain)?
             })
         };
         ids.iter().filter_map(column).collect()

@@ -2,6 +2,7 @@
 //! write. A repository has no place to say any of it. What it does not name, agents do not have,
 //! and with a file that does not load they have nothing.
 
+use std::collections::BTreeSet;
 use std::io;
 use std::path::{Path, PathBuf};
 
@@ -47,6 +48,13 @@ struct Granted {
     collection: String,
     /// Its id among all.
     environment: String,
+}
+
+/// The ids among all of the environments that agents can use in some collection, there or not.
+/// With a file that does not load they have none.
+pub(crate) fn environments_of_agents(personal: &Path) -> BTreeSet<String> {
+    let granted = Access::load(personal).unwrap_or_default().granted;
+    granted.into_iter().map(|one| one.environment).collect()
 }
 
 /// All that agents can use now.

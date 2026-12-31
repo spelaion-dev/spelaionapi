@@ -1443,7 +1443,7 @@ const steps = [
       await page.clickButton(environment.duplicate.replace("{{name}}", "Staging"));
       await page.waitForDialog(environment.duplicateTitle.replace("{{name}}", "Staging"));
       await page.waitForFocus("the copy's name", `e.value === ${JSON.stringify(texts.en.tree.copyName.replace("{{name}}", "Staging"))}`);
-      await page.waitForDialog(environment.copySecretsHelp.replace("{{names}}", "password"));
+      for (const help of [environment.copySecretsHelp, environment.copyWritten]) await page.waitForDialog(help.replace("{{names}}", "password"));
       expect(await driver.evaluate("document.querySelector('dialog[open] input[type=checkbox]').checked === false"), "the secrets go with the copy unless the person says no");
       await page.accessible("the question before an environment is copied");
       await page.shot("91-duplicate-light");
@@ -1451,7 +1451,7 @@ const steps = [
       await page.press("Enter");
       await page.waitForDialog(environment.editTitle.replace("{{name}}", "Smoke test copy"));
       const copy = readFileSync(ofEnvironments("smoke-test-copy"), "utf8");
-      expect(!copy.includes("hunter2") && copy.includes('password = { secret = "keychain" }') && copy.includes('env = "staging"') && copy.includes("# Where the shop is tried"), `the copy is\n${copy}`);
+      expect(!copy.includes("hunter2") && copy.includes('password = { secret = "keychain" }') && copy.includes('env = "staging"') && !copy.includes("#"), `the copy is\n${copy}`);
       expect(readFileSync(ofEnvironments("staging"), "utf8") === original, "the one that was copied has changed");
       // Nobody has that entry of the keychain: it is only looked for. Linux's machine has no
       // keychain, and what cannot be looked for is not said to be missing.

@@ -111,6 +111,9 @@ pub enum CommandError {
     /// The network profile is not deleted: these environments go through it.
     #[error("environments go through the network profile {name}")]
     ProfileInUse { name: String, by: Vec<UsedByItem> },
+    /// Nor is it copied.
+    #[error("the environment was not copied: {problem:?}")]
+    KeychainDidNotAnswer { problem: SecretProblemItem },
     /// Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent.
     #[error("nothing was asked")]
     NotAsked,

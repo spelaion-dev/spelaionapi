@@ -17,6 +17,7 @@ use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secret
 use super::tls_files::{authority_files, check_authorities};
 use super::tunnel;
 use super::types::{EnvironmentType, Types};
+use crate::agents::environments_of_agents;
 use crate::collections::{
     SaveError, as_file_name, given, is_folder, is_link, is_read, is_reserved, is_variable_name,
     link_on_the_way, save, works_everywhere, written_name,
@@ -29,8 +30,9 @@ mod duplicating;
 mod profiles;
 mod side_by_side;
 
-pub use duplicating::SecretsInCopy;
+pub use duplicating::{SecretsInCopy, SecretsToCopy};
 pub use profiles::{OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles, UsedBy};
+pub(crate) use side_by_side::UntilItFails;
 pub use side_by_side::{Cell, Column};
 
 const EXTENSION: &str = ".toml";
@@ -108,10 +110,7 @@ impl OpenEnvironment {
 
     /// Its id among those of all the open folders.
     pub fn id_among_all(&self) -> String {
-        match self.from.is_of_a_team() {
-            Some(folder) => id_in_team(folder, &self.id),
-            None => self.id.clone(),
-        }
+        self.from.among_all(&self.id)
     }
 
     /// The name of the team's folder that it is in; `None` for one of the person's.
@@ -179,6 +178,10 @@ pub enum ChangeError {
     /// A network profile that environments go through is not deleted.
     #[error("{name} is not deleted: {} environments go through it", by.len())]
     InUse { name: String, by: Vec<UsedBy> },
+    /// Nor is it copied: what it has kept is not known, nor whether something is kept already for
+    /// one called as the copy, whose secret the copy would then have.
+    #[error("not copied, since the keychain did not answer: {0}")]
+    KeychainDidNotAnswer(KeychainError),
 }
 
 impl EnvironmentsFolder {
@@ -214,6 +217,14 @@ impl EnvironmentsFolder {
         match self.of {
             FileOf::Person => None,
             FileOf::Team => Some(&self.folder),
+        }
+    }
+
+    /// The id among those of all the open folders of the environment `id`, there or not.
+    fn among_all(&self, id: &str) -> String {
+        match self.is_of_a_team() {
+            Some(folder) => id_in_team(folder, id),
+            None => id.to_owned(),
         }
     }
 
@@ -447,12 +458,16 @@ impl EnvironmentsFolder {
         suits: impl Fn(&str) -> Result<bool, E>,
     ) -> Result<String, E> {
         let base = as_file_name(name);
+        // Agents can use those by their name: a new one is not theirs because of one that is gone.
+        let of_agents = environments_of_agents(&self.personal);
         for n in 1..=10_000 {
             let id = match n {
                 1 => base.clone(),
                 n => format!("{base}-{n}"),
             };
-            let can_be = works_everywhere(&id) && !is_reserved(&format!("{id}{EXTENSION}"));
+            let can_be = works_everywhere(&id)
+                && !is_reserved(&format!("{id}{EXTENSION}"))
+                && !of_agents.contains(&self.among_all(&id));
             if can_be && !self.is_taken(&id)? && suits(&id)? {
                 return Ok(id);
             }

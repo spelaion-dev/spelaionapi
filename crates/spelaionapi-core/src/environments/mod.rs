@@ -37,9 +37,11 @@ use schemars::Schema;
 
 pub use active::{active_environment, set_active_environment};
 pub use agent_guard::{NotForAgent, Writing};
+pub(crate) use folder::UntilItFails;
 pub use folder::{
     Cell, ChangeError, Column, EnvironmentEntry, Environments, EnvironmentsFolder, OpenEnvironment,
-    OpenError, OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles, SecretsInCopy, UsedBy,
+    OpenError, OpenProfile, PasswordOf, ProfileEntry, ProfileSays, Profiles, SecretsInCopy,
+    SecretsToCopy, UsedBy,
 };
 pub(crate) use hosts_guard::HostRules;
 pub use model::{ENVIRONMENT_SCHEMA_VERSION, Environment, SecretAt, Tls, Value};

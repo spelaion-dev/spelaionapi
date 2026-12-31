@@ -116,6 +116,42 @@ impl Keychain for Memory {
     }
 }
 
+/// A keychain that is locked, and how many times it was asked.
+#[derive(Default)]
+struct Locked {
+    asked: Mutex<usize>,
+}
+
+impl Locked {
+    fn told(entry: &str) -> KeychainError {
+        KeychainError::Failed {
+            entry: entry.to_owned(),
+            message: "locked".into(),
+        }
+    }
+}
+
+impl Keychain for Locked {
+    fn available(&self) -> bool {
+        true
+    }
+    fn get(&self, entry: &str) -> Result<Option<Secret>, KeychainError> {
+        *self.asked.lock().unwrap() += 1;
+        Err(Self::told(entry))
+    }
+    fn set(&self, _: &str, _: &Secret) -> Result<(), KeychainError> {
+        unreachable!("nothing is written")
+    }
+    fn delete(&self, _: &str) -> Result<(), KeychainError> {
+        unreachable!("nothing is deleted")
+    }
+}
+
+/// What the environment `id` of `folder` has beside others.
+fn column(folder: &EnvironmentsFolder, id: &str, sources: &SecretSources) -> Option<Column> {
+    folder.column(id, sources, &UntilItFails::new(sources.keychain.as_ref()))
+}
+
 /// Says what it was asked to run.
 #[derive(Default)]
 struct Ran(Mutex<Vec<String>>);

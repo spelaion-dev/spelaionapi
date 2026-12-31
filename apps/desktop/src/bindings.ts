@@ -264,8 +264,8 @@ export const commands = {
 	 *  does not load, is left out. It says whether a secret is there, and never the secret.
 	 */
 	environmentsSideBySide: (ids: string[]) => typedError<EnvironmentColumnItem_Serialize[], CommandError_Serialize>(__TAURI_INVOKE("environments_side_by_side", { ids })),
-	/**  The names of the variables of the environment `id` whose secret a copy could take with it. */
-	secretsToCopy: (id: string) => typedError<string[], CommandError_Serialize>(__TAURI_INVOKE("secrets_to_copy", { id })),
+	/**  What the person is asked about before the environment `id` is copied: names, and no secret. */
+	secretsToCopy: (id: string) => typedError<SecretsToCopyItem, CommandError_Serialize>(__TAURI_INVOKE("secrets_to_copy", { id })),
 	/**
 	 *  Makes a copy of the environment `id` in its own folder, called `name`, and answers with its id.
 	 *  Its secrets go too only with `with_secrets`: the person was asked.
@@ -897,6 +897,8 @@ review: number } |
 error: CommandError_Deserialize; problem: SecretProblemItem_Deserialize } | 
 /**  The network profile is not deleted: these environments go through it. */
 { kind: "profileInUse"; name: string; by: UsedByItem_Deserialize[] } | 
+/**  Nor is it copied. */
+{ kind: "keychainDidNotAnswer"; problem: SecretProblemItem_Deserialize } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -1014,6 +1016,8 @@ review: number } |
 error: CommandError_Serialize; problem: SecretProblemItem_Serialize } | 
 /**  The network profile is not deleted: these environments go through it. */
 { kind: "profileInUse"; name: string; by: UsedByItem_Serialize[] } | 
+/**  Nor is it copied. */
+{ kind: "keychainDidNotAnswer"; problem: SecretProblemItem_Serialize } | 
 /**  Nothing waits for that answer: it was given, or its tab let it go. Nothing was sent. */
 { kind: "notAsked" } | 
 /**  The history could not be read or written. */
@@ -2945,6 +2949,14 @@ said: string | null } |
 { kind: "partlyStopped"; program: string; seconds: number } | { kind: "notText"; program: string } | { kind: "printedNothing" };
 
 export type SecretsGoItem = "keychain" | "nowhere";
+
+/**  The variables of an environment that have a secret which a copy could take with it. */
+export type SecretsToCopyItem = {
+	/**  In the keychain, for them alone. */
+	kept: string[],
+	/**  Written in its file: the copy's would have them in clear too. */
+	written: string[],
+};
 
 export type SendErrorItem = SendErrorItem_Serialize | SendErrorItem_Deserialize;
 
