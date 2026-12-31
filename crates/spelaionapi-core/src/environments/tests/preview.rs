@@ -554,6 +554,39 @@ fn what_may_be_a_secret_is_not_shown() {
     );
 }
 
+/// A secret that has no quotes, as a number has none, hides nothing of what is beside it.
+#[test]
+fn what_is_beside_a_secret_in_a_json_is_shown() {
+    let person = Person::with(
+        r#"[variables]
+        kept = { secret = "env:SET" }
+        pin = { secret = "env:SET" }
+        user_token = "t0ps3cret"
+        "#,
+    );
+    for (json, told) in [
+        (
+            r#"{"pin": {{pin}}, "limit": 25, "url": "https://a.test/x"}"#,
+            r#"{"pin": <pin>, "limit": 25, "url": "https://a.test/x"}"#,
+        ),
+        (
+            r#"{"token": "{{kept}}", "otp": {{pin}}, "limit": 25, "to": "eu"}"#,
+            r#"{"token": "<kept>", "otp": <pin>, "limit": 25, "to": "eu"}"#,
+        ),
+        (
+            r#"{"id": {{user_token}}, "password": "t0ps3cret", "limit": 25}"#,
+            r#"{"id": <user_token>, "password": "<?>", "limit": 25}"#,
+        ),
+    ] {
+        for body in [Body::Json(typed(json)), Body::Text(typed(json))] {
+            let shown = preview(&person, post("https://a.test", body)).unwrap();
+            assert_eq!(body_text(&shown), told);
+        }
+        let shown = preview(&person, with_header("https://a.test", "X-Filter", json)).unwrap();
+        assert_eq!(header_of(&shown, "X-Filter").0, told);
+    }
+}
+
 /// What a variable is worth says where an address goes: what is after it may read as who sends by
 /// itself, and be of the path.
 #[test]

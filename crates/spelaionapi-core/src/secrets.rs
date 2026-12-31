@@ -403,7 +403,10 @@ fn without_words(text: &str) -> Cow<'_, str> {
             }
             at += 1;
         }
-        if is_in_string {
+        // One that is marked as a variable, as the preview does, is read as any of them.
+        let is_marked =
+            text[..found.start()].ends_with("{{") && text[found.end()..].starts_with("}}");
+        if is_in_string || is_marked {
             continue;
         }
         json.push_str(&text[from..found.start()]);
@@ -1983,6 +1986,7 @@ pub(crate) mod tests {
             "[~.5, ~0]",
             r#"{~: 1, "a": 1, ~ : 2}"#,
             "{~}",
+            r#"{"a": {~}}"#,
             r#"{~, ~, "a": 1}"#,
             r#"{"a": 1, ~ , "b": 2, ~}"#,
             // With a comma that the variable has.
@@ -1991,6 +1995,8 @@ pub(crate) mod tests {
             r#"{~ "a": 1}"#,
             r#"{"a": 1, ~ "b": 2}"#,
             "{\"a\": ~}\n{\"a\": ~}",
+            // Marked as a variable, as what is seen before a send has it.
+            r#"{"a": {{~}}, "b": [{{~}}, 1], "c": -{{~}}}"#,
             // Half written.
             r#"{"a": 1, ~"#,
             r#"{"a": "~"#,
