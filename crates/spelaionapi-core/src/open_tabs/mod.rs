@@ -199,11 +199,7 @@ impl OpenTabs {
             Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
             Err(error) => return Err(error),
         };
-        let kept = (bytes.len() <= MOST)
-            .then(|| toml::from_slice::<KeptTabs>(&bytes).ok())
-            .flatten()
-            .filter(|kept| kept.schema_version == VERSION);
-        let Some(kept) = kept else {
+        let Some(kept) = read_kept(&bytes) else {
             // A newer version's, or cut: what is in it may be all that there is of somebody's work.
             self.set_aside()?;
             return Ok(Vec::new());
@@ -220,6 +216,27 @@ impl OpenTabs {
             result => result,
         }
     }
+}
+
+/// The addresses that are written in the tabs that are kept of the folder `personal`, whoever has
+/// them: they are only read. One that was just written may not be there yet.
+pub(crate) fn addresses(personal: &Path) -> Vec<String> {
+    let mut bytes = Vec::new();
+    let read = File::open(personal.join(FILE))
+        .and_then(|open| open.take(MOST as u64 + 1).read_to_end(&mut bytes));
+    let kept = read_kept(&bytes).filter(|_| read.is_ok());
+    let tabs = kept.into_iter().flat_map(|kept| kept.tabs);
+    let written = tabs.filter_map(|tab| tab.written);
+    written
+        .map(|written| written.address().to_owned())
+        .collect()
+}
+
+fn read_kept(bytes: &[u8]) -> Option<KeptTabs> {
+    (bytes.len() <= MOST)
+        .then(|| toml::from_slice::<KeptTabs>(bytes).ok())
+        .flatten()
+        .filter(|kept| kept.schema_version == VERSION)
 }
 
 fn is_not(it: &bool) -> bool {

@@ -25,6 +25,7 @@ use crate::environments::{
     Environment, EnvironmentsFolder, KNOWN_HOSTS_FILE, OpenEnvironment, TeamsTunnel, Value,
     team_known_hosts, team_profiles,
 };
+use crate::open_tabs;
 use crate::secrets::Kind;
 use crate::send::For;
 
@@ -148,8 +149,8 @@ struct Comparing {
     environments: Vec<(String, Environment)>,
 }
 
-/// Whether what is called `name` says a server: a request that the person has in a tab and in no
-/// file may use it, and is not looked at in the review of a whole folder.
+/// Whether what is called `name` says a server: a request that the person has in a tab may use it,
+/// and be in no file yet.
 fn is_called_as_a_server(name: &str) -> bool {
     let name = name.to_ascii_lowercase();
     [
@@ -265,15 +266,24 @@ impl Comparing {
 
     /// `item` sends to `address`. One whose server is after its start is not sent.
     fn sends_to(&mut self, item: &str, address: &str) {
-        for name in variable_names(start_of_address(address)) {
+        for name in variable_names(start_of_address(address.trim())) {
             let items = self.servers.entry(name.to_owned()).or_default();
             items.insert(item.to_owned());
         }
     }
 
-    /// What the person has of their own in `folders` can be sent in an environment of the team, so
-    /// its addresses say which of the team's variables are servers. Nothing of it is reviewed.
-    fn sent_by_the_person(&mut self, folders: &[Folder]) {
+    /// What the person has of their own, in `personal`, can be sent in an environment of the team,
+    /// so its addresses say which of the team's variables are servers. Nothing of it is reviewed.
+    fn sent_by_the_person(&mut self, personal: &Path) {
+        let own = CollectionsFolder::new(personal, FileOf::Person).load();
+        self.sent_from(&own.collections);
+        for address in open_tabs::addresses(personal) {
+            self.sends_to("", &address);
+        }
+    }
+
+    /// The addresses of all that `folders` have, which are not in the review for it.
+    fn sent_from(&mut self, folders: &[Folder]) {
         for folder in folders {
             if let Defaults::Loaded { says, .. } = &folder.defaults
                 && let Some(address) = &says.base_url
@@ -283,7 +293,7 @@ impl Comparing {
             for says in folder.requests.iter().flat_map(|one| &one.content) {
                 self.sends_to("", &says.url);
             }
-            self.sent_by_the_person(&folder.folders);
+            self.sent_from(&folder.folders);
         }
     }
 
@@ -306,6 +316,30 @@ impl Comparing {
         };
         let says = says.filter(gives);
         self.says(item, says)
+    }
+
+    fn is_a_server(&self, name: &str) -> bool {
+        self.servers.contains_key(name) || is_called_as_a_server(name)
+    }
+
+    /// Whether a variable changed that a person cannot tell where it goes by what they read: a part
+    /// of it is hidden, or a letter may seem another, and nothing says yet that it is a server.
+    fn may_hide_a_server(&self) -> bool {
+        self.environments.iter().any(|(item, says)| {
+            let changes = self.items.iter().filter(|one| one.item == *item);
+            let changes: Vec<&Change> = changes.flat_map(|one| &one.changes).collect();
+            says.variables.iter().any(|(name, value)| {
+                let Value::Text(text) = value else {
+                    return false;
+                };
+                let field = variable_field(name);
+                let mut changes = changes.iter().filter(|change| change.field == field);
+                !self.is_a_server(name)
+                    && changes.any(|change| {
+                        matches!(change.after, Some(Said::WithSecrets(_))) || !text.is_ascii()
+                    })
+            })
+        })
     }
 
     /// Shows whole, and as a server, each variable that says where something goes, whatever it is
@@ -332,7 +366,7 @@ impl Comparing {
             };
             for (name, value) in &says.variables {
                 let Value::Text(text) = value else { continue };
-                if !self.servers.contains_key(name) && !is_called_as_a_server(name) {
+                if !self.is_a_server(name) {
                     continue;
                 }
                 let field = variable_field(name);
@@ -350,7 +384,7 @@ impl Comparing {
                     continue;
                 };
                 if let Some(change) = of_it {
-                    change.after = Some(said_of_server(text));
+                    change.after = Some(said_of_server(name, text));
                     continue;
                 }
                 if !new_servers.contains(name) {
@@ -359,7 +393,7 @@ impl Comparing {
                 let change = Change {
                     field,
                     before: Some(Said::WithSecrets(hidden)),
-                    after: Some(said_of_server(text)),
+                    after: Some(said_of_server(name, text)),
                     kind: Kind::Server,
                 };
                 match at {
@@ -441,8 +475,7 @@ impl TrustedFolders {
     /// not load is not in it: nothing of it can be sent.
     pub fn review(&self, folder: &Path) -> Result<Review, TrustError> {
         let mut comparing = Comparing::new(self, folder)?;
-        let own = CollectionsFolder::new(&self.personal, FileOf::Person).load();
-        comparing.sent_by_the_person(&own.collections);
+        comparing.sent_by_the_person(&self.personal);
         // Nothing of the person's is looked at here: an environment of a team is what the team
         // says.
         let environments = EnvironmentsFolder::team(folder, folder);
@@ -527,6 +560,13 @@ impl TrustedFolders {
         // Without having been trusted there is no yes to go on with, even if there is nothing to
         // show.
         if !comparing.items.is_empty() || comparing.kept.is_none() {
+            // A yes is to the whole environment, and lets go all that uses it: not this send
+            // alone. It is a lot to read, and nearly never needed.
+            if comparing.may_hide_a_server() {
+                comparing.sent_by_the_person(&self.personal);
+                let team = CollectionsFolder::new(folder, FileOf::Team).load();
+                comparing.sent_from(&team.collections);
+            }
             return Ok(Err(comparing.review()));
         }
         let files = comparing.kept.map(|kept| kept.files).unwrap_or_default();

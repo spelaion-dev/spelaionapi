@@ -109,6 +109,11 @@ fn rows(rows: &[Row], file: &[Row], missing: &mut Vec<String>) -> Vec<KeptRow> {
 }
 
 impl Kept {
+    /// Its address, without its secrets.
+    pub fn address(&self) -> &str {
+        &self.url.says
+    }
+
     /// What is kept of `written`, and the names of what is not. `file` is what the file of its
     /// request says, when that is what the tab has seen: what it has can be read there again.
     pub fn of(written: &Written, file: Option<&Request>) -> (Self, Vec<String>) {

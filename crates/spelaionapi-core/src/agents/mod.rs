@@ -13,7 +13,6 @@
 
 mod access;
 mod audit;
-mod keys;
 mod places;
 mod sending;
 
@@ -36,12 +35,12 @@ use crate::known_secrets::HIDDEN;
 use crate::problem::FileProblem;
 use crate::proxy::{PersonsProxy, SystemProxy};
 use crate::secrets::Hiding;
+use crate::secrets::keys::without_keys;
 use crate::send::{Draft, SendError, address_with};
 use crate::settings::load_settings;
 use crate::trust::TrustedFolders;
 use crate::unseen::is_unseen;
 use access::Access;
-use keys::without_keys;
 use places::Places;
 
 pub use access::ACCESS_FILE;

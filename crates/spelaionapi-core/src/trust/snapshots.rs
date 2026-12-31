@@ -16,7 +16,10 @@ use toml::{Table, Value};
 
 use super::{Change, Said};
 use crate::collections::variable_names;
-use crate::secrets::{Hiding, Kind, places_in_text, server_in, server_read_in, user_read_in};
+use crate::secrets::keys::with_no_key;
+use crate::secrets::{
+    Hiding, Kind, is_secret_name, places_in_text, server_in, server_read_in, user_read_in,
+};
 
 /// What goes in place of a secret.
 const MARK: &str = "•••";
@@ -277,8 +280,9 @@ fn with_references(mut shown: String, text: &str) -> String {
 
 /// The variable `name` of an environment, which has a part in the server of an address: whole,
 /// whatever it is called, but for who sends it.
-pub(super) fn said_of_server(text: &str) -> Said {
-    let shown = with_references(with_its_server(text, Kind::Server), text);
+pub(super) fn said_of_server(name: &str, text: &str) -> Said {
+    let shown = with_its_server(text, Kind::Server);
+    let shown = with_references(without_its_key(shown, Some(name)), text);
     let written = Value::String(shown.clone()).to_string();
     if shown == text {
         Said::Text(written)
@@ -323,6 +327,27 @@ fn with_its_server(text: &str, kind: Kind) -> String {
             as_it_is_read(text, start, server, written.map(|at| at.end))
         }
         Some(_) | None => as_it_is_written(text, written),
+    }
+}
+
+/// `shown`, an address that is the value of what is called `name`: when that is a secret, it is for
+/// what its path has, as in the hook of a chat, and what may be a key there is hidden. Never its
+/// server.
+fn without_its_key(shown: String, name: Option<&str>) -> String {
+    if !name.is_some_and(is_secret_name) {
+        return shown;
+    }
+    let read = server_read_in(&shown, Kind::Server).map(|(_, server)| server.end);
+    let written = server_in(&shown, Kind::Server).map(|server| server.end);
+    // Where they do not agree, the one that leaves more to be seen.
+    let Some(end) = read.max(written) else {
+        return shown;
+    };
+    let (server, path) = shown.split_at(end);
+    if path.starts_with(['/', '\\']) {
+        format!("{server}{}", with_no_key(path, MARK))
+    } else {
+        shown
     }
 }
 
@@ -431,13 +456,17 @@ fn told_text(text: String, named: Option<&str>, place: &str, (kind, whose): (Kin
         kind
     };
     let shown = hiding.address_in(&by_name, kind_kept);
-    let kept = with_references(hiding.text(&shown), &text);
+    let own = named.filter(|_| is_address);
+    let kept = with_references(without_its_key(hiding.text(&shown), own), &text);
     if kept == text {
         return Value::String(text);
     }
     let shown = match whose {
         // A name that hid the whole of it left no server to see.
-        For::Reading if by_name == text => with_references(with_its_server(&text, kind), &text),
+        For::Reading if by_name == text => {
+            let shown = without_its_key(with_its_server(&text, kind), own);
+            with_references(shown, &text)
+        }
         For::Reading | For::Keeping => kept,
     };
     let mut apart = Table::new();
@@ -957,13 +986,12 @@ mod tests {
             let seen = |address: &str| {
                 let of_servers = variable_names(start_of_address(address));
                 let of_servers = of_servers.into_iter();
-                let worth =
-                    of_servers.map(
-                        |name| match said_of_server(&worth[usize::from(name == "b")]) {
-                            Said::Text(text) | Said::WithSecrets(text) => text,
-                            other => panic!("{other:?}"),
-                        },
-                    );
+                let worth = of_servers.map(|name| {
+                    match said_of_server(name, &worth[usize::from(name == "b")]) {
+                        Said::Text(text) | Said::WithSecrets(text) => text,
+                        other => panic!("{other:?}"),
+                    }
+                });
                 let own = read_of(address, Kind::Address);
                 worth.chain([own]).collect::<Vec<_>>()
             };

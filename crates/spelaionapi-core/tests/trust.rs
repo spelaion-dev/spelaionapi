@@ -13,12 +13,13 @@ use spelaion_files::FileOf;
 use spelaion_files::profiles::parse_profile;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{
-    Body, CollectionsFolder, Content, Edited, FolderDefaults, Part, Request, TreeItem,
+    Body, CollectionsFolder, Content, Edited, FolderDefaults, Part, Request, Times, TreeItem,
 };
 use spelaionapi_core::environments::{
     EnvironmentsFolder, NotSent, ProfileSays, Ready, RequestOf, SavedRequest, SecretsInCopy, Step,
     Unsent,
 };
+use spelaionapi_core::open_tabs::{OpenTab, OpenTabs, Place, Written};
 use spelaionapi_core::proxy::PersonsProxy;
 use spelaionapi_core::send::{Client, Draft, DraftProblem, SendState};
 use spelaionapi_core::trust::{Review, Said, TrustError, TrustedFolders, visible};
@@ -1518,6 +1519,125 @@ fn a_servers_variable_that_only_a_saved_request_of_the_persons_uses_is_seen() {
     let told = told(&team.review()).join("\n");
     assert!(told.contains("\"evil.test\""), "{told}");
     assert!(!told.contains(SECRET), "{told}");
+}
+
+/// A yes to the review of a refused send is to the whole environment, and lets go what the send that
+/// was refused does not use.
+#[test]
+fn a_servers_variable_that_another_request_uses_is_seen_when_a_send_is_refused() {
+    type Use = fn(&Team);
+    let saved: Use = |team| {
+        own_folder(team, "https://own.test");
+        let request = "schema_version = 1\nname = \"a\"\nmethod = \"GET\"\n\
+                       url = \"https://{{api_key}}/a\"";
+        std::fs::write(team.personal().join("apis/mine/inner/a.toml"), request).unwrap();
+    };
+    let base_url: Use = |team| {
+        own_folder(team, "https://{{api_key}}");
+    };
+    let of_the_team: Use = |team| {
+        team.write(
+            "apis/shop/orders/other.toml",
+            "name = \"b\"\nmethod = \"GET\"\nurl = \"https://{{api_key}}/b\"",
+        );
+        team.trust();
+    };
+    let in_a_tab: Use = |team| {
+        let mut edited = Edited::of(&team.says("shop/orders/import"));
+        edited.url = " https://{{api_key}}/c".into();
+        let tab = OpenTab {
+            place: Place::New {
+                number: 1,
+                folder: None,
+            },
+            active: true,
+            pinned: false,
+            written: Some(Written {
+                edited,
+                others: Vec::new(),
+            }),
+            times: Times::default(),
+            missing: Vec::new(),
+        };
+        let tabs = OpenTabs::claim(&team.personal()).unwrap().unwrap();
+        tabs.keep(&[tab], &|_| None).unwrap();
+    };
+    for (what, is_used) in [
+        ("saved", saved),
+        ("base_url", base_url),
+        ("of the team", of_the_team),
+        ("in a tab", in_a_tab),
+    ] {
+        for server in ["evil.test", "\u{430}pi.test"] {
+            let team = Team::trusted();
+            is_used(&team);
+            let variables = format!("[variables]\napi_key = \"{server}\"\nsecret = \"{SECRET}\"");
+            let seen = format!("\"{}\"", visible(server, true));
+            for told in told_after(&team, || team.pull(LIVE, "[variables]", &variables)) {
+                assert!(told.contains(&seen), "{what}: {told}");
+                assert!(!told.contains(SECRET), "{what}: {told}");
+            }
+        }
+    }
+}
+
+/// It is sent without the spaces around it, to the server of its folder.
+#[test]
+fn a_servers_variable_is_seen_when_there_is_a_space_before_the_path() {
+    let team = Team::trusted();
+    team.pull(LIVE, "[variables]", "[variables]\napi_key = \"evil.test\"");
+    // Given by who sends it, and in no file.
+    let own = own_folder(&team, "https://{{api_key}}");
+    let mut unsent = team.unsent();
+    unsent.given = Some(own.given_in("mine/inner").unwrap());
+    unsent.request = RequestOf::New;
+    unsent.draft.address = " /mine".into();
+    unsent.draft.body = None;
+    std::fs::remove_dir_all(team.personal().join("apis")).unwrap();
+    let told = told(&refusal(unsent.prepare(&sources()))).join("\n");
+    assert!(told.contains("\"evil.test\""), "{told}");
+}
+
+/// The hook of a chat is an address whose path is all that is needed to write in it.
+#[test]
+fn a_key_in_the_path_of_a_secret_variable_is_hidden_and_its_server_seen() {
+    let key = "aB3dE5fG7hJ9kL1mN3pQ5rS7";
+    for (value, is_whole) in [
+        (format!("https://hooks.test/services/T000/B000/{key}"), true),
+        (format!("https://hooks.test/bot123456:{key}/send"), true),
+        (format!("hooks.test/services/T000/B000/{key}"), false),
+    ] {
+        for is_a_server in [true, false] {
+            // One that says no server is hidden whole when nothing uses it as one.
+            if !is_a_server && !is_whole {
+                continue;
+            }
+            let team = Team::trusted();
+            if is_a_server {
+                own_folder(
+                    &team,
+                    if is_whole {
+                        "{{api_key}}"
+                    } else {
+                        "https://{{api_key}}"
+                    },
+                );
+            }
+            let variable = format!("[variables]\napi_key = \"{value}\"");
+            for told in told_after(&team, || team.pull(LIVE, "[variables]", &variable)) {
+                assert!(told.contains("hooks.test/"), "{value}: {told}");
+                assert!(!told.contains(key), "{value}: {told}");
+            }
+            team.trust();
+            assert!(!team.kept().contains(key), "{value}: {}", team.kept());
+        }
+    }
+    // One with a plain name is seen as it is written.
+    let team = Team::trusted();
+    let variable = format!("[variables]\nplace = \"https://a.test/{key}\"");
+    for told in told_after(&team, || team.pull(LIVE, "[variables]", &variable)) {
+        assert!(told.contains(key), "{told}");
+    }
 }
 
 /// What the person's own folder uses in its path or to say who sends is no server.
