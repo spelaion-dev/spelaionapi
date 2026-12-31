@@ -44,7 +44,7 @@ use access::Access;
 use places::Places;
 
 pub use access::ACCESS_FILE;
-pub(crate) use access::environments_of_agents;
+pub(crate) use access::NamesOfAgents;
 pub use audit::{AUDIT_FILE, Asked, Audit, AuditError, Call, CallEnd, calls};
 pub use sending::{Answered, BodyTold, Followed, Stopped};
 

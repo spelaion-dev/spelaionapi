@@ -428,6 +428,126 @@ fn a_new_environment_is_not_called_as_one_that_agents_have() {
     assert_eq!(create(Some(&theirs), "Mine"), one.id_of("mine"));
     assert_eq!(create(Some(&theirs), "Theirs"), one.id_of("theirs-2"));
     assert_eq!(copy(&one.id_of("live"), "Theirs"), one.id_of("theirs-3"));
+    let two = person.open("two");
+    assert_eq!(create(Some(&two.id()), "Theirs"), two.id_of("theirs"));
+}
+
+/// What `folders` says that it called one made as `name`, and then a copy of it.
+fn made_and_copied(folders: &Folders, inside: Option<&str>, name: &str) -> [String; 2] {
+    let keychain = keychain::sources().keychain;
+    let made = folders.create_environment(inside, name).unwrap();
+    let secrets = SecretsInCopy::Left;
+    let copy = folders.duplicate_environment(&made, name, secrets, keychain.as_ref());
+    [made, copy.unwrap()]
+}
+
+/// Two names with the same letters in another case are of one file on Windows and macOS.
+#[test]
+fn a_name_that_agents_have_is_the_same_in_any_case_of_its_letters() {
+    for (written, name, file) in [
+        ("Test", "Test", "test"),
+        ("test", "TEST", "test"),
+        ("AÑO", "Año", "año"),
+        ("ñU", "ÑU", "ñu"),
+        ("ΟΔΟΣ", "οδος", "οδος"),
+        ("οδοσ", "οδος", "οδος"),
+    ] {
+        let person = Person::new();
+        let one = person.open("one");
+        let repository = person.at("one").display().to_string();
+        let lets = format!(
+            "[[access]]\ncollection = \"c\"\nenvironment = \"{written}\"\n\
+             [[access]]\nfolder = '{repository}'\ncollection = \"c\"\nenvironment = \"{written}\"\n"
+        );
+        write(&person.at("personal").join(ACCESS_FILE), &lets);
+        let folders = person.folders();
+        let ids = [2, 3].map(|n| format!("{file}-{n}"));
+        assert_eq!(made_and_copied(&folders, None, name), ids, "{written}");
+        let of_one = made_and_copied(&folders, Some(&one.id()), name);
+        assert_eq!(of_one, ids.map(|id| one.id_of(&id)), "{written}");
+    }
+}
+
+#[test]
+fn a_name_that_agents_have_counts_whatever_folders_are_open() {
+    let person = Person::new();
+    let one = person.open("one");
+    std::fs::create_dir_all(person.at("repo/.git")).unwrap();
+    link_folder(&person.at("repo/two"), &person.at("two"));
+    let paths = ["one", "gone", "repo/two"];
+    let [repository, gone, linked] = paths.map(|path| person.at(path).display().to_string());
+    let lets = format!(
+        "[[access]]\nfolder = '{repository}'\ncollection = \"c\"\nenvironment = \"mine\"\n\
+         own_environment = true\n\
+         [[access]]\nfolder = '{gone}'\ncollection = \"c\"\nenvironment = \"dev\"\n\
+         [[access]]\nfolder = '{linked}'\ncollection = \"c\"\nenvironment = \"way\"\n\
+         [[access]]\nfolder = 'one'\ncollection = \"c\"\nenvironment = \"never\"\n"
+    );
+    write(&person.at("personal").join(ACCESS_FILE), &lets);
+    let folders = person.folders();
+    // One that is not found may be this one, by another path.
+    let of_one = made_and_copied(&folders, Some(&one.id()), "Dev");
+    assert_eq!(of_one, ["dev-2", "dev-3"].map(|id| one.id_of(id)));
+    assert_eq!(made_and_copied(&folders, None, "Dev"), ["dev", "dev-2"]);
+    // Where a link of a repository goes is not asked.
+    let of_one = made_and_copied(&folders, Some(&one.id()), "Way");
+    assert_eq!(of_one, ["way-2", "way-3"].map(|id| one.id_of(id)));
+    // Nobody has anything by a path that is not whole.
+    assert_eq!(folders.create_environment(None, "Never").unwrap(), "never");
+
+    folders.close(&one.id()).unwrap();
+    assert_eq!(
+        made_and_copied(&folders, None, "Mine"),
+        ["mine-2", "mine-3"]
+    );
+    write(&person.at("personal/api/open-folders.toml"), "nonsense");
+    assert!(folders.teams().is_err());
+    assert_eq!(
+        made_and_copied(&folders, None, "Mine"),
+        ["mine-4", "mine-5"]
+    );
+}
+
+/// Which names agents have is not known then. With no file they have none.
+#[test]
+fn no_environment_is_made_while_what_agents_have_does_not_load() {
+    let person = Person::new();
+    let one = person.open("one");
+    let folders = person.folders();
+    let file = person.at("personal").join(ACCESS_FILE);
+    let keychain = keychain::sources().keychain;
+    let copy = |id: &str| {
+        let secrets = SecretsInCopy::Left;
+        folders.duplicate_environment(id, "Test", secrets, keychain.as_ref())
+    };
+    for text in [
+        "schema_version = 1\n[[access]]\nenvironment = \"test\"\n",
+        "schema_version = 1\nnonsense",
+        "schema_version = 99\n",
+    ] {
+        std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+        std::fs::write(&file, text).unwrap();
+        for (inside, live) in [
+            (None, "live".to_owned()),
+            (Some(one.id()), one.id_of("live")),
+        ] {
+            let told = folders.create_environment(inside.as_deref(), "Test");
+            let Err(SaveError::DoesNotLoad(problem)) = &told else {
+                panic!("{text}: {told:?}");
+            };
+            assert_eq!(problem.file, file, "it says which file");
+            let told = copy(&live);
+            assert!(
+                matches!(told, Err(ChangeError::File(SaveError::DoesNotLoad(_)))),
+                "{text}: {told:?}"
+            );
+        }
+    }
+    for folder in ["personal", "one/.spelaion"] {
+        assert!(!person.at(folder).join("environments/test.toml").exists());
+    }
+    std::fs::remove_file(&file).unwrap();
+    assert_eq!(made_and_copied(&folders, None, "Test"), ["test", "test-2"]);
 }
 
 /// A `PUT` of the file `file`.

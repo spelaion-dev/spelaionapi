@@ -926,6 +926,42 @@ fn with_an_error_there_is_nothing_of_it() {
     assert!(before.iter().all(|file| now.contains(file)));
 }
 
+/// As one that the person makes: agents have an environment by its name.
+#[test]
+fn an_environment_is_not_called_as_one_that_agents_have() {
+    let person = Person::new();
+    let file = person.dir.path().join(crate::agents::ACCESS_FILE);
+    std::fs::create_dir_all(file.parent().unwrap()).unwrap();
+    let lets =
+        |name: &str| format!("[[access]]\ncollection = \"shop\"\nenvironment = \"{name}\"\n");
+    let text = ["schema_version = 1\n", &lets("Test"), &lets("AÑO")].concat();
+    std::fs::write(&file, text).unwrap();
+    let named = |name: &str| json!({ "name": name, "values": [{ "key": "a", "value": "1" }] });
+    let import = read(&[shop(), named("Test"), named("Año"), named("Dev")]);
+    let written = person.write(&import, SecretsGo::Nowhere);
+    let made = &written.environments;
+    assert!(
+        made.iter().all(|id| id != "test" && id != "año"),
+        "{made:?}"
+    );
+    for id in ["test-2", "año-2", "dev"] {
+        assert!(made.iter().any(|made| made == id), "{id}: {made:?}");
+    }
+
+    // While that file does not load there is nothing of an import.
+    std::fs::write(&file, "nonsense").unwrap();
+    let before = person.files();
+    let (requests, environments) = (person.requests(), person.environments());
+    let failed = import.write(
+        &requests,
+        &environments,
+        SecretsGo::Nowhere,
+        &person.keychain,
+    );
+    assert!(failed.is_err());
+    assert_eq!(person.files(), before);
+}
+
 #[test]
 fn variables_that_name_each_other_do_not_grow_without_end() {
     let values: Vec<Json> = (0..60)

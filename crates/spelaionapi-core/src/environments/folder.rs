@@ -17,7 +17,7 @@ use super::secret_values::{Changed, Renamed, forget_secrets, is_own, keep_secret
 use super::tls_files::{authority_files, check_authorities};
 use super::tunnel;
 use super::types::{EnvironmentType, Types};
-use crate::agents::environments_of_agents;
+use crate::agents::NamesOfAgents;
 use crate::collections::{
     SaveError, as_file_name, given, is_folder, is_link, is_read, is_reserved, is_variable_name,
     link_on_the_way, save, works_everywhere, written_name,
@@ -110,7 +110,10 @@ impl OpenEnvironment {
 
     /// Its id among those of all the open folders.
     pub fn id_among_all(&self) -> String {
-        self.from.among_all(&self.id)
+        match self.from.is_of_a_team() {
+            Some(folder) => id_in_team(folder, &self.id),
+            None => self.id.clone(),
+        }
     }
 
     /// The name of the team's folder that it is in; `None` for one of the person's.
@@ -217,14 +220,6 @@ impl EnvironmentsFolder {
         match self.of {
             FileOf::Person => None,
             FileOf::Team => Some(&self.folder),
-        }
-    }
-
-    /// The id among those of all the open folders of the environment `id`, there or not.
-    fn among_all(&self, id: &str) -> String {
-        match self.is_of_a_team() {
-            Some(folder) => id_in_team(folder, id),
-            None => id.to_owned(),
         }
     }
 
@@ -459,7 +454,8 @@ impl EnvironmentsFolder {
     ) -> Result<String, E> {
         let base = as_file_name(name);
         // Agents can use those by their name: a new one is not theirs because of one that is gone.
-        let of_agents = environments_of_agents(&self.personal);
+        let of_agents = NamesOfAgents::of(&self.personal, self.is_of_a_team())
+            .map_err(SaveError::DoesNotLoad)?;
         for n in 1..=10_000 {
             let id = match n {
                 1 => base.clone(),
@@ -467,7 +463,7 @@ impl EnvironmentsFolder {
             };
             let can_be = works_everywhere(&id)
                 && !is_reserved(&format!("{id}{EXTENSION}"))
-                && !of_agents.contains(&self.among_all(&id));
+                && !of_agents.has(&id);
             if can_be && !self.is_taken(&id)? && suits(&id)? {
                 return Ok(id);
             }

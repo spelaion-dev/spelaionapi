@@ -50,11 +50,33 @@ struct Granted {
     environment: String,
 }
 
-/// The ids among all of the environments that agents can use in some collection, there or not.
-/// With a file that does not load they have none.
-pub(crate) fn environments_of_agents(personal: &Path) -> BTreeSet<String> {
-    let granted = Access::load(personal).unwrap_or_default().granted;
-    granted.into_iter().map(|one| one.environment).collect()
+/// The names that environments have for agents in one place, there or not: which folders are open
+/// can change later.
+pub(crate) struct NamesOfAgents(BTreeSet<String>);
+
+impl NamesOfAgents {
+    /// Those of the person's own environments, or of the ones in the team's folder `team`. With a
+    /// file that does not load, which they are is not known.
+    pub fn of(personal: &Path, team: Option<&Path>) -> Result<Self, FileProblem> {
+        let is_here = |one: &Entry| match team {
+            None => one.folder.is_none() || one.own_environment,
+            Some(team) => !one.own_environment && one.may_be_in(team),
+        };
+        let entries = entries(personal)?.into_iter().filter(is_here);
+        Ok(Self(
+            entries.map(|one| in_one_case(&one.environment)).collect(),
+        ))
+    }
+
+    pub fn has(&self, name: &str) -> bool {
+        self.0.contains(&in_one_case(name))
+    }
+}
+
+/// `name` as any other that Windows or macOS could take for it, which do not tell `A` from `a`.
+/// Through the capitals: `ς` and `σ` have the same one.
+fn in_one_case(name: &str) -> String {
+    name.to_lowercase().to_uppercase().to_lowercase()
 }
 
 /// All that agents can use now.
@@ -66,31 +88,12 @@ pub(super) struct Access {
 impl Access {
     /// As the file is now. A team's folder that is not open gives nothing.
     pub fn load(personal: &Path) -> Result<Self, FileProblem> {
-        let file = personal.join(ACCESS_FILE);
-        let text = match std::fs::read_to_string(&file) {
-            Ok(text) => text,
-            Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Self::default()),
-            Err(error) => return Err(FileProblem::unreadable(&file, &error)),
-        };
-        let written: Written =
-            toml::from_str(&text).map_err(|error| FileProblem::from_toml(&file, &text, &error))?;
-        if written.schema_version != VERSION {
-            let found = i64::from(written.schema_version);
-            let reason = if written.schema_version > VERSION {
-                ProblemReason::NewerVersion {
-                    found,
-                    reads: VERSION,
-                }
-            } else {
-                ProblemReason::WrongSchemaVersion {
-                    expected: VERSION,
-                    found,
-                }
-            };
-            return Err(FileProblem::new(&file, reason));
+        let entries = entries(personal)?;
+        if entries.is_empty() {
+            return Ok(Self::default());
         }
         let teams = Folders::new(personal).teams()?;
-        let granted = written.access.into_iter();
+        let granted = entries.into_iter();
         Ok(Self {
             granted: granted.filter_map(|one| one.granted(&teams)).collect(),
         })
@@ -115,7 +118,48 @@ impl Access {
     }
 }
 
+/// All that the file has. With no file, nothing.
+fn entries(personal: &Path) -> Result<Vec<Entry>, FileProblem> {
+    let file = personal.join(ACCESS_FILE);
+    let text = match std::fs::read_to_string(&file) {
+        Ok(text) => text,
+        Err(error) if error.kind() == io::ErrorKind::NotFound => return Ok(Vec::new()),
+        Err(error) => return Err(FileProblem::unreadable(&file, &error)),
+    };
+    let written: Written =
+        toml::from_str(&text).map_err(|error| FileProblem::from_toml(&file, &text, &error))?;
+    if written.schema_version != VERSION {
+        let found = i64::from(written.schema_version);
+        let reason = if written.schema_version > VERSION {
+            ProblemReason::NewerVersion {
+                found,
+                reads: VERSION,
+            }
+        } else {
+            ProblemReason::WrongSchemaVersion {
+                expected: VERSION,
+                found,
+            }
+        };
+        return Err(FileProblem::new(&file, reason));
+    }
+    Ok(written.access)
+}
+
 impl Entry {
+    /// Whether its folder is the team's folder `team`, or is not known to be another one: it is not
+    /// found, or it is not followed ([`really_in`]). One whose path is not whole is of nobody.
+    fn may_be_in(&self, team: &Path) -> bool {
+        let Some(folder) = self.folder.as_ref().filter(|folder| folder.is_absolute()) else {
+            return false;
+        };
+        let written = really_in(folder).and_then(|folder| FolderRoot::of(&folder).ok());
+        match (written, FolderRoot::of(team).ok()) {
+            (Some(written), Some(team)) => written == team,
+            (None, _) | (_, None) => true,
+        }
+    }
+
     /// `None`: it is of a folder that is not open, or that is not the one that was written.
     fn granted(self, teams: &[TeamFolder]) -> Option<Granted> {
         let team = match &self.folder {
