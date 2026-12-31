@@ -1,6 +1,7 @@
 //! What is kept of the cookies after closing the app, and what someone would try with its files.
 
 use std::path::Path;
+use std::sync::mpsc;
 
 use spelaion_files::Secret;
 use spelaion_files::keychain::KeychainError;
@@ -508,7 +509,7 @@ fn once_they_are_let_go_of_another_has_them_and_the_first_writes_none() {
     let file = computer.with_one(PROD, "sid=1");
     let first = computer.app();
     assert_eq!(sent(&first, PROD, now()).as_deref(), Some("sid=1"));
-    first.let_go();
+    assert!(first.let_go(DAY));
     let second = computer.app();
     assert_eq!(sent(&second, PROD, now()).as_deref(), Some("sid=1"));
     assert_eq!(second.kept(&own(PROD)).problem, None);
@@ -532,9 +533,57 @@ fn once_they_are_let_go_of_another_has_them_and_the_first_writes_none() {
     // Also one that had never looked at them.
     drop((first, second));
     let third = computer.app();
-    third.let_go();
+    assert!(third.let_go(DAY));
     assert_eq!(sent(&third, PROD, now()), None);
     assert_eq!(sent(&computer.app(), PROD, now()).as_deref(), Some("sid=1"));
+}
+
+/// A keychain that asks the person, who has not answered yet.
+struct Asking {
+    asked: mpsc::Sender<()>,
+    /// The other end goes when they answer.
+    answer: Mutex<mpsc::Receiver<()>>,
+}
+
+impl Keychain for Asking {
+    fn available(&self) -> bool {
+        true
+    }
+    fn get(&self, _: &str) -> Result<Option<Secret>, KeychainError> {
+        self.asked.send(()).unwrap();
+        let _ = self.answer.lock().unwrap().recv();
+        Err(stuck())
+    }
+    fn set(&self, _: &str, _: &Secret) -> Result<(), KeychainError> {
+        Err(stuck())
+    }
+    fn delete(&self, _: &str) -> Result<(), KeychainError> {
+        Err(stuck())
+    }
+}
+
+/// The app would not start again, nor could its window be closed.
+#[test]
+fn a_keychain_that_never_answers_does_not_stop_it_from_letting_go() {
+    let computer = Computer::new();
+    computer.with_one(PROD, "sid=1");
+    let (asked, is_asked) = mpsc::channel();
+    let (person, answer) = mpsc::channel();
+    let answer = Mutex::new(answer);
+    let keychain = Arc::new(Asking { asked, answer });
+    let app = Cookies::kept_in(computer.folder(), keychain, now() - DAY);
+    std::thread::scope(|threads| {
+        let app = &app;
+        threads.spawn(|| app.open(&own(PROD), now()));
+        is_asked.recv().unwrap();
+        let (tell, told) = mpsc::channel();
+        threads.spawn(move || tell.send(app.let_go(Duration::from_millis(50))));
+        let told = told.recv_timeout(Duration::from_secs(20));
+        drop(person);
+        assert_eq!(told, Ok(false));
+    });
+    // With nobody to wait for, it does.
+    assert!(app.let_go(DAY));
 }
 
 #[test]

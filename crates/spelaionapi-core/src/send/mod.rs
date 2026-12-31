@@ -275,9 +275,11 @@ impl Client {
     }
 
     /// Leaves the cookies that are kept to the program that starts now, in place of this one, which
-    /// writes none after.
+    /// writes none after. It takes some seconds at most: a keychain that asks the person does not
+    /// stop the app from starting again.
     pub fn let_go_of_cookies(&self) {
-        self.shared.cookies.let_go();
+        const MOST: Duration = Duration::from_secs(5);
+        self.shared.cookies.let_go(MOST);
     }
 
     /// Takes out of every file the cookies that nobody used for too long, also of the environments

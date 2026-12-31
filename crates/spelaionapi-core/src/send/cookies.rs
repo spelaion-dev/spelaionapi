@@ -256,11 +256,9 @@ impl Cookies {
     }
 
     /// Leaves the files to the next program. Nothing is kept from here on: the ones that there are
-    /// go on in memory.
-    pub fn let_go(&self) {
-        if let Some(files) = &self.files {
-            files.let_go();
-        }
+    /// go on in memory. It waits for what is being written, for `most` at most. Whether it did.
+    pub fn let_go(&self, most: Duration) -> bool {
+        self.files.as_ref().is_none_or(|files| files.let_go(most))
     }
 
     pub fn forget_old(&self, now: SystemTime) {

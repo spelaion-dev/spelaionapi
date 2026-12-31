@@ -6,8 +6,10 @@ use std::collections::HashMap;
 use std::fs::TryLockError;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
-use std::time::{Duration, SystemTime};
+use std::sync::{
+    Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard, TryLockError as Busy,
+};
+use std::time::{Duration, Instant, SystemTime};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
 use aws_lc_rs::rand;
@@ -159,9 +161,23 @@ impl Files {
     }
 
     /// Leaves the files, as they are, to the next program: from here on this one has none. It waits
-    /// for what is being written.
-    pub fn let_go(&self) {
-        *self.claim.write().unwrap_or_else(PoisonError::into_inner) = Some(Err(KeptProblem::InUse));
+    /// for what is being written, but no longer than `most`: a keychain may be asking the person,
+    /// for as long as they take. Whether it let go: if not, all goes on as it was.
+    pub fn let_go(&self, most: Duration) -> bool {
+        let start = Instant::now();
+        loop {
+            let mut claim = match self.claim.try_write() {
+                Ok(claim) => claim,
+                Err(Busy::Poisoned(claim)) => claim.into_inner(),
+                Err(Busy::WouldBlock) if start.elapsed() < most => {
+                    std::thread::sleep(Duration::from_millis(5));
+                    continue;
+                }
+                Err(Busy::WouldBlock) => return false,
+            };
+            *claim = Some(Err(KeptProblem::InUse));
+            return true;
+        }
     }
 
     fn of(&self, environment: &str) -> Arc<Mutex<File>> {
