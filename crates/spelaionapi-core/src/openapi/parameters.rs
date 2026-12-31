@@ -9,10 +9,10 @@ use indexmap::IndexMap;
 use super::bodies::{Kind, as_fields, of_a_form};
 use super::documents::{At, decoded};
 use super::node::{Fields, Node};
-use super::reader::{Reader, Says, TooMuch, has_secret, short};
+use super::reader::{Reader, Says, TooMuch, has_secret};
 use super::samples::{LARGEST, Samples, kind, said_by};
 use crate::collections::{Request, Row, is_variable_name};
-use crate::postman::{What, for_people};
+use crate::postman::What;
 use crate::secrets::Said;
 
 /// The headers that a parameter cannot say, as OpenAPI has it: the body and who sends it do.
@@ -415,8 +415,9 @@ impl<'a> Reader<'a> {
                 found.fields.entry(name).or_insert(says);
             }
             for name in schema.list("required") {
-                self.spend(0)?;
-                found.required.extend(name.node.as_text());
+                let name = name.node.as_text().unwrap_or_default();
+                self.spend(name.len())?;
+                found.required.insert(name);
             }
             for part in schema.list("allOf") {
                 self.spend(0)?;
@@ -477,7 +478,7 @@ impl<'a> Reader<'a> {
                     None => None,
                 };
                 if let (None, Some(elsewhere)) = (&value, example.text("externalValue")) {
-                    let elsewhere = short(&for_people(elsewhere));
+                    let elsewhere = self.shown(elsewhere);
                     self.leave_out(place, What::Elsewhere(elsewhere))?;
                 }
             }
@@ -631,7 +632,7 @@ impl<'a> Reader<'a> {
 
     /// What there is more than one of, and only the first is here.
     pub fn leave_other(&mut self, place: &[String], other: &str) -> Result<(), TooMuch> {
-        self.leave_out(place, What::OtherBody(short(&for_people(other))))
+        self.leave_out(place, What::OtherBody(self.shown(other)))
     }
 }
 

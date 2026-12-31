@@ -3,7 +3,7 @@
 
 use super::documents::{At, parsed};
 use super::node::{Fields, Node, as_json, as_xml, on_one_line};
-use super::reader::{Reader, TooMuch, is_worth, short};
+use super::reader::{Reader, TooMuch, is_worth};
 use super::samples::{LARGEST, Samples, said_by};
 use crate::collections::{Body, Content, Part, Request, with_lf};
 use crate::postman::{What, for_people};
@@ -284,7 +284,7 @@ impl<'a> Reader<'a> {
                     };
                 }
                 (None, Some(elsewhere)) => {
-                    let elsewhere = short(&for_people(elsewhere));
+                    let elsewhere = self.shown(elsewhere);
                     self.leave_out(place, What::Elsewhere(elsewhere))?;
                 }
                 (None, None) => {}
@@ -421,22 +421,10 @@ impl<'a> Reader<'a> {
                 values.insert(name, value);
             }
         }
-        let content_type = |name: &str| {
-            let own = media.get("encoding").and_then(|all| all.get(name));
-            let own = own.and_then(|own| own.text("contentType"))?;
-            let is_one = !own.contains([',', '*', '{', '\n', '\r']) && for_people(own) == own;
-            is_one.then(|| own.trim().to_owned())
-        };
-        let rows = self.form(values, &samples.secret, None, place)?;
-        let of_a_row = |row: crate::collections::Row| Part {
-            content_type: content_type(&row.name),
-            name: row.name,
-            value: row.value,
-            file: None,
-            enabled: row.enabled,
-            description: row.description,
-        };
-        let mut parts: Vec<Part> = rows.into_iter().map(of_a_row).collect();
+        let mut parts = Vec::new();
+        for row in self.form(values, &samples.secret, None, place)? {
+            parts.push(self.part(row, media)?);
+        }
         for name in files {
             // Its name is looked at as any other.
             let row = self.form(
@@ -450,11 +438,29 @@ impl<'a> Reader<'a> {
                 parts.push(Part {
                     value: None,
                     file: Some(CHOOSE.to_owned()),
-                    ..of_a_row(row)
+                    ..self.part(row, media)?
                 });
             }
         }
         Ok(parts)
+    }
+
+    /// The part `row` of a body, with the type that `media` says that it has.
+    fn part(&mut self, row: crate::collections::Row, media: At<'a>) -> Result<Part, TooMuch> {
+        let own = media.get("encoding").and_then(|all| all.get(&row.name));
+        let own = own.and_then(|own| own.text("contentType"));
+        // It is kept in each request that has it.
+        self.keep(own.map_or(0, str::len))?;
+        let is_one =
+            |own: &&str| !own.contains([',', '*', '{', '\n', '\r']) && for_people(own) == **own;
+        Ok(Part {
+            content_type: own.filter(is_one).map(|own| own.trim().to_owned()),
+            name: row.name,
+            value: row.value,
+            file: None,
+            enabled: row.enabled,
+            description: row.description,
+        })
     }
 }
 

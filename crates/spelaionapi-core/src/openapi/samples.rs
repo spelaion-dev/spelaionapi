@@ -27,6 +27,8 @@ const MOST_LOOKS: usize = 200_000;
 const LOOK: usize = 8;
 /// How many of them reading a pattern costs.
 const PATTERN: usize = 2_000;
+/// What reading a text as a JSON costs besides its letters, in looks at the document.
+const PARSED: usize = 300;
 
 /// What is written by an example of a request, and what it was made of.
 pub(super) struct Samples<'a> {
@@ -249,7 +251,9 @@ impl<'a> Samples<'a> {
         if !text.contains(['{', '[', '<', ':', '=']) {
             return true;
         }
+        // Thousands of schemas can be beside the same one, and it is read for each.
         if text.trim_start().starts_with(['{', '['])
+            && self.documents.looks.look(PARSED + text.len())
             && let Ok(says @ (Node::Fields(_) | Node::List(_))) = parsed(text)
         {
             return self.mark(&says, schema, name);
@@ -448,6 +452,16 @@ impl<'a> Samples<'a> {
             return;
         }
         let xml = schema.get("xml");
+        // Each one of a list has a name too.
+        let items = matches!(value, Node::List(_)).then(|| schema.get("items"));
+        let items = items.flatten().and_then(|items| self.follow(items));
+        let of_each = items.and_then(|items| items.get("xml"));
+        // Before they are put together: thousands of fields can have the same one.
+        let names = [xml, of_each].into_iter().flatten();
+        let names = names.flat_map(|xml| [xml.text("name"), xml.text("prefix")]);
+        if !self.take(names.flatten().map(str::len).sum()) {
+            return;
+        }
         let called = |xml: Option<At<'a>>, own: &str| {
             let name = xml.and_then(|xml| xml.text("name")).unwrap_or(own);
             match xml.and_then(|xml| xml.text("prefix")) {
@@ -462,8 +476,7 @@ impl<'a> Samples<'a> {
             None => xml.is_some_and(|xml| xml.is_true(before)),
         };
         if matches!(value, Node::List(_)) {
-            let items = schema.get("items").and_then(|items| self.follow(items));
-            let each = called(items.and_then(|items| items.get("xml")), own);
+            let each = called(of_each, own);
             if is("element", "wrapped") {
                 let inside = Fields::from_iter([(each, value)]);
                 fields.insert(called(xml, own), Node::Fields(inside));
