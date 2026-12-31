@@ -317,6 +317,37 @@ fn what_is_written_inside_is_found_with_its_place() {
     assert_eq!(place.others, 1);
 }
 
+/// One that is written encoded is found by what its table shows.
+#[test]
+fn a_parameter_is_found_by_what_it_says() {
+    let person = Person::new();
+    person.write(
+        "me/apis/shop/marked.toml",
+        &format!(
+            "schema_version = 1\nmethod = \"GET\"\nurl = \"http://a\"\nquery = [{{ name = \"filter%5Bcolor%5D\", value = \"dark%2Cred\", encoded = true }}, {{ name = \"api%5Fkey\", value = \"{SECRET}\", encoded = true }}]\n"
+        ),
+    );
+    let expected = (
+        "marked".to_owned(),
+        Part::Parameter,
+        "filter[color]=dark,red".to_owned(),
+    );
+    for text in ["filter[color]", "dark,red", "color]=dark"] {
+        assert_eq!(
+            person.inside(text),
+            std::slice::from_ref(&expected),
+            "{text}"
+        );
+    }
+    for text in ["%5bcolor", "dark%2c", SECRET] {
+        assert_eq!(person.inside(text), [], "{text}");
+    }
+    let [(_, _, line)] = &person.inside("api_key")[..] else {
+        panic!("its name is no secret");
+    };
+    assert!(!line.contains("hunter2"), "{line}");
+}
+
 #[test]
 fn a_long_line_is_shown_around_what_is_found() {
     let person = Person::new();

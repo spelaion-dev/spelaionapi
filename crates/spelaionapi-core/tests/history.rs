@@ -12,7 +12,8 @@ use servers::*;
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::{
-    ApiKeyPlace, Auth, Body, CollectionsFolder, Content, Part, Request, Row,
+    ApiKeyPlace, Auth, Body, CollectionsFolder, Content, HowSent, OnlyHttp, Part, Request, Row,
+    Times,
 };
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, SavedRequest, Step, Unsent};
 use spelaionapi_core::history::{BodyKept, History, Outcome, Past, Sought};
@@ -510,6 +511,13 @@ async fn a_send_that_failed_says_why_without_its_secrets() {
 async fn what_is_kept_can_be_sent_as_it_was_and_is_not_sent_by_seeing_it() {
     let person = Person::new();
     let server = telltale().await;
+    let how = HowSent {
+        follow_redirects: Some(true),
+        max_redirects: Some(3),
+        http_version: Some(OnlyHttp::Http1_1),
+        send_cookies: Some(false),
+        accept_cookies: Some(false),
+    };
     let draft = Draft {
         path: [("id".to_owned(), "7".to_owned())].into(),
         headers: vec![Row::new("X-Used", "{{kept}}")],
@@ -518,6 +526,7 @@ async fn what_is_kept_can_be_sent_as_it_was_and_is_not_sent_by_seeing_it() {
             text: "{\"a\": \"{{password}}\"}".into(),
             variables: true,
         })),
+        options: how.with(Times::default()),
         ..to(&server, "/u/{id}?q=a%20b")
     };
     let (past, _) = person.send(draft.clone(), "", true).await;
@@ -534,6 +543,7 @@ async fn what_is_kept_can_be_sent_as_it_was_and_is_not_sent_by_seeing_it() {
         (draft.address, draft.path, draft.headers)
     );
     assert_eq!((kept.auth, kept.body), (draft.auth, draft.body));
+    assert_eq!(kept.how, how);
     assert!(kept.missing.is_empty() && !kept.without_body);
 }
 

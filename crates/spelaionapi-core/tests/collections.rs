@@ -1297,6 +1297,116 @@ fn a_tab_that_changes_a_parameter_leaves_the_mark_of_the_others() {
     );
 }
 
+/// As `enabled = true`: it says what a row with nothing says.
+#[test]
+fn a_mark_that_is_written_to_say_no_stays() {
+    let team = Team::empty();
+    let before = format!(
+        "{GET}query = [\n  {{ name = \"a\", value = \"1%2C\", encoded = false }}, # a text\n  {{ name = \"a\", value = \"2\" }}, # two\n  {{ name = \"b\", value = \"3\" }}, # three\n]\n"
+    );
+    team.write("c/r.toml", &before);
+    team.change("c/r", |request| request.query[2].value = Some("4".into()))
+        .unwrap();
+    let after = team.read("c/r.toml");
+    let (removed, added) = diff(&before, &after);
+    assert_eq!(removed, [r#"  { name = "b", value = "3" }, # three"#]);
+    assert_eq!(added, [r#"  { name = "b", value = "4" }, # three"#]);
+
+    // It is the same row wherever it goes, and whatever else it says then.
+    team.change("c/r", |request| request.query.swap(0, 1))
+        .unwrap();
+    team.change("c/r", |request| {
+        request.query[1].description = Some("d".into())
+    })
+    .unwrap();
+    assert_eq!(
+        team.read("c/r.toml"),
+        format!(
+            "{GET}query = [\n  {{ name = \"a\", value = \"2\" }}, # two\n  {{ name = \"a\", value = \"1%2C\", encoded = false, description = \"d\" }}, # a text\n  {{ name = \"b\", value = \"4\" }}, # three\n]\n"
+        )
+    );
+    team.change("c/r", |request| request.query[1].encoded = true)
+        .unwrap();
+    assert!(team.read("c/r.toml").contains("encoded = true, desc"));
+
+    let table = format!(
+        "{GET}[[query]] # a text\nname = \"a\"\nvalue = \"1\"\nencoded = false\n[[query]]\nname = \"b\"\n"
+    );
+    team.write("c/r.toml", &table);
+    team.change("c/r", |request| request.query[0].value = Some("2".into()))
+        .unwrap();
+    let expected = table.replace("\"1\"", "\"2\"");
+    assert_eq!(team.read("c/r.toml"), expected);
+}
+
+#[test]
+fn of_two_rows_that_are_the_same_but_for_the_mark_each_keeps_its_comment() {
+    let team = Team::empty();
+    let marked = r#"  { name = "q", value = "a%2C", encoded = true }, # it is signed"#;
+    let text = r#"  { name = "q", value = "a%2C" }, # it is a text"#;
+    for (gone, stays) in [(0, text), (1, marked)] {
+        team.write(
+            "c/r.toml",
+            &format!("{GET}query = [\n{marked}\n{text}\n]\n"),
+        );
+        team.change("c/r", |request| {
+            request.query.remove(gone);
+        })
+        .unwrap();
+        let expected = format!("{GET}query = [\n{stays}\n]\n");
+        assert_eq!(team.read("c/r.toml"), expected);
+    }
+}
+
+#[test]
+fn how_a_tab_is_sent_changes_only_its_own_lines() {
+    let team = Team::empty();
+    let before = format!(
+        "{GET}[options]\n# It fails with the other.\nhttp_version = \"1.1\" # only it\nmax_redirects = 3 # enough\nsend_cookies = false # none\naccept_cookies = false # nor here\n"
+    );
+    let save = |change: fn(&mut Edited)| {
+        team.write("c/r.toml", &before);
+        let was = team.request("c/r");
+        let mut edited = Edited::of(&was);
+        change(&mut edited);
+        let now = edited.over(Some(&was));
+        team.folder().save_request("c/r", Some(&was), &now).unwrap();
+        let (removed, added) = diff(&before, &team.read("c/r.toml"));
+        (removed.join("|"), added.join("|"))
+    };
+    let of = |removed: &str, added: &str| (removed.to_owned(), added.to_owned());
+    assert_eq!(save(|tab| tab.url = "/other".into()).1, r#"url = "/other""#);
+    assert_eq!(
+        save(|tab| tab.how.http_version = Some(OnlyHttp::Http2)),
+        of(
+            r#"http_version = "1.1" # only it"#,
+            r#"http_version = "2" # only it"#
+        )
+    );
+    assert_eq!(
+        save(|tab| tab.how.http_version = None),
+        of(
+            r#"# It fails with the other.|http_version = "1.1" # only it"#,
+            ""
+        )
+    );
+    assert_eq!(
+        save(|tab| tab.how.max_redirects = Some(4)),
+        of("max_redirects = 3 # enough", "max_redirects = 4 # enough")
+    );
+    assert_eq!(
+        save(|tab| tab.how.send_cookies = None),
+        of("send_cookies = false # none", "")
+    );
+    assert_eq!(
+        save(|tab| tab.how.accept_cookies = Some(true)),
+        of(
+            "accept_cookies = false # nor here",
+            "accept_cookies = true # nor here"
+        )
+    );
+}
+
 #[test]
 fn the_times_of_a_tab_change_only_their_own_lines() {
     let team = Team::empty();

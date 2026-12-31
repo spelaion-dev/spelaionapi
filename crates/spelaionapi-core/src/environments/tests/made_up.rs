@@ -2,7 +2,7 @@
 //! to get around what it cannot be in (ADR-008).
 
 use super::*;
-use crate::collections::Auth;
+use crate::collections::{Auth, Parameter};
 
 fn not_made_up(name: &str) -> NotSent {
     NotSent::Draft(DraftProblem::NotMadeUp { name: name.into() })
@@ -239,6 +239,36 @@ fn what_is_made_up_adds_nothing_to_an_address() {
             sent.query_pairs().any(|(_, value)| value.starts_with('#')),
             "{sent}"
         );
+    }
+}
+
+/// Nor ends a `%` that is before it, which would be another letter.
+#[test]
+fn what_is_made_up_in_a_query_is_read_as_a_text() {
+    let person = Person::with("");
+    person.write(
+        "personal/apis/c/_folder.toml",
+        "base_url = \"https://a.test\"",
+    );
+    let files = CollectionsFolder::new(&person.personal(), spelaion_files::FileOf::Person);
+    const SEVEN: &str = "{{$randomInt:7:7}}";
+    for (written, goes) in [
+        (format!("a={SEVEN}"), "a=7"),
+        (format!("a=x%2C{SEVEN}+{SEVEN}"), "a=x%2C7+7"),
+        (format!("a=%4{SEVEN}"), "a=%2547"),
+        (format!("a=%{SEVEN}{SEVEN}"), "a=%2577"),
+        (format!("%4{SEVEN}=b"), "%2547=b"),
+    ] {
+        // Typed, and once it is saved.
+        let row = Parameter::typed(&written).written();
+        for query in [&written, &row] {
+            for (server, in_a_folder) in [("https://a.test", false), ("", true)] {
+                let mut unsent = person.unsent(get(&format!("{server}/?{query}")));
+                unsent.given = in_a_folder.then(|| files.given_in("c").unwrap());
+                let sent = target(&ready(unsent.prepare(&person.sources()).unwrap()));
+                assert_eq!(sent, format!("https://a.test/?{goes}"), "{query}");
+            }
+        }
     }
 }
 

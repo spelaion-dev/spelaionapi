@@ -248,6 +248,13 @@ fn what_a_request_says_of_cookies_and_of_its_address_arrives() {
         sends(one(false, "1+2%2C3")),
         "GET http://a.example/?a=1+2%2C3&b\n"
     );
+    // Its app writes a `,` of a value as it is, and nothing else of what was encoded.
+    assert_eq!(
+        sends(one(true, "1+2%2C3%2c4%2F5")),
+        "GET http://a.example/?a=1%2B2,3,4%2F5&b\n"
+    );
+    let named = json!({ "parameters": [{ "name": "a%2Cb", "value": "1" }] });
+    assert_eq!(sends(named), "GET http://a.example/?a%2Cb=1\n");
     let (_, told) = file(one(false, "{{ x }}"));
     assert_eq!(
         told.iter()

@@ -611,6 +611,11 @@ mod tests {
         let Some(Written { edited, .. }) = &back[0].written else {
             panic!("nothing came back");
         };
+        let marked = Parameter {
+            encoded: true,
+            ..Parameter::new("api%5Fkey", "")
+        };
+        assert_eq!(edited.query[0], marked);
         assert_eq!(edited.headers[1].value.as_deref(), Some("{{key}}"));
         assert!(edited.body == Some(Body::Json(text("{\"password\": \"\", \"a\": 1}"))));
         // They are still told of until somebody writes them.
@@ -803,6 +808,41 @@ mod tests {
             }
         ));
         assert!(back[0].written.is_some());
+    }
+
+    /// `again` fails when the file that is written has `hunter1`.
+    #[test]
+    fn a_secret_parameter_is_the_one_of_the_file_only_with_the_same_mark() {
+        let person = Person::new();
+        let query =
+            "query = [{ name = \"token\", value = \"hunter1%2C\", encoded = true }]\n[path]";
+        let says = FILE_SAYS.replace("[path]", query);
+        person.write(&says);
+        let marked = Parameter {
+            encoded: true,
+            ..Parameter::new("token", "hunter1%2C")
+        };
+        let tab = person.tab(|edited| edited.method = "PUT".into());
+        let (back, lost) = person.again(std::slice::from_ref(&tab));
+        assert_eq!(lost, [[""; 0]]);
+        assert_eq!(back[0].written.as_ref().unwrap().edited.query, [marked]);
+
+        // Without it, the same letters are sent in another way: it is another secret.
+        let text = person.tab(|edited| edited.query[0].encoded = false);
+        let (back, lost) = person.again(&[text]);
+        assert_eq!(lost, [["token"]]);
+        let now = &back[0].written.as_ref().unwrap().edited.query;
+        assert_eq!(*now, [Parameter::new("token", "")]);
+
+        // And a file that lost it says something else.
+        person.again(&[tab]);
+        person.write(&says.replace(", encoded = true", ""));
+        let back = person.restore();
+        assert!(matches!(
+            back[0].place,
+            RestoredPlace::Saved { is_same: false, .. }
+        ));
+        assert!(back[0].missing.contains(&"token".to_owned()));
     }
 
     #[test]

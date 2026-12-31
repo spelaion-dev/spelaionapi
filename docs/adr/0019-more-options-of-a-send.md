@@ -167,6 +167,9 @@ and besides:
   the rows that need it are so.
 - **A value that is encoded already cannot be in a variable.** It has to be decoded there, and what
   is sent has all its signs encoded, which is how most signatures are made.
+- **A variable no longer ends a `%` that is before it.** What is typed as `%{{x}}` or `%4{{x}}` goes
+  as `%25` or `%254` and then what `x` is worth; before this, with an `x` that was `41`, `%{{x}}`
+  was an `A`. Whoever used it so has to write the letter in the variable.
 - An importer keeps the settings of redirects, of the version and of cookies, where the other format
   has them, instead of saying that they were left out.
 
