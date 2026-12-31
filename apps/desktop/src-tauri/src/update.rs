@@ -25,6 +25,7 @@ use tauri_specta::Event;
 use crate::answers::blocking;
 use crate::error::{CmdResult, CommandError};
 use crate::open_tabs::Keeping;
+use crate::sends::Sends;
 use crate::window::WindowClosing;
 
 /// Whether this build can update itself, and the update on its way.
@@ -214,6 +215,7 @@ pub async fn install_update(
     app: AppHandle,
     updates: State<'_, Updates>,
     keeping: State<'_, Keeping>,
+    sends: State<'_, Sends>,
     closing: State<'_, WindowClosing>,
 ) -> CmdResult<()> {
     let alone = updates.alone()?;
@@ -238,6 +240,13 @@ pub async fn install_update(
     }
     // The one that starts now finds everything free.
     keeping.let_go();
+    let client = sends.client().clone();
+    // What is being written ends before. If this fails the app starts again all the same.
+    let _ = blocking(move || {
+        client.let_go_of_cookies();
+        Ok(())
+    })
+    .await;
     drop((alone, held));
     app.restart();
 }

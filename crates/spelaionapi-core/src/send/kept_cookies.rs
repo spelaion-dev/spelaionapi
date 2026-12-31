@@ -6,7 +6,7 @@ use std::collections::HashMap;
 use std::fs::TryLockError;
 use std::io::{self, Read as _};
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock, RwLockReadGuard};
 use std::time::{Duration, SystemTime};
 
 use aws_lc_rs::aead::{AES_256_GCM, Aad, NONCE_LEN, Nonce, RandomizedNonceKey};
@@ -59,6 +59,9 @@ impl From<KeychainError> for KeptProblem {
 
 type Key = [u8; 32];
 
+/// The file that says whose all the others are, or why they are not of this program.
+type Claim = Result<std::fs::File, KeptProblem>;
+
 /// What is known of the file of an environment.
 #[derive(Default)]
 enum File {
@@ -91,9 +94,10 @@ pub(super) struct Files {
     /// When the app was built.
     built: SystemTime,
     keychain: Arc<dyn Keychain>,
-    /// Tried once, the first time that a file is needed. Locked until this goes, or the program
-    /// ends however it ends.
-    claim: OnceLock<Result<std::fs::File, KeptProblem>>,
+    /// Tried once, the first time that a file is needed. Locked until it is let go of, or the
+    /// program ends however it ends. Whoever touches a file or a key reads this meanwhile, and
+    /// takes the lock of the file before: the other way around two could wait for each other.
+    claim: RwLock<Option<Claim>>,
     /// By the name of the file. Each has its own lock: one that waits stops no other.
     all: Mutex<HashMap<String, Arc<Mutex<File>>>>,
 }
@@ -108,7 +112,7 @@ impl Files {
             folder,
             built,
             keychain,
-            claim: OnceLock::new(),
+            claim: RwLock::default(),
             all: Mutex::default(),
         }
     }
@@ -118,27 +122,46 @@ impl Files {
         now < self.built
     }
 
-    /// Whether the files are of this program. With no claim none is read nor written.
-    fn claimed(&self) -> Result<(), KeptProblem> {
-        let claim = self.claim.get_or_init(|| {
-            let not_read = |error: io::Error| KeptProblem::NotRead(error.to_string());
-            let file = self.folder.with_extension("lock");
-            if let Some(folder) = file.parent() {
-                std::fs::create_dir_all(folder).map_err(not_read)?;
-            }
-            let claim = std::fs::File::options()
-                .create(true)
-                .truncate(false)
-                .write(true)
-                .open(file)
-                .map_err(not_read)?;
-            match claim.try_lock() {
-                Ok(()) => Ok(claim),
-                Err(TryLockError::WouldBlock) => Err(KeptProblem::InUse),
-                Err(TryLockError::Error(error)) => Err(not_read(error)),
-            }
-        });
-        claim.as_ref().map(|_| ()).map_err(Clone::clone)
+    /// Whether the files are of this program, and they are for as long as what it gives is held.
+    /// With no claim none is read nor written.
+    fn claimed(&self) -> Result<RwLockReadGuard<'_, Option<Claim>>, KeptProblem> {
+        let read = || self.claim.read().unwrap_or_else(PoisonError::into_inner);
+        if read().is_none() {
+            let mut claim = self.claim.write().unwrap_or_else(PoisonError::into_inner);
+            claim.get_or_insert_with(|| self.new_claim());
+        }
+        let claim = read();
+        match &*claim {
+            Some(Ok(_)) => Ok(claim),
+            Some(Err(problem)) => Err(problem.clone()),
+            // Never: it was tried above.
+            None => Err(KeptProblem::InUse),
+        }
+    }
+
+    fn new_claim(&self) -> Claim {
+        let not_read = |error: io::Error| KeptProblem::NotRead(error.to_string());
+        let file = self.folder.with_extension("lock");
+        if let Some(folder) = file.parent() {
+            std::fs::create_dir_all(folder).map_err(not_read)?;
+        }
+        let claim = std::fs::File::options()
+            .create(true)
+            .truncate(false)
+            .write(true)
+            .open(file)
+            .map_err(not_read)?;
+        match claim.try_lock() {
+            Ok(()) => Ok(claim),
+            Err(TryLockError::WouldBlock) => Err(KeptProblem::InUse),
+            Err(TryLockError::Error(error)) => Err(not_read(error)),
+        }
+    }
+
+    /// Leaves the files, as they are, to the next program: from here on this one has none. It waits
+    /// for what is being written.
+    pub fn let_go(&self) {
+        *self.claim.write().unwrap_or_else(PoisonError::into_inner) = Some(Err(KeptProblem::InUse));
     }
 
     fn of(&self, environment: &str) -> Arc<Mutex<File>> {
@@ -179,15 +202,18 @@ impl Files {
     }
 
     fn read(&self, environment: &str) -> (File, Option<Vec<u8>>) {
-        if let Err(problem) = self.claimed() {
-            let is_there = self.is_there(environment);
-            let file = if is_there {
-                File::Closed(problem)
-            } else {
-                File::Off
-            };
-            return (file, None);
-        }
+        let _claim = match self.claimed() {
+            Ok(claim) => claim,
+            Err(problem) => {
+                let is_there = self.is_there(environment);
+                let file = if is_there {
+                    File::Closed(problem)
+                } else {
+                    File::Off
+                };
+                return (file, None);
+            }
+        };
         let written = match read_up_to(LARGEST, &self.path(environment)) {
             Ok(written) => written,
             Err(error) if error.kind() == io::ErrorKind::NotFound => return (File::Off, None),
@@ -238,7 +264,7 @@ impl Files {
             File::On { .. } => return Ok(()),
             File::Closed(problem) => return Err(problem.clone()),
         }
-        self.claimed()?;
+        let _claim = self.claimed()?;
         let key = self.new_key(environment)?;
         let written = match text() {
             None => self.write(environment, START),
@@ -257,8 +283,8 @@ impl Files {
     }
 
     /// Deletes the key of an environment, and then its file: without it nobody opens what is left.
-    /// While the key cannot be deleted all is as it was, for it to be told again the next time. With
-    /// a file that cannot be, they are still kept, as when the app opens again: with a new key.
+    /// While one of them cannot be deleted all is as it was, for it to be told again the next time:
+    /// they are still kept, and what the file has too, so its key is put back.
     pub fn turn_off(&self, environment: &str) -> Result<(), KeptProblem> {
         let file = self.of(environment);
         let mut file = locked(&file);
@@ -268,21 +294,36 @@ impl Files {
             *file = File::Off;
             return Ok(());
         }
-        self.claimed()?;
+        let _claim = self.claimed()?;
         // `forget` takes having no keychain for having forgotten.
         if !self.keychain.available() {
             return Err(KeychainError::Unavailable.into());
         }
+        // One that cannot be read is not put back, and is deleted all the same.
+        let was = self.keychain.get(&entry(environment)).ok().flatten();
         forget(self.keychain.as_ref(), &entry(environment), &[])?;
         match std::fs::remove_file(self.path(environment)) {
             Ok(()) => {}
             Err(error) if error.kind() == io::ErrorKind::NotFound => {}
             Err(error) => {
                 let problem = KeptProblem::NotDeleted(error.to_string());
-                *file = File::On {
-                    key: None,
-                    problem: Some(problem.clone()),
-                };
+                let is_back = was.is_some_and(|key| {
+                    remember(self.keychain.as_ref(), &entry(environment), &key).is_ok()
+                });
+                match &mut *file {
+                    // Nobody has looked at what it has: whoever opens it does.
+                    File::Unread | File::Off | File::Closed(_) => {}
+                    File::On { key, problem: own } => {
+                        // With none, the next that is written has a new one.
+                        if !is_back {
+                            *key = None;
+                        }
+                        // What did not open is still not written over by nothing.
+                        if *own != Some(KeptProblem::NotOpened) {
+                            *own = Some(problem.clone());
+                        }
+                    }
+                }
                 return Err(problem);
             }
         }
@@ -296,6 +337,10 @@ impl Files {
         let file = self.of(environment);
         let mut file = locked(&file);
         let File::On { key, problem } = &mut *file else {
+            return;
+        };
+        // They were let go of: what there is now is of the next program.
+        let Ok(_claim) = self.claimed() else {
             return;
         };
         let text = text();
@@ -358,6 +403,9 @@ impl Files {
                 .or_default()
                 .clone();
             let _own = locked(&own);
+            let Ok(_claim) = self.claimed() else {
+                return;
+            };
             // Not `file.metadata()`: on Windows it is of when the folder was listed.
             let Ok(meta) = std::fs::symlink_metadata(&path) else {
                 continue;
