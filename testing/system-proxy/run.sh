@@ -163,18 +163,42 @@ else
   ask=(cargo test --quiet --locked --workspace --test system --)
 fi
 
+# What was said in the last line that has an address, as `PROXIES` has it.
+last_said() {
+  sed -nE 's/^https?:[^ ]* (Ok|Err)\((.*)\)$/\1 \2/p' "$folder/said" | tail -n 1 |
+    sed -E -e 's/^Err .*/error/' -e 's/^Ok \[\]$/direct:\/\//' -e 's/^Ok \["([^"]*)".*/\1/' \
+      -e 's/([^/])\/$/\1/'
+}
+
+# What the settings before said: those of the last check, and none, which is set after each one.
+before=direct://
+
 check() {
   echo "== $1"
-  # The system takes a moment to tell the others. With the whole workspace, what was built for its
-  # tests is used again.
-  sleep 2
-  PROXIES=$2 "${ask[@]}" --ignored --exact --nocapture the_system_says_what_it_was_set_to |
-    tee "$folder/said"
+  local left=15 said
+  while true; do
+    # The system takes a moment to tell the others. With the whole workspace, what was built for
+    # its tests is used again.
+    sleep 2
+    if PROXIES=$2 "${ask[@]}" --ignored --exact --nocapture the_system_says_what_it_was_set_to |
+      tee "$folder/said"; then
+      break
+    fi
+    # Sometimes it takes longer. Only an old answer is waited for: any other wrong one fails now,
+    # and an old one that stays fails in the end.
+    said=$(last_said)
+    left=$((left - 1))
+    if [ "$left" = 0 ] || ! grep -qxF -- "$said" <<< "$before"; then
+      exit 1
+    fi
+    echo "The system still says what it was set to before ($said): it is asked again."
+  done
   # With another name, or if what starts it does not hand on what it is told, nothing fails either.
   if ! grep -q ' 1 passed; 0 failed; 0 ignored;' "$folder/said"; then
     echo "The test that asks the system did not run." >&2
     exit 1
   fi
+  before=$(awk 'NF { print $2 } END { print "direct://" }' <<< "$2")
 }
 
 set_none

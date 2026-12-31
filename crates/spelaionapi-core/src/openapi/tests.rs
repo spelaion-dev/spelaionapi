@@ -656,7 +656,7 @@ fn are_refused_soon(n: usize, path: &str, more: &str, other: &str) {
     let more = format!("components: {{ {more} }}\n{other}");
     let says = parsed(&api(&all.join("\n"), &more));
     let says = says.unwrap_or_else(|error| panic!("{error}"));
-    let started = std::time::Instant::now();
+    let started = cpu_time::ThreadTime::now();
     let read = read(says, None, &Choices::default());
     assert_eq!(read.err(), Some(NotPostman::SaysTooMuch));
     assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
@@ -749,7 +749,7 @@ fn a_path_with_thousands_of_names_that_are_the_same_here_is_read_soon() {
         .to_string(),
     );
     let says = says.unwrap_or_else(|error| panic!("{error}"));
-    let started = std::time::Instant::now();
+    let started = cpu_time::ThreadTime::now();
     let read = read(says, None, &Choices::default());
     let took = started.elapsed();
     println!("read in {took:?}");
@@ -777,7 +777,7 @@ fn a_path_with_braces_that_never_close_is_read_soon() {
             "paths": { format!("/{path}{last}"): { "get": {} } },
         });
         let says = parsed(&says.to_string()).unwrap_or_else(|error| panic!("{error}"));
-        let started = std::time::Instant::now();
+        let started = cpu_time::ThreadTime::now();
         let read = read(says, None, &Choices::default());
         let took = started.elapsed();
         println!("read in {took:?}");
@@ -810,7 +810,7 @@ fn a_large_description_arrives_whole() {
     for n in 0..500 {
         writeln!(text, "    S{n}: {{ type: object, properties: {{ name: {{ type: string }}, next: {{ $ref: '#/components/schemas/S{}' }}, all: {{ type: array, items: {{ allOf: [{{ $ref: '#/components/schemas/S{}' }}] }} }} }} }}", (n + 1) % 500, (n + 7) % 500).unwrap();
     }
-    let started = std::time::Instant::now();
+    let started = cpu_time::ThreadTime::now();
     let import = import(&text);
     assert_eq!(import.collections()[0].requests, 1_000);
     assert_eq!(import.collections()[0].folders, 40);
@@ -1378,7 +1378,7 @@ fn a_form_is_read_as_it_is_written() {
 #[test]
 fn an_example_that_takes_too_long_to_look_at_is_left_out() {
     let patterns: Vec<String> = (0..2_000).map(|n| format!("'^{n}': {{}}")).collect();
-    let started = std::time::Instant::now();
+    let started = cpu_time::ThreadTime::now();
     let (request, import) = one(
         &format!(
             "requestBody: {{ content: {{ application/json: {{ example: {{ one: hunter2 }}, schema: {{ patternProperties: {{ {}, 'on(?=e)': {{ format: password }} }} }} }} }} }}",

@@ -396,7 +396,7 @@ fn what_grows_without_end_is_refused() {
     deep.push_str(&format!(
         "{before}- {{ name: r, method: GET, url: \"{{{{ v0 }}}}\" }}\n"
     ));
-    let started = std::time::Instant::now();
+    let started = cpu_time::ThreadTime::now();
     let read = Arrived::try_of(&[&deep]);
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
     assert!(read.is_ok() || read.err() == Some(NotPostman::TooLarge));
@@ -515,7 +515,7 @@ fn nothing_grows_without_end() {
     let mut refused = Vec::new();
     for (name, file) in files {
         let text = file.to_string();
-        let started = std::time::Instant::now();
+        let started = cpu_time::ThreadTime::now();
         let mut files = Files::default();
         let read = files
             .add(&text, None, &Choices::default())

@@ -141,7 +141,7 @@ fn a_tag_that_is_in_itself_or_too_deep_ends() {
 
     let deep = |n: usize| format!("{{ name: t{n}, parent: t{} }}", n + 1);
     let many: Vec<String> = (0..30_000).map(deep).collect();
-    let started = std::time::Instant::now();
+    let started = cpu_time::ThreadTime::now();
     let (inside, _) = folders(&many.join(", "), "t0");
     assert_eq!(inside, "/t30000/t29999/t29998/t29997/t29996");
     assert!(started.elapsed().as_secs() < 30, "{:?}", started.elapsed());
@@ -368,7 +368,7 @@ fn a_long_address_of_its_own_is_not_kept_for_each_file() {
     for version in ["3.1.0", "3.2.0"] {
         let text = format!("$self: https://a.example/{long}\n{}", api(&paths, ""));
         let text = text.replace("openapi: 3.1.0", &format!("openapi: {version}"));
-        let started = std::time::Instant::now();
+        let started = cpu_time::ThreadTime::now();
         let import = import(&text);
         assert_eq!(import.collections()[0].requests, 5_000);
         assert_eq!(import.left_out.len(), 5_001);

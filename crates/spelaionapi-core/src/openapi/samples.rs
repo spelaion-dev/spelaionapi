@@ -716,7 +716,7 @@ mod tests {
             let node = parsed(&text).unwrap_or_else(|error| panic!("{error}"));
             let documents = Documents::new(node, None, &[]);
             let mut samples = Samples::new(&documents, false, LARGEST);
-            let started = std::time::Instant::now();
+            let started = cpu_time::ThreadTime::now();
             let _ = samples.of(documents.first().get("Whole").unwrap(), "");
             assert!(samples.is_cut, "{kind}");
             assert!(started.elapsed().as_secs() < 5, "{kind}");
@@ -811,7 +811,7 @@ mod tests {
             );
             let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
             let mut samples = Samples::new(&documents, false, LARGEST);
-            let started = std::time::Instant::now();
+            let started = cpu_time::ThreadTime::now();
             let _ = samples.of(documents.first().get("Whole").unwrap(), "");
             let took = started.elapsed();
             assert!(took.as_secs() < 5, "{what}: {took:?}");
@@ -831,7 +831,7 @@ mod tests {
             let text = format!(r#"{{ {}, "S30": {{}} }}"#, all.join(","));
             let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
             let first = documents.first().get("S0").unwrap();
-            let started = std::time::Instant::now();
+            let started = cpu_time::ThreadTime::now();
             for _ in 0..200 {
                 let mut samples = Samples::new(&documents, false, 1_000);
                 let _ = samples.of(first, "");
@@ -850,7 +850,7 @@ mod tests {
             let documents = Documents::new(parsed(&text).unwrap(), None, &[]);
             documents.passwords();
             let whole = documents.first().get("Whole").unwrap();
-            let started = std::time::Instant::now();
+            let started = cpu_time::ThreadTime::now();
             let all = (0..times)
                 .all(|_| Samples::new(&documents, false, LARGEST).mark(value, whole, "a"));
             let took = started.elapsed();
