@@ -515,6 +515,8 @@ mod tests {
             "curl \\\n  -H ´X-Api-Key: key1´ \\\n  https://a.example/2",
             "curl key1== https://a.example/2",
             "curl -d 'a 'https://a.example/2' -H 'X-Api-Key: key1 -H 'X-A: b'",
+            "curl -d 'a 'https://a.example/2' --header 'X-Api-Key: key1",
+            "curl -d 'a b --header 'X-Api-Key: key1 'https://a.example/2'",
         ] {
             let (found, _) =
                 commands_in(&format!("\n\n{good}\n{bad}\n{good}\n"), Whose::Unknown, 9);
@@ -735,6 +737,20 @@ mod tests {
         let all: String = (0..50).map(|at| format!("$(a \"b{at}\")")).collect();
         let pasted = read_curl(&format!("curl \"https://a.example/{all}\""), None).unwrap();
         assert_eq!(pasted.shell, Shell::Bash);
+    }
+
+    #[test]
+    fn a_text_that_ends_in_a_name_is_no_header() {
+        for one in [
+            "curl -H'Expect:' localhost/1",
+            "curl -HAccept: localhost/1",
+            "curl -d 'For Ana: the list:' localhost/1",
+            "curl --data-raw 'a: b\nTo: c\n  Of:' localhost/1",
+            "curl -H 'X-A: a b: c:' localhost/1",
+        ] {
+            let read = read_curl(one, None).map(|pasted| pasted.address);
+            assert_eq!(read.as_deref(), Ok("http://localhost/1"), "{one}");
+        }
     }
 
     #[test]

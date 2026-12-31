@@ -3,7 +3,7 @@
 
 use super::reading::{NotCurl, Pasted};
 use super::whose::{Order, Whose, read_best, starts_a_curl};
-use super::words::first_word;
+use super::words::{first_word, where_it_goes};
 
 /// What is in a text, in its order. It may hold a secret: it has no `Debug`.
 pub(crate) enum InAText {
@@ -58,13 +58,11 @@ pub(super) fn read_all(text: &str, whose: Whose, most: usize) -> (Vec<InAText>, 
             return (found, true, cost);
         }
         // Where the output of the one before goes: its name is no command.
-        let is_where_it_goes = left.starts_with(['<', '>']);
+        let goes = where_it_goes(left);
+        let is_where_it_goes = goes.is_some();
         // `>&1` goes where another does.
-        let start = if is_where_it_goes {
-            left.trim_start_matches(['<', '>', '&']).trim_start()
-        } else {
-            left
-        };
+        let start = goes.map_or(left, |goes| goes.trim_start_matches(['<', '>', '&']));
+        let start = start.trim_start();
         // As documents write one: `$ curl …`.
         let start = start.strip_prefix("$ ").unwrap_or(start);
         let reading = read_best(start, order, false);
@@ -276,6 +274,14 @@ mod tests {
             "GET https://a.example/2",
         ];
         assert_eq!(read(text), found);
+    }
+
+    /// The digits before a `>` are passed at once: one by one, each time all that are left.
+    #[test]
+    fn many_digits_before_a_sign_are_read_once() {
+        let text = format!("curl https://a.example/1 {}>a\n", "2".repeat(1_000_000));
+        let (found, _) = commands_in(&text, Whose::Unknown, 9);
+        assert_eq!(found.len(), 1);
     }
 
     #[test]

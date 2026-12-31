@@ -191,6 +191,27 @@ fn has_a_header(address: &str) -> bool {
         })
 }
 
+/// Whether `word` goes on after what it says, up to the name of a header of the command:
+/// `a https://… -H X-Api-Key:`, as a quote that is not closed leaves it. What the header says is the
+/// next word.
+fn ends_in_another_header(word: &str) -> bool {
+    let between = [' ', '\n', '=', '"', '\''];
+    let Some(word) = word.strip_suffix(':') else {
+        return false;
+    };
+    let (before, name) = word.split_at(word.rfind(between).map_or(0, |at| at + 1));
+    let is_short = |one: &str| one.starts_with('-') && !one.starts_with("--");
+    if !before.is_empty() && is_short(name) && name.contains('H') {
+        return true;
+    }
+    let before = before.trim_end_matches(between);
+    let (before, option) = before.split_at(before.rfind(between).map_or(0, |at| at + 1));
+    let is_a_header = option.ends_with("-H")
+        || option.ends_with("header")
+        || (is_short(option) && option.ends_with('H'));
+    !before.is_empty() && !name.is_empty() && is_a_header
+}
+
 /// Whether `address` says by itself that it is one.
 fn has_a_scheme(address: &str) -> bool {
     address.contains("://") || address.starts_with("{{")
@@ -291,8 +312,7 @@ impl Asked {
         // it, up to the name of a header, and its value is the next word.
         let pairs = words.iter().zip(words.iter().skip(1));
         self.has_a_value_alone = pairs.into_iter().any(|(word, next)| {
-            let ends_in_a_name = word.ends_with(':') && has_a_header(word);
-            ends_in_a_name && !next.starts_with('-') && !has_a_scheme(next)
+            ends_in_another_header(word) && !next.starts_with('-') && !has_a_scheme(next)
         });
         let mut only_addresses = false;
         while let Some(word) = words.pop_front() {
