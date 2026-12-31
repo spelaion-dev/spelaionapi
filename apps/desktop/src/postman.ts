@@ -1,7 +1,7 @@
 // What an import says before anything is written: what does not arrive as it was, by kind, each
-// with where it was.
+// with where it was; and what a browser sent, by kind too, for the person to choose.
 import type { TFunction } from "i18next";
-import type { PostmanLeftOutItem_Serialize as PostmanLeftOutItem, PostmanWhatItem_Serialize as PostmanWhatItem, ProblemReasonItem_Serialize as ProblemReasonItem } from "./bindings";
+import type { PostmanLeftOutItem_Serialize as PostmanLeftOutItem, PostmanWhatItem_Serialize as PostmanWhatItem, ProblemReasonItem_Serialize as ProblemReasonItem, SentItem } from "./bindings";
 
 type Say = TFunction<"shell">;
 /** Why a request cannot be one here, in words. */
@@ -24,7 +24,10 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "certificate":
     case "proxy":
     case "bodyCut":
+    case "otherAddress":
       return null;
+    case "notUnderstood":
+      return what.line === null ? null : t("postman.line", { line: what.line });
     case "examples":
     case "checks":
       return String(what.count);
@@ -53,6 +56,10 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "tokenAsked":
     case "serverVariable":
     case "noHost":
+    case "browserHeader":
+    case "literalBraces":
+    case "otherCommand":
+    case "notRun":
       return what.name;
     case "renamed":
     case "folderVariableMoved":
@@ -81,4 +88,30 @@ export function groupsOf(t: Say, reason: Reason, leftOut: readonly PostmanLeftOu
     else items.push(text);
   }
   return [...groups].map(([kind, items]) => ({ kind, items }));
+}
+
+export type SentKind = SentItem["kind"];
+/** What a browser sent of a kind: the place of each one, which is what it is chosen by. */
+export type SentGroup = { readonly kind: SentKind; readonly places: readonly number[] };
+
+/** The first ones are what a person looks for in what a page sends. */
+const SENT_KINDS = ["data", "page", "script", "font", "media", "style", "image"] as const satisfies readonly SentKind[];
+
+export function sentByKind(sent: readonly SentItem[]): readonly SentGroup[] {
+  const all = SENT_KINDS.map((kind) => ({ kind, places: sent.flatMap((one, place) => (one.kind === kind ? [place] : [])) }));
+  return all.filter(({ places }) => places.length > 0);
+}
+
+export function chosenAtFirst(sent: readonly SentItem[]): ReadonlySet<number> {
+  return new Set(sent.flatMap((one, place) => (one.isChosen ? [place] : [])));
+}
+
+/** What is chosen once the ones in `places` arrive, or do not. */
+export function choosing(chosen: ReadonlySet<number>, places: readonly number[], arrive: boolean): ReadonlySet<number> {
+  const next = new Set(chosen);
+  for (const place of places) {
+    if (arrive) next.add(place);
+    else next.delete(place);
+  }
+  return next;
 }

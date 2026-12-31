@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type PostmanItem_Serialize as PostmanItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
 import { type AnswerPlace, USUAL_SIZE } from "./answerPlace";
 import { ActivityBar } from "./components/ActivityBar";
 import { AgentsPanel } from "./components/AgentsPanel";
@@ -83,7 +83,8 @@ type Open =
   /** A cURL command to be read; `text` is one that could not be, pasted in tab `into`. */
   | { readonly kind: "pasteCurl"; readonly text: string; readonly into: number | null }
   | { readonly kind: "copyCurl" | "copyCode"; readonly tab: Draft }
-  | { readonly kind: "importPostman" }
+  /** `pasted` is what several cURL commands have, when they were pasted. */
+  | { readonly kind: "importPostman"; readonly pasted: PostmanItem | null }
   | { readonly kind: "clearHistory" }
   /** In the team's folder `inside`, or with `null` one of the person's. */
   | { readonly kind: "newEnvironment"; readonly inside: string | null }
@@ -497,11 +498,20 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
     }
   };
 
-  /** Shows what a cURL command asks for in a tab. Says why it cannot, in words. */
+  /** Shows what a cURL command asks for in a tab, or what several have before they are imported.
+   *  Says why it cannot, in words. */
   const pasteCurl = async (text: string, shell: ShellItem | null, into: number | null): Promise<string | null> => {
+    const several = await commands.readCurls(text, shell);
+    if (several.status === "error") return errorText(t, several.error);
+    if (several.data !== null) {
+      setDialog({ kind: "importPostman", pasted: several.data });
+      return null;
+    }
     const result = await commands.readCurl(text, shell);
     if (result.status === "error") return errorText(t, result.error);
     setTabs((now) => pasted(now, result.data, into));
+    // The one that it was written in, if it was.
+    setDialog((now) => (now?.kind === "pasteCurl" ? null : now));
     return null;
   };
   const copyAs = (kind: "copyCurl" | "copyCode", id: number) => {
@@ -619,7 +629,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         if (tabs.active !== null) copyAs("copyCode", tabs.active);
         return;
       case "import_postman":
-        setDialog({ kind: "importPostman" });
+        setDialog({ kind: "importPostman", pasted: null });
         return;
       case "new_environment":
         environmentActions.create();
@@ -982,7 +992,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       }
       case "pasteCurl": {
         const { text, into } = dialog;
-        return <PasteCurlDialog text={text} onPaste={(text, shell) => andClose(pasteCurl(text, shell, into))} onCancel={() => setDialog(null)} />;
+        return <PasteCurlDialog text={text} onPaste={(text, shell) => pasteCurl(text, shell, into)} onCancel={() => setDialog(null)} />;
       }
       case "copyCurl": {
         const { tab } = dialog;
@@ -999,6 +1009,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
       case "importPostman":
         return (
           <PostmanDialog
+            pasted={dialog.pasted}
             onImported={async (made) => {
               setDialog(null);
               flushSync(() => setPanel(REQUESTS));

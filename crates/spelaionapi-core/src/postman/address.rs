@@ -8,6 +8,7 @@ use url::form_urlencoded;
 use super::reading::{list, text_of};
 use super::variables::Names;
 use crate::collections::{around_variables, is_variable_name, split_address, start_of_address};
+use crate::made_up;
 
 /// An address in its parts, with its variables as they are called here.
 pub(super) struct Address {
@@ -135,7 +136,8 @@ fn from_parts(url: &Value) -> String {
 
 /// A name or a value of a query, which is encoded again when it is sent.
 pub(super) fn decoded(text: &str) -> String {
-    let one = text.replace('&', "%26").replace('=', "%3D");
+    let one = made_up::for_a_form(text);
+    let one = one.replace('&', "%26").replace('=', "%3D");
     // Whole when it is no text: a byte that is lost cannot be sent.
     let read = form_urlencoded::parse(one.as_bytes()).next();
     match read {

@@ -2,6 +2,8 @@
 //! Nothing is run and nothing is asked of the system: what a shell would put in the place of
 //! something else is said.
 
+use std::collections::HashSet;
+
 use super::Shell;
 use crate::collections::is_variable_name;
 
@@ -15,32 +17,39 @@ pub(super) struct Words {
     pub not_run: Vec<String>,
     /// What comes after the command: another one, or where its output goes.
     pub after: String,
+    /// How long what is left of the text is, from where the command ends.
+    pub left: usize,
+    /// A quote, or what else has an end, is never closed.
+    pub is_open: bool,
+    /// Its quotes are another shell's: one stays where no word has it.
+    pub is_broken: bool,
+    /// It can be so, but it is not how it is written for this shell.
+    pub is_doubtful: bool,
 }
 
-/// Whose quotes `text` has.
-pub(super) fn shell_of(text: &str) -> Shell {
-    let text = text.trim();
-    let goes_on_with = |sign: char| {
-        let mut lines = text.lines().rev().skip(1);
-        lines.any(|line| line.trim_end().ends_with(sign))
-    };
-    let has_escaped_quote = text.contains(" ^\"") || text.contains("\t^\"");
-    if goes_on_with('^') || has_escaped_quote {
-        return Shell::Cmd;
+impl Words {
+    /// Says what is in `text` after the command.
+    pub(super) fn says_what_is_after(&mut self, text: &str) {
+        let after = text[text.len() - self.left..]
+            .trim_matches([';', '\r', '\n', ' ', '\t'])
+            .trim_start_matches([')', ';', ' ']);
+        if !after.starts_with('#') {
+            after.clone_into(&mut self.after);
+        }
     }
-    // In PowerShell `curl` can be another program: who writes for it says `curl.exe`. In its
-    // double quotes `\"` ends the word, so who writes that writes for `cmd`.
-    let first = text.split_whitespace().next().unwrap_or_default();
-    let is_exe = first.trim_matches('"').to_lowercase().ends_with("curl.exe");
-    let is_for_cmd = text.contains("\\\"") && !text.contains('\'');
-    if goes_on_with('`') || text.starts_with("& ") || (is_exe && !is_for_cmd) {
-        return Shell::PowerShell;
-    }
-    if is_exe { Shell::Cmd } else { Shell::Bash }
 }
 
-pub(super) fn split(text: &str, shell: Shell) -> Words {
+#[cfg(test)]
+fn split(text: &str, shell: Shell) -> Words {
     let text = text.trim();
+    let mut read = first_of(text, shell);
+    read.says_what_is_after(text);
+    read
+}
+
+/// The first command of `text`, which has no spaces around it. What is after it is only measured:
+/// a text can have thousands.
+pub(super) fn first_of(text: &str, shell: Shell) -> Words {
     match shell {
         Shell::Bash => bash(text),
         Shell::PowerShell => power_shell(text),
@@ -55,6 +64,8 @@ struct Reader<'a> {
     /// `None` between two words. An empty one is a word too: `''`.
     word: Option<String>,
     read: Words,
+    /// The variables so far.
+    known: HashSet<String>,
 }
 
 impl<'a> Reader<'a> {
@@ -64,6 +75,7 @@ impl<'a> Reader<'a> {
             at: 0,
             word: None,
             read: Words::default(),
+            known: HashSet::new(),
         }
     }
 
@@ -90,6 +102,38 @@ impl<'a> Reader<'a> {
         is_it
     }
 
+    /// Whether a `\` is what comes before.
+    fn is_after_a_slash(&self) -> bool {
+        self.text[..self.at].ends_with('\\')
+    }
+
+    /// Says what the sign after a `^` says of whose the command is: `cmd` has its quotes so, and what
+    /// would end the command.
+    fn is_escaped_for_cmd(&mut self) {
+        let next = self.peek();
+        self.read.is_broken |= next == Some('"');
+        self.read.is_doubtful |= next.is_some_and(|sign| "&|<>%".contains(sign));
+    }
+
+    /// Gives back the `2` of a `2>`: it is no word of the command.
+    fn gives_back_a_stream(&mut self) {
+        let before = &self.text[..self.at];
+        let digits = before.len() - before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let len = digits.max(usize::from(before.ends_with('*')));
+        let is_alone = before[..self.at - len]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
+        if len > 0 && is_alone {
+            self.at -= len;
+            // `cmd` has the whole line in one.
+            self.word = self.word.take().and_then(|mut word| {
+                word.truncate(word.len().saturating_sub(len));
+                (!word.is_empty()).then_some(word)
+            });
+        }
+    }
+
     fn goes_past_line_end(&mut self) -> bool {
         self.goes_past("\r\n") || self.goes_past("\n")
     }
@@ -108,7 +152,7 @@ impl<'a> Reader<'a> {
 
     fn variable(&mut self, name: &str) {
         self.push_str(&format!("{{{{{name}}}}}"));
-        if !self.read.variables.iter().any(|one| one == name) {
+        if self.known.insert(name.to_owned()) {
             self.read.variables.push(name.to_owned());
         }
     }
@@ -121,15 +165,35 @@ impl<'a> Reader<'a> {
         self.at += len;
     }
 
+    /// The same, from its `$`, if it has one, and its `(`.
+    fn not_run_in_parentheses(&mut self) {
+        let from = usize::from(self.left().starts_with('$'));
+        let (len, is_closed) = in_parentheses(&self.left()[from..]);
+        self.read.is_open |= !is_closed;
+        self.not_run(from + len);
+    }
+
     /// The command ends here.
     fn ends(mut self) -> Words {
         self.ends_word();
-        let after = self.left().trim_matches([';', '\r', '\n', ' ', '\t']);
-        if !after.starts_with('#') {
-            after.clone_into(&mut self.read.after);
-        }
+        self.read.left = self.left().len();
         self.read
     }
+}
+
+/// What `text` starts with, up to a space or to what ends a command. The rest is not looked at: a
+/// line can have thousands of them.
+pub(super) fn first_word(text: &str) -> &str {
+    let is_end = |c: char| c.is_whitespace() || ";&|()<>".contains(c);
+    text.split(is_end).next().unwrap_or_default()
+}
+
+/// `text` without the `2` of the `2>` that it starts with, or the `*` of PowerShell's `*>`. `None`:
+/// it does not start with where something goes.
+pub(super) fn where_it_goes(text: &str) -> Option<&str> {
+    let digits = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after = text.strip_prefix('*').unwrap_or(digits);
+    after.starts_with(['<', '>']).then_some(after)
 }
 
 /// How long the name at the start of `text` is, as shells name their variables.
@@ -142,8 +206,9 @@ fn name_len(text: &str) -> usize {
         .unwrap_or(text.len())
 }
 
-/// How long what `text` starts with is, from its `(` to the `)` that closes it.
-fn in_parentheses(text: &str) -> usize {
+/// How long what `text` starts with is, from its `(` to the `)` that closes it, and whether there
+/// is one.
+fn in_parentheses(text: &str) -> (usize, bool) {
     let mut open = 0;
     for (at, letter) in text.char_indices() {
         match letter {
@@ -151,13 +216,13 @@ fn in_parentheses(text: &str) -> usize {
             ')' => {
                 open -= 1;
                 if open == 0 {
-                    return at + 1;
+                    return (at + 1, true);
                 }
             }
             _ => {}
         }
     }
-    text.len()
+    (text.len(), false)
 }
 
 fn bash(text: &str) -> Words {
@@ -172,16 +237,10 @@ fn bash(text: &str) -> Words {
                 let len = reader.left().find('\n').unwrap_or(reader.left().len());
                 reader.at += len;
             }
-            '\n' | ';' | '|' | '&' | '(' | ')' => return reader.ends(),
+            '\n' | ';' | '|' | '&' | '(' | ')' => break,
             '<' | '>' => {
-                // `2>` is where the errors go, and not a word before a `>`.
-                if let Some(word) = &reader.word
-                    && word.bytes().all(|b| b.is_ascii_digit())
-                {
-                    reader.at -= word.len();
-                    reader.word = None;
-                }
-                return reader.ends();
+                reader.gives_back_a_stream();
+                break;
             }
             '\\' => {
                 reader.next();
@@ -194,9 +253,24 @@ fn bash(text: &str) -> Words {
             '\'' => {
                 reader.next();
                 let inside = reader.left();
-                let len = inside.find('\'').unwrap_or(inside.len());
+                let end = inside.find('\'');
+                let len = end.unwrap_or(inside.len());
                 reader.push_str(&inside[..len]);
                 reader.at += (len + 1).min(inside.len());
+                reader.read.is_open |= end.is_none();
+                // PowerShell has `it''s` so.
+                reader.read.is_doubtful |= len > 0 && reader.peek() == Some('\'');
+            }
+            // `cmd` has its quotes so, and a word processor these ones.
+            '^' => {
+                reader.next();
+                reader.is_escaped_for_cmd();
+                reader.push('^');
+            }
+            letter if reader.word.is_none() && is_of_a_text(letter) => {
+                reader.read.is_broken = true;
+                reader.next();
+                reader.push(letter);
             }
             '"' => {
                 reader.next();
@@ -211,16 +285,34 @@ fn bash(text: &str) -> Words {
             }
         }
     }
-    reader.ends()
+    let mut read = reader.ends();
+    // Windows PowerShell needs `'{\"a\": 1}'`, and it is not a JSON here.
+    let is_of_another = |word: &String| word.contains('"') && all_are_escaped(word);
+    read.is_doubtful |= read.words.iter().any(is_of_another);
+    read
+}
+
+/// Whether `letter` is a quote, or what looks like one.
+pub(super) fn is_quote(letter: char) -> bool {
+    SINGLE.contains(&letter) || DOUBLE.contains(&letter) || ['`', '´'].contains(&letter)
+}
+
+/// Whether `letter` is a quote as a word processor writes them.
+fn is_of_a_text(letter: char) -> bool {
+    !['\'', '"'].contains(&letter) && (SINGLE.contains(&letter) || DOUBLE.contains(&letter))
 }
 
 /// Up to the `"` that closes them.
 fn bash_double_quotes(reader: &mut Reader<'_>) {
     reader.push_str("");
+    let from = reader.at;
     while let Some(letter) = reader.peek() {
         match letter {
             '"' => {
+                // `cmd` and PowerShell have a `""` for each one inside.
+                let has_any = reader.at > from;
                 reader.next();
+                reader.read.is_doubtful |= has_any && reader.peek() == Some('"');
                 return;
             }
             '\\' => {
@@ -243,18 +335,26 @@ fn bash_double_quotes(reader: &mut Reader<'_>) {
             }
         }
     }
+    reader.read.is_open = true;
 }
 
 /// A `$` or a `` ` ``, which the shell would put something else in the place of.
 fn bash_expansion(reader: &mut Reader<'_>) {
     let left = reader.left();
     if let Some(inside) = left.strip_prefix('`') {
-        let len = inside.find('`').map_or(left.len(), |at| at + 2);
+        let end = inside.find('`');
+        let len = end.map_or(left.len(), |at| at + 2);
+        // PowerShell goes on in the next line with one, and has its quotes escaped with it.
+        reader.read.is_open |= end.is_none();
+        reader.read.is_broken |= inside.starts_with(['\r', '\n']);
+        reader.read.is_doubtful |= inside.starts_with('"');
         return reader.not_run(len);
     }
     let after = &left[1..];
     if let Some(inside) = after.strip_prefix('{') {
-        let len = inside.find('}').unwrap_or(inside.len());
+        let end = inside.find('}');
+        reader.read.is_open |= end.is_none();
+        let len = end.unwrap_or(inside.len());
         if name_len(inside) == len && len > 0 {
             reader.variable(&inside[..len]);
             reader.at += (len + 3).min(left.len());
@@ -264,12 +364,15 @@ fn bash_expansion(reader: &mut Reader<'_>) {
         return;
     }
     if after.starts_with('(') {
-        return reader.not_run(1 + in_parentheses(after));
+        return reader.not_run_in_parentheses();
     }
     let len = name_len(after);
     if len > 0 {
         reader.variable(&after[..len]);
         reader.at += len + 1;
+        // PowerShell's `$env:NAME`.
+        let is_env = after[..len].eq_ignore_ascii_case("env");
+        reader.read.is_doubtful |= is_env && after[len..].starts_with(':');
     } else if after.starts_with(|c: char| c.is_ascii_digit() || "@*#?$!-".contains(c)) {
         reader.not_run(2);
     } else {
@@ -282,8 +385,10 @@ fn bash_expansion(reader: &mut Reader<'_>) {
 fn bash_escapes(reader: &mut Reader<'_>) {
     // Bytes, not letters: `\xc3\xb1` is one letter.
     let mut bytes: Vec<u8> = Vec::new();
+    let mut is_closed = false;
     while let Some(letter) = reader.next() {
         if letter == '\'' {
+            is_closed = true;
             break;
         }
         if letter != '\\' {
@@ -345,6 +450,7 @@ fn bash_escapes(reader: &mut Reader<'_>) {
         };
         bytes.push(one);
     }
+    reader.read.is_open |= !is_closed;
     reader.push_str(&String::from_utf8_lossy(&bytes));
 }
 
@@ -355,13 +461,18 @@ const DOUBLE: [char; 4] = ['"', '\u{201c}', '\u{201d}', '\u{201e}'];
 /// What `write` puts around a command that needs it.
 const AS_BEFORE: &str = "$PSNativeCommandArgumentPassing = 'Legacy'";
 
+/// What is between a command and the next thing.
+const GAPS: [char; 5] = [';', '\r', '\n', ' ', '\t'];
+
+/// What is after the start of a command that was written by us: its words have the quotes of what
+/// a program is given.
+pub(super) fn after_our_start(text: &str) -> Option<&str> {
+    let inside = text.strip_prefix("& {")?.trim_start();
+    Some(inside.strip_prefix(AS_BEFORE)?.trim_start_matches(GAPS))
+}
+
 fn power_shell(text: &str) -> Words {
-    // Written by us: what is in it has the quotes of what a program is given.
-    let ours = text
-        .strip_prefix("& {")
-        .and_then(|inside| inside.trim_start().strip_prefix(AS_BEFORE))
-        .and_then(|inside| inside.trim_end().strip_suffix('}'))
-        .map(|inside| inside.trim_matches([';', '\r', '\n', ' ', '\t']));
+    let ours = after_our_start(text);
     let is_ours = ours.is_some();
     let mut reader = Reader::new(ours.unwrap_or_else(|| {
         // `& "C:\…\curl.exe"` runs what it says.
@@ -370,6 +481,9 @@ fn power_shell(text: &str) -> Words {
             .filter(|after| !after.starts_with('{'))
             .unwrap_or(text)
     }));
+    let mut as_written = Vec::new();
+    // The last `(` or `{` in a word that is in no quotes, by the word it is in.
+    let mut opened = None;
     while let Some(letter) = reader.peek() {
         match letter {
             ' ' | '\t' | '\r' => {
@@ -380,10 +494,26 @@ fn power_shell(text: &str) -> Words {
                 let len = reader.left().find('\n').unwrap_or(reader.left().len());
                 reader.at += len;
             }
-            '\n' | ';' | '|' | '&' | '>' | ')' | '}' => return reader.ends(),
-            '(' if reader.word.is_none() => {
-                let len = in_parentheses(reader.left());
-                reader.not_run(len);
+            '\n' | ';' | '|' | '&' | '>' | ')' | '}' => {
+                // `https://a/{id}` is one word for the others.
+                let opens = if letter == ')' { '(' } else { '{' };
+                let has_it =
+                    reader.word.is_some() && opened == Some((reader.read.words.len(), opens));
+                reader.read.is_doubtful |= [')', '}'].contains(&letter) && has_it;
+                if letter == '>' {
+                    reader.gives_back_a_stream();
+                }
+                break;
+            }
+            '(' if reader.word.is_none() => reader.not_run_in_parentheses(),
+            '-' if reader.word.is_none() && is_as_written(reader.left()) => {
+                as_written = rest_as_written(&mut reader);
+                break;
+            }
+            '^' => {
+                reader.next();
+                reader.is_escaped_for_cmd();
+                reader.push('^');
             }
             '@' if reader.word.is_none() && here_string(&mut reader) => {}
             '`' => {
@@ -395,8 +525,10 @@ fn power_shell(text: &str) -> Words {
                 }
             }
             letter if SINGLE.contains(&letter) => {
+                reader.read.is_broken |= reader.is_after_a_slash();
                 reader.next();
                 reader.push_str("");
+                let mut is_closed = false;
                 while let Some(letter) = reader.next() {
                     if SINGLE.contains(&letter) {
                         match reader.peek() {
@@ -404,21 +536,29 @@ fn power_shell(text: &str) -> Words {
                                 reader.next();
                                 reader.push(again);
                             }
-                            Some(_) | None => break,
+                            Some(_) | None => {
+                                is_closed = true;
+                                break;
+                            }
                         }
                     } else {
                         reader.push(letter);
                     }
                 }
+                reader.read.is_open |= !is_closed;
             }
             letter if DOUBLE.contains(&letter) => {
+                reader.read.is_broken |= reader.is_after_a_slash();
                 reader.next();
                 reader.push_str("");
+                let mut is_closed = false;
                 while let Some(letter) = reader.peek() {
                     if letter == '$' {
                         power_shell_expansion(&mut reader);
                         continue;
                     }
+                    // The others have a `"` inside so. A folder ends so too: `"C:\a b\"`.
+                    let is_escaped = letter == '"' && reader.is_after_a_slash();
                     reader.next();
                     if letter == '`' {
                         escaped_by_a_tick(&mut reader);
@@ -428,25 +568,73 @@ fn power_shell(text: &str) -> Words {
                                 reader.next();
                                 reader.push(again);
                             }
-                            Some(_) | None => break,
+                            after => {
+                                let goes_on =
+                                    |c: char| !(c.is_whitespace() || ";|&)},".contains(c));
+                                reader.read.is_broken |= is_escaped && after.is_some_and(goes_on);
+                                is_closed = true;
+                                break;
+                            }
                         }
                     } else {
                         reader.push(letter);
                     }
                 }
+                reader.read.is_open |= !is_closed;
             }
             '$' => power_shell_expansion(&mut reader),
             letter => {
+                if ['(', '{'].contains(&letter) {
+                    opened = Some((reader.read.words.len(), letter));
+                }
                 reader.next();
                 reader.push(letter);
             }
         }
     }
+    if is_ours && let Some(after) = reader.left().trim_start_matches(GAPS).strip_prefix('}') {
+        // What closes it is of the command, and what is after that is another.
+        reader.at = reader.text.len() - after.len();
+    }
     let mut read = reader.ends();
     for word in &mut read.words {
         *word = given_to_a_program(word, is_ours);
     }
+    read.words.extend(as_written);
     read
+}
+
+/// Whether `text` starts with the `--%` after which PowerShell gives the rest of a line as it is.
+fn is_as_written(text: &str) -> bool {
+    let after = text.strip_prefix("--%");
+    after.is_some_and(|after| after.is_empty() || after.starts_with(char::is_whitespace))
+}
+
+/// The words that a program makes of what is after a `--%`: up to the end of the line, or to a `|`
+/// that is in no quotes. Only the variables of `cmd` have a value there.
+fn rest_as_written(reader: &mut Reader<'_>) -> Vec<String> {
+    reader.at += "--%".len();
+    let mut in_quotes = false;
+    while let Some(letter) = reader.peek() {
+        match letter {
+            '\n' => break,
+            '|' if !in_quotes => break,
+            '%' if let Some(name) = variable_of_cmd(reader.left()) => {
+                reader.variable(name);
+                reader.at += name.len() + 2;
+            }
+            letter => {
+                in_quotes ^= letter == '"';
+                reader.next();
+                reader.push(letter);
+            }
+        }
+    }
+    let line = reader.word.take().unwrap_or_default();
+    let own = words_of_a_program(line.trim());
+    reader.read.is_open |= own.is_open;
+    reader.read.is_broken |= own.has_other_quotes;
+    own.words
 }
 
 /// What is after a `` ` ``.
@@ -479,7 +667,10 @@ fn here_string(reader: &mut Reader<'_>) -> bool {
         let (len, past) = match lines.find(&end) {
             _ if lines.starts_with(&end[1..]) => (0, 2),
             Some(at) => (at, at + end.len()),
-            None => (lines.len(), lines.len()),
+            None => {
+                reader.read.is_open = true;
+                (lines.len(), lines.len())
+            }
         };
         let text = &lines[..len];
         reader.push_str(text.strip_suffix('\r').unwrap_or(text));
@@ -493,10 +684,14 @@ fn power_shell_expansion(reader: &mut Reader<'_>) {
     let left = reader.left();
     let after = &left[1..];
     if after.starts_with('(') {
-        return reader.not_run(1 + in_parentheses(after));
+        return reader.not_run_in_parentheses();
     }
     let (inside, around) = match after.strip_prefix('{') {
-        Some(inside) => (&inside[..inside.find('}').unwrap_or(inside.len())], 3),
+        Some(inside) => {
+            let end = inside.find('}');
+            reader.read.is_open |= end.is_none();
+            (&inside[..end.unwrap_or(inside.len())], 3)
+        }
         None => (after, 1),
     };
     // `$env:NAME` is of the system, and `$script:name` of a place.
@@ -520,12 +715,16 @@ fn power_shell_expansion(reader: &mut Reader<'_>) {
     reader.at += (whole + around).min(left.len());
 }
 
+/// Whether each `"` of `word` has a `\` before it.
+fn all_are_escaped(word: &str) -> bool {
+    let mut quotes = word.match_indices('"');
+    quotes.all(|(at, _)| word[..at].ends_with('\\'))
+}
+
 /// What a program is given of `word`. Windows PowerShell lets its `"` end a word, so they are
 /// written `\"` for it. `always`: it was written so.
 fn given_to_a_program(word: &str, always: bool) -> String {
-    let is_escaped = |(at, _): (usize, &str)| word[..at].ends_with('\\');
-    let has_any = word.contains('"');
-    if !(always || (has_any && word.match_indices('"').all(is_escaped))) {
+    if !(always || (word.contains('"') && all_are_escaped(word))) {
         return word.to_owned();
     }
     let mut given = String::with_capacity(word.len());
@@ -582,7 +781,11 @@ fn cmd(text: &str) -> Words {
                 reader.next();
             }
             '\n' => break,
-            '&' | '|' | '<' | '>' if !in_quotes => break,
+            '&' | '|' if !in_quotes => break,
+            '<' | '>' if !in_quotes => {
+                reader.gives_back_a_stream();
+                break;
+            }
             letter => {
                 in_quotes ^= letter == '"';
                 reader.next();
@@ -592,7 +795,12 @@ fn cmd(text: &str) -> Words {
     }
     let line = reader.word.take().unwrap_or_default();
     let mut read = reader.ends();
-    read.words = words_of_a_program(&line);
+    let own = words_of_a_program(&line);
+    read.words = own.words;
+    read.is_open = own.is_open;
+    read.is_broken = own.has_other_quotes;
+    // It is what is around the command for PowerShell.
+    read.is_doubtful = own.has_a_loose_end;
     read
 }
 
@@ -609,13 +817,40 @@ fn variable_of_cmd(text: &str) -> Option<&str> {
     (!is_encoded && is_variable_name(name)).then_some(name)
 }
 
-/// The words that a program of Windows makes of its line.
-fn words_of_a_program(line: &str) -> Vec<String> {
+/// What a program of Windows makes of its line.
+struct OfAProgram {
+    words: Vec<String>,
+    /// A quote is not closed.
+    is_open: bool,
+    /// Single ones are letters there, and go around nothing.
+    has_other_quotes: bool,
+    /// A `)` that is in no quotes closes nothing. The quotes are the program's: for `cmd` the text
+    /// of `"{\"a\": \":)\"}"` is out of them.
+    has_a_loose_end: bool,
+}
+
+fn words_of_a_program(line: &str) -> OfAProgram {
+    let is_quote = |c: char| c == '\'' || is_of_a_text(c);
+    let mut has_other_quotes = false;
+    let (mut parentheses, mut has_a_loose_end) = (0_usize, false);
     let mut words = Vec::new();
     let mut word: Option<String> = None;
     let mut in_quotes = false;
     let mut letters = line.chars().peekable();
     while let Some(letter) = letters.next() {
+        if !in_quotes && is_quote(letter) {
+            let is_first = word
+                .as_ref()
+                .is_none_or(|word| ["", "$"].contains(&&**word));
+            let is_last = letters.peek().is_none_or(|next| next.is_whitespace());
+            has_other_quotes |= is_first || is_last;
+        }
+        match letter {
+            '(' if !in_quotes => parentheses += 1,
+            ')' if !in_quotes && parentheses == 0 => has_a_loose_end = true,
+            ')' if !in_quotes => parentheses -= 1,
+            _ => {}
+        }
         match letter {
             ' ' | '\t' if !in_quotes => words.extend(word.take()),
             '\\' => {
@@ -646,7 +881,12 @@ fn words_of_a_program(line: &str) -> Vec<String> {
         }
     }
     words.extend(word);
-    words
+    OfAProgram {
+        words,
+        is_open: in_quotes,
+        has_other_quotes,
+        has_a_loose_end,
+    }
 }
 
 /// `words` as a command that `shell` reads as those words, whatever they have in them. Each
@@ -915,25 +1155,6 @@ mod tests {
         assert_eq!(read.after, "& del *");
         for text in ["^", "%", "%a", "\"", "\\", "^\n", "\"\\"] {
             split(text, Shell::Cmd);
-        }
-    }
-
-    #[test]
-    fn a_shell_is_known_by_its_quotes() {
-        for (text, shell) in [
-            ("curl https://a", Shell::Bash),
-            ("curl 'https://a' \\\n  -H 'a: b'", Shell::Bash),
-            ("curl -d '{\"re\":\"^\"}' https://a", Shell::Bash),
-            ("curl -d \"{\\\"a\\\":1}\" https://a", Shell::Bash),
-            ("curl ^\"https://a^\" ^\n  -H ^\"a: b^\"", Shell::Cmd),
-            ("curl \"https://a\" ^\n  -d b", Shell::Cmd),
-            ("curl.exe -d \"{\\\"a\\\":1}\" https://a", Shell::Cmd),
-            ("curl.exe 'https://a' `\n  -d b", Shell::PowerShell),
-            ("curl.exe -d '{\\\"a\\\":1}' https://a", Shell::PowerShell),
-            ("& { $x = 1; curl.exe a }", Shell::PowerShell),
-            ("", Shell::Bash),
-        ] {
-            assert_eq!(shell_of(text), shell, "{text}");
         }
     }
 

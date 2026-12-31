@@ -14,6 +14,7 @@ use spelaion_files::Secret;
 use super::variables::{Names, named_in};
 use super::{NewVariable, Worth, text_of};
 use crate::collections::{around_variables, variable_names, variables_in};
+use crate::har::{Forgotten, more_in_address, more_in_text, more_in_value};
 use crate::secrets::{
     DEEPEST, Found, Said, by_shape, in_order, is_scheme, places_in_body_with, places_in_text_with,
     places_in_value_with, places_in_variable, replaced,
@@ -134,6 +135,8 @@ pub(crate) struct TakenOut {
     /// Which of them have a secret, by a number made of it: there can be thousands.
     by_secret: std::collections::HashMap<u64, Vec<usize>>,
     numbers: std::hash::RandomState,
+    /// What a browser sent is read with this: no value of a secret is kept then.
+    pub forgotten: Option<Forgotten>,
     /// The variables that a credential is left to: what they are worth is a secret, whatever
     /// their name says.
     pub credentials: BTreeSet<String>,
@@ -148,6 +151,9 @@ impl TakenOut {
     fn variable(&mut self, names: &mut Names, called: &str, secret: &str) -> String {
         use std::hash::BuildHasher as _;
 
+        if let Some(forgotten) = &mut self.forgotten {
+            return forgotten.variable(names, called, secret);
+        }
         let is_it = |one: &&NewVariable| match &one.worth {
             Worth::Secret(kept) => kept.expose() == secret,
             Worth::Text(_) | Worth::Asked => false,
@@ -180,7 +186,10 @@ impl TakenOut {
             now.push_str(&in_strings(&text[from..at.start], strings));
             from = at.end;
             let place = &text[at];
-            if let Some((inside, found)) = inside {
+            if let Some((inside, mut found)) = inside {
+                if self.forgotten.is_some() {
+                    found.extend(more_in_text(&inside));
+                }
                 let quote = in_strings("\"", strings);
                 now.push_str(&quote);
                 now.push_str(&self.cut(names, &inside, found, strings + 1));
@@ -217,8 +226,15 @@ impl TakenOut {
     pub fn value(&mut self, names: &mut Names, name: &str, value: &str) -> String {
         let said = &self.said;
         let look = |value: &str| places_in_value_with(name, value, said);
-        let (left, found) = (left_to(value, look, said), look(value));
+        let (left, mut found) = (left_to(value, look, said), look(value));
         self.named.extend(left);
+        if let Some(forgotten) = &mut self.forgotten {
+            // All of them are one variable: whoever sends it again pastes them once.
+            if name.eq_ignore_ascii_case("cookie") {
+                return forgotten.cookies(names, value);
+            }
+            found.extend(more_in_value(name, value));
+        }
         self.cut(names, value, found, 0)
     }
 
@@ -226,17 +242,24 @@ impl TakenOut {
     pub fn text(&mut self, names: &mut Names, text: &str) -> String {
         let said = &self.said;
         let look = |text: &str| places_in_body_with(text, said);
-        let (left, found) = (left_to(text, look, said), look(text));
+        let (left, mut found) = (left_to(text, look, said), look(text));
         self.named.extend(left);
+        if self.forgotten.is_some() {
+            found.extend(more_in_text(text));
+        }
         self.cut(names, text, found, 0)
     }
 
     /// An address without its query.
     pub fn address(&mut self, names: &mut Names, address: &str) -> String {
-        let found = |address: &str| by_shape(address).collect();
-        let left = left_to(address, found, &self.said);
+        let look = |address: &str| by_shape(address).collect();
+        let left = left_to(address, look, &self.said);
         self.named.extend(left);
-        self.cut(names, address, found(address), 0)
+        let mut found: Vec<Found> = look(address);
+        if self.forgotten.is_some() {
+            found.extend(more_in_address(address));
+        }
+        self.cut(names, address, found, 0)
     }
 
     /// A password, a token or the value of a key: secret whatever it looks like. What this gives

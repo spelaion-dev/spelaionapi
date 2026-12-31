@@ -1,8 +1,10 @@
-//! The collections and environments of Postman and of other programs, and what an OpenAPI
-//! describes, brought here. The core reads them (`spelaionapi_core::importing`) and writes them
+//! The collections and environments of Postman and of other programs, what an OpenAPI describes,
+//! what a browser saved of a page's traffic (HAR), files of requests (`.http`) and lists of cURL
+//! commands, brought here. The core reads them (`spelaionapi_core::importing`) and writes them
 //! (`spelaionapi_core::postman`); what was read stays here between the two, and the page only gets
 //! what there is of it: a name or a count, and never what a secret is worth.
 
+use std::collections::BTreeSet;
 use std::path::PathBuf;
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 
@@ -13,14 +15,17 @@ use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
 use spelaionapi_core::collections::CollectionsFolder;
 use spelaionapi_core::environments::EnvironmentsFolder;
-use spelaionapi_core::importing::{ReadFiles, read_files};
+use spelaionapi_core::importing::{
+    Forgotten, ReadFiles, Sent, SentKind, read_commands, read_files,
+};
 use spelaionapi_core::openapi::{Choices, FoldersBy, NamedBy};
 use spelaionapi_core::personal_folder;
-use spelaionapi_core::postman::{Import, LeftOut, NotPostman, SecretsGo, What};
+use spelaionapi_core::postman::{LeftOut, NotPostman, SecretsGo, What};
 use spelaionapi_desktop_macros::command;
 use tauri::{State, WebviewWindow};
 
 use crate::answers::blocking;
+use crate::curl::ShellItem;
 use crate::error::{CmdResult, CommandError};
 use crate::problems::FileProblemItem;
 use crate::requests::{Requests, chosen_files};
@@ -33,7 +38,7 @@ pub struct ReadImport(Arc<Mutex<Pending>>);
 struct Pending {
     /// How many were read: a dialog only writes what it shows.
     turn: u32,
-    import: Option<Arc<Import>>,
+    read: Option<Arc<ReadFiles>>,
 }
 
 impl ReadImport {
@@ -41,22 +46,22 @@ impl ReadImport {
         self.0.lock().unwrap_or_else(PoisonError::into_inner)
     }
 
-    fn keep(&self, import: Import) -> u32 {
+    fn keep(&self, read: ReadFiles) -> u32 {
         let mut pending = self.pending();
         pending.turn += 1;
-        pending.import = Some(Arc::new(import));
+        pending.read = Some(Arc::new(read));
         pending.turn
     }
 
-    fn of(&self, turn: u32) -> Option<Arc<Import>> {
+    fn of(&self, turn: u32) -> Option<Arc<ReadFiles>> {
         let pending = self.pending();
-        (pending.turn == turn).then(|| pending.import.clone())?
+        (pending.turn == turn).then(|| pending.read.clone())?
     }
 
     fn forget(&self, turn: u32) {
         let mut pending = self.pending();
         if pending.turn == turn {
-            pending.import = None;
+            pending.read = None;
         }
     }
 }
@@ -74,6 +79,10 @@ pub struct PostmanItem {
     pub left_out: Vec<PostmanLeftOutItem>,
     /// The variables that the requests use and that no environment has.
     pub no_value: Vec<String>,
+    /// What a browser sent. Each one is chosen by its place here.
+    pub sent: Vec<SentItem>,
+    /// The secrets of what a browser sent, which are not kept.
+    pub forgotten: Vec<ForgottenItem>,
     /// When one of the files is an OpenAPI: what can be chosen of it.
     pub openapi: Option<OpenapiItem>,
 }
@@ -123,6 +132,70 @@ impl From<OpenapiChoicesItem> for Choices {
             },
             files: item.files,
         }
+    }
+}
+
+/// A request that a browser sent.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SentItem {
+    pub method: String,
+    pub name: String,
+    pub server: String,
+    pub kind: SentKindItem,
+    /// Whether it arrives when the person says nothing.
+    pub is_chosen: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub enum SentKindItem {
+    Data,
+    Page,
+    Script,
+    Style,
+    Image,
+    Font,
+    Media,
+}
+
+impl From<SentKind> for SentKindItem {
+    fn from(kind: SentKind) -> Self {
+        match kind {
+            SentKind::Data => Self::Data,
+            SentKind::Page => Self::Page,
+            SentKind::Script => Self::Script,
+            SentKind::Style => Self::Style,
+            SentKind::Image => Self::Image,
+            SentKind::Font => Self::Font,
+            SentKind::Media => Self::Media,
+        }
+    }
+}
+
+impl From<Sent> for SentItem {
+    fn from(sent: Sent) -> Self {
+        Self {
+            method: sent.method,
+            name: sent.name,
+            server: sent.server,
+            kind: sent.kind.into(),
+            is_chosen: sent.is_chosen,
+        }
+    }
+}
+
+/// How many secrets that were sent to a server are not kept.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+pub struct ForgottenItem {
+    pub server: String,
+    #[specta(type = Number)]
+    pub secrets: usize,
+}
+
+impl From<Forgotten> for ForgottenItem {
+    fn from(Forgotten { server, secrets }: Forgotten) -> Self {
+        Self { server, secrets }
     }
 }
 
@@ -262,6 +335,23 @@ pub enum PostmanWhatItem {
     NoHost {
         name: String,
     },
+    BrowserHeader {
+        name: String,
+    },
+    LiteralBraces {
+        name: String,
+    },
+    OtherCommand {
+        name: String,
+    },
+    NotUnderstood {
+        #[specta(type = Option<Number>)]
+        line: Option<usize>,
+    },
+    OtherAddress,
+    NotRun {
+        name: String,
+    },
 }
 
 impl From<&What> for PostmanWhatItem {
@@ -319,6 +409,12 @@ impl From<&What> for PostmanWhatItem {
             What::TokenAsked(name) => Self::TokenAsked { name: own(name) },
             What::ServerVariable(name) => Self::ServerVariable { name: own(name) },
             What::NoHost(name) => Self::NoHost { name: own(name) },
+            What::BrowserHeader(name) => Self::BrowserHeader { name: own(name) },
+            What::LiteralBraces(name) => Self::LiteralBraces { name: own(name) },
+            What::OtherCommand(name) => Self::OtherCommand { name: own(name) },
+            What::NotUnderstood(line) => Self::NotUnderstood { line: *line },
+            What::OtherAddress => Self::OtherAddress,
+            What::NotRun(name) => Self::NotRun { name: own(name) },
         }
     }
 }
@@ -333,11 +429,13 @@ impl From<&LeftOut> for PostmanLeftOutItem {
 }
 
 impl PostmanItem {
-    fn of(ReadFiles { import, described }: &ReadFiles) -> Self {
+    /// What arrives with the requests that are `chosen` of the ones that a browser sent.
+    fn of(turn: u32, read: &ReadFiles, chosen: &BTreeSet<usize>) -> Self {
+        let import = read.import(chosen);
         let collections = import.collections().into_iter();
         let environments = import.environments().into_iter();
         Self {
-            turn: 0,
+            turn,
             collections: collections
                 .map(|one| PostmanCollectionItem {
                     name: one.name,
@@ -354,12 +452,27 @@ impl PostmanItem {
                 .collect(),
             has_secrets_to_keep: import.has_secrets_to_keep(),
             left_out: import.left_out.iter().map(Into::into).collect(),
-            no_value: import.no_value.clone(),
-            openapi: described.as_ref().map(|described| OpenapiItem {
+            sent: read.sent().into_iter().map(Into::into).collect(),
+            forgotten: read.forgotten(chosen).into_iter().map(Into::into).collect(),
+            openapi: read.described.as_ref().map(|described| OpenapiItem {
                 files: described.files.clone(),
             }),
+            no_value: import.no_value,
         }
     }
+}
+
+/// What was read, until the person chooses.
+fn at_first(read: ReadFiles, reading: &ReadImport) -> PostmanItem {
+    let sent = read.sent().into_iter().enumerate();
+    let chosen = sent.filter(|(_, one)| one.is_chosen);
+    let shown = PostmanItem::of(0, &read, &chosen.map(|(at, _)| at).collect());
+    let turn = reading.keep(read);
+    PostmanItem { turn, ..shown }
+}
+
+fn places(chosen: Vec<u32>) -> BTreeSet<usize> {
+    chosen.into_iter().map(|at| at as usize).collect()
 }
 
 /// Why a file is not one that can be imported.
@@ -372,6 +485,7 @@ pub enum NotPostmanItem {
     OldFormat,
     TooLarge,
     TooMany,
+    TooManyRequests,
     Unreadable { detail: String },
     Swagger,
     OpenapiVersion { version: String },
@@ -387,6 +501,7 @@ impl From<NotPostman> for NotPostmanItem {
             NotPostman::OldFormat => Self::OldFormat,
             NotPostman::TooLarge => Self::TooLarge,
             NotPostman::TooMany => Self::TooMany,
+            NotPostman::TooManyRequests => Self::TooManyRequests,
             NotPostman::Unreadable { detail } => Self::Unreadable { detail },
             NotPostman::Swagger => Self::Swagger,
             NotPostman::OpenapiVersion { version } => Self::OpenapiVersion { version },
@@ -445,24 +560,61 @@ pub async fn read_postman(
                 file: error.file,
                 problem: error.problem.into(),
             })?;
-        let shown = PostmanItem::of(&read);
-        let turn = reading.keep(read.import);
-        Ok(PostmanItem { turn, ..shown })
+        Ok(at_first(read, &reading))
     })
     .await
 }
 
-/// Writes what was read, in new collections and environments: all of it, or nothing.
+/// Reads a text that the person pasted, as `read_postman` reads a file: nothing when it has fewer
+/// than two cURL commands. With no `shell`, its quotes say whose they are.
+#[command]
+pub async fn read_curls(
+    text: String,
+    shell: Option<ShellItem>,
+    reading: State<'_, ReadImport>,
+) -> CmdResult<Option<PostmanItem>> {
+    let reading = reading.inner().clone();
+    blocking(move || {
+        let read = read_commands(&text, shell.map(Into::into));
+        let read = read.map_err(|problem| CommandError::NotPostman {
+            file: "cURL".to_owned(),
+            problem: problem.into(),
+        })?;
+        Ok(read.map(|read| at_first(read, &reading)))
+    })
+    .await
+}
+
+/// Says what arrives of what was read when only the `chosen` ones of what a browser sent do.
+/// Nothing is written.
+#[command]
+pub async fn choose_postman(
+    turn: u32,
+    chosen: Vec<u32>,
+    reading: State<'_, ReadImport>,
+) -> CmdResult<PostmanItem> {
+    let reading = reading.inner().clone();
+    blocking(move || {
+        let read = reading.of(turn).ok_or(CommandError::NothingRead)?;
+        Ok(PostmanItem::of(turn, &read, &places(chosen)))
+    })
+    .await
+}
+
+/// Writes what was read, in new collections and environments: all of it, or nothing. Of what a
+/// browser sent, only the `chosen` ones.
 #[command]
 pub async fn import_postman(
     turn: u32,
+    chosen: Vec<u32>,
     secrets: SecretsGoItem,
     reading: State<'_, ReadImport>,
     requests: State<'_, Requests>,
 ) -> CmdResult<ImportedItem> {
     let (reading, requests) = (reading.inner().clone(), requests.inner().clone());
     blocking(move || {
-        let import = reading.of(turn).ok_or(CommandError::NothingRead)?;
+        let read = reading.of(turn).ok_or(CommandError::NothingRead)?;
+        let import = read.import(&places(chosen));
         // Nothing else is done to the files meanwhile.
         let _held = requests.known();
         let keychain = SecretSources::system().keychain;

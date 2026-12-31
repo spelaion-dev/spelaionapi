@@ -1,8 +1,12 @@
 //! What other programs have, as ours: which one each file is of, and what every one of them
 //! needs (API-114). Postman's files are read in `postman`, and those of the others each in a
-//! folder with its name. What the others have is said as Postman says it and read there, so one
-//! place alone decides what is a secret; an OpenAPI is read in `openapi`, whole.
+//! folder with its name: what a browser saves of a page's traffic in `har`, and the files of
+//! requests of VS Code and of JetBrains in `http_files`. What all but an OpenAPI have is said as
+//! Postman says it and read there, so one place alone decides what is a secret; of what a browser
+//! sent, `har` finds more. An OpenAPI is read in `openapi`, whole.
 //!
+//! - `commands`: a text with many cURL commands.
+//! - `items`: a request as Postman says it, for the ones that are a request and little more.
 //! - `yaml`: a YAML that comes from anybody, with a limit to what it grows to.
 //! - `levels`: folders and requests, with what each gives to what is in it.
 //! - `order`: in which order each program shows them.
@@ -11,7 +15,9 @@
 //! - `flat`: a variable with others inside.
 //! - `json`: a JSON with comments.
 
+mod commands;
 mod flat;
+mod items;
 mod json;
 mod levels;
 mod order;
@@ -22,11 +28,14 @@ pub(crate) mod tests;
 pub(crate) mod yaml;
 
 use std::collections::{BTreeMap, BTreeSet};
+use std::ffi::OsStr;
 use std::path::Path;
 
 use serde_json::Value;
 
+pub(crate) use commands::not_in_it;
 pub(crate) use flat::Flat;
+pub(crate) use items::{item_of, title_of};
 pub(crate) use json::{without_comments, without_last_commas};
 pub(crate) use levels::{
     Body, Common, DEEPEST, Folder, Headers, Language, Part, Request, Row, Theirs, Who, Wins,
@@ -35,9 +44,16 @@ pub(crate) use levels::{
 pub(crate) use order::{Key, Sequence};
 pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};
 
+use crate::curl::{Shell, Whose};
+pub use crate::har::Kind as SentKind;
+use crate::har::Recorded;
 use crate::openapi::{Choices, Described};
 use crate::postman::{Import, Kind, NotPostman, NotRead, kind_in, put_together, read_file};
-use crate::{bruno, hoppscotch, insomnia, openapi, yaak};
+use crate::{bruno, har, hoppscotch, http_files, insomnia, openapi, yaak};
+
+/// The most requests that are read of a HAR, of a file of requests or of a list of commands. Each
+/// one is a file here, and a row in a window.
+pub(crate) const MOST: usize = 5_000;
 
 /// What has been read of each program, still apart.
 #[derive(Default)]
@@ -50,18 +66,73 @@ struct Files {
     hoppscotch: Vec<Value>,
     openapi: Vec<Import>,
     described: Option<Described>,
+    /// Files of requests, and lists of commands.
+    requests: Vec<Import>,
+    recorded: Vec<Recorded>,
 }
 
-/// What some files have, still in no file of ours.
+/// What some files have, still in no file of ours. It has their secrets, but for those of what a
+/// browser sent, which are not kept: it has no `Debug`.
 pub struct ReadFiles {
-    pub import: Import,
+    /// All that arrives whatever is chosen, still apart.
+    whole: Vec<Import>,
+    recorded: Vec<Recorded>,
     /// When one of them is an OpenAPI.
     pub described: Option<Described>,
 }
 
-/// Reads some files of any of these programs, the folders of Bruno's collections, and some
-/// OpenAPI as `choices` says, together. Nothing is written, and nothing that they name
-/// is read unless `choices` has it.
+/// A request that a browser sent, for the person to say whether it arrives.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Sent {
+    pub method: String,
+    /// The path of its address, with no secret.
+    pub name: String,
+    pub server: String,
+    pub kind: SentKind,
+    /// Whether it arrives when nobody says another thing.
+    pub is_chosen: bool,
+}
+
+/// How many secrets were left behind of what was sent to a server.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Forgotten {
+    pub server: String,
+    pub secrets: usize,
+}
+
+impl ReadFiles {
+    /// What a browser sent, in its order. Each one is chosen by its place here.
+    pub fn sent(&self) -> Vec<Sent> {
+        self.recorded.iter().flat_map(Recorded::sent).collect()
+    }
+
+    /// What arrives with the requests that are `chosen` of the ones of `sent`.
+    pub fn import(&self, chosen: &BTreeSet<usize>) -> Import {
+        let recorded = self.each(chosen).map(|(one, chosen)| one.import(&chosen));
+        joined(self.whole.iter().cloned().chain(recorded).collect())
+    }
+
+    /// The secrets that the `chosen` ones had, whose values are nowhere now.
+    pub fn forgotten(&self, chosen: &BTreeSet<usize>) -> Vec<Forgotten> {
+        let each = self.each(chosen);
+        each.flat_map(|(one, chosen)| one.forgotten(&chosen))
+            .collect()
+    }
+
+    fn each(&self, chosen: &BTreeSet<usize>) -> impl Iterator<Item = (&Recorded, BTreeSet<usize>)> {
+        let mut from = 0;
+        self.recorded.iter().map(move |one| {
+            let to = from + one.len();
+            let own = chosen.range(from..to).map(|at| at - from).collect();
+            from = to;
+            (one, own)
+        })
+    }
+}
+
+/// Reads some files of any of those programs, the folders of Bruno's collections, and some OpenAPI
+/// as `choices` says, together. Nothing is written, nothing is run, and nothing that they name is
+/// read unless `choices` has it.
 pub fn read_files(files: &[impl AsRef<Path>], choices: &Choices) -> Result<ReadFiles, NotRead> {
     let mut found = Files::default();
     for file in files {
@@ -86,6 +157,34 @@ pub fn read_files(files: &[impl AsRef<Path>], choices: &Choices) -> Result<ReadF
     })
 }
 
+/// Reads a text that somebody pasted, when it has more than one cURL command.
+pub fn read_commands(text: &str, shell: Option<Shell>) -> Result<Option<ReadFiles>, NotPostman> {
+    let import = commands::read("cURL", text, Whose::from(shell), 2)?;
+    Ok(import.map(|import| ReadFiles {
+        whole: vec![import],
+        recorded: Vec::new(),
+        described: None,
+    }))
+}
+
+/// Whether `path` ends in one of these, in capitals or not.
+fn ends_in(path: Option<&Path>, all: &[&str]) -> bool {
+    let own = path.and_then(Path::extension).and_then(OsStr::to_str);
+    own.is_some_and(|own| all.iter().any(|one| own.eq_ignore_ascii_case(one)))
+}
+
+/// Whose commands the file `path` has, when what it ends in says it.
+fn whose(path: Option<&Path>) -> Whose {
+    let of = [
+        (Shell::Cmd, ["bat", "cmd"].as_slice()),
+        (Shell::PowerShell, &["ps1"]),
+        (Shell::Bash, &["sh", "bash", "zsh"]),
+    ];
+    let mut of = of.into_iter();
+    of.find_map(|(shell, ends)| ends_in(path, ends).then_some(Whose::Likely(shell)))
+        .unwrap_or(Whose::Unknown)
+}
+
 impl Files {
     /// What `text` says, which is in the file `path`.
     fn add(
@@ -95,6 +194,12 @@ impl Files {
         choices: &Choices,
     ) -> Result<(), NotPostman> {
         let text = text.trim_start_matches('\u{feff}');
+        let title = path.and_then(Path::file_stem).unwrap_or_default();
+        let title = title.to_string_lossy();
+        if ends_in(path, &["http", "rest"]) {
+            self.requests.push(http_files::read(&title, text)?);
+            return Ok(());
+        }
         let is_json = text.trim_start().starts_with(['{', '[']);
         let says: Value = if is_json {
             serde_json::from_str(text).map_err(|error| NotPostman::NotJson {
@@ -102,7 +207,24 @@ impl Files {
                 detail: format!("line {}, column {}", error.line(), error.column()),
             })?
         } else {
-            yaml::read(text).map_err(|detail| NotPostman::NotYaml { detail })?
+            let read: Result<Value, String> = yaml::read(text);
+            // A command can be read as a YAML too, and one that is of a program can have commands
+            // in what it tells people.
+            let is_of_a_program = read.as_ref().is_ok_and(|says| {
+                insomnia::is_one(says)
+                    || bruno::is_one(says)
+                    || openapi::is_one(says)
+                    || yaak::is_one(says)
+                    || hoppscotch::is_one(says)
+            });
+            if !is_of_a_program
+                && !ends_in(path, &["yaml", "yml"])
+                && let Some(import) = commands::read(&title, text, whose(path), 1)?
+            {
+                self.requests.push(import);
+                return Ok(());
+            }
+            read.map_err(|detail| NotPostman::NotYaml { detail })?
         };
         if insomnia::is_one(&says) {
             self.insomnia.push(says);
@@ -121,6 +243,8 @@ impl Files {
             self.yaak.push(says);
         } else if hoppscotch::is_one(&says) {
             self.hoppscotch.push(says);
+        } else if har::is_one(&says) {
+            self.recorded.push(Recorded::read(&title, &says)?);
         } else {
             match kind_in(says)? {
                 Kind::Collection(says) => self.collections.push(says),
@@ -145,8 +269,10 @@ impl Files {
             all.extend(shared::import(theirs, language)?);
         }
         all.extend(self.openapi);
+        all.extend(self.requests);
         Ok(ReadFiles {
-            import: joined(all),
+            whole: all,
+            recorded: self.recorded,
             described: self.described,
         })
     }

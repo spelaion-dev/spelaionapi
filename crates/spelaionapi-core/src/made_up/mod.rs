@@ -285,6 +285,13 @@ pub(crate) fn is_one(written: &str) -> bool {
     MadeUp::now().one(written).is_some()
 }
 
+/// `text`, which is to be read as a form, where a `+` is a space: the one of `{{$date:+2d}}` is
+/// not.
+pub(crate) fn for_a_form(text: &str) -> String {
+    let kept = |written: &str| Some(format!("{{{{{}}}}}", written.replace('+', "%2B")));
+    with_made_up(text, kept)
+}
+
 /// The address `written` with what is made up as `make` gives it, but in its server: where a
 /// request goes is never left to chance.
 pub(crate) fn in_address(written: &str, make: impl FnMut(&str) -> Option<String>) -> String {

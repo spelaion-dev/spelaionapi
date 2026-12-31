@@ -155,6 +155,8 @@ fn specta_builder() -> tauri_specta::Builder<tauri::Wry> {
             written::wrong_json,
             postman::choose_postman_files,
             postman::read_postman,
+            postman::read_curls,
+            postman::choose_postman,
             postman::import_postman,
             postman::forget_postman,
             settings::get_settings,

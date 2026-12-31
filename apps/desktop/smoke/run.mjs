@@ -345,6 +345,22 @@ components:
   return join(folder, "pets.yaml");
 }
 
+/** What a browser would save of a page of the test's server: a login, what its token opens and an
+ *  image. Each secret has `hunter` in it. */
+function harFile() {
+  const file = join(top, "smoke-browser.har");
+  const cookie = { name: "Cookie", value: "theme=dark; sid=hunter-of-cookie" };
+  const entry = (kind, method, path, more = {}) => ({ _resourceType: kind, request: { method, url: `${server.address}${path}`, headers: [cookie, { name: "sec-fetch-mode", value: "cors" }], ...more } });
+  const json = (says) => ({ postData: { mimeType: "application/json", text: JSON.stringify(says) } });
+  const entries = [
+    entry("fetch", "POST", "/har/login", json({ user: "ana", password: "hunter-of-login" })),
+    entry("fetch", "GET", "/echo?page=2&access_token=hunter-of-query"),
+    entry("image", "GET", "/har/logo.png"),
+  ];
+  writeFileSync(file, JSON.stringify({ log: { version: "1.2", entries } }));
+  return file;
+}
+
 /** Writes the files to import in the open dialog, one on each line. */
 async function fillFiles(files) {
   await driver.evaluate(`(() => { const e = document.querySelector('dialog[open] textarea');
@@ -2881,7 +2897,7 @@ const steps = [
       await page.waitForDialog(postman.title);
       await driver.typeInto(await page.mark("the files", `document.querySelector('${list}')`), join(personal, "api/settings.toml"));
       await page.clickButton(postman.read);
-      await page.waitFor("why it is not read", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes('settings.toml: it is neither ')`);
+      await page.waitFor("why it is not read", `document.querySelector('dialog[open] .dialog-error')?.textContent.includes(${JSON.stringify(`settings.toml: ${postman.not.neither}`)})`);
       await page.accessible("the dialog that asks for the files");
       await page.shot("53-import-files-light");
       const others = await readOthers(postman, "58-import-others-light");
@@ -3019,6 +3035,61 @@ const steps = [
       for (const one of environments()) rmSync(join(personal, "environments", one));
       await page.comeBack();
       await page.waitFor("the collection gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'Smoke pets')`);
+    },
+  ],
+  [
+    "of what a browser saved arrive the requests that are chosen, and none of their secrets",
+    async () => {
+      const { postman, palette } = texts.en;
+      const inDialog = (text) => `document.querySelector('dialog[open]')?.textContent.includes(${JSON.stringify(text)})`;
+      const box = (label) => page.mark(`the box of ${label}`, `[...document.querySelectorAll('dialog[open] label')].find((one) => one.textContent.startsWith(${JSON.stringify(label)}))?.control`);
+      await page.press("P", { ctrl: true, shift: true });
+      await driver.typeInto(await page.mark("the palette's field", "document.querySelector('dialog[open] input')"), palette.commands.import_postman);
+      await page.press("Enter");
+      await page.waitForDialog(postman.title);
+      await fillFiles([harFile()]);
+      await page.clickButton(postman.read);
+      await page.waitForDialog(postman.sent);
+      await page.waitFor("two that arrive", inDialog("requests: 2"));
+      await page.waitFor("its secrets, counted by their server", inDialog("secrets: 3"));
+      expect(!(await driver.evaluate(inDialog("hunter"))), "the dialog shows a secret");
+      expect(!(await driver.evaluate(inDialog(postman.keychain))), "it asks where secrets go that it does not have");
+      await driver.evaluate("document.querySelector('dialog[open] .import-sent').open = true");
+      await page.waitFor("each request", inDialog("POST /har/login"));
+      await page.accessible("what a browser sent");
+      await page.shot("85-import-har-light");
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await box(postman.sentKinds.image))}).click()`);
+      await page.waitFor("three that arrive", inDialog("requests: 3"));
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await box("POST /har/login"))}).click()`);
+      await page.waitFor("two again, and a secret fewer", `${inDialog("requests: 2")} && ${inDialog("secrets: 2")}`);
+      expect(!existsSync(join(apis, "smoke-browser")), "reading wrote a file");
+      await page.clickButton(postman.import);
+      await page.waitForNoDialog();
+      const echo = await waitForFile("smoke-browser/echo.toml", "/echo");
+      const logo = await waitForFile("smoke-browser/har-logo-png.toml", "/har/logo.png");
+      const local = readFileSync(join(personal, "environments/smoke-browser.toml"), "utf8");
+      for (const text of [echo, logo, written("smoke-browser/_folder.toml"), local]) expect(!text.includes("hunter"), `a secret is in\n${text}`);
+      expect(echo.includes("{{access_token_") && local.includes('secret = "prompt"'), `nothing asks for the token in\n${echo}\n${local}`);
+      expect(!existsSync(join(apis, "smoke-browser/har-login.toml")), "one that was not chosen arrived");
+
+      // Several commands that are pasted open the same dialog, and the tab stays as it was.
+      await page.press("T", { ctrl: true });
+      await page.waitFor("the focus in the address", `document.activeElement?.matches('.request-address')`);
+      await pasteInAddress("curl https://a.test/one\ncurl https://a.test/two -H 'Authorization: Bearer hunter-pasted'");
+      await page.waitForDialog(postman.title);
+      await page.waitFor("both", inDialog("requests: 2"));
+      await page.press("Escape");
+      await page.waitForNoDialog();
+      expect((await driver.evaluate(`document.querySelector('.tab-panel:not([hidden]) .request-address').value`)) === "", "the paste is in the tab");
+
+      await driver.evaluate(`document.querySelector(${JSON.stringify(await page.inFront(".environment-picker"))}).click()`);
+      await page.clickButton(texts.en.environment.none);
+      await page.press("W", { ctrl: true });
+      await page.waitFor("no tab", `!document.querySelector('.tab')`);
+      rmSync(join(apis, "smoke-browser"), { recursive: true });
+      rmSync(join(personal, "environments/smoke-browser.toml"));
+      await page.comeBack();
+      await page.waitFor("the collection gone", `![...document.querySelectorAll('.tree-name')].some((name) => name.textContent === 'smoke-browser')`);
     },
   ],
   [
@@ -4058,6 +4129,14 @@ const steps = [
       await page.waitForDialog(postman.otherFiles);
       await page.accessible("what an OpenAPI has, in the dark theme");
       await page.shot("84-import-openapi-dark-spanish");
+      await page.clickButton(postman.back);
+      await page.waitForDialog(postman.files);
+      await fillFiles([harFile()]);
+      await page.clickButton(postman.read);
+      await page.waitForDialog(postman.sent);
+      await driver.evaluate("document.querySelector('dialog[open] .import-sent').open = true");
+      await page.accessible("what a browser sent, in the dark theme");
+      await page.shot("86-import-har-dark-spanish");
       await page.press("Escape");
       await page.waitForNoDialog();
       const { finder } = texts.es;

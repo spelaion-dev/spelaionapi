@@ -2,18 +2,27 @@
 //! text: it is never run, and no file that it names is opened.
 //!
 //! - `words`: a command's words, as each shell reads them, and how each one is told a word.
+//! - `many`: the commands of a text that has several.
 //! - `options`: the options cURL has.
 //! - `reading`: what the options ask for, and what there is no place for here.
+//! - `whose`: which shell each command is read as.
 //! - `writing`: a request as a command.
 //!
 //! What a copy has, and what is hidden from it, is `crate::copied`'s.
 
+mod many;
 mod options;
 mod reading;
+#[cfg(test)]
+pub(crate) mod scripts;
+mod whose;
 mod words;
 mod writing;
 
+pub(crate) use many::{InAText, commands_in};
+pub(crate) use reading::sent;
 pub use reading::{LeftOut, NotCurl, Pasted, Why, read_curl};
+pub(crate) use whose::Whose;
 pub(crate) use words::write as write_command;
 pub use writing::copy_as_curl;
 

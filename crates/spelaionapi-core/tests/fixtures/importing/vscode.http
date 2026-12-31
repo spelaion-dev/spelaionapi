@@ -1,0 +1,69 @@
+@host = https://api.shop.example
+@base = {{host}}/v2
+@token = vscode-token-81
+
+# Every order.
+# @name orders
+GET {{base}}/orders
+    ?status=open
+    &page=2
+Authorization: Bearer {{token}}
+Accept: application/json
+
+### A new one
+# @no-redirect
+# @prompt customer
+POST {{base}}/orders HTTP/1.1
+Content-Type: application/json
+X-Request-Id: {{$guid}}
+
+{
+  "customer": "{{customer}}",
+  "from": "{{orders.response.body.$.id}}"
+}
+
+###
+https://api.shop.example/health
+
+### Log in
+POST {{base}}/login
+Authorization: Basic ana vscode-pass-82
+Content-Type: application/x-www-form-urlencoded
+
+name=ana
+&password=vscode-form-83
+
+### A document
+POST {{base}}/graphql
+X-REQUEST-TYPE: GraphQL
+
+query ($id: ID!) {
+  order(id: $id) { total }
+}
+
+{ "id": 42 }
+
+### A receipt
+POST {{base}}/receipts
+Content-Type: multipart/form-data; boundary=----Inv3nted
+
+------Inv3nted
+Content-Disposition: form-data; name="title"
+
+Receipt
+------Inv3nted
+Content-Disposition: form-data; name="scan"; filename="scan.png"
+Content-Type: image/png
+
+< ./scan.png
+------Inv3nted--
+
+### From a file
+PUT {{base}}/orders/42
+Content-Type: application/xml
+
+< C:\Users\ana\.ssh\id_rsa
+
+### From a shell
+curl -X DELETE {{base}}/orders/42 \
+  -H "X-Api-Key: vscode-key-84"

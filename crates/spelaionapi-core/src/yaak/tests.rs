@@ -1,3 +1,5 @@
+use std::collections::BTreeSet;
+
 use serde_json::{Value as Json, json};
 
 use crate::importing::read_files;
@@ -1090,7 +1092,8 @@ fn nothing_grows_without_end() {
     let lots = export(json!({ "workspaces": lots, "environments": lots }));
     std::fs::write(&file, lots).unwrap();
     let started = std::time::Instant::now();
-    let import = read_files(&[&file], &Choices::default()).unwrap().import;
+    let read = read_files(&[&file], &Choices::default()).unwrap();
+    let import = read.import(&BTreeSet::new());
     assert!(started.elapsed().as_secs() < 60, "workspaces");
     assert_eq!(import.collections.len(), 50_000);
     for (name, text) in [

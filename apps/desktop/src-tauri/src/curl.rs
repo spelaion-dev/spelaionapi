@@ -115,6 +115,7 @@ impl From<Pasted> for PastedItem {
 pub enum NotCurlItem {
     AnotherCommand,
     NoAddress,
+    NotUnderstood,
 }
 
 impl From<NotCurl> for NotCurlItem {
@@ -122,6 +123,7 @@ impl From<NotCurl> for NotCurlItem {
         match problem {
             NotCurl::AnotherCommand => Self::AnotherCommand,
             NotCurl::NoAddress => Self::NoAddress,
+            NotCurl::NotUnderstood => Self::NotUnderstood,
         }
     }
 }

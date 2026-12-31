@@ -14,6 +14,8 @@ spelaionapi-core = { path = "crates/spelaionapi-core" }
 spelaionapi-mcp = { path = "crates/spelaionapi-mcp" }
 spelaionapi-system-proxy = { path = "crates/spelaionapi-system-proxy" }
 
+# It looks for many texts at once, as `regex` does with it.
+aho-corasick = "1"
 # What `spelaion-transport` asks of whoever answers its questions.
 # It takes out of a page all that is not how it looks, before a window draws it.
 ammonia = "4"
