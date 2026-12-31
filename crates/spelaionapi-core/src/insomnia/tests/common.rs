@@ -563,7 +563,7 @@ fn orders([a, b, c]: [&String; 3]) -> [[&String; 3]; 6] {
 #[test]
 fn each_collection_tells_what_it_leaves_out() {
     let one = |name: &str| {
-        let header = json!([{ "name": "X-Id", "value": "{% uuid 'v4' %}" }]);
+        let header = json!([{ "name": "X-Id", "value": "{% uuid 'v1' %}" }]);
         named(
             name,
             &[
