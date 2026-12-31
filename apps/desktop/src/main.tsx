@@ -2,6 +2,7 @@ import { StrictMode } from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App";
 import { commands, type SettingsState_Serialize as SettingsState } from "./bindings";
+import { chooseCodeFont } from "./codeFont";
 import { ErrorBoundary } from "./components/ErrorBoundary";
 import { applyLanguage } from "./i18n";
 import "./styles.css";
@@ -32,6 +33,7 @@ if (!root) throw new Error("missing #root");
 void Promise.all([commands.getSettings(), commands.restoreTabs()]).then(([result, open]) => {
   const initial: SettingsState | null = result.status === "ok" ? result.data : null;
   followTheme(initial?.settings.theme ?? "system");
+  chooseCodeFont(initial?.settings.editorFont ?? "");
   applyLanguage(initial?.settings.language ?? "system");
   createRoot(root).render(
     <StrictMode>

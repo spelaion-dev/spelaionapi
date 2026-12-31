@@ -119,6 +119,8 @@ pub enum Language {
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(deny_unknown_fields, default)]
 pub struct EditorSettings {
+    /// The name of the font that code is written with; empty for the app's own.
+    pub font: String,
     /// In pixels, in [`EDITOR_FONT_SIZES`].
     pub font_size: u16,
     pub line_numbers: bool,
@@ -130,6 +132,7 @@ pub struct EditorSettings {
 impl Default for EditorSettings {
     fn default() -> Self {
         Self {
+            font: String::new(),
             font_size: 13,
             line_numbers: true,
             word_wrap: false,
@@ -230,6 +233,7 @@ pub enum SettingChange {
     InterfaceSize(u16),
     Sidebar(SidebarSide),
     Language(Language),
+    EditorFont(String),
     EditorFontSize(u16),
     EditorLineNumbers(bool),
     EditorWordWrap(bool),
@@ -263,6 +267,7 @@ impl SettingChange {
             Self::InterfaceSize(size) => settings.appearance.interface_size = size,
             Self::Sidebar(side) => settings.appearance.sidebar = side,
             Self::Language(language) => settings.appearance.language = language,
+            Self::EditorFont(font) => settings.editor.font = font.trim().to_owned(),
             Self::EditorFontSize(size) => settings.editor.font_size = size,
             Self::EditorLineNumbers(shown) => settings.editor.line_numbers = shown,
             Self::EditorWordWrap(wraps) => settings.editor.word_wrap = wraps,
@@ -302,6 +307,11 @@ impl SettingChange {
 pub enum SettingProblem {
     #[error("{found} is not an interface size: use 90, 100, 110, 125 or 150")]
     InterfaceSize { found: u16 },
+    /// It is not said: it is text of the file, which may be anything.
+    #[error(
+        "it is not the name of a font: one name, of letters, digits, spaces and - _ . + & ' ( )"
+    )]
+    NotFont,
     #[error("{found} is not a font size from {min} to {max}")]
     FontSize { found: u16, min: u16, max: u16 },
     #[error("{found} is not a size from {min} to {max} percent")]
@@ -340,6 +350,9 @@ impl Settings {
                 "appearance.interface_size",
                 SettingProblem::InterfaceSize { found: size },
             );
+        }
+        if !is_font(&self.editor.font) {
+            return invalid("editor.font", SettingProblem::NotFont);
         }
         let size = self.editor.font_size;
         if !EDITOR_FONT_SIZES.contains(&size) {
@@ -401,6 +414,16 @@ const NAMED_KEYS: &[&str] = &[
     "ArrowRight",
     "Space",
 ];
+
+/// Whether `name` can be a font's, or none. The page writes it between quotes in a style: nothing
+/// in it can end them, nor write another name after it.
+fn is_font(name: &str) -> bool {
+    name.chars().count() <= 64
+        && name.trim() == name
+        && name
+            .chars()
+            .all(|c| c.is_alphanumeric() || " -_.+&'()".contains(c))
+}
 
 fn is_command_id(id: &str) -> bool {
     id.len() <= 64
@@ -597,6 +620,7 @@ mod tests {
         expected.appearance.interface_size = 125;
         expected.appearance.sidebar = SidebarSide::Right;
         expected.appearance.language = Language::Es;
+        expected.editor.font = "JetBrains Mono".into();
         expected.editor.font_size = 20;
         expected.editor.line_numbers = false;
         expected.editor.word_wrap = true;
@@ -622,6 +646,7 @@ mod tests {
             SettingChange::InterfaceSize(125),
             SettingChange::Sidebar(SidebarSide::Right),
             SettingChange::Language(Language::Es),
+            SettingChange::EditorFont(" JetBrains Mono ".into()),
             SettingChange::EditorFontSize(20),
             SettingChange::HistoryKeepFor(KeepFor::Month),
             SettingChange::EditorLineNumbers(false),
@@ -761,6 +786,13 @@ mod tests {
                 problem: SettingProblem::FontSize { found: 99, .. }
             })
         ));
+        assert_eq!(
+            reason("schema_version = 1\n[editor]\nfont = \"hunter2;\"\n"),
+            ProblemReason::Setting(InvalidSetting {
+                field: "editor.font",
+                problem: SettingProblem::NotFont,
+            })
+        );
         // Neither the request nor the response can be left with nothing.
         for size in ["size_below = 0", "size_beside = 100"] {
             assert!(matches!(
@@ -770,6 +802,34 @@ mod tests {
                     ..
                 })
             ));
+        }
+    }
+
+    #[test]
+    fn a_font_is_one_name_that_ends_no_quotes() {
+        for name in [
+            "",
+            "Fira Code",
+            "M+ 1m",
+            "源ノ角ゴシック Code",
+            "O'Mono (Bold)",
+        ] {
+            assert!(is_font(name), "{name}");
+        }
+        let long = "a".repeat(65);
+        for name in [
+            "a\"; color: red",
+            "a\\",
+            "a, b",
+            "a;b",
+            "a}b",
+            "url(a:b)",
+            "a\nb",
+            "a/*b",
+            " a",
+            &long,
+        ] {
+            assert!(!is_font(name), "{name}");
         }
     }
 

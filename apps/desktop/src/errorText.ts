@@ -46,6 +46,7 @@ export function settingProblemText(t: Say, problem: SettingProblemItem): string 
       return t("problems.responseSize", { found: problem.found, min: problem.min, max: problem.max });
     case "fontSize":
       return t("problems.fontSize", { found: problem.found, min: problem.min, max: problem.max });
+    case "notFont":
     case "notProxyHost":
     case "notProxyPort":
     case "notProxyUser":

@@ -1,6 +1,7 @@
 import { type ChangeEvent, type KeyboardEvent, type ReactNode, useEffect, useId, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type FileProblemItem_Serialize as FileProblemItem, type SettingsLimits } from "../bindings";
+import { hasFont, widthHere } from "../codeFont";
 import { errorText, fileProblemText } from "../errorText";
 import { keysNow, keysOf } from "../keymap";
 import { rovingTarget } from "../roving";
@@ -143,6 +144,14 @@ export function SettingsDialog({
       case "editor":
         return (
           <div className="form">
+            <TypedText
+              id={`${id}-font`}
+              label={t("settings.editorFont")}
+              help={t(settings.editorFont === "" || hasFont(settings.editorFont, widthHere) ? "settings.editorFontHelp" : "settings.editorFontMissing", { font: settings.editorFont })}
+              value={settings.editorFont}
+              error={errorOf("editorFont")}
+              onCommit={(value) => set({ kind: "editorFont", value })}
+            />
             <TypedNumber
               id={`${id}-font-size`}
               label={t("settings.editorFontSize")}

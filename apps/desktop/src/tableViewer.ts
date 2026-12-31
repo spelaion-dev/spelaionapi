@@ -46,8 +46,8 @@ export class TableViewer {
   /** Where each column starts, in characters, and where the last one ends. */
   private readonly starts: number[] = [0];
   private readonly digits: number;
-  /** A character's width. */
-  private letterW = 1;
+  /** A character's width; `null` until it is measured, which takes that the table is seen. */
+  private measured: number | null = null;
   private rows = 0;
   private sort: SortItem | null = null;
   private here: Cell = { row: HEAD, column: 0 };
@@ -95,11 +95,7 @@ export class TableViewer {
 
   setFontSize(fontSize: number): void {
     this.host.style.setProperty("--body-font-size", `${fontSize}px`);
-    const ruler = document.createElement("span");
-    ruler.textContent = "0".repeat(100);
-    this.corner.replaceChildren(ruler);
-    this.letterW = ruler.getBoundingClientRect().width / 100 || 1;
-    this.corner.replaceChildren();
+    this.measured = null;
     this.scroll.space.style.minWidth = `${this.digits + MARGINS + (this.starts.at(-1) ?? 0)}ch`;
     this.scroll.setFontSize(fontSize);
   }
@@ -123,6 +119,19 @@ export class TableViewer {
     this.blocks.clear();
     for (const { element } of this.drawn.values()) element.remove();
     this.drawn.clear();
+  }
+
+  private get letterW(): number {
+    if (this.measured !== null) return this.measured;
+    const ruler = document.createElement("span");
+    ruler.textContent = "0".repeat(100);
+    this.corner.replaceChildren(ruler);
+    const { width } = ruler.getBoundingClientRect();
+    this.corner.replaceChildren();
+    // Its tab is behind another.
+    if (width === 0) return 1;
+    this.measured = width / 100;
+    return this.measured;
   }
 
   /** The width of what is always at the left, and of what is left for the columns. */

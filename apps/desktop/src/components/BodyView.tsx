@@ -2,6 +2,7 @@ import { type KeyboardEvent, type ReactNode, useEffect, useId, useMemo, useRef, 
 import { useTranslation } from "react-i18next";
 import { type AnswerItem, type BodyViewItem, commands, type CommandError_Serialize as CommandError, type FoundItem, type SearchStartItem, type SizeItem } from "../bindings";
 import { BodyViewer } from "../bodyViewer";
+import { useCodeFont } from "../codeFont";
 import { errorText } from "../errorText";
 import type { RecentPaths } from "../useRecentPaths";
 import { DrawnBody, type DrawnHere, useOpenPage } from "./DrawnBody";
@@ -288,7 +289,9 @@ export function BodyRows({
     // The size of its letters and how long it is now are given to the open viewer below, which
     // keeps its place.
   }, [send, view, hasRows, hasPlaces]);
-  useEffect(() => viewer.current?.setFontSize(fontSize), [fontSize]);
+  const font = useCodeFont();
+  // It measures its letters again, which are others with another font.
+  useEffect(() => viewer.current?.setFontSize(fontSize), [font, fontSize]);
   // Its last row can have more though there is not another one.
   useEffect(() => {
     if (size !== null) viewer.current?.grow(size);

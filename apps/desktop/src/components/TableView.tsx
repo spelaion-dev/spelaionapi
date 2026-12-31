@@ -1,6 +1,7 @@
 import { type ReactNode, useEffect, useId, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type CommandError_Serialize as CommandError, type SortItem, type TableItem } from "../bindings";
+import { useCodeFont } from "../codeFont";
 import { errorText } from "../errorText";
 import { TableViewer } from "../tableViewer";
 import { Icon } from "./Icons";
@@ -117,7 +118,9 @@ export function TableView({ send, path, fontSize, views, pathField, children }: 
   }, [send, path]);
   // Another path takes the place of the one before by itself: this is when there is no table.
   useEffect(() => () => void commands.stopTable(send), [send]);
-  useEffect(() => viewer.current?.setFontSize(fontSize), [fontSize]);
+  const font = useCodeFont();
+  // It measures its letters again, which are others with another font.
+  useEffect(() => viewer.current?.setFontSize(fontSize), [font, fontSize]);
 
   useEffect(() => {
     if (text === arrangement.filter) return;

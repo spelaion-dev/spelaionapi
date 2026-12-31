@@ -35,6 +35,8 @@ same change. Percentages, `fr`, the viewport's units, `0` and `auto` are layout 
 - **Spacing.** A 4px grid, `--space-2xs` (2px) to `--space-3xl` (32px): 4–8px inside a group,
   12–16px between groups, 24px between the sections of a dialog.
 - **Type.** `--font-ui` is the system's font and `--font-code` the monospace stack: no web fonts.
+  The font that a person chooses for code goes before the others of `--font-code`
+  (`--font-chosen`): what measures its letters asks `useCodeFont`, and measures again with another.
   Each size has its line height: `--text-xs` 11px (section labels, badges), `--text-sm` 12px
   (labels, hints), `--text-md` 13px (the default), `--text-lg` 15px (titles), `--text-2xl` 24px
   (the welcome screen's title only). Two weights, 400 and 600. Sentence case everywhere;
