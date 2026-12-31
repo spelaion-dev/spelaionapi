@@ -66,6 +66,10 @@
     "andMore": "{{names}} and {{count}} more",
     "someDone": "Already done: {{names}}. Not done, and still selected: {{count}}.",
     "noneDone": "Not done, and still selected: {{count}}.",
+    "restDone": "Already done: {{names}}.",
+    "stillGoing": "Not done: another change of the saved requests was still going on. Ask for it again.",
+    "doing": "Saving the changes…",
+    "doingSeveral": "Done so far: {{done}} of {{count}}",
     "failed": {
       "read": "The saved requests could not be read: {{detail}}",
       "open": "“{{name}}” could not be opened: {{detail}}",
@@ -75,6 +79,7 @@
       "renameWhole": "“{{name}}” was renamed, but not everything could be saved: {{detail}}",
       "sort": "It could not be put back in alphabetical order: {{detail}}",
       "delete": "“{{name}}” could not be deleted: {{detail}}",
+      "deletePart": "“{{name}}” lost some of its files, and is still there: {{detail}}",
       "close": "“{{name}}” could not be closed: {{detail}}"
     }
   },
@@ -327,6 +332,8 @@
     "link": "{{file}} is a link to somewhere else: nothing is written there.",
     "badName": "“{{name}}” cannot be the name of a file.",
     "system": "{{file}}: {{detail}}",
+    "deletedInPart": "{{file}}: {{detail}}",
+    "orderLeft": "{{detail}} These files kept the order that was being written: {{files}}.",
     "wouldNotReadBack": "{{file}} was left as it was: written, it would not have said the same ({{detail}})."
   },
   "answer": {

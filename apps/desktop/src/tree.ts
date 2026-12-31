@@ -298,6 +298,21 @@ export function withAllTo(view: TreeView, rows: readonly Row[], item: TreeItemIt
   return { ...view, selected: item, passing: !between.some((one) => sameItem(one, item)), also: between.filter((one) => !sameItem(one, item)), from: start };
 }
 
+/** With the folder `folder` closed. What is in it is no longer chosen, as it would not be seen: when
+ *  nothing else is, the folder is. */
+export function withClosed(view: TreeView, folder: string): TreeView {
+  const open = new Set(view.open);
+  open.delete(folder);
+  const isIn = ({ id }: TreeItemItem) => id.startsWith(`${folder}/`);
+  const all = allChosen(view);
+  if (!all.some(isIn)) return { ...view, open };
+  const rest = all.filter((one) => !isIn(one));
+  if (rest.length === 0) return { ...choosing(view, [{ kind: "folder", id: folder }]), open };
+  const { selected, from } = view;
+  if (selected === null || isIn(selected)) return { ...choosing(view, rest), open };
+  return { ...view, also: view.also.filter((one) => !isIn(one)), from: from !== null && isIn(from) ? selected : from, open };
+}
+
 /** Once `item` has another id, `to`. */
 export function viewAfter(view: TreeView, item: TreeItemItem, to: string): TreeView {
   const after = (one: TreeItemItem): TreeItemItem => ({ ...one, id: idAfter(item, one.kind, one.id, to) });

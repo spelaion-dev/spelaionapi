@@ -42,7 +42,8 @@ import {
 } from "../src/drafts.ts";
 import { isNoTime } from "../src/times.ts";
 import { suggestedName } from "../src/tabNames.ts";
-import { buildTree, canGoIn, choosing, chosenIn, chosenKeys, folderSelected, inSight, isOrdered, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, requestsIn, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, withAllTo, withOther, wordsOf } from "../src/tree.ts";
+import { buildTree, canGoIn, choosing, chosenIn, chosenKeys, folderSelected, inSight, isOrdered, isTeam, keyOf, movedTo, namesTo, NO_VIEW, parentIndex, parentOf, requestCount, requestsIn, revealed, rowsOf, spotBeside, spotNext, teamOf, viewAfter, withAllTo, withClosed, withOther, wordsOf } from "../src/tree.ts";
+import { oneAtATime, untilOneFails } from "../src/several.ts";
 
 const folder = (id, name = id.split("/").at(-1)) => ({ id, name, problem: null });
 const request = (id, name, url = "/x", method = "GET") => ({ id, name, says: { kind: "loaded", method, url } });
@@ -99,6 +100,64 @@ test("a place is beside another, and never where it already is", () => {
   assert.equal(spotNext(shop, [ping], 1), null);
   assert.equal(spotNext(shop, [orders], -1), null);
   assert.equal(spotNext(shop, [item("request", "shop/gone")], 1), null);
+});
+
+test("what is in a folder that is closed is no longer chosen", () => {
+  const item = (kind, id) => ({ kind, id });
+  const [orders, search, ping, users] = [item("folder", "shop/orders"), item("request", "shop/orders/search"), item("request", "shop/ping"), item("folder", "users")];
+  const keys = (view) => [...chosenKeys(view)].sort();
+  const view = { ...NO_VIEW, open: all };
+  const closing = (chosen, folder) => withClosed(chosen, folder);
+
+  const only = closing(choosing(view, [search]), "shop/orders");
+  assert.deepEqual(keys(only), [keyOf(orders)], "with nothing else, the folder is");
+  assert.deepEqual([...only.open].sort(), ["shop", "shop/empty", "users"]);
+  assert.deepEqual(keys(closing(choosing(view, [search, ping]), "shop/orders")), [keyOf(ping)]);
+  assert.deepEqual(keys(closing(choosing(view, [orders, search]), "shop/orders")), [keyOf(orders)]);
+  assert.deepEqual(keys(closing(choosing(view, [ping, users]), "shop/orders")), [keyOf(users), keyOf(ping)].sort(), "it had nothing of it");
+  // Shift goes through the folder and does not take it: the keys stay in it.
+  const passing = closing({ ...choosing(view, [orders]), passing: true, also: [search, users], from: search }, "shop/orders");
+  assert.deepEqual([keys(passing), passing.selected, passing.from], [[keyOf(users)], orders, orders]);
+
+  // A team's whole folder is not chosen with others, so nothing would say that they still are.
+  const [team, inside] = [item("folder", "/k"), [item("request", "/k/shop/a"), item("request", "/k/shop/b")]];
+  assert.ok(isTeam(team.id));
+  const closed = closing({ ...choosing(view, [team]), also: inside }, team.id);
+  assert.deepEqual([keys(closed), closed.also, closed.selected], [[keyOf(team)], [], team]);
+});
+
+test("one work goes on at a time, and one that fails leaves the way free", async () => {
+  const alone = oneAtATime();
+  let end;
+  const first = alone(() => new Promise((done) => (end = done)));
+  let ran = false;
+  const second = async () => {
+    ran = true;
+  };
+  assert.equal(await alone(second), false);
+  assert.equal(ran, false);
+  end();
+  assert.equal(await first, true);
+  await assert.rejects(alone(async () => Promise.reject(new Error("no"))));
+  assert.equal(await alone(second), true);
+  assert.equal(ran, true);
+});
+
+test("several are done until one cannot be, and what nobody expects is said too", async () => {
+  const told = [];
+  const does = (outcomes) => {
+    told.length = 0;
+    return untilOneFails(Object.keys(outcomes), async (key) => {
+      if (outcomes[key] instanceof Error) throw outcomes[key];
+      return outcomes[key];
+    }, (count) => told.push(count));
+  };
+  const ok = (data) => ({ status: "ok", data });
+  assert.deepEqual(await does({ a: ok(1), b: ok(2) }), { done: [1, 2], failed: null });
+  assert.deepEqual(told, [1, 2]);
+  assert.deepEqual(await does({ a: ok(1), b: { status: "error", error: "x" }, c: ok(3) }), { done: [1], failed: { kind: "said", error: "x" } });
+  assert.deepEqual(told, [1]);
+  assert.deepEqual(await does({ a: ok(1), b: new Error("lost"), c: ok(3) }), { done: [1], failed: { kind: "unexpected", detail: "lost" } });
 });
 
 test("several go together to one place, in their order", () => {

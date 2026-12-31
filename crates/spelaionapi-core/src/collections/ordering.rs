@@ -3,7 +3,7 @@
 
 use super::editing::{TreeItem, moved_all, moved_as, parent};
 use super::model::{FolderDefaults, Request};
-use super::saving::SaveError;
+use super::saving::{SaveError, Written};
 use super::tree::{CollectionsFolder, Sibling};
 
 /// How far apart the numbers are when there is room.
@@ -29,7 +29,9 @@ impl CollectionsFolder {
         let stays = parent(id) == inside;
         let mut there = self.siblings(inside)?;
         let was_at = there.iter().position(|one| stays && one.item == *item);
-        let was = was_at.map(|at| there.remove(at).order);
+        if let Some(at) = was_at {
+            there.remove(at);
+        }
         let at = match before {
             None => there.len(),
             // Somebody else moved it, or deleted it.
@@ -43,32 +45,24 @@ impl CollectionsFolder {
         if was_at == Some(at) {
             return Ok(id.to_owned());
         }
-        let numbers = numbers(&there, at);
-        // First its own: when it cannot be written, nothing is.
-        if let Some(was) = was {
-            self.set_order(item, Some(numbers.own))?;
-            self.number(numbers.others).inspect_err(|_| {
-                // With only some of the numbers it would be in no place that was asked for.
-                let all = there.into_iter().map(|one| (one.item, one.order));
-                for (one, order) in all.chain([(item.clone(), was)]) {
-                    self.set_order(&one, order).ok();
-                }
-            })?;
+        let Numbers { own, others } = numbers(&there, at);
+        let others = others.into_iter().map(|(one, order)| (one, Some(order)));
+        if was_at.is_some() {
+            // First its own: when it cannot be written, no other is touched.
+            let own = [(item.clone(), Some(own))];
+            self.number(own.into_iter().chain(others))?;
             return Ok(id.to_owned());
         }
-        let (id, whole) = moved_all(self.move_with(item, inside, Some(numbers.own)))?;
-        moved_as(id, whole.and(self.number(numbers.others)))
+        let (id, whole) = moved_all(self.move_with(item, inside, Some(own)))?;
+        moved_as(id, whole.and(self.number(others).map(drop)))
     }
 
     /// Takes the order out of all that is in the folder `inside`, or with `None` of the
     /// collections: it is alphabetical again. What is below goes on as it is.
     pub fn alphabetical(&self, inside: Option<&str>) -> Result<(), SaveError> {
-        for one in self.siblings(inside)? {
-            if one.order.is_some() {
-                self.set_order(&one.item, None)?;
-            }
-        }
-        Ok(())
+        let there = self.siblings(inside)?.into_iter();
+        let numbered = there.filter(|one| one.order.is_some());
+        self.number(numbered.map(|one| (one.item, None))).map(drop)
     }
 
     /// The number of what is new in the folder `inside`: `given`, or the last one when there is an
@@ -97,34 +91,46 @@ impl CollectionsFolder {
         Ok(at.map(|at| numbers(&there, at + 1)))
     }
 
+    /// Gives each its number, or takes it out, and says what puts them all back. With only some of
+    /// them nothing would be in a place that somebody asked for: when one cannot be written, the ones
+    /// before it are put back.
     pub(super) fn number(
         &self,
-        all: impl IntoIterator<Item = (TreeItem, i64)>,
-    ) -> Result<(), SaveError> {
-        for (item, number) in all {
-            self.set_order(&item, Some(number))?;
+        all: impl IntoIterator<Item = (TreeItem, Option<i64>)>,
+    ) -> Result<Vec<Written>, SaveError> {
+        let mut written = Vec::new();
+        for (item, order) in all {
+            match self.set_order(&item, order) {
+                Ok(one) => written.extend(one),
+                Err(problem) => return Err(put_back(written, problem)),
+            }
         }
-        Ok(())
+        Ok(written)
     }
 
     /// The trust is not told: an order is no part of it, nor is a file that says nothing else.
-    pub(super) fn set_order(&self, item: &TreeItem, order: Option<i64>) -> Result<(), SaveError> {
+    pub(super) fn set_order(
+        &self,
+        item: &TreeItem,
+        order: Option<i64>,
+    ) -> Result<Option<Written>, SaveError> {
         match item {
             TreeItem::Request(id) => {
                 let was = self.there(id)?;
                 if was.order == order {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let now = Request {
                     order,
                     ..was.clone()
                 };
-                self.write_request(id, Some(&was), &now).map(drop)
+                let (_, written) = self.write_request(id, Some(&was), &now)?;
+                Ok(written)
             }
             TreeItem::Folder(id) => {
                 let was = self.read_folder(id)?;
                 if was.as_ref().and_then(|says| says.order) == order {
-                    return Ok(());
+                    return Ok(None);
                 }
                 let now = FolderDefaults {
                     order,
@@ -133,6 +139,19 @@ impl CollectionsFolder {
                 self.write_folder(id, was.as_ref(), &now)
             }
         }
+    }
+}
+
+/// Puts back what was `written` before `problem`. What to say then: also which files could not be.
+pub(super) fn put_back(written: Vec<Written>, problem: SaveError) -> SaveError {
+    let files = written.into_iter().filter_map(|one| one.put_back().err());
+    let files: Vec<_> = files.collect();
+    if files.is_empty() {
+        return problem;
+    }
+    SaveError::OrderLeft {
+        files,
+        problem: problem.into(),
     }
 }
 
@@ -206,6 +225,31 @@ mod tests {
             own,
             others.map(|(one, n)| (one.id().to_owned(), n)).collect(),
         )
+    }
+
+    #[test]
+    fn a_file_that_somebody_else_changed_is_not_put_back_and_is_named() {
+        let place = tempfile::tempdir().unwrap();
+        let path = |own: &str| place.path().join("apis/c").join(own);
+        std::fs::create_dir_all(path("")).unwrap();
+        let text = "schema_version = 1\nmethod = \"GET\"\nurl = \"https://a.example\"";
+        for own in ["a.toml", "b.toml"] {
+            std::fs::write(path(own), text).unwrap();
+        }
+        let folder = CollectionsFolder::new(place.path(), spelaion_files::FileOf::Person);
+        let one = |own: &str, order| (TreeItem::Request(format!("c/{own}")), Some(order));
+        let written = folder.number([one("a", 1), one("b", 2)]).unwrap();
+        let theirs = format!("order = 7\n{text}");
+        std::fs::write(path("a.toml"), &theirs).unwrap();
+        match put_back(written, SaveError::NoName) {
+            SaveError::OrderLeft { files, problem } => {
+                assert_eq!(files, [path("a.toml")]);
+                assert!(matches!(*problem, SaveError::NoName));
+            }
+            other => panic!("{other:?}"),
+        }
+        let read = |own: &str| std::fs::read_to_string(path(own)).unwrap();
+        assert_eq!((read("a.toml"), read("b.toml")), (theirs, text.to_owned()));
     }
 
     fn all(numbers: &[(usize, i64)]) -> Vec<(String, i64)> {

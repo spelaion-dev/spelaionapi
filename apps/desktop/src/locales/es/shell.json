@@ -66,6 +66,10 @@
     "andMore": "{{names}} y {{count}} más",
     "someDone": "Ya hecho: {{names}}. Sin hacer, y aún seleccionado: {{count}}.",
     "noneDone": "Sigue sin hacer, y seleccionado: {{count}}.",
+    "restDone": "Ya hecho: {{names}}.",
+    "stillGoing": "Sin hacer: aún se estaba haciendo otro cambio en las peticiones guardadas. Vuelve a pedirlo.",
+    "doing": "Guardando los cambios…",
+    "doingSeveral": "Hecho hasta ahora: {{done}} de {{count}}",
     "failed": {
       "read": "No se pudieron leer las peticiones guardadas: {{detail}}",
       "open": "No se pudo abrir «{{name}}»: {{detail}}",
@@ -75,6 +79,7 @@
       "renameWhole": "Se renombró «{{name}}», pero no se pudo guardar todo: {{detail}}",
       "sort": "No se pudo volver al orden alfabético: {{detail}}",
       "delete": "No se pudo eliminar «{{name}}»: {{detail}}",
+      "deletePart": "«{{name}}» perdió algunos de sus archivos, y sigue ahí: {{detail}}",
       "close": "No se pudo cerrar «{{name}}»: {{detail}}"
     }
   },
@@ -327,6 +332,8 @@
     "link": "{{file}} es un enlace a otro sitio: ahí no se escribe nada.",
     "badName": "«{{name}}» no puede ser el nombre de un archivo.",
     "system": "{{file}}: {{detail}}",
+    "deletedInPart": "{{file}}: {{detail}}",
+    "orderLeft": "{{detail}} Estos archivos se quedaron con el orden que se estaba escribiendo: {{files}}.",
     "wouldNotReadBack": "{{file}} se quedó como estaba: escrito, no habría dicho lo mismo ({{detail}})."
   },
   "answer": {

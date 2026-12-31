@@ -2360,6 +2360,113 @@ fn what_cannot_be_put_in_its_place_stays_where_it_was() {
 }
 
 #[test]
+fn what_is_not_put_in_its_place_leaves_its_files_to_the_last_byte() {
+    let team = unordered();
+    // No line break at the end, and a folder before `x` that has no file of its own.
+    let d = format!("# mine\n{}", GET.trim_end());
+    team.write("c/d.toml", &d);
+    team.write("c/w/in.toml", GET);
+    let folder = team.folder();
+    with_no_writing_in(&team, "c/x", || {
+        let error = folder.place(&a_request("c/d"), Some("c"), Some(&a_request("c/b")));
+        assert!(matches!(error, Err(SaveError::Io { .. })), "{error:?}");
+        assert_eq!(team.read("c/d.toml"), d);
+        assert!(!team.path("c/w/_folder.toml").exists());
+    });
+}
+
+#[test]
+fn an_order_is_taken_out_of_all_or_of_none() {
+    let team = unordered();
+    let folder = team.folder();
+    let in_order = ["d", "a", "b", "x/"];
+    folder.place(&a_folder("c/x"), Some("c"), None).unwrap();
+    let (d, a) = (a_request("c/d"), a_request("c/a"));
+    folder.place(&d, Some("c"), Some(&a)).unwrap();
+    assert_eq!(inside(&team, "c"), in_order);
+    with_no_writing_of(&team, "c/x/_folder.toml", || {
+        let was = texts(&team);
+        let error = folder.alphabetical(Some("c"));
+        assert!(matches!(error, Err(SaveError::Io { .. })), "{error:?}");
+        assert_eq!(inside(&team, "c"), in_order);
+        assert_eq!(texts(&team), was);
+    });
+}
+
+/// `file`, which nobody can read nor delete while `work` is done. Elsewhere than on Windows it is its
+/// folder that keeps it.
+fn with_nobody_opening(team: &Team, file: &str, work: impl FnOnce()) {
+    let file = team.path(file);
+    #[cfg(windows)]
+    {
+        use std::os::windows::fs::OpenOptionsExt as _;
+        let mut options = fs::File::options();
+        let held = options.read(true).share_mode(0).open(&file).unwrap();
+        work();
+        drop(held);
+    }
+    #[cfg(not(windows))]
+    {
+        use std::os::unix::fs::PermissionsExt as _;
+        let mode = |file: &Path, mode| {
+            fs::set_permissions(file, fs::Permissions::from_mode(mode)).unwrap();
+        };
+        let folder = file.parent().unwrap();
+        mode(&file, 0o000);
+        mode(folder, 0o555);
+        work();
+        mode(folder, 0o755);
+        mode(&file, 0o644);
+    }
+}
+
+#[test]
+fn with_no_copy_the_order_is_as_it_was() {
+    let team = Team::empty();
+    let with = |order: i64| format!("order = {order}\n{GET}");
+    team.write("c/a.toml", &with(1));
+    team.write("c/b.toml", &with(3));
+    let x = "schema_version = 1\norder = 2";
+    team.write("c/x/_folder.toml", x);
+    team.write("c/x/y/in.toml", GET);
+    with_nobody_opening(&team, "c/x/y/in.toml", || {
+        let error = team.folder().duplicate(&a_folder("c/x"), "zz");
+        assert!(matches!(error, Err(SaveError::Io { .. })), "{error:?}");
+        assert_eq!(inside(&team, "c"), ["a", "x/", "b"]);
+        assert_eq!(team.read("c/a.toml"), with(1));
+        assert_eq!(team.read("c/b.toml"), with(3));
+        assert_eq!(team.read("c/x/_folder.toml"), x);
+    });
+}
+
+#[test]
+fn a_folder_that_lost_only_some_of_its_files_says_so() {
+    let team = Team::empty();
+    for file in ["c/x/a.toml", "c/x/b.toml", "c/x/z/in.toml"] {
+        team.write(file, GET);
+    }
+    with_nobody_opening(&team, "c/x/z/in.toml", || {
+        let deleted = team.folder().delete(&a_folder("c/x"));
+        assert!(team.path("c/x/z/in.toml").exists());
+        // The system chooses which one goes first.
+        let lost = ["a", "b"].map(|own| !team.path(&format!("c/x/{own}.toml")).exists());
+        assert!(lost[0] || cfg!(not(windows)));
+        match deleted {
+            Err(SaveError::DeletedInPart { .. }) => assert!(lost.contains(&true)),
+            Err(SaveError::Io { .. }) => assert!(!lost.contains(&true)),
+            other => panic!("{other:?}"),
+        }
+        // There is nothing more that it can lose.
+        for own in ["a", "b"] {
+            fs::remove_file(team.path(&format!("c/x/{own}.toml"))).ok();
+        }
+        let deleted = team.folder().delete(&a_folder("c/x"));
+        assert!(matches!(deleted, Err(SaveError::Io { .. })), "{deleted:?}");
+    });
+    team.folder().delete(&a_folder("c/x")).unwrap();
+}
+
+#[test]
 fn a_file_that_cannot_be_written_keeps_no_other_from_finding_what_moved() {
     let team = unordered();
     team.write("c/x/body.json", "{}");

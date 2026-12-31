@@ -73,6 +73,17 @@ pub enum SaveError {
     #[error("it was moved, but not all could be saved: {problem}")]
     MovedOnly { id: String, problem: Box<Self> },
 
+    /// It was not put in its place, and these files could not be put back as they were.
+    #[error("{problem}; {} keep the order that was being written", listed(files))]
+    OrderLeft {
+        files: Vec<PathBuf>,
+        problem: Box<Self>,
+    },
+
+    /// A folder that lost some of its files, and is still there.
+    #[error("{}: deleted only in part: {source}", folder.display())]
+    DeletedInPart { folder: PathBuf, source: io::Error },
+
     #[error("{}: {source}", file.display())]
     Io { file: PathBuf, source: io::Error },
 
@@ -80,6 +91,11 @@ pub enum SaveError {
     /// refused rather than written.
     #[error("{}: not saved, the new file would not read back as saved: {detail}", file.display())]
     WouldNotReadBack { file: PathBuf, detail: String },
+}
+
+fn listed(files: &[PathBuf]) -> String {
+    let files = files.iter().map(|file| file.display().to_string());
+    files.collect::<Vec<_>>().join(", ")
 }
 
 /// Held while a file is saved: two at once would each write it without the other's change.
@@ -121,6 +137,32 @@ pub(crate) fn save_copy<T: Serialize + PartialEq>(
     })
 }
 
+/// What was written in a file, to put it back.
+#[derive(Debug)]
+pub(super) struct Written {
+    file: PathBuf,
+    /// The whole text; `None` when there was no file.
+    was: Option<String>,
+    now: String,
+    new_file: NewFileMode,
+}
+
+impl Written {
+    /// Puts the file back, to the last byte, when nobody else wrote in it after. Which one, when it
+    /// could not be.
+    pub fn put_back(self) -> Result<(), PathBuf> {
+        let _one_at_a_time = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
+        let file = &self.file;
+        let is_ours = std::fs::read_to_string(file).is_ok_and(|text| text == self.now);
+        let done = is_ours
+            && match &self.was {
+                Some(was) => atomic::replace(file, was.as_bytes(), self.new_file).is_ok(),
+                None => std::fs::remove_file(file).is_ok(),
+            };
+        if done { Ok(()) } else { Err(self.file) }
+    }
+}
+
 /// Makes `file` say `now`, if it still says `was` (`None`: there is no file).
 pub(crate) fn save<T: Serialize + PartialEq>(
     file: &Path,
@@ -129,6 +171,17 @@ pub(crate) fn save<T: Serialize + PartialEq>(
     new_file: NewFileMode,
     parse: impl Fn(&str) -> Result<T, FileProblem>,
 ) -> Result<(), SaveError> {
+    write(file, was, now, new_file, parse).map(drop)
+}
+
+/// The same, and what puts it back; `None` when nothing had to be written.
+pub(super) fn write<T: Serialize + PartialEq>(
+    file: &Path,
+    was: Option<&T>,
+    now: &T,
+    new_file: NewFileMode,
+    parse: impl Fn(&str) -> Result<T, FileProblem>,
+) -> Result<Option<Written>, SaveError> {
     let _one_at_a_time = SAVING.lock().unwrap_or_else(PoisonError::into_inner);
     let io_error = |source| SaveError::Io {
         file: file.to_path_buf(),
@@ -158,12 +211,18 @@ pub(crate) fn save<T: Serialize + PartialEq>(
     }
     let text = as_text(file, existing.as_deref(), now, parse)?;
     if existing.as_deref() == Some(text.as_str()) {
-        return Ok(());
+        return Ok(None);
     }
     if let Some(parent) = file.parent() {
         std::fs::create_dir_all(parent).map_err(io_error)?;
     }
-    atomic::replace(file, text.as_bytes(), new_file).map_err(io_error)
+    atomic::replace(file, text.as_bytes(), new_file).map_err(io_error)?;
+    Ok(Some(Written {
+        file: file.to_path_buf(),
+        was: existing,
+        now: text,
+        new_file,
+    }))
 }
 
 /// The text `old` of `file`, or a new one, saying what `now` says.

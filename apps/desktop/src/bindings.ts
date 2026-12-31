@@ -2840,7 +2840,11 @@ export type SaveProblemItem_Deserialize =
 /**  A file of its body, in the team's folder, cannot be read to copy it. */
 { kind: "bodyFile"; file: string } | 
 /**  It is not as the person trusted it. */
-{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string } | 
+/**  A folder that lost some of its files, and is still there. */
+{ kind: "deletedInPart"; file: string; detail: string } | 
+/**  These files could not be put back as they were after `problem`: their order is the new one. */
+{ kind: "orderLeft"; files: string[]; problem: SaveProblemItem_Deserialize };
 
 /**  Why a request or a folder was not saved. Its file, if there was one, is as it was. */
 export type SaveProblemItem_Serialize = 
@@ -2851,7 +2855,11 @@ export type SaveProblemItem_Serialize =
 /**  A file of its body, in the team's folder, cannot be read to copy it. */
 { kind: "bodyFile"; file: string } | 
 /**  It is not as the person trusted it. */
-{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string };
+{ kind: "bodyFileNotTrusted"; file: string } | { kind: "link"; file: string } | { kind: "system"; file: string; detail: string } | { kind: "wouldNotReadBack"; file: string; detail: string } | 
+/**  A folder that lost some of its files, and is still there. */
+{ kind: "deletedInPart"; file: string; detail: string } | 
+/**  These files could not be put back as they were after `problem`: their order is the new one. */
+{ kind: "orderLeft"; files: string[]; problem: SaveProblemItem_Serialize };
 
 /**  A tab that is a new request now. */
 export type SavedNewItem = SavedNewItem_Serialize | SavedNewItem_Deserialize;

@@ -16,7 +16,7 @@ use super::reading::{
     RequestProblem, Whose, check_new_defaults, check_new_request, is_reserved, misplaced,
     parse_defaults, parse_request, with_lf,
 };
-use super::saving::{SaveError, save};
+use super::saving::{SaveError, Written, write};
 use crate::problem::FileProblem;
 use crate::trust::TrustedFolders;
 
@@ -345,7 +345,7 @@ impl CollectionsFolder {
         shown: Option<&Request>,
         now: &Request,
     ) -> Result<(), SaveError> {
-        let now = self.write_request(id, was, now)?;
+        let (now, _) = self.write_request(id, was, now)?;
         // Where there was none, only who made it knows that all of it is the person's.
         if let (Some(was), Some(shown)) = (was, shown) {
             self.tell(|trusted, folder| trusted.wrote_over(folder, id, [was, shown], &now));
@@ -353,20 +353,21 @@ impl CollectionsFolder {
         Ok(())
     }
 
-    /// Only its file. What it says then: the line ends of a body may be others.
+    /// Only its file. What it says then, as the line ends of a body may be others, and what puts it
+    /// back.
     pub(super) fn write_request(
         &self,
         id: &str,
         was: Option<&Request>,
         now: &Request,
-    ) -> Result<Request, SaveError> {
+    ) -> Result<(Request, Option<Written>), SaveError> {
         let file = self.request_file(id)?;
         self.could_save(id, now)?;
         let now = with_lf_body(now.clone());
-        save(&file, was, &now, self.new_file(), |text| {
+        let written = write(&file, was, &now, self.new_file(), |text| {
             parse_request(&file, text, Whose { of: self.of, id })
         })?;
-        Ok(now)
+        Ok((now, written))
     }
 
     /// Whether the request `id` could say `now`.
@@ -463,17 +464,17 @@ impl CollectionsFolder {
         Ok(())
     }
 
-    /// Only its file.
+    /// Only its file, and what puts it back.
     pub(super) fn write_folder(
         &self,
         id: &str,
         was: Option<&FolderDefaults>,
         now: &FolderDefaults,
-    ) -> Result<(), SaveError> {
+    ) -> Result<Option<Written>, SaveError> {
         let file = self.folder_to_save_in(Some(id))?.join(DEFAULTS_FILE);
         self.check_file(&file, DEFAULTS_FILE)?;
         check_new_defaults(&file, now).map_err(SaveError::Invalid)?;
-        save(&file, was, now, self.new_file(), |text| {
+        write(&file, was, now, self.new_file(), |text| {
             parse_defaults(&file, text)
         })
     }

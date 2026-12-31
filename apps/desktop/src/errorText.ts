@@ -525,7 +525,10 @@ function saveProblemText(t: Say, problem: SaveProblemItem): string {
       return t("notSaved.badName", { name: problem.name });
     case "system":
     case "wouldNotReadBack":
+    case "deletedInPart":
       return t(`notSaved.${problem.kind}`, { file: problem.file, detail: problem.detail });
+    case "orderLeft":
+      return t("notSaved.orderLeft", { files: problem.files.join(", "), detail: saveProblemText(t, problem.problem) });
     default: {
       const unknown: never = problem;
       return unknown;
