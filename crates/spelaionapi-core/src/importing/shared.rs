@@ -3,7 +3,7 @@
 //! one of them sends would be in clear in the copies of the others.
 
 use super::levels::{Language, Theirs, as_postman};
-use crate::postman::{Import, NotPostman, agree, imported, read_more};
+use crate::postman::{Import, Marked, NotPostman, agree, imported, read_more};
 
 /// Some collections of a program. They only know of each other what is a secret of what they have
 /// in common.
@@ -15,7 +15,10 @@ pub(super) fn import(all: Vec<Theirs>, language: Language) -> Result<Vec<Import>
             &says.collections,
             &says.environments,
             says.shared,
-            &says.sensitive,
+            Marked {
+                sensitive: &says.sensitive,
+                made_of: &says.made_of,
+            },
         )?;
         Ok((arriving, report))
     };

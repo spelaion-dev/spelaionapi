@@ -707,6 +707,7 @@ fn nothing_grows_without_end() {
         one["request"] = one["runtime"].clone();
         one
     };
+    let elsewhere = |n: usize| get(n, &format!("http://s{n}.example"));
     let named = |n: usize| json!({ "name": format!("v{n}"), "value": "1" });
     // It is inside of as many others as it has dots.
     let dots = json!([{ "name": "b", "value": "1", "secret": true },
@@ -736,7 +737,12 @@ fn nothing_grows_without_end() {
         ),
         (
             "headers",
-            bruno(with_headers, many(10_000, &with_own), none.clone()),
+            bruno(with_headers.clone(), many(10_000, &with_own), none.clone()),
+        ),
+        // Each request says again what its folder does, which is for another server.
+        (
+            "servers",
+            bruno(with_headers, many(10_000, &elsewhere), none.clone()),
         ),
         (
             "chain",
@@ -779,7 +785,10 @@ fn nothing_grows_without_end() {
             refused.push(name);
         }
     }
-    assert_eq!(refused, ["dots", "object", "headers", "environments"]);
+    assert_eq!(
+        refused,
+        ["dots", "object", "headers", "servers", "environments"]
+    );
 }
 
 /// This one says no order. Its collection goes last when the others have one, and what is in it,

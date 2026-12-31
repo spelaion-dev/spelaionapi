@@ -27,6 +27,7 @@ pub(crate) enum Piece {
         called: String,
         shown: String,
         whole: String,
+        uses: Vec<Used>,
     },
     /// The same, of what is made up here too when it is sent (ADR-008): its name, with its `$`.
     MadeUp {
@@ -39,9 +40,19 @@ pub(crate) enum Piece {
         called: String,
         shown: String,
         whole: String,
+        uses: Vec<Used>,
     },
     /// Two braces that start no variable there: with a name between them they would be one here.
     Braces,
+}
+
+/// A variable that is given to something that is worked out: where that is a credential, what it is
+/// made of is one too.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub(crate) struct Used {
+    pub name: String,
+    /// Whether it is given as something whose name says that it is a secret.
+    pub is_secret: bool,
 }
 
 impl Piece {
@@ -117,6 +128,12 @@ fn pieces_of(text: &str) -> usize {
     text.matches("{{").count() * A_PIECE
 }
 
+/// The variables of `text`, which is written as it is here.
+fn names_in(text: &str) -> impl Iterator<Item = &str> {
+    let after = text.split("{{").skip(1);
+    after.filter_map(|after| after.split_once("}}").map(|(name, _)| name))
+}
+
 /// Where each name that `name` is inside of ends: `a` and `a.b`, of `a.b.c`.
 fn ends_of_parts(name: &str) -> impl Iterator<Item = usize> {
     name.match_indices(['.', INSIDE]).map(|(at, _)| at)
@@ -163,8 +180,17 @@ struct Known {
     inside: Vec<String>,
     /// The variables of its value.
     uses: Vec<String>,
+    /// Those that are given to what is worked out in it.
+    given: Vec<String>,
     /// Whether it is more than one part of a path: `api/v2`.
     is_many: bool,
+}
+
+impl Known {
+    /// The variables that its value has, or that something in it is given.
+    fn made_of(&self) -> impl Iterator<Item = String> {
+        self.uses.iter().chain(&self.given).cloned()
+    }
 }
 
 /// Whether `text` means something in an address. Here what a variable is worth is one part of a
@@ -188,6 +214,7 @@ impl Together {
         {
             let mut known = Known {
                 uses: Vec::new(),
+                given: Vec::new(),
                 is_many: false,
                 value: String::new(),
                 kept: Kept::InClear,
@@ -201,10 +228,10 @@ impl Together {
                 match piece {
                     Piece::Name(name) => known.uses.push(name),
                     Piece::Text(text) => known.is_many |= is_many(&text),
-                    Piece::Worked { .. }
-                    | Piece::MadeUp { .. }
-                    | Piece::Kept { .. }
-                    | Piece::Braces => {}
+                    Piece::Worked { uses, .. } | Piece::Kept { uses, .. } => {
+                        known.given.extend(uses.into_iter().map(|one| one.name));
+                    }
+                    Piece::MadeUp { .. } | Piece::Braces => {}
                 }
             }
             known.value = value;
@@ -257,6 +284,10 @@ pub(crate) struct Scopes {
     braces: Option<String>,
     /// How the report tells each one that is worked out.
     pub shown: BTreeMap<String, String>,
+    /// What each one that is worked out, or asked for, is made of: all as they are called here.
+    pub made_of: BTreeMap<String, BTreeSet<String>>,
+    /// Those that are given somewhere as a secret.
+    pub given_as_secrets: BTreeSet<String>,
     /// The variables that have a name of their own, and no value yet: with the level.
     left: Vec<(String, usize, String)>,
     more: Vec<Value>,
@@ -309,6 +340,8 @@ impl Scopes {
             worked: BTreeMap::new(),
             braces: None,
             shown: BTreeMap::new(),
+            made_of: BTreeMap::new(),
+            given_as_secrets: BTreeSet::new(),
             left: Vec::new(),
             more: Vec::new(),
             left_out: Vec::new(),
@@ -405,7 +438,7 @@ impl Scopes {
     }
 
     /// `text` with those of its variables that have a value, as they are called here, when it has
-    /// any. It may be sent by nobody: what is worked out in it is not here, nor told.
+    /// any. It may be sent by nobody: of what is worked out in it there is only what it is given.
     pub fn known(&mut self, text: &str) -> Option<String> {
         if self.works(text.len() + pieces_of(text)) {
             return None;
@@ -428,10 +461,13 @@ impl Scopes {
                         now.push_str(&format!("{{{{{}}}}}", self.name_of(&name, depth)));
                     }
                 }
-                Piece::Worked { .. }
-                | Piece::MadeUp { .. }
-                | Piece::Kept { .. }
-                | Piece::Braces => {}
+                Piece::Worked { uses, .. } | Piece::Kept { uses, .. } => {
+                    for name in self.with_a_value(uses, depth) {
+                        has_any = true;
+                        now.push_str(&format!("{{{{{name}}}}}"));
+                    }
+                }
+                Piece::MadeUp { .. } | Piece::Braces => {}
             }
         }
         self.settle();
@@ -442,6 +478,34 @@ impl Scopes {
     fn is_of_all(&self, name: &str) -> bool {
         let mut all = self.environments.iter().map(|(_, own)| own);
         self.base.by_name.contains_key(name) || all.any(|own| own.by_name.contains_key(name))
+    }
+
+    /// Those of `uses` that have a value in the first `depth` levels, as they are called here.
+    fn with_a_value(&mut self, uses: Vec<Used>, depth: usize) -> Vec<String> {
+        let mut found = Vec::new();
+        for Used { name, is_secret } in uses {
+            if self.works(self.environments.len() + A_PIECE) {
+                break;
+            }
+            if self.given_by(&name, depth) == 0 && !self.is_of_all(&name) {
+                continue;
+            }
+            let now = self.name_of(&name, depth);
+            if is_secret {
+                self.given_as_secrets.insert(now.clone());
+            }
+            found.push(now);
+        }
+        found
+    }
+
+    /// `called`, which is worked out or asked for, is made of `uses`.
+    fn is_made_of(&mut self, called: &str, uses: Vec<Used>, depth: usize) {
+        let own = self.with_a_value(uses, depth);
+        if !own.is_empty() {
+            let all = self.made_of.entry(called.to_owned()).or_default();
+            all.extend(own);
+        }
     }
 
     /// Whether `text` is more than one part of a path, or can be.
@@ -533,12 +597,12 @@ impl Scopes {
             let mut uses: Vec<String> = Vec::new();
             if at > 0 {
                 let own = self.levels[at - 1].own.by_name.get(&one);
-                uses.extend(own.into_iter().flat_map(|known| known.uses.clone()));
+                uses.extend(own.into_iter().flat_map(Known::made_of));
             } else {
                 let environments = self.environments.iter().map(|(_, own)| own);
                 let all = [&self.base].into_iter().chain(environments);
                 let known = all.filter_map(|own| own.by_name.get(&one));
-                uses.extend(known.flat_map(|known| known.uses.clone()));
+                uses.extend(known.flat_map(Known::made_of));
             }
             let envs = self.environments.len();
             if self.works(envs + uses.iter().map(String::len).sum::<usize>()) {
@@ -642,7 +706,7 @@ impl Scopes {
                 };
                 let value = self.written(&value, home, Itself::Above(&name, at - 1));
                 self.works(value.len() * AGAIN);
-                let with = self.with(&name, &inside, at, home);
+                let with = self.with(&name, &value, &inside, [at, home]);
                 self.more.push(row(&now, &value, kept, with));
                 continue;
             }
@@ -650,13 +714,13 @@ impl Scopes {
             if let Some((value, kept, inside)) = self.of_base(&name) {
                 let value = self.written(&value, home, Itself::AsOthers);
                 self.works(value.len() * AGAIN);
-                let with = self.with(&name, &inside, 0, home);
+                let with = self.with(&name, &value, &inside, [0, home]);
                 self.more.push(row(&now, &value, kept, with));
             }
             for n in 0..self.environments.len() {
                 if let Some((value, kept, inside)) = self.of_environment(n, &name, home) {
                     self.works(value.len() * AGAIN);
-                    let with = self.with(&name, &inside, 0, home);
+                    let with = self.with(&name, &value, &inside, [0, home]);
                     self.more_of[n].push(row(&now, &value, kept, with));
                 }
             }
@@ -664,15 +728,29 @@ impl Scopes {
     }
 
     /// The others that have a part of what `name` is worth in the first `depth` levels, or all of
-    /// it, as they are called here: the ones `inside` it, and the one that it is a copy of, where
-    /// only the first `at` levels say what it is made of.
-    fn with(&mut self, name: &str, inside: &[String], at: usize, depth: usize) -> Vec<String> {
+    /// it, as they are called here: the ones `inside` it, the one that it is a copy of, where only
+    /// the first `at` levels say what it is made of, and what is given to all that is worked out in
+    /// its `value`, as it is written here.
+    fn with(
+        &mut self,
+        name: &str,
+        value: &str,
+        inside: &[String],
+        [at, depth]: [usize; 2],
+    ) -> Vec<String> {
         let mut with = Vec::new();
         if at != depth {
             with.push(self.name_of(name, at));
         }
         for part in inside {
             with.push(self.name_of(part, depth));
+        }
+        if !self.made_of.is_empty() {
+            let own = self.name_of(name, depth);
+            let worked: BTreeSet<&str> = names_in(value).collect();
+            let given = worked.into_iter().filter_map(|one| self.made_of.get(one));
+            let given = given.flatten().filter(|one| **one != own);
+            with.extend(given.cloned());
         }
         let letters: usize = with.iter().map(String::len).sum();
         self.works(letters * AGAIN + with.len() * A_ROW);
@@ -734,8 +812,10 @@ impl Scopes {
                     called,
                     shown,
                     whole,
+                    uses,
                 } => {
                     let called = self.worked_out(&called, shown, whole);
+                    self.is_made_of(&called, uses, depth);
                     now.push_str(&format!("{{{{{called}}}}}"));
                 }
                 Piece::MadeUp { name, shown } => {
@@ -747,8 +827,10 @@ impl Scopes {
                     called,
                     shown,
                     whole,
+                    uses,
                 } => {
                     let called = self.kept(&called, shown, whole);
+                    self.is_made_of(&called, uses, depth);
                     now.push_str(&format!("{{{{{called}}}}}"));
                 }
                 Piece::Braces => {
@@ -825,7 +907,7 @@ impl Scopes {
         for name in self.base.order.clone() {
             if let Some((value, kept, inside)) = self.of_base(&name) {
                 let value = self.written(&value, 0, Itself::AsOthers);
-                let with = self.with(&name, &inside, 0, 0);
+                let with = self.with(&name, &value, &inside, [0, 0]);
                 base.push(row(&self.name_of(&name, 0), &value, kept, with));
             }
         }
@@ -849,7 +931,7 @@ impl Scopes {
             let mut rows = Vec::new();
             for name in self.environments[n].1.order.clone() {
                 if let Some((value, kept, inside)) = self.of_environment(n, &name, 0) {
-                    let with = self.with(&name, &inside, 0, 0);
+                    let with = self.with(&name, &value, &inside, [0, 0]);
                     rows.push(row(&self.name_of(&name, 0), &value, kept, with));
                 }
             }

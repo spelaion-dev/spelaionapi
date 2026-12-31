@@ -65,6 +65,7 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
                 called: called.to_owned(),
                 shown: for_people(&format!("<<{name}>>")),
                 whole: name,
+                uses: Vec::new(),
             },
             None => Piece::Name(name),
         }],
@@ -125,6 +126,7 @@ mod tests {
                     called: "guid.a".into(),
                     shown: "<<$guid.a>>".into(),
                     whole: "$guid.a".into(),
+                    uses: Vec::new(),
                 }],
             ),
         ] {

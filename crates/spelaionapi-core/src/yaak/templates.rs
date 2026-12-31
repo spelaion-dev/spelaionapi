@@ -5,8 +5,9 @@ use base64::Engine as _;
 use base64::prelude::BASE64_URL_SAFE_NO_PAD;
 use serde::de::IgnoredAny;
 
-use crate::importing::{Piece, without_comments, without_last_commas};
+use crate::importing::{Piece, Used, without_comments, without_last_commas};
 use crate::postman::for_people;
+use crate::secrets::is_secret_name;
 
 const START: &str = "${[";
 const END: &str = "]}";
@@ -75,7 +76,7 @@ impl<'a> Iterator for Parts<'a> {
             } else if rest.starts_with("\\${[") {
                 (Part::Escaped, 1 + START.len())
             } else if let Some(after) = rest.strip_prefix(START)
-                && let Some((value, len)) = tag(after)
+                && let Some((value, len)) = tag(after, None)
             {
                 let inside = &after[..len];
                 let whole = START.len() + len + END.len();
@@ -104,10 +105,14 @@ impl<'a> Iterator for Parts<'a> {
 /// no tag: then it is text.
 ///
 /// A function can have others in it, and no depth of them is too much: they are only gone over.
-fn tag(text: &str) -> Option<(Value<'_>, usize)> {
+///
+/// `given` gets each value that a function in it is given, and whether it is as a secret.
+fn tag<'a>(text: &'a str, mut given: Given<'_, 'a>) -> Option<(Value<'a>, usize)> {
     let mut first = None;
     let mut rest = text;
-    let mut open = 0_usize;
+    // The functions that are not closed, each with whether what it gives is a secret.
+    let mut open: Vec<bool> = Vec::new();
+    let mut is_secret = false;
     loop {
         rest = rest.trim_start();
         // A value.
@@ -121,48 +126,90 @@ fn tag(text: &str) -> Option<(Value<'_>, usize)> {
             if let Some(after) = rest.strip_prefix(')') {
                 rest = after;
             } else {
-                open += 1;
-                rest = argument(rest)?;
+                open.push(is_secret);
+                let name;
+                (name, rest) = argument(rest)?;
+                is_secret |= given.is_some() && is_secret_name(name);
                 continue;
             }
         } else if let Some((says, after)) = string(rest) {
             if first.is_none() {
                 first = Some(Value::Text(says?));
+            } else if let (Some(given), Some(says)) = (&mut given, says) {
+                given(Value::Text(says), is_secret);
             }
             rest = after;
         } else {
             let name = identifier(rest)?;
-            first.get_or_insert_with(|| match name {
+            let value = match name {
                 "true" | "false" => Value::Text(name.to_owned()),
                 "null" => Value::Text(String::new()),
                 _ => Value::Name(name),
-            });
+            };
+            if first.is_none() {
+                first = Some(value);
+            } else if let Some(given) = &mut given {
+                given(value, is_secret);
+            }
             rest = &rest[name.len()..];
         }
         // What is after it.
         loop {
             rest = rest.trim_start();
-            if open == 0 {
+            let Some(of_function) = open.last().copied() else {
                 return rest
                     .starts_with(END)
                     .then(|| first.map(|value| (value, text.len() - rest.len())))?;
-            }
+            };
             if let Some(after) = rest.strip_prefix(')') {
-                open -= 1;
+                open.pop();
                 rest = after;
             } else {
-                rest = argument(rest.strip_prefix(',')?)?;
+                let name;
+                (name, rest) = argument(rest.strip_prefix(',')?)?;
+                is_secret = of_function || given.is_some() && is_secret_name(name);
                 break;
             }
         }
     }
 }
 
-/// What is after the name of an argument.
-fn argument(text: &str) -> Option<&str> {
+/// Who is told of each value that a function is given.
+type Given<'f, 'a> = Option<&'f mut dyn FnMut(Value<'a>, bool)>;
+
+/// The variables that the function `inside`, which is all of a tag, is given, also in its texts.
+fn uses(inside: &str) -> Vec<Used> {
+    let whole = format!("{inside}{END}");
+    let mut found = Vec::new();
+    let mut add = |value: Value<'_>, is_secret: bool| match value {
+        Value::Name(name) => found.push(Used {
+            name: name.to_owned(),
+            is_secret,
+        }),
+        // Each text that is in another is shorter.
+        Value::Text(says) => found.extend(pieces(&says).into_iter().flat_map(|piece| {
+            let uses = match piece {
+                Piece::Name(name) => vec![Used { name, is_secret }],
+                Piece::Worked { uses, .. } | Piece::Kept { uses, .. } => uses,
+                Piece::Text(_) | Piece::MadeUp { .. } | Piece::Braces => Vec::new(),
+            };
+            uses.into_iter().map(move |one| Used {
+                is_secret: one.is_secret || is_secret,
+                ..one
+            })
+        })),
+        Value::Function(_) => {}
+    };
+    tag(&whole, Some(&mut add));
+    found
+}
+
+/// The name of an argument, and what is after it.
+fn argument(text: &str) -> Option<(&str, &str)> {
     let text = text.trim_start();
-    let after = text[identifier(text)?.len()..].trim_start();
-    Some(after.strip_prefix('=').unwrap_or(after))
+    let name = identifier(text)?;
+    let after = text[name.len()..].trim_start();
+    Some((name, after.strip_prefix('=').unwrap_or(after)))
 }
 
 fn word(text: &str, others: impl Fn(char) -> bool) -> &str {
@@ -241,17 +288,20 @@ impl Found {
                     // Only its name is told: what it is given can be a secret.
                     let shown = for_people(&format!("{START} {short}(…) {END}"));
                     let (called, whole) = (short, inside.trim().to_owned());
+                    let uses = uses(inside);
                     self.pieces.push(if KEPT.contains(&name) {
                         Piece::Kept {
                             called,
                             shown,
                             whole,
+                            uses,
                         }
                     } else {
                         Piece::Worked {
                             called,
                             shown,
                             whole,
+                            uses,
                         }
                     });
                 }
