@@ -2301,6 +2301,11 @@ select.rows-field {
   color: var(--danger-fg);
   background: var(--danger-soft);
 }
+.preview-asks {
+  margin: 0;
+  padding: var(--space-md) var(--space-lg);
+  border-bottom: var(--hairline) solid var(--line);
+}
 .request-refused {
   flex: none;
   padding: var(--space-md) var(--space-lg);

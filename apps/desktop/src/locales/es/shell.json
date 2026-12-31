@@ -1189,6 +1189,8 @@
     "nothingLacking": "No falta nada en ninguno."
   },
   "preview": {
+    "asks": "Se pregunta antes de enviarla. {{why}}",
+    "asksIfMutation": "Se pregunta antes de enviarla si su documento tiene una mutación. El documento está en un archivo, que solo se lee al enviarla.",
     "also": "También se envían",
     "givenBy": "Viene de",
     "from": {

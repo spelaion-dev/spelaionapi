@@ -1586,3 +1586,40 @@ fn what_is_made_up_stops_the_preview_when_it_stops_the_send() {
         assert_eq!(sent.is_ok(), is_sent, "{written}: {sent:?}");
     }
 }
+
+/// What a send asks and what the preview says are compared by [`Person::asks`] in all its tests. Here
+/// is what only the preview has: a document that it does not open.
+#[test]
+fn a_document_in_a_file_may_be_asked_about() {
+    let person = Person::with(GUARDED);
+    let file = person.personal().join("document.graphql");
+    std::fs::write(&file, "mutation { pay }").unwrap();
+    let draft = |method: &str| Draft {
+        method: method.into(),
+        body: Some(Body::Graphql(GraphQl {
+            document: GraphQlDocument::File {
+                file: file.to_str().unwrap().to_owned(),
+            },
+            query_variables: None,
+            operation: None,
+            variables: true,
+        })),
+        ..get("https://a.test/graphql")
+    };
+    let asks = |draft: Draft| preview(&person, draft).unwrap().asks;
+    assert_eq!(asks(draft("GET")), Some(AsksFirst::IfMutation));
+    // It asks whatever the file has.
+    let changes = AsksFirst::Always {
+        why: Why::Changes,
+        to: "https://a.test".to_owned(),
+    };
+    assert_eq!(asks(draft("POST")), Some(changes));
+    person.environment("e", "env = \"dev\"");
+    assert_eq!(asks(draft("GET")), None);
+    let nowhere = Unsent {
+        environment: None,
+        ..person.unsent(draft("POST"))
+    };
+    let seen = nowhere.preview(&Client::new(), &untouched()).unwrap();
+    assert_eq!(seen.asks, None);
+}

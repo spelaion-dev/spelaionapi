@@ -146,9 +146,10 @@ export function RequestPreview(asked: Asked) {
         </p>
       );
     case "known": {
-      const { method, address, headers, body } = seen.preview;
+      const { method, address, headers, body, asks } = seen.preview;
       return (
         <Page label={t("request.preview")}>
+          {asks !== null && <p className="preview-asks">{asks.kind === "always" ? t("preview.asks", { why: t(`ask.why.${asks.why}`, { method, to: asks.to }) }) : t("preview.asksIfMutation")}</p>}
           <table className="rows">
             <caption className="rows-caption">{t("request.address")}</caption>
             <tbody>

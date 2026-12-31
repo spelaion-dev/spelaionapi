@@ -245,12 +245,31 @@ impl Person {
         error
     }
 
+    /// What seeing it says is the same, but for a document in a file: that one is not opened then.
     fn asks(&self, draft: Draft) -> Option<Why> {
-        match self.prepare(draft).unwrap() {
-            Step::Ask(question) => Some(question.why()),
+        let is_in_file = matches!(
+            &draft.body,
+            Some(Body::Graphql(GraphQl {
+                document: GraphQlDocument::File { .. },
+                ..
+            }))
+        );
+        let seen = self.unsent(draft.clone());
+        let seen = seen.preview(&crate::send::Client::new(), &self.sources());
+        let seen = seen.unwrap().asks;
+        let asked = match self.prepare(draft).unwrap() {
+            Step::Ask(question) => Some((question.why(), question.to())),
             Step::Ready(_) => None,
             Step::AskSecrets(asked) => panic!("{asked:?}"),
+        };
+        let told = asked.clone().map(|(why, to)| AsksFirst::Always { why, to });
+        if is_in_file {
+            // It never says that nothing is asked when something is.
+            assert!(seen.is_some() || told.is_none());
+        } else {
+            assert_eq!(seen, told);
         }
+        asked.map(|(why, _)| why)
     }
 }
 

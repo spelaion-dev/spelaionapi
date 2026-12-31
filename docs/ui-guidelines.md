@@ -202,7 +202,8 @@ a time.
   there or why it has none. A secret says where it is read, never its value.
 - **What would be sent** (`RequestPreview`) is another: the address, every header with who gives it,
   and the body, with the variables replaced. A secret is there by the name of its variable. Under the
-  headers of the request are the others that go with them. Seeing it sends nothing.
+  headers of the request are the others that go with them. Seeing it sends nothing. If a guarded
+  environment asks before it goes, it says so first, with the words of the question.
 - **What is being written is completed** (`VariableField`, and `editorVariables` in the body): `{{`
   offers the environment's variables, and a header its name and what it usually says. The keys are
   the same everywhere: the arrows, Enter or Tab to take one, Escape to close the list and
