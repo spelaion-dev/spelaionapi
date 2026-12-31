@@ -293,10 +293,14 @@ pub(crate) fn real_path_by_own_links(path: &Path) -> io::Result<Option<PathBuf>>
     path.map(|path| path.canonicalize()).transpose()
 }
 
-/// Where `path` goes by its first link. `None`: it has none.
+/// Where `path`, that the person wrote, goes by its first link, that is theirs. `None`: it has none,
+/// or only the machine that shares it knows where it goes.
 pub(crate) fn with_its_first_link_followed(path: &Path) -> io::Result<Option<PathBuf>> {
-    let first = first_link(path)?;
-    Ok(first.map(|FirstLink { to, rest, .. }| joined(to, &rest)))
+    let Some(FirstLink { link, to, rest }) = first_link(path)? else {
+        return Ok(None);
+    };
+    let to = as_seen_from_here(&link, to)?;
+    Ok(to.map(|to| joined(to, &rest)))
 }
 
 /// With nothing after it, `join` would leave a `/` at its end, and no file has one.

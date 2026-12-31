@@ -275,6 +275,39 @@ fn a_persons_certificate_in_another_folder_of_the_repository_is_not_taken_out_of
     }
 }
 
+/// In a working copy of a repository, and in a submodule, `.git` is a file.
+#[test]
+fn a_repository_whose_git_is_a_file_is_one_too() {
+    let shown = Shown::new("copy/services/api", &["away"]);
+    std::fs::write(shown.at("copy/.git"), "gitdir: elsewhere").unwrap();
+    link_folder(&shown.at("copy/certs"), &shown.at("away"));
+    let told = shown.sent_from("copy/certs");
+    assert_eq!(told, Err(TlsFileProblem::Outside));
+}
+
+/// A junction of a share says a path of its machine, here `\\localhost`: it is not one of this one.
+#[cfg(windows)]
+#[test]
+fn a_persons_certificate_by_a_junction_of_a_share_is_the_one_of_that_machine() {
+    let shown = Shown::new("one", &["away"]);
+    let at = |path: &str| shown.at(path);
+    link_folder(&at("shared"), &at("away"));
+    let whole = at("shared").display().to_string().replace('/', "\\");
+    let share = format!(r"\\localhost\{}$", &whole[..1]);
+    let path = PathBuf::from(format!("{share}{}", &whole[2..])).join("me.pem");
+    // Only an administrator can use it: GitHub's runners are.
+    if !path.is_file() {
+        assert!(std::env::var_os("CI").is_none(), "{path:?}");
+        return println!("NOT TESTED: this machine's own share cannot be used here");
+    }
+    assert_eq!(shown.sent(&path), Ok(()));
+    let open = shown.folder.open("e").unwrap();
+    let read = persons_file(&open, path.to_str().unwrap()).unwrap();
+    // One of this machine would be `C:\…`.
+    let read = read.display().to_string().replace(r"\\?\UNC\", r"\\");
+    assert!(read.starts_with(&share), "{read}");
+}
+
 /// A link of the person's own can go to a folder of the team's, or to a file, and not by the folder
 /// that has all of it.
 #[test]

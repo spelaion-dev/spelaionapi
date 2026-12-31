@@ -36,7 +36,9 @@ for it would offer that machine the person's session. A pull can bring a link in
 what a team's request or environment names through one is neither seen nor sent when it is outside
 that folder, and each link is looked at before it is followed, so one that names another machine is
 refused with nothing asked of it. A person's own certificate can be in the repository too: no link
-that is in it takes it out, and the ones of their own are followed. The folder itself is kept by
+that is in it takes it out, and the ones of their own are followed. The repository goes up to the
+nearest `.git`: when that one is a submodule's, or a working copy's that is inside of another
+repository, a link of the outer one is taken for one of the person's. The folder itself is kept by
 where it really is, so a link that is above it was put there later: nothing in it is read or written
 then. Each secret, and what may be one, is told by the name of its variable. The one that it does
 read is the key of the cookies of an environment that keeps them, and it shows only their names. A
