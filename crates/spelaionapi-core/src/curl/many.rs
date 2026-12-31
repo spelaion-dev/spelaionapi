@@ -3,6 +3,7 @@
 
 use super::reading::{NotCurl, Pasted};
 use super::whose::{Order, Whose, read_best, starts_a_curl};
+use super::words::{first_word, where_it_goes};
 
 /// What is in a text, in its order. It may hold a secret: it has no `Debug`.
 pub(crate) enum InAText {
@@ -46,8 +47,11 @@ pub(crate) fn commands_in(text: &str, whose: Whose, most: usize) -> (Vec<InAText
             return (found, true);
         }
         // Where the output of the one before goes: its name is no command.
-        let is_where_it_goes = left.starts_with(['<', '>']);
-        let start = left.trim_start_matches(['<', '>']).trim_start();
+        let goes = where_it_goes(left);
+        let is_where_it_goes = goes.is_some();
+        // `>&1` goes where another does.
+        let start = goes.map_or(left, |goes| goes.trim_start_matches(['<', '>', '&']));
+        let start = start.trim_start();
         // As documents write one: `$ curl …`.
         let start = start.strip_prefix("$ ").unwrap_or(start);
         let reading = read_best(start, order, false);
@@ -93,7 +97,7 @@ fn from_the_next(text: &str, order: Order) -> &str {
 fn from_the_next_curl(text: &str) -> &str {
     let mut left = after_the_line(text);
     while let Some(line) = left.strip_prefix('\n') {
-        if starts_a_curl(line.lines().next().unwrap_or_default()) {
+        if starts_a_curl(line) {
             return line;
         }
         left = after_the_line(line);
@@ -110,8 +114,9 @@ fn program_of(word: &str) -> String {
 }
 
 fn is_a_comment(text: &str) -> bool {
-    let first = text.split_whitespace().next().unwrap_or_default();
-    text.starts_with(['#']) || text.starts_with("::") || first.eq_ignore_ascii_case("rem")
+    text.starts_with(['#'])
+        || text.starts_with("::")
+        || first_word(text).eq_ignore_ascii_case("rem")
 }
 
 fn after_the_line(text: &str) -> &str {

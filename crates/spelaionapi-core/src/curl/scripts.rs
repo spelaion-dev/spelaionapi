@@ -10,6 +10,8 @@ use super::words::write;
 pub(crate) struct Script {
     pub shell: Shell,
     pub text: String,
+    /// Each command by itself, with what is after it in its line.
+    pub alone: Vec<String>,
     /// The words of each command, without its program.
     pub commands: Vec<Vec<String>>,
     /// The secret of each one, which is in one of its headers.
@@ -46,6 +48,7 @@ fn script(random: &mut Rng) -> Script {
             Shell::Cmd => "@echo off\n",
         });
     }
+    let mut alone = Vec::new();
     let mut commands = Vec::new();
     let mut keys = Vec::new();
     for _ in 0..random.usize(1..5) {
@@ -56,8 +59,11 @@ fn script(random: &mut Rng) -> Script {
         let words = words(random, shell, commands.len(), &key);
         let (before, after) = around(random, shell);
         text.push_str(before);
-        text.push_str(&written(random, shell, &words));
+        let mut one = written(random, shell, &words);
+        one.push_str(ending(random, shell, one.contains("--%")));
+        text.push_str(&one);
         text.push('\n');
+        alone.push(one);
         text.push_str(after);
         commands.push(words);
         keys.push(key);
@@ -68,6 +74,7 @@ fn script(random: &mut Rng) -> Script {
     Script {
         shell,
         text,
+        alone,
         commands,
         keys,
     }
@@ -97,6 +104,68 @@ fn among(random: &mut Rng, shell: Shell) -> &'static str {
             "echo one (two\n",
             "echo it's one\n",
             "\n",
+        ],
+    };
+    one_of(random, all)
+}
+
+/// What people write after a command, in its line. With `is_as_written`, only a `|` ends it.
+fn ending(random: &mut Rng, shell: Shell, is_as_written: bool) -> &'static str {
+    if random.bool() {
+        return "";
+    }
+    let all: &[&str] = match shell {
+        Shell::Bash => &[
+            " 2>/dev/null",
+            " 2>&1",
+            " > out.json",
+            " > out.json 2>&1",
+            " >/dev/null 2>&1",
+            " 2>> errors.log",
+            " &> out.txt",
+            " < in.txt",
+            " | jq .",
+            " | jq '.data[] | .id'",
+            " | jq . 2>/dev/null",
+            " 2>/dev/null | jq -r \".id\" > id.txt",
+            " | python3 -c \"import sys; print(1)\"",
+            " && echo done",
+            " || echo \"it's wrong\"",
+            " || { echo \"wrong\"; exit 1; }",
+            " 2>&1 || exit 1",
+            "; echo $?",
+            " &",
+            " # it's one",
+        ],
+        Shell::PowerShell if is_as_written => {
+            &[" | ConvertFrom-Json", " | Out-File 'a b.txt' 2>&1"]
+        }
+        Shell::PowerShell => &[
+            " 2>$null",
+            " 2>&1",
+            " *> out.txt",
+            " > out.json 2>&1",
+            " 2>&1 | Out-Null",
+            " | ConvertFrom-Json",
+            " | Out-File 'a b.txt'",
+            " | ForEach-Object { $_.Trim() }",
+            " && Write-Host 'done'",
+            " || exit 1",
+            "; Write-Host \"it's done\"",
+            " # it's one",
+        ],
+        Shell::Cmd => &[
+            " 2>nul",
+            " 2>&1",
+            " >nul 2>nul",
+            " > out.json 2>&1",
+            " > \"a b.json\" 2>nul",
+            " | findstr \"id\"",
+            " | findstr id 2>nul",
+            " && echo done",
+            " || exit /b 1",
+            " & echo it's done",
+            " || (echo wrong & exit /b 1)",
         ],
     };
     one_of(random, all)

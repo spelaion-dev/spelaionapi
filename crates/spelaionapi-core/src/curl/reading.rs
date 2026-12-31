@@ -1,7 +1,7 @@
 //! What a cURL command asks for, as a request. What there is no place for here is said, and what
 //! would be less safe is not taken over.
 
-use std::collections::VecDeque;
+use std::collections::{HashSet, VecDeque};
 
 use base64::Engine as _;
 use base64::engine::general_purpose::STANDARD;
@@ -41,7 +41,7 @@ pub struct LeftOut {
     pub why: Why,
 }
 
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
 pub enum Why {
     /// It is no option of cURL's that this version knows.
     Unknown,
@@ -80,8 +80,9 @@ pub fn read_curl(text: &str, shell: Option<Shell>) -> Result<Pasted, NotCurl> {
     read_best(text, Order::of(text, Whose::from(shell)), true).read
 }
 
-/// The same, of a command whose words are read, and how well they say it.
-pub(super) fn read_words(read: Words, shell: Shell) -> (Result<Pasted, NotCurl>, Grade) {
+/// The same, of a command whose words are read, how well they say it, and how much was gone through
+/// to know it.
+pub(super) fn read_words(read: Words, shell: Shell) -> (Result<Pasted, NotCurl>, Grade, usize) {
     let Words {
         words,
         variables,
@@ -95,12 +96,13 @@ pub(super) fn read_words(read: Words, shell: Shell) -> (Result<Pasted, NotCurl>,
     let mut words = VecDeque::from(words);
     let program = words.pop_front().unwrap_or_default().to_lowercase();
     let own = program.rsplit(['/', '\\']).next().unwrap_or_default();
-    if own != "curl" && own != "curl.exe" {
-        return (Err(NotCurl::AnotherCommand), Grade::Whole);
+    // `CURL=/usr/bin/curl` only says where it is.
+    if program.contains('=') || (own != "curl" && own != "curl.exe") {
+        return (Err(NotCurl::AnotherCommand), Grade::Whole, 0);
     }
     let mut asked = Asked::default();
     asked.read(words);
-    let grade = asked.grade(&not_run);
+    let (grade, work) = asked.grade(&not_run);
     asked
         .left_out
         .extend(not_run.into_iter().map(|what| LeftOut {
@@ -110,15 +112,27 @@ pub(super) fn read_words(read: Words, shell: Shell) -> (Result<Pasted, NotCurl>,
     if !after.is_empty() {
         asked.leave_out(&after, Why::Another);
     }
-    (asked.into_request(shell, variables), grade)
+    (asked.into_request(shell, variables), grade, work)
 }
 
+/// How much can be gone through to know whether the addresses of a command are addresses. Each one is
+/// gone through for each thing that a shell would work out: thousands of both would never end.
+pub(super) const MOST_WORK: usize = 1 << 22;
+
 /// Whether `word` could be what is asked for: a server's name has no quotes and no spaces, and what
-/// is left of a header that was read wrong often does. `not_run` is what a shell would work out.
-fn may_be_an_address(all: &str, not_run: &[String]) -> bool {
-    let word = not_run
-        .iter()
-        .fold(all.to_owned(), |word, one| word.replace(one, "0"));
+/// is left of a header that was read wrong often does. `not_run` is what a shell would work out,
+/// from the longest, and `work` goes up with what is gone through.
+fn may_be_an_address(all: &str, not_run: &[String], work: &mut usize) -> bool {
+    let mut word = all.to_owned();
+    for one in not_run {
+        *work += word.len() + 1;
+        if *work > MOST_WORK {
+            return false;
+        }
+        if word.contains(one) {
+            word = word.replace(one, "0");
+        }
+    }
     let written: String = pieces(&word)
         .into_iter()
         .map(|piece| match piece {
@@ -242,6 +256,8 @@ struct Asked {
     /// `Content-Type:`, so that cURL does not say one of its own.
     says_no_type: bool,
     left_out: Vec<LeftOut>,
+    /// The same, to say each one once: there can be thousands.
+    told: HashSet<(String, Why)>,
     /// The last option was a header with nothing after its `:`.
     ends_in_a_name: bool,
     /// A word that may be the value of a header was taken for an address.
@@ -260,12 +276,11 @@ struct Written<'a>(&'a str);
 
 impl Asked {
     fn leave_out(&mut self, what: &str, why: Why) {
-        let one = LeftOut {
-            what: what.to_owned(),
-            why,
-        };
-        if !self.left_out.contains(&one) {
-            self.left_out.push(one);
+        if self.told.insert((what.to_owned(), why)) {
+            self.left_out.push(LeftOut {
+                what: what.to_owned(),
+                why,
+            });
         }
     }
 
@@ -317,24 +332,31 @@ impl Asked {
     }
 
     /// How well these words are a command: what is left of a word that was read wrong goes to where
-    /// an address is.
-    fn grade(&self, not_run: &[String]) -> Grade {
+    /// an address is. With how much was gone through to know it.
+    fn grade(&self, not_run: &[String]) -> (Grade, usize) {
         let all = &self.addresses;
+        let mut not_run = not_run.to_vec();
+        not_run.sort_by(|a, b| b.len().cmp(&a.len()).then_with(|| a.cmp(b)));
+        not_run.dedup();
+        let mut work = 0;
         let is_another = |address: &&String| !has_a_scheme(address);
         let first_is_no_address = all.first().is_some_and(|first| is_another(&first))
             && !all.iter().all(|one| is_another(&one));
-        let are_wrong = !all.iter().all(|one| may_be_an_address(one, not_run));
+        let are_wrong = !all
+            .iter()
+            .all(|one| may_be_an_address(one, &not_run, &mut work));
         let is_unknown = |one: &LeftOut| one.why == Why::Unknown;
         // `-X PUT'https://…'`, with no space.
         let method = self.method.as_deref().unwrap_or_default();
         let is_glued = method.contains([':', '/', ' ']);
-        if self.has_a_value_alone || first_is_no_address || are_wrong || is_glued {
+        let grade = if self.has_a_value_alone || first_is_no_address || are_wrong || is_glued {
             Grade::Broken
         } else if all.len() != 1 || self.left_out.iter().any(is_unknown) {
             Grade::Doubtful
         } else {
             Grade::Whole
-        }
+        };
+        (grade, work)
     }
 
     /// `true`: what is left is another request.

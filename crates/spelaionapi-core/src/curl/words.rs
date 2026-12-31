@@ -2,6 +2,8 @@
 //! Nothing is run and nothing is asked of the system: what a shell would put in the place of
 //! something else is said.
 
+use std::collections::HashSet;
+
 use super::Shell;
 use crate::collections::is_variable_name;
 
@@ -60,6 +62,8 @@ struct Reader<'a> {
     /// `None` between two words. An empty one is a word too: `''`.
     word: Option<String>,
     read: Words,
+    /// The variables so far.
+    known: HashSet<String>,
 }
 
 impl<'a> Reader<'a> {
@@ -69,6 +73,7 @@ impl<'a> Reader<'a> {
             at: 0,
             word: None,
             read: Words::default(),
+            known: HashSet::new(),
         }
     }
 
@@ -100,6 +105,25 @@ impl<'a> Reader<'a> {
         self.text[..self.at].ends_with('\\')
     }
 
+    /// Gives back the `2` of a `2>`: it is no word of the command.
+    fn gives_back_a_stream(&mut self) {
+        let before = &self.text[..self.at];
+        let digits = before.len() - before.trim_end_matches(|c: char| c.is_ascii_digit()).len();
+        let len = digits.max(usize::from(before.ends_with('*')));
+        let is_alone = before[..self.at - len]
+            .chars()
+            .next_back()
+            .is_none_or(char::is_whitespace);
+        if len > 0 && is_alone {
+            self.at -= len;
+            // `cmd` has the whole line in one.
+            self.word = self.word.take().and_then(|mut word| {
+                word.truncate(word.len().saturating_sub(len));
+                (!word.is_empty()).then_some(word)
+            });
+        }
+    }
+
     fn goes_past_line_end(&mut self) -> bool {
         self.goes_past("\r\n") || self.goes_past("\n")
     }
@@ -118,7 +142,7 @@ impl<'a> Reader<'a> {
 
     fn variable(&mut self, name: &str) {
         self.push_str(&format!("{{{{{name}}}}}"));
-        if !self.read.variables.iter().any(|one| one == name) {
+        if self.known.insert(name.to_owned()) {
             self.read.variables.push(name.to_owned());
         }
     }
@@ -145,6 +169,21 @@ impl<'a> Reader<'a> {
         self.read.left = self.left().len();
         self.read
     }
+}
+
+/// What `text` starts with, up to a space or to what ends a command. The rest is not looked at: a
+/// line can have thousands of them.
+pub(super) fn first_word(text: &str) -> &str {
+    let is_end = |c: char| c.is_whitespace() || ";&|()<>".contains(c);
+    text.split(is_end).next().unwrap_or_default()
+}
+
+/// `text` without the `2` of the `2>` that it starts with, or the `*` of PowerShell's `*>`. `None`:
+/// it does not start with where something goes.
+pub(super) fn where_it_goes(text: &str) -> Option<&str> {
+    let digits = text.trim_start_matches(|c: char| c.is_ascii_digit());
+    let after = text.strip_prefix('*').unwrap_or(digits);
+    after.starts_with(['<', '>']).then_some(after)
 }
 
 /// How long the name at the start of `text` is, as shells name their variables.
@@ -190,13 +229,7 @@ fn bash(text: &str) -> Words {
             }
             '\n' | ';' | '|' | '&' | '(' | ')' => break,
             '<' | '>' => {
-                // `2>` is where the errors go, and not a word before a `>`.
-                if let Some(word) = &reader.word
-                    && word.bytes().all(|b| b.is_ascii_digit())
-                {
-                    reader.at -= word.len();
-                    reader.word = None;
-                }
+                reader.gives_back_a_stream();
                 break;
             }
             '\\' => {
@@ -457,6 +490,9 @@ fn power_shell(text: &str) -> Words {
                     .as_ref()
                     .is_some_and(|word| word.contains(opens));
                 reader.read.is_doubtful |= [')', '}'].contains(&letter) && has_it;
+                if letter == '>' {
+                    reader.gives_back_a_stream();
+                }
                 break;
             }
             '(' if reader.word.is_none() => reader.not_run_in_parentheses(),
@@ -732,7 +768,11 @@ fn cmd(text: &str) -> Words {
                 reader.next();
             }
             '\n' => break,
-            '&' | '|' | '<' | '>' if !in_quotes => break,
+            '&' | '|' if !in_quotes => break,
+            '<' | '>' if !in_quotes => {
+                reader.gives_back_a_stream();
+                break;
+            }
             letter => {
                 in_quotes ^= letter == '"';
                 reader.next();

@@ -5,7 +5,7 @@
 
 use super::Shell;
 use super::reading::{NotCurl, Pasted, read_words};
-use super::words::{Words, after_our_start, first_of};
+use super::words::{Words, after_our_start, first_of, first_word, where_it_goes};
 
 /// What is known of whose the commands of a text are.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -66,7 +66,7 @@ impl Order {
         if self.is_ours(text) {
             return vec![Shell::PowerShell];
         }
-        let first = text.split_whitespace().next().unwrap_or_default();
+        let first = first_word(text);
         let others = if first.to_lowercase().contains("curl.exe") {
             [Shell::PowerShell, Shell::Cmd, Shell::Bash]
         } else {
@@ -95,7 +95,8 @@ pub(super) struct Reading {
 pub(super) fn read_best(text: &str, order: Order, takes_all: bool) -> Reading {
     let mut cost = 0;
     let mut best: Option<(Grade, Reading)> = None;
-    let mut is_curl = starts_a_curl(text);
+    let looks_like_one = starts_a_curl(text);
+    let mut is_curl = looks_like_one;
     for shell in order.for_command(text) {
         let mut words = first_of(text, shell);
         cost += text.len() - words.left;
@@ -105,12 +106,16 @@ pub(super) fn read_best(text: &str, order: Order, takes_all: bool) -> Reading {
         }
         let (left, is_empty) = (words.left, words.words.is_empty());
         let program = words.words.first().cloned().unwrap_or_default();
-        let (read, own) = read_words(words, shell);
+        let (read, own, work) = read_words(words, shell);
+        cost += work;
         let is_another = matches!(read, Err(NotCurl::AnotherCommand));
         is_curl |= !is_another;
         // What is no command of cURL's is only gone past: with one of them in it, too far.
         let grade = match &read {
-            Err(NotCurl::AnotherCommand) if has_another(text, left) => Grade::Broken,
+            // `C:\bin\curl.exe` is `C:bincurl.exe` for Bash: another reads it better.
+            Err(NotCurl::AnotherCommand) if looks_like_one || has_another(text, left) => {
+                Grade::Broken
+            }
             Err(NotCurl::AnotherCommand) => grade,
             Ok(_) | Err(NotCurl::NoAddress | NotCurl::NotUnderstood) => {
                 let (after, read) = grade_of_what_follows(text, left, shell);
@@ -176,6 +181,14 @@ fn grade_of_what_follows(all: &str, left: usize, shell: Shell) -> (Grade, usize)
         if left.is_empty() || left.starts_with(['\n', '#']) {
             return (Grade::Whole, text.len() - left.len());
         }
+        if let Some(goes) = where_it_goes(left) {
+            left = goes;
+            continue;
+        }
+        // It is read by itself.
+        if starts_a_curl(left) {
+            return (Grade::Whole, text.len() - left.len());
+        }
         let words = first_of(left, shell);
         let is_past = words.left < left.len();
         let has_lines = left[..left.len() - words.left].contains('\n');
@@ -186,10 +199,15 @@ fn grade_of_what_follows(all: &str, left: usize, shell: Shell) -> (Grade, usize)
     }
 }
 
-/// Whether `line` starts with a command of cURL's, for any shell.
-pub(super) fn starts_a_curl(line: &str) -> bool {
-    let line = line.trim_start_matches(['&', '(', '{', '@', '$', ' ', '\t']);
-    let first = line.split_whitespace().next().unwrap_or_default();
+/// Whether the first line of `text` starts with a command of cURL's, for any shell.
+pub(super) fn starts_a_curl(text: &str) -> bool {
+    let line = text.trim_start_matches(['&', '(', '{', '@', ' ', '\t']);
+    let line = line.strip_prefix("$ ").unwrap_or(line);
+    let first = first_word(line);
+    // `CURL=/usr/bin/curl` says where it is.
+    if first.contains('=') {
+        return false;
+    }
     let first = first.trim_matches(['"', '\'', '^']).to_lowercase();
     let own = first.rsplit(['/', '\\']).next().unwrap_or_default();
     own == "curl" || own == "curl.exe"
@@ -237,7 +255,7 @@ fn shell_of(text: &str) -> Shell {
 #[cfg(test)]
 mod tests {
     use super::super::many::{InAText, commands_in};
-    use super::super::reading::read_curl;
+    use super::super::reading::{MOST_WORK, read_curl};
     use super::super::scripts::{Script, scripts};
     use super::*;
 
@@ -275,7 +293,7 @@ mod tests {
                 ..Words::default()
             };
             match read_words(words, script.shell) {
-                (Ok(pasted), Grade::Whole) => asked(&pasted),
+                (Ok(pasted), Grade::Whole, _) => asked(&pasted),
                 _ => panic!("{:?}", script.commands),
             }
         };
@@ -308,7 +326,7 @@ mod tests {
             }
             let words = first_of(left, shell);
             let now = &left[left.len() - words.left..];
-            if let (Ok(pasted), _) = read_words(words, shell) {
+            if let (Ok(pasted), ..) = read_words(words, shell) {
                 found.push(asked(&pasted));
             }
             left = if now.len() < left.len() {
@@ -333,6 +351,11 @@ mod tests {
                 assert_eq!(own, whole, "{:?}:\n{text}", script.shell);
             }
             assert_eq!(own.len(), whole.len(), "{:?}:\n{text}", script.shell);
+            // One alone goes to a tab.
+            for (alone, whole) in script.alone.iter().zip(&expected) {
+                let read = read_curl(alone, Some(script.shell)).map(|pasted| asked(&pasted));
+                assert_eq!(read.as_ref(), Ok(whole), "{:?}:\n{alone}", script.shell);
+            }
 
             // What is good for two shells can have another body, but nothing out of its place.
             let head = |one: &String| one.split_once("] ").map(|(head, _)| head.to_owned());
@@ -514,6 +537,130 @@ mod tests {
         }
     }
 
+    /// What is after a command says that its quotes were another's, and where its output goes says
+    /// nothing.
+    #[test]
+    fn what_is_after_a_command_is_of_it_only_when_a_quote_is_left() {
+        let cut = "curl https://a.example/1?a=1&b=2\" -H \"X-Api-Key: key1\"";
+        assert_eq!(read(cut, Whose::Unknown), [Err(1)]);
+        let one = "curl https://a.example/1 -H \"X-Api-Key: $KEY\"";
+        let whole = "GET https://a.example/1 [\"X-Api-Key: {{KEY}}\"] None";
+        for end in [
+            "2>/dev/null",
+            "2>&1",
+            "> a 2>&1",
+            "| jq . 2>/dev/null",
+            "2>&1; curl 'b",
+        ] {
+            let found = read(&format!("{one} {end}"), Whose::Likely(Shell::Bash));
+            assert_eq!(found[0], Ok(whole.to_owned()), "{end}");
+        }
+        // Its last word is not where the errors go.
+        for (shell, end) in [
+            (Shell::Bash, "2>/dev/null"),
+            (Shell::PowerShell, "2>$null"),
+            (Shell::Cmd, "2>nul"),
+        ] {
+            for (last, is) in [
+                ("https://a.example/v12", "v12"),
+                ("\"https://a.example/1 2\"", "1 2"),
+            ] {
+                let pasted = read_curl(&format!("curl.exe {last}{end}"), Some(shell)).unwrap();
+                assert!(
+                    pasted
+                        .address
+                        .starts_with(&format!("https://a.example/{is}")),
+                    "{}",
+                    pasted.address
+                );
+                let pasted = read_curl(&format!("curl.exe {last} {end}"), Some(shell)).unwrap();
+                assert_eq!(
+                    pasted.address,
+                    format!("https://a.example/{is}"),
+                    "{shell:?}"
+                );
+                assert_eq!(pasted.left_out.len(), 1, "{shell:?}");
+            }
+        }
+        let (found, _) = commands_in(&format!("{one} 2>&1 | jq .\n"), Whose::Unknown, 9);
+        assert_eq!(found.len(), 2);
+        assert!(matches!(&found[1], InAText::Other(program) if program == "jq"));
+    }
+
+    /// When two shells read one equally well, the first is what the file ends in, and then what the
+    /// whole text looks like.
+    #[test]
+    fn the_likeliest_shell_wins_when_two_read_it_equally_well() {
+        // With two addresses no reading is the best.
+        for more in ["", " https://b.example"] {
+            let one = format!("curl \"https://a.example/%ID%/$ID\"{more}");
+            for (shell, address) in [
+                (Shell::Cmd, "{{ID}}/$ID"),
+                (Shell::Bash, "%ID%/{{ID}}"),
+                (Shell::PowerShell, "%ID%/{{ID}}"),
+            ] {
+                let whole = Ok(format!("GET https://a.example/{address} [] None"));
+                assert_eq!(read(&one, Whose::Likely(shell))[0], whole);
+                let goes_on = match shell {
+                    Shell::Bash => '\\',
+                    Shell::PowerShell => '`',
+                    Shell::Cmd => '^',
+                };
+                let text = format!("{one}\ncurl {goes_on}\n  https://a.example/2\n");
+                assert_eq!(read(&text, Whose::Unknown)[0], whole, "{text}");
+            }
+        }
+    }
+
+    /// Its first word is no `curl` for any shell, and it is still told as one.
+    #[test]
+    fn a_command_that_looks_like_one_is_told_as_one() {
+        for text in [
+            "\"curl -H 'X-Api-Key: key1' https://a.example/1",
+            "'curl' ' https://a.example/1",
+        ] {
+            assert_eq!(
+                read_curl(text, None).map(|_| ()),
+                Err(NotCurl::NotUnderstood),
+                "{text}"
+            );
+            assert_eq!(read(text, Whose::Unknown), [Err(1)], "{text}");
+        }
+        // These say where it is.
+        for text in ["CURL=/usr/bin/curl", "$curl = 'curl.exe'"] {
+            assert_eq!(read(text, Whose::Unknown), [], "{text}");
+            assert_eq!(
+                read_curl(text, None).map(|_| ()),
+                Err(NotCurl::AnotherCommand),
+                "{text}"
+            );
+        }
+        for whose in [Whose::Unknown, Whose::Likely(Shell::Cmd)] {
+            let found = read("C:\\bin\\curl.exe https://a.example/1", whose);
+            assert_eq!(found, [Ok("GET https://a.example/1 [] None".to_owned())]);
+        }
+    }
+
+    /// Each address is gone through for each thing that a shell would work out.
+    #[test]
+    fn thousands_of_things_to_work_out_take_little_work() {
+        let many = |one: fn(usize) -> String| (0..20_000).map(one).collect::<String>();
+        for all in [
+            many(|at| format!("$(a{at})")),
+            many(|_| "$(a)".to_owned()),
+            many(|at| format!(" https://a.example/${{a:-{at}}}")),
+            many(|at| format!(" https://a.example/`a {at}`")),
+        ] {
+            let text = format!("curl https://a.example/{all}");
+            let reading = read_best(&text, Order::of(&text, Whose::Unknown), false);
+            let most = Shell::ALL.len() * (2 * text.len() + 2 * MOST_WORK);
+            assert!(reading.cost < most, "{} of {most}", reading.cost);
+        }
+        // As many as anybody writes are no trouble.
+        let text = format!("curl \"https://a.example/{}\"", "$(a \"b\")".repeat(50));
+        assert!(read_curl(&text, None).is_ok());
+    }
+
     #[test]
     fn what_is_after_a_stop_is_read_as_it_is() {
         let text = "curl.exe --% -H \"X-Api-Key: %KEY%\" https://a.example/1 -H \"X-A: b|c\" -d \"{\\\"a\\\": 1}\" | ConvertFrom-Json\ncurl.exe 'https://a.example/2'";
@@ -531,17 +678,31 @@ mod tests {
         }
     }
 
-    /// Each quote that is not closed is looked for until the end, by every shell.
+    /// Nothing is looked for until the end each time: a quote that is not closed, what a line starts
+    /// with, or what was told already.
     #[test]
-    fn a_text_of_quotes_that_are_never_closed_takes_no_time() {
-        let text = format!("{}'", "curl \"it's $( `\n".repeat(20_000));
-        let from = std::time::Instant::now();
-        for whose in [Whose::Unknown]
-            .into_iter()
-            .chain(Shell::ALL.map(Whose::Likely))
-        {
-            commands_in(&text, whose, 5_000);
+    fn a_text_of_thousands_of_anything_takes_no_time() {
+        let many = |one: fn(usize) -> String| (0..100_000).map(one).collect::<String>();
+        for text in [
+            format!("{}'", "curl \"it's $( `\n".repeat(20_000)),
+            many(|_| "a;".to_owned()),
+            many(|_| "curl https://a.example/1; ".to_owned()),
+            format!("curl https://a.example/{}", many(|at| format!("$a{at}"))),
+            format!("curl {}", many(|at| format!("https://a.example/{at} "))),
+        ] {
+            let from = std::time::Instant::now();
+            for whose in [Whose::Unknown]
+                .into_iter()
+                .chain(Shell::ALL.map(Whose::Likely))
+            {
+                commands_in(&text, whose, 5_000);
+            }
+            let start: String = text.chars().take(40).collect();
+            assert!(
+                from.elapsed().as_secs() < 30,
+                "{start}: {:?}",
+                from.elapsed()
+            );
         }
-        assert!(from.elapsed().as_secs() < 30, "{:?}", from.elapsed());
     }
 }
