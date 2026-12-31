@@ -238,13 +238,15 @@ static ID_OF_PART: LazyLock<Regex> =
 
 /// The line with nothing that ends the headers of a part, as each server takes it: with spaces or
 /// without them, and with the same end in both lines or with any. They are looked for apart, as one
-/// that some take can come before the one that others do. `\n\n` alone is always one of
-/// the others. The last one is what all of them take.
-static ENDS_OF_HEADERS: LazyLock<[Regex; 7]> = LazyLock::new(|| {
+/// that some take can come before the one that others do. Only the first of each counts, so `\n\n`
+/// is apart too: the others also find it, but after one that not all servers take. The last one is
+/// what all of them take.
+static ENDS_OF_HEADERS: LazyLock<[Regex; 8]> = LazyLock::new(|| {
     [
         r"\r?\n[ \t]*\r?\n",
         r"\r?\n\r?\n",
         r"\n[ \t]*\n",
+        r"\n\n",
         r"\r[ \t]*\r",
         r"\r\r",
         r"\r\n[ \t]*\r\n",
@@ -720,6 +722,10 @@ mod tests {
                 "Content-Disposition: form-data; name= =\"_method\"\r\n\r\n",
                 "DELETE",
             ),
+            (
+                "Content-Disposition: form-data; name==_method; a=b\r\n\r\n",
+                "DELETE",
+            ),
             // A line that goes on in the next one, wherever it is cut.
             (
                 "Content-Disposition: form-data; na\nme=_method\n\n",
@@ -742,6 +748,10 @@ mod tests {
                 "DELETE",
             ),
             // What ends the headers for one server is a part of them for another.
+            (
+                "Content-Disposition: form-data; name=\"_method\"\n\r\nGET\n \nGET\n\n",
+                "DELETE",
+            ),
             (
                 "Content-Disposition: form-data; name=\"_method\"\n\nGET\r\n\r\n",
                 "DELETE",
@@ -854,8 +864,11 @@ mod tests {
         for long in [format!("{most}a"), format!("_method\0{most}")] {
             assert_eq!(named(&long), [row("_method", "DELETE")], "{long}");
         }
-        let far = format!("\r\n{}_method", " ".repeat(200));
-        assert!(named(&far).contains(&row("_method", "DELETE")));
+        let far = format!("name=\r\n{}_method", " ".repeat(200));
+        let fields = parts(format!(
+            "--x\r\nContent-Disposition: form-data; {far}\r\n\r\nDELETE\r\n--x--"
+        ));
+        assert_eq!(fields, [row("", "DELETE"), row("_method", "DELETE")]);
     }
 
     #[test]
