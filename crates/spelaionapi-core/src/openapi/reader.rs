@@ -23,11 +23,10 @@ pub(super) struct TooMuch;
 const LARGEST: usize = 64 * 1024 * 1024;
 /// The variables that its secrets can be left to.
 const MOST_SECRETS: usize = 5_000;
-/// How many looks at the document each letter of a description takes: it is read once for each
-/// shape that a secret can have.
-const CLEANED: usize = 12;
 /// The longest name that something is given.
 const LONGEST_NAME: usize = 120;
+/// What a name is made of: how what it is called starts, in letters.
+pub(super) const LONGEST_START: usize = LONGEST_NAME * 4;
 
 /// The variable that says which server is asked.
 pub(super) const BASE_URL: &str = "base_url";
@@ -96,6 +95,22 @@ impl<'a> Reader<'a> {
         if len == 0 { Ok(()) } else { self.spend(len) }
     }
 
+    /// Before `letters` are written for a second time, or for a thousandth: once they are, they
+    /// are spent as any others.
+    pub fn can_write(&self, letters: usize) -> Result<(), TooMuch> {
+        let can = self.left >= letters && self.documents.looks.read(letters);
+        can.then_some(()).ok_or(TooMuch)
+    }
+
+    /// Before the secrets of `text` are looked for.
+    pub fn clean(&self, text: &str) -> Result<(), TooMuch> {
+        self.documents
+            .looks
+            .clean(text)
+            .then_some(())
+            .ok_or(TooMuch)
+    }
+
     /// What an example made of a schema can take: less when there is less left, so that a
     /// document with thousands of them arrives whole, each one shorter.
     pub fn room(&self) -> usize {
@@ -105,7 +120,7 @@ impl<'a> Reader<'a> {
     /// `text`, which the document has, as it is told: short, and with no secret. The whole of it
     /// is looked at.
     pub fn shown(&self, text: &str) -> String {
-        if self.documents.looks.look(1 + text.len()) {
+        if self.documents.looks.clean(text) {
             short(&for_people(text))
         } else {
             String::new()
@@ -174,6 +189,29 @@ impl<'a> Reader<'a> {
         is_one.then(|| self.secret(name))
     }
 
+    /// The same for each text of a body, where those of a list have one name for all of them: it
+    /// is looked at once. `secret` are the names that the document says that are of one.
+    pub fn instead_in<'s>(
+        &'s mut self,
+        secret: &'s BTreeSet<String>,
+    ) -> impl FnMut(&str, &str) -> Option<String> + 's {
+        // The body is there until all of it is written: what is in the same place is the same name.
+        // Of its text, all that matters is that it is worth something.
+        let mut last: Option<(*const str, Option<String>)> = None;
+        move |name, text| {
+            if !is_worth(text) {
+                return None;
+            }
+            let at = std::ptr::from_ref(name);
+            if let Some((_, known)) = last.as_ref().filter(|(there, _)| std::ptr::eq(*there, at)) {
+                return known.clone();
+            }
+            let own = self.instead(name, text, secret.contains(name));
+            last = Some((at, own.clone()));
+            own
+        }
+    }
+
     /// Whether `text` is a secret by what it is called, `name`.
     pub fn is_secret(&self, name: &str, text: &str) -> bool {
         is_worth(text) && (self.taken_out.said.contains(name) || is_secret_name(name))
@@ -215,7 +253,7 @@ impl<'a> Reader<'a> {
     pub fn described(&mut self, text: Option<&str>) -> Result<Option<String>, TooMuch> {
         let text = text.unwrap_or_default().trim();
         self.spend(text.len())?;
-        self.documents.looks.look(text.len() * CLEANED);
+        self.clean(text)?;
         let text = description(&text.replace("\r\n", "\n"), &self.taken_out.said);
         Ok((!text.is_empty()).then_some(text))
     }
@@ -231,6 +269,7 @@ impl<'a> Reader<'a> {
             about,
         } = says;
         self.spend(name.len() + value.len())?;
+        self.clean(name)?;
         let name = name.trim();
         if name.is_empty() || name.contains("{{") || for_people(name) != name {
             self.leave_out(place, What::Row(self.shown(name)))?;
@@ -263,6 +302,7 @@ impl<'a> Reader<'a> {
             self.leave_out(place, What::Braces)?;
             return Ok(String::new());
         }
+        self.clean(value)?;
         Ok(self.taken_out.value(&mut self.names, name, value))
     }
 
@@ -289,19 +329,20 @@ pub(super) fn is_worth(text: &str) -> bool {
 /// Whether there is a secret in `node`, called `name`: in a field of `passwords` or, `by_name`, in
 /// one that is called as one.
 pub(super) fn has_secret(name: &str, node: &Node, passwords: &Said, by_name: bool) -> bool {
-    let mut left = vec![(name, node)];
-    while let Some((name, node)) = left.pop() {
+    // Each name is looked at once: all that is in a list has the same one.
+    let is_one = |name: &str| passwords.contains(name) || (by_name && is_secret_name(name));
+    let mut left = vec![(is_one(name), node)];
+    while let Some((is_secret, node)) = left.pop() {
         match node {
             Node::Null | Node::Bool(_) => {}
             Node::Number(_) | Node::Text(_) => {
-                let is_one = passwords.contains(name) || (by_name && is_secret_name(name));
-                if is_one && is_worth(&node.plain()) {
+                if is_secret && is_worth(&node.plain()) {
                     return true;
                 }
             }
-            Node::List(list) => left.extend(list.iter().map(|one| (name, one))),
+            Node::List(list) => left.extend(list.iter().map(|one| (is_secret, one))),
             Node::Fields(fields) => {
-                left.extend(fields.iter().map(|(name, one)| (name.as_str(), one)));
+                left.extend(fields.iter().map(|(name, one)| (is_one(name), one)));
             }
         }
     }
@@ -320,7 +361,7 @@ pub(super) struct Says<'s> {
 
 /// What people see: in one line, never empty and with no secret.
 pub(super) fn named(name: &str) -> String {
-    let start: String = name.chars().take(LONGEST_NAME * 4).collect();
+    let start: String = name.chars().take(LONGEST_START).collect();
     short(&name_of(Some(&start.into())))
 }
 

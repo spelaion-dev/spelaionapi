@@ -1,8 +1,10 @@
-//! What a document says in few letters and in many places: it is counted in each of them.
+//! What a document says in many places is counted in each of them.
 
 use super::super::documents::Documents;
 use super::super::looks::Looks;
+use super::super::security::Who;
 use super::*;
+use crate::collections::{ApiKeyPlace, Row};
 
 /// The letters of a text that is long for what it is.
 const LONG: usize = 20_000;
@@ -44,7 +46,8 @@ fn looks_of(text: &str) -> usize {
 
 #[test]
 fn what_is_said_again_is_counted_each_time() {
-    let long = "a".repeat(LONG);
+    // What can be next to a secret, which takes the most.
+    let long = ":a".repeat(LONG / 2);
     let form = "application/x-www-form-urlencoded";
     let none = r#""schemas": {}"#;
     let chain = many(28, |n| {
@@ -128,13 +131,78 @@ fn what_is_said_again_is_counted_each_time() {
             "what is said of an operation",
             format!(r#"{{ "get": {{ "description": "{long}" }} }}"#),
             none.to_owned(),
-            12 * LONG,
+            8 * LONG,
+        ),
+        (
+            "the name of a row",
+            parameter(&format!(r#""in": "query", "name": "{long}""#)),
+            none.to_owned(),
+            8 * LONG,
+        ),
+        (
+            "the value of a row",
+            parameter(&format!(
+                r#""in": "query", "name": "a", "example": "{long}""#
+            )),
+            none.to_owned(),
+            8 * LONG,
+        ),
+        (
+            "a text",
+            body("text/plain", &format!(r#""example": "{long}""#)),
+            none.to_owned(),
+            8 * LONG,
+        ),
+        (
+            "a JSON",
+            body("application/json", &format!(r#""example": ["{long}"]"#)),
+            none.to_owned(),
+            8 * LONG,
+        ),
+        (
+            "a server",
+            format!(r#"{{ "get": {{ "servers": [{{ "url": "https://a/{long}" }}] }} }}"#),
+            none.to_owned(),
+            8 * LONG,
+        ),
+        (
+            "the variable of a server",
+            format!(
+                r#"{{ "get": {{ "servers": [{{ "url": "https://a/{{b}}", "variables": {{ "b": {{ "default": "{long}" }} }} }}] }} }}"#
+            ),
+            none.to_owned(),
+            8 * LONG,
+        ),
+        (
+            "a text that can be what a schema says",
+            parameter(&format!(
+                r#""in": "query", "name": "a", "example": "{long}", "schema": {{ "anyOf": [{{ "items": {{}} }}, {{ "items": {{}} }}] }}"#
+            )),
+            none.to_owned(),
+            3 * 8 * LONG,
+        ),
+        (
+            "a JSON that can be what a schema says",
+            parameter(&format!(
+                r#""in": "query", "name": "a", "example": "[\"{long}\"]", "schema": {{ "anyOf": [{{ "items": {{}} }}, {{ "items": {{}} }}] }}"#
+            )),
+            none.to_owned(),
+            3 * 8 * LONG,
+        ),
+        (
+            "where each shape is",
+            body("application/json", &fields_of_s(10)),
+            format!(
+                r##""schemas": {{ "C": {{ "properties": {{ "x": {{ "type": "string" }} }} }}, "S": {{ "oneOf": [{{ "$ref": "#/components/schemas/C" }}], "discriminator": {{ "propertyName": "k", "mapping": {{ {} }} }} }} }}"##,
+                many(20, |n| format!(r##""m{n}": "{long}""##))
+            ),
+            10 * 20 * LONG / 16,
         ),
         (
             "a JSON beside many schemas",
             parameter(&format!(
                 r#""in": "query", "name": "a", "example": "{{}}", "schema": {{ "anyOf": [{}] }}"#,
-                many(100, |_| "{}".to_owned())
+                many(100, |_| r#"{ "items": {} }"#.to_owned())
             )),
             none.to_owned(),
             100 * 300,
@@ -149,7 +217,7 @@ fn what_is_said_again_is_counted_each_time() {
 /// The path is told with each thing that is told of its operations.
 #[test]
 fn what_is_told_is_counted_each_time() {
-    let long = "a".repeat(LONG);
+    let long = ":a".repeat(LONG / 2);
     for (what, item) in [
         (
             "tags",
@@ -170,9 +238,22 @@ fn what_is_told_is_counted_each_time() {
         let looks = looks_of(&text);
         assert!(looks >= 50 * LONG, "{what}: {looks}");
     }
+    // The address of the request, which has a name of its own.
+    let text = format!(
+        r#"{{ "openapi": "3.2.0", "paths": {{ "/{long}": {{ "get": {{ "summary": "a" }} }} }} }}"#
+    );
+    assert!(looks_of(&text) >= 8 * LONG);
+    // Only how it starts is told: what is after is not looked at each time.
+    let text = format!(
+        r#"{{ "openapi": "3.2.0", "paths": {{ "/{}": {{ "get": {{ "tags": [{}] }} }} }} }}"#,
+        "&a".repeat(LONG),
+        many(51, |n| format!(r#""t{n}""#))
+    );
+    let looks = looks_of(&text);
+    assert!(looks < 5 * LONG, "{looks}");
 }
 
-/// Each request has a copy of these: with the largest document, more than fits in a computer.
+/// Each request has a copy of these.
 #[test]
 fn what_each_request_keeps_is_counted() {
     let long = "a".repeat(1_000_000);
@@ -270,6 +351,151 @@ fn what_is_written_is_counted_before() {
     let item = body("application/json", &fields_of_s(200));
     let looks = looks_of(&again(1, &item, &more));
     assert!(looks >= 200 * 3 * LONG * 16, "{looks}");
+}
+
+/// Each one of a list has the name of the list: it is counted before the first one is written.
+/// Then the variable of its secret is not there yet.
+#[test]
+fn what_is_written_again_is_counted_before() {
+    let name = format!("token{}", "a".repeat(100_000));
+    let many_of = |n: usize| vec!["1"; n].join(",");
+    let form = "application/x-www-form-urlencoded";
+    let list = |n: usize| format!(r#""example": {{ "{name}": [{}] }}"#, many_of(n));
+    let deep = |n: usize| many(n, |n| format!(r#""f{n}": 1"#));
+    let row = |more: &str| parameter(&format!(r#""in": "query", "name": "{name}", {more}"#));
+    let all: [(&str, &dyn Fn(usize) -> String); 6] = [
+        ("a parameter", &|n| {
+            row(&format!(r#""example": [{}]"#, many_of(n)))
+        }),
+        ("the fields of a parameter", &|n| {
+            row(&format!(
+                r#""style": "deepObject", "example": {{ {} }}"#,
+                deep(n)
+            ))
+        }),
+        ("a form", &|n| body(form, &list(n))),
+        ("some parts", &|n| body("multipart/form-data", &list(n))),
+        ("an XML", &|n| body("application/xml", &list(n))),
+        ("the first element of an XML", &|n| {
+            let xml = format!(r#""schema": {{ "xml": {{ "name": "{name}" }} }}"#);
+            let list = format!(r#""example": [{}], {xml}"#, many_of(n));
+            body("application/xml", &list)
+        }),
+    ];
+    let choices = Choices::default();
+    for (what, item) in all {
+        for (n, is_read) in [(20, true), (1_000, false)] {
+            let documents = Documents::new(parsed(&item(n)).unwrap(), None, &[]);
+            let mut reader = Reader::new(&documents, &choices);
+            let mut request = Request::new("GET", "http://a");
+            let first = documents.first();
+            let says = first.get("get").or_else(|| first.get("post")).unwrap();
+            let path = super::super::parameters::Path::read("/a");
+            let read = reader
+                .parameters(&mut request, &path, [first, says], &[])
+                .and_then(|()| reader.body(&mut request, says, &[]));
+            assert_eq!(read.is_ok(), is_read, "{what}");
+            assert_eq!(reader.asked().is_empty(), !is_read, "{what}");
+        }
+    }
+}
+
+/// And whether it is the name of a secret is looked at once.
+#[test]
+fn what_was_looked_at_is_not_looked_at_again() {
+    let name = "a".repeat(300_000);
+    let texts = vec![r#""x""#; 6_000].join(",");
+    let numbers = vec!["1"; 6_000].join(",");
+    let password = r#""schema": { "properties": { "p": { "format": "password" } } }"#;
+    for (what, item) in [
+        (
+            "a header",
+            parameter(&format!(
+                r#""in": "header", "name": "{name}", "example": [{texts}]"#
+            )),
+        ),
+        (
+            "a JSON",
+            body(
+                "application/json",
+                &format!(r#""example": {{ "{name}": [{texts}] }}"#),
+            ),
+        ),
+        (
+            "a JSON with passwords",
+            body(
+                "application/json",
+                &format!(r#""example": {{ "{name}": [{numbers}] }}, {password}"#),
+            ),
+        ),
+    ] {
+        let says = parsed(&again(1, &item, r#""schemas": {}"#)).unwrap();
+        let started = std::time::Instant::now();
+        assert!(read(says, None, &Choices::default()).is_ok(), "{what}");
+        let took = started.elapsed();
+        assert!(took.as_secs() < 5, "{what}: {took:?}");
+    }
+}
+
+/// Thousands of keys beside thousands of rows.
+#[test]
+fn what_is_sent_already_is_known_soon() {
+    let documents = Documents::new(parsed("{}").unwrap(), None, &[]);
+    let choices = Choices::default();
+    let more = (0..5_000).map(|n| (ApiKeyPlace::Header, Row::new(format!("Key{n}"), "x")));
+    let who = Who {
+        auth: Auth::None,
+        more: more.collect(),
+    };
+    let mut request = Request::new("GET", "http://a");
+    request.headers = (0..60_000)
+        .map(|n| Row::new(format!("row{n}"), "x"))
+        .collect();
+    request.headers.push(Row::new("kEY7", "x"));
+    request.query = vec![Row::new("Key7", "x")];
+    let started = std::time::Instant::now();
+    let mut reader = Reader::new(&documents, &choices);
+    reader.one_credential(&mut request, &who, &[]).unwrap();
+    let took = started.elapsed();
+    assert!(took.as_secs() < 5, "{took:?}");
+    // The one of the keys, and not the other one that is called as it.
+    assert_eq!(request.headers.len(), 60_000 + 5_000);
+    assert!(request.headers.iter().all(|row| row.name != "kEY7"));
+    assert_eq!(request.query.len(), 1);
+}
+
+/// An element with a name of its own whose content takes all the room: what there is room for
+/// arrives, in it.
+#[test]
+fn an_xml_that_is_cut_has_what_there_was_room_for() {
+    let text = "x".repeat(200);
+    let lines = |xml: bool| {
+        many(2_000, |n| {
+            let name = format!(r#", "xml": {{ "name": "TheNumber{n}OfThem", "prefix": "ord" }}"#);
+            let name = if xml { name.as_str() } else { "" };
+            format!(r#""p{n}": {{ "type": "string", "example": "{text}"{name} }}"#)
+        })
+    };
+    let written = |xml: bool| {
+        let schema = format!(
+            r#""schema": {{ "properties": {{ "Body": {{ "xml": {{ "name": "Body", "prefix": "soap" }}, "properties": {{ {} }} }} }} }}"#,
+            lines(xml)
+        );
+        let import = import(&again(
+            1,
+            &body("application/xml", &schema),
+            r#""schemas": {}"#,
+        ));
+        assert!(whats(&import).contains(&&What::BodyCut));
+        let all = all_in(&import.collections[0]);
+        let written = text_of(&all[0].2);
+        assert!(written.contains("</soap:Body>"));
+        written.matches(&text).count()
+    };
+    // A name like any other takes no room.
+    let whole = written(false);
+    assert!(whole > 400, "{whole}");
+    assert_eq!(written(true), whole);
 }
 
 /// Wherever it ends, nothing that was read until then is given: a secret could be in it.

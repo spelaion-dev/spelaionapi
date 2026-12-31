@@ -4,6 +4,7 @@
 //! asked for.
 
 use std::collections::{BTreeSet, HashMap, HashSet};
+use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
 use std::sync::OnceLock;
 
@@ -11,7 +12,7 @@ use url::{Url, form_urlencoded};
 
 use super::looks::Looks;
 use super::node::{Fields, Node};
-use crate::collections::{is_link, works_everywhere};
+use crate::collections::works_everywhere;
 use crate::importing::yaml;
 use crate::postman::{LARGEST, NotPostman, read_file};
 use crate::secrets::Said;
@@ -21,6 +22,8 @@ const MOST_FILES: usize = 200;
 /// The longest address that a file can say that it is in. Each file that it names is looked for
 /// from there.
 const LONGEST_OWN: usize = 2_000;
+/// The longest name that a file can be called by. With more, it is an address or none.
+const LONGEST_NAMED: usize = 1_000;
 /// References that only say where another one is.
 const MOST_STEPS: usize = 32;
 
@@ -62,7 +65,12 @@ impl<'a> At<'a> {
     }
 
     pub fn text(self, field: &str) -> Option<&'a str> {
-        let text = self.get(field)?.node.as_text()?;
+        self.get(field)?.as_text()
+    }
+
+    /// The text that this is.
+    pub fn as_text(self) -> Option<&'a str> {
+        let text = self.node.as_text()?;
         self.looks.read(text.len()).then_some(text)
     }
 
@@ -541,6 +549,9 @@ fn references(node: &Node) -> BTreeSet<&str> {
 /// The file that `named` is when `from` names it, from the folder of the document. `None`: it is
 /// out of it, an address, or not one that a description can be in.
 fn inside(from: &str, named: &str) -> Option<String> {
+    if named.len() > LONGEST_NAMED {
+        return None;
+    }
     let named = decoded(named);
     // On Windows `\` separates too, and `:` starts at a drive or names a stream.
     if named.starts_with('/') || named.contains(['\\', ':', '\0']) {
@@ -566,13 +577,18 @@ fn inside(from: &str, named: &str) -> Option<String> {
         .then(|| parts.join("/"))
 }
 
-/// Whether no link takes `name` out of `folder`. What is not there stays.
+/// Whether no link takes `name` out of `folder`. What is not there stays, and nothing is in it.
 fn stays_in(folder: &Path, name: &str) -> bool {
     let mut path = folder.to_path_buf();
-    name.split('/').all(|part| {
+    for part in name.split('/') {
         path.push(part);
-        !is_link(&path)
-    })
+        match std::fs::symlink_metadata(&path) {
+            Ok(there) if there.is_symlink() => return false,
+            Err(error) if error.kind() == ErrorKind::NotFound => break,
+            Ok(_) | Err(_) => {}
+        }
+    }
+    true
 }
 
 /// Reads the file `name`, taking what it has from what is `left` for all of them.
@@ -623,7 +639,7 @@ mod tests {
         );
         let mut documents = Documents::new(node(&text), None, &[]);
         type Look = fn(&Documents, &str) -> bool;
-        let all: [(&str, usize, Look); 8] = [
+        let all: [(&str, usize, Look); 9] = [
             ("get", 1, |all, _| all.first().get("text").is_some()),
             ("get, by a long name", 100, |all, long| {
                 all.first().get(long).is_some() || !all.looks.is_over()
@@ -633,6 +649,14 @@ mod tests {
             ("list", 4, |all, _| all.first().list("list").count() == 3),
             ("fields", 102, |all, _| {
                 all.first().fields("fields").count() == 2
+            }),
+            ("as_text", 100, |all, _| {
+                let text = At {
+                    looks: &all.looks,
+                    file: 0,
+                    node: all.files[0].node.get("text").unwrap(),
+                };
+                text.as_text().is_some()
             }),
             ("find", 800, |all, long| {
                 all.find(all.first(), &format!("#/{long}")).err() != Some(Lost::Elsewhere)
@@ -652,6 +676,23 @@ mod tests {
                 assert!(documents.looks.is_over(), "{what}");
             }
         }
+    }
+
+    /// Each part of a name is looked for in the disk, one inside another, until one is not there.
+    #[test]
+    fn a_file_is_looked_for_soon() {
+        let of = |parts: usize| format!("{}a.json", "a/".repeat(parts));
+        assert_eq!(inside("", &of(400)), Some(of(400)));
+        assert_eq!(inside("", &of(600)), None);
+        let own = std::env::temp_dir().join("spelaion-that-is-not-there/api.json");
+        let one = |n: usize| format!(r##"{{ "$ref": "{}{n}.json" }}"##, "a/".repeat(490));
+        let all: Vec<String> = (0..2_000).map(one).collect();
+        let first = node(&format!("[{}]", all.join(",")));
+        let started = std::time::Instant::now();
+        let documents = Documents::new(first, Some(&own), &[]);
+        let took = started.elapsed();
+        assert_eq!(documents.can_ask.len(), MOST_FILES);
+        assert!(took.as_secs() < 5, "{took:?}");
     }
 
     /// What is longer than any address is no name of it.

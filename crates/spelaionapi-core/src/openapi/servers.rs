@@ -65,6 +65,7 @@ impl<'a> Reader<'a> {
     ) -> Result<Option<Server>, TooMuch> {
         let written = says.text("url").unwrap_or_default().trim();
         self.spend(written.len())?;
+        self.clean(written)?;
         let mut url = String::new();
         // The same, as people can see it.
         let mut shown = String::new();
@@ -81,6 +82,7 @@ impl<'a> Reader<'a> {
             let worth = worth.map(|worth| worth.node.plain()).or_else(first);
             let worth = worth.unwrap_or_default();
             self.spend(worth.len())?;
+            self.clean(&worth)?;
             url.push_str(&worth);
             let is_secret = self.is_secret(name, &worth)
                 || !places_in_variable_with(name, &worth, &self.taken_out.said).is_empty();

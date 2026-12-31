@@ -2,7 +2,7 @@
 //! each one can ask for more than one thing. Nothing of it is a secret: each is a variable with
 //! no value.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 
 use super::documents::At;
 use super::node::Node;
@@ -219,6 +219,16 @@ impl<'a> Reader<'a> {
         who: &Who,
         place: &[String],
     ) -> Result<(), TooMuch> {
+        // Capitals do not matter in a header.
+        let as_sent = |at: ApiKeyPlace, name: &str| match at {
+            ApiKeyPlace::Header => name.to_ascii_lowercase(),
+            ApiKeyPlace::Query => name.to_owned(),
+        };
+        // There can be thousands of keys, and of rows.
+        let more = who.more.iter();
+        let more: HashSet<_> = more
+            .map(|(at, row)| (*at == ApiKeyPlace::Header, as_sent(*at, &row.name)))
+            .collect();
         let is_the_key = |at: ApiKeyPlace, name: &str| {
             let is_auth = match &who.auth {
                 Auth::ApiKey {
@@ -228,11 +238,7 @@ impl<'a> Reader<'a> {
                 } => at == ApiKeyPlace::Query && own == name,
                 auth => at == ApiKeyPlace::Header && auth.is_said_by(name),
             };
-            let is_it = |(own_at, row): &(ApiKeyPlace, Row)| match at {
-                ApiKeyPlace::Header => *own_at == at && row.name.eq_ignore_ascii_case(name),
-                ApiKeyPlace::Query => *own_at == at && row.name == name,
-            };
-            is_auth || who.more.iter().any(is_it)
+            is_auth || more.contains(&(at == ApiKeyPlace::Header, as_sent(at, name)))
         };
         let mut second = Vec::new();
         for (at, rows) in [

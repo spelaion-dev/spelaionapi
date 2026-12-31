@@ -2,7 +2,7 @@
 //! made of its schema. A file is never named by the document: the person chooses it.
 
 use super::documents::{At, parsed};
-use super::node::{Fields, Node, as_json, as_xml, on_one_line};
+use super::node::{Fields, Node, as_json, as_xml, names_in_xml, on_one_line};
 use super::reader::{Reader, TooMuch, is_worth};
 use super::samples::{LARGEST, Samples, said_by};
 use crate::collections::{Body, Content, Part, Request, with_lf};
@@ -297,10 +297,9 @@ impl<'a> Reader<'a> {
         let Some(node) = node else {
             return Ok(text_of(String::new(), true));
         };
-        let node = passwords_as_texts("", node, &self.taken_out.said);
-        let text = as_json(&node, &mut |name, text| {
-            self.instead(name, text, samples.secret.contains(name))
-        });
+        let said = &self.taken_out.said;
+        let node = passwords_as_texts(node, said.contains(""), said);
+        let text = as_json(&node, &mut self.instead_in(&samples.secret));
         self.made(&text)
     }
 
@@ -320,9 +319,8 @@ impl<'a> Reader<'a> {
                 self.given(&text, place)
             }
             Some(node) => {
-                let text = as_xml(name, &node, &mut |name, text| {
-                    self.instead(name, text, samples.secret.contains(name))
-                });
+                self.can_write(names_in_xml(name, &node))?;
+                let text = as_xml(name, &node, &mut self.instead_in(&samples.secret));
                 self.made(&text)
             }
             None => Ok(text_of(String::new(), true)),
@@ -343,10 +341,9 @@ impl<'a> Reader<'a> {
         };
         let mut text = String::new();
         for one in all {
-            let one = passwords_as_texts("", one, &self.taken_out.said);
-            let json = as_json(&one, &mut |name, text| {
-                self.instead(name, text, samples.secret.contains(name))
-            });
+            let said = &self.taken_out.said;
+            let one = passwords_as_texts(one, said.contains(""), said);
+            let json = as_json(&one, &mut self.instead_in(&samples.secret));
             text.push_str(&on_one_line(&json));
             text.push('\n');
         }
@@ -385,6 +382,7 @@ impl<'a> Reader<'a> {
     /// `text`, which the document has as it is, with a variable for each secret in it.
     fn given(&mut self, text: &str, place: &[String]) -> Result<Content, TooMuch> {
         self.spend(text.len())?;
+        self.clean(text)?;
         let text = with_lf(text);
         let now = self.taken_out.text(&mut self.names, &text);
         if !text.contains("{{") {
@@ -402,6 +400,7 @@ impl<'a> Reader<'a> {
     /// The same of what was written here, where each variable is one of ours.
     fn made(&mut self, text: &str) -> Result<Content, TooMuch> {
         self.spend(text.len())?;
+        self.clean(text)?;
         Ok(text_of(self.taken_out.text(&mut self.names, text), true))
     }
 
@@ -468,19 +467,19 @@ fn text_of(text: String, variables: bool) -> Content {
     Content::Text { text, variables }
 }
 
-/// `node`, called `name`, with a text in each field that is a password: a YAML with no quotes
-/// has a number there.
-fn passwords_as_texts(name: &str, node: Node, passwords: &Said) -> Node {
+/// `node`, which `is_one` of the `passwords` or not, with a text in each field that is one: a YAML
+/// with no quotes has a number there.
+fn passwords_as_texts(node: Node, is_one: bool, passwords: &Said) -> Node {
     match node {
-        Node::Number(number) if passwords.contains(name) => Node::Text(number.to_string()),
+        Node::Number(number) if is_one => Node::Text(number.to_string()),
         Node::Null | Node::Bool(_) | Node::Number(_) | Node::Text(_) => node,
         Node::List(list) => {
-            let one = |node| passwords_as_texts(name, node, passwords);
+            let one = |node| passwords_as_texts(node, is_one, passwords);
             Node::List(list.into_iter().map(one).collect())
         }
         Node::Fields(fields) => {
             let one = |(name, node): (String, Node)| {
-                let node = passwords_as_texts(&name, node, passwords);
+                let node = passwords_as_texts(node, passwords.contains(&name), passwords);
                 (name, node)
             };
             Node::Fields(fields.into_iter().map(one).collect())
