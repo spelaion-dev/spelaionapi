@@ -3111,7 +3111,7 @@ export type SettingChangeItem = SettingChangeItem_Serialize | SettingChangeItem_
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFont"; value: string } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
 /**  How much of the tab the response has when it is in `place`. */
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
@@ -3127,7 +3127,7 @@ export type SettingChangeItem_Deserialize = { kind: "theme"; value: ThemeItem } 
  *  One setting changed. The page never sends them all: the ones it shows may be older than the
  *  file.
  */
-export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
+export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | { kind: "interfaceSize"; value: number } | { kind: "sidebar"; value: SidebarSideItem } | { kind: "language"; value: LanguageItem } | { kind: "editorFont"; value: string } | { kind: "editorFontSize"; value: number } | { kind: "editorLineNumbers"; value: boolean } | { kind: "editorWordWrap"; value: boolean } | { kind: "editorAutoSave"; value: boolean } | { kind: "historyKeepResponses"; value: boolean } | { kind: "historyKeepFor"; value: KeepForItem } | { kind: "responsePlace"; value: ResponsePlaceItem } | 
 /**  How much of the tab the response has when it is in `place`. */
 { kind: "responseSize"; value: {
 	place: ResponsePlaceItem,
@@ -3140,7 +3140,7 @@ export type SettingChangeItem_Serialize = { kind: "theme"; value: ThemeItem } | 
 } };
 
 /**  Why a setting cannot have its value. */
-export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "responseSize"; found: number; min: number; max: number } | { kind: "notProxyHost" } | { kind: "notProxyPort" } | { kind: "notProxyUser" } | 
+export type SettingProblemItem = { kind: "interfaceSize"; found: number } | { kind: "fontSize"; found: number; min: number; max: number } | { kind: "responseSize"; found: number; min: number; max: number } | { kind: "notFont" } | { kind: "notProxyHost" } | { kind: "notProxyPort" } | { kind: "notProxyUser" } | 
 /**  The one at `number`, from 1. */
 { kind: "notProxySkip"; number: number } | { kind: "notCommandId"; command: string } | { kind: "notShortcut"; command: string };
 
@@ -3156,6 +3156,8 @@ export type SettingsItem = {
 	interfaceSize: number,
 	sidebar: SidebarSideItem,
 	language: LanguageItem,
+	/**  The name of the font of the code; empty for the app's own. */
+	editorFont: string,
 	editorFontSize: number,
 	editorLineNumbers: boolean,
 	editorWordWrap: boolean,

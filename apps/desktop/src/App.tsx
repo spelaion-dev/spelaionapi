@@ -45,6 +45,7 @@ import { followSettings, type SettingChange, type Settings, type SettingsCategor
 import { AGENTS, HISTORY, pressed, REQUESTS, type SidePanel, toggled } from "./sidePanel";
 import type { Ask } from "./sends";
 import { suggestedName, tabName } from "./tabNames";
+import { chooseCodeFont } from "./codeFont";
 import { chooseTheme } from "./theme";
 import { chosenIn, folderSelected, isOrdered, isTeam, keyOf, requestsIn, revealed, spotNext, teamOf } from "./tree";
 import { type Offer, offered, type UpdateState } from "./updates";
@@ -121,6 +122,7 @@ const DEFAULTS: Settings = {
   interfaceSize: 100,
   sidebar: "left",
   language: "system",
+  editorFont: "",
   editorFontSize: 13,
   editorLineNumbers: true,
   editorWordWrap: false,
@@ -201,6 +203,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         setSettings(next);
         setProblem(problem);
         chooseTheme(next.theme);
+        chooseCodeFont(next.editorFont);
         applyLanguage(next.language);
       },
     );

@@ -19,6 +19,7 @@ import { tags } from "@lezer/highlight";
 import { type Ref, useEffect, useId, useImperativeHandle, useRef, useState } from "react";
 import { useTranslation } from "react-i18next";
 import { commands, type TextKindItem } from "../bindings";
+import { useCodeFont } from "../codeFont";
 import { graphql } from "../editorGraphql";
 import { occurrenceOrigin, selectNextOccurrence } from "../editorOccurrences";
 import { rectangleGesture } from "../editorRectangle";
@@ -254,6 +255,7 @@ export function CodeEditor({
     },
   }));
   const { fontSize, lineNumbers: numbers, wordWrap } = preferences;
+  const font = useCodeFont();
 
   useEffect(() => {
     if (!host.current) return;
@@ -287,7 +289,8 @@ export function CodeEditor({
 
   useEffect(() => {
     view.current?.dispatch({ effects: settings.current.reconfigure(preferred({ fontSize, lineNumbers: numbers, wordWrap })) });
-  }, [fontSize, numbers, wordWrap]);
+    // With another font it measures its letters again, as with another size.
+  }, [font, fontSize, numbers, wordWrap]);
 
   useEffect(() => {
     view.current?.dispatch({ effects: written.current.reconfigure(languageOf(language)) });

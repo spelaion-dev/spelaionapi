@@ -3881,6 +3881,26 @@ const steps = [
       await page.fill("Font size, in pixels", "99");
       await page.press("Enter");
       await page.waitForDialog("A whole number from 8 to 32.");
+      // The font of the code: one name, which is written at once with what is open.
+      const written = `getComputedStyle(document.querySelector('.tab-panel:not([hidden]) .cm-scroller')).fontFamily`;
+      const { editorFont, editorFontHelp, editorFontMissing } = texts.en.settings;
+      await page.fill(editorFont, 'a"; color: red');
+      await page.press("Enter");
+      await page.waitForDialog(texts.en.problems.notFont);
+      await page.fill(editorFont, "No Such Font");
+      await page.press("Enter");
+      await saved('font = "No Such Font"');
+      await page.waitForDialog(editorFontMissing.replace("{{font}}", "No Such Font"));
+      await page.waitFor("the editor with the chosen font", `${written}.startsWith('"No Such Font"')`);
+      if (windows) {
+        await page.fill(editorFont, "Courier New");
+        await page.press("Enter");
+        await page.waitForDialog(editorFontHelp);
+        await page.shot("59-settings-editor-font-dark");
+      }
+      await page.fill(editorFont, "");
+      await page.press("Enter");
+      await page.waitFor("the editor with its own font", `${written}.startsWith('ui-monospace')`);
       await page.fill("Font size, in pixels", "16");
       await page.press("Enter");
       await saved("font_size = 16");

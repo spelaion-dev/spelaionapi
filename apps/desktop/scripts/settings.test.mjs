@@ -1,6 +1,7 @@
 // The settings' logic that needs no window (src/settings.ts, src/theme.ts).
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { hasFont, quoted } from "../src/codeFont.ts";
 import { fieldOf, followSettings, hostsOf, isAtItsControl, SETTINGS_CATEGORIES, wholeNumber } from "../src/settings.ts";
 
 // theme.ts reads the system's scheme when it loads: Node has no window.
@@ -9,6 +10,7 @@ const { themeFor } = await import("../src/theme.ts");
 
 test("a refused setting is shown at its control", () => {
   assert.equal(fieldOf("editor.font_size"), "editorFontSize");
+  assert.equal(fieldOf("editor.font"), "editorFont");
   assert.equal(fieldOf("appearance.interface_size"), "interfaceSize");
   assert.equal(fieldOf("response.size_beside"), "responseSizeBeside");
   assert.equal(fieldOf("something.else"), null);
@@ -28,6 +30,20 @@ test("the hosts that go without a proxy are read as people write them", () => {
   assert.deepEqual(hostsOf("localhost\n *.corp \r\n\n10.0.0.0/8\n"), ["localhost", "*.corp", "10.0.0.0/8"]);
   assert.deepEqual(hostsOf("a.test, b.test;<local>"), ["a.test", "b.test", "<local>"]);
   assert.deepEqual(hostsOf(" \n"), []);
+});
+
+test("the name of a font never ends its quotes", () => {
+  assert.equal(quoted("Fira Code"), '"Fira Code"');
+  assert.equal(quoted('a"; color: red\\\n'), '"a; color: red"');
+});
+
+test("a font that this computer does not have is as wide as what takes its place", () => {
+  const widths = { monospace: 10, serif: 7, "sans-serif": 8 };
+  const width = (has) => (fonts) => (fonts.startsWith('"') && has !== null ? has : widths[fonts.split(", ").at(-1)]);
+  assert.equal(hasFont("Missing", width(null)), false);
+  assert.equal(hasFont("Fira Code", width(9)), true);
+  // The one that is the system's own monospace.
+  assert.equal(hasFont("Consolas", width(10)), true);
 });
 
 test("a typed number is a whole number inside its range", () => {

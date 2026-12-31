@@ -16,6 +16,8 @@ export function fieldOf(place: string): keyof Settings | null {
   switch (place) {
     case "appearance.interface_size":
       return "interfaceSize";
+    case "editor.font":
+      return "editorFont";
     case "editor.font_size":
       return "editorFontSize";
     case "response.size_below":
@@ -40,7 +42,7 @@ export function fieldOf(place: string): keyof Settings | null {
 /** The settings that a page of the dialog says are refused at their own control. */
 const AT_THEIR_CONTROL: { readonly [category in SettingsCategory]: readonly (keyof Settings)[] } = {
   appearance: [],
-  editor: ["editorFontSize"],
+  editor: ["editorFont", "editorFontSize"],
   history: [],
   proxy: ["proxyHost", "proxyPort", "proxyUser", "proxySkip"],
   agents: [],
