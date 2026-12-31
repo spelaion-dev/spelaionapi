@@ -1,35 +1,48 @@
 //! The commands of a text that has several: a file of them, or what a browser copies of all that
 //! a page asked for.
 
-use super::Shell;
-use super::reading::{NotCurl, Pasted, read_words};
-use super::words::{after_our_start, first_of, shell_of};
+use super::reading::{NotCurl, Pasted};
+use super::whose::{Order, Whose, read_best, starts_a_curl};
 
 /// What is in a text, in its order. It may hold a secret: it has no `Debug`.
 pub(crate) enum InAText {
     Command(Box<Pasted>),
     /// One of cURL's with no address.
     NoAddress,
+    /// One that no shell would read, by the line where it starts. One that is not cURL's has no name
+    /// here: it could be a piece of something else.
+    NotUnderstood {
+        line: usize,
+        is_curl: bool,
+    },
     /// A command that is not cURL's, by its program.
     Other(String),
 }
 
-/// The first `most` commands of `text`, and whether it has more. With no `shell`, its quotes say
-/// whose they are: all of them are of the same one.
-pub(crate) fn commands_in(text: &str, shell: Option<Shell>, most: usize) -> (Vec<InAText>, bool) {
-    let shell = shell.unwrap_or_else(|| shell_of(text));
+/// How many times a text can be gone through to read it: each command is read by every shell that
+/// it can be of, and one that is never closed goes on until the end.
+const TIMES: usize = 10;
+
+/// The first `most` commands of `text`, and whether it has more. Each one says which shell it is
+/// read as, and what it says is only of itself.
+pub(crate) fn commands_in(text: &str, whose: Whose, most: usize) -> (Vec<InAText>, bool) {
+    let order = Order::of(text, whose);
     let mut found = Vec::new();
-    let mut left = text.trim();
+    let whole = text.trim_end();
+    let mut left = whole.trim_start();
+    // The line that `left` is in, and until where it was counted.
+    let (mut line, mut counted) = (1, 0);
+    let mut cost = 0;
     loop {
-        left = from_the_next(left, shell);
+        left = from_the_next(left, order);
         if left.is_empty() {
             return (found, false);
         }
-        if is_a_comment(left, shell) {
+        if is_a_comment(left) {
             left = after_the_line(left);
             continue;
         }
-        if found.len() == most {
+        if found.len() == most || cost > whole.len().saturating_mul(TIMES).max(1 << 20) {
             return (found, true);
         }
         // Where the output of the one before goes: its name is no command.
@@ -37,14 +50,25 @@ pub(crate) fn commands_in(text: &str, shell: Option<Shell>, most: usize) -> (Vec
         let start = left.trim_start_matches(['<', '>']).trim_start();
         // As documents write one: `$ curl …`.
         let start = start.strip_prefix("$ ").unwrap_or(start);
-        let words = first_of(start, shell);
-        let now = &start[start.len() - words.left..];
-        if !is_where_it_goes && !words.words.is_empty() {
-            let program = program_of(&words.words[0]);
-            found.push(match read_words(words, shell) {
+        let reading = read_best(start, order, false);
+        cost += reading.cost;
+        let mut now = &start[start.len() - reading.left..];
+        if !is_where_it_goes && !reading.is_empty {
+            found.push(match reading.read {
                 Ok(pasted) => InAText::Command(Box::new(pasted)),
-                Err(NotCurl::AnotherCommand) => InAText::Other(program),
+                Err(NotCurl::AnotherCommand) if !reading.is_broken => {
+                    InAText::Other(program_of(&reading.program))
+                }
                 Err(NotCurl::NoAddress) => InAText::NoAddress,
+                Err(not @ (NotCurl::AnotherCommand | NotCurl::NotUnderstood)) => {
+                    let at = whole.len() - start.len();
+                    line += whole[counted..at].matches('\n').count();
+                    counted = at;
+                    let is_curl = not == NotCurl::NotUnderstood;
+                    // What is left of it can have anything: it is not even told by its name.
+                    now = from_the_next_curl(start);
+                    InAText::NotUnderstood { line, is_curl }
+                }
             });
         }
         // It always goes on, whatever it is that is there.
@@ -58,29 +82,36 @@ pub(crate) fn commands_in(text: &str, shell: Option<Shell>, most: usize) -> (Vec
 
 /// `text` without what is before its first command. What we copy for PowerShell starts with a `&`
 /// of its own.
-fn from_the_next(text: &str, shell: Shell) -> &str {
+fn from_the_next(text: &str, order: Order) -> &str {
     let next = text.trim_start_matches([';', '&', '|', '(', ')', '\r', '\n', ' ', '\t']);
     let before = &text[..text.len() - next.len()];
     let ours = before.rfind('&').map(|at| &text[at..]);
-    let is_ours = |text: &&str| shell == Shell::PowerShell && after_our_start(text).is_some();
-    ours.filter(is_ours).unwrap_or(next)
+    ours.filter(|text| order.is_ours(text)).unwrap_or(next)
+}
+
+/// `text` from the next line of it that starts with a command of cURL's.
+fn from_the_next_curl(text: &str) -> &str {
+    let mut left = after_the_line(text);
+    while let Some(line) = left.strip_prefix('\n') {
+        if starts_a_curl(line.lines().next().unwrap_or_default()) {
+            return line;
+        }
+        left = after_the_line(line);
+    }
+    left
 }
 
 /// `C:\bin\jq.exe` is `jq.exe`, and `TOKEN=…` is `TOKEN`: a value may be a secret.
 fn program_of(word: &str) -> String {
-    let name = word.split('=').next().unwrap_or_default();
+    let is_end = |c: char| c.is_whitespace() || "=:'\"".contains(c);
+    let name = word.split(is_end).next().unwrap_or_default();
     let name = name.rsplit(['/', '\\']).next().unwrap_or_default();
     name.chars().take(40).collect()
 }
 
-fn is_a_comment(text: &str, shell: Shell) -> bool {
-    match shell {
-        Shell::Bash | Shell::PowerShell => text.starts_with('#'),
-        Shell::Cmd => {
-            let first = text.split_whitespace().next().unwrap_or_default();
-            text.starts_with("::") || first.eq_ignore_ascii_case("rem")
-        }
-    }
+fn is_a_comment(text: &str) -> bool {
+    let first = text.split_whitespace().next().unwrap_or_default();
+    text.starts_with(['#']) || text.starts_with("::") || first.eq_ignore_ascii_case("rem")
 }
 
 fn after_the_line(text: &str) -> &str {
@@ -95,15 +126,17 @@ fn after_the_first(text: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::Shell;
     use super::super::reading::read_curl;
     use super::super::words::write;
     use super::*;
 
     fn read(text: &str) -> Vec<String> {
-        let (found, _) = commands_in(text, None, 100);
+        let (found, _) = commands_in(text, Whose::Unknown, 100);
         let one = |one: InAText| match one {
             InAText::Command(pasted) => format!("{} {}", pasted.method, pasted.address),
             InAText::NoAddress => "no address".to_owned(),
+            InAText::NotUnderstood { line, .. } => format!("not understood {line}"),
             InAText::Other(program) => format!("other {program}"),
         };
         found.into_iter().map(one).collect()
@@ -142,11 +175,11 @@ mod tests {
                 (format!("{one} | ConvertFrom-Json\n{one}"), 2, 1),
                 (format!("{one}\nGet-Date"), 1, 1),
             ] {
-                let (found, _) = commands_in(&text, None, 100);
+                let (found, _) = commands_in(&text, Whose::Unknown, 100);
                 assert_eq!(found.len(), bodies + others, "{text}");
                 let found = found.into_iter().filter_map(|one| match one {
                     InAText::Command(pasted) => Some(pasted),
-                    InAText::NoAddress | InAText::Other(_) => None,
+                    InAText::NoAddress | InAText::NotUnderstood { .. } | InAText::Other(_) => None,
                 });
                 let found: Vec<_> = found.collect();
                 assert_eq!(found.len(), bodies, "{text}");
@@ -179,15 +212,18 @@ mod tests {
             "<# orders #>",
         ] {
             let text = format!("{start}\r\n{one}\r\n{one}\r\n");
-            let (found, _) = commands_in(&text, None, 100);
+            let (found, _) = commands_in(&text, Whose::Unknown, 100);
             let found = found.into_iter().filter_map(|one| match one {
                 InAText::Command(pasted) => Some(format!("{:?}", pasted.body)),
-                InAText::NoAddress | InAText::Other(_) => None,
+                InAText::NoAddress | InAText::NotUnderstood { .. } | InAText::Other(_) => None,
             });
             let found: Vec<String> = found.collect();
             assert_eq!(found.len(), 2, "{text}");
             let body = format!("{:?}", r#"{"a": 1}"#);
-            assert!(found.iter().all(|says| says.contains(&body)), "{found:?}");
+            assert!(
+                found.iter().all(|says| says.contains(&body)),
+                "{text}{found:?}"
+            );
         }
     }
 
@@ -224,10 +260,10 @@ mod tests {
             "# only\n#",
         ] {
             for shell in Shell::ALL {
-                let _ = commands_in(text, Some(shell), 100);
+                let _ = commands_in(text, Whose::Chosen(shell), 100);
             }
         }
-        let (found, has_more) = commands_in(&"curl a\n".repeat(9), None, 4);
+        let (found, has_more) = commands_in(&"curl a\n".repeat(9), Whose::Unknown, 4);
         assert!(found.len() == 4 && has_more);
     }
 }

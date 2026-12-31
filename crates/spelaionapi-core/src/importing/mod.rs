@@ -44,7 +44,7 @@ pub(crate) use levels::{
 pub(crate) use order::{Key, Sequence};
 pub(crate) use scopes::{INSIDE, Named, Piece, Variable, Variables};
 
-use crate::curl::Shell;
+use crate::curl::{Shell, Whose};
 pub use crate::har::Kind as SentKind;
 use crate::har::Recorded;
 use crate::openapi::{Choices, Described};
@@ -159,7 +159,7 @@ pub fn read_files(files: &[impl AsRef<Path>], choices: &Choices) -> Result<ReadF
 
 /// Reads a text that somebody pasted, when it has more than one cURL command.
 pub fn read_commands(text: &str, shell: Option<Shell>) -> Result<Option<ReadFiles>, NotPostman> {
-    let import = commands::read("cURL", text, shell, 2)?;
+    let import = commands::read("cURL", text, Whose::from(shell), 2)?;
     Ok(import.map(|import| ReadFiles {
         whole: vec![import],
         recorded: Vec::new(),
@@ -174,14 +174,15 @@ fn ends_in(path: Option<&Path>, all: &[&str]) -> bool {
 }
 
 /// Whose commands the file `path` has, when what it ends in says it.
-fn shell_of_a_file(path: Option<&Path>) -> Option<Shell> {
+fn whose(path: Option<&Path>) -> Whose {
     let of = [
         (Shell::Cmd, ["bat", "cmd"].as_slice()),
         (Shell::PowerShell, &["ps1"]),
         (Shell::Bash, &["sh", "bash", "zsh"]),
     ];
     let mut of = of.into_iter();
-    of.find_map(|(shell, ends)| ends_in(path, ends).then_some(shell))
+    of.find_map(|(shell, ends)| ends_in(path, ends).then_some(Whose::Likely(shell)))
+        .unwrap_or(Whose::Unknown)
 }
 
 impl Files {
@@ -218,7 +219,7 @@ impl Files {
             });
             if !is_of_a_program
                 && !ends_in(path, &["yaml", "yml"])
-                && let Some(import) = commands::read(&title, text, shell_of_a_file(path), 1)?
+                && let Some(import) = commands::read(&title, text, whose(path), 1)?
             {
                 self.requests.push(import);
                 return Ok(());

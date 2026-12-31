@@ -344,6 +344,10 @@ pub enum PostmanWhatItem {
     OtherCommand {
         name: String,
     },
+    NotUnderstood {
+        #[specta(type = Option<Number>)]
+        line: Option<usize>,
+    },
     OtherAddress,
     NotRun {
         name: String,
@@ -408,6 +412,7 @@ impl From<&What> for PostmanWhatItem {
             What::BrowserHeader(name) => Self::BrowserHeader { name: own(name) },
             What::LiteralBraces(name) => Self::LiteralBraces { name: own(name) },
             What::OtherCommand(name) => Self::OtherCommand { name: own(name) },
+            What::NotUnderstood(line) => Self::NotUnderstood { line: *line },
             What::OtherAddress => Self::OtherAddress,
             What::NotRun(name) => Self::NotRun { name: own(name) },
         }

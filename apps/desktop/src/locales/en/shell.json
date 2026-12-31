@@ -1046,7 +1046,8 @@
     },
     "not": {
       "anotherCommand": "That does not start with “curl”.",
-      "noAddress": "That command has no address."
+      "noAddress": "That command has no address.",
+      "notUnderstood": "That command cannot be understood: no shell would read its quotes so. Copy it again, or say who it is written for."
     },
     "copyTitle": "Copy as a cURL command",
     "copyText": "What the person who runs it will send, with their own files.",
@@ -1654,11 +1655,13 @@
       "browserHeader": "Headers that the browser writes by itself",
       "literalBraces": "Parameters, headers or bodies with two braces, which would be a variable here: they do not arrive",
       "otherCommand": "Commands that are not cURL's: they are never run",
+      "notUnderstood": "Commands that cannot be understood, for their quotes: they do not arrive",
       "otherAddress": "More addresses of a command: only the first is here",
       "notRun": "What the shell would have worked out: it is here as it is written"
     },
     "counted": "{{what}} ({{count}})",
     "detailed": "{{place}}: {{detail}}",
+    "line": "line {{line}}",
     "changed": "{{from}} → {{to}}",
     "not": {
       "at": "{{file}}: {{reason}}",

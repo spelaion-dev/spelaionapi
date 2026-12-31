@@ -26,6 +26,8 @@ function detailOf(t: Say, reason: Reason, what: PostmanWhatItem): string | null 
     case "bodyCut":
     case "otherAddress":
       return null;
+    case "notUnderstood":
+      return what.line === null ? null : t("postman.line", { line: what.line });
     case "examples":
     case "checks":
       return String(what.count);

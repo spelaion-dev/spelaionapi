@@ -1046,7 +1046,8 @@
     },
     "not": {
       "anotherCommand": "Eso no empieza por «curl».",
-      "noAddress": "Ese comando no tiene dirección."
+      "noAddress": "Ese comando no tiene dirección.",
+      "notUnderstood": "Ese comando no se entiende: ningún intérprete leería así sus comillas. Cópialo otra vez, o di para quién está escrito."
     },
     "copyTitle": "Copiar como comando de cURL",
     "copyText": "Lo que enviará quien lo ejecute, con sus propios archivos.",
@@ -1654,11 +1655,13 @@
       "browserHeader": "Cabeceras que el navegador escribe por su cuenta",
       "literalBraces": "Parámetros, cabeceras o cuerpos con dos llaves, que aquí serían una variable: no llegan",
       "otherCommand": "Comandos que no son de cURL: no se ejecutan nunca",
+      "notUnderstood": "Comandos que no se entienden, por sus comillas: no llegan",
       "otherAddress": "Más direcciones de un comando: aquí solo está la primera",
       "notRun": "Lo que habría calculado el intérprete: está aquí tal como está escrito"
     },
     "counted": "{{what}} ({{count}})",
     "detailed": "{{place}}: {{detail}}",
+    "line": "línea {{line}}",
     "changed": "{{from}} → {{to}}",
     "not": {
       "at": "{{file}}: {{reason}}",

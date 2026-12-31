@@ -259,6 +259,8 @@ pub enum What {
     LiteralBraces(String),
     /// A command that is not cURL's, by the name of its program.
     OtherCommand(String),
+    /// A command that no shell would read, by its line in the file.
+    NotUnderstood(Option<usize>),
     /// Another address of a command: only the first is here.
     OtherAddress,
     /// What a shell would have run or worked out. It is in the request as it is written.

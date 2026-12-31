@@ -294,6 +294,28 @@ fn a_script_with_curl_exe_is_read_as_its_own_shell_does() {
     assert!(wrong.is_empty(), "{}", wrong.join("\n"));
 }
 
+/// The key of each command is a secret variable, or it is nowhere.
+#[test]
+fn no_key_of_a_script_is_written_whatever_its_file_is_called() {
+    let ends = ["txt", "sh", "ps1", "bat"];
+    for (at, script) in crate::curl::scripts::scripts(61, 60).iter().enumerate() {
+        for end in [ends[at % ends.len()], script.end()] {
+            let read = in_a_file(&format!("a.{end}"), &script.text);
+            let read = read.unwrap_or_else(|error| panic!("{error}\n{}", script.text));
+            let import = read.import(&BTreeSet::new());
+            let disk = Disk::with(&import, SecretsGo::Nowhere, &NoKeychain);
+            let mut shown = disk.files();
+            shown.push(("the report".into(), format!("{:?}", import.left_out)));
+            for (path, says) in shown {
+                for key in &script.keys {
+                    let is_there = says.contains(key) || path.contains(key);
+                    assert!(!is_there, "{end}, {path}:\n{says}\nOF\n{}", script.text);
+                }
+            }
+        }
+    }
+}
+
 /// What a file ends in says whose it is, whatever its text looks like.
 #[test]
 fn a_script_is_of_the_shell_that_its_name_says() {
@@ -331,7 +353,8 @@ fn a_script_is_of_the_shell_that_its_name_says() {
 
 #[test]
 fn a_literal_segment_that_starts_with_a_colon_is_no_variable() {
-    let import = commands::read("c", "curl https://a.example/v1/:batch", None, 1).unwrap();
+    let import =
+        commands::read("c", "curl https://a.example/v1/:batch", Whose::Unknown, 1).unwrap();
     let (_, says) = &requests(&import.unwrap())[0];
     assert_eq!(says.url, "/v1/%3Abatch");
     assert!(says.path.is_empty());

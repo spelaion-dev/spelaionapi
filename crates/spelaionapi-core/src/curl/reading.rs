@@ -8,7 +8,8 @@ use base64::engine::general_purpose::STANDARD;
 use url::form_urlencoded;
 
 use super::options::{Known, by_letter, by_name, is_not_of_the_request};
-use super::words::{shell_of, split};
+use super::whose::{Grade, Order, Whose, read_best};
+use super::words::is_quote;
 use super::{Shell, words::Words};
 use crate::collections::{
     Body, Content, Part, Piece, Row, around_variables, encoded_in_path, pieces, variables_in,
@@ -65,6 +66,9 @@ pub enum NotCurl {
     AnotherCommand,
     #[error("the command has no address")]
     NoAddress,
+    /// What may be a secret could be anywhere in it.
+    #[error("no shell would read the quotes of the command")]
+    NotUnderstood,
 }
 
 /// Reads a cURL command. With no `shell`, its quotes say whose it is.
@@ -72,27 +76,31 @@ pub fn read_curl(text: &str, shell: Option<Shell>) -> Result<Pasted, NotCurl> {
     // As documents write one: `$ curl …`.
     let text = text.trim();
     let text = text.strip_prefix("$ ").unwrap_or(text).trim_start();
-    let shell = shell.unwrap_or_else(|| shell_of(text));
-    read_words(split(text, shell), shell)
+    let text = text.trim_end();
+    read_best(text, Order::of(text, Whose::from(shell)), true).read
 }
 
-/// The same, of a command whose words are read.
-pub(super) fn read_words(read: Words, shell: Shell) -> Result<Pasted, NotCurl> {
+/// The same, of a command whose words are read, and how well they say it.
+pub(super) fn read_words(read: Words, shell: Shell) -> (Result<Pasted, NotCurl>, Grade) {
     let Words {
         words,
         variables,
         not_run,
         after,
         left: _,
+        is_open: _,
+        is_broken: _,
+        is_doubtful: _,
     } = read;
     let mut words = VecDeque::from(words);
     let program = words.pop_front().unwrap_or_default().to_lowercase();
     let own = program.rsplit(['/', '\\']).next().unwrap_or_default();
     if own != "curl" && own != "curl.exe" {
-        return Err(NotCurl::AnotherCommand);
+        return (Err(NotCurl::AnotherCommand), Grade::Whole);
     }
     let mut asked = Asked::default();
     asked.read(words);
+    let grade = asked.grade(&not_run);
     asked
         .left_out
         .extend(not_run.into_iter().map(|what| LeftOut {
@@ -102,8 +110,90 @@ pub(super) fn read_words(read: Words, shell: Shell) -> Result<Pasted, NotCurl> {
     if !after.is_empty() {
         asked.leave_out(&after, Why::Another);
     }
-    asked.into_request(shell, variables)
+    (asked.into_request(shell, variables), grade)
 }
+
+/// Whether `word` could be what is asked for: a server's name has no quotes and no spaces, and what
+/// is left of a header that was read wrong often does. `not_run` is what a shell would work out.
+fn may_be_an_address(all: &str, not_run: &[String]) -> bool {
+    let word = not_run
+        .iter()
+        .fold(all.to_owned(), |word, one| word.replace(one, "0"));
+    let written: String = pieces(&word)
+        .into_iter()
+        .map(|piece| match piece {
+            Piece::Text(text) => text,
+            Piece::Mistyped | Piece::MadeUp(_) | Piece::Variable(_) => "0",
+        })
+        .collect();
+    // `a.example/?next=https://b.example` starts with no scheme.
+    let parts = written.split_once("://");
+    let parts = parts.filter(|(scheme, _)| !scheme.contains(['/', '?', '#']));
+    let (scheme, after) = parts.unwrap_or(("", &written));
+    let server = after.split(['/', '?', '#']).next().unwrap_or_default();
+    let server = server.rsplit('@').next().unwrap_or_default();
+    // `X-Api-Key:key` is no server: what is after its last `:` is a number, or many (`[80-90]`).
+    let port = server.rsplit_once(':').map_or("", |(_, port)| port);
+    let is_a_port = port
+        .chars()
+        .all(|c| c.is_ascii_digit() || "[]{}-,".contains(c));
+    // `[::1]`, with letters in it.
+    let is_v6 = server.starts_with('[') && server.ends_with(']');
+    let is_wrong =
+        |c: char| c.is_whitespace() || c.is_control() || is_quote(c) || "\\^=;".contains(c);
+    // An option after it, another address or another line: a quote was not closed where it should.
+    let goes_on = [" -", " http://", " https://"]
+        .iter()
+        .any(|one| written.contains(one))
+        || written.contains(char::is_control)
+        || has_a_header(all);
+    !goes_on
+        && !scheme.contains(|c| c == ':' || is_wrong(c))
+        && !is_after_something(scheme)
+        && !server.contains(is_wrong)
+        && (is_a_port || is_v6)
+}
+
+/// Whether `scheme` has something else before it: a key, with no space between them.
+fn is_after_something(scheme: &str) -> bool {
+    let is_known = ["http", "https"].contains(&scheme);
+    !is_known && (scheme.ends_with("http") || scheme.ends_with("https") || scheme.len() > 12)
+}
+
+/// Whether a header is in `address`: a `-H Name:` with nothing between them, or a ` Name: value`.
+fn has_a_header(address: &str) -> bool {
+    let is_of_a_name = |c: char| c.is_ascii_alphanumeric() || c == '-';
+    let is_alone = address.match_indices(": ").any(|(at, _)| {
+        let name = address[..at].trim_end_matches(is_of_a_name);
+        name.len() < at && name.ends_with([' ', '"', '\''])
+    });
+    is_alone
+        || address.split("-H").skip(1).any(|after| {
+            let name = after.trim_start_matches([' ', '"', '\'']);
+            let len = name.find(|c: char| !is_of_a_name(c));
+            len.is_some_and(|len| len > 0 && name[len..].starts_with(':'))
+        })
+}
+
+/// Whether `address` says by itself that it is one.
+fn has_a_scheme(address: &str) -> bool {
+    address.contains("://") || address.starts_with("{{")
+}
+
+/// The headers that cURL adds, or that say how it sends: people write them with nothing, for it not
+/// to.
+const WITH_NOTHING: [&str; 10] = [
+    "accept",
+    "accept-encoding",
+    "connection",
+    "content-length",
+    "content-type",
+    "expect",
+    "host",
+    "referer",
+    "transfer-encoding",
+    "user-agent",
+];
 
 /// A request as it was sent, in the way that a command says it: its body decides what it is by
 /// its type, as when somebody pastes one.
@@ -152,6 +242,10 @@ struct Asked {
     /// `Content-Type:`, so that cURL does not say one of its own.
     says_no_type: bool,
     left_out: Vec<LeftOut>,
+    /// The last option was a header with nothing after its `:`.
+    ends_in_a_name: bool,
+    /// A word that may be the value of a header was taken for an address.
+    has_a_value_alone: bool,
 }
 
 /// What a `-d` gives.
@@ -178,7 +272,10 @@ impl Asked {
     fn read(&mut self, mut words: VecDeque<String>) {
         let mut only_addresses = false;
         while let Some(word) = words.pop_front() {
+            let is_after_a_name = std::mem::take(&mut self.ends_in_a_name);
             if only_addresses || word == "-" || !word.starts_with('-') {
+                // `-H X-Api-Key: key`, with no quotes.
+                self.has_a_value_alone |= is_after_a_name && !has_a_scheme(&word);
                 self.addresses.push(word);
                 continue;
             }
@@ -216,6 +313,27 @@ impl Asked {
                 self.given(known.name, value, Written(&written));
                 break;
             }
+        }
+    }
+
+    /// How well these words are a command: what is left of a word that was read wrong goes to where
+    /// an address is.
+    fn grade(&self, not_run: &[String]) -> Grade {
+        let all = &self.addresses;
+        let is_another = |address: &&String| !has_a_scheme(address);
+        let first_is_no_address = all.first().is_some_and(|first| is_another(&first))
+            && !all.iter().all(|one| is_another(&one));
+        let are_wrong = !all.iter().all(|one| may_be_an_address(one, not_run));
+        let is_unknown = |one: &LeftOut| one.why == Why::Unknown;
+        // `-X PUT'https://…'`, with no space.
+        let method = self.method.as_deref().unwrap_or_default();
+        let is_glued = method.contains([':', '/', ' ']);
+        if self.has_a_value_alone || first_is_no_address || are_wrong || is_glued {
+            Grade::Broken
+        } else if all.len() != 1 || self.left_out.iter().any(is_unknown) {
+            Grade::Doubtful
+        } else {
+            Grade::Whole
         }
     }
 
@@ -358,6 +476,7 @@ impl Asked {
         };
         let (name, value) = (name.trim(), value.trim());
         if value.is_empty() {
+            self.ends_in_a_name = !WITH_NOTHING.contains(&name.to_lowercase().as_str());
             self.says_no_type |= name.eq_ignore_ascii_case("content-type");
             // Ours has no such header to begin with, except these.
             let is_added = ["accept", "user-agent"].contains(&name.to_lowercase().as_str());

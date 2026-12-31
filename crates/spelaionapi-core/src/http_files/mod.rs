@@ -9,7 +9,7 @@ use regex::{Captures, Regex};
 use serde_json::{Value, json};
 
 use crate::collections::{Body, Part};
-use crate::curl::{InAText, Pasted, commands_in, sent};
+use crate::curl::{InAText, Pasted, Whose, commands_in, sent};
 use crate::importing::{MOST, item_of, not_in_it, title_of};
 use crate::made_up;
 use crate::postman::{Import, LeftOut, NotPostman, What, for_people, put_together};
@@ -221,12 +221,16 @@ impl File {
     /// A cURL command, as VS Code takes one too.
     fn command(&mut self, first: &str, rest: &[&str], around: &mut Around) -> Option<Read> {
         let text = [&[first], rest].concat().join("\n");
-        let (found, has_more) = commands_in(&text, None, 1);
+        let (found, has_more) = commands_in(&text, Whose::Unknown, 1);
         if has_more {
             around.what.push(What::OtherCommand("curl".to_owned()));
         }
         match found.into_iter().next() {
             Some(InAText::Command(pasted)) => Some((*pasted, Vec::new())),
+            Some(InAText::NotUnderstood { .. }) => {
+                around.what.push(What::NotUnderstood(None));
+                None
+            }
             Some(InAText::NoAddress | InAText::Other(_)) | None => {
                 around.what.push(What::OtherCommand("curl".to_owned()));
                 None

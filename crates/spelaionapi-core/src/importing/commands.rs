@@ -3,7 +3,7 @@
 use serde_json::{Value, json};
 
 use super::{MOST, item_of, title_of};
-use crate::curl::{InAText, LeftOut as NotInIt, Pasted, Shell, Why, commands_in};
+use crate::curl::{InAText, LeftOut as NotInIt, Pasted, Whose, Why, commands_in};
 use crate::postman::{Import, LeftOut, NotPostman, What, for_people, put_together};
 
 /// What the commands of `text` ask for, in a collection called `name`. `None` when it has fewer
@@ -11,12 +11,13 @@ use crate::postman::{Import, LeftOut, NotPostman, What, for_people, put_together
 pub(super) fn read(
     name: &str,
     text: &str,
-    shell: Option<Shell>,
+    whose: Whose,
     least: usize,
 ) -> Result<Option<Import>, NotPostman> {
-    let (found, has_more) = commands_in(text, shell, MOST);
+    let (found, has_more) = commands_in(text, whose, MOST);
     let is_curl = |one: &&InAText| match one {
         InAText::Command(_) | InAText::NoAddress => true,
+        InAText::NotUnderstood { is_curl, .. } => *is_curl,
         InAText::Other(_) => false,
     };
     if found.iter().filter(is_curl).count() < least {
@@ -38,6 +39,10 @@ pub(super) fn read(
             InAText::NoAddress => left_out.push(LeftOut {
                 place,
                 what: What::OtherCommand("curl".to_owned()),
+            }),
+            InAText::NotUnderstood { line, .. } => left_out.push(LeftOut {
+                place,
+                what: What::NotUnderstood(Some(line)),
             }),
             InAText::Other(program) => left_out.push(LeftOut {
                 place,
