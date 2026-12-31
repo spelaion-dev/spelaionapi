@@ -5,7 +5,7 @@
 
 use std::cell::Cell;
 
-/// How many times all of it can be looked at. Large ones that somebody writes take a quarter.
+/// How many times all of it can be looked at. Large ones that somebody writes take up to a third.
 /// With all of it, one is refused in some 20 seconds, more or less with each computer.
 const MOST: usize = 300_000_000;
 /// The letters of a text that cost as much as looking at one thing.
@@ -43,6 +43,9 @@ const SHAPES: [&str; 17] = [
     "-----BEGIN",
     "<!",
 ];
+/// How many times each start of the long ones costs, also when the rest of it is not there.
+const START: usize = 30;
+const STARTS: [&str; 4] = ["gith", "glpa", "k_l", "k_t"];
 
 pub(super) struct Looks(Cell<usize>);
 
@@ -91,7 +94,9 @@ impl Looks {
         };
         let shapes = SHAPES.iter().filter_map(shape).max();
         let shapes = text.len() * shapes.unwrap_or_default();
-        self.look(1 + text.len() / PLAIN + marks + shapes)
+        let starts = STARTS.iter().map(|start| text.matches(*start).count());
+        let starts = starts.sum::<usize>() * START;
+        self.look(1 + text.len() / PLAIN + marks + shapes + starts)
     }
 
     pub fn is_over(&self) -> bool {
@@ -131,6 +136,12 @@ mod tests {
         ] {
             assert!(cost(one) <= LONG / 8 + 1, "{one}: {}", cost(one));
         }
+        // One of what can start a secret, in what people write.
+        let words = "and what else there is to say of it ".repeat(5);
+        for start in ["a task_list ", "github.com "] {
+            let one = format!("{start}{words}");
+            assert!(cost(&one) <= LONG / 2, "{start}: {}", cost(&one));
+        }
         for (one, least) in [
             ("a=", 9),
             ("a: ", 6),
@@ -149,6 +160,11 @@ mod tests {
             ("sk-a", 8),
             ("aeyJ", 2),
             ("<!", 8),
+            // The start is enough.
+            ("gith ", 6),
+            ("glpa/", 6),
+            ("sk_l ", 6),
+            ("rk_t.", 6),
         ] {
             assert!(cost(one) >= LONG * least - LONG, "{one}: {}", cost(one));
         }
