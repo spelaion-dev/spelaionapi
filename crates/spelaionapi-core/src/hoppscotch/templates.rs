@@ -4,6 +4,7 @@
 use serde::de::IgnoredAny;
 
 use crate::importing::{Piece, without_comments, without_last_commas};
+use crate::made_up;
 use crate::postman::for_people;
 
 /// A stretch of a text.
@@ -55,6 +56,11 @@ pub(super) fn pieces(text: &str) -> Vec<Piece> {
     let one = |part: Part<'_>| match part {
         Part::Plain(text) => Piece::of_text(text),
         Part::Variable(name) => vec![match name.strip_prefix('$') {
+            // The names are Postman's in both. Nothing has a label or options there.
+            Some(_) if !name.contains(['.', ':']) && made_up::is_one(&name) => Piece::MadeUp {
+                shown: for_people(&format!("<<{name}>>")),
+                name,
+            },
             Some(called) => Piece::Worked {
                 called: called.to_owned(),
                 shown: for_people(&format!("<<{name}>>")),
@@ -108,10 +114,17 @@ mod tests {
             ("{{a}}", vec![Piece::Braces, text("a}}")]),
             (
                 "<<$guid>>",
-                vec![Piece::Worked {
-                    called: "guid".into(),
+                vec![Piece::MadeUp {
+                    name: "$guid".into(),
                     shown: "<<$guid>>".into(),
-                    whole: "$guid".into(),
+                }],
+            ),
+            (
+                "<<$guid.a>>",
+                vec![Piece::Worked {
+                    called: "guid.a".into(),
+                    shown: "<<$guid.a>>".into(),
+                    whole: "$guid.a".into(),
                 }],
             ),
         ] {
