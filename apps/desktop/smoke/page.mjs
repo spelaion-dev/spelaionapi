@@ -132,7 +132,8 @@ export class Page {
   async fill(label, text) {
     const selector = await this.field(label);
     await this.empty(selector);
-    await this.driver.typeInto(selector, text);
+    // WebDriver does not type nothing.
+    if (text !== "") await this.driver.typeInto(selector, text);
   }
 
   /** Chooses `value` in the select labelled `label`. */

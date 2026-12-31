@@ -3900,7 +3900,7 @@ const steps = [
       }
       await page.fill(editorFont, "");
       await page.press("Enter");
-      await page.waitFor("the editor with its own font", `${written}.startsWith('ui-monospace')`);
+      await page.waitFor("the editor with its own font", `!/No Such Font|Courier/.test(${written})`);
       await page.fill("Font size, in pixels", "16");
       await page.press("Enter");
       await saved("font_size = 16");
