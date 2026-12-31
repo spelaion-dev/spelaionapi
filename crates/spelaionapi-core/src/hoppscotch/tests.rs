@@ -1076,3 +1076,22 @@ fn what_is_made_up_there_is_made_up_here() {
         assert_eq!(told, format!("the variable `dynamic.{to}` has no value"));
     }
 }
+
+#[test]
+fn a_collection_keeps_its_order() {
+    let one = |name: &str| request(json!({ "name": name }));
+    let inside = collection("Z", json!({ "requests": [one("Y"), one("X")] }));
+    let folders = [inside, collection("A", json!({}))];
+    let arrived = small(
+        &[one("Q"), one("B"), one("P")],
+        json!({ "folders": folders }),
+    );
+    // As they are shown there: the folders, and then the requests.
+    let in_order = |at: &str, names: &[&str]| {
+        let all = names.iter().zip((1..).map(|n: i64| n * 100));
+        let all: Vec<_> = all.map(|(name, n)| ((*name).to_owned(), Some(n))).collect();
+        assert_eq!(arrived.in_order(at), all);
+    };
+    in_order("Shop", &["Z/", "A/", "Q", "B", "P"]);
+    in_order("Shop/Z", &["Y", "X"]);
+}

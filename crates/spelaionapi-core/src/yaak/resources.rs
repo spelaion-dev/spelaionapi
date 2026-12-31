@@ -7,7 +7,7 @@ use serde_json::Value;
 
 use super::environments::{Environments, variables};
 use super::items::{self, Given, Room, text};
-use crate::importing::{DEEPEST, Folder, Theirs};
+use crate::importing::{DEEPEST, Folder, Key, Request, Theirs};
 use crate::postman::{LeftOut, NotPostman, What, for_people, list, name_of};
 
 #[derive(Clone, Copy)]
@@ -66,11 +66,13 @@ pub(super) fn read(says: &Value) -> Result<Vec<Theirs>, NotPostman> {
         let id = says.get("workspaceId").and_then(Value::as_str);
         id.and_then(|id| by_workspace.get(id)).copied().unwrap_or(0)
     };
-    // As people see them there.
+    // As people see them there: of two in the same place, first the one that was made first.
     let place = |one: &One<'_>| one.says.get("sortPriority").and_then(Value::as_f64);
     found.sort_by(|a, b| {
         let of = |one| place(one).unwrap_or_default();
-        of(a).total_cmp(&of(b))
+        (of(a).total_cmp(&of(b)))
+            .then_with(|| made_at(a.says).cmp(&made_at(b.says)))
+            .then_with(|| id_of(a.says).cmp(&id_of(b.says)))
     });
     let mut folders: BTreeMap<&str, usize> = BTreeMap::new();
     for (n, one) in found.iter().enumerate() {
@@ -132,6 +134,10 @@ fn id_of(says: &Value) -> Option<&str> {
     says.get("id").and_then(Value::as_str)
 }
 
+fn made_at(says: &Value) -> Option<&str> {
+    says.get("createdAt").and_then(Value::as_str)
+}
+
 fn by_id<'a>(all: impl Iterator<Item = &'a Value>) -> BTreeMap<&'a str, usize> {
     let mut found = BTreeMap::new();
     for (n, one) in all.enumerate() {
@@ -152,14 +158,20 @@ impl All<'_> {
         given: &Given,
         depth: usize,
     ) -> Result<(), NotPostman> {
-        for n in self.inside.remove(&place).unwrap_or_default() {
+        let inside = self.inside.remove(&place).unwrap_or_default();
+        // They are in order already.
+        for (n, number) in inside.into_iter().zip((1..).map(f64::from)) {
             self.reached.insert(n);
+            let key = Some(Key {
+                number,
+                ..Key::default()
+            });
             let One { kind, says } = self.list[n];
             let name = text(says, "name");
             match kind {
                 Kind::Request => {
                     let request = items::request(says, given, &mut self.room)?;
-                    folder.requests.push(request);
+                    folder.requests.push(Request { key, ..request });
                 }
                 Kind::Other(kind) => {
                     let what = What::RequestKind(kind.to_owned());
@@ -181,7 +193,7 @@ impl All<'_> {
                     let mut next = items::folder(says, own.unwrap_or_default(), left_out);
                     let given = given.with(says);
                     self.fill(&mut next, Place::Folder(n), environments, &given, depth + 1)?;
-                    folder.folders.push(next);
+                    folder.folders.push(Folder { key, ..next });
                 }
             }
         }
