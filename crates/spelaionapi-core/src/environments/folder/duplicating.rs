@@ -3,10 +3,11 @@
 //! never reads another's (ADR-002).
 
 use std::collections::BTreeSet;
+use std::sync::{Mutex, PoisonError};
 
 use spelaion_files::Secret;
 use spelaion_files::keychain::{self, Keychain, KeychainError};
-use spelaion_files::reference::ReferenceIn;
+use spelaion_files::reference::{ReferenceIn, SecretReference};
 use spelaion_files::vars::{self, Variable};
 
 use super::{ChangeError, EnvironmentsFolder};
@@ -14,7 +15,7 @@ use crate::collections::{SaveError, given, save_copy, written_name};
 use crate::environments::model::{Environment, SecretAt, Value};
 use crate::environments::reading::parse_environment;
 use crate::environments::secret_values::{is_own, own_entry};
-use crate::secrets::{places_in_text, places_in_variable, secrets_of};
+use crate::secrets::{places_in_text, places_in_variable};
 
 /// What becomes of the secrets of an environment in its copy.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
@@ -25,6 +26,19 @@ pub enum SecretsInCopy {
     /// file is in the copy's.
     Copied,
 }
+
+/// The variables of an environment that have a secret which a copy could take with it.
+#[derive(Debug, Clone, Default, PartialEq, Eq)]
+pub struct SecretsToCopy {
+    /// In the keychain, for them alone.
+    pub kept: Vec<String>,
+    /// Written in its file: the copy's would have them in clear too.
+    pub written: Vec<String>,
+}
+
+/// One copy at a time, from when its name is found free until its file is there: another one with
+/// that name would take the entries of this one for its own, and forget them when it fails.
+static COPYING: Mutex<()> = Mutex::new(());
 
 /// An environment that is copied, as its file was when it was read.
 struct Original {
@@ -37,25 +51,38 @@ struct Original {
 }
 
 impl EnvironmentsFolder {
-    /// The variables of the environment `id` that have a secret which a copy could take with it:
-    /// one that is in the keychain for them alone, or that is written in the file.
+    /// What the person is asked about before the environment `id` is copied.
     pub fn secrets_to_copy(
         &self,
         id: &str,
         keychain: &dyn Keychain,
-    ) -> Result<Vec<String>, ChangeError> {
+    ) -> Result<SecretsToCopy, ChangeError> {
         let original = self.original(id)?;
-        let mut names = original.written;
-        if !original.own.is_empty() && keychain.available() {
+        let kept = self.kept_secrets(id, &original.own, keychain)?;
+        Ok(SecretsToCopy {
+            kept: kept.into_iter().map(|(name, _)| name).collect(),
+            written: original.written.into_iter().collect(),
+        })
+    }
+
+    /// What the keychain has for each of `own`, variables of the environment `id`.
+    fn kept_secrets(
+        &self,
+        id: &str,
+        own: &BTreeSet<String>,
+        keychain: &dyn Keychain,
+    ) -> Result<Vec<(String, Secret)>, ChangeError> {
+        let mut kept = Vec::new();
+        if !own.is_empty() && keychain.available() {
             let file = self.references()?;
-            for name in original.own {
-                let kept = keychain.get(&own_entry(&file, id, &name));
-                if kept.map_err(ChangeError::SecretsNotKept)?.is_some() {
-                    names.insert(name);
+            for name in own {
+                let secret = keychain.get(&own_entry(&file, id, name));
+                if let Some(secret) = secret.map_err(ChangeError::KeychainDidNotAnswer)? {
+                    kept.push((name.clone(), secret));
                 }
             }
         }
-        Ok(names.into_iter().collect())
+        Ok(kept)
     }
 
     /// Makes a copy of the environment `id`, called `name`, and says its id. It says the same:
@@ -68,7 +95,9 @@ impl EnvironmentsFolder {
         keychain: &dyn Keychain,
     ) -> Result<String, ChangeError> {
         let name = given(name)?;
+        let _one_at_a_time = COPYING.lock().unwrap_or_else(PoisonError::into_inner);
         let original = self.original(id)?;
+        let secrets_kept = self.kept_secrets(id, &original.own, keychain)?;
         let mut now = original.says.clone();
         let mut own = original.own.clone();
         let comments = match secrets {
@@ -80,9 +109,11 @@ impl EnvironmentsFolder {
                     now.variables.insert(name.clone(), value);
                     own.insert(name.clone());
                 }
-                let written = original.written_secrets();
-                now.description = now.description.filter(|text| !may_tell(text, &written));
-                !comments_in(&original.text).any(|text| may_tell(text, &written))
+                // One that is written in the file can be told anywhere in it, whole or a part.
+                let is_clear = original.written.is_empty();
+                let may_go = |text: &str| is_clear && !may_tell(text, &secrets_kept);
+                now.description = now.description.filter(|text| may_go(text));
+                comments_in(&original.text).all(may_go)
             }
         };
         let file = if own.is_empty() {
@@ -101,9 +132,14 @@ impl EnvironmentsFolder {
             }
         };
         if let (SecretsInCopy::Copied, Some(file)) = (secrets, &file) {
-            for name in &original.own {
-                let (from, to) = (own_entry(file, id, name), own_entry(file, &copy, name));
-                if let Err(error) = copy_entry(keychain, &from, to, &mut kept) {
+            if !keychain.available() {
+                return Err(ChangeError::SecretsNotKept(KeychainError::Unavailable));
+            }
+            for (name, secret) in &secrets_kept {
+                let entry = own_entry(file, &copy, name);
+                // Before it is written: one that was, and does not read back, is forgotten too.
+                kept.push(entry.clone());
+                if let Err(error) = keychain::remember(keychain, &entry, secret) {
                     forget(kept);
                     return Err(ChangeError::SecretsNotKept(error));
                 }
@@ -143,7 +179,7 @@ impl EnvironmentsFolder {
             own: named(&|_, value| is_own(Some(value))),
             written: named(&|name, value| match value {
                 Value::Text(text) => !places_in_variable(name, &left_to_each(text)).is_empty(),
-                Value::Secret(_) => false,
+                Value::Secret(SecretAt { secret }) => is_in_its_command(secret),
             }),
             text,
             says,
@@ -165,7 +201,7 @@ impl EnvironmentsFolder {
             };
             for name in own {
                 let kept = keychain.get(&own_entry(file, id, name));
-                if kept.map_err(ChangeError::SecretsNotKept)?.is_some() {
+                if kept.map_err(ChangeError::KeychainDidNotAnswer)?.is_some() {
                     return Ok(false);
                 }
             }
@@ -174,39 +210,19 @@ impl EnvironmentsFolder {
     }
 }
 
-impl Original {
-    /// What is secret of what its file has as text.
-    fn written_secrets(&self) -> Vec<String> {
-        let written = self.written.iter().filter_map(|name| {
-            let Value::Text(text) = self.says.variables.get(name)? else {
-                return None;
-            };
-            Some(secrets_of(text, &places_in_variable(name, text)))
-        });
-        written
-            .flatten()
-            .filter(|secret| !secret.is_empty())
-            .collect()
+/// Whether `reference` is a command with a secret written in it.
+fn is_in_its_command(reference: &str) -> bool {
+    match reference.parse() {
+        Ok(SecretReference::Command(command)) => !places_in_text(&command).is_empty(),
+        Ok(
+            SecretReference::Keychain
+            | SecretReference::KeychainNamed(_)
+            | SecretReference::Prompt
+            | SecretReference::Env(_)
+            | SecretReference::OnePassword(_),
+        )
+        | Err(_) => false,
     }
-}
-
-/// Keeps in `to` what `from` has, when it has something, and adds it to `kept`.
-fn copy_entry(
-    keychain: &dyn Keychain,
-    from: &str,
-    to: String,
-    kept: &mut Vec<String>,
-) -> Result<(), KeychainError> {
-    if !keychain.available() {
-        return Err(KeychainError::Unavailable);
-    }
-    let secret: Option<Secret> = keychain.get(from)?;
-    if let Some(secret) = secret {
-        // Before it is written: one that was, and does not read back, is forgotten too.
-        kept.push(to.clone());
-        keychain::remember(keychain, &to, &secret)?;
-    }
-    Ok(())
 }
 
 /// `text` with a variable of a request in the place of each `${…}`: what it takes from the person
@@ -229,6 +245,7 @@ fn comments_in(text: &str) -> impl Iterator<Item = &str> {
 }
 
 /// Whether `text`, which is for people, may have one of `secrets` or another one.
-fn may_tell(text: &str, secrets: &[String]) -> bool {
-    !places_in_text(text).is_empty() || secrets.iter().any(|secret| text.contains(secret))
+fn may_tell(text: &str, secrets: &[(String, Secret)]) -> bool {
+    let has = |secret: &str| !secret.is_empty() && text.contains(secret);
+    !places_in_text(text).is_empty() || secrets.iter().any(|(_, secret)| has(secret.expose()))
 }

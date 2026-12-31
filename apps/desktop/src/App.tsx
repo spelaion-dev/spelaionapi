@@ -1,7 +1,7 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { flushSync } from "react-dom";
 import { useTranslation } from "react-i18next";
-import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
+import { type ChangedItem_Serialize as ChangedItem, commands, type CommandError_Serialize as CommandError, type EnvironmentItem_Serialize as EnvironmentItem, type EnvironmentSaysItem_Serialize as EnvironmentSaysItem, events, type FileProblemItem_Serialize as FileProblemItem, type RestoredItem_Serialize as RestoredItem, type ReviewItem_Serialize as ReviewItem, type SecretsToCopyItem, type SettingsState_Serialize as SettingsState, type ShellItem, type TargetItem, type TreeItemItem, type ValueItem } from "./bindings";
 import { type AnswerPlace, USUAL_SIZE } from "./answerPlace";
 import { ActivityBar } from "./components/ActivityBar";
 import { AgentsPanel } from "./components/AgentsPanel";
@@ -98,7 +98,7 @@ type Open =
    *  keychain does not have. */
   | { readonly kind: "environment"; readonly id: string; readonly says: EnvironmentSaysItem; readonly missing: readonly string[] }
   /** `secrets`: the variables whose secret a copy could take with it. */
-  | { readonly kind: "duplicateEnvironment"; readonly id: string; readonly name: string; readonly secrets: readonly string[] }
+  | { readonly kind: "duplicateEnvironment"; readonly id: string; readonly name: string; readonly secrets: SecretsToCopyItem }
   | { readonly kind: "compareEnvironments" }
   | { readonly kind: "networkProfiles" }
   /** A text of a request, to be a variable of the environment `id`. */
@@ -251,12 +251,19 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
   const chosenEnvironment = environments?.chosen.kind === "one" ? environments.chosen.environment : null;
   const editEnvironment = async (id: string) => {
     setNotDone(null);
-    const [result, beside] = await Promise.all([commands.openEnvironment(id), commands.environmentsSideBySide([id])]);
-    // What is not known of its secrets does not keep it from being edited.
-    const missing = (says: EnvironmentSaysItem) => missingIn(says, beside.status === "ok" ? beside.data[0] : undefined);
-    if (result.status === "ok") setDialog({ kind: "environment", id, says: result.data, missing: missing(result.data) });
-    else setNotDone(errorText(t, result.error));
+    // The keychain can take its time, or ask to be unlocked: what is not known of its secrets does
+    // not keep it from being edited.
+    const beside = commands.environmentsSideBySide([id]);
+    const result = await commands.openEnvironment(id);
     void refreshEnvironments();
+    if (result.status === "error") {
+      setNotDone(errorText(t, result.error));
+      return;
+    }
+    const says = result.data;
+    setDialog({ kind: "environment", id, says, missing: [] });
+    const columns = await beside;
+    if (columns.status === "ok") setDialog((now) => (now?.kind === "environment" && now.says === says ? { ...now, missing: missingIn(says, columns.data[0]) } : now));
   };
   const edit = useRef(editEnvironment);
   edit.current = editEnvironment;
@@ -1146,6 +1153,7 @@ export default function App({ initial, open }: { initial: SettingsState | null; 
         return (
           <DuplicateEnvironmentDialog
             name={name}
+            isTeams={teamOf(id) !== null}
             secrets={secrets}
             onDuplicate={async (copy, withSecrets) => {
               const result = await commands.duplicateEnvironment(id, copy, withSecrets);

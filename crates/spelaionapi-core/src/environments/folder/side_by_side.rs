@@ -1,10 +1,11 @@
 //! Environments beside each other: what each one has for every variable, to see which one lacks
 //! it. A secret is there or it is missing: what it is worth never leaves here.
 
+use std::cell::RefCell;
 use std::collections::BTreeMap;
 use std::io;
 
-use spelaion_files::keychain::KeychainError;
+use spelaion_files::keychain::{Keychain, KeychainError};
 use spelaion_files::reference::{ReferenceIn, SecretSource, secret_source, shown_reference};
 use spelaion_files::secret_reading::SecretSources;
 
@@ -39,9 +40,51 @@ pub enum Cell {
     NotKnown(String),
 }
 
+/// A keychain that is asked nothing more once it has failed: one that is locked can ask the
+/// person to unlock it each time.
+pub(crate) struct UntilItFails<'a> {
+    keychain: &'a dyn Keychain,
+    failed: RefCell<Option<KeychainError>>,
+}
+
+impl<'a> UntilItFails<'a> {
+    pub fn new(keychain: &'a dyn Keychain) -> Self {
+        Self {
+            keychain,
+            failed: RefCell::new(None),
+        }
+    }
+
+    fn has(&self, entry: &str) -> Result<bool, KeychainError> {
+        if let Some(error) = &*self.failed.borrow() {
+            return Err(match error {
+                KeychainError::Failed { message, .. } => KeychainError::Failed {
+                    entry: entry.to_owned(),
+                    message: message.clone(),
+                },
+                KeychainError::Unavailable | KeychainError::NotKept { .. } => error.clone(),
+            });
+        }
+        let told = if self.keychain.available() {
+            self.keychain.get(entry)
+        } else {
+            Err(KeychainError::Unavailable)
+        };
+        if let Err(error) = &told {
+            *self.failed.borrow_mut() = Some(error.clone());
+        }
+        Ok(told?.is_some())
+    }
+}
+
 impl EnvironmentsFolder {
     /// What the environment `id` has for each variable. `None`: it is not there, or does not load.
-    pub fn column(&self, id: &str, sources: &SecretSources) -> Option<Column> {
+    pub(crate) fn column(
+        &self,
+        id: &str,
+        sources: &SecretSources,
+        keychain: &UntilItFails<'_>,
+    ) -> Option<Column> {
         if !is_read(id) || self.link().is_some() {
             return None;
         }
@@ -55,15 +98,19 @@ impl EnvironmentsFolder {
             kind: None,
             teams_type: None,
         };
-        Some(column(&environment, sources))
+        Some(column(&environment, sources, keychain))
     }
 }
 
-fn column(environment: &OpenEnvironment, sources: &SecretSources) -> Column {
+fn column(
+    environment: &OpenEnvironment,
+    sources: &SecretSources,
+    keychain: &UntilItFails<'_>,
+) -> Column {
     let file = references_in(environment.folder(), environment.of());
     let cell = |name: &String, value: &Value| match value {
         Value::Text(_) => Cell::Worth(shown(Some(environment), name, sources)),
-        Value::Secret(at) => secret_cell(environment, &file, name, at, sources),
+        Value::Secret(at) => secret_cell(environment, &file, name, at, (sources, keychain)),
     };
     let variables = environment.says.variables.iter();
     Column {
@@ -79,7 +126,7 @@ fn secret_cell(
     file: &io::Result<ReferenceIn>,
     name: &str,
     SecretAt { secret }: &SecretAt,
-    sources: &SecretSources,
+    (sources, keychain): (&SecretSources, &UntilItFails<'_>),
 ) -> Cell {
     let file = match file {
         Ok(file) => file,
@@ -87,15 +134,10 @@ fn secret_cell(
     };
     let there = |is_there: bool| if is_there { Cell::Kept } else { Cell::Missing };
     match secret_source(secret, file, &own_entry(file, &environment.id, name)) {
-        Ok(SecretSource::Keychain { entry }) => {
-            if !sources.keychain.available() {
-                return Cell::NotKnown(KeychainError::Unavailable.to_string());
-            }
-            match sources.keychain.get(&entry) {
-                Ok(secret) => there(secret.is_some()),
-                Err(error) => Cell::NotKnown(error.to_string()),
-            }
-        }
+        Ok(SecretSource::Keychain { entry }) => match keychain.has(&entry) {
+            Ok(is_there) => there(is_there),
+            Err(error) => Cell::NotKnown(error.to_string()),
+        },
         Ok(SecretSource::Prompt) => Cell::Asked,
         Ok(SecretSource::Env { variable }) => there((sources.environment)(&variable).is_some()),
         Ok(SecretSource::OnePassword { .. } | SecretSource::Command { .. }) => Cell::Elsewhere {

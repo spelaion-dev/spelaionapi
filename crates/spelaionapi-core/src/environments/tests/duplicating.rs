@@ -1,5 +1,7 @@
 //! A copy of an environment, and what tries to have a secret go with it unasked.
 
+use std::collections::BTreeSet;
+
 use super::links::link_folder;
 use super::*;
 use crate::collections::SaveError;
@@ -20,10 +22,20 @@ impl Person {
         self.folder().duplicate("e", name, secrets, keychain)
     }
 
-    fn secrets_to_copy(&self) -> Vec<String> {
+    fn secrets_to_copy(&self) -> SecretsToCopy {
         let keychain = self.keychain.as_ref();
         self.folder().secrets_to_copy("e", keychain).unwrap()
     }
+
+    /// The text of a copy of `e` without its secrets.
+    fn left(&self) -> String {
+        self.text(&self.duplicate("Left", SecretsInCopy::Left).unwrap())
+    }
+}
+
+fn to_copy(kept: &[&str], written: &[&str]) -> SecretsToCopy {
+    let [kept, written] = [kept, written].map(|names| names.iter().map(|&n| n.into()).collect());
+    SecretsToCopy { kept, written }
 }
 
 #[test]
@@ -88,7 +100,7 @@ fn its_secrets_stay_unless_the_person_says_so() {
     person.keep("~/environment/e/token/value");
     person.keep("shared");
     // `never` has none to copy, and the rest are not its own.
-    assert_eq!(person.secrets_to_copy(), ["token"]);
+    assert_eq!(person.secrets_to_copy(), to_copy(&["token"], &[]));
 
     let before = person.keychain.all();
     let left = person.duplicate("Left", SecretsInCopy::Left).unwrap();
@@ -125,7 +137,10 @@ fn a_secret_that_is_written_in_the_file_is_not_copied_unasked_either() {
          mine = \"Bearer ${user.api_token}\"\ntoken = \"${env:TOKEN}\"\n\
          db = \"https://${user.name}:${env:DB}@a.test\"\n";
     let person = Person::with(text);
-    assert_eq!(person.secrets_to_copy(), ["password", "site"]);
+    assert_eq!(
+        person.secrets_to_copy(),
+        to_copy(&[], &["password", "site"])
+    );
     let id = person.duplicate("Left", SecretsInCopy::Left).unwrap();
     let left = person.text(&id);
     assert!(!left.contains(SECRET), "{left}");
@@ -147,6 +162,110 @@ fn a_secret_that_is_written_in_the_file_is_not_copied_unasked_either() {
     let id = person.duplicate("Left", SecretsInCopy::Left).unwrap();
     let left = person.text(&id);
     assert!(!left.contains(SECRET) && !left.contains("x9"), "{left}");
+}
+
+/// What is for people can tell a secret, whole or the part of it that matters.
+#[test]
+fn no_comment_nor_description_takes_a_secret_that_is_left() {
+    let site = "site = \"https://ana:hunter2@a.test\"";
+    let own = format!("token = {OWN}");
+    for text in [
+        format!("[variables]\n# Ana's is hunter2\n{site}\n"),
+        format!("description = \"Ana's is hunter2\"\n[variables]\n{site}\n"),
+        // The one that is in the keychain.
+        format!("[variables]\n{own} # hunter2 since May\n"),
+        format!("description = \"It is hunter2 since May\"\n[variables]\n{own}\n"),
+        // Another one, that nothing else has.
+        "description = \"token: hunter2\"\n".to_owned(),
+    ] {
+        let person = Person::with(&text);
+        person.keep("~/environment/e/token/value");
+        assert!(person.text("e").contains(SECRET));
+        let left = person.left();
+        assert!(!left.contains(SECRET), "{text}\n{left}");
+    }
+
+    // What tells nothing goes, also with a secret that is in the keychain.
+    let text = format!("description = \"The shop\"\n[variables]\n# Of May\n{own}\n");
+    let person = Person::with(&text);
+    person.keep("~/environment/e/token/value");
+    let left = person.left();
+    assert!(
+        left.contains("The shop") && left.contains("# Of May"),
+        "{left}"
+    );
+}
+
+#[test]
+fn a_secret_that_is_written_in_a_command_is_not_copied_unasked() {
+    let run = "run = { secret = \"cmd:read --password=hunter2\" }";
+    let other = "other = { secret = \"cmd:pass show shop\" }";
+    let person = Person::with(&format!("[variables]\n{run}\n{other}\n"));
+    assert_eq!(person.secrets_to_copy(), to_copy(&[], &["run"]));
+    let left = person.left();
+    assert!(!left.contains(SECRET), "{left}");
+    assert!(
+        left.contains(&format!("run = {OWN}")) && left.contains(other),
+        "{left}"
+    );
+    let id = person.duplicate("Copied", SecretsInCopy::Copied).unwrap();
+    assert!(person.text(&id).contains(run));
+    assert!(person.programs.0.lock().unwrap().is_empty());
+}
+
+/// Two would take the same name, and the one that does not get it would forget the secrets of the
+/// other.
+#[test]
+fn copies_made_at_once_have_each_its_secrets() {
+    const AT_ONCE: usize = 4;
+    for _ in 0..20 {
+        let person = Person::with(&format!("[variables]\na = {OWN}\nb = {OWN}\n"));
+        for name in ["a", "b"] {
+            person.keep(&format!("~/environment/e/{name}/value"));
+        }
+        let start = std::sync::Barrier::new(AT_ONCE);
+        let copy = || {
+            start.wait();
+            person.duplicate("Copy", SecretsInCopy::Copied).unwrap()
+        };
+        let made: BTreeSet<String> = std::thread::scope(|scope| {
+            let copies: Vec<_> = (0..AT_ONCE).map(|_| scope.spawn(copy)).collect();
+            copies.into_iter().map(|one| one.join().unwrap()).collect()
+        });
+        assert_eq!(made.len(), AT_ONCE);
+        let kept = person.keychain.all();
+        for id in made {
+            for name in ["a", "b"] {
+                let entry = format!("~/environment/{id}/{name}/value");
+                assert!(kept.contains_key(&entry), "{entry}");
+            }
+        }
+    }
+}
+
+/// Without its secrets too: whether something is kept already for one of its name is not known.
+#[test]
+fn one_with_secrets_is_not_copied_while_the_keychain_does_not_answer() {
+    let mut person = Person::with(&format!("[variables]\ntoken = {OWN}\n"));
+    person.environment("plain", "[variables]\nbase = \"https://a.test\"\n");
+    let locked = Locked::default();
+    let folder = person.folder();
+    let told = folder.secrets_to_copy("e", &locked);
+    assert!(matches!(told, Err(ChangeError::KeychainDidNotAnswer(_))));
+    for secrets in [SecretsInCopy::Left, SecretsInCopy::Copied] {
+        let told = folder.duplicate("e", "Copy", secrets, &locked);
+        assert!(
+            matches!(told, Err(ChangeError::KeychainDidNotAnswer(_))),
+            "{told:?}"
+        );
+        assert!(!person.file("copy").exists());
+    }
+    // One that has none has nothing to do with it.
+    let plain = folder.duplicate("plain", "Plain two", SecretsInCopy::Left, &locked);
+    assert_eq!(plain.unwrap(), "plain-two");
+    // Nor does one that is there keep it from being tried again.
+    person.keychain = Arc::default();
+    person.duplicate("Copy", SecretsInCopy::Left).unwrap();
 }
 
 /// An entry that is there already may be of an environment of another branch, or of one that was
@@ -256,11 +375,12 @@ fn a_teams_is_copied_in_its_folder_with_entries_of_its_own() {
     // The person's own are never the team's.
     person.keep("~/environment/e/token/value");
     let keychain = person.keychain.as_ref();
-    assert!(folder.secrets_to_copy("e", keychain).unwrap().is_empty());
+    let secrets = || folder.secrets_to_copy("e", keychain).unwrap();
+    assert_eq!(secrets(), to_copy(&[], &[]));
     let root = person.dir.path().join("one").canonicalize().unwrap();
     let entry = |id: &str| format!("repo:{}//environment/{id}/token/value", root.display());
     person.keep(&entry("e"));
-    assert_eq!(folder.secrets_to_copy("e", keychain).unwrap(), ["token"]);
+    assert_eq!(secrets(), to_copy(&["token"], &[]));
     let id = folder
         .duplicate("e", "Copy", SecretsInCopy::Copied, keychain)
         .unwrap();
@@ -285,7 +405,7 @@ fn a_teams_is_neither_copied_nor_looked_at_through_a_link() {
         "{told:?}"
     );
     assert!(folder.secrets_to_copy("e", keychain).is_err());
-    assert!(folder.column("e", &person.sources()).is_none());
+    assert!(column(&folder, "e", &person.sources()).is_none());
     assert!(!person.file("copy").exists());
 }
 
@@ -303,6 +423,6 @@ fn a_teams_file_that_is_a_link_is_not_copied() {
         matches!(told, Err(ChangeError::File(SaveError::Link { .. }))),
         "{told:?}"
     );
-    assert!(folder.column("linked", &person.sources()).is_none());
+    assert!(column(&folder, "linked", &person.sources()).is_none());
     assert!(!place.join("copy.toml").exists());
 }

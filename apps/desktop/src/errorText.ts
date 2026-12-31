@@ -773,6 +773,8 @@ export function errorText(t: Say, error: CommandError): string {
       return profileErrorText(t, error);
     case "profileInUse":
       return t("networkProfiles.inUse", { name: error.name, environments: error.by.map(({ environment, team }) => (team === null ? environment : t("networkProfiles.ofTeam", { name: environment, team }))).join(", ") });
+    case "keychainDidNotAnswer":
+      return t("environment.notCopied", { problem: secretProblemText(t, error.problem) });
     case "notTrusted":
       return t("inEnvironment.notTrusted", { folder: error.folder });
     case "trust":

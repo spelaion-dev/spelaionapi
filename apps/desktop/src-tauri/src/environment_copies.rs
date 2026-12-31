@@ -6,7 +6,7 @@ use std::collections::BTreeMap;
 use serde::Serialize;
 use specta::Type;
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::environments::{Cell, Column, SecretsInCopy};
+use spelaionapi_core::environments::{Cell, Column, SecretsInCopy, SecretsToCopy};
 use spelaionapi_desktop_macros::command;
 
 use crate::answers::blocking;
@@ -83,12 +83,28 @@ pub async fn environments_side_by_side(ids: Vec<String>) -> CmdResult<Vec<Enviro
     .await
 }
 
-/// The names of the variables of the environment `id` whose secret a copy could take with it.
+/// The variables of an environment that have a secret which a copy could take with it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Type)]
+#[serde(rename_all = "camelCase")]
+pub struct SecretsToCopyItem {
+    /// In the keychain, for them alone.
+    pub kept: Vec<String>,
+    /// Written in its file: the copy's would have them in clear too.
+    pub written: Vec<String>,
+}
+
+impl From<SecretsToCopy> for SecretsToCopyItem {
+    fn from(SecretsToCopy { kept, written }: SecretsToCopy) -> Self {
+        Self { kept, written }
+    }
+}
+
+/// What the person is asked about before the environment `id` is copied: names, and no secret.
 #[command]
-pub async fn secrets_to_copy(id: String) -> CmdResult<Vec<String>> {
+pub async fn secrets_to_copy(id: String) -> CmdResult<SecretsToCopyItem> {
     blocking(move || {
         let keychain = SecretSources::system().keychain;
-        Ok(folders()?.secrets_to_copy(&id, keychain.as_ref())?)
+        Ok(folders()?.secrets_to_copy(&id, keychain.as_ref())?.into())
     })
     .await
 }

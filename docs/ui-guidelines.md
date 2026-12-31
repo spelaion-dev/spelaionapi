@@ -220,7 +220,8 @@ a time.
   neither moves nor hides, and one with no name is always there.
 - **An environment is copied** (`DuplicateEnvironmentDialog`) beside the one it comes from. When that
   one has secrets, a box that starts empty asks whether they go too, and names them; without them,
-  the copy opens saying which ones are missing.
+  the copy opens saying which ones are missing. Of one that is written in the file it says that the
+  copy's would have it in clear, in the repository when it is a team's.
 - **Environments are compared** (`EnvironmentColumns`): a column for each one, a row for each variable.
   A secret says that it is kept or missing, never its value, and what one lacks is said with a text,
   not only a color.

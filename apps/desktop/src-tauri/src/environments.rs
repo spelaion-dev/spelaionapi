@@ -939,6 +939,9 @@ impl From<ChangeError> for CommandError {
                 name,
                 by: by.iter().map(Into::into).collect(),
             },
+            ChangeError::KeychainDidNotAnswer(error) => Self::KeychainDidNotAnswer {
+                problem: error.into(),
+            },
         }
     }
 }
