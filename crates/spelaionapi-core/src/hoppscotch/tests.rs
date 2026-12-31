@@ -155,19 +155,15 @@ fn a_collection_sends_what_it_sent() {
         )
     );
     assert_eq!(shop.worth("Staging", "token"), Some(("?".into(), true)));
-    assert_eq!(shop.import.no_value, ["dynamic.guid"]);
+    let create = shop.sends("Production", "Shop/Create");
+    let is_made_up = regex::Regex::new("\"id\": \"[0-9a-f-]{36}\"").unwrap();
+    assert!(is_made_up.is_match(&create), "{create}");
+    assert!(shop.import.no_value.is_empty());
     shop.keeps(SECRET);
     for (place, what) in [
         ("Shop/Orders/Search", What::Script),
         ("Shop/Orders/Search", What::Examples(1)),
         ("Shop/Orders/Search", What::VariableOff("no".into())),
-        (
-            "",
-            What::Dynamic {
-                from: "<<$guid>>".into(),
-                to: "dynamic.guid".into(),
-            },
-        ),
     ] {
         shop.tells(place, &what);
     }
