@@ -321,12 +321,22 @@ fn what_an_app_that_ended_halfway_left_is_deleted() {
         fs::write(one, "{}").unwrap();
         make_old(one);
     }
+    let folder_there = new_file_of(&file, other + 3);
+    fs::create_dir(&folder_there).unwrap();
+    let link = new_file_of(&file, other + 2);
     #[cfg(unix)]
-    let stay = {
-        let link = new_file_of(&file, other + 2);
-        std::os::unix::fs::symlink(named("mcp.json.bak"), &link).unwrap();
-        [stay.as_slice(), &[link]].concat()
-    };
+    std::os::unix::fs::symlink(named("mcp.json.bak"), &link).unwrap();
+    // A link to a file asks for a permission there, and one to a folder does not.
+    #[cfg(windows)]
+    {
+        let made = std::process::Command::new("cmd")
+            .args(["/c", "mklink", "/J"])
+            .args([&link, &folder_there])
+            .stdout(std::process::Stdio::null())
+            .status();
+        assert!(made.unwrap().success());
+    }
+    let stay = [stay.as_slice(), &[link, folder_there]].concat();
     let other_app = File::options().write(true).open(&writing).unwrap();
     #[cfg(not(windows))]
     other_app.lock().unwrap();
@@ -366,6 +376,44 @@ fn what_an_app_that_ended_halfway_left_is_deleted() {
         }
     };
     assert!(goes_at_once(&leave, &look, &writing));
+}
+
+/// On Windows and on macOS, `mcp.json` is the file that the disk calls `MCP.json`.
+#[test]
+fn what_was_left_goes_whatever_the_capitals_of_its_name_are() {
+    let folder = tempfile::tempdir().unwrap();
+    let named = |name: &str| folder.path().join(name);
+    fs::write(named("MCP.json"), "{}").unwrap();
+    let other = std::process::id() + 1;
+    for (asked, left) in [
+        ("mcp.json", "mcp.json"),
+        ("mcp.json", "MCP.json"),
+        ("MCP.json", "mcp.json"),
+    ] {
+        let left = new_file_of(&named(left), other);
+        let leave = || {
+            fs::write(&left, "{}").unwrap();
+            make_old(&left);
+        };
+        let ask = || {
+            setup_of(McpClient::Cursor, &named(asked), &program());
+        };
+        assert!(goes_at_once(&leave, &ask, &left), "{asked}");
+    }
+    assert!(named("MCP.json").exists());
+}
+
+/// A network disk can have no locks: then an app that is writing cannot be told from one that ended.
+#[test]
+fn what_is_recent_stays_longer_where_nothing_can_be_locked() {
+    let no_locks = || Err(TryLockError::Error(io::ErrorKind::Unsupported.into()));
+    let minutes = |n: u64| Duration::from_secs(n * 60);
+    assert!(!nobody_has_it(no_locks(), minutes(0)));
+    assert!(!nobody_has_it(no_locks(), minutes(59)));
+    assert!(nobody_has_it(no_locks(), minutes(61)));
+    assert!(!nobody_has_it(Ok(()), minutes(0)));
+    assert!(nobody_has_it(Ok(()), minutes(2)));
+    assert!(!nobody_has_it(Err(TryLockError::WouldBlock), minutes(600)));
 }
 
 /// Where the tests that need another app say which file it writes.

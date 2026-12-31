@@ -13,11 +13,11 @@ mod toml;
 
 use std::ffi::OsStr;
 use std::fs::File;
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 use std::fs::TryLockError;
 use std::io::{self, Write};
 use std::path::{Path, PathBuf};
-#[cfg(not(windows))]
+#[cfg(any(not(windows), test))]
 use std::time::Duration;
 
 use spelaion_files::atomic::{self, NewFileMode};
@@ -358,8 +358,12 @@ fn delete_leftovers(file: &Path) {
     let is_number = |text: &str| !text.is_empty() && text.bytes().all(|c| c.is_ascii_digit());
     for one in std::fs::read_dir(folder).into_iter().flatten().flatten() {
         let is_left = one.file_name().to_str().is_some_and(|name| {
-            let number = name
-                .strip_prefix(&start)
+            // The disk can have the file by the same name with other capitals.
+            let own = name
+                .split_at_checked(start.len())
+                .filter(|(own, _)| own.eq_ignore_ascii_case(&start));
+            let number = own
+                .map(|(_, rest)| rest)
                 .and_then(|name| name.strip_suffix(".spelaion-tmp"));
             number
                 .and_then(|number| number.split_once('-'))
@@ -392,17 +396,26 @@ fn delete_if_nobody_has_it(left: &Path) {
 /// too.
 #[cfg(not(windows))]
 fn delete_if_nobody_has_it(left: &Path) {
+    let Ok(file) = File::open(left) else { return };
+    let locked = file.try_lock();
+    let written = file.metadata().and_then(|file| file.modified()).ok();
+    if let Some(since) = written.and_then(|at| at.elapsed().ok())
+        && nobody_has_it(locked, since)
+    {
+        let _ = std::fs::remove_file(left);
+    }
+}
+
+/// Whether what was written `since` that long is of nobody any more, by what came of locking it.
+/// Some disks have no locks, and there only the time says it.
+#[cfg(any(not(windows), test))]
+fn nobody_has_it(locked: Result<(), TryLockError>, since: Duration) -> bool {
     const RECENT: Duration = Duration::from_secs(60);
     const RECENT_WITHOUT_LOCKS: Duration = Duration::from_secs(60 * 60);
-    let Ok(file) = File::open(left) else { return };
-    let recent = match file.try_lock() {
-        Ok(()) => RECENT,
-        Err(TryLockError::WouldBlock) => return,
-        Err(TryLockError::Error(_)) => RECENT_WITHOUT_LOCKS,
-    };
-    let written = file.metadata().and_then(|file| file.modified()).ok();
-    if written.is_some_and(|at| at.elapsed().is_ok_and(|since| since > recent)) {
-        let _ = std::fs::remove_file(left);
+    match locked {
+        Ok(()) => since > RECENT,
+        Err(TryLockError::WouldBlock) => false,
+        Err(TryLockError::Error(_)) => since > RECENT_WITHOUT_LOCKS,
     }
 }
 
