@@ -21,7 +21,9 @@ use servers::*;
 use sha2::{Digest, Sha256};
 use spelaion_files::FileOf;
 use spelaion_files::secret_reading::SecretSources;
-use spelaionapi_core::collections::{Auth, Body, CollectionsFolder, Content, Request, Row};
+use spelaionapi_core::collections::{
+    Auth, Body, CollectionsFolder, Content, GraphQl, GraphQlDocument, Request, Row,
+};
 use spelaionapi_core::environments::{EnvironmentsFolder, RequestOf, SavedRequest, Step, Unsent};
 use spelaionapi_core::history::{History, Past};
 use spelaionapi_core::proxy::PersonsProxy;
@@ -325,6 +327,48 @@ async fn a_signed_request_is_the_one_that_aws_would_sign() {
         2 * bodies.len() * paths.len(),
         "each goes once"
     );
+}
+
+/// What is written of it when it is sent, in the body or in the address, is what is signed.
+#[tokio::test]
+async fn a_graphql_query_is_signed_as_it_is_sent() {
+    let (server, heard) = aws(vec![]).await;
+    let query = "query A($n: Float) {\n  a(b: \"ñ & +/=\", n: $n) { id }\n}";
+    let parameters = |target: &str| {
+        let written = target.split_once('?').unwrap().1;
+        let read = written.replace('+', " ");
+        let read = percent_decode_str(&read)
+            .decode_utf8()
+            .unwrap()
+            .into_owned();
+        (written.to_owned(), read)
+    };
+    for method in ["POST", "GET"] {
+        let mut draft = draft(method, at(&server, "/graphql?z=1&a=2"), "appsync");
+        draft.body = Some(Body::Graphql(GraphQl {
+            document: GraphQlDocument::Query {
+                query: query.into(),
+            },
+            query_variables: Some("{\"n\": 1.0}".into()),
+            operation: Some("A".into()),
+            variables: true,
+        }));
+        let state = send(&draft, Terms::default()).await;
+        assert!(matches!(state, SendState::Done(_)), "{state:?}");
+        let got = heard.last();
+        assert_eq!(got.check("appsync"), Ok(()), "{method}: {got:?}");
+        let body = String::from_utf8(got.body.clone()).unwrap();
+        if method == "POST" {
+            assert!(body.contains("\"operationName\":\"A\""), "{body}");
+            assert!(body.contains("ñ & +/=") && body.contains("1.0"), "{body}");
+        } else {
+            let (written, read) = parameters(&got.target);
+            assert!(written.starts_with("z=1&a=2&query="), "{written}");
+            assert!(read.contains("{\"n\": 1.0}"), "{read}");
+            assert_eq!(body, "");
+        }
+    }
+    assert_eq!(heard.all().len(), 2, "each goes once");
 }
 
 /// So that the other tests say something: whatever changes, it is not accepted.
